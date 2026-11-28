@@ -230,13 +230,13 @@ func TestBuildAgentDeliversChatResultToServer(t *testing.T) {
 	assert.Equal(t, "ok", got.hello.Sources[0].Health.Auth, "auth status was probed before admission")
 	assert.Empty(t, got.rejected)
 	require.Len(t, got.heartbeat.Sources, 1)
-	require.Len(t, got.heartbeat.Sources[0].Capabilities, 4, "chat, stream, native confirm and workspace agent capabilities")
+	require.Len(t, got.heartbeat.Sources[0].Capabilities, 5, "chat/stream, native confirm, workspace agent and native session stream capabilities")
 	var ops []string
 	for _, c := range got.heartbeat.Sources[0].Capabilities {
 		ops = append(ops, c.Op)
 		assert.Equal(t, []string{"claude-sonnet-4-5"}, c.Models)
 	}
-	assert.ElementsMatch(t, []string{"chat", "stream", "confirm", "agent"}, ops)
+	assert.ElementsMatch(t, []string{"chat", "stream", "confirm", "agent", "stream"}, ops)
 	assert.True(t, got.result.OK)
 	require.NotNil(t, got.result.Chat)
 	assert.Equal(t, "ok", got.result.Chat.Output)

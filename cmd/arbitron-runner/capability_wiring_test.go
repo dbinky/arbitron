@@ -65,7 +65,7 @@ func TestBuildAgent_ServerRequestedModelsAreVerifiedThenAdvertised(t *testing.T)
 			got := capabilityRootRun(t, []string{"claude-sonnet-4-5", "claude-opus-5-5"}, func(c *runnerproto.WireChat) { c.Model = tc.model })
 			require.Len(t, got.heartbeat.Sources, 1)
 			caps := got.heartbeat.Sources[0].Capabilities
-			require.Len(t, caps, 4, "chat, stream, native confirm and workspace agent capabilities")
+			require.Len(t, caps, 5, "chat/stream, native confirm, workspace agent and native session stream capabilities")
 			fp, err := runner.EndpointFingerprint(provider.ResolvedBinding{Provider: "claude-cli"})
 			require.NoError(t, err)
 			confirmFP, err := runner.EndpointFingerprint(provider.ResolvedBinding{Provider: "claude-cli", Backend: "claude-code"})
@@ -74,17 +74,18 @@ func TestBuildAgent_ServerRequestedModelsAreVerifiedThenAdvertised(t *testing.T)
 			for _, c := range caps {
 				ops = append(ops, c.Op)
 				assert.Equal(t, "claude-cli", c.Provider)
-				if c.Op == "confirm" || c.Op == "agent" {
+				if c.Op == "confirm" || c.Op == "agent" || (c.Op == "stream" && c.Backend == "claude-code") {
 					assert.Equal(t, "claude-code", c.Backend)
 					assert.Equal(t, confirmFP, c.EndpointFingerprint)
 				} else {
+					assert.Empty(t, c.Backend)
 					assert.Equal(t, fp, c.EndpointFingerprint)
 				}
 				assert.Equal(t, []string{"claude-sonnet-4-5"}, c.Models)
 				assert.Equal(t, sources.ClaudeCodeTools, c.Tools)
 				assert.True(t, c.ExecutedModel)
 			}
-			assert.ElementsMatch(t, []string{"chat", "stream", "confirm", "agent"}, ops)
+			assert.ElementsMatch(t, []string{"chat", "stream", "confirm", "agent", "stream"}, ops)
 			if tc.rejected == "" {
 				assert.Empty(t, got.rejected)
 				assert.True(t, got.result.OK)

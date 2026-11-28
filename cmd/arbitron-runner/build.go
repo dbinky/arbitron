@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/arbitron/arbitron/adapter/claudecli"
@@ -43,15 +45,16 @@ const (
 
 // buildExecutor uses this machine's native verifier and local credentials.
 func buildExecutor(cfg config.Config, local *providersadapter.Factory) (*executor.Executor, error) {
-	return buildExecutorFor(cfg, local, runnerprobe.NewConfirmationExecutor(local), nil, nil)
+	return buildExecutorFor(cfg, local, runnerprobe.NewConfirmationExecutor(local), nil, nil, sessionExec{})
 }
 
-func buildExecutorFor(cfg config.Config, local *providersadapter.Factory, confirmations runner.ConfirmationExecutor, advertised func(runner.CredentialKind, string) []runner.ExecutionCapability, ws *executor.WorkspaceJobs) (*executor.Executor, error) {
+func buildExecutorFor(cfg config.Config, local *providersadapter.Factory, confirmations runner.ConfirmationExecutor, advertised func(runner.CredentialKind, string) []runner.ExecutionCapability, ws *executor.WorkspaceJobs, sessions sessionExec) (*executor.Executor, error) {
 	var lr *executor.LunaRoute
 	if cfg.LunaRoute.Enabled() {
 		lr = &executor.LunaRoute{ConnectionRef: cfg.LunaRoute.ConnectionRef, APIKey: cfg.LunaRoute.APIKey}
 	}
-	return executor.New(local, executor.Config{ScratchRoot: cfg.ScratchRoot, LunaRoute: lr, Confirmations: confirmations, Advertised: advertised, Workspace: ws})
+	return executor.New(local, executor.Config{ScratchRoot: cfg.ScratchRoot, LunaRoute: lr, Confirmations: confirmations, Advertised: advertised, Workspace: ws,
+		Streams: sessions.Streams, Sessions: sessions.Sessions, Syncer: sessions.Syncer, Transfer: sessions.Transfer})
 }
 
 // buildAgent is the runner's composition root: every adapter is constructed
@@ -94,32 +97,44 @@ func buildAgent(ctx context.Context, cfg config.Config, logger *slog.Logger) (*r
 	if wsReason != "" {
 		logger.Warn("workspace root not advertised; this runner is chat-only", "reason", wsReason)
 	}
+	xfer := transfer.NewClient(cfg.ServerURL, cfg.RunnerKey, httpClient, cfg.ExtraHeaders)
+	var syncer *workspace.Syncer
 	var wsJobs *executor.WorkspaceJobs
 	var pulls runneragent.MaintenancePuller
 	var janitor runneragent.CopyJanitor
 	if wsRoot != "" {
-		var syncer *workspace.Syncer
-		if wsJobs, syncer, err = buildWorkspaceJobs(cfg, wsRoot, httpClient, claudeRunner, claudeBin, rules); err != nil {
+		if wsJobs, syncer, err = buildWorkspaceJobs(cfg, wsRoot, xfer, claudeRunner, claudeBin, rules); err != nil {
 			return nil, err
 		}
 		pulls, janitor = syncer, syncer
 	}
+	codexOn, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv(codexInteractiveEnv)))
 	confirmations := runnerprobe.NewConfirmationExecutor(factory)
 	codexCfg := codex.Config{BinaryPath: cfg.CodexBinary, Runner: claudeRunner, MaxResponseBytes: maxResponseBytes, CapabilityRules: rules}
 	discoverIn := sources.DiscoverInput{
 		ClaudeBinary: cfg.ClaudeBinary, Runner: claudeRunner, LunaRoute: cfg.LunaRoute, LunaRouteProbe: lrProbe,
 		Rules: rules, Confirmations: confirmations,
-		Native: sources.NativeExecutionInput{Codex: codexCfg, Rules: rules, WorkspaceEnabled: wsJobs != nil && wsReason == ""},
+		Native: sources.NativeExecutionInput{Codex: codexCfg, Rules: rules, WorkspaceEnabled: wsJobs != nil && wsReason == "",
+			SessionsEnabled: wsJobs != nil, CodexInteractive: codexOn},
 	}
 	verifier := sources.NewClaudeModelVerifier(confirmations, cfg.ScratchRoot, logger)
 	inv := sources.NewRefreshing(ctx, sources.VerifiedDiscover(discoverIn, verifier), time.Now)
 	inv.EnableClaudeVerification(verifier, discoverIn)
+	var sessions sessionExec
 	capabilities := []string{runneragent.OpChat, runneragent.OpStream}
 	if wsJobs != nil && wsReason == "" {
+		sessions, err = newSessionExec(sessionExecInputs{
+			Factory: factory, AgentConfig: claudecli.Config{BinaryPath: claudeBin, WorkspaceRoot: wsRoot, MaxResponseBytes: maxResponseBytes, Runner: claudeRunner, CapabilityRules: rules},
+			Runner: claudeRunner, CodexBinary: cfg.CodexBinary, CodexInteractive: codexOn, Rules: rules, MaxResponseBytes: maxResponseBytes,
+			HarnessVersions: inv.HarnessVersions, Syncer: syncer, Transfer: xfer,
+		})
+		if err != nil {
+			return nil, err
+		}
 		wsJobs.SetInventory(inv)
-		capabilities = append(capabilities, runneragent.OpProcess, runneragent.OpAgent)
+		capabilities = append(capabilities, runneragent.OpProcess, runneragent.OpAgent, runneragent.OpSessionImport)
 	}
-	exec, err := buildExecutorFor(cfg, factory, confirmations, inv.CapabilitiesFor, wsJobs)
+	exec, err := buildExecutorFor(cfg, factory, confirmations, inv.CapabilitiesFor, wsJobs, sessions)
 	if err != nil {
 		return nil, err
 	}
@@ -147,12 +162,11 @@ func buildAgent(ctx context.Context, cfg config.Config, logger *slog.Logger) (*r
 // buildWorkspaceJobs wires the P3 T9 process/agent executor: copy records and
 // bundles live under the runner's config dir; local copies live at the verified
 // workspace root; agent jobs use the same loaded capability rules as discovery.
-func buildWorkspaceJobs(cfg config.Config, wsRoot string, httpClient *http.Client, claudeRunner claudecli.CommandRunner, claudeBin string, rules provider.CapabilityRules) (*executor.WorkspaceJobs, *workspace.Syncer, error) {
+func buildWorkspaceJobs(cfg config.Config, wsRoot string, xfer *transfer.Client, claudeRunner claudecli.CommandRunner, claudeBin string, rules provider.CapabilityRules) (*executor.WorkspaceJobs, *workspace.Syncer, error) {
 	copyStore, err := copies.NewFileStore(filepath.Join(cfg.ConfigDir, "copies"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("arbitron-runner: copy store: %w", err)
 	}
-	xfer := transfer.NewClient(cfg.ServerURL, cfg.RunnerKey, httpClient, cfg.ExtraHeaders)
 	syncer, err := workspace.NewSyncer(workspace.SyncerDeps{WorkspaceRoot: wsRoot, LocalRoot: wsRoot, Transfer: xfer, Copies: copyStore})
 	if err != nil {
 		return nil, nil, fmt.Errorf("arbitron-runner: %w", err)
