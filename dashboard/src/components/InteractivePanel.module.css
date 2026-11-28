@@ -105,6 +105,15 @@
   flex-shrink: 0;
 }
 
+.noticeBanner {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;

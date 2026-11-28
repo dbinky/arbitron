@@ -1,8 +1,20 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi } from 'vitest'
 import InteractivePanel from './InteractivePanel'
-import type { InteractiveSessionState } from '../hooks/useInteractiveSession'
+import { useInteractiveSession, type InteractiveSessionState } from '../hooks/useInteractiveSession'
+import type { WebSocketEvent } from '../api/types'
+import identityFrames from '../api/fixtures/interactive-identity.json'
+
+let receive: (event: WebSocketEvent) => void
+const send = vi.fn()
+vi.mock('../hooks/useInstanceWebSocket', () => ({
+  useInstanceWebSocket: (id: string, onEvent: typeof receive) => {
+    expect(id).toBe(identityFrames[0].data.instanceId)
+    receive = onEvent
+    return { connected: true, send }
+  },
+}))
 
 // ---------------------------------------------------------------------------
 // Helper: build a minimal session object
@@ -12,6 +24,8 @@ function makeSession(overrides: Partial<InteractiveSessionState> = {}): Interact
   return {
     messages: [],
     streamingContent: '',
+    notices: [],
+    recovering: false,
     isStreaming: false,
     isActive: true,
     isEnding: false,
@@ -62,6 +76,48 @@ describe('InteractivePanel — group conflict resolution', () => {
 // ---------------------------------------------------------------------------
 // Happy path: panel renders header and node name
 // ---------------------------------------------------------------------------
+
+describe('InteractivePanel — committed recovery', () => {
+  it('hydrates committed generation and persisted context notice after reconnect without resending user input', () => {
+    send.mockClear()
+    const owner = identityFrames[0].data.instanceId!
+    function ConnectedPanel() {
+      return <InteractivePanel session={useInteractiveSession(owner)} nodeName="chat" />
+    }
+    const history = identityFrames.find((e) => e.type === 'interactive.history' && e.data.invocationId)!
+    const notice = history.data.notices![0]
+    const restart = identityFrames.find((e) => e.type === 'interactive.turn_restarted')!
+    const token = identityFrames.find((e) => e.type === 'interactive.token')!
+    const { unmount } = render(<ConnectedPanel />)
+    act(() => receive({ ...history, data: { ...history.data, notices: [notice, notice] } }))
+    expect(screen.getAllByText(notice.notice)).toHaveLength(1)
+    expect(screen.getByText('initial answer')).toBeInTheDocument()
+    // History and live delivery of the same durable notice must not duplicate it.
+    const noticeFrame = identityFrames.find((e) => e.type === 'interactive.context_notice')!
+    act(() => receive({ ...noticeFrame, data: { ...noticeFrame.data, ...notice } }))
+    expect(screen.getAllByText(notice.notice)).toHaveLength(1)
+    act(() => {
+      receive(token)
+      receive({ ...restart, data: { ...restart.data, generation: 2 } })
+    })
+    expect(screen.getByRole('status')).toHaveTextContent(/replaying/i)
+    expect(screen.getByText('initial answer')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'End Session' })).toBeDisabled()
+    expect(screen.getByRole('textbox')).toBeDisabled()
+    unmount()
+    render(<ConnectedPanel />)
+    act(() => receive({ ...history, data: { ...history.data, generation: 2 } }))
+    expect(screen.getByText(notice.notice)).toBeInTheDocument()
+    // The hydrated generation fences even the first frame after reconnect.
+    act(() => receive({ ...token, data: { ...token.data, token: 'late after reload' } }))
+    expect(screen.queryByText('late after reload')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    act(() => receive({ ...history, data: { ...history.data, generation: -1 } }))
+    expect(screen.getByText(/Session history unavailable/)).toBeInTheDocument()
+    expect(screen.getByText('initial answer')).toBeInTheDocument()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
 
 describe('InteractivePanel — happy path', () => {
   it('renders the node name in the header', () => {

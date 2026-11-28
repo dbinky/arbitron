@@ -1,6 +1,8 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import type {
   InteractiveMessage,
+  InteractiveContextNoticeEvent,
+  InteractiveTurnIdentity,
   WebSocketEvent,
 } from '../api/types'
 import { decodeInteractiveEvent } from '../api/runnerDecode'
@@ -12,6 +14,13 @@ export interface KeyedMessage extends InteractiveMessage {
   key: number
 }
 
+type ContextNotice = InteractiveContextNoticeEvent['data']
+
+function sameNotice(a: ContextNotice, b: ContextNotice): boolean {
+  return a.invocationId === b.invocationId && a.requestId === b.requestId
+    && a.turnIndex === b.turnIndex && a.generation === b.generation
+}
+
 /** Group resolution sessions support explicit abandonment as well as end. */
 export type InteractiveSessionKind = 'interactive' | 'group_resolution'
 
@@ -21,6 +30,10 @@ export interface InteractiveSessionState {
   messages: KeyedMessage[]
   /** Partial content being streamed (current assistant response). */
   streamingContent: string
+  /** Durable context-loss notices for this session. */
+  notices: InteractiveContextNoticeEvent['data'][]
+  /** The server is replaying an interrupted turn; never resend user input. */
+  recovering: boolean
   /** True while tokens are arriving. */
   isStreaming: boolean
   /** True while the interactive session is live. */
@@ -72,9 +85,31 @@ export function useInteractiveSession(
   const [sessionKind, setSessionKind] = useState<InteractiveSessionKind | null>(null)
   const [nodeId, setNodeId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-
+  const [notices, setNotices] = useState<InteractiveContextNoticeEvent['data'][]>([])
+  const [recovering, setRecovering] = useState(false)
+  const identityRef = useRef<Omit<InteractiveTurnIdentity, 'instanceId'> | null>(null)
+  const generationsRef = useRef(new Map<number, number>())
+  const retiredInvocationsRef = useRef(new Set<string>())
   // Counter for stable message keys, persists across re-renders.
   const nextKeyRef = useRef(0)
+
+  useEffect(() => {
+    identityRef.current = null
+    generationsRef.current.clear()
+    retiredInvocationsRef.current.clear()
+    setMessages([])
+    setNotices([])
+    setRecovering(false)
+    setStreamingContent('')
+    setIsStreaming(false)
+    setIsActive(false)
+    setIsEnding(false)
+    setIsAbandoning(false)
+    setSessionKind(null)
+    setNodeId(null)
+    setError(null)
+    nextKeyRef.current = 0
+  }, [instanceId])
 
   // Use a ref to hold the send function so event handler doesn't go stale
   const sendRef = useRef<(data: object) => void>(() => {})
@@ -85,7 +120,60 @@ export function useInteractiveSession(
 
   const handleEvent = useCallback((event: WebSocketEvent) => {
     const e = decodeInteractiveEvent(event)
-    if (!e) return
+    const historyError = () => setError('Session history unavailable: invalid or mismatched identity')
+    if (!e) {
+      if (event.type === 'interactive.history') historyError()
+      return
+    }
+    const data = e.data
+    const current = identityRef.current
+    const foreignOwner = (event.instanceId && event.instanceId !== instanceId)
+      || (event.sourceInstanceId && event.sourceInstanceId !== instanceId)
+      || ('instanceId' in data && data.instanceId && data.instanceId !== instanceId)
+    if (foreignOwner) {
+      if (e.type === 'interactive.history') historyError()
+      return
+    }
+    if (e.type === 'interactive.history') {
+      const history = e.data
+      if ((current && (!history.invocationId || (history.invocationId === current.invocationId && history.nodeId !== current.nodeId)))
+        || (history.invocationId && retiredInvocationsRef.current.has(history.invocationId))
+        || history.notices?.some((notice) => notice.instanceId !== instanceId || notice.nodeId !== history.nodeId
+          || (history.invocationId && notice.invocationId !== history.invocationId))) {
+        historyError()
+        return
+      }
+    } else if (current && (!data.invocationId || data.invocationId !== current.invocationId || data.nodeId !== current.nodeId)) {
+      return
+    }
+    // A move notice has its own request identity; it must not rebind the
+    // accepted user request or advance the streaming cursor.
+    if (e.type === 'interactive.context_notice') {
+      if (e.data.generation < (generationsRef.current.get(e.data.turnIndex) ?? 0)) return
+    } else if (data.invocationId && data.nodeId && data.requestId && data.turnIndex !== undefined && data.generation !== undefined) {
+      const next = { invocationId: data.invocationId, nodeId: data.nodeId, requestId: data.requestId,
+        turnIndex: data.turnIndex, generation: data.generation }
+      if (!current || current.invocationId !== next.invocationId) {
+        if (current) retiredInvocationsRef.current.add(current.invocationId)
+        generationsRef.current.clear()
+        setMessages([])
+        setNotices([])
+        setStreamingContent('')
+        setIsStreaming(false)
+        setRecovering(false)
+      } else {
+        const highest = generationsRef.current.get(next.turnIndex) ?? 0
+        if (next.generation < highest || next.turnIndex < current.turnIndex
+          || (e.type !== 'interactive.history' && next.turnIndex === current.turnIndex && next.requestId !== current.requestId)) return
+        if (next.turnIndex > current.turnIndex) {
+          setStreamingContent('')
+          setIsStreaming(false)
+          setRecovering(false)
+        }
+      }
+      generationsRef.current.set(next.turnIndex, next.generation)
+      identityRef.current = next
+    }
     switch (e.type) {
       case 'interactive.history':
         nextKeyRef.current = 0
@@ -96,6 +184,19 @@ export function useInteractiveSession(
         setError(null)
         setStreamingContent('')
         setIsStreaming(false)
+        setRecovering(false)
+        setNotices((e.data.notices ?? []).filter((notice, index, all) =>
+          all.findIndex((other) => sameNotice(notice, other)) === index))
+        break
+
+      case 'interactive.turn_restarted':
+        setStreamingContent('')
+        setIsStreaming(false)
+        setRecovering(true)
+        break
+
+      case 'interactive.context_notice':
+        setNotices((previous) => previous.some((notice) => sameNotice(notice, e.data)) ? previous : [...previous, e.data])
         break
 
       case 'interactive.message':
@@ -103,6 +204,7 @@ export function useInteractiveSession(
           // Replace streaming content with the complete message
           setStreamingContent('')
           setIsStreaming(false)
+          setRecovering(false)
         }
         setMessages((prev) => [
           ...prev,
@@ -120,6 +222,7 @@ export function useInteractiveSession(
         // history frame; the ended attempt's transcript must not carry over.
         if (e.data?.sessionKind === 'group_resolution') setMessages([])
         setIsActive(false)
+        setRecovering(false)
         setIsEnding(false)
         setIsAbandoning(false)
         setSessionKind(null)
@@ -130,6 +233,7 @@ export function useInteractiveSession(
 
       case 'interactive.error':
         setError(e.data.message)
+        setRecovering(false)
         setIsStreaming(false)
         setStreamingContent('')
         setIsEnding(false)
@@ -140,7 +244,7 @@ export function useInteractiveSession(
         // Ignore non-interactive events (instance state changes, etc.)
         break
     }
-  }, [assignKey])
+  }, [assignKey, instanceId])
 
   const { connected, send } = useInstanceWebSocket(instanceId, handleEvent)
   sendRef.current = send
@@ -171,6 +275,8 @@ export function useInteractiveSession(
   return {
     messages,
     streamingContent,
+    notices,
+    recovering,
     isStreaming,
     isActive,
     isEnding,

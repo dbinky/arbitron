@@ -38,7 +38,7 @@ export default function InteractivePanel({
             <button
               className={styles.abandonButton}
               onClick={session.abandonSession}
-              disabled={session.isAbandoning || session.isEnding || session.isStreaming || !session.connected}
+              disabled={session.isAbandoning || session.isEnding || session.isStreaming || session.recovering || !session.connected}
               title="Abandon the gather: merged changes are rolled back and the group continues on its failure path"
             >
               Abandon gather
@@ -47,7 +47,7 @@ export default function InteractivePanel({
           <button
             className={styles.endButton}
             onClick={session.endSession}
-            disabled={session.isEnding || session.isAbandoning || session.isStreaming || !session.connected}
+            disabled={session.isEnding || session.isAbandoning || session.isStreaming || session.recovering || !session.connected}
             title={session.isStreaming
               ? 'Wait for the assistant to finish responding'
               : isGroupResolution
@@ -62,6 +62,18 @@ export default function InteractivePanel({
       {/* Error banner */}
       {session.error && (
         <div className={styles.errorBanner}>{session.error}</div>
+      )}
+
+      {session.notices.map((notice) => (
+        <div className={styles.noticeBanner}
+          key={`${notice.invocationId}:${notice.requestId}:${notice.turnIndex}:${notice.generation}`}>
+          {notice.notice}
+        </div>
+      ))}
+      {session.recovering && (
+        <div className={styles.noticeBanner} role="status" aria-label="Session recovery">
+          Replaying interrupted response…
+        </div>
       )}
 
       {/* Messages area */}
@@ -97,7 +109,7 @@ export default function InteractivePanel({
       {/* Input */}
       <ChatInput
         onSend={session.sendMessage}
-        disabled={session.isStreaming || !session.connected}
+        disabled={session.isStreaming || session.recovering || !session.connected}
       />
     </div>
   )

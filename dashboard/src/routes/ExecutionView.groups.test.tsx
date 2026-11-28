@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { ExecutionContext, GraphState, GroupGraph, GroupPanel, GroupPanelTask, Instance, NodeExecution, WebSocketEvent } from '../api/types'
 import type { WorkflowDefinition } from '../graph/types'
+import identityFrames from '../api/fixtures/interactive-identity.json'
 
 const fitBoundsSpy = vi.hoisted(() => vi.fn(() => Promise.resolve(true)))
 
@@ -436,6 +437,64 @@ describe('ExecutionView — waiting, sessions and redaction', () => {
 })
 
 describe('ExecutionView — selected session owner is the control sink', () => {
+  it('isolates same-node new invocations root/child selection and group-resolution session recovery', async () => {
+    const root = identityFrames[0].data.instanceId!
+    const child = '44444444-4444-4444-8444-444444444444'
+    const nextInvocation = '55555555-5555-4555-8555-555555555555'
+    currentAggregate = aggregate({
+      rootInstanceId: root,
+      contexts: aggregate().contexts.map((c) => ({ ...c, instanceId: c.instanceId === 'root' ? root : c.instanceId,
+        parentInstanceId: c.parentInstanceId === 'root' ? root : c.parentInstanceId })),
+      groups: [panel({ instanceId: root, state: 'resolving_conflicts', gatherMode: 'results_and_files',
+        gather: { mode: 'results_and_files', state: 'resolving', mergeIndex: 0, tasks: [], attempts: [],
+          activeSession: { groupRunId: 'run-g', mergeIndex: 0, attempt: 1, instanceId: child, nodeId: 'g' } } })],
+    })
+    apiMock.instances.graphState.mockImplementation((id: string) => id === root ? Promise.resolve(currentAggregate) : notFound())
+    apiMock.instances.get.mockImplementation((id: string) => id === root || id === child
+      ? Promise.resolve({ ...rootInstance, id }) : notFound())
+    apiMock.instances.getTrace.mockImplementation((id: string) => id === root || id === child ? Promise.resolve([]) : notFound())
+    apiMock.instances.getVariables.mockImplementation((id: string) => id === root || id === child ? Promise.resolve({}) : notFound())
+    render(<MemoryRouter initialEntries={[`/instances/${root}`]}><Routes>
+      <Route path="/instances/:id" element={<ExecutionView />} />
+    </Routes></MemoryRouter>)
+    await screen.findByTestId('node-group:g:footer')
+    const routeSocket = sockets.find((s) => s.url.endsWith(`/${root}/ws`))!
+    const history = identityFrames.find((e) => e.type === 'interactive.history' && e.data.invocationId)!
+    const frame = (type: string, changes: Record<string, unknown> = {}): WebSocketEvent => {
+      const original = identityFrames.find((e) => e.type === type)!
+      return { ...original, data: { ...original.data, instanceId: child, nodeId: 'g', ...changes } }
+    }
+    act(() => routeSocket.emit({ ...history, data: { ...history.data, nodeId: 'g', notices: [],
+      messages: [{ role: 'assistant', content: 'root conversation' }] } }))
+    expect(await screen.findByText('root conversation')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('node-group:g:footer'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open resolution session' }))
+    const childSocket = sockets.find((s) => s.url.endsWith(`/${child}/ws`))!
+    const childHistory = { ...history, data: { ...history.data, nodeId: 'g', sessionKind: 'group_resolution',
+      generation: 8, notices: [], messages: [{ role: 'assistant', content: 'old child conversation' }] } }
+    act(() => { childSocket.open(); childSocket.emit(childHistory) })
+    expect(await screen.findByText('old child conversation')).toBeInTheDocument()
+    act(() => childSocket.emit({ ...childHistory, data: { ...childHistory.data, invocationId: nextInvocation,
+      generation: 1, messages: [{ role: 'assistant', content: 'new child conversation' }] } }))
+    act(() => {
+      childSocket.emit(frame('interactive.token', { generation: 99, token: 'obsolete invocation' }))
+      childSocket.emit(frame('interactive.token', { invocationId: nextInvocation, token: 'interrupted partial bytes' }))
+      childSocket.emit(frame('interactive.turn_restarted', { invocationId: nextInvocation, generation: 2 }))
+      childSocket.emit(frame('interactive.context_notice', { invocationId: nextInvocation, generation: 2 }))
+    })
+    expect(screen.queryByText(/obsolete invocation|interrupted partial bytes/)).toBeNull()
+    expect(screen.queryByText('old child conversation')).toBeNull()
+    expect(screen.queryByText('root conversation')).toBeNull()
+    expect(screen.getByText('new child conversation')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Session recovery' })).toHaveTextContent(/replaying/i)
+    expect(screen.getByText(identityFrames.find((e) => e.type === 'interactive.context_notice')!.data.notice!)).toBeInTheDocument()
+    act(() => childSocket.emit(frame('interactive.message', { invocationId: nextInvocation, generation: 2,
+      role: 'assistant', content: 'resolved on replacement runner' })))
+    expect(screen.getByText('resolved on replacement runner')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Session recovery' })).toBeNull()
+    expect(childSocket.sent).toEqual([])
+    expect(routeSocket.sent).toEqual([])
+  })
   it('does not carry conversation data into another owning instance when switching resolution sessions', async () => {
     const resolving = (owner: string) => panel({
       state: 'resolving_conflicts', gatherMode: 'results_and_files',

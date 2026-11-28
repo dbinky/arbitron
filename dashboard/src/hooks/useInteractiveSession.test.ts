@@ -2,6 +2,7 @@ import { renderHook, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useInteractiveSession } from './useInteractiveSession'
 import type { WebSocketEvent } from '../api/types'
+import identityFrames from '../api/fixtures/interactive-identity.json'
 
 // ---------------------------------------------------------------------------
 // Mock useInstanceWebSocket so tests control what events the hook receives
@@ -160,6 +161,80 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 // Happy path: initial state
 // ---------------------------------------------------------------------------
+
+describe('useInteractiveSession — modern turn recovery', () => {
+  const owner = identityFrames[0].data.instanceId!
+  const frame = (type: string, changes: Record<string, unknown> = {}): WebSocketEvent => {
+    const original = identityFrames.find((e) => e.type === type)!
+    return { ...original, data: { ...original.data, ...changes } }
+  }
+
+  it('receives a turn then replaces restarted partial output with the replayed response', () => {
+    const { result } = renderHook(() => useInteractiveSession(owner))
+    fireEvent(frame('interactive.history'))
+    const committed = result.current.messages
+    fireEvent(frame('interactive.token', { token: 'interrupted partial' }))
+    fireEvent(frame('interactive.turn_restarted', { generation: 2 }))
+    expect(result.current.streamingContent).toBe('')
+    expect(result.current.recovering).toBe(true)
+    expect(result.current.messages).toEqual(committed)
+    fireEvent(frame('interactive.token', { generation: 2, token: 'replayed response' }))
+    fireEvent(frame('interactive.message', { generation: 2, role: 'assistant', content: 'replayed response' }))
+    expect(result.current.messages[result.current.messages.length - 1]?.content).toBe('replayed response')
+    expect(result.current.streamingContent).toBe('')
+    expect(result.current.recovering).toBe(false)
+    expect(mockSend).not.toHaveBeenCalled()
+  })
+
+  it('ignores late tokens messages and ended events from a superseded generation', () => {
+    const { result, rerender } = renderHook(({ id }) => useInteractiveSession(id), { initialProps: { id: owner } })
+    fireEvent(frame('interactive.history'))
+    fireEvent(frame('interactive.turn_restarted', { generation: 3 }))
+    const messages = result.current.messages
+    for (const type of ['interactive.token', 'interactive.message', 'interactive.ended', 'interactive.error']) {
+      fireEvent(frame(type, { generation: 1 }))
+    }
+    // Once modern identity is established, legacy frames must not bypass it.
+    fireEvent({ ...identityFrames.find((e) => e.type === 'interactive.token' && !e.data.invocationId)! })
+    expect(result.current.streamingContent).toBe('')
+    expect(result.current.messages).toEqual(messages)
+    expect(result.current.error).toBeNull()
+    expect(result.current.isActive).toBe(true)
+    expect(result.current.recovering).toBe(true)
+    fireEvent(frame('interactive.token', { generation: 3, requestId: '66666666-6666-4666-8666-666666666666', token: 'foreign request' }))
+    expect(result.current.streamingContent).toBe('')
+    fireEvent(frame('interactive.token', { generation: 3, token: 'current' }))
+    expect(result.current.streamingContent).toBe('current')
+    // Generation scope belongs to a turn, not the whole session.
+    fireEvent(frame('interactive.message', { generation: 1, turnIndex: 3, role: 'user', content: 'next turn' }))
+    fireEvent(frame('interactive.token', { generation: 1, turnIndex: 3, token: 'new turn' }))
+    fireEvent(frame('interactive.token', { generation: 9, turnIndex: 2, token: 'obsolete turn' }))
+    expect(result.current.streamingContent).toBe('new turn')
+    rerender({ id: '44444444-4444-4444-8444-444444444444' })
+    expect(result.current.messages).toEqual([])
+    expect(result.current.streamingContent).toBe('')
+    expect(result.current.notices).toEqual([])
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.isActive).toBe(false)
+  })
+
+  it('reports malformed or mismatched session history without mixing transcripts', () => {
+    const { result } = renderHook(() => useInteractiveSession(owner))
+    fireEvent(frame('interactive.history'))
+    const messages = result.current.messages
+    fireEvent(frame('interactive.history', { generation: -1, messages: [{ role: 'assistant', content: 'malformed' }] }))
+    expect(result.current.error).toMatch(/history/i)
+    expect(result.current.messages).toEqual(messages)
+    fireEvent(frame('interactive.history'))
+    fireEvent({ ...frame('interactive.history'), instanceId: '44444444-4444-4444-8444-444444444444' })
+    expect(result.current.error).toMatch(/history/i)
+    expect(result.current.messages).toEqual(messages)
+    fireEvent(frame('interactive.history', { nodeId: 'foreign-node', messages: [{ role: 'assistant', content: 'foreign' }] }))
+    expect(result.current.messages).toEqual(messages)
+    expect(result.current.error).toMatch(/history/i)
+    expect(mockSend).not.toHaveBeenCalled()
+  })
+})
 
 describe('useInteractiveSession — initial state', () => {
   it('starts with empty messages and inactive session', () => {
