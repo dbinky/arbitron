@@ -106,6 +106,33 @@ WHERE j.operation_id='probe/confirm'`).Scan(&state, &result, &outcome, &ended, &
 				assert.Equal(t, result, snapshotResult)
 				assert.Zero(t, open)
 				assert.Zero(t, held)
+
+				// Task 5's final sink requires usable capacity, not just a
+				// released probe row: ordinary routed work must run next.
+				next, _, err := ds.eng.Trigger(ctx, "rr-block", nil, "normal")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = ds.eng.Cancel(ctx, next) })
+				p3RequireCompleted(t, ds, next, 30*time.Second)
+				execs, err := ds.nodeExecRepo.ListByInstance(ctx, next)
+				require.NoError(t, err)
+				require.Len(t, execs, 1)
+				assert.Equal(t, map[string]any{"response": "OK"}, execs[0].Output)
+				nextJobs := rwJobs(t, ds.db, next)
+				require.Len(t, nextJobs, 1)
+				assert.Equal(t, "ask", nextJobs[0].NodeID)
+				assert.Equal(t, "chat", nextJobs[0].Op)
+				assert.Equal(t, "completed", nextJobs[0].State)
+				assert.Equal(t, string(runner.BuiltInRunnerID), nextJobs[0].RunnerID)
+				assert.Equal(t, string(rwAnthropic), nextJobs[0].SourceID)
+				assert.Equal(t, "node", nextJobs[0].OperationID)
+				assert.Equal(t, []string{execs[0].ID.String()}, rrStrings(t, ds,
+					`SELECT execution_id FROM step_commits WHERE run_id = ? AND invocation_id = ?`, next.String(), nextJobs[0].InvocationID))
+				argv, err = os.ReadFile(filepath.Join(fake, "probe-native.log"))
+				require.NoError(t, err)
+				assert.Equal(t, 2, strings.Count(string(argv), "\n"), "probe plus actual ordinary execution")
+				jobs, err = ds.runners.ledger.ListActive(ctx)
+				require.NoError(t, err)
+				assert.Empty(t, jobs, "ordinary work also releases the sole slot")
 			}
 		})
 	}
