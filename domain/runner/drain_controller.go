@@ -148,8 +148,8 @@ func (c *DrainController) Step(ctx context.Context, id RunnerID) (DrainProgress,
 
 // Progress reports the runner's drain state without moving anything.
 func (c *DrainController) Progress(ctx context.Context, id RunnerID) (DrainProgress, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// Progress reads durable state, not the pass's in-memory bookkeeping.
+	// Keep it observable while Step waits for a target's transfer receipt.
 	return c.progress(ctx, id)
 }
 
