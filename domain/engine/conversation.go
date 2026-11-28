@@ -458,7 +458,10 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 		return err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))
-	defer func() { h.finishIntent(ctx, intent.ID, retErr) }()
+	defer func() {
+		h.finishIntent(ctx, intent.ID, retErr)
+		retErr = acceptedTurnError(ctx, retErr)
+	}()
 
 	// 4. Append user message (in memory only -- not persisted until LLM succeeds).
 	messages = append(messages, map[string]any{
@@ -617,7 +620,10 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 		return nil, err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))
-	defer func() { h.finishIntent(ctx, intent.ID, retErr) }()
+	defer func() {
+		h.finishIntent(ctx, intent.ID, retErr)
+		retErr = acceptedTurnError(ctx, retErr)
+	}()
 
 	if h.sessions != nil {
 		ctx = withTurnCheckpointPlan(ctx, h.turnPlan(provider.ResolvedBinding{}, intent, hold, "", group, intent.Kind))
@@ -647,7 +653,7 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 // AbandonSession closes a group resolution session with durable abandon intent.
 // It shares EndSession's authorization/state gate and turn guard. The completer
 // wakes the parent, whose gatherer rolls back and routes failure on re-entry.
-func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uuid.UUID) error {
+func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uuid.UUID) (retErr error) {
 	inst, nodeID, _, group, err := h.loadAndValidate(ctx, instanceID)
 	if err != nil {
 		return err
@@ -678,6 +684,7 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 		return err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))
+	defer func() { retErr = acceptedTurnError(ctx, retErr) }()
 	if h.sessions != nil {
 		ctx = withTurnCheckpointPlan(ctx, h.turnPlan(provider.ResolvedBinding{}, intent, hold, "", group, intent.Kind))
 	}

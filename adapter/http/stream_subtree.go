@@ -256,12 +256,12 @@ func (h *StreamHandler) handleSubtreeInbound(ctx context.Context, conn *websocke
 	}
 	target, err := uuid.Parse(msg.InstanceID)
 	if err != nil {
-		h.writeInteractiveError(ctx, conn, writeMu, "instanceId is required on a subtree stream", &rootID)
+		h.writeInteractiveError(ctx, conn, writeMu, "instanceId is required on a subtree stream", &rootID, nil)
 		return
 	}
 	if !h.subtreeTargetAllowed(ctx, rootID, target) {
 		// Outside the subtree, unviewable and unknown all read the same.
-		h.writeInteractiveError(ctx, conn, writeMu, "Session not found", &target)
+		h.writeInteractiveError(ctx, conn, writeMu, "Session not found", &target, nil)
 		return
 	}
 	h.routeInteractive(ctx, conn, writeMu, target, msg, &target)

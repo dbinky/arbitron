@@ -29,10 +29,7 @@ func PublishContextNotice(bus EventBus, turn InteractiveTurnIdentity, notice str
 // publishTurnEvent uses the held generation, including a generation adopted
 // during recovery, rather than the identity captured at acceptance.
 func publishTurnEvent(ctx context.Context, bus EventBus, runID uuid.UUID, kind string, data map[string]any) {
-	turn, _ := TurnIdentityFromContext(ctx)
-	if lease, ok := TurnLeaseFromContext(ctx); ok {
-		turn.Generation = lease.Generation
-	}
+	turn := turnIdentityWithLease(ctx)
 	if turn.Validate() == nil {
 		publishSessionEvent(bus, turn, kind, data)
 		return

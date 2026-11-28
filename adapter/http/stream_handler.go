@@ -28,11 +28,13 @@ type inboundMessage struct {
 }
 
 // interactiveErrorEvent is sent back to the client when an interactive
-// operation fails. SourceInstanceID is set only on subtree streams.
+// operation fails. Accepted failures carry the exact turn identity;
+// SourceInstanceID is set only on subtree streams.
 type interactiveErrorEvent struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	Data      struct {
+		*engine.InteractiveTurnIdentity
 		Message string `json:"message"`
 	} `json:"data"`
 	SourceInstanceID *uuid.UUID `json:"sourceInstanceId,omitempty"`
@@ -235,7 +237,7 @@ func (h *StreamHandler) handleInteractiveInbound(ctx context.Context, conn *webs
 }
 
 // routeInteractive dispatches a control to the named session. A non-nil source
-// stamps subtree error frames; per-instance mode preserves its wire shape.
+// stamps subtree error frames; accepted failures also carry the turn identity.
 func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, instanceID uuid.UUID, msg inboundMessage, source *uuid.UUID) {
 	if h.conversationHandler == nil {
 		// No conversation handler wired — ignore interactive messages.
@@ -281,18 +283,24 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "error", handlerErr)
 		}
 
-		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, source)
+		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, source, handlerErr)
 	}
 }
 
-// writeInteractiveError sends an interactive.error frame under writeMu.
-func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg string, source *uuid.UUID) {
+// writeInteractiveError sends a sanitized interactive.error frame under writeMu.
+// The cause supplies only the accepted identity, never client-visible error text.
+func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg string, source *uuid.UUID, cause error) {
 	errEvt := interactiveErrorEvent{
 		Type:             engine.EventTypeInteractiveError,
 		Timestamp:        time.Now().UTC(),
 		SourceInstanceID: source,
 	}
 	errEvt.Data.Message = clientMsg
+	var turnErr *engine.InteractiveTurnError
+	if errors.As(cause, &turnErr) {
+		turn := turnErr.TurnIdentity()
+		errEvt.Data.InteractiveTurnIdentity = &turn
+	}
 	errData, err := json.Marshal(errEvt)
 	if err != nil {
 		slog.Error("stream: failed to marshal interactive.error", "error", err)

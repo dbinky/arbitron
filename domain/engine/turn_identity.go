@@ -73,6 +73,15 @@ func TurnIdentityFromContext(ctx context.Context) (InteractiveTurnIdentity, bool
 	return t, ok
 }
 
+// turnIdentityWithLease reflects generation changes adopted during recovery.
+func turnIdentityWithLease(ctx context.Context) InteractiveTurnIdentity {
+	turn, _ := TurnIdentityFromContext(ctx)
+	if lease, ok := TurnLeaseFromContext(ctx); ok {
+		turn.Generation = lease.Generation
+	}
+	return turn
+}
+
 // CommittedTurnIdentity reads the identity the turn commit wrote into conv.
 // It accepts the in-memory struct or its decoded JSON map; incomplete or
 // malformed values report false.
