@@ -104,6 +104,12 @@ func (h *Hub) record(ctx context.Context, kind string, id RunnerID, src SourceID
 	h.events.Record(ctx, PoolEvent{ID: uuid.New(), At: h.now(), Kind: kind, RunnerID: id, SourceID: src, Cause: cause, Detail: detail})
 }
 
+// Connected reports whether id has a live session on this hub.
+func (h *Hub) Connected(id RunnerID) bool { return h.session(id) != nil }
+
+// Revoked reports whether id's key was revoked.
+func (h *Hub) Revoked(id RunnerID) bool { return h.isRevoked(id) }
+
 func (h *Hub) isRevoked(id RunnerID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

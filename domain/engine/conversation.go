@@ -262,7 +262,8 @@ func (h *conversationHandler) finishIntent(ctx context.Context, id uuid.UUID, op
 	if h.sessions != nil || h.intents == nil || id == uuid.Nil {
 		return
 	}
-	if opErr != nil && (ctx.Err() != nil || recoverableTurnError(opErr)) {
+	_, resumed := resumedTurnFrom(ctx)
+	if opErr != nil && (resumed || ctx.Err() != nil || recoverableTurnError(opErr)) {
 		return
 	}
 	_ = h.intents.Complete(context.WithoutCancel(ctx), id)
@@ -395,9 +396,14 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 	// 3. Parse conversation history.
 	messages := parseConversation(nodeExec.LLMConversation)
 	bus := conversationEvents(h.eventBus, nodeExec.LLMConversation, nodeID)
-	inv, err := h.invocations.Begin(ctx, instanceID, nodeID)
-	if err != nil {
-		return fmt.Errorf("conversation: begin invocation: %w", err)
+	var inv Invocation
+	if r, ok := resumedTurnFrom(ctx); ok {
+		inv.ID = r.intent.InvocationID
+	} else {
+		inv, err = h.invocations.Begin(ctx, instanceID, nodeID)
+		if err != nil {
+			return fmt.Errorf("conversation: begin invocation: %w", err)
+		}
 	}
 	userTurns := 0
 	for _, m := range messages {
@@ -411,13 +417,24 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 			opID = resolutionOperationID(gid.GroupRunID, gid.MergeIndex, gid.Attempt) + "/" + opID
 		}
 	}
+	if r, ok := resumedTurnFrom(ctx); ok {
+		opID = r.intent.OperationID
+	}
 	ctx = ContextWithStepIdentity(ctx, StepIdentity{RunID: instanceID, NodeID: nodeID, InvocationID: inv.ID, OperationID: opID, Kind: OperationTurn, Attempt: 1})
 
 	sink := NewPlacementSink()
 	ctx = ContextWithPlacementSink(ctx, sink)
 
 	// Resolve and persist before acknowledging the message or dispatching.
-	binding, err := h.resolver.Resolve(ctx, nodeConfig.ModelProfile)
+	var binding provider.ResolvedBinding
+	if r, ok := resumedTurnFrom(ctx); ok {
+		if h.bindings == nil {
+			return fmt.Errorf("conversation: restore turn binding: %w: no restorer", ErrTurnBindingChanged)
+		}
+		binding, err = h.bindings.RestoreTurnBinding(ctx, r.intent.Binding)
+	} else {
+		binding, err = h.resolver.Resolve(ctx, nodeConfig.ModelProfile)
+	}
 	if err != nil {
 		return fmt.Errorf("conversation: resolve profile: %w", err)
 	}
@@ -436,7 +453,8 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 	}
 	intent := newTurnIntent(ctx, hold.Lease(), instanceID, nodeID, TurnIntentMessage, opID, userTurns+1, nodeExec)
 	intent.Message, intent.Binding, intent.Model, intent.Tools = content, accepted, binding.Model, binding.AllowedTools
-	if err := h.persistIntent(ctx, intent); err != nil {
+	intent, err = h.resumeOrPersist(ctx, intent)
+	if err != nil {
 		return err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))
@@ -594,8 +612,8 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 		ctx = ContextWithStepIdentity(ctx, StepIdentity{RunID: instanceID, NodeID: nodeID, InvocationID: inv.ID, OperationID: "end", Kind: OperationTurn, Attempt: 1})
 	}
 	turns := userTurnCount(parseConversation(nodeExec.LLMConversation))
-	intent := newTurnIntent(ctx, hold.Lease(), instanceID, nodeID, TurnIntentEnd, turnOperationID(turns), turns, nodeExec)
-	if err := h.persistIntent(ctx, intent); err != nil {
+	intent, err := h.resumeOrPersist(ctx, newTurnIntent(ctx, hold.Lease(), instanceID, nodeID, TurnIntentEnd, turnOperationID(turns), turns, nodeExec))
+	if err != nil {
 		return nil, err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))
@@ -655,8 +673,8 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 		group.exec = &exec
 	}
 	turns := userTurnCount(parseConversation(group.exec.LLMConversation))
-	intent := newTurnIntent(ctx, hold.Lease(), instanceID, nodeID, TurnIntentAbandon, turnOperationID(turns), turns, group.exec)
-	if err := h.persistIntent(ctx, intent); err != nil {
+	intent, err := h.resumeOrPersist(ctx, newTurnIntent(ctx, hold.Lease(), instanceID, nodeID, TurnIntentAbandon, turnOperationID(turns), turns, group.exec))
+	if err != nil {
 		return err
 	}
 	ctx = ContextWithTurnIdentity(ctx, TurnIdentityFromIntent(intent))

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/engine"
@@ -56,6 +57,8 @@ type EventRecorder struct {
 	bus       engine.EventBus
 	retention int
 	now       func() time.Time
+	lmu       sync.RWMutex
+	listeners []func(context.Context, PoolEvent)
 }
 
 // NewEventRecorder builds a recorder. log and bus are required; retention must
@@ -76,6 +79,14 @@ func NewEventRecorder(log EventLog, bus engine.EventBus, retention int, now func
 // Bus returns the bus events are published on.
 func (r *EventRecorder) Bus() engine.EventBus { return r.bus }
 
+// AddListener registers an observer invoked after persistence and publication.
+// Listeners must enqueue work and return, rather than execute recovery inline.
+func (r *EventRecorder) AddListener(fn func(context.Context, PoolEvent)) {
+	r.lmu.Lock()
+	defer r.lmu.Unlock()
+	r.listeners = append(r.listeners, fn)
+}
+
 // Record persists and publishes ev. Persistence errors are logged, never
 // returned: an event-log failure must not fail a step or an operator action.
 func (r *EventRecorder) Record(ctx context.Context, ev PoolEvent) {
@@ -95,4 +106,10 @@ func (r *EventRecorder) Record(ctx context.Context, ev PoolEvent) {
 		scope = *ev.RunID
 	}
 	r.bus.Publish(scope, engine.Event{Type: ev.Kind, Timestamp: ev.At, Data: NewPoolEventView(ev)})
+	r.lmu.RLock()
+	listeners := append([]func(context.Context, PoolEvent){}, r.listeners...)
+	r.lmu.RUnlock()
+	for _, fn := range listeners {
+		fn(ctx, ev)
+	}
 }

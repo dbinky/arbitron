@@ -100,8 +100,10 @@ func TurnLeaseFromContext(ctx context.Context) (TurnLease, bool) {
 	if h, ok := ctx.Value(turnLeaseCtxKey{}).(*turnLeaseHold); ok {
 		return h.Lease(), true
 	}
-	l, ok := ctx.Value(turnLeaseCtxKey{}).(TurnLease)
-	return l, ok
+	if l, ok := ctx.Value(turnLeaseCtxKey{}).(TurnLease); ok {
+		return l, true
+	}
+	return recoveredTurnLeaseFrom(ctx)
 }
 
 // memoryTurnLeaseStore reproduces the pre-Phase-4 in-process guard. Leases
@@ -203,9 +205,15 @@ func holdTurnLease(ctx context.Context, store TurnLeaseStore, key string, ttl ti
 	if store == nil {
 		return ctx, localTurnHold(key, func() {}), nil
 	}
-	l, err := store.Acquire(ctx, key, ttl)
-	if err != nil {
-		return ctx, nil, err
+	l, recovered := recoveredTurnLeaseFrom(ctx)
+	if recovered && l.Key == key {
+		ctx = context.WithValue(ctx, recoveredLeaseKey{}, nil)
+	} else {
+		var err error
+		l, err = store.Acquire(ctx, key, ttl)
+		if err != nil {
+			return ctx, nil, err
+		}
 	}
 	turnCtx, cancel := context.WithCancelCause(ctx)
 	h := &turnLeaseHold{store: store, ttl: ttl, cancel: cancel, stop: make(chan struct{}), done: make(chan struct{}), lease: l}

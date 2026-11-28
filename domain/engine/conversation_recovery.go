@@ -39,6 +39,16 @@ func (run *turnRun) identity(ctx context.Context) InteractiveTurnIdentity {
 // The mover reuses the held token; capacity and budget waits leave the intent
 // pending for the recovery worker.
 func (h *conversationHandler) runTurnWithRecovery(ctx context.Context, run *turnRun) (string, string, error) {
+	if r, ok := resumedTurnFrom(ctx); ok && r.adopted != nil {
+		if sink, ok := StepCompletionSinkFromContext(ctx); ok {
+			for _, c := range r.adopted.Completions {
+				if err := sink.Record(c); err != nil {
+					return "", "", err
+				}
+			}
+		}
+		return r.adopted.Response, r.adopted.SessionID, nil
+	}
 	moves, fellBack := 0, false
 	for {
 		turn := run.identity(ctx)
