@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // PinnedSessions counts interactive sessions pinned to a runner (Phase 3:
@@ -61,6 +62,9 @@ type DrainController struct {
 	d       DrainDeps
 	mu      sync.Mutex // serialises passes
 	drained map[RunnerID]bool
+
+	progressMu sync.RWMutex // does not block reads during transfers
+	inFlight   map[RunnerID]bool
 }
 
 func NewDrainController(d DrainDeps) (*DrainController, error) {
@@ -89,7 +93,7 @@ func NewDrainController(d DrainDeps) (*DrainController, error) {
 	if d.Interval <= 0 {
 		d.Interval = 30 * time.Second
 	}
-	return &DrainController{d: d, drained: map[RunnerID]bool{}}, nil
+	return &DrainController{d: d, drained: map[RunnerID]bool{}, inFlight: map[RunnerID]bool{}}, nil
 }
 
 // Begin starts a fresh drain record for id (Service.Drain calls it after SetDraining).
@@ -111,6 +115,14 @@ func (c *DrainController) Step(ctx context.Context, id RunnerID) (DrainProgress,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.progressMu.Lock()
+	c.inFlight[id] = true
+	c.progressMu.Unlock()
+	defer func() {
+		c.progressMu.Lock()
+		delete(c.inFlight, id)
+		c.progressMu.Unlock()
+	}()
 	active, err := c.d.Ledger.ListActiveByRunner(ctx, id)
 	if err != nil {
 		return DrainProgress{}, err
@@ -148,9 +160,16 @@ func (c *DrainController) Step(ctx context.Context, id RunnerID) (DrainProgress,
 
 // Progress reports the runner's drain state without moving anything.
 func (c *DrainController) Progress(ctx context.Context, id RunnerID) (DrainProgress, error) {
-	// Progress reads durable state, not the pass's in-memory bookkeeping.
-	// Keep it observable while Step waits for a target's transfer receipt.
-	return c.progress(ctx, id)
+	// Keep durable progress observable during a transfer, but don't expose
+	// completion while the pass is still recording its announcement.
+	p, err := c.progress(ctx, id)
+	if err != nil {
+		return DrainProgress{}, err
+	}
+	c.progressMu.RLock()
+	p.Complete = p.Complete && !c.inFlight[id]
+	c.progressMu.RUnlock()
+	return p, nil
 }
 
 // Tick retries deferred workspace removals and runs a pass for every draining runner.
