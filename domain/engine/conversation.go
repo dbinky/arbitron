@@ -767,11 +767,7 @@ func (h *conversationHandler) completeSession(
 		r := reason
 		h.recordInteractiveIntervention(ctx, inst, instance.ActionInteractiveEnded, &r)
 	}
-	h.eventBus.Publish(instanceID, Event{
-		Type:      EventTypeInteractiveEnded,
-		Timestamp: time.Now(),
-		Data:      endedData,
-	})
+	publishTurnEvent(ctx, h.eventBus, instanceID, EventTypeInteractiveEnded, endedData)
 
 	// 4. The session is over: drop the run's cached pins (reloaded on demand).
 	if h.pinRelease != nil {
@@ -827,11 +823,7 @@ func (h *conversationHandler) completeGroupSession(
 		r := reason
 		h.recordInteractiveIntervention(ctx, inst, instance.ActionInteractiveEnded, &r)
 	}
-	conversationEvents(h.eventBus, exec.LLMConversation, nodeID).Publish(instanceID, Event{
-		Type:      EventTypeInteractiveEnded,
-		Timestamp: time.Now(),
-		Data:      endedData,
-	})
+	publishTurnEvent(ctx, conversationEvents(h.eventBus, exec.LLMConversation, nodeID), instanceID, EventTypeInteractiveEnded, endedData)
 	return nil
 }
 
