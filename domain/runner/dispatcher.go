@@ -25,6 +25,9 @@ type StepJob struct {
 	Process      *engine.ProcessSpec
 	Confirmation *ConfirmationRequest // OpConfirm
 	Session      *SessionOp           // OpSessionImport
+	// Resource names a separately owned workspace; nil means the run workspace.
+	// ExecRequirements.RunID remains the parent run for authorization and audit.
+	Resource *ResourceDescriptor
 }
 
 // Assignment is a reserved, fenced job handed to a StepRunner.

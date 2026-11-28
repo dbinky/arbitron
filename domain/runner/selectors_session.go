@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/arbitron/arbitron/domain/engine"
@@ -49,7 +51,21 @@ func (p *sessionRoutedStream) StreamChat(ctx context.Context, req engine.ChatReq
 		return nil, err
 	}
 	r := req
-	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r})
+	job := StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r}
+	if si, ok := engine.StepIdentityFromContext(ctx); ok && strings.HasPrefix(si.OperationID, "resolution/") {
+		res, ok := engine.ResolutionResourceFromContext(ctx)
+		if !ok {
+			return nil, engine.ErrMissingResolutionResource
+		}
+		if err := res.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrMissingResourceDescriptor, err)
+		}
+		job.Resource = ResolutionDescriptor(res)
+		if err := job.Resource.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	out, err := p.d.Dispatch(ctx, er, job)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +86,29 @@ func sessionStreamRequirements(ctx context.Context, pins SessionPins, b provider
 		return er, engine.ErrMissingStepIdentity
 	}
 	if strings.HasPrefix(si.OperationID, "resolution/") {
-		er.Affinity = AffinityBuiltIn // staging-resource pinning: P4 T11
+		res, ok := engine.ResolutionResourceFromContext(ctx)
+		if !ok {
+			return er, engine.ErrMissingResolutionResource
+		}
+		want := fmt.Sprintf("resolution/%s:%d:%d", res.Identity.GroupRunID, res.Identity.MergeIndex, res.Identity.Attempt)
+		if si.OperationID != want && !strings.HasPrefix(si.OperationID, want+"/") {
+			return er, fmt.Errorf("%w: resource belongs to another resolution session", ErrMissingResourceDescriptor)
+		}
+		if filepath.Clean(req.WorkDir) != res.WorkDir {
+			return er, fmt.Errorf("%w: turn work dir %q is not the resource work dir", ErrMissingResourceDescriptor, req.WorkDir)
+		}
+		rp, ok := pins.(ResolutionPins)
+		if !ok {
+			return er, errors.New("route resolution turn: session pins cannot read by invocation")
+		}
+		pin, found, err := rp.PinForResolution(ctx, si.InvocationID, res.Identity)
+		if err != nil {
+			return er, fmt.Errorf("route resolution turn: %w", err)
+		}
+		er.Affinity = AffinitySession
+		if found {
+			er.PinnedRunner = pin
+		}
 		return er, nil
 	}
 	pin, found, err := pins.PinFor(ctx, si.RunID, si.NodeID)
