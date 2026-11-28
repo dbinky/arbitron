@@ -41,6 +41,10 @@ type Config struct {
 	Confirmations runner.ConfirmationExecutor
 	LunaRoute     *LunaRoute // nil: no LunaRoute on this runner
 	Workspace     *WorkspaceJobs
+	Streams       engine.InteractiveStreamSelector
+	Sessions      *runner.SessionPortabilityRegistry
+	Syncer        SessionSyncer
+	Transfer      SessionTransfer
 }
 
 // Executor implements runneragent.JobExecutor.
@@ -73,6 +77,12 @@ func New(sel engine.ChatProviderSelector, cfg Config) (*Executor, error) {
 
 // Supports reports whether this runner can run d.
 func (e *Executor) Supports(d runneragent.Dispatch) (bool, string) {
+	if isSessionOp(d.Op) {
+		return e.supportsSessionOp(d)
+	}
+	if isSessionStream(d) {
+		return e.supportsSessionStream(d)
+	}
 	if d.Op == runneragent.OpProcess || d.Op == runneragent.OpAgent {
 		if e.cfg.Workspace == nil {
 			return false, "workspace jobs are not supported by this runner"
@@ -99,6 +109,10 @@ func (e *Executor) Supports(d runneragent.Dispatch) (bool, string) {
 	default:
 		return false, fmt.Sprintf("credential kind %q cannot run on this runner", d.Chat.CredentialKind)
 	}
+	return e.supportsAdvertisedChat(d)
+}
+
+func (e *Executor) supportsAdvertisedChat(d runneragent.Dispatch) (bool, string) {
 	if e.cfg.Advertised != nil {
 		kind := runner.CredentialKind(d.Chat.CredentialKind)
 		ref := ""
@@ -127,6 +141,12 @@ func (e *Executor) Execute(ctx context.Context, d runneragent.Dispatch, emit run
 	}
 	if ok, reason := e.Supports(d); !ok {
 		return failure(runner.SourceOutcome{Class: runner.OutcomeOther}, reason)
+	}
+	if isSessionOp(d.Op) {
+		return e.sessionOp(ctx, d)
+	}
+	if isSessionStream(d) {
+		return e.sessionStream(ctx, d, emit)
 	}
 	if d.Op == runneragent.OpConfirm {
 		return e.confirm(ctx, d)

@@ -235,6 +235,9 @@ func validTransferScope(scope TransferScope) bool {
 	case TransferPull, TransferPush:
 		ref, err := ParseCheckpointRef(scope.BaseRef)
 		return err == nil && ref.RunID == scope.RunID && ref.Version > 0 && scope.BundleHash == "" && scope.Resource.Key == "run:"+scope.RunID.String()
+	case TransferSessionData:
+		// Session bundles require an exact job and live claim, without a base or bundle pin.
+		return f.JobID != uuid.Nil && scope.BaseRef == "" && scope.BundleHash == ""
 	case TransferBundle:
 		hash, err := hex.DecodeString(scope.BundleHash)
 		return scope.BaseRef == "" && err == nil && len(hash) == sha256.Size && scope.BundleHash == strings.ToLower(scope.BundleHash)

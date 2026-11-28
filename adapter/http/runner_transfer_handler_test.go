@@ -119,6 +119,7 @@ func newTransferFixture(t *testing.T, mutate ...func(*TransferHandlerDeps)) *tra
 	status.AttachBus(f.bus) // the real projector publishes moving_workspace progress on this bus
 	wsSync := runner.NewWorkspaceSync(runner.SyncDeps{
 		Checkpoints: f.store, Homes: f.homes, Leases: f.leases, Ledger: f.ledger, Tokens: f.tokens,
+		Local:  checkpoint.NewLocalStore(filepath.Join(t.TempDir(), "local")),
 		Events: runner.NewEventRecorder(adaptsqlite.NewPoolEventRepo(db), f.bus, 100, time.Now),
 		Status: status, Clock: time.Now,
 	})

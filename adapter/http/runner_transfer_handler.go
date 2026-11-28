@@ -70,6 +70,7 @@ type TransferHandlerDeps struct {
 	Checkpoints      runner.CheckpointStore
 	Sync             WorkspaceTransfers
 	Bundles          BundleReader
+	Sessions         SessionBlobStore
 	StagingDir       string
 	PartBytes        int64
 	StagingRetention time.Duration
@@ -111,6 +112,8 @@ func (h *RunnerTransferHandler) Routes(r chi.Router) {
 	r.Put("/push/{part}", h.putPart)
 	r.Post("/push/commit", h.commit)
 	r.Get("/bundles/{hash}", h.bundle)
+	r.Put("/sessions/{jobId}", h.putSession)
+	r.Get("/sessions/{jobId}", h.getSession)
 }
 
 func runnerKeyFromRequest(r *http.Request) (string, bool) {
