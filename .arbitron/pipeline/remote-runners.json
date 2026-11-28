@@ -258,6 +258,19 @@
       "finished_at": "2026-11-26T03:04:20Z",
       "instance_id": "e0065324-0718-4856-b6c8-432facf74e0e",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 3 Task 11 (final verification gate) blocked: existing verification failures plus missing session recovery/resource producers, and the pass found no remaining step that could proceed on its own; 20 tasks remaining.",
+        "baseline_path": ".arbitron/pipeline/remote-runners.baseline.json"
+      },
+      "commit": "466f7b470f9df070d3c3afb2ce9d9f5ce335211b",
+      "finished_at": "2026-11-28T22:17:06Z",
+      "instance_id": "9028c97b-5eaa-49dc-92cf-cf7ee5850d1f",
+      "workflow": "implement"
     }
   ]
 }
