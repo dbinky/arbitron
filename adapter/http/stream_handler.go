@@ -358,6 +358,15 @@ func (h *StreamHandler) interactiveHistoryEvent(ctx context.Context, inst *insta
 	}
 
 	data := map[string]any{"nodeId": nodeID, "messages": messages}
+	if notices := contextNotices(inst.ID, nodeID, nodeExec.SessionMoves); len(notices) > 0 {
+		data["notices"] = notices
+	}
+	// Legacy sessions have no committed identity; never infer it from frames.
+	if turn, ok := engine.CommittedTurnIdentity(nodeExec.LLMConversation); ok {
+		data["invocationId"], data["requestId"] = turn.InvocationID.String(), turn.RequestID.String()
+		generation := max(turn.Generation, nodeExec.SessionGeneration)
+		data["turnIndex"], data["generation"] = turn.TurnIndex, generation
+	}
 	if !interactive {
 		data["sessionKind"] = engine.ConversationKindGroupResolution
 		data["groupRunId"] = nodeExec.LLMConversation[engine.ConversationKeyGroupRunID]

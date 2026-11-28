@@ -187,8 +187,14 @@ FROM node_executions WHERE instance_id = ?`, uuidToString(instanceID))
 	}
 	rows.Close()
 
-	mrows, err := r.db.QueryContext(ctx, `SELECT id, run_id, invocation_id, node_id, from_runner, to_runner, reason, lossy, notice, generation, at
-FROM session_moves WHERE run_id = ? AND state = 'committed' ORDER BY at, generation`, uuidToString(instanceID))
+	// A durable move retains its accepted intent even after completion. Read
+	// that exact request, not the newest turn of the session; legacy moves
+	// without an intent still contribute their existing history.
+	mrows, err := r.db.QueryContext(ctx, `SELECT m.id, m.run_id, m.invocation_id, m.node_id, m.from_runner, m.to_runner, m.reason, m.lossy, m.notice, m.generation, m.at,
+i.request_id, i.turn_index
+FROM session_moves m LEFT JOIN turn_intents i ON i.id = m.intent_id
+AND i.run_id = m.run_id AND i.invocation_id = m.invocation_id AND i.node_id = m.node_id
+WHERE m.run_id = ? AND m.state = 'committed' ORDER BY m.at, m.generation`, uuidToString(instanceID))
 	if err != nil {
 		return fmt.Errorf("reading session moves: %w", err)
 	}
@@ -198,8 +204,17 @@ FROM session_moves WHERE run_id = ? AND state = 'committed' ORDER BY at, generat
 		var m instance.SessionMoveRecord
 		var lossy int
 		var atMs int64
-		if err := mrows.Scan(&idStr, &runStr, &invStr, &m.NodeID, &m.FromRunner, &m.ToRunner, &m.Reason, &lossy, &m.Notice, &m.Generation, &atMs); err != nil {
+		var requestID sql.NullString
+		var turnIndex sql.NullInt64
+		if err := mrows.Scan(&idStr, &runStr, &invStr, &m.NodeID, &m.FromRunner, &m.ToRunner, &m.Reason, &lossy, &m.Notice, &m.Generation, &atMs, &requestID, &turnIndex); err != nil {
 			return fmt.Errorf("scanning session move: %w", err)
+		}
+		if requestID.Valid {
+			m.RequestID, err = parseUUID(requestID.String)
+			if err != nil {
+				return err
+			}
+			m.TurnIndex = int(turnIndex.Int64)
 		}
 		if m.ID, err = parseUUID(idStr); err != nil {
 			return err
