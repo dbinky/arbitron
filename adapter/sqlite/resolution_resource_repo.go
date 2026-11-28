@@ -42,6 +42,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
 	if err != nil {
 		return err
 	}
+	if !got.Identity.Open {
+		return fmt.Errorf("resolution resource %s: %w", res.ID, runner.ErrResolutionClosed)
+	}
 	want := res
 	want.Identity.Open = true
 	if got != want {
@@ -51,10 +54,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
 }
 
 func (r *ResolutionResourceRepo) GetResolution(ctx context.Context, id uuid.UUID) (engine.ResolutionResource, error) {
-	var gid, task, src, work string
+	var gid, task, src, work, state string
 	var merge, attempt int
-	err := r.db.QueryRowContext(ctx, `SELECT group_run_id, merge_index, attempt, task_key, source_dir, work_dir
-FROM resolution_resources WHERE id = ?`, uuidToString(id)).Scan(&gid, &merge, &attempt, &task, &src, &work)
+	err := r.db.QueryRowContext(ctx, `SELECT group_run_id, merge_index, attempt, task_key, source_dir, work_dir, state
+FROM resolution_resources WHERE id = ?`, uuidToString(id)).Scan(&gid, &merge, &attempt, &task, &src, &work, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return engine.ResolutionResource{}, fmt.Errorf("resolution resource %s: %w", id, instance.ErrNotFound)
 	}
@@ -65,7 +68,7 @@ FROM resolution_resources WHERE id = ?`, uuidToString(id)).Scan(&gid, &merge, &a
 	if err != nil {
 		return engine.ResolutionResource{}, err
 	}
-	return engine.ResolutionResource{ID: id, SourceDir: src, WorkDir: work, Identity: engine.GroupResolutionIdentity{GroupRunID: groupRun, MergeIndex: merge, Attempt: attempt, TaskKey: task, Open: true}}, nil
+	return engine.ResolutionResource{ID: id, SourceDir: src, WorkDir: work, Identity: engine.GroupResolutionIdentity{GroupRunID: groupRun, MergeIndex: merge, Attempt: attempt, TaskKey: task, Open: state == "open"}}, nil
 }
 
 func (r *ResolutionResourceRepo) MarkMaterialized(ctx context.Context, id uuid.UUID, c engine.WorkspaceCompletion) error {

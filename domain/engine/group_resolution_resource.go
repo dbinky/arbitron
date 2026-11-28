@@ -65,5 +65,14 @@ var (
 	ErrResolutionNotCommitted    = errors.New("engine: resolution checkpoint is not committed")
 )
 
+// ResolutionResourcePort coordinates private staging and committed materialization.
+type ResolutionResourcePort interface {
+	StagingRestorer
+	PrepareResolution(ctx context.Context, id GroupResolutionIdentity, stagingDir string) (ResolutionResource, error)
+	MaterializeResolution(ctx context.Context, resource ResolutionResource, committed WorkspaceCompletion) error
+	GetResolution(ctx context.Context, id uuid.UUID) (ResolutionResource, error)
+	CloseResolution(ctx context.Context, id uuid.UUID) error
+}
+
 // ResolutionResourceKey is the resource-lease key of a resolution resource.
 func ResolutionResourceKey(resourceID uuid.UUID) string { return "resolution:" + resourceID.String() }
