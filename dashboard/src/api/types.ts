@@ -358,29 +358,56 @@ export interface InteractiveMessage {
   content: string
 }
 
-/** Sent on WebSocket connect for instances in interactive-wait state. */
+/** Exact accepted operation identity emitted by the server, never inferred from tokens. */
+export interface InteractiveTurnIdentity {
+  instanceId: string
+  nodeId: string
+  invocationId: string
+  requestId: string
+  turnIndex: number
+  generation: number
+}
+
+export interface InteractiveContextNoticeEvent {
+  type: 'interactive.context_notice'
+  data: InteractiveTurnIdentity & { notice: string; lossy: boolean }
+}
+
+export interface InteractiveTurnRestartedEvent {
+  type: 'interactive.turn_restarted'
+  data: InteractiveTurnIdentity
+}
+
+/** Sent on connect. Legacy histories omit the committed identity fields. */
 export interface InteractiveHistoryEvent {
   type: 'interactive.history'
-  data: { nodeId: string; messages: InteractiveMessage[]; sessionKind?: 'group_resolution' }
+  data: Partial<Omit<InteractiveTurnIdentity, 'instanceId'>> & {
+    nodeId: string
+    messages: InteractiveMessage[]
+    notices?: InteractiveContextNoticeEvent['data'][]
+    sessionKind?: 'group_resolution'
+    groupRunId?: string
+  }
 }
 
 /** A complete message (user or assistant) added to the conversation. */
 export interface InteractiveMessageEvent {
   type: 'interactive.message'
-  data: { role: 'assistant' | 'user'; content: string }
+  data: Partial<InteractiveTurnIdentity> & { role: 'assistant' | 'user'; content: string; actorUserId?: string }
 }
 
 /** A streaming token fragment from the assistant. */
 export interface InteractiveTokenEvent {
   type: 'interactive.token'
-  data: { token: string }
+  data: Partial<InteractiveTurnIdentity> & { token: string }
 }
 
 /** The interactive session has ended. */
 export interface InteractiveEndedEvent {
   type: 'interactive.ended'
-  data: {
-    reason: 'llm_completed' | 'user_ended' | 'abandoned' | 'cancelled'
+  data: Partial<InteractiveTurnIdentity> & {
+    /** Legacy completion frames may omit the reason. */
+    reason?: 'llm_completed' | 'user_ended' | 'abandoned' | 'cancelled'
     output?: unknown
     sessionKind?: 'group_resolution'
   }
@@ -389,7 +416,7 @@ export interface InteractiveEndedEvent {
 /** An error occurred during the interactive session. */
 export interface InteractiveErrorEvent {
   type: 'interactive.error'
-  data: { message: string }
+  data: Partial<InteractiveTurnIdentity> & { message: string }
 }
 
 /** Union of all interactive event types. */
@@ -399,6 +426,8 @@ export type InteractiveEvent =
   | InteractiveTokenEvent
   | InteractiveEndedEvent
   | InteractiveErrorEvent
+  | InteractiveTurnRestartedEvent
+  | InteractiveContextNoticeEvent
 
 // ---------------------------------------------------------------------------
 // Parallel groups — static ownership layout (Go workflow.GroupGraph JSON)

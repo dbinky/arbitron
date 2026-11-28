@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import goFixture from './fixtures/runner-http.json'
+import interactiveFixture from './fixtures/interactive-identity.json'
 import { api } from './client'
 import { getRunner } from './runners'
 import { installFetch, iso } from './runners.fixtures'
 import type { WebSocketEvent } from './types'
 import {
   decodeExecutionStatus,
+  decodeInteractiveEvent,
   decodeKeyCreate,
   decodeList,
   decodeLiveEvent,
@@ -21,6 +23,90 @@ import {
 } from './runnerDecode'
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe('Go-emitted interactive identity', () => {
+  it('decodes server-emitted unavailable reason session identity and persisted notices', () => {
+    expect(decodeRunnerDetail(goFixture.runner)?.sources[0].unavailableReason).toBe('harness unavailable')
+    expect(goFixture.trace[0].sessionInvocationId).toBe('22222222-2222-4222-8222-222222222222')
+    const turn = {
+      instanceId: '11111111-1111-4111-8111-111111111111', nodeId: 'chat',
+      invocationId: '22222222-2222-4222-8222-222222222222',
+      requestId: '33333333-3333-4333-8333-333333333333', turnIndex: 2, generation: 1,
+    }
+    expect(new Set(interactiveFixture.map((frame) => frame.type))).toEqual(new Set([
+      'interactive.turn_restarted', 'interactive.context_notice', 'interactive.token',
+      'interactive.message', 'interactive.ended', 'interactive.error', 'interactive.history',
+    ]))
+    for (const frame of interactiveFixture) {
+      const decoded = decodeInteractiveEvent(frame)
+      expect(decoded, frame.type).not.toBeNull()
+      expect(decoded!.type).toBe(frame.type)
+      expect(decoded!.data).toEqual(frame.data)
+      if (decoded!.type === 'interactive.history') {
+        expect(decoded!.data.messages[decoded!.data.messages.length - 1]).toEqual({ role: 'assistant', content: 'server answer' })
+        expect(decoded!.data.notices).toEqual([{
+          ...turn, requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          notice: 'tool details and reasoning may be lost', lossy: true,
+        }])
+        // Per-instance reconnect history does not invent instanceId; legacy
+        // history also omits all four committed identity fields.
+        expect(decoded!.data).not.toHaveProperty('instanceId')
+        if ('requestId' in frame.data) {
+          expect(decoded!.data).toMatchObject({
+            nodeId: turn.nodeId, invocationId: turn.invocationId, requestId: turn.requestId,
+            turnIndex: turn.turnIndex, generation: turn.generation,
+          })
+        } else {
+          for (const key of ['invocationId', 'requestId', 'turnIndex', 'generation']) {
+            expect(decoded!.data).not.toHaveProperty(key)
+          }
+        }
+      } else if ('invocationId' in frame.data) {
+        expect(decoded!.data).toMatchObject(turn)
+      } else {
+        for (const key of Object.keys(turn)) expect(decoded!.data).not.toHaveProperty(key)
+      }
+    }
+  })
+
+  it('ignores malformed or incomplete session identities without inventing a turn', () => {
+    const token = interactiveFixture.find((frame) => frame.type === 'interactive.token')!
+    for (const field of ['instanceId', 'nodeId', 'invocationId', 'requestId', 'turnIndex', 'generation']) {
+      const missing: Record<string, unknown> = { ...token.data }
+      delete missing[field]
+      expect(decodeInteractiveEvent({ ...token, data: missing }), field).toBeNull()
+    }
+    for (const bad of [
+      { invocationId: 'not-a-uuid' }, { requestId: '00000000-0000-0000-0000-000000000000' },
+      { instanceId: '' }, { generation: 0 }, { generation: 1.5 }, { turnIndex: -1 }, { turnIndex: '2' },
+    ]) {
+      expect(decodeInteractiveEvent({ ...token, data: { ...token.data, ...bad } })).toBeNull()
+    }
+    const history = interactiveFixture.find((frame) => frame.type === 'interactive.history')!
+    const partial: Record<string, unknown> = { ...history.data }
+    delete partial.requestId
+    expect(decodeInteractiveEvent({ ...history, data: partial })).toBeNull()
+    expect(decodeInteractiveEvent({ type: 'interactive.future', data: token.data })).toBeNull()
+    expect(decodeInteractiveEvent({ type: 'interactive.token', data: null })).toBeNull()
+    expect(decodeInteractiveEvent({ type: 'interactive.turn_restarted', data: {} })).toBeNull()
+    expect(decodeInteractiveEvent({ type: 'interactive.context_notice', data: { notice: 'unproven', lossy: true } })).toBeNull()
+    const notices = decodeInteractiveEvent({ ...history, data: { ...history.data, notices: [{ notice: 'unproven', lossy: true }] } })
+    expect(notices?.type === 'interactive.history' && notices.data.notices).toEqual([])
+  })
+
+  it('preserves legacy first-turn tokens and pre-acceptance errors without fabricating identity', () => {
+    expect(decodeInteractiveEvent({ type: 'interactive.token', data: { token: 'legacy fragment', generation: 0 } })).toEqual({
+      type: 'interactive.token', data: { token: 'legacy fragment', generation: 0 },
+    })
+    expect(decodeInteractiveEvent({ type: 'interactive.error', data: { message: 'Request was not accepted' } })).toEqual({
+      type: 'interactive.error', data: { message: 'Request was not accepted' },
+    })
+    expect(decodeInteractiveEvent({ type: 'interactive.ended', data: {} })).toEqual({ type: 'interactive.ended', data: {} })
+    for (const generation of [-1, '0', 0.5]) {
+      expect(decodeInteractiveEvent({ type: 'interactive.token', data: { token: 'bad legacy generation', generation } })).toBeNull()
+    }
+  })
+})
 
 describe('decodeRunnerView', () => {
   it('decodes the P1 T15 runner DTO field-for-field', () => {

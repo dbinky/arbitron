@@ -5,6 +5,8 @@ import type {
   ExecutionState,
   ExecutionStatus,
   HomeView,
+  InteractiveEvent,
+  InteractiveTurnIdentity,
   NodeExecution,
   OutcomeClass,
   PoolEvent,
@@ -297,6 +299,86 @@ export function decodeExecutionStatus(raw: unknown): ExecutionStatus | null {
   return out
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function validUUID(value: unknown): value is string {
+  return typeof value === 'string' && UUID.test(value) && value !== '00000000-0000-0000-0000-000000000000'
+}
+
+function committedIdentity(raw: Obj): Omit<InteractiveTurnIdentity, 'instanceId'> | null {
+  if (!str(raw.nodeId) || !validUUID(raw.invocationId) || !validUUID(raw.requestId)
+    || !Number.isSafeInteger(raw.turnIndex) || (raw.turnIndex as number) < 0
+    || !Number.isSafeInteger(raw.generation) || (raw.generation as number) < 1) return null
+  return {
+    nodeId: raw.nodeId as string, invocationId: raw.invocationId, requestId: raw.requestId,
+    turnIndex: raw.turnIndex as number, generation: raw.generation as number,
+  }
+}
+
+function turnIdentity(raw: Obj): InteractiveTurnIdentity | null {
+  const committed = committedIdentity(raw)
+  return committed && validUUID(raw.instanceId) ? { instanceId: raw.instanceId, ...committed } : null
+}
+
+/** Decode per-instance payloads without inventing identity for legacy sessions. */
+export function decodeInteractiveEvent(raw: unknown): InteractiveEvent | null {
+  if (!isObj(raw) || !isObj(raw.data)) return null
+  const data = raw.data
+  if (raw.type === 'interactive.history') {
+    if (!str(data.nodeId) || !Array.isArray(data.messages)) return null
+    const hasIdentity = ['invocationId', 'requestId', 'turnIndex', 'generation'].some((key) => key in data)
+    const committed = hasIdentity ? committedIdentity(data) : null
+    if (hasIdentity && !committed) return null
+    const history: Extract<InteractiveEvent, { type: 'interactive.history' }> = {
+      type: raw.type,
+      data: { ...(committed ?? {}), nodeId: data.nodeId as string, messages: data.messages.filter(
+        (message): message is { role: 'user' | 'assistant'; content: string } => isObj(message)
+          && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string',
+      ) },
+    }
+    if (Array.isArray(data.notices)) {
+      history.data.notices = data.notices.flatMap((notice) => {
+        const decoded = decodeInteractiveEvent({ type: 'interactive.context_notice', data: notice })
+        return decoded?.type === 'interactive.context_notice' ? [decoded.data] : []
+      })
+    }
+    if (data.sessionKind === 'group_resolution') history.data.sessionKind = data.sessionKind
+    if (str(data.groupRunId)) history.data.groupRunId = data.groupRunId as string
+    return history
+  }
+  const turn = turnIdentity(data)
+  const hasIdentity = ['instanceId', 'invocationId', 'requestId', 'turnIndex'].some((key) => key in data)
+  if (hasIdentity && !turn) return null
+  if ('generation' in data && (!Number.isSafeInteger(data.generation) || (data.generation as number) < 0)) return null
+  // Older first-turn token frames carry generation alone. It is not proof of
+  // a turn identity; keep that legacy shape without synthesizing the rest.
+  const identity = turn ?? ('generation' in data ? { generation: data.generation as number } : {})
+  switch (raw.type) {
+    case 'interactive.turn_restarted':
+      return turn ? { type: raw.type, data: turn } : null
+    case 'interactive.context_notice':
+      return turn && typeof data.notice === 'string' && typeof data.lossy === 'boolean'
+        ? { type: raw.type, data: { ...turn, notice: data.notice, lossy: data.lossy } } : null
+    case 'interactive.token':
+      return typeof data.token === 'string' ? { type: raw.type, data: { ...identity, token: data.token } } : null
+    case 'interactive.message':
+      return (data.role === 'user' || data.role === 'assistant') && typeof data.content === 'string'
+        ? { type: raw.type, data: { ...identity, role: data.role, content: data.content,
+          ...(str(data.actorUserId) ? { actorUserId: data.actorUserId as string } : {}) } } : null
+    case 'interactive.ended': {
+      const reason = data.reason
+      const validReason = reason === 'llm_completed' || reason === 'user_ended' || reason === 'abandoned' || reason === 'cancelled'
+      if (!validReason && (hasIdentity || reason !== undefined)) return null
+      return { type: raw.type, data: { ...identity, ...(validReason ? { reason } : {}),
+        ...('output' in data ? { output: data.output } : {}),
+        ...(data.sessionKind === 'group_resolution' ? { sessionKind: data.sessionKind } : {}) } }
+    }
+    case 'interactive.error':
+      return typeof data.message === 'string' ? { type: raw.type, data: { ...identity, message: data.message } } : null
+    default:
+      return null
+  }
+}
+
 export type LiveEvent =
   | { kind: 'pool'; event: PoolEvent }
   | { kind: 'execution'; status: ExecutionStatus; at: string }
@@ -305,11 +387,7 @@ export type LiveEvent =
 
 /** Retain trace data, but never expose a session assignment with an invalid identity. */
 export function decodeNodeExecutionSession(raw: NodeExecution): NodeExecution {
-  const id = raw.sessionInvocationId
-  const valid = typeof id === 'string'
-    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-    && id !== '00000000-0000-0000-0000-000000000000'
-  if (valid) return raw
+  if (validUUID(raw.sessionInvocationId)) return raw
   const out = { ...raw }
   delete out.sessionInvocationId
   delete out.sessionPinRunnerId

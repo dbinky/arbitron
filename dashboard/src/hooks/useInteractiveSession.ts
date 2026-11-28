@@ -1,9 +1,9 @@
 import { useState, useCallback, useRef } from 'react'
 import type {
   InteractiveMessage,
-  InteractiveEvent,
   WebSocketEvent,
 } from '../api/types'
+import { decodeInteractiveEvent } from '../api/runnerDecode'
 import { useInstanceWebSocket } from './useInstanceWebSocket'
 
 /** A message with a stable key for React list rendering. */
@@ -84,7 +84,8 @@ export function useInteractiveSession(
   }, [])
 
   const handleEvent = useCallback((event: WebSocketEvent) => {
-    const e = event as unknown as InteractiveEvent
+    const e = decodeInteractiveEvent(event)
+    if (!e) return
     switch (e.type) {
       case 'interactive.history':
         nextKeyRef.current = 0
