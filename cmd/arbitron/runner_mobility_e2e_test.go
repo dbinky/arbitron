@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/runner"
 	"github.com/arbitron/arbitron/domain/runneragent"
 )
@@ -225,7 +226,8 @@ func TestPhase3E2E_RunnerLostMidStepRepeatsOnCleanCheckpoint(t *testing.T) {
 // but before the run advanced replays without repeating the step. The
 // terminal state write is held by a trigger, so the run is still "running"
 // when the process dies. Removing eng.SetStepCommitter(mobility.Commits)
-// from main.go makes the first case count 2.
+// from main.go must break the successful replay sink. With no committer,
+// contracts §21 requires a failed operation, not legacy immediate completion.
 func TestPhase3E2E_CrashAfterCommitReplays(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -233,7 +235,9 @@ func TestPhase3E2E_CrashAfterCommitReplays(t *testing.T) {
 		want      int
 	}{
 		{"a committed step replays without repeating", true, 1},
-		{"without the step committer the step repeats", false, 2},
+		// Keep the legacy case, but require fail-closed behavior rather than
+		// accepting an uncommitted result and repeating its external effect.
+		{"without the step committer the step repeats", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := bootP3Stack(t, map[string]p3Workflow{"p3-crash": {manifest: p3CrashManifest}}, "")
@@ -254,9 +258,40 @@ func TestPhase3E2E_CrashAfterCommitReplays(t *testing.T) {
 			_, err = st.ds.db.Exec(`DROP TRIGGER p3_hold_terminal`)
 			require.NoError(t, err)
 
+			assert.Equal(t, 1, p3CountLines(t, counter), "the real process ran before the simulated crash")
+			assertPublication := func() {
+				t.Helper()
+				if tc.committer {
+					assert.Len(t, rrStrings(t, st.ds, `SELECT invocation_id FROM step_commits WHERE run_id = ?`, id.String()), 1)
+					assert.Equal(t, []string{"completed"}, rrStrings(t, st.ds, `SELECT state FROM runner_jobs WHERE run_id = ?`, id.String()))
+					return
+				}
+				assert.Equal(t, []string{"failed"}, rrStrings(t, st.ds, `SELECT status FROM node_executions WHERE instance_id = ?`, id.String()))
+				errs := rrStrings(t, st.ds, `SELECT error FROM node_executions WHERE instance_id = ?`, id.String())
+				require.Len(t, errs, 1)
+				assert.Contains(t, errs[0], runner.ErrNoCompletionSink.Error())
+				assert.Equal(t, []string{"failed"}, rrStrings(t, st.ds, `SELECT state FROM runner_jobs WHERE run_id = ?`, id.String()))
+				assert.Empty(t, rrStrings(t, st.ds, `SELECT invocation_id FROM step_commits WHERE run_id = ?`, id.String()), "no successful continuation without a completion owner")
+				assert.Empty(t, rrStrings(t, st.ds, `SELECT id FROM runner_jobs WHERE run_id = ? AND (result_ref != '' OR checkpoint_ref != '')`, id.String()), "no published result or checkpoint")
+				assert.Empty(t, rrStrings(t, st.ds, `SELECT resource_key FROM workspace_leases WHERE resource_key = ? AND active = 1`, "run:"+id.String()), "failure releases the writer")
+				assert.Empty(t, rrStrings(t, st.ds, `SELECT a.job_id FROM runner_job_attempts a JOIN runner_jobs j ON j.id = a.job_id WHERE j.run_id = ? AND a.ended_at IS NULL`, id.String()), "failure releases the slot")
+			}
+			assertPublication()
+
 			st.crashAndRestart(t)
 
-			p3RequireCompleted(t, st.ds, id, 30*time.Second)
+			if tc.committer {
+				p3RequireCompleted(t, st.ds, id, 30*time.Second)
+			} else {
+				require.Eventually(t, func() bool {
+					inst, err := st.ds.instanceRepo.Get(context.Background(), id)
+					return err == nil && inst.State.IsTerminal()
+				}, 30*time.Second, 50*time.Millisecond)
+				inst, err := st.ds.instanceRepo.Get(context.Background(), id)
+				require.NoError(t, err)
+				assert.Equal(t, instance.StateFailed, inst.State, "restart cannot turn an uncommitted operation into success")
+			}
+			assertPublication()
 			assert.Equal(t, tc.want, p3CountLines(t, counter), "SINK: how often the step's external effect ran")
 		})
 	}
