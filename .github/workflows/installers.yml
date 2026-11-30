@@ -31,7 +31,8 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # Own pushes and PRs run on the WorkerBee runners; fork PRs stay on GitHub-hosted runners.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -59,7 +60,8 @@ jobs:
   release-tests:
     # Verify artifact naming, SHA256SUMS self-consistency, version round-trip,
     # and docs URL accuracy. Requires Go to run `make dist`.
-    runs-on: ubuntu-latest
+    # Own pushes and PRs run on the WorkerBee runners; fork PRs stay on GitHub-hosted runners.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
