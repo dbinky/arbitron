@@ -1,6 +1,7 @@
 # ARB workflows: dedicated pipelines for building Arbitron
 
-**Status:** approved by Ryan (2026-11-30), with the answers in §15. Nothing
+**Status:** approved by the owner (2026-11-30), with the answers in §15;
+amended 2026-12-01 after a cross-family review (§17). Nothing
 here is built yet except the queue caps (§11) and the dev/test server image
 (§9a).
 **Source material:** the remote-runners run history
@@ -74,8 +75,12 @@ Field lessons that apply directly and are designed in from the start:
 - **Merge only on CI that saw current `main`.**
 - **Resumed branches use the merge-base as `base_sha`.** Otherwise the tamper
   gate voids the pass.
-- **Cancelling a run does not kill its processes.** The watch reaps orphans by
-  cwd, never by listing command lines: `pi` carries the LunaRoute key in its
+- **Cancelling a run does not kill its processes.** The watch reaps an orphan
+  only when all three hold: its working directory is inside the workspace of
+  an instance, that instance is terminal in the database, and the process
+  descends from the server (or was re-parented to init with no live server
+  ancestor). It never matches on command lines, which may carry secrets for
+  some harnesses even though Arbitron's own `pi` adapter keeps keys out of
   argv.
 - **Interactive sends go over the instance WebSocket and hold the socket.** The
   MCP send gives up at about 60 s and cancels the turn.
@@ -167,7 +172,7 @@ The pass/fail verdict comes only from this script.
 | Scripts | shellcheck + bats + `*_test.sh` when `samples/` or `scripts/` changed |
 | Format | `gofmt -l` clean on touched files |
 | Layering | no `domain/` package imports `adapter/` or `cmd/` (a `go list -deps` check) |
-| sqlc tree | `adapter/sqlite/generated/` changes only in files matching new or changed queries (guards against a blanket `sqlc generate` rewriting the hand-curated tree) |
+| sqlc tree | `adapter/sqlite/generated/` changes only in files matching new or changed queries, plus the shared `models.go`/`db.go` when a migration or query changed in the same diff (guards against a blanket `sqlc generate` rewriting the hand-curated tree) |
 | Secrets | credential-shaped strings absent from the diff, fixtures, and logs written by tests |
 | Tamper | `@lib/arb/tamper-gate.sh`, which wraps the shared gate and adds the rules below |
 | Wiring | for slices: the slice's named root test passes (§7) |
@@ -175,12 +180,13 @@ The pass/fail verdict comes only from this script.
 ARB tamper-gate additions:
 
 - **Forced void:**
+  - any path outside the run's `scope_paths` (scope is fixed at trigger time;
+    the orchestrator re-triggers with widened, approved inputs);
   - edits to the baseline file outside `ARB-baseline`;
   - deleting or skipping (`t.Skip`) an existing test without a plan step that
     authorizes it by name;
   - raising a test timeout without such a step.
-- **Judgeable findings:**
-  - R3 paths outside the declared scope;
+- **Judgeable findings** (inside the declared scope):
   - `go.mod`/`go.sum` changes;
   - edits under `adapter/sqlite/generated/`;
   - CI workflow edits.
@@ -250,14 +256,19 @@ New `ARB-` profiles, created from the existing ones:
 |---|---|---|
 | Doer: implement, fix, test strengthening, mechanical refactors, research gathering | `ARB-LR-doer` (glm-5.3, pi, LunaRoute, effort high) | GLM |
 | Designer, planner, epic slicer | `ARB-design-opus` (Opus 5.5 high, claude-code, 1M) | Claude |
-| Judge, plan critic, tamper judge | `ARB-judge-gpt` (gpt-6.1-sol, codex, high) or `ARB-judge-opus`, whichever family differs from the doer's | GPT / Claude |
+| Judge, plan critic, tamper judge | `ARB-judge-gpt` (gpt-6.1-sol, codex, high), `ARB-judge-opus` (Opus 5.5 high, claude-code) or `ARB-judge-deepseek` (DeepSeek via LunaRoute, pi, high), from a family other than the author's | GPT / Claude / DeepSeek |
 | Rescue doer | `ARB-rescue-sonnet` (Sonnet 5.5 high, claude-code, 1M) | Claude |
 | Security lens | `ARB-judge-gpt` with the security prompt (gpt-6-astra as an alternative) | GPT |
 
 Rules:
 
-- **Different families.** The judge of a pass is never the same family as its
-  doer. R3 gets judges from both other families.
+- **Different families.** The judge of a pass is never the same family as the
+  author of what it judges: the doer of a pass, the author of a plan or a
+  contract draft. R3 gets two judges from two different families, neither of
+  them the author's, drawn from Claude, GPT and DeepSeek. So a GLM doer is
+  judged by Claude and GPT; a Claude author (designer, contract drafter,
+  rescue doer) by GPT and DeepSeek. If no eligible panel can be formed, the
+  pass blocks; it is never judged by a weaker panel.
 - **Agent tools are never pattern-scoped on codex.** Once remote-runners lands,
   codex refuses `Bash(gh:*)`-style scopes with `ErrToolScopeUnsupported`. ARB
   codex profiles use plain `Read/Grep/Glob/Bash`, and pushes happen in script
@@ -282,11 +293,27 @@ Rules:
 | `ARB-slice` | One vertical slice | Design (interactive Opus; orchestrator answers) → plan + critic + slice-check → implement one task per pass (LR, tamper-gated, two strikes to rescue) → harden (R2/R3) → refine (by tier) → `ARB-review` |
 | `ARB-epic` | A whole design or spec | Kickoff (interactive Opus) cuts slices with `depends_on` → slice-check + critic → contract slices first → dispatcher triggers `ARB-slice` per ready slice → evidence pack → final canary |
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |
-| `ARB-sync` | Merge `main` into a reviewed branch | Merge commit, GLM resolver, path check, gates, push, `ARB-review` of the merge |
+| `ARB-sync` | Keep a reviewed branch current with its PR's actual target (`main`, or the epic branch for a slice) | Merge commit, GLM resolver, path check, gates, push, `ARB-review` of the merge. If the target advances again before merge, the new merge candidate gets fresh gates and review |
 | `ARB-canary` | Test a built binary | Build → start a scratch server (temp port, temp DB, temp workspace root, its own master key, samples seeded) → run the canary set → stop → report. Never touches prod |
 | `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Reaches dev on merge, prod only on promotion (§9b) |
 
 Deploys are not workflows (§9a, §9b).
+
+**Where untrusted code runs.** Branch code (any PR head, any slice before
+merge) runs only:
+
+- in CI on the self-hosted runners, as their own unprivileged user in rootless
+  containers with no Docker socket and no CLI logins; or
+- in `ARB-canary` scratch servers, which run in a throwaway container from the
+  dev tools image with no mounted credentials, no CLI login folders, a stub
+  provider for every node type, and a single dev-only LunaRoute key with a
+  small spend limit for the one real call. Network access is limited to that
+  gateway.
+
+The dev server runs only builds of `main` (reviewed and merged), so it may
+hold logins. Gate scripts inside pipeline nodes run under the prod server's
+agent sandbox, which confines writes to the instance workspace; they never
+start a server.
 
 **Review lenses** (`ARB-review`): hexagonal layering; authorization in the
 service layer (handlers and MCP tools never bypass services); credential
@@ -312,9 +339,9 @@ The set grows with each epic's evidence pack.
 
 ## 9a. Dev/test server and continuous deploy
 
-- **Where.** A Docker container on the prod host, listening on `:9090`. A host
-  firewall rule limits 9090 to the local network, like 8080, because the first
-  remote runner must reach it.
+- **Where.** A Docker container on the prod host, listening on `:9090` and
+  reachable only from the local network, because the first remote runner must
+  reach it.
 - **Persistent mount.** One volume holds the server's home:
   - `config.yaml`, the env file and the master key (dev's own, not prod's);
   - the SQLite database;
@@ -335,9 +362,16 @@ The set grows with each epic's evidence pack.
 - **Pull-based deploy, not push.** The CI runners are Docker containers, and
   giving a CI job the Docker socket gives every job the host. That matters more
   because the repo is public. So a host-side systemd timer polls for the newest
-  `main` artifact and redeploys the dev container when it changes. After the
+  `main` artifact and redeploys the dev container when it changes. It accepts
+  an artifact only when the GitHub API shows it came from a `push` run of this
+  repo's build workflow on `main` whose head SHA is the current `main`, and
+  the binary's SHA-256 matches the checksum that run published. After the
   deploy, it runs the canary set against dev and records the result next to
   the build (`<dev root>/builds/<sha>/canary.json`).
+- **Canary cycles.** The timer also reruns the canary set against the current
+  build every 6 hours. One canary cycle is one full, passing run of the set
+  against that build; a promotion candidate needs the post-deploy run and at
+  least one scheduled run after it.
 - **MCP.** Orchestrator sessions configure two servers: `arbitron-prod`
   (:8080) and `arbitron-dev` (:9090).
 
@@ -352,38 +386,71 @@ survives the orchestrator's terminal session and can stop and start the
 `~/.arbitron/promotions/<timestamp>/`.
 
 1. **Preconditions.**
-   - The candidate build's dev canary passed.
-   - The build has been on dev for at least one canary cycle.
-   - The owner has approved promoting this build.
+   - The candidate build's dev canary passed, for at least one canary cycle
+     after the post-deploy run (§9a).
+   - The owner has approved promoting this build, and any workflow or library
+     diff that goes with it.
 2. **Maintenance flag.** Write `~/.arbitron/maintenance` (JSON: by, reason,
    started_at, build). Every dispatcher and orchestrator watch honours it (§11).
-3. **Pause.**
+   The flag binds only cooperating sessions, so the script does not rely on it
+   alone.
+3. **Hold and pause.** The server has no admission hold yet, so the script
+   holds admission itself:
    - Record every `running` instance in a promotion manifest, then pause them.
-   - Leave `waiting` instances alone; they survive a restart.
-4. **Drain.**
-   - Wait until the server process has no child processes. That means
-     in-flight nodes and their retries have finished naturally.
-   - The child-process check is the reliable signal. Missing agent processes or
-     missing node rows are not proof that nothing is running.
-   - Give up after a set timeout, report, and leave everything paused for
-     the owner's call.
-5. **Backup.** Take an online SQLite backup and verify it. Keep the previous
-   binary.
-6. **Swap.** Stop the `arbitron` unit, install the binary, start it, and wait
-   for `/api/v1/health`.
-7. **Resume** exactly the instances in the manifest, one by one. Then check:
-   - each one moved to `running` and gained no duplicate chain (no overlapping
-     `node_executions` for the same node);
-   - any `wait_for_child` parent whose child reached a terminal state during
-     the pause is listed for the orchestrator to act on.
-8. **Post-checks.** Run the canary set against prod as a scratch owner.
-9. **Clear** the flag and tell the other orchestrators.
-10. **Rollback** on any failure in steps 6–8: restore the binary and, if a
-    migration ran, the database. Restart, resume the manifest, clear the flag
-    and report.
+   - Sweep: re-list `running` instances every few seconds and pause any that
+     started since (queued work admitted as capacity freed, schedules,
+     webhooks, direct API calls). Each one joins the manifest.
+   - Leave `waiting` and `queued` instances alone; they survive a restart.
+4. **Drain.** Both signals must hold, through two consecutive sweeps:
+   - the server process has no child processes (subprocess harnesses);
+   - no node execution is recorded as running (in-process provider calls such
+     as HTTP chat calls have no child process).
 
-Workflow and lib changes are promoted in the same window, as a diff the owner
-has approved.
+   Missing agent processes alone are not proof that nothing is running. Give
+   up after a set timeout, report, and leave everything paused for the
+   owner's call.
+5. **Backup.** Take an online SQLite backup and verify it (integrity check and
+   a row count of the instance table). Keep the previous binary.
+6. **Swap.** Stop the `arbitron` unit immediately after the last clean sweep,
+   install the binary, start it, and wait for `/api/v1/health`. An instance
+   admitted in the gap between the last sweep and the stop is marked failed
+   by the restart; the script lists such instances for a retry.
+7. **Post-swap checks, before any real work resumes.** These are the only
+   checks that run against prod, and they are not pipelines:
+   - health, version and migration state;
+   - read-only API checks (list workflows, profiles, instances);
+   - one stub-provider canary run under a dedicated canary owner, which
+     touches no workspace or credential of another owner.
+
+   Up to here no real work has run since the backup, so **rollback** is safe:
+   restore the binary and, if a migration ran, the database; restart; then
+   continue at step 8 on the old build.
+8. **Resume** exactly the instances in the manifest, one by one, children
+   before their `wait_for_child` parents. For each, accept `running`,
+   `queued`, `waiting` or a terminal state that a cascade explains, and check
+   that it gained no duplicate chain (no overlapping `node_executions` for the
+   same node). Any `wait_for_child` parent whose child reached a terminal state
+   during the pause is listed for the orchestrator to act on.
+9. **Clear** the flag and tell the other orchestrators.
+
+After step 8, a problem is fixed forward, or rolled back by binary only when
+no migration ran. The database is never restored once real work has resumed,
+because that would discard committed progress while its external effects
+(pushes, PRs, messages) remain.
+
+**Workflow and library changes.** Boot seeding is create-if-absent and never
+overwrites, so a binary swap does not update existing workflows or `_lib`
+files. Within the same window, after step 7, the script applies the
+owner-approved diff through MCP (`workflow_update`, `workflow_write_file`
+with `scope: "shared"`, which is admin-only and audited), saving each
+replaced file and manifest first; rollback writes the saved copies back. The
+dry run on dev exercises this apply-and-rollback path as well as steps 1–5.
+
+A server-enforced admission hold (the queue starts nothing new while held,
+and the scheduler and webhook triggers enqueue without starting) would close
+the gap in step 6. It is a product change, so it comes later as an `ARB-slice`,
+not as part of bootstrap.
+
 
 ## 10. Escalation
 
@@ -437,12 +504,20 @@ instructions:
 | `docs/state/epics.md` | Each epic's slices, their status and evidence |
 | `docs/decision-requests/` | DR pages and `index.html` |
 
+`docs/decisions/` (the decision records, §12) and
+`docs/state/orchestrator/arbitron-export/` (§13) are books too.
+
 Bookkeeping PRs touch only these paths, run no CI except the redaction check,
-and are self-merged. **The redaction check** is a script that fails a
-bookkeeping PR containing secrets or credential-shaped strings, webhook URLs,
-IP addresses, hostnames, home-directory paths, or the names of private
-projects that share the server. The books are public, so nothing about the
-host or other projects goes into them.
+and are self-merged. **The redaction check**
+(`scripts/ops/redaction-check.sh`) is a script that fails a pull request
+whose book changes, commit messages, title or body contain secrets or
+credential-shaped strings, webhook URLs, IP addresses, hostnames,
+home-directory paths, personal email addresses, or names on a private
+denylist (other projects that share the server, other people). It runs on
+every pull request, not only bookkeeping ones, because `ARB-docfix` writes
+decision records. The books are public, so nothing about the host or other
+projects goes into them; every page or export from the books passes the
+check before it is published anywhere, including as a private artifact.
 
 **Concurrency.** Prod caps are 20 per user and 40 global. In local mode every
 project runs as one user, so the per-user cap is the real limit, and Arbitron
@@ -477,8 +552,9 @@ set includes a remote-runner dispatch and passes.
 
 ## 12. Decision requests
 
-One self-contained HTML page per request in `docs/decision-requests/`,
-published as a private artifact, answered with one line
+One self-contained HTML page per request in `docs/decision-requests/`. The
+page is public once merged. For answering, the same page (after the redaction
+check) is also published as a private artifact, answered with one line
 (`Answers to DR-NNN: 1A, 2B`), and closed in two ways, both required:
 
 1. **A decision record** per answered question in `docs/decisions/NNNN-slug.md`
@@ -560,7 +636,7 @@ Then, instead of resuming `feature-pipeline`:
   unchanged. "Runners in Docker" elsewhere in this doc means the GitHub CI
   runners, not Arbitron remote runners.
 
-## 15. Decisions (Ryan, 2026-11-30)
+## 15. Decisions (the owner, 2026-11-30)
 
 1. **Orchestrators:** Claude Code sessions in long-lived terminal sessions on
    the server host, one per project.
@@ -602,3 +678,28 @@ Then, instead of resuming `feature-pipeline`:
 | Present-but-not-wired producers | Vertical slices with a root test; the wiring lens in review |
 | The public books leak host details, secrets or other projects | The redaction check on every bookkeeping PR (§11) |
 | Linux-only or macOS-only test behaviour | Baselines recorded on the Linux host; macOS sandbox paths (Seatbelt) flagged as such in their tests |
+
+## 17. Amendments after cross-family review (2026-12-01)
+
+A GPT review of this design found defects, fixed above:
+
+- **Promotion** (§9b): the script holds admission itself by sweeping and
+  pausing, drains on two signals (no child processes, no running node
+  executions), and runs its post-swap checks and rollback decision before any
+  real work resumes. The database is never restored after real work has
+  resumed. Workflow and library changes have an explicit apply and rollback
+  path, rehearsed in the dev dry run. A server-side admission hold is left for
+  a later slice.
+- **Untrusted code** (§9): where branch code runs and with which credentials;
+  the dev deploy timer verifies an artifact's origin and checksum (§9a).
+- **Judge routing** (§8): the family rule covers every author, R3 panels are
+  two families other than the author's drawn from Claude, GPT and DeepSeek,
+  and a pass with no eligible panel blocks.
+- **Scope** (§6): every path outside `scope_paths` is a forced void.
+- **`ARB-sync`** (§9) targets the PR's actual base and re-reviews if it moves.
+- **Public boundary** (§§11, 12): every book path, decision records and
+  exports included, plus commit messages and PR text, passes the redaction
+  check before publication anywhere.
+- **Orphan reaping** (§3): verified ownership, never command lines; the
+  earlier claim about `pi` argv was wrong for Arbitron's adapter.
+- Canary cycles (§9a) and the sqlc gate (§6) are defined precisely.
