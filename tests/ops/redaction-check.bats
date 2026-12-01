@@ -113,6 +113,8 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [ "$status" -eq 1 ]
   scan_text "peer ::2 answered"
   [ "$status" -eq 1 ]
+  scan_text "peer ::abcd answered"
+  [ "$status" -eq 1 ]
 }
 
 @test "does not flag a three-part version as an IP" {

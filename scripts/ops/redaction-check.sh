@@ -242,7 +242,9 @@ sub scan {
       next unless $a =~ /::/ || ($a =~ tr/:/:/) >= 7;
       next if $a eq "::" || $a eq "::1";
       my @g = grep { length } split /:/, $a;
-      next unless @g >= 2 || (@g == 1 && $g[0] =~ /\d/);
+      # One hextet beside "::" counts when it has a digit (fe80::, ::2) or the
+      # "::" leads (::abcd); "word::" alone is too common in prose and code.
+      next unless @g >= 2 || (@g == 1 && ($g[0] =~ /\d/ || $a =~ /^::/));
       $c{ip} = 1; last;
     }
   }
