@@ -114,8 +114,8 @@ Field lessons that apply directly and are designed in from the start:
      Workflow and lib changes reach prod only through promotion.
 2. **A regression can break the pipelines that would fix it.** Every build is
    proven on dev before promotion. Promotion keeps the previous binary and a
-   database backup and runs canaries after the swap, so a bad release is one
-   command from rollback.
+   database backup, runs read-only checks after the swap, and decides on
+   rollback before any real work resumes (§9b).
 3. **Some changes can't be undone on prod.** SQLite migrations run on start and
    are forward-only. A migration is R3, needs a decision request, and deploys
    only after a verified backup.
@@ -422,13 +422,19 @@ survives the orchestrator's terminal session and can stop and start the
    (a push, a PR, a message) that a database restore would not undo. The
    first promotion is announced to all orchestrators ahead of time for that
    reason.
-3. **Pause** (every promotion). Record every `running` instance in a promotion
-   manifest and pause it. Then sweep every few seconds: pause anything that
-   reached `running` since, and add it to the manifest. Leave `waiting` and
-   `queued` instances alone; they survive a restart.
+3. **Pause** (every promotion). Snapshot the state of every non-terminal
+   instance into the promotion manifest, then pause each `running` one.
+   Pausing a parent can cascade to its waiting or queued descendants, so
+   after each pause the script re-reads every instance and records, for any
+   whose state changed, the state it had before. Then sweep every few
+   seconds: pause anything that reached `running` since, and add it the same
+   way. Instances still `waiting` or `queued` are left alone; they survive a
+   restart.
 4. **Drain.** All of these must hold through two consecutive sweeps:
-   - every manifest instance reports `paused` (its walker has stopped at a
-     node boundary);
+   - the server reports no active walker and no in-flight state write (part
+     of the server hold, DR-001: the persisted `paused` state alone can be
+     set before a walker has parked);
+   - every manifest instance that was `running` reports `paused`;
    - no node execution is recorded as running (in-process provider calls,
      such as HTTP chat calls, have no child process);
    - the server process has no child processes (subprocess harnesses);
@@ -455,19 +461,24 @@ survives the orchestrator's terminal session and can stop and start the
      backup; roll the change set back from its snapshot;
    - restart with the flag still in place. The old binary may not honour the
      hold (first promotion), so the script re-runs the step 3 sweep against
-     it until step 10 resumes the manifest;
+     it until step 10 resumes the manifest. That sweep only catches work
+     after it has been admitted; the recovery report says so and lists
+     anything it caught;
    - then continue at step 10 on the old build.
 
    Up to this point no real work has run since the backup (except the
    first-promotion gap in step 2), so restoring the database discards
    nothing.
-10. **Resume and clear.** Resume exactly the manifest, one by one, children
-    before their `wait_for_child` parents. For each, accept `running`,
-    `queued`, `waiting` or a terminal state that a cascade explains, and check
-    that it gained no duplicate chain (no overlapping `node_executions` for the
-    same node). List any `wait_for_child` parent whose child reached a
-    terminal state during the pause, for the orchestrator to act on. Then
-    remove the flag, which releases the hold, and tell the other
+10. **Resume and clear.** An explicit resume is the one exception the hold
+    allows: the queue stays closed to everything else until the flag is
+    removed. Resume the instances the script paused, one by one, children
+    before their `wait_for_child` parents, and bring every manifest instance
+    back to the state it had before step 3, or to a terminal state a cascade
+    explains. Once each has run past its next node boundary, check that it
+    gained no duplicate chain (no overlapping `node_executions` for the same
+    node). List any `wait_for_child` parent whose child reached a terminal
+    state during the pause, for the orchestrator to act on. Then remove the
+    flag, which releases the hold and reopens the queue, and tell the other
     orchestrators.
 
 After the cutoff, a problem is fixed forward, or rolled back by binary only
@@ -480,14 +491,20 @@ create-if-absent and never overwrites, so a binary swap does not update
 existing workflows or `_lib` files. The change set names each path and its
 scope, and the script applies it through MCP as an admin, audited:
 
-- **Workflows** (manifests and their files) of the owner that the change set
-  names: `workflow_get` and `workflow_read_file` to snapshot,
-  `workflow_update`, `workflow_write_file` and `workflow_delete_file` to
-  apply. Only `ARB-*` workflows and the bundled generic workflows that the
-  owner approved in the change set.
+The script calls MCP with the owner's admin token (local mode has one user,
+the owner), so "private" means the owner's private library.
+
+- **Workflows** (manifests and their files) that the change set names:
+  `workflow_get` and `workflow_read_file` to snapshot; `workflow_create` for
+  a new workflow, `workflow_update`, `workflow_write_file` and
+  `workflow_delete_file` to apply. Promotion never deletes a whole workflow;
+  that is a separate, owner-run step. Only `ARB-*` workflows and the bundled
+  generic workflows that the owner approved in the change set.
 - **The shared `@lib`**: `workflow_read_file`, `workflow_write_file` and
   `workflow_delete_file` with `name: "@lib"` and `scope: "shared"`.
 - **The owner's private `@lib/arb`**: the same calls with `scope: "private"`.
+- A workflow created by the change set is rolled back by archiving it
+  (`workflow_archive`), not deleting it.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
@@ -495,7 +512,9 @@ reading every path back against the change set. Rollback, after any failure,
 works from the snapshot, not the log: restore each path that existed and
 delete each path that did not, then verify against the snapshot. If the
 rollback's own verification fails, the script stops with the flag in place
-and everything paused, and reports the differing paths for the owner.
+and everything paused, and reports the differing paths for the owner. On a
+first-promotion rollback, where the old binary cannot enforce the hold, it
+also leaves the server stopped until the owner decides.
 
 The dry run on dev exercises steps 1–5 and a full apply, verify and rollback
 of a sample change set with an addition, a modification and a deletion in
