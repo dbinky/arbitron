@@ -27,7 +27,7 @@ services:
       - no-new-privileges:true
       # Docker's default profile plus the namespace syscalls that bubblewrap,
       # the codex sandbox and Chromium's sandbox need.
-      - seccomp=../../docker/seccomp-chromium.json
+      - seccomp=seccomp-dev.json
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9090/api/v1/health"]

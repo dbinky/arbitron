@@ -48,6 +48,7 @@ prestage() { # prestage <sha>: fake a staged build without compiling
   [ "$(stat -c %a "$h/secrets")" = 700 ]
   key="$(sed -n 's/^ARBITRON_MASTER_KEY=//p' "$h/arbitron.env")"
   [ "$(printf '%s' "$key" | base64 -d | wc -c)" -eq 32 ]
+  grep -qx "ARBITRON_CODEX_INTERACTIVE_VERIFIED=true" "$h/arbitron.env"
 }
 
 @test "init never overwrites an existing config or master key" {
@@ -152,4 +153,19 @@ EOF2
   [ ! -e "$d/samples/wf/thing_test.go" ]
   [ "$(jq -r .sha "$d/BUILD.json")" = "$SHA3" ]
   [ ! -e "$d.partial" ]
+}
+
+@test "dev seccomp profile is the chromium profile plus bubblewrap's mount syscalls" {
+  base="$BATS_TEST_DIRNAME/../../docker/seccomp-chromium.json"
+  dev="$BATS_TEST_DIRNAME/../../deploy/dev/seccomp-dev.json"
+  [ -f "$dev" ]
+  # Every rule of the base profile is kept unchanged.
+  run jq -e --slurpfile b "$base" '. as $d | ($b[0].syscalls - $d.syscalls) == [] and $d.defaultAction == $b[0].defaultAction' "$dev"
+  [ "$status" -eq 0 ]
+  # An unconditional allow (no caps include) for the calls bwrap makes in its user namespace.
+  for s in mount umount2 pivot_root; do
+    run jq -e --arg s "$s" '[.syscalls[] | select((.names | index($s)) and .action == "SCMP_ACT_ALLOW" and (.includes.caps // []) == [])] | length > 0' "$dev"
+    [ "$status" -eq 0 ]
+  done
+  grep -q 'seccomp=seccomp-dev.json' "$BATS_TEST_DIRNAME/../../deploy/dev/compose.yaml"
 }

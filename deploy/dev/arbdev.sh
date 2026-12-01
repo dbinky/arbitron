@@ -71,6 +71,8 @@ YAML
       { echo "# Arbitron dev secrets: sourced by the container entrypoint. Never commit."
         echo "# Dev's OWN master key (not prod's)."
         printf 'ARBITRON_MASTER_KEY=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+        echo "# Same as prod: codex interactive_agent nodes run via codex exec + exec resume."
+        echo "ARBITRON_CODEX_INTERACTIVE_VERIFIED=true"
       } > "$h/arbitron.env" )
     echo "arbdev: wrote $h/arbitron.env (new dev master key)"
   fi
