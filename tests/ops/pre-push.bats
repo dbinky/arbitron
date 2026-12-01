@@ -54,6 +54,20 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   [ "$status" -eq 0 ]
 }
 
+@test "a missing denylist refuses the push" {
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/none"
+  echo "x" >> docs/state/STATUS.md; commit x
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -ne 0 ]
+}
+
+@test "content added then removed before the push is still refused" {
+  echo "AcmeSecretProj" >> docs/state/STATUS.md; commit a
+  sed -i '$d' docs/state/STATUS.md; commit b
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -ne 0 ]
+}
+
 @test "no origin/main means fail closed" {
   git update-ref -d refs/remotes/origin/main
   echo "x" >> docs/state/STATUS.md; commit x

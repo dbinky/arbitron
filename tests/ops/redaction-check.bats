@@ -65,6 +65,12 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [[ "$output" == *": secret"* ]]
 }
 
+@test "a quoted password containing a parenthesis is a secret" {
+  scan_text 'password: "hunter(22x"'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+}
+
 @test "flags a short password" {
   scan_text 'password: hunter22'
   [ "$status" -eq 1 ]
@@ -103,6 +109,8 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [ "$status" -eq 1 ]
   scan_text "listen on [::1]:9090"
   [ "$status" -eq 0 ]
+  scan_text "prefix fe80:: on the link"
+  [ "$status" -eq 1 ]
 }
 
 @test "does not flag a three-part version as an IP" {
@@ -233,8 +241,8 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main
   [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/state/STATUS.md:3: ip"* ]]
-  [[ "$output" != *"STATUS.md:1"* ]]
+  [[ "$output" == *"docs/state/STATUS.md@"*":3: ip"* ]]
+  [[ "$output" != *"STATUS.md@"*":1:"* ]]
   [[ "$output" != *"a.go"* ]]
 }
 
@@ -259,7 +267,7 @@ git_repo() {
   [ "$status" -eq 0 ]
   run "$SCRIPT" --diff main -- src
   [ "$status" -eq 1 ]
-  [[ "$output" == *"src/a.go:1: ip"* ]]
+  [[ "$output" == *"src/a.go@"*":1: ip"* ]]
 }
 
 @test "--diff ignores deleted files" {
@@ -279,7 +287,7 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main
   [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/state/STATUS.md:2: ip"* ]]
+  [[ "$output" == *"docs/state/STATUS.md@"*":2: ip"* ]]
 }
 
 @test "--diff refuses binary book changes" {
@@ -290,7 +298,7 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main
   [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/state/blob.bin:0: binary"* ]]
+  [[ "$output" == *"docs/state/blob.bin@"*":0: binary"* ]]
 }
 
 @test "--diff flags a move out of the books and a move into them" {
@@ -305,7 +313,7 @@ git_repo() {
   echo "10.4.4.4" >> "$R/docs/state/a.go"; git -C "$R" commit -qam "ip" --author "t <t@t>" -c user.email=t@t 2>/dev/null || git -C "$R" -c user.email=t@t -c user.name=t commit -qam ip
   run "$SCRIPT" --diff main
   [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/state/a.go:2: ip"* ]]
+  [[ "$output" == *"docs/state/a.go@"*": ip"* ]]
 }
 
 @test "--diff with --head scans another ref without checking it out" {
@@ -316,7 +324,7 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main --head feat
   [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/state/STATUS.md:2: ip"* ]]
+  [[ "$output" == *"docs/state/STATUS.md@"*":2: ip"* ]]
 }
 
 @test "--diff fails when git cannot diff (no merge base)" {
@@ -326,6 +334,32 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main
   [ "$status" -eq 2 ]
+}
+
+@test "--diff catches content added in one commit and removed in the next" {
+  git_repo
+  echo "leak 10.6.6.6" >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "add"
+  printf 'old line 10.0.0.9\n' > "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "remove"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/state/STATUS.md@"*":2: ip"* ]]
+}
+
+@test "--diff reports a sensitive or odd path by an opaque id" {
+  git_repo
+  printf 'at 10.7.7.7\n' > "$R/docs/state/acmesecretproj \"q\".md"
+  printf 'at 10.8.8.8\n' > "$R/docs/state/tab$(printf '\t')name.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "odd names"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"cmesecretproj"* ]]
+  [[ "$output" != *"tab"* ]]
+  [ "$(grep -c '^file#[0-9]*@[0-9a-f]*:1: ip' <<<"$output")" -eq 2 ]
 }
 
 # --- usage errors ---------------------------------------------------------------

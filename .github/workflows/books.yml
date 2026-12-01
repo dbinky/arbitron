@@ -22,10 +22,11 @@ concurrency:
 
 jobs:
   redaction:
-    # Own PRs run on the self-hosted runners, which mount the private denylist
-    # read-only at /etc/arbitron/redaction-denylist. A fork PR runs on a
-    # GitHub-hosted runner without it, and then may not touch the books.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
+    # Own PRs run on the dedicated `arb-books` runner, the only runner that
+    # mounts the private denylist (read-only, at /etc/arbitron/redaction-denylist)
+    # and the only one that never runs PR-controlled code. A fork PR runs on a
+    # GitHub-hosted runner without the list, and then may not touch the books.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","arb-books"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Checkout the base branch (trusted scanner)
@@ -46,7 +47,8 @@ jobs:
           git fetch -q --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/pull/${num}/head:refs/arb/pr-head"
           require=(--require-denylist)
           if [ "$own" != "true" ]; then
-            if git diff --no-renames --name-only -z "$base" refs/arb/pr-head -- docs/state docs/decision-requests docs/decisions | grep -qz .; then
+            kind="$(scripts/ops/books-paths.sh "$base" refs/arb/pr-head)"   # exits 2 on a git error
+            if [ "$kind" = "only" ] || [ "$kind" = "mixed" ]; then
               echo "a fork PR may not change the orchestrator's books" >&2; exit 1
             fi
             require=()

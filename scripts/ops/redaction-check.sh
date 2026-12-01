@@ -3,9 +3,11 @@
 # orchestrator's books carries something that must stay private (design §11).
 #
 #   redaction-check.sh [opts] --diff <base> [--head <ref>] [-- <path>...]
-#       added lines of <base>...<head> (default HEAD) in the given paths
-#       (default: the books), the changed file names, and every commit
-#       message in <base>..<head>. Binary changes in those paths fail.
+#       for EVERY commit from the merge-base of <base> and <head> (default
+#       HEAD) up to <head>: the lines it adds in the given paths (default: the
+#       books) against its first parent, the names of the files it changes,
+#       and its message. Content added in one commit and removed in a later
+#       one is still caught: every commit is published. Binary changes fail.
 #   redaction-check.sh [opts] --files <file>...
 #       every line of each file, and the file names
 #   redaction-check.sh [opts] --stdin <label>
@@ -19,10 +21,11 @@
 #   --require-denylist   exit 2 when no denylist is found (CI uses this)
 #
 # Categories: secret, webhook, ip, hostname, home-path, email, denylist,
-# binary. Findings print as <where>:<line>: <category>, never with the
-# matched text: CI logs of a public repo are public too. A file whose NAME has
-# a finding is reported as file#<n> (its order in the scan), line 0 for the
-# name itself. Exit: 0 clean, 1 findings, 2 usage or input error.
+# binary. Findings print as <file>[@<commit>]:<line>: <category>, never with
+# the matched text: CI logs of a public repo are public too. A file whose
+# name has a finding, or holds a control character, is reported only as
+# file#<n> (its order in the scan); line 0 is the name itself.
+# Exit: 0 clean, 1 findings, 2 usage or input error.
 #
 # Allowed on purpose: loopback (127.0.0.0/8, ::1), 0.0.0.0, 255.255.255.255,
 # the documentation ranges 192.0.2/24, 198.51.100/24, 203.0.113/24,
@@ -87,23 +90,49 @@ trap 'rm -rf "$work"' EXIT
 rec="$work/records"
 : > "$rec"
 
-# Records are "<kind>\t<where>\t<line>\t<text>": kind N = a file name (its
-# text is the name), L = a line, B = a binary change.
+# Records, tab-separated:
+#   F <fid> <hex path>               a file; its name is scanned too
+#   L <fid> <commit|-> <line> <text> a line of that file
+#   B <fid> <commit>                 a binary change to that file
+#   M <label> <line> <text>          a line of stdin or of a commit message
+declare -A fid_of=()
+nf=0
+fid() { # fid <path>: print the file's id, declaring it on first sight
+  if [ -z "${fid_of[$1]+x}" ]; then
+    nf=$((nf + 1)); fid_of[$1]=$nf
+    printf 'F\t%s\t%s\n' "$nf" "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')" >> "$rec"
+  fi
+}
+fail_git() { echo "redaction-check: git $1 failed" >&2; exit 2; }
+
 # A file's name is scanned as the path inside its git repo, or its basename
 # outside one: where the caller's checkout lives is not what gets published.
-emit_file() { # emit_file <path>
-  local name top abs
+repo_name() { # repo_name <path>
+  local top abs
   abs="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
   if top="$(git -C "$(dirname "$abs")" rev-parse --show-toplevel 2>/dev/null)"; then
     top="$(cd "$top" && pwd -P)"
-    name="${abs#"$top"/}"
+    printf '%s' "${abs#"$top"/}"
   else
-    name="$(basename "$1")"
+    basename "$1"
   fi
-  printf 'N\t%s\t0\t%s\n' "$name" "$name" >> "$rec"
-  awk -v f="$name" '{ printf "L\t%s\t%d\t%s\n", f, NR, $0 }' "$1" >> "$rec"
 }
-fail_git() { echo "redaction-check: git $1 failed" >&2; exit 2; }
+
+# added_lines <fid> <commit> <unified=0 diff of ONE file>: a state machine,
+# so content starting "++ " or "--- " is content, not a header.
+added_lines() {
+  awk -v id="$1" -v c="$2" '
+    inhunk == 0 && /^@@ / {
+      split($3, a, ","); n = substr(a[1], 2) + 0; nnew = (a[2] == "" ? 1 : a[2] + 0)
+      split($2, b, ","); nold = (b[2] == "" ? 1 : b[2] + 0)
+      inhunk = (nnew + nold > 0); next }
+    inhunk == 1 {
+      t = substr($0, 1, 1)
+      if (t == "+") { printf "L\t%s\t%s\t%d\t%s\n", id, c, n, substr($0, 2); n++; nnew-- }
+      else if (t == "-") { nold-- }
+      if (nnew <= 0 && nold <= 0) inhunk = 0
+      next }' "$3" >> "$rec"
+}
 
 case "$mode" in
   files)
@@ -111,46 +140,43 @@ case "$mode" in
     for f in "${files[@]}"; do
       if [ ! -f "$f" ] || [ ! -r "$f" ]; then echo "redaction-check: cannot read a file argument" >&2; exit 2; fi
     done
-    for f in "${files[@]}"; do emit_file "$f"; done ;;
+    for f in "${files[@]}"; do
+      name="$(repo_name "$f")"
+      fid "$name"
+      awk -v id="${fid_of[$name]}" '{ printf "L\t%s\t-\t%d\t%s\n", id, NR, $0 }' "$f" >> "$rec"
+    done ;;
   stdin)
     cat > "$work/stdin"
-    awk -v f="$label" '{ printf "L\t%s\t%d\t%s\n", f, NR, $0 }' "$work/stdin" >> "$rec" ;;
+    awk -v f="$label" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/stdin" >> "$rec" ;;
   diff)
     [ "${#paths[@]}" -gt 0 ] || paths=("${BOOKS[@]}")
     git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "redaction-check: unknown base" >&2; exit 2; }
     git rev-parse -q --verify "$head^{commit}" >/dev/null || { echo "redaction-check: unknown head" >&2; exit 2; }
     mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
+    empty_tree="$(git hash-object -t tree /dev/null)"
     g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
-    # Every changed path, NUL-delimited so no name is quoted or split.
-    "${g[@]}" --name-only -z "$mb" "$head" -- "${paths[@]}" > "$work/names" || fail_git diff
-    "${g[@]}" --numstat -z "$mb" "$head" -- "${paths[@]}" > "$work/numstat" || fail_git diff
-    while IFS= read -r -d '' p; do
-      printf 'N\t%s\t0\t%s\n' "$p" "$p" >> "$rec"
-    done < "$work/names"
-    # numstat -z: "<added>\t<deleted>\t<path>\0"; a binary change is "-\t-\t".
-    while IFS= read -r -d '' entry; do
-      case "$entry" in -$'\t'-$'\t'*) printf 'B\t%s\t0\t\n' "${entry#-$'\t'-$'\t'}" >> "$rec" ;; esac
-    done < "$work/numstat"
-    "${g[@]}" --unified=0 "$mb" "$head" -- "${paths[@]}" > "$work/diff" || fail_git diff
-    # A state machine: headers only between hunks; inside a hunk, count the
-    # new- and old-side lines, so content starting "++ " or "--- " is content.
-    awk '
-      function startfile(l) { f = substr(l, 5); if (f ~ /^"/) { f = substr(f, 2, length(f) - 2) } sub(/^b\//, "", f) }
-      inhunk == 0 && /^\+\+\+ / { startfile($0); next }
-      inhunk == 0 && /^@@ / {
-        split($3, a, ","); n = substr(a[1], 2) + 0; nnew = (a[2] == "" ? 1 : a[2] + 0)
-        split($2, b, ","); nold = (b[2] == "" ? 1 : b[2] + 0)
-        inhunk = (nnew + nold > 0); next }
-      inhunk == 1 {
-        c = substr($0, 1, 1)
-        if (c == "+") { printf "L\t%s\t%d\t%s\n", f, n, substr($0, 2); n++; nnew-- }
-        else if (c == "-") { nold-- }
-        if (nnew <= 0 && nold <= 0) inhunk = 0
-        next }' "$work/diff" >> "$rec"
-    git rev-list "$mb..$head" > "$work/revs" || fail_git rev-list
+    git rev-list --reverse "$mb..$head" > "$work/revs" || fail_git rev-list
     while read -r sha; do
+      c="${sha:0:12}"
+      parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"
       git log -1 --format=%B "$sha" > "$work/msg" || fail_git log
-      awk -v f="commit:${sha:0:12}" '{ printf "L\t%s\t%d\t%s\n", f, NR, $0 }' "$work/msg" >> "$rec"
+      awk -v f="commit:$c" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/msg" >> "$rec"
+      # Changed paths, NUL-delimited so no name is quoted or split.
+      "${g[@]}" --name-only -z "$parent" "$sha" -- "${paths[@]}" > "$work/names" || fail_git diff
+      "${g[@]}" --numstat -z "$parent" "$sha" -- "${paths[@]}" > "$work/numstat" || fail_git diff
+      : > "$work/binary"
+      # numstat -z: "<added>\t<deleted>\t<path>\0"; a binary change is "-\t-\t".
+      while IFS= read -r -d '' entry; do
+        case "$entry" in -$'\t'-$'\t'*) printf '%s\0' "${entry#-$'\t'-$'\t'}" >> "$work/binary" ;; esac
+      done < "$work/numstat"
+      while IFS= read -r -d '' p; do
+        fid "$p"
+        if grep -qzxF -- "$p" "$work/binary"; then
+          printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$c" >> "$rec"; continue
+        fi
+        GIT_LITERAL_PATHSPECS=1 "${g[@]}" --unified=0 "$parent" "$sha" -- "$p" > "$work/diff" || fail_git diff
+        added_lines "${fid_of[$p]}" "$c" "$work/diff"
+      done < "$work/names"
     done < "$work/revs" ;;
 esac
 
@@ -176,23 +202,22 @@ my @secret = (
   qr/(?i)\bauthorization:\s*bearer\s+[A-Za-z0-9._\-]{16,}/,
 );
 # key = value: 16+ chars for keys and tokens, 6+ for passwords.
-my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*["\x27]?([^\s"\x27,;]+)/;
+my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*(["\x27]?)([^\s"\x27,;]+)/;
 sub placeholder { my $v = shift;
   return 1 if $v =~ /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/ || $v =~ /^\{\{.*\}\}$/ || $v =~ /^<[^>]*>$/;
   return 1 if $v =~ /^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD|PASS)$/;
   return 0; }
 my $example = qr/(?:^|\.)(?:example\.(?:com|org|net)|localhost)$/i;
-my (%seen, %alias); my ($n, $nfiles) = (0, 0);
-sub where { my $w = shift; return exists $alias{$w} ? $alias{$w} : $w }
-sub hit { my ($w, $l, $c) = @_; my $k = where($w) . ":$l: $c"; return if $seen{$k}++; print "$k\n"; $n++; }
+my %seen; my $n = 0;
+sub hit { my ($w, $l, $c) = @_; my $k = "$w:$l: $c"; return if $seen{$k}++; print "$k\n"; $n++; }
 sub scan {
   my $t = shift; my %c;
   for my $re (@secret) { if ($t =~ $re) { $c{secret} = 1; last } }
   if (!$c{secret}) {
     while ($t =~ /$kv/g) {
-      my ($k, $v) = ($1, $2);
-      next if $v =~ /\(/;                      # a function call, not a value
-      $v =~ s/\)+$//;
+      my ($k, $q, $v) = ($1, $2, $3);
+      next if !$q && $v =~ /^[A-Za-z_][A-Za-z0-9_.]*\(/;   # an unquoted call, not a value
+      $v =~ s/\)+$// unless $q;
       my $min = $k =~ /pass|pwd/i ? 6 : 16;
       next if length($v) < $min || placeholder($v);
       $c{secret} = 1; last;
@@ -217,7 +242,7 @@ sub scan {
       next unless $a =~ /::/ || ($a =~ tr/:/:/) >= 7;
       next if $a eq "::" || $a eq "::1";
       my @g = grep { length } split /:/, $a;
-      next unless @g >= 2;
+      next unless @g >= 2 || (@g == 1 && $g[0] =~ /^[0-9A-Fa-f]{3,4}$/ && $g[0] =~ /\d/);
       $c{ip} = 1; last;
     }
   }
@@ -232,17 +257,26 @@ sub scan {
   for my $re (@deny) { if ($t =~ $re) { $c{denylist} = 1; last } }
   return sort keys %c;
 }
+my %disp;
 while (my $rec = <STDIN>) {
   chomp $rec;
-  my ($kind, $w, $l, $t) = split /\t/, $rec, 4; $t //= "";
-  if ($kind eq "N") {
-    next if exists $alias{$w};
-    $nfiles++;
-    my @c = scan($t);
-    if (@c) { $alias{$w} = "file#$nfiles"; hit($w, 0, $_) for @c; }
+  my $kind = substr($rec, 0, 1);
+  if ($kind eq "F") {
+    my (undef, $id, $hex) = split /\t/, $rec, 3;
+    my $name = pack("H*", $hex);
+    my @c = scan($name);
+    $disp{$id} = (@c || $name =~ /[\x00-\x1f\x7f]/) ? "file#$id" : $name;
+    hit($disp{$id}, 0, $_) for @c;
     next;
   }
-  if ($kind eq "B") { hit($w, 0, "binary"); next }
+  if ($kind eq "B") { my (undef, $id, $c) = split /\t/, $rec, 3; hit("$disp{$id}\@$c", 0, "binary"); next }
+  if ($kind eq "L") {
+    my (undef, $id, $c, $l, $t) = split /\t/, $rec, 5; $t //= "";
+    my $w = $c eq "-" ? $disp{$id} : "$disp{$id}\@$c";
+    hit($w, $l, $_) for scan($t);
+    next;
+  }
+  my (undef, $w, $l, $t) = split /\t/, $rec, 4; $t //= "";
   hit($w, $l, $_) for scan($t);
 }
 if ($n) { print "redaction-check: $n finding(s); nothing above may be published\n"; exit 1 }
