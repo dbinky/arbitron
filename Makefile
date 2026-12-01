@@ -177,7 +177,7 @@ test-install:
 
 # Lint + test the operations scripts (scripts/ops: redaction check, promotion).
 test-ops:
-	shellcheck scripts/ops/*.sh
+	shellcheck scripts/ops/*.sh scripts/ops/hooks/pre-push
 	bats tests/ops
 
 # Lint + test the dev/test server tooling (deploy/dev): shellcheck the scripts,

@@ -1,0 +1,62 @@
+#!/usr/bin/env bats
+# Tests for scripts/ops/hooks/pre-push: the redaction check on the books before
+# anything reaches the public remote.
+
+setup() {
+  HOOK="$BATS_TEST_DIRNAME/../../scripts/ops/hooks/pre-push"
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/deny"
+  printf 'AcmeSecretProj\n' > "$ARB_REDACT_DENYLIST"
+  R="$BATS_TEST_TMPDIR/repo"
+  git init -q -b main "$R"
+  mkdir -p "$R/docs/state"
+  echo base > "$R/docs/state/STATUS.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m base
+  git -C "$R" update-ref refs/remotes/origin/main main
+  git -C "$R" checkout -q -b books
+  cd "$R"
+  Z=0000000000000000000000000000000000000000
+}
+
+commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
+
+@test "a clean new branch may be pushed" {
+  echo "all fine" >> docs/state/STATUS.md; commit ok
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -eq 0 ]
+}
+
+@test "a new branch with a finding is refused, base is the merge-base with origin/main" {
+  echo "AcmeSecretProj status" >> docs/state/STATUS.md; commit bad
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"denylist"* ]]
+  [[ "$output" != *"AcmeSecretProj"* ]]
+}
+
+@test "an update scans only what the remote does not have" {
+  echo "AcmeSecretProj" >> docs/state/STATUS.md; commit bad
+  old="$(git rev-parse HEAD)"
+  echo "fine" >> docs/state/STATUS.md; commit ok
+  # The remote already has $old, so only the newest commit is checked.
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $old' | '$HOOK' origin url"
+  [ "$status" -eq 0 ]
+}
+
+@test "a finding in a commit message is refused" {
+  echo "x" >> docs/state/STATUS.md; commit "from AcmeSecretProj"
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -ne 0 ]
+}
+
+@test "deleting a remote branch is allowed" {
+  run bash -c "echo '(delete) $Z refs/heads/books $(git rev-parse HEAD)' | '$HOOK' origin url"
+  [ "$status" -eq 0 ]
+}
+
+@test "no origin/main means fail closed" {
+  git update-ref -d refs/remotes/origin/main
+  echo "x" >> docs/state/STATUS.md; commit x
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -ne 0 ]
+}

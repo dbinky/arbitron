@@ -52,9 +52,23 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [[ "$output" == *": secret"* ]]
 }
 
-@test "an env var name as a key value is not a secret" {
-  scan_text '"apiKey": "PROVIDER_API_KEY" and token=SOME_LONG_ENV_NAME_X'
+@test "explicit placeholders as key values are not secrets" {
+  scan_text '"apiKey": "PROVIDER_API_KEY" and secret: MY_SERVICE_CLIENT_SECRET'
   [ "$status" -eq 0 ]
+  scan_text 'token: {{teams_webhook_token_var}} password: <your-password> key=${ARB_KEY_VALUE_HERE}'
+  [ "$status" -eq 0 ]
+}
+
+@test "an upper-case value that is not a named placeholder is a secret" {
+  scan_text 'token=ABCDEFGH_IJKLMNOPQ'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+}
+
+@test "flags a short password" {
+  scan_text 'password: hunter22'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
 }
 
 @test "a function call assigned to a key is not a secret" {
@@ -82,13 +96,25 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [[ "$output" == *": ip"* ]]
 }
 
+@test "flags compressed and letter-only IPv6, allows ::1" {
+  scan_text "bound to ::ffff:a00:1 here"
+  [ "$status" -eq 1 ]
+  scan_text "addr dead:beef::cafe end"
+  [ "$status" -eq 1 ]
+  scan_text "listen on [::1]:9090"
+  [ "$status" -eq 0 ]
+}
+
 @test "does not flag a three-part version as an IP" {
   scan_text "Go 1.25.5 and node 22.4.1"
   [ "$status" -eq 0 ]
 }
 
-@test "flags LAN hostnames" {
+@test "flags LAN hostnames, in prose and in URLs" {
   scan_text "ssh to buildbox.local or nas.lan"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": hostname"* ]]
+  scan_text "open http://nas.local:8080/api/v1/health"
   [ "$status" -eq 1 ]
   [[ "$output" == *": hostname"* ]]
 }
@@ -132,6 +158,30 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [[ "$output" == *"doc.md:1: denylist"* ]]
   [[ "$output" == *"doc.md:1: ip"* ]]
   [[ "$output" == *"doc.md:1: secret"* ]]
+}
+
+# --- file names ---------------------------------------------------------------
+
+@test "a sensitive file name is flagged and never printed" {
+  git init -q "$W"
+  mkdir -p "$W/acmesecretproj"
+  printf 'clean\nat 10.2.2.2\n' > "$W/acmesecretproj/notes.md"
+  run "$SCRIPT" --files "$W/acmesecretproj/notes.md"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"cmesecretproj"* ]]
+  [[ "$output" == *"file#1:0: denylist"* ]]
+  [[ "$output" == *"file#1:2: ip"* ]]
+}
+
+@test "an absolute path to the file is not scanned as part of its name" {
+  case "$HOME" in /home/*|/Users/*) ;; *) skip "HOME is not a home-path shape" ;; esac
+  R2="$(mktemp -d "$HOME/.redaction-check-test.XXXXXX")"
+  mkdir -p "$R2/docs"
+  git init -q "$R2"
+  echo clean > "$R2/docs/a.md"
+  run "$SCRIPT" --files "$R2/docs/a.md"
+  rm -rf "$R2"
+  [ "$status" -eq 0 ]
 }
 
 # --- denylist handling ----------------------------------------------------
@@ -219,6 +269,63 @@ git_repo() {
   cd "$R"
   run "$SCRIPT" --diff main
   [ "$status" -eq 0 ]
+}
+
+@test "--diff scans an added line that starts with ++" {
+  git_repo
+  printf 'old line 10.0.0.9\n++ 172.16.9.9\n' > "$R/docs/state/STATUS.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m "plus"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/state/STATUS.md:2: ip"* ]]
+}
+
+@test "--diff refuses binary book changes" {
+  git_repo
+  printf 'a\0b\0c' > "$R/docs/state/blob.bin"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m "bin"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/state/blob.bin:0: binary"* ]]
+}
+
+@test "--diff flags a move out of the books and a move into them" {
+  git_repo
+  git -C "$R" mv docs/state/STATUS.md src/STATUS.md
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m "move out"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 0 ]   # a removal from the books publishes nothing new
+  git -C "$R" mv src/a.go docs/state/a.go
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m "move in"
+  echo "10.4.4.4" >> "$R/docs/state/a.go"; git -C "$R" commit -qam "ip" --author "t <t@t>" -c user.email=t@t 2>/dev/null || git -C "$R" -c user.email=t@t -c user.name=t commit -qam ip
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/state/a.go:2: ip"* ]]
+}
+
+@test "--diff with --head scans another ref without checking it out" {
+  git_repo
+  echo "new 10.5.5.5" >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "x"
+  git -C "$R" checkout -q main
+  cd "$R"
+  run "$SCRIPT" --diff main --head feat
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/state/STATUS.md:2: ip"* ]]
+}
+
+@test "--diff fails when git cannot diff (no merge base)" {
+  git_repo
+  git -C "$R" checkout -q --orphan lonely
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q -m orphan
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 2 ]
 }
 
 # --- usage errors ---------------------------------------------------------------

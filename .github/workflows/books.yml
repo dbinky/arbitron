@@ -1,17 +1,23 @@
 name: books
 
 # The redaction check (design §11) on every pull request: the orchestrator's
-# books (docs/state, docs/decision-requests, docs/decisions), every commit
-# message and the PR title and body. The repo is public, so nothing about the
-# host, its network or other projects may land in them.
+# books (docs/state, docs/decision-requests, docs/decisions), the changed file
+# names, every commit message, and the PR title and body.
+#
+# pull_request_target runs THIS file and the scanner from the base branch:
+# the PR cannot change the check that judges it, and the PR's commits are only
+# fetched as data, never checked out or executed. The token is read-only.
+# The scan runs locally before anything is pushed (scripts/ops/hooks/pre-push);
+# this job is the backstop.
 on:
-  pull_request:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
 
 concurrency:
-  group: books-${{ github.ref }}
+  group: books-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -22,26 +28,31 @@ jobs:
     runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
-      - name: Checkout
+      - name: Checkout the base branch (trusted scanner)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
+      # The title and body are read from the event file inside the step, never
+      # passed through `env:`, which the log would print.
       - name: Redaction check
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          OWN: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          require=--require-denylist
-          if [ "$OWN" != "true" ]; then
-            if git diff --name-only "$BASE"...HEAD | grep -qE '^(docs/state/|docs/decision-requests/|docs/decisions/)'; then
+          set -euo pipefail
+          num="$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")"
+          base="$(jq -r .pull_request.base.sha "$GITHUB_EVENT_PATH")"
+          own="$(jq -r '.pull_request.head.repo.full_name == .repository.full_name' "$GITHUB_EVENT_PATH")"
+          git fetch -q --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/pull/${num}/head:refs/arb/pr-head"
+          require=(--require-denylist)
+          if [ "$own" != "true" ]; then
+            if git diff --no-renames --name-only -z "$base" refs/arb/pr-head -- docs/state docs/decision-requests docs/decisions | grep -qz .; then
               echo "a fork PR may not change the orchestrator's books" >&2; exit 1
             fi
-            require=
+            require=()
           fi
           rc=0
-          scripts/ops/redaction-check.sh $require --diff "$BASE" || rc=1
-          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" | scripts/ops/redaction-check.sh $require --stdin pr-text || rc=1
-          exit $rc
+          scripts/ops/redaction-check.sh "${require[@]}" --diff "$base" --head refs/arb/pr-head || rc=1
+          jq -r '.pull_request.title, (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
+            | scripts/ops/redaction-check.sh "${require[@]}" --stdin pr-text || rc=1
+          exit "$rc"
