@@ -11,12 +11,25 @@
 #                                   (re)start the container, wait for health
 #   arbdev.sh status                current build, container state, health
 #   arbdev.sh logs                  follow the container log
+#   arbdev.sh pull                  continuous deploy: if main moved, fetch its
+#                                   CI build artifact (verified: this repo's
+#                                   build.yml push run on main, head = main,
+#                                   checksums), deploy it, run its canary set
+#   arbdev.sh canary                rerun the current build's canary set
+#   arbdev.sh install-timer         install the tooling under <root>/tooling and
+#                                   enable the pull (5 min) and canary (6 h)
+#                                   systemd timers
+#
+# pull and canary do nothing while <root>/maintenance exists (a promotion dry
+# run is using dev), and take <root>/.arbdev.lock so they never overlap.
 #
 # Layout under ARB_DEV_ROOT (default ~/.arbitron-dev):
 #   home/                 bind-mounted at /home/arbitron (persistent)
 #   builds/<sha>/         arbitron, samples/, BUILD.json
 #   builds/current        symlink to <sha>, switched atomically
 #   builds/deployed.log   one line per deploy
+#   builds/<sha>/canary/  one JSON result per canary run; canary.json = latest
+#   tooling/              the copy of this script the timers run
 #   local-image/          optional, never in git: a Dockerfile starting
 #                         `FROM arbitron-dev-tools:latest` that adds your own
 #                         projects' toolchains; dev then runs that image
@@ -32,6 +45,10 @@ GO="${ARB_DEV_GO:-go}"
 PORT="${ARB_DEV_PORT:-9090}"
 HEALTH_URL="${ARB_DEV_HEALTH_URL:-http://127.0.0.1:$PORT/api/v1/health}"
 HEALTH_TIMEOUT="${ARB_DEV_HEALTH_TIMEOUT:-120}"
+GH_REPO="${ARB_DEV_GH_REPO:-dbinky/arbitron}"
+BASE_URL="${ARB_DEV_BASE_URL:-http://127.0.0.1:$PORT}"
+SYSTEMD_DIR="${ARB_DEV_SYSTEMD_DIR:-/etc/systemd/system}"
+SYSTEMCTL="${ARB_DEV_SYSTEMCTL:-sudo systemctl}"
 BASE_IMAGE=arbitron-dev-tools:latest
 LOCAL_IMAGE=arbitron-dev-tools:local
 LOCAL_DIR="$ROOT/local-image"
@@ -103,7 +120,12 @@ YAML
   chmod 600 "$h/arbitron.env"
 }
 
-resolve_sha() { git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null || die "unknown ref: $1"; }
+# resolve_sha <ref>: a full SHA that is already staged needs no checkout (CI
+# builds arrive without one); anything else resolves in the repo.
+resolve_sha() {
+  if [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [ -x "$ROOT/builds/$1/arbitron" ]; then echo "$1"; return; fi
+  git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null || die "unknown ref: $1"
+}
 
 cmd_stage() {
   [ $# -eq 1 ] || die "usage: arbdev.sh stage <ref>"
@@ -168,6 +190,138 @@ cmd_deploy() {
   fi
 }
 
+# with_lock <fn> [args]: one pull or canary at a time.
+with_lock() {
+  mkdir -p "$ROOT"
+  exec 9> "$ROOT/.arbdev.lock"
+  flock -w 1800 9 || die "another pull or canary is still running"
+  "$@"
+}
+
+maintenance() {
+  if [ -e "$ROOT/maintenance" ]; then echo "arbdev: $ROOT/maintenance exists; skipping"; return 0; fi
+  return 1
+}
+
+# run_canary <sha>: run the build's own canary set against dev; keep every
+# result and point canary.json at the latest. Returns the set's exit status.
+run_canary() {
+  local sha="$1" d set out rc=0 latest
+  d="$ROOT/builds/$sha"
+  set="$d/canary-set"
+  [ -x "$set/run.sh" ] || { echo "arbdev: build $sha has no canary set"; return 1; }
+  mkdir -p "$d/canary"
+  out="$d/canary/$(date -u +%Y%m%dT%H%M%SZ).json"
+  "$set/run.sh" --base-url "$BASE_URL" --out "$out" || rc=$?
+  [ -s "$out" ] || jq -n --argjson rc "$rc" '{pass: false, error: "canary runner wrote no result", exit: $rc}' > "$out"
+  latest="canary/$(basename "$out")"
+  ln -sfn "$latest" "$d/.canary.json.tmp" && mv -T "$d/.canary.json.tmp" "$d/canary.json"
+  printf '%s %s canary %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sha" "$([ "$rc" = 0 ] && echo pass || echo FAIL)" >> "$ROOT/builds/deployed.log"
+  return "$rc"
+}
+
+do_pull() {
+  maintenance && return 0
+  local main cur runs run_id d
+  main="$(gh api "repos/$GH_REPO/commits/main" | jq -r .sha)"
+  [[ "$main" =~ ^[0-9a-f]{40}$ ]] || die "could not read main's head"
+  cur="$(readlink "$ROOT/builds/current" 2>/dev/null || true)"
+  if [ "$cur" = "$main" ]; then echo "arbdev: up to date at $main"; return 0; fi
+  runs="$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?branch=main&event=push&status=success&head_sha=$main")"
+  # Trust only this repo's build.yml, run on a push to main, for main's head.
+  run_id="$(jq -r --arg sha "$main" --arg repo "$GH_REPO" '
+    [.workflow_runs[]? | select(.head_sha == $sha and .head_branch == "main" and .event == "push"
+      and .conclusion == "success" and .path == ".github/workflows/build.yml"
+      and .repository.full_name == $repo and .head_repository.full_name == $repo)][0].id // empty' <<<"$runs")"
+  if [ -z "$run_id" ]; then echo "arbdev: main $main is not built yet"; return 0; fi
+  PULL_TMP="$(mktemp -d)"
+  trap 'rm -rf "$PULL_TMP"' EXIT
+  local tmp="$PULL_TMP"
+  gh run download "$run_id" -R "$GH_REPO" -n "arbitron-linux-amd64-$main" -D "$tmp/a" >/dev/null
+  ( cd "$tmp/a" && sha256sum --quiet -c SHA256SUMS ) || die "artifact checksum mismatch; not deploying"
+  for f in arbitron samples.tar.gz canary.tar.gz BUILD.json; do
+    grep -q "  $f\$" "$tmp/a/SHA256SUMS" || die "artifact checksum list misses $f; not deploying"
+  done
+  [ "$(jq -r .sha "$tmp/a/BUILD.json")" = "$main" ] || die "artifact was built from another commit; not deploying"
+  d="$ROOT/builds/$main"
+  rm -rf "$d.partial"; mkdir -p "$d.partial/samples" "$d.partial/canary-set"
+  install -m 0755 "$tmp/a/arbitron" "$d.partial/arbitron"
+  tar -xzf "$tmp/a/samples.tar.gz" -C "$d.partial/samples"
+  tar -xzf "$tmp/a/canary.tar.gz" -C "$d.partial/canary-set"
+  jq --arg src "ci:$GH_REPO:run/$run_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '. + {source: $src, fetched_at: $at}' "$tmp/a/BUILD.json" > "$d.partial/BUILD.json"
+  rm -rf "$d"; mv "$d.partial" "$d"
+  echo "arbdev: staged $main from run $run_id"
+  cmd_deploy "$main"
+  run_canary "$main" || die "canary failed for $main (see $d/canary.json)"
+}
+
+do_canary() {
+  maintenance && return 0
+  local cur
+  cur="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
+  run_canary "$cur" || die "canary failed for $cur"
+}
+
+cmd_pull() { with_lock do_pull; }
+cmd_canary() { with_lock do_canary; }
+
+cmd_install_timer() {
+  local t="$ROOT/tooling" u="$SYSTEMD_DIR" me
+  me="$(id -un)"
+  mkdir -p "$t"
+  install -m 0755 "$SCRIPT_DIR/arbdev.sh" "$t/arbdev.sh"
+  install -m 0644 "$SCRIPT_DIR/compose.yaml" "$t/compose.yaml"
+  [ -f "$SCRIPT_DIR/seccomp-dev.json" ] && install -m 0644 "$SCRIPT_DIR/seccomp-dev.json" "$t/seccomp-dev.json"
+  write_unit() { # write_unit <name> <content>
+    if [ -w "$u" ] || { [ ! -e "$u" ] && mkdir -p "$u" 2>/dev/null; }; then
+      printf '%s\n' "$2" > "$u/$1"
+    else
+      printf '%s\n' "$2" | sudo tee "$u/$1" >/dev/null
+    fi
+  }
+  local env="Environment=ARB_DEV_ROOT=$ROOT ARB_DEV_REPO=$t ARB_DEV_GH_REPO=$GH_REPO ARB_DEV_PORT=$PORT"
+  write_unit arbitron-dev-pull.service "[Unit]
+Description=Arbitron dev: deploy main's newest CI build and run its canaries
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=$me
+$env
+ExecStart=$t/arbdev.sh pull"
+  write_unit arbitron-dev-pull.timer "[Unit]
+Description=Arbitron dev: poll main for a new build
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target"
+  write_unit arbitron-dev-canary.service "[Unit]
+Description=Arbitron dev: rerun the canary set against the current build
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=$me
+$env
+ExecStart=$t/arbdev.sh canary"
+  write_unit arbitron-dev-canary.timer "[Unit]
+Description=Arbitron dev: canary cycle every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target"
+  $SYSTEMCTL daemon-reload
+  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer
+  echo "arbdev: timers installed (tooling in $t)"
+}
+
 cmd_status() {
   echo "root:    $ROOT"
   echo "current: $(readlink "$ROOT/builds/current" 2>/dev/null || echo none)"
@@ -183,8 +337,11 @@ main() {
     stage) cmd_stage "$@" ;;
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
+    pull) cmd_pull ;;
+    canary) cmd_canary ;;
+    install-timer) cmd_install_timer ;;
     logs) compose logs -f arbitron ;;
-    *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
+    *) sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
   esac
 }
 

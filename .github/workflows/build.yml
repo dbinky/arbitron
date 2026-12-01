@@ -1,0 +1,58 @@
+name: build
+
+# Build once (design §9a): every push to main produces one linux/amd64 binary,
+# its bundled samples and its canary set, published as the artifact
+# arbitron-linux-amd64-<sha>. The dev server's host timer (deploy/dev/arbdev.sh
+# pull) fetches it, verifies that it came from this workflow on a push to main
+# for main's head and that its checksums match, deploys it to dev and runs the
+# canary set. The same binary is later promoted to prod; it is never rebuilt.
+# CI never touches the dev server or the Docker socket.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, arb-ci]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build the binary, samples and canary set
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/artifact"; mkdir -p "$out"
+          date="$(git show -s --format=%cI HEAD)"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w -buildid= -X main.version=main-${GITHUB_SHA:0:12} -X main.commit=$GITHUB_SHA -X main.date=$date" \
+            -o "$out/arbitron" ./cmd/arbitron
+          git archive --format=tar --mtime="$date" HEAD:samples -- ':(exclude)*_test.go' | gzip -n -9 > "$out/samples.tar.gz"
+          test -x test/canary/run.sh || { echo "test/canary/run.sh is missing" >&2; exit 1; }
+          git archive --format=tar --mtime="$date" HEAD:test/canary | gzip -n -9 > "$out/canary.tar.gz"
+          jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg date "$date" \
+            '{sha: $sha, run_id: ($run | tonumber), run_attempt: ($attempt | tonumber), commit_date: $date, os: "linux", arch: "amd64"}' > "$out/BUILD.json"
+          (cd "$out" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: arbitron-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact/
+          if-no-files-found: error
+          retention-days: 30
