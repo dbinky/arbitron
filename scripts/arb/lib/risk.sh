@@ -1,0 +1,133 @@
+#!/bin/sh
+# risk.sh: maps the paths a change touches to Arbitron areas and a risk tier
+# (ARB design §5), and emits the tier dials that tier sets.
+#
+# stdin (one JSON object), either:
+#   {"paths": ["rel/path", ...]}                     a path list, or
+#   {"work_dir": "/abs", "base_sha": "<commit>", "head": "<rev>"?}
+#                                                     the diff base_sha..head
+#                                                     (head defaults to HEAD;
+#                                                     renames count both sides)
+# "paths" wins when both are given.
+#
+# stdout (one JSON object):
+#   tier               R1 | R2 | R3: the highest tier touched. Bookkeeping
+#                      paths never raise it; an empty or bookkeeping-only
+#                      change is R1.
+#   paths              [{path, area, tier}] sorted, unique
+#   areas              [{area, tier, paths: <count>}]
+#   r3_areas           number of distinct R3 areas touched
+#   r3_area_names      their names, sorted
+#   empty              no paths at all
+#   bookkeeping_only   every path is bookkeeping (and there is at least one)
+#   dials              {judges, judge_rule, harden: {enabled, threshold},
+#                       refine, race, canary, owner_approval,
+#                       owner_approval_areas}
+#
+# The first matching row wins. A path no row lists is R2 "unclassified"
+# (conservative: §5 lists no catch-all row). Diagnostics go to stderr; exit 2
+# means bad input and nothing is printed.
+set -eu
+
+die() { echo "risk: $*" >&2; exit 2; }
+
+# Areas table (§5). "re" are jq (Oniguruma) regexes over repo-relative paths.
+AREAS='[
+  {"area":"bookkeeping","tier":"bookkeeping","re":["^docs/(state|decision-requests|decisions)/"]},
+  {"area":"engine","tier":"R3","re":["^domain/engine/"]},
+  {"area":"authz","tier":"R3","re":[
+    "^domain/(identity|instance)/",
+    "^domain/workflow/([^/]*service[^/]*|scope(_test)?|visibility(_test)?|publishing(_test)?|layout_access(_test)?|group_ownership(_test)?|admin_ops(_test)?)\\.go$",
+    "^domain/provider/authz(_test)?\\.go$"]},
+  {"area":"credentials","tier":"R3","re":[
+    "^domain/provider/(connection[^/]*|crypto[^/]*|lunaroute_(connection|reveal)[^/]*)\\.go$",
+    "^domain/config/redact[^/]*\\.go$",
+    "^adapter/(procenv|crypto)/",
+    "^adapter/[^/]+/([^/]*_)?env(_test)?\\.go$"]},
+  {"area":"db-schema","tier":"R3","re":["^adapter/sqlite/(migrations|queries)/"]},
+  {"area":"wire-contracts","tier":"R3","re":[
+    "^domain/workflow/workflow(_test)?\\.go$",
+    "^adapter/mcp/tools_[^/]*\\.go$",
+    "^adapter/runnerproto/"]},
+  {"area":"shared-lib","tier":"R3","re":["^samples/_lib/"]},
+  {"area":"queue-scheduler-workspace","tier":"R2","re":[
+    "^domain/(queue|schedule)/",
+    "^adapter/filesystem/([^/]*_)?workspace[^/]*\\.go$"]},
+  {"area":"dashboard","tier":"R2","re":["^dashboard/","^adapter/dashboard/"]},
+  {"area":"adapters","tier":"R2","re":["^adapter/"]},
+  {"area":"composition-root","tier":"R2","re":["^cmd/"]},
+  {"area":"bundled-workflows","tier":"R2","re":["^samples/"]},
+  {"area":"tooling","tier":"R2","re":["^Makefile$","^\\.github/","^scripts/","^install[^/]*$"]},
+  {"area":"docs","tier":"R1","re":["^docs/"]}
+]'
+
+# Paths that turn on the scratch-server canary at R2.
+CANARY_RE='^(cmd/|adapter/http/|adapter/mcp/|samples/)'
+# Areas whose changes need the owner's approval (R3 only).
+APPROVAL='["wire-contracts","db-schema","shared-lib"]'
+
+IN="$(cat)"
+printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+if printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null; then
+  printf '%s' "$IN" | jq -e '.paths | type == "array" and all(.[]; type == "string")' >/dev/null ||
+    die "paths must be an array of strings"
+  printf '%s' "$IN" | jq -r '.paths[]' > "$TMP/paths"
+else
+  WORK="$(printf '%s' "$IN" | jq -r '.work_dir // ""')"
+  BASE="$(printf '%s' "$IN" | jq -r '.base_sha // ""')"
+  HEAD="$(printf '%s' "$IN" | jq -r '.head // "HEAD"')"
+  [ -n "$WORK" ] || die "neither paths nor work_dir given"
+  [ -n "$BASE" ] || die "base_sha not set"
+  git -C "$WORK" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git worktree: $WORK"
+  B="$(git -C "$WORK" rev-parse --verify -q "$BASE^{commit}")" || die "base_sha is not a commit: $BASE"
+  H="$(git -C "$WORK" rev-parse --verify -q "$HEAD^{commit}")" || die "head is not a commit: $HEAD"
+  git -C "$WORK" -c core.quotepath=off diff --no-ext-diff --no-renames --name-only "$B" "$H" -- > "$TMP/paths"
+fi
+
+# Normalise: drop a leading ./, refuse absolute and parent-relative paths.
+: > "$TMP/norm"
+while IFS= read -r p; do
+  p="${p#./}"
+  [ -n "$p" ] || continue
+  case "$p" in
+    /*) die "path must be relative: $p" ;;
+    ..|../*|*/..|*/../*) die "path must not contain '..': $p" ;;
+  esac
+  printf '%s\n' "$p" >> "$TMP/norm"
+done < "$TMP/paths"
+
+jq -Rn --argjson A "$AREAS" --argjson approval "$APPROVAL" --arg canary "$CANARY_RE" '
+  def rank: {"bookkeeping": 0, "R1": 1, "R2": 2, "R3": 3}[.];
+  def classify($p):
+    (first($A[] | select(any(.re[]; . as $r | $p | test($r)))) // {area: "unclassified", tier: "R2"})
+    | {path: $p, area, tier};
+  ([inputs] | unique | map(classify(.))) as $ps
+  | ($ps | map(select(.tier != "bookkeeping"))) as $real
+  | (if ($real | length) == 0 then "R1" else ($real | max_by(.tier | rank) | .tier) end) as $tier
+  | ($ps | group_by(.area) | map({area: .[0].area, tier: .[0].tier, paths: length})) as $areas
+  | ($areas | map(select(.tier == "R3") | .area) | sort) as $r3
+  | ($r3 | map(select(. as $a | $approval | index($a) != null))) as $appr
+  | { tier: $tier,
+      paths: $ps,
+      areas: $areas,
+      r3_areas: ($r3 | length),
+      r3_area_names: $r3,
+      empty: (($ps | length) == 0),
+      bookkeeping_only: (($ps | length) > 0 and ($real | length) == 0),
+      dials: {
+        judges: (if $tier == "R3" then 2 else 1 end),
+        judge_rule: (if $tier == "R3" then "two families, neither the author'"'"'s" else "one family other than the author'"'"'s" end),
+        harden: (if $tier == "R1" then {enabled: false, threshold: null}
+                 elif $tier == "R2" then {enabled: true, threshold: 70}
+                 else {enabled: true, threshold: 80} end),
+        refine: ({"R1": "none", "R2": "short", "R3": "full"}[$tier]),
+        race: ($tier != "R1"),
+        canary: (if $tier == "R3" then true
+                 elif $tier == "R2" then ($real | any(.path | test($canary)))
+                 else false end),
+        owner_approval: ($tier == "R3" and ($appr | length) > 0),
+        owner_approval_areas: (if $tier == "R3" then $appr else [] end) } }' < "$TMP/norm"
