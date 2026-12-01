@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -174,3 +174,9 @@ test-release:
 test-install:
 	shellcheck install.sh
 	bats tests/install
+
+# Lint + test the dev/test server tooling (deploy/dev): shellcheck the scripts,
+# then run the stubbed bats suite (no Docker or Go build needed).
+test-deploy:
+	shellcheck deploy/dev/arbdev.sh deploy/dev/entrypoint.sh
+	bats tests/deploy
