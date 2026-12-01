@@ -59,7 +59,7 @@ requests, a regression gate against a Linux baseline, and a fix lane.
 | Escalation: two strikes moves to a rescue doer; the same failure twice after a fix stops | Escalation (§10) |
 | Decision requests are one-line-answerable pages; reversible decisions proceed on the recommendation | Decision requests (§12) |
 | State lives on disk (`STATUS.md`, `inflight.md`, journal), with an hourly watch | Orchestration (§11) |
-| Reviewed branches are kept current by merging `main` in, then re-reviewing the merge | `ARB-sync` |
+| Reviewed branches are kept current by merging their PR's target in (`main` or the epic branch), then re-reviewing the merge | `ARB-sync` |
 | A tamper gate with project-specific forced voids | `@lib/arb/tamper-gate.sh` wrapping the shared gate (§6) |
 
 Field lessons that apply directly and are designed in from the start:
@@ -72,16 +72,21 @@ Field lessons that apply directly and are designed in from the start:
   the pass counter forever.
 - **A `BLOCKED:` line burns rescue passes.** The watch looks for it and answers
   early.
-- **Merge only on CI that saw current `main`.**
+- **Merge only on CI that saw the current PR target** (`main`, or the epic
+  branch for a slice).
 - **Resumed branches use the merge-base as `base_sha`.** Otherwise the tamper
   gate voids the pass.
 - **Cancelling a run does not kill its processes.** Nothing ties a process
   to one run yet, so the watch never kills. It reports candidates (a process
   whose working directory is inside a terminal instance's workspace) in the
-  journal, and the orchestrator kills one only after checking it by hand.
+  journal. The orchestrator kills one only after confirming, by hand, which
+  run it belongs to (its instance's trace and workspace) and that the
+  process is still the same one (its PID and start time unchanged since the
+  report).
   Automatic reaping waits until Arbitron tags each subprocess with its
   instance and node (DR-001). It never matches on command lines, which may
-  carry secrets for some harnesses.
+  carry secrets for some harnesses. (Arbitron's own `pi` adapter keeps keys
+  out of argv; an earlier draft wrongly said otherwise.)
 - **Interactive sends go over the instance WebSocket and hold the socket.** The
   MCP send gives up at about 60 s and cancels the turn.
 
@@ -301,13 +306,16 @@ Rules:
 Deploys are not workflows (§9a, §9b).
 
 **Where untrusted code runs** (DR-001). Branch code (any PR head, any slice
-before merge) is untrusted. It runs only:
+before merge) is untrusted. Apart from the doers themselves (below), it runs
+only:
 
 - **in CI**, on the self-hosted runners: rootless containers of their own
-  unprivileged user, with no Docker socket, no CLI logins and no secrets
-  except a read-only `GITHUB_TOKEN` and, for the `books` check, the
-  read-only denylist. Their egress is open, because actions and modules need
-  it; nothing on them is worth taking.
+  unprivileged user, with no Docker socket, no CLI logins, and no secret but
+  the job's read-only `GITHUB_TOKEN`. Their egress is open, because actions
+  and modules need it, so a hostile branch could send out what the job can
+  read: the public source, the token for the job's lifetime, and the runner's
+  own environment. The private denylist is mounted only on a dedicated runner
+  that runs the `books` check from the base branch and never runs PR code.
 - **in gate containers**: `gates.sh` never runs a branch's build or tests on
   the host. It runs them in a throwaway container from the dev tools image,
   with the work tree mounted, a read-only Go module and npm cache, no network,
@@ -397,86 +405,105 @@ survives the orchestrator's terminal session and can stop and start the
 1. **Preconditions.**
    - The candidate build's dev canary passed, for at least one canary cycle
      after the post-deploy run (§9a).
-   - The owner has approved promoting this build, and any workflow or library
-     diff that goes with it.
-2. **Maintenance flag.** Write `~/.arbitron/maintenance` (JSON: by, reason,
-   started_at, build). Every dispatcher and orchestrator watch honours it (§11).
-   The flag binds only cooperating sessions, so the script does not rely on it
-   alone.
-3. **Hold and pause.** The server honours the maintenance flag itself
-   (DR-001): while the flag file exists, the queue starts nothing, schedules
-   and webhooks enqueue without starting, and a trigger queues instead of
-   running. The flag lives on disk, so the hold survives the restart in step
-   6 and lasts until step 9. Until a build with the hold is on prod (the first
-   promotion installs it), the script holds admission itself:
-   - Record every `running` instance in a promotion manifest, then pause them.
-   - Sweep: re-list `running` instances every few seconds and pause any that
-     started since (queued work admitted as capacity freed, schedules,
-     webhooks, direct API calls). Each one joins the manifest.
-   - Leave `waiting` and `queued` instances alone; they survive a restart.
-4. **Drain.** Both signals must hold, through two consecutive sweeps:
-   - the server process has no child processes (subprocess harnesses);
-   - no node execution is recorded as running (in-process provider calls such
-     as HTTP chat calls have no child process).
+   - The owner has approved promoting this build, and the workflow and
+     library change set that goes with it, if any.
+2. **Hold.** Write `~/.arbitron/maintenance` (JSON: by, reason, started_at,
+   build). Every dispatcher and orchestrator watch honours it (§11), and the
+   server honours it too (DR-001): while the file exists, the queue starts
+   nothing, schedules and webhooks enqueue without starting, and a trigger
+   queues instead of running. The file is on disk, so the hold survives the
+   restart and lasts until step 10.
 
-   Missing agent processes alone are not proof that nothing is running. Give
-   up after a set timeout, report, and leave everything paused for the
-   owner's call.
+   **First promotion only.** The build on prod predates the server hold, so
+   nothing but cooperating sessions honours the flag until step 6. The pause
+   sweep in step 3 is then the only fence: a run admitted between the last
+   sweep and the stop is failed by the restart (listed for a retry), and work
+   admitted after the backup and before the stop can have external effects
+   (a push, a PR, a message) that a database restore would not undo. The
+   first promotion is announced to all orchestrators ahead of time for that
+   reason.
+3. **Pause** (every promotion). Record every `running` instance in a promotion
+   manifest and pause it. Then sweep every few seconds: pause anything that
+   reached `running` since, and add it to the manifest. Leave `waiting` and
+   `queued` instances alone; they survive a restart.
+4. **Drain.** All of these must hold through two consecutive sweeps:
+   - every manifest instance reports `paused` (its walker has stopped at a
+     node boundary);
+   - no node execution is recorded as running (in-process provider calls,
+     such as HTTP chat calls, have no child process);
+   - the server process has no child processes (subprocess harnesses);
+   - once remote runners ship, no runner holds an active lease.
+
+   No single signal is proof on its own. Give up after a set timeout, report,
+   and leave everything paused for the owner's call.
 5. **Backup.** Take an online SQLite backup and verify it (integrity check and
    a row count of the instance table). Keep the previous binary.
 6. **Swap.** Stop the `arbitron` unit immediately after the last clean sweep,
-   install the binary, start it, and wait for `/api/v1/health`. Without the
-   server hold (first promotion only), an instance admitted in the gap between
-   the last sweep and the stop is marked failed by the restart; the script
-   lists such instances for a retry.
-7. **Post-swap checks, before any real work resumes.** These are the only
-   checks that run against prod, and they are not pipelines:
+   install the binary, start it, and wait for `/api/v1/health`.
+7. **Post-swap checks.** The only checks that ever run against prod; they are
+   not pipelines:
    - health, version and migration state;
-   - read-only API checks (list workflows, profiles, instances; confirm the
-     hold is reported and nothing has started).
+   - read-only API checks: list workflows, profiles and instances; confirm the
+     hold is reported and nothing has started.
 
    The canary set never runs against prod; it ran against this same binary
    on dev (step 1).
+8. **Apply the workflow and library change set** (if any), still under the
+   hold, then verify it (below).
+9. **Rollback cutoff.** Steps 6–8 passed, or the promotion rolls back now:
+   - restore the previous binary and, if a migration ran, the database
+     backup; roll the change set back from its snapshot;
+   - restart with the flag still in place. The old binary may not honour the
+     hold (first promotion), so the script re-runs the step 3 sweep against
+     it until step 10 resumes the manifest;
+   - then continue at step 10 on the old build.
 
-   Up to here no real work has run since the backup, so **rollback** is safe:
-   restore the binary and, if a migration ran, the database; restart; then
-   continue at step 8 on the old build.
-8. **Resume** exactly the instances in the manifest, one by one, children
-   before their `wait_for_child` parents. For each, accept `running`,
-   `queued`, `waiting` or a terminal state that a cascade explains, and check
-   that it gained no duplicate chain (no overlapping `node_executions` for the
-   same node). Any `wait_for_child` parent whose child reached a terminal state
-   during the pause is listed for the orchestrator to act on.
-9. **Clear** the flag and tell the other orchestrators.
+   Up to this point no real work has run since the backup (except the
+   first-promotion gap in step 2), so restoring the database discards
+   nothing.
+10. **Resume and clear.** Resume exactly the manifest, one by one, children
+    before their `wait_for_child` parents. For each, accept `running`,
+    `queued`, `waiting` or a terminal state that a cascade explains, and check
+    that it gained no duplicate chain (no overlapping `node_executions` for the
+    same node). List any `wait_for_child` parent whose child reached a
+    terminal state during the pause, for the orchestrator to act on. Then
+    remove the flag, which releases the hold, and tell the other
+    orchestrators.
 
-After step 8, a problem is fixed forward, or rolled back by binary only when
-no migration ran. The database is never restored once real work has resumed,
-because that would discard committed progress while its external effects
-(pushes, PRs, messages) remain.
+After the cutoff, a problem is fixed forward, or rolled back by binary only
+when no migration ran. The database is never restored once real work has
+resumed, because that would discard committed progress while its external
+effects remain.
 
-**Workflow and library changes.** Boot seeding is create-if-absent and never
-overwrites, so a binary swap does not update existing workflows or `_lib`
-files. Within the same window, after step 7 and still under the hold, the
-script applies the owner-approved change set through MCP (`workflow_update`,
-`workflow_write_file` and `workflow_delete_file` with `scope: "shared"`,
-which are admin-only and audited):
+**The workflow and library change set** (step 8). Boot seeding is
+create-if-absent and never overwrites, so a binary swap does not update
+existing workflows or `_lib` files. The change set names each path and its
+scope, and the script applies it through MCP as an admin, audited:
 
-- **Snapshot first.** For every path in the change set, record whether it
-  exists and, if so, its content (manifests included).
-- **Apply** additions, modifications and deletions in order, logging each.
-- **Verify** by reading every path back and comparing with the change set.
-- **Rollback** after any failure, partial or not, works from the snapshot,
-  not the log: restore each path that existed to its recorded content, and
-  delete each path that did not exist. Then verify against the snapshot.
+- **Workflows** (manifests and their files) of the owner that the change set
+  names: `workflow_get` and `workflow_read_file` to snapshot,
+  `workflow_update`, `workflow_write_file` and `workflow_delete_file` to
+  apply. Only `ARB-*` workflows and the bundled generic workflows that the
+  owner approved in the change set.
+- **The shared `@lib`**: `workflow_read_file`, `workflow_write_file` and
+  `workflow_delete_file` with `name: "@lib"` and `scope: "shared"`.
+- **The owner's private `@lib/arb`**: the same calls with `scope: "private"`.
 
-The dry run on dev exercises steps 1–5 and a full apply, verify and
-rollback of a sample change set with an addition, a modification and a
-deletion.
+For every path: snapshot whether it exists and its content first; apply
+additions, modifications and deletions in order, logging each; verify by
+reading every path back against the change set. Rollback, after any failure,
+works from the snapshot, not the log: restore each path that existed and
+delete each path that did not, then verify against the snapshot. If the
+rollback's own verification fails, the script stops with the flag in place
+and everything paused, and reports the differing paths for the owner.
+
+The dry run on dev exercises steps 1–5 and a full apply, verify and rollback
+of a sample change set with an addition, a modification and a deletion in
+each scope.
 
 The server hold is a product change, small and opt-in (a configured flag
 path). It is built during bootstrap, before `promote-prod.sh` is first used,
 and is the first build that promotion installs.
-
 
 ## 10. Escalation
 
@@ -547,8 +574,9 @@ decision records. The books are public, so nothing about the host or other
 projects goes into them; every page or export from the books passes the
 check before it is published anywhere, including as a private artifact.
 The check runs **before** anything is public: a `pre-push` hook
-(`scripts/ops/hooks/pre-push`) scans the books before the first push of a
-branch, and the orchestrator scans a PR's title and body before creating
+(`scripts/ops/hooks/pre-push`) scans, on every push, each outgoing commit's
+book changes and message (a new branch from its merge-base with `main`, an
+update from what the remote already has), and the orchestrator scans a PR's title and body before creating
 it. The `books` CI job, run from the base branch so a PR cannot change the
 check that judges it, is the backstop.
 
@@ -579,8 +607,7 @@ counts only its own workflow prefix and keeps to its own share:
 > prod, or the shared `@lib` on prod, except through promotion.
 
 **Done when** (first goal): the remote-runners epic is merged to `main` and
-promoted to prod. The owner's laptop, which already has every harness logged
-in, has run real work as a remote runner against dev and then prod. The canary
+promoted to prod. The owner's own machine has run real work as a remote runner against dev and then prod. The canary
 set includes a remote-runner dispatch and passes.
 
 ## 12. Decision requests
@@ -664,8 +691,8 @@ Then, instead of resuming `feature-pipeline`:
 - An alternative to weigh at kickoff: land Phases 1–3 plus the runner core
   first as their own PR, and make Phase 4 (session mobility) and Phase 5 its
   own epic.
-- **Testing the feature.** Once it lands, the owner's laptop, which already has
-  every harness logged in, is the first remote runner. It dials in to dev
+- **Testing the feature.** Once it lands, the owner's own machine is the
+  first remote runner. It dials in to dev
   first, then prod after promotion. The spec's macOS-runner scope is
   unchanged. "Runners in Docker" elsewhere in this doc means the GitHub CI
   runners, not Arbitron remote runners.
@@ -701,8 +728,8 @@ Then, instead of resuming `feature-pipeline`:
 | Risk | Mitigation |
 |---|---|
 | Tooling becomes the project | Build the minimum set (§13 steps 2–5), then improve it while remote runners runs through it |
-| A deploy breaks prod and the pipelines that would fix it | Every build is proven on dev first; promotion keeps a backup and the previous binary, runs canaries after the swap, and rolls back automatically |
-| Pause/resume forks a duplicate run chain | Drain until the server has no child processes before the swap; check for overlapping node executions after resume |
+| A deploy breaks prod and the pipelines that would fix it | Every build is proven on dev first; promotion holds admission, keeps a backup and the previous binary, runs read-only checks after the swap, and rolls back before any real work resumes |
+| Pause/resume forks a duplicate run chain | Drain on four signals (paused walkers, no running node executions, no child processes, no runner leases) before the swap; check for overlapping node executions after resume |
 | Another orchestrator resumes or dispatches during a promotion | The maintenance flag, honoured by every dispatcher and watch; written into every orchestrator's instructions |
 | A CI job gets control of the host | Pull-based dev deploys from a host timer; CI jobs never get the Docker socket |
 | ARB starves other projects, or the box overloads | Separate concurrency shares; the Go test semaphore; LunaRoute lanes counted across projects |
@@ -715,37 +742,28 @@ Then, instead of resuming `feature-pipeline`:
 
 ## 17. Amendments after cross-family review (2026-12-01)
 
-A GPT review of this design found defects, fixed above:
+Three rounds of GPT review of this design found defects, fixed in place
+above. In outline:
 
-- **Promotion** (§9b): the script holds admission itself by sweeping and
-  pausing, drains on two signals (no child processes, no running node
-  executions), and runs its post-swap checks and rollback decision before any
-  real work resumes. The database is never restored after real work has
-  resumed. Workflow and library changes have an explicit apply and rollback
-  path, rehearsed in the dev dry run. A server-side admission hold is left for
-  a later slice.
-- **Untrusted code** (§9): where branch code runs and with which credentials;
-  the dev deploy timer verifies an artifact's origin and checksum (§9a).
-- **Judge routing** (§8): the family rule covers every author, R3 panels are
-  two families other than the author's drawn from Claude, GPT and DeepSeek,
-  and a pass with no eligible panel blocks.
+- **Promotion** (§9b): the server enforces the maintenance hold (DR-001,
+  built in bootstrap); every promotion pauses and sweeps; the drain needs
+  paused walkers, no running node executions, no child processes and no
+  runner leases; only read-only checks run against prod; the rollback cutoff
+  comes before any real work resumes; workflow and library changes have a
+  snapshot-based apply and rollback per scope; the first promotion's weaker
+  fence is stated.
+- **Untrusted code** (§9, DR-001): branch builds and tests run in gate
+  containers; the doers' host sandbox is an accepted residual risk; CI
+  exposure is stated; the dev deploy timer verifies an artifact's origin and
+  checksum (§9a).
+- **Judge routing** (§8): the family rule covers every author; R3 panels are
+  two families other than the author's, from Claude, GPT and DeepSeek; a pass
+  with no eligible panel blocks.
 - **Scope** (§6): every path outside `scope_paths` is a forced void.
-- **`ARB-sync`** (§9) targets the PR's actual base and re-reviews if it moves.
-- **Public boundary** (§§11, 12): every book path, decision records and
-  exports included, plus commit messages and PR text, passes the redaction
-  check before publication anywhere.
-- **Orphan reaping** (§3): verified ownership, never command lines; the
-  earlier claim about `pi` argv was wrong for Arbitron's adapter.
+  `ARB-sync` and the merge rule use the PR's actual target (§§3, 9).
+- **Public boundary** (§§11, 12, DR-001): generic topology is public; every
+  book (records, exports, journal summaries), commit message and PR text
+  passes the redaction check before it is pushed or published.
+- **Orphans** (§3, DR-001): the watch reports and never kills; a manual kill
+  needs confirmed run ownership and an unchanged process identity.
 - Canary cycles (§9a) and the sqlc gate (§6) are defined precisely.
-
-Round two (same day) settled four judgment calls through DR-001, each
-reversible and taken on its recommendation: the server enforces the
-maintenance hold (built in bootstrap); branch builds and tests run in gate
-containers, and the doers' host sandbox is an accepted residual risk; the
-watch reports orphans and never kills them until subprocesses carry their
-instance; and generic topology (default ports, a dev container beside prod,
-the owner's machine as the first runner) stays public as part of the method,
-while host names, addresses and firewall details stay out. It also fixed:
-rollback of workflow and library changes from a snapshot, the hold surviving
-the restart, no canary on prod, and the redaction check running before
-anything is pushed.
