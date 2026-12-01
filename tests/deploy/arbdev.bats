@@ -175,3 +175,10 @@ EOF2
   grep -q '^    network_mode: host$' "$c"
   ! grep -q '^    ports:' "$c"
 }
+
+@test "the claude binary path in the generated config is one the image build verifies" {
+  "$SCRIPT" init
+  bin="$(sed -n 's/^  binarypath: "\(.*\)"$/\1/p' "$ARB_DEV_ROOT/home/.arbitron/config.yaml")"
+  [ -n "$bin" ]
+  grep -q "test -x $bin" "$BATS_TEST_DIRNAME/../../deploy/dev/Dockerfile"
+}

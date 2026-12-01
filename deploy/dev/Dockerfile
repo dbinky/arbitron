@@ -82,7 +82,10 @@ RUN (userdel -r ubuntu 2>/dev/null || true) \
  && useradd -m -u "${ARB_UID}" -g arbitron -s /bin/bash arbitron \
  && install -d -o arbitron -g arbitron /opt/arbitron
 
-# Fail the build if any tool is missing.
+# Fail the build if any tool is missing. npm's global prefix here is /usr, so
+# the agent CLIs land in /usr/bin; arbdev.sh init writes llm.binarypath as
+# /usr/bin/claude, and this check keeps the two in step.
+RUN test -x /usr/bin/claude && test -x /usr/bin/codex && test -x /usr/bin/pi && test -x /usr/bin/opencode
 RUN set -e; for c in claude codex pi opencode gh git go node npm jq shellcheck bats bwrap rg sqlite3; do \
       command -v "$c" >/dev/null 2>&1 || PATH="/usr/local/go/bin:$PATH" command -v "$c" >/dev/null \
         || { echo "missing tool: $c" >&2; exit 1; }; \

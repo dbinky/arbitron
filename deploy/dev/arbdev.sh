@@ -50,7 +50,7 @@ workspace:
   path: "/home/arbitron/.arbitron/workspaces"
 llm:
   provider: "claude-cli"
-  binarypath: "/usr/local/bin/claude"
+  binarypath: "/usr/bin/claude"
   skippermissions: false
 logging:
   level: "info"
