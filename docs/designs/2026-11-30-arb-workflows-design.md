@@ -411,8 +411,9 @@ survives the orchestrator's terminal session and can stop and start the
    build). Every dispatcher and orchestrator watch honours it (§11), and the
    server honours it too (DR-001): while the file exists, the queue starts
    nothing, schedules and webhooks enqueue without starting, and a trigger
-   queues instead of running. The file is on disk, so the hold survives the
-   restart and lasts until step 10.
+   queues instead of running. It also fences workflow and library writes to
+   the promotion's own token (see "Write fence" below). The file is on disk,
+   so the hold survives the restart and lasts until step 10.
 
    **First promotion only.** The build on prod predates the server hold, so
    nothing but cooperating sessions honours the flag until step 6. The pause
@@ -517,21 +518,28 @@ the owner), so "private" means the owner's private library.
   `workflow_delete_file` with `name: "@lib"` and `scope: "shared"`.
 - **The owner's private `@lib/arb`**: the same calls with `scope: "private"`.
 - A workflow that the change set created is rolled back with
-  `workflow_delete`, the only whole-workflow deletion promotion ever makes,
-  and only with proof of ownership: the snapshot records the name absent,
-  the script's own `workflow_create` succeeded, and the workflow's ID still
-  equals the ID that call returned. Anything else (the create failed, or the
-  ID differs because another writer made it) is left in place and reported.
-  Verification then confirms the deleted workflow is absent again.
+  `workflow_delete`, the only whole-workflow deletion promotion ever makes.
+  Verification then confirms it is absent again.
+
+**Write fence.** Ownership comes from a fence, not from comparing IDs after
+the fact. While the hold is on, the server refuses every workflow and
+library write (create, update, write, delete, rename, archive) except from a
+token minted for this promotion (`token_create` before step 6, revoked at
+step 10). With no other writer possible between the snapshot and the
+rollback, everything the snapshot records absent was created by the
+script, and deleting it is safe. The first promotion runs on a build
+without the fence: there the other orchestrators' pause instructions are
+the fence, and before deleting anything rollback reads `workflow_audit` for
+each affected workflow and `@lib`; if any write since the snapshot came
+from another actor, it deletes nothing in that workflow or library, reports
+the paths, and stops for the owner.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
 reading every path back against the change set. Rollback, after any failure,
 works from the snapshot, not the log: restore each path that existed and
-delete each path that did not and that the script itself created (the
-same proof of ownership as for workflows: its own write succeeded and the
-content still matches what it wrote), then verify against the snapshot.
-Paths that fail the ownership proof are reported, never deleted. If the
+delete each path that did not (safe under the write fence above), then
+verify against the snapshot. If the
 rollback's own verification fails, the script stops with the flag in place
 and everything paused, and reports the differing paths for the owner. On a
 first-promotion rollback, where the old binary cannot enforce the hold, it
@@ -786,7 +794,8 @@ Three rounds of GPT review of this design found defects, fixed in place
 above. In outline:
 
 - **Promotion** (§9b): the server enforces the maintenance hold (DR-001,
-  built in bootstrap); every promotion pauses and sweeps; the drain needs
+  built in bootstrap), including a write fence on workflows and libraries
+  that makes rollback deletions safe; every promotion pauses and sweeps; the drain needs
   paused walkers, no running node executions, no child processes and no
   runner leases; only read-only checks run against prod; the rollback cutoff
   comes before any real work resumes; workflow and library changes have a
