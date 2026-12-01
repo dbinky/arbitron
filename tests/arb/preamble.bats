@@ -1,0 +1,73 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+setup() {
+  arb_setup
+  P="$LIB/preamble.md"
+}
+
+has() { grep -qF -- "$1" "$P"; }
+
+@test "exists and is not empty" {
+  [ -s "$P" ]
+}
+
+@test "points at AGENTS.md and the hexagonal layering rule" {
+  has 'AGENTS.md'
+  has 'domain/'
+  has 'adapter/'
+  has 'cmd/arbitron'
+  grep -qi 'hexagonal' "$P"
+}
+
+@test "never invent a contract: GAP and DECISION lines halt" {
+  grep -qi 'never invent' "$P"
+  has 'GAP:'
+  has 'DECISION:'
+  grep -qi 'halt' "$P"
+}
+
+@test "explains how to record a non-blocking note" {
+  has 'NOTE:'
+  grep -qi 'non-blocking' "$P"
+}
+
+@test "explains - [n/a] for skipped conditional steps" {
+  has '- [n/a]'
+}
+
+@test "forbids whole-disk searches and machine changes" {
+  grep -qi 'whole-disk\|whole disk' "$P"
+  grep -qi 'install' "$P"
+  grep -qi 'service' "$P"
+}
+
+@test "honours the maintenance flag" {
+  has '~/.arbitron/maintenance'
+}
+
+@test "scope_paths are fixed" {
+  has 'scope_paths'
+  grep -qi 'fixed' "$P"
+}
+
+@test "gates and the tamper rules are stated" {
+  has 't.Skip'
+  grep -qi 'timeout' "$P"
+  grep -qi 'baseline' "$P"
+}
+
+@test "contains no template markers" {
+  run grep -c '{{\|}}' "$P"
+  [ "$output" = 0 ]
+}
+
+@test "the preamble itself contains no halting line" {
+  # The same pattern slice-check halts on: it is included into every prompt,
+  # and an agent echoing it must not halt a slice by accident.
+  run grep -cE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$P"
+  [ "$output" = 0 ]
+}
