@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Stub curl for tests/canary/run.bats. It fakes the Arbitron REST API from
+# JSON fixtures so the canary runner can be tested without a server.
+#
+# Understands the subset of curl the runner uses:
+#   curl -sS -X METHOD -o OUTFILE -w '%{http_code}' [-H h] [--max-time n]
+#        [--data-binary @file] URL
+#
+# Environment:
+#   STUB_STATE     writable dir: call log, counters, created workflows, states
+#   STUB_FIXTURES  space-separated fixture dirs, searched in order
+#   STUB_HEALTH_STATUS / STUB_HEALTH_BODY  override GET /health
+#
+# Instance fixtures: <id>.json is the GET /instances/<id> body; a state file
+# STUB_STATE/<id>.state overrides its "state". <id>.trace.<state>.json (when
+# present) or <id>.trace.json is the trace body. pause -> "paused",
+# resume/retry -> "completed".
+set -u
+
+method=GET out="" data="" url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|--request) method="$2"; shift 2 ;;
+    -o|--output) out="$2"; shift 2 ;;
+    -w|--write-out|-H|--header|--max-time|-m|--connect-timeout) shift 2 ;;
+    -d|--data|--data-binary) data="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+
+path="/${url#*/api/v1/}"
+mkdir -p "$STUB_STATE"
+echo "$method $path" >> "$STUB_STATE/calls.log"
+
+body_in=""
+if [ "${data:0:1}" = "@" ]; then
+  body_in="$(cat "${data:1}")"
+fi
+
+fixture() { # fixture <file>: print the first matching fixture path
+  local d
+  for d in $STUB_FIXTURES; do
+    if [ -f "$d/$1" ]; then echo "$d/$1"; return 0; fi
+  done
+  return 1
+}
+
+status=200 body='{}'
+respond() { status="$1"; body="$2"; }
+
+case "$method $path" in
+  "GET /health")
+    default_health='{"status":"ok"}'
+    respond "${STUB_HEALTH_STATUS:-200}" "${STUB_HEALTH_BODY:-$default_health}" ;;
+  "POST /workflows")
+    name="$(printf '%s' "$body_in" | jq -r .name)"
+    echo "$name" >> "$STUB_STATE/existing"
+    printf '%s' "$body_in" > "$STUB_STATE/manifest-$name.json"
+    respond 201 "$body_in" ;;
+  POST\ /workflows/*/validate)
+    name="${path#/workflows/}"; name="${name%/validate}"
+    if f="$(fixture "validate-$name.json")"; then respond 200 "$(cat "$f")"
+    else respond 200 '{"valid":true,"errors":[]}'; fi ;;
+  POST\ /workflows/*/trigger)
+    name="${path#/workflows/}"; name="${name%/trigger}"
+    n=$(( $(cat "$STUB_STATE/count-$name" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STUB_STATE/count-$name"
+    printf '%s' "$body_in" > "$STUB_STATE/trigger-$name-$n.json"
+    if f="$(fixture "trigger-$name.json")"; then respond 201 "$(cat "$f")"
+    else respond 201 "{\"instanceId\":\"$name-$n\",\"state\":\"running\"}"; fi ;;
+  PUT\ /workflows/*/files/*)
+    respond 200 '{"status":"written"}' ;;
+  GET\ /workflows/*)
+    name="${path#/workflows/}"
+    if grep -qx "$name" "$STUB_STATE/existing" 2>/dev/null; then respond 200 "{\"name\":\"$name\"}"
+    else respond 404 '{"error":"workflow not found","code":"NOT_FOUND"}'; fi ;;
+  PUT\ /workflows/*)
+    name="${path#/workflows/}"
+    printf '%s' "$body_in" > "$STUB_STATE/manifest-$name.json"
+    respond 200 "$body_in" ;;
+  POST\ /instances/*/pause)
+    id="${path#/instances/}"; id="${id%/pause}"
+    echo paused > "$STUB_STATE/$id.state"; respond 200 '{"status":"paused"}' ;;
+  POST\ /instances/*/resume)
+    id="${path#/instances/}"; id="${id%/resume}"
+    echo completed > "$STUB_STATE/$id.state"; respond 200 '{"status":"resumed"}' ;;
+  POST\ /instances/*/retry)
+    id="${path#/instances/}"; id="${id%/retry}"
+    echo completed > "$STUB_STATE/$id.state"; respond 200 '{"status":"retrying"}' ;;
+  GET\ /instances/*/trace)
+    id="${path#/instances/}"; id="${id%/trace}"
+    st="$(cat "$STUB_STATE/$id.state" 2>/dev/null || true)"
+    if [ -n "$st" ] && f="$(fixture "$id.trace.$st.json")"; then respond 200 "$(cat "$f")"
+    elif f="$(fixture "$id.trace.json")"; then respond 200 "$(cat "$f")"
+    else respond 404 '{"error":"instance not found"}'; fi ;;
+  GET\ /instances/*)
+    id="${path#/instances/}"
+    if f="$(fixture "$id.json")"; then
+      st="$(cat "$STUB_STATE/$id.state" 2>/dev/null || true)"
+      if [ -n "$st" ] && jq -e . "$f" >/dev/null 2>&1; then
+        respond 200 "$(jq -c --arg s "$st" '.state = $s' "$f")"
+      else
+        respond 200 "$(cat "$f")"
+      fi
+    else respond 404 '{"error":"instance not found"}'; fi ;;
+  *)
+    respond 404 '{"error":"no stub route"}' ;;
+esac
+
+if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+printf '%s' "$status"

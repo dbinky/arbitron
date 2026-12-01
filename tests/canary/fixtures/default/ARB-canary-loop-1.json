@@ -1,0 +1,2 @@
+{"id":"ARB-canary-loop-1","workflowName":"ARB-canary-loop","state":"completed","currentNodeId":"finish",
+ "variables":{"max_passes":3,"count":"3","final_count":"3","bump":{"count":3,"lines":3},"workspace":"/w/3"}}

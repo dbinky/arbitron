@@ -1,0 +1,18 @@
+{
+  "name": "ARB-canary-spawn-child",
+  "description": "Canary child for ARB-canary-spawn: echoes its mapped inputs back as outputs. No LLM calls.",
+  "author": "canary",
+  "inputs": [
+    {"name": "topic", "type": "string", "required": true, "description": "Text the child echoes back."},
+    {"name": "factor", "type": "number", "required": false, "default": 2, "description": "Number the child doubles."}
+  ],
+  "nodes": [
+    {"id": "calc", "type": "script", "entrypoint": true, "label": "Calculate",
+     "config": {"scriptFile": "calc.sh", "args": ["{{factor}}", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "answer", "type": "transform", "label": "Answer",
+     "config": {"operations": [{"variable": "answer", "operation": "set", "value": "child-saw-{{topic}}"}]}}
+  ],
+  "edges": [
+    {"source": "calc", "target": "answer"}
+  ]
+}

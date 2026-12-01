@@ -1,0 +1,5 @@
+{"id":"ARB-canary-spawn-1","workflowName":"ARB-canary-spawn","state":"completed","currentNodeId":"got",
+ "variables":{"topic":"canary","parent_topic":"canary","child_answer":"child-saw-canary","child_doubled":"6","ff_child_id":"ff-child-1","ff_topic_source":"mapped","outcome":"child_succeeded",
+  "spawn-ff":{"childInstanceId":"ff-child-1","childWorkflow":"ARB-canary-spawn-child","inputSources":{"factor":"mapped","topic":"mapped"},"spawnMode":"fire_and_forget"},
+  "spawn-wait":{"childInstanceId":"wait-child-1","childOutput":{"answer":"child-saw-canary","calc":{"doubled":6},"factor":3,"topic":"canary"},"childState":"completed","childWorkflow":"ARB-canary-spawn-child","spawnMode":"wait_for_child"},
+  "workspace":"/w/4"}}

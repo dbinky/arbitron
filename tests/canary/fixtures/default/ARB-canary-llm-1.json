@@ -1,0 +1,2 @@
+{"id":"ARB-canary-llm-1","workflowName":"ARB-canary-llm","state":"completed","currentNodeId":"finish",
+ "variables":{"ask":"PONG","reply":"PONG","workspace":"/w/8"}}

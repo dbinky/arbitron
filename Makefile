@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-canary
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -180,3 +180,11 @@ test-install:
 test-deploy:
 	shellcheck deploy/dev/arbdev.sh deploy/dev/entrypoint.sh
 	bats tests/deploy
+
+# Lint + test the canary runner (test/canary): shellcheck the runner and the
+# workflow scripts, then run the stubbed bats suite (no server needed). The
+# canary itself runs against a live server: test/canary/run.sh --base-url URL.
+test-canary:
+	shellcheck test/canary/*.sh
+	shellcheck -s sh test/canary/workflows/*/*.sh
+	bats tests/canary

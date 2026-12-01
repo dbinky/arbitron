@@ -1,0 +1,15 @@
+{
+  "name": "ARB-canary-llm",
+  "description": "Canary: one cheap real llm_call. The runner replaces the model_profile placeholder with the alias given to --with-llm.",
+  "author": "canary",
+  "inputs": [],
+  "nodes": [
+    {"id": "ask", "type": "llm_call", "entrypoint": true, "label": "Ask",
+     "config": {"templateFile": "prompt.md", "model_profile": "CANARY_PROFILE", "maxTokens": 16}},
+    {"id": "finish", "type": "transform", "label": "Finish",
+     "config": {"operations": [{"variable": "reply", "operation": "set", "value": "{{ask}}"}]}}
+  ],
+  "edges": [
+    {"source": "ask", "target": "finish"}
+  ]
+}

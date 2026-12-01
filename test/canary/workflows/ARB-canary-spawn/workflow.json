@@ -1,0 +1,33 @@
+{
+  "name": "ARB-canary-spawn",
+  "description": "Canary: spawn_workflow in both modes with fully mapped inputs (zero LLM calls, no model_profile); reads the awaited child's result through childOutput.",
+  "author": "canary",
+  "inputs": [
+    {"name": "topic", "type": "string", "required": true, "description": "Text passed to both children."}
+  ],
+  "nodes": [
+    {"id": "start", "type": "transform", "entrypoint": true, "label": "Start",
+     "config": {"operations": [{"variable": "parent_topic", "operation": "set", "value": "{{topic}}"}]}},
+    {"id": "spawn-ff", "type": "spawn_workflow", "label": "Fire and forget",
+     "config": {"childWorkflow": "ARB-canary-spawn-child", "spawnMode": "fire_and_forget",
+                "inputs": {"topic": "ff-{{parent_topic}}", "factor": 5}}},
+    {"id": "spawn-wait", "type": "spawn_workflow", "label": "Wait for child",
+     "config": {"childWorkflow": "ARB-canary-spawn-child", "spawnMode": "wait_for_child",
+                "inputs": {"topic": "{{parent_topic}}", "factor": 3}}},
+    {"id": "got", "type": "transform", "label": "Child succeeded",
+     "config": {"operations": [
+       {"variable": "child_answer", "operation": "set", "value": "{{spawn-wait.childOutput.answer}}"},
+       {"variable": "child_doubled", "operation": "set", "value": "{{spawn-wait.childOutput.calc.doubled}}"},
+       {"variable": "ff_child_id", "operation": "set", "value": "{{spawn-ff.childInstanceId}}"},
+       {"variable": "ff_topic_source", "operation": "set", "value": "{{spawn-ff.inputSources.topic}}"},
+       {"variable": "outcome", "operation": "set", "value": "child_succeeded"}]}},
+    {"id": "lost", "type": "transform", "label": "Child failed",
+     "config": {"operations": [{"variable": "outcome", "operation": "set", "value": "child_failed"}]}}
+  ],
+  "edges": [
+    {"source": "start", "target": "spawn-ff"},
+    {"source": "spawn-ff", "target": "spawn-wait"},
+    {"source": "spawn-wait", "target": "got", "output": "success"},
+    {"source": "spawn-wait", "target": "lost", "output": "failure"}
+  ]
+}

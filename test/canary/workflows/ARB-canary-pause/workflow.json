@@ -1,0 +1,23 @@
+{
+  "name": "ARB-canary-pause",
+  "description": "Canary: a slow script the runner pauses mid-run and resumes; each step records a line so a duplicated execution is visible. No LLM calls.",
+  "author": "canary",
+  "inputs": [
+    {"name": "sleep_seconds", "type": "number", "required": false, "default": 8, "description": "How long the slow step sleeps."}
+  ],
+  "nodes": [
+    {"id": "begin", "type": "script", "entrypoint": true, "label": "Begin",
+     "config": {"scriptFile": "tick.sh", "args": ["begin", "0", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "slow", "type": "script", "label": "Slow step",
+     "config": {"scriptFile": "tick.sh", "args": ["slow", "{{sleep_seconds}}", "{{workspace}}"], "timeoutSeconds": 300}},
+    {"id": "after", "type": "script", "label": "After",
+     "config": {"scriptFile": "tick.sh", "args": ["after", "0", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "finish", "type": "transform", "label": "Finish",
+     "config": {"operations": [{"variable": "ticks", "operation": "set", "value": "{{after.lines}}"}]}}
+  ],
+  "edges": [
+    {"source": "begin", "target": "slow"},
+    {"source": "slow", "target": "after"},
+    {"source": "after", "target": "finish"}
+  ]
+}
