@@ -18,21 +18,28 @@ setup() {
   export ARB_DEV_REPO="$BATS_TEST_TMPDIR/norepo"   # pull needs no checkout
 
   MAIN_SHA="$(printf 'a%.0s' {1..40})"
-  export MAIN_SHA RUN_ID=777
-  export RUNS_JSON="$BATS_TEST_TMPDIR/runs.json" ART="$BATS_TEST_TMPDIR/artifact"
+  export MAIN_SHA RUN_ID=777 ATTEMPT=2 ART_ID=4242
+  export RUNS_JSON="$BATS_TEST_TMPDIR/runs.json" ARTS_JSON="$BATS_TEST_TMPDIR/arts.json"
+  export ART="$BATS_TEST_TMPDIR/artifact" ART_ZIP="$BATS_TEST_TMPDIR/artifact.zip"
+  export MAIN_SEQ="$BATS_TEST_TMPDIR/main.seq" MAIN_CALLS="$BATS_TEST_TMPDIR/main.calls"
   make_artifact "$MAIN_SHA"
   runs_ok
 
-  # gh stub: commits/main, the runs listing, and run download.
+  # gh stub: commits/main (optionally a sequence of heads), the runs listing,
+  # a run's artifact listing, and an artifact's zip.
   cat > "$STUB_DIR/gh" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
-  "api repos/acme/arbitron/commits/main") echo "{\"sha\":\"$MAIN_SHA\"}" ;;
+  "api repos/acme/arbitron/commits/main")
+    if [ -f "$MAIN_SEQ" ]; then
+      n=$(( $(cat "$MAIN_CALLS" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MAIN_CALLS"
+      sha="$(sed -n "${n}p" "$MAIN_SEQ")"; [ -n "$sha" ] || sha="$(tail -n1 "$MAIN_SEQ")"
+    else sha="$MAIN_SHA"; fi
+    echo "{\"sha\":\"$sha\"}" ;;
   "api repos/acme/arbitron/actions/workflows/build.yml/runs"*) cat "$RUNS_JSON" ;;
-  "run download")
-    while [ $# -gt 0 ]; do [ "$1" = -D ] && dest="$2"; shift; done
-    mkdir -p "$dest"; cp -R "$ART/." "$dest/" ;;
+  "api repos/acme/arbitron/actions/runs/777/artifacts"*) cat "$ARTS_JSON" ;;
+  "api repos/acme/arbitron/actions/artifacts/4242/zip") cat "$ART_ZIP" ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 EOF
@@ -41,28 +48,65 @@ EOF
   "$SCRIPT" init >/dev/null
 }
 
-# make_artifact <sha> [canary exit code]: a CI artifact as build.yml uploads it.
+# make_artifact <sha> [canary exit code] [canary body]: the files build.yml
+# uploads, zipped as the artifact API serves them, plus a matching listing.
 make_artifact() {
   rm -rf "$ART"; mkdir -p "$ART" "$BATS_TEST_TMPDIR/src/samples/wf" "$BATS_TEST_TMPDIR/src/canary"
   printf '#!/bin/sh\necho arbitron\n' > "$ART/arbitron"; chmod +x "$ART/arbitron"
   echo '{}' > "$BATS_TEST_TMPDIR/src/samples/wf/workflow.json"
   tar -czf "$ART/samples.tar.gz" -C "$BATS_TEST_TMPDIR/src/samples" .
+  local rc="${2:-0}" body="${3:-}"
+  if [ -z "$body" ]; then
+    body="echo '{\"pass\": $( [ "$rc" = 0 ] && echo true || echo false ), \"scenarios\": []}' > \"\$out\""
+  fi
   cat > "$BATS_TEST_TMPDIR/src/canary/run.sh" <<EOF
 #!/bin/bash
 out=""; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out="\$2"; shift; done
-echo '{"pass": $( [ "${2:-0}" = 0 ] && echo true || echo false ), "scenarios": []}' > "\$out"
-exit ${2:-0}
+$body
+exit $rc
 EOF
   chmod +x "$BATS_TEST_TMPDIR/src/canary/run.sh"
   tar -czf "$ART/canary.tar.gz" -C "$BATS_TEST_TMPDIR/src/canary" .
-  jq -n --arg sha "$1" '{sha: $sha, run_id: 777}' > "$ART/BUILD.json"
+  jq -n --arg sha "$1" --argjson run "$RUN_ID" --argjson at "$ATTEMPT" \
+    '{sha: $sha, run_id: $run, run_attempt: $at, os: "linux", arch: "amd64"}' > "$ART/BUILD.json"
   (cd "$ART" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS)
+  rezip
+}
+
+# rezip: zip $ART as it stands and list it under the run with a true digest.
+rezip() {
+  rm -f "$ART_ZIP"
+  python3 -I - "$ART" "$ART_ZIP" <<'PY'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w") as z:
+    for n in sorted(os.listdir(src)):
+        z.write(os.path.join(src, n), n)
+PY
+  arts_ok
+}
+
+arts_ok() {
+  jq -n --arg name "arbitron-linux-amd64-$MAIN_SHA-$ATTEMPT" --argjson id "$ART_ID" \
+    --arg digest "sha256:$(sha256sum "$ART_ZIP" | cut -d' ' -f1)" \
+    '{total_count: 1, artifacts: [{id: $id, name: $name, digest: $digest, expired: false}]}' > "$ARTS_JSON"
 }
 
 runs_ok() {
-  jq -n --arg sha "$MAIN_SHA" '{workflow_runs: [{id: 777, head_sha: $sha, head_branch: "main", event: "push",
+  jq -n --arg sha "$MAIN_SHA" --argjson id "$RUN_ID" --argjson at "$ATTEMPT" \
+    '{workflow_runs: [{id: $id, run_attempt: $at, head_sha: $sha, head_branch: "main", event: "push",
     conclusion: "success", path: ".github/workflows/build.yml",
     repository: {full_name: "acme/arbitron"}, head_repository: {full_name: "acme/arbitron"}}]}' > "$RUNS_JSON"
+}
+
+downloads() { grep -c '/zip$' "$GH_LOG" || true; }
+
+# refused <expected output fragment>: pull failed, nothing was activated.
+refused() {
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$1"* ]]
+  [ ! -e "$ARB_DEV_ROOT/builds/$MAIN_SHA" ]
+  [ ! -e "$ARB_DEV_ROOT/builds/current" ]
 }
 
 @test "pull stages, deploys and canaries the newest main build" {
@@ -71,19 +115,24 @@ runs_ok() {
   d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
   [ -x "$d/arbitron" ]
   [ -f "$d/samples/wf/workflow.json" ]
-  [ "$(jq -r .source "$d/BUILD.json")" = "ci:acme/arbitron:run/777" ]
+  [ "$(jq -r .source "$d/BUILD.json")" = "ci:acme/arbitron:run/777/attempt/2" ]
+  [ "$(jq -r .artifact.id "$d/BUILD.json")" = 4242 ]
+  [ "$(jq -r .artifact.digest "$d/BUILD.json")" = "sha256:$(sha256sum "$ART_ZIP" | cut -d' ' -f1)" ]
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$MAIN_SHA" ]
+  [ "$(readlink "$ARB_DEV_ROOT/builds/verified")" = "$MAIN_SHA" ]
   [ "$(jq -r .pass "$d/canary.json")" = true ]
-  ls "$d"/canary/*.json >/dev/null
+  [ ! -e "$d/canary-pending" ]
+  [ "$(downloads)" -eq 1 ]
 }
 
-@test "pull does nothing when the current build is main" {
+@test "pull does nothing when main is deployed, verified and canaried" {
   "$SCRIPT" pull >/dev/null
   : > "$GH_LOG"
   run "$SCRIPT" pull
   [ "$status" -eq 0 ]
   [[ "$output" == *"up to date"* ]]
-  ! grep -q "run download" "$GH_LOG"
+  [ "$(downloads)" -eq 0 ]
+  ! grep -q "artifacts" "$GH_LOG"
 }
 
 @test "pull waits when main has no successful build yet" {
@@ -92,34 +141,88 @@ runs_ok() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"not built yet"* ]]
   [ ! -e "$ARB_DEV_ROOT/builds/current" ]
+  [ "$(downloads)" -eq 0 ]
 }
 
-@test "pull refuses a run from another repository, event or branch" {
-  for patch in '.head_repository.full_name="evil/arbitron"' '.event="pull_request"' '.head_branch="feature"' '.path=".github/workflows/other.yml"' '.head_sha="bbbb"'; do
-    jq --arg sha "$MAIN_SHA" "{workflow_runs: [.workflow_runs[0] | $patch]}" <(runs_ok; cat "$RUNS_JSON") > "$RUNS_JSON.new"
+@test "pull refuses a run from another repository, event, branch, path or commit" {
+  for patch in '.repository.full_name="evil/arbitron"' '.head_repository.full_name="evil/arbitron"' \
+      '.event="pull_request"' '.head_branch="feature"' '.path=".github/workflows/other.yml"' \
+      '.head_sha="bbbb"' '.conclusion="failure"'; do
+    runs_ok; : > "$GH_LOG"
+    jq "{workflow_runs: [.workflow_runs[0] | $patch]}" "$RUNS_JSON" > "$RUNS_JSON.new"
     mv "$RUNS_JSON.new" "$RUNS_JSON"
     run "$SCRIPT" pull
-    [ "$status" -ne 0 ] || [[ "$output" == *"not built yet"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not built yet"* ]]
     [ ! -e "$ARB_DEV_ROOT/builds/current" ]
-    runs_ok
+    ! grep -q "artifacts" "$GH_LOG"
+    [ "$(downloads)" -eq 0 ]
   done
 }
 
-@test "pull refuses an artifact whose checksums do not match" {
-  echo tampered >> "$ART/arbitron"
+@test "pull refuses when the run has no artifact, or two, under the attempt's name" {
+  jq '.artifacts[0].name |= sub("-2$"; "-1")' "$ARTS_JSON" > "$ARTS_JSON.new"; mv "$ARTS_JSON.new" "$ARTS_JSON"
   run "$SCRIPT" pull
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"checksum"* ]]
-  [ ! -e "$ARB_DEV_ROOT/builds/$MAIN_SHA" ]
-  [ ! -e "$ARB_DEV_ROOT/builds/current" ]
+  refused "artifact"
+  [ "$(downloads)" -eq 0 ]
+  arts_ok
+  jq '.artifacts += [.artifacts[0] | .id = 99]' "$ARTS_JSON" > "$ARTS_JSON.new"; mv "$ARTS_JSON.new" "$ARTS_JSON"
+  run "$SCRIPT" pull
+  refused "artifact"
+  [ "$(downloads)" -eq 0 ]
 }
 
-@test "pull refuses an artifact built from another commit" {
-  make_artifact "$(printf 'c%.0s' {1..40})"
+@test "pull refuses an expired artifact or one without a sha256 digest" {
+  jq '.artifacts[0].expired = true' "$ARTS_JSON" > "$ARTS_JSON.new"; mv "$ARTS_JSON.new" "$ARTS_JSON"
   run "$SCRIPT" pull
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"commit"* ]]
-  [ ! -e "$ARB_DEV_ROOT/builds/current" ]
+  refused "artifact"
+  arts_ok
+  jq '.artifacts[0].digest = null' "$ARTS_JSON" > "$ARTS_JSON.new"; mv "$ARTS_JSON.new" "$ARTS_JSON"
+  run "$SCRIPT" pull
+  refused "digest"
+  [ "$(downloads)" -eq 0 ]
+}
+
+@test "pull refuses a zip whose digest does not match the listing" {
+  jq --arg d "sha256:$(printf '0%.0s' {1..64})" '.artifacts[0].digest = $d' "$ARTS_JSON" > "$ARTS_JSON.new"
+  mv "$ARTS_JSON.new" "$ARTS_JSON"
+  run "$SCRIPT" pull
+  refused "digest"
+}
+
+@test "pull refuses an artifact whose checksums do not match" {
+  echo tampered >> "$ART/arbitron"; rezip
+  run "$SCRIPT" pull
+  refused "checksum"
+}
+
+@test "pull refuses a malformed checksum list" {
+  base="$(cat "$ART/SHA256SUMS")"
+  for bad in "$(grep -v BUILD.json <<<"$base")" \
+             "$base"$'\n'"$(printf '0%.0s' {1..64})  extra" \
+             "$(sed 's/  arbitron$/ *arbitron/' <<<"$base")" \
+             "$(sed 's/  arbitron$/  .\/arbitron/' <<<"$base")" \
+             "$base"$'\n'"$(grep arbitron\$ <<<"$base")"; do
+    printf '%s\n' "$bad" > "$ART/SHA256SUMS"; rezip
+    run "$SCRIPT" pull
+    refused "checksum"
+  done
+}
+
+@test "pull refuses an artifact with files beyond the five it should hold" {
+  echo x > "$ART/extra"; rezip
+  run "$SCRIPT" pull
+  refused "unexpected file"
+}
+
+@test "pull refuses an artifact built from another commit, run or attempt" {
+  for patch in '.sha = "cccccccccccccccccccccccccccccccccccccccc"' '.run_id = 778' '.run_attempt = 1'; do
+    make_artifact "$MAIN_SHA"
+    jq "$patch" "$ART/BUILD.json" > "$ART/BUILD.json.new"; mv "$ART/BUILD.json.new" "$ART/BUILD.json"
+    (cd "$ART" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS); rezip
+    run "$SCRIPT" pull
+    refused "BUILD.json"
+  done
 }
 
 @test "pull skips while dev's maintenance flag exists" {
@@ -130,23 +233,92 @@ runs_ok() {
   [ ! -s "$GH_LOG" ]
 }
 
+@test "pull does not activate a build once main has moved on" {
+  printf '%s\n%s\n' "$MAIN_SHA" "$(printf 'd%.0s' {1..40})" > "$MAIN_SEQ"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"moved"* ]]
+  [ ! -e "$ARB_DEV_ROOT/builds/current" ]
+  [ ! -s "$DOCKER_LOG" ]
+}
+
+@test "an unhealthy deploy is retried by the next pull without a new download" {
+  rm "$BATS_TEST_TMPDIR/health"; export ARB_DEV_HEALTH_TIMEOUT=1
+  run "$SCRIPT" pull
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"healthy"* ]]
+  [ ! -e "$ARB_DEV_ROOT/builds/verified" ]
+  touch "$BATS_TEST_TMPDIR/health"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"up to date"* ]]
+  [ "$(readlink "$ARB_DEV_ROOT/builds/verified")" = "$MAIN_SHA" ]
+  [ "$(jq -r .pass "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = true ]
+  [ "$(downloads)" -eq 1 ]
+}
+
+@test "a local build staged at main's commit is replaced by the CI build" {
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"; mkdir -p "$d"
+  printf '#!/bin/sh\necho local\n' > "$d/arbitron"; chmod +x "$d/arbitron"
+  jq -n --arg sha "$MAIN_SHA" '{sha: $sha, source: "local:/somewhere"}' > "$d/BUILD.json"
+  ln -s "$MAIN_SHA" "$ARB_DEV_ROOT/builds/current"; ln -s "$MAIN_SHA" "$ARB_DEV_ROOT/builds/verified"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .source "$d/BUILD.json")" = "ci:acme/arbitron:run/777/attempt/2" ]
+  cmp -s "$d/arbitron" "$ART/arbitron"
+  [ "$(downloads)" -eq 1 ]
+}
+
+@test "a canary interrupted after deploy runs on the next pull" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  n1="$(ls "$d/canary" | wc -l)"
+  touch "$d/canary-pending"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ "$(ls "$d/canary" | wc -l)" -eq $((n1 + 1)) ]
+  [ ! -e "$d/canary-pending" ]
+}
+
 @test "a failing canary fails pull but keeps the deploy and records the result" {
   make_artifact "$MAIN_SHA" 1
   run "$SCRIPT" pull
   [ "$status" -ne 0 ]
-  [[ "$output" == *"canary"* ]]
+  [[ "$output" == *"canary failed"* ]]
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$MAIN_SHA" ]
   [ "$(jq -r .pass "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = false ]
+  grep -q "canary FAIL" "$ARB_DEV_ROOT/builds/deployed.log"
+}
+
+@test "a canary set that exits 0 without a report fails closed" {
+  make_artifact "$MAIN_SHA" 0 ':'
+  run "$SCRIPT" pull
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"canary failed"* ]]
+  [ "$(jq -r .pass "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = false ]
+  ! grep -q "canary pass" "$ARB_DEV_ROOT/builds/deployed.log"
+}
+
+@test "a canary report that is not JSON, lacks a boolean pass, or contradicts the exit fails closed" {
+  for body in 'echo nope > "$out"' 'echo "{\"pass\": \"yes\"}" > "$out"' 'echo "{\"pass\": false}" > "$out"'; do
+    rm -rf "$ARB_DEV_ROOT/builds"; mkdir -p "$ARB_DEV_ROOT/builds"
+    make_artifact "$MAIN_SHA" 0 "$body"
+    run "$SCRIPT" pull
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"canary failed"* ]]
+    [ "$(jq -r .pass "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = false ]
+  done
 }
 
 @test "canary reruns the set against the current build and keeps every run" {
   "$SCRIPT" pull >/dev/null
   n1="$(ls "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary" | wc -l)"
-  sleep 1
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]
   run "$SCRIPT" canary
   [ "$status" -eq 0 ]
   n2="$(ls "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary" | wc -l)"
-  [ "$n2" -eq $((n1 + 1)) ]
+  [ "$n2" -eq $((n1 + 2)) ]
 }
 
 @test "canary with no current build is an error" {
@@ -154,18 +326,65 @@ runs_ok() {
   [ "$status" -ne 0 ]
 }
 
-@test "install-timer installs the tooling and enables both timers" {
+@test "a manual deploy waits on the lock a pull holds" {
+  "$SCRIPT" pull >/dev/null
+  : > "$DOCKER_LOG"
+  flock "$ARB_DEV_ROOT/.arbdev.lock" sleep 5 &
+  holder=$!
+  sleep 0.5
+  ARB_DEV_LOCK_WAIT=1 run "$SCRIPT" deploy "$MAIN_SHA"
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lock"* ]]
+  [ ! -s "$DOCKER_LOG" ]
+}
+
+@test "install-timer writes ordered, quoted units and enables both timers" {
+  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units dir" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
+  export ARB_DEV_BASE_URL="http://127.0.0.1:9191" ARB_DEV_HEALTH_URL="http://127.0.0.1:9191/api/v1/health"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
+  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl"
+  run "$SCRIPT" install-timer
+  [ "$status" -eq 0 ]
+  u="$ARB_DEV_SYSTEMD_DIR"
+  [ -x "$ARB_DEV_ROOT/tooling/arbdev.sh" ]
+  [ -f "$ARB_DEV_ROOT/tooling/compose.yaml" ]
+  for s in pull canary; do
+    f="$u/arbitron-dev-$s.service"
+    grep -qx "ExecStart=\"$ARB_DEV_ROOT/tooling/arbdev.sh\" $s" "$f"
+    grep -qx "Requires=docker.service" "$f"
+    grep -qx "After=docker.service network-online.target" "$f"
+    grep -qx "Wants=network-online.target" "$f"
+    grep -qx "User=$(id -un)" "$f"
+    grep -qx "Environment=\"ARB_DEV_ROOT=$ARB_DEV_ROOT\"" "$f"
+    grep -qx "Environment=\"ARB_DEV_BASE_URL=http://127.0.0.1:9191\"" "$f"
+    grep -qx "Environment=\"ARB_DEV_HEALTH_URL=http://127.0.0.1:9191/api/v1/health\"" "$f"
+  done
+  grep -q "OnUnitActiveSec=" "$u/arbitron-dev-pull.timer"
+  grep -q "OnCalendar=" "$u/arbitron-dev-canary.timer"
+  grep -q "enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer" "$SYSTEMCTL_LOG"
+}
+
+@test "install-timer quotes systemd specials in paths and values" {
+  export ARB_DEV_ROOT="$BATS_TEST_TMPDIR/r%oot x" ARB_DEV_BASE_URL='http://h/a"b\c'
   export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
   printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
   export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl"
   run "$SCRIPT" install-timer
   [ "$status" -eq 0 ]
-  [ -x "$ARB_DEV_ROOT/tooling/arbdev.sh" ]
-  [ -f "$ARB_DEV_ROOT/tooling/compose.yaml" ]
-  grep -q "ExecStart=$ARB_DEV_ROOT/tooling/arbdev.sh pull" "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
-  grep -q "ExecStart=$ARB_DEV_ROOT/tooling/arbdev.sh canary" "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-canary.service"
-  grep -q "User=$(id -un)" "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
-  grep -q "OnUnitActiveSec=" "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.timer"
-  grep -q "OnCalendar=" "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-canary.timer"
-  grep -q "enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer" "$SYSTEMCTL_LOG"
+  f="$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
+  grep -qxF "Environment=\"ARB_DEV_ROOT=$BATS_TEST_TMPDIR/r%%oot x\"" "$f"
+  grep -qxF "ExecStart=\"$BATS_TEST_TMPDIR/r%%oot x/tooling/arbdev.sh\" pull" "$f"
+  grep -qxF 'Environment="ARB_DEV_BASE_URL=http://h/a\"b\\c"' "$f"
+}
+
+@test "install-timer installs nothing when systemd-analyze rejects the units" {
+  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
+  printf '#!/bin/bash\necho "bad unit" >&2\nexit 1\n' > "$STUB_DIR/sdverify"; chmod +x "$STUB_DIR/sdverify"
+  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl" ARB_DEV_SYSTEMD_ANALYZE="$STUB_DIR/sdverify"
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  [ ! -e "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service" ]
+  [ ! -e "$SYSTEMCTL_LOG" ]
 }
