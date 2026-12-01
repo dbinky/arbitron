@@ -1,9 +1,10 @@
 #!/bin/bash
-# arbdev.sh: run the Arbitron dev/test server on WorkerBee (Docker, :9090).
+# arbdev.sh: run an Arbitron dev/test server in Docker (:9090), next to prod.
 #
 #   arbdev.sh init                  create the persistent home: config, env file
 #                                   with a fresh dev master key (never overwrites)
-#   arbdev.sh build-tools           build the tools image (deploy/dev/Dockerfile)
+#   arbdev.sh build-tools           build the tools image (deploy/dev/Dockerfile),
+#                                   plus the local layer if there is one
 #   arbdev.sh stage <ref>           build <ref> of this repo into builds/<sha>/
 #                                   (binary + bundled samples + BUILD.json)
 #   arbdev.sh deploy <sha|ref>      stage if needed, point builds/current at it,
@@ -16,6 +17,9 @@
 #   builds/<sha>/         arbitron, samples/, BUILD.json
 #   builds/current        symlink to <sha>, switched atomically
 #   builds/deployed.log   one line per deploy
+#   local-image/          optional, never in git: a Dockerfile starting
+#                         `FROM arbitron-dev-tools:latest` that adds your own
+#                         projects' toolchains; dev then runs that image
 #
 # Design: docs/designs/2026-11-30-arb-workflows-design.md §9a.
 set -euo pipefail
@@ -28,10 +32,30 @@ GO="${ARB_DEV_GO:-go}"
 PORT="${ARB_DEV_PORT:-9090}"
 HEALTH_URL="${ARB_DEV_HEALTH_URL:-http://127.0.0.1:$PORT/api/v1/health}"
 HEALTH_TIMEOUT="${ARB_DEV_HEALTH_TIMEOUT:-120}"
+BASE_IMAGE=arbitron-dev-tools:latest
+LOCAL_IMAGE=arbitron-dev-tools:local
+LOCAL_DIR="$ROOT/local-image"
 export ARB_DEV_ROOT="$ROOT"
+# The image's arbitron user owns the bind-mounted home, so it takes the host
+# user's ids.
+export ARB_DEV_UID="${ARB_DEV_UID:-$(id -u)}" ARB_DEV_GID="${ARB_DEV_GID:-$(id -g)}"
+if [ -f "$LOCAL_DIR/Dockerfile" ]; then
+  export ARB_DEV_IMAGE="$LOCAL_IMAGE"
+else
+  export ARB_DEV_IMAGE="$BASE_IMAGE"
+fi
 
 die() { echo "arbdev: $*" >&2; exit 1; }
 compose() { "$DOCKER" compose -f "$SCRIPT_DIR/compose.yaml" "$@"; }
+
+# build_tools: build the base image under its own tag, then the local layer
+# (if any) on top of it.
+cmd_build_tools() {
+  ARB_DEV_IMAGE="$BASE_IMAGE" compose build "$@"
+  if [ -f "$LOCAL_DIR/Dockerfile" ]; then
+    "$DOCKER" build -t "$LOCAL_IMAGE" "$LOCAL_DIR"
+  fi
+}
 
 cmd_init() {
   local h="$ROOT/home/.arbitron"
@@ -39,7 +63,7 @@ cmd_init() {
   chmod 700 "$h/secrets"
   if [ ! -f "$h/config.yaml" ]; then
     cat > "$h/config.yaml" <<'YAML'
-# Arbitron dev/test server (Docker on WorkerBee, :9090). Local mode, LAN-only.
+# Arbitron dev/test server (Docker, :9090). Local mode, LAN-only.
 # Paths are inside the container; /home/arbitron is the persistent mount.
 server:
   host: "0.0.0.0"
@@ -155,12 +179,12 @@ main() {
   local cmd="${1:-}"; shift || true
   case "$cmd" in
     init) cmd_init "$@" ;;
-    build-tools) compose build "$@" ;;
+    build-tools) cmd_build_tools "$@" ;;
     stage) cmd_stage "$@" ;;
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
     logs) compose logs -f arbitron ;;
-    *) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
+    *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
   esac
 }
 
