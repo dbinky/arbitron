@@ -442,6 +442,11 @@ survives the orchestrator's terminal session and can stop and start the
 
    No single signal is proof on its own. Give up after a set timeout, report,
    and leave everything paused for the owner's call.
+
+   **First promotion only:** the old build cannot report walkers, so the
+   drain uses the other three signals plus a settle period (no instance or
+   node-execution state change for 60 seconds), and the report says that the
+   walker signal was unavailable.
 5. **Backup.** Take an online SQLite backup and verify it (integrity check and
    a row count of the instance table). Keep the previous binary.
 6. **Swap.** Stop the `arbitron` unit immediately after the last clean sweep,
@@ -472,16 +477,22 @@ survives the orchestrator's terminal session and can stop and start the
 10. **Resume and clear.** An explicit resume is the one exception the hold
     allows: the queue stays closed to everything else until the flag is
     removed. Resume the instances the script paused, one by one, children
-    before their `wait_for_child` parents, and bring every manifest instance
-    back to the state it had before step 3, or to a terminal state a cascade
-    explains. Once each has run past its next node boundary, check that it
-    gained no duplicate chain (no overlapping `node_executions` for the same
-    node). List any `wait_for_child` parent whose child reached a terminal
-    state during the pause, for the orchestrator to act on. Then remove the
-    flag, which releases the hold and reopens the queue, and tell the other
-    orchestrators.
+    before their `wait_for_child` parents. Each manifest instance must reach
+    the state it had before step 3 or a state reachable from it (a waiting
+    run whose timer expired may be queued; a cascade may have made one
+    terminal). List any `wait_for_child` parent whose child reached a
+    terminal state during the pause, for the orchestrator to act on. Then
+    remove the flag, which releases the hold and reopens the queue, and tell
+    the other orchestrators.
+11. **Watch.** For an hour after the flag clears, the script follows every
+    manifest instance as it actually proceeds (a queued or waiting run may
+    start only now) and checks, at each instance's first new node boundary,
+    that it gained no duplicate chain (no overlapping `node_executions` for
+    the same node). A duplicate is reported at once; the orchestrator stops
+    the orphan chain by hand (§3). The report lists any instance that did not
+    move within the hour.
 
-After the cutoff, a problem is fixed forward, or rolled back by binary only
+After the cutoff (step 9), a problem is fixed forward, or rolled back by binary only
 when no migration ran. The database is never restored once real work has
 resumed, because that would discard committed progress while its external
 effects remain.
@@ -497,14 +508,16 @@ the owner), so "private" means the owner's private library.
 - **Workflows** (manifests and their files) that the change set names:
   `workflow_get` and `workflow_read_file` to snapshot; `workflow_create` for
   a new workflow, `workflow_update`, `workflow_write_file` and
-  `workflow_delete_file` to apply. Promotion never deletes a whole workflow;
-  that is a separate, owner-run step. Only `ARB-*` workflows and the bundled
-  generic workflows that the owner approved in the change set.
+  `workflow_delete_file` to apply. Promotion never deletes a workflow that
+  existed before it; that is a separate, owner-run step. Only `ARB-*`
+  workflows and the bundled generic workflows that the owner approved in the
+  change set.
 - **The shared `@lib`**: `workflow_read_file`, `workflow_write_file` and
   `workflow_delete_file` with `name: "@lib"` and `scope: "shared"`.
 - **The owner's private `@lib/arb`**: the same calls with `scope: "private"`.
-- A workflow created by the change set is rolled back by archiving it
-  (`workflow_archive`), not deleting it.
+- A workflow that the change set created (the snapshot records it absent) is
+  rolled back with `workflow_delete`, the only whole-workflow deletion
+  promotion ever makes; verification then confirms it is absent again.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
