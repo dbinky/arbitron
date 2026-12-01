@@ -1,6 +1,7 @@
 # ARB workflows: dedicated pipelines for building Arbitron
 
-**Status:** draft for Ryan's review (2026-11-30). Nothing here is built yet.
+**Status:** approved by Ryan (2026-11-30), with the answers in §15. Nothing
+here is built yet except the queue caps and the CvK dispatcher change (§11).
 **Source material:** CvK's operating manual (`~/Repos/CvK/docs/methodology/CvK-methodology.md`),
 its orchestrator state and field notes, the 13 `CvK-*` workflows on prod, and the
 remote-runners run history (`docs/plans/remote-runners/HANDOFF.md` on
@@ -81,19 +82,29 @@ CvK field notes that apply directly and are designed in from the start:
 ## 4. What is different about Arbitron
 
 1. **Arbitron builds the server it runs on.** Pipelines run on prod (WorkerBee,
-   :8080). Prod also runs CvK. A restart marks running instances failed, and
-   pausing does not stop an in-flight agent call. So:
-   - **No pipeline ever restarts or redeploys prod.** Only `ARB-deploy` does,
-     and only in a quiet window (§9).
-   - **No pipeline tests against prod.** Built binaries are tested on scratch
-     servers (`ARB-canary`).
+   :8080). Prod also runs CvK and pretinder. A restart marks running instances
+   failed, and pausing does not stop an in-flight agent call. So there are
+   three environments (§9a):
+   - **prod**: the native systemd service in WorkerBee WSL. It runs every
+     project's pipelines, `ARB-*` included. It changes only through the
+     promotion script and the pause protocol (§9b).
+   - **dev/test**: a Docker container on WorkerBee at
+     `http://workerbee.local:9090`, redeployed on every merge to `main`.
+     Canaries run here after each deploy. No real pipeline work runs here,
+     because it restarts on every merge.
+   - **scratch servers**: throwaway per-PR servers that `ARB-canary` starts,
+     tests and stops.
+
+   Rules for pipelines:
+   - **No pipeline ever restarts or redeploys prod.**
+   - **No pipeline tests against prod.**
    - **No pipeline edits live workflows or shared `@lib` on prod.** Lib files
-     are read live, so a bad edit breaks running CvK instances. Workflow and lib
-     changes reach prod through `ARB-deploy` or a `ARB-workflow` promotion step
-     that Ryan approves.
-2. **A regression can break the pipelines that would fix it.** `ARB-deploy`
-   keeps the previous binary and a database backup, and runs canaries after the
-   swap, so a bad release is one command from rollback.
+     are read live, so a bad edit breaks running CvK instances. Workflow and
+     lib changes reach prod only through promotion.
+2. **A regression can break the pipelines that would fix it.** Every build is
+   proven on dev before promotion. Promotion keeps the previous binary and a
+   database backup and runs canaries after the swap, so a bad release is one
+   command from rollback.
 3. **Some changes can't be undone on prod.** SQLite migrations run on start and
    are forward-only. A migration is R3, needs a decision request, and deploys
    only after a verified backup.
@@ -138,7 +149,7 @@ Tier dials:
 | Harden (mutation gate on changed packages) | Off | On, 70% | On, 80% |
 | Refine (ralph) budget | None | Short | Full, with the paired seam review |
 | Race run of touched packages | No | Yes | Yes |
-| `ARB-canary` | No | If `cmd/`, `adapter/http`, `adapter/mcp` or `samples/` changed | Yes |
+| `ARB-canary` on a scratch server, before merge | No | If `cmd/`, `adapter/http`, `adapter/mcp` or `samples/` changed | Yes |
 | Ryan's approval by decision request | No | No | Contract, migration and shared-lib changes |
 
 ## 6. Gates (scripts, not models)
@@ -174,11 +185,31 @@ ARB tamper-gate additions:
   - edits under `adapter/sqlite/generated/`;
   - CI workflow edits.
 
-**The test lock.** A full Go suite takes 10+ minutes, and with `-race` it can
-use several GB. `gates.sh` takes a machine-wide semaphore (`/tmp/arb-test.sem`,
-2 holders) around the Go and dashboard suites, like CvK's `/tmp/cvk-test.lock`.
-Agents keep working in parallel; only the gate step queues. The wait time is
-recorded in the gate summary.
+**Concurrent test suites are sized from measurements, not guessed.** WorkerBee
+has 12 cores / 24 threads and 32 GB for WSL. One `go test ./...` or
+`dotnet test` can use every core by itself. Running more suites at once adds
+little throughput: each one just takes longer. What breaks is timing:
+
+- tests with fixed waits;
+- Godot's session timeout;
+- gate node timeouts.
+
+Memory matters too, because `-race` uses several GB per suite. So:
+
+- `gates.sh` takes a counting semaphore (`/tmp/arb-test.sem`) around the Go and
+  dashboard suites. It starts unlimited.
+- During bootstrap, `ARB-gate-smoke` runs 1, 2 and 4 suites at once and records
+  duration, peak memory, load average and timeouts. The limit is set from those
+  numbers.
+- If several projects' gates contend, a second machine-wide "heavy gate"
+  semaphore shared by all projects is the next step, again sized from
+  measurements.
+- Each gate summary records its semaphore wait time, so contention shows up in
+  the data.
+
+LunaRoute is treated the same way. Its capacity endpoint reports saturation and
+queued or denied requests. It counts as the bottleneck only when those numbers
+show it.
 
 **The baseline.** `ARB-baseline` records the full suite at a commit on
 WorkerBee Linux (the CI runners are the same host). Every slice records its
@@ -253,8 +284,9 @@ Rules:
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |
 | `ARB-sync` | Merge `main` into a reviewed branch | Merge commit, GLM resolver, path check, gates, push, `ARB-review` of the merge |
 | `ARB-canary` | Test a built binary | Build → start a scratch server (temp port, temp DB, temp workspace root, its own master key, samples seeded) → run the canary set → stop → report. Never touches prod |
-| `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Promotion to prod's live copy happens only in `ARB-deploy` |
-| `ARB-deploy` | Release to prod | See below |
+| `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Reaches dev on merge, prod only on promotion (§9b) |
+
+Deploys are not workflows (§9a, §9b).
 
 **Review lenses** (`ARB-review`): hexagonal layering; authorization in the
 service layer (handlers and MCP tools never bypass services); credential
@@ -277,25 +309,81 @@ honesty (no green theater).
 
 The set grows with each epic's evidence pack.
 
-**`ARB-deploy`** stages:
+## 9a. Dev/test server and continuous deploy
 
-1. **Preconditions.** The candidate is a tagged `main` commit, its CI is green,
-   and its canary passed.
-2. **Quiet window.** Wait until no instance is in `running` with an agent node
-   in flight, or until Ryan approves an interruption. Running CvK work is never
-   interrupted silently.
-3. **Backup.** Copy the SQLite DB with the online backup API and verify it;
-   keep the previous binary.
-4. **Swap.** Stop the `arbitron` unit, swap `~/.arbitron/bin/arbitron`, start
-   it, and wait for health.
-5. **Post-checks.** Run the canary set against prod using a scratch owner, and
-   check that `instance_list` shows nothing newly failed.
-6. **Rollback** on any failure: restore the binary and (if a migration ran) the
-   DB, restart, and journal it.
-7. **Promote workflow and lib changes** marked for prod, with a diff shown in a
-   decision request.
+- **Where.** A Docker container on WorkerBee, published at
+  `http://workerbee.local:9090`. A Windows firewall rule for 9090 mirrors the
+  8080 rule (LAN only), because the MacBook Air must reach it as the first
+  remote runner.
+- **Persistent mount.** One volume holds the server's home:
+  - `config.yaml`, the env file and the master key (dev's own, not prod's);
+  - the SQLite database;
+  - workspaces and the libraries;
+  - the CLI login folders for claude, codex, pi and gh.
 
-This is also the "CD from main" step in the WorkerBee plan.
+  Container rebuilds and reboots keep all of it.
+- **Image.** All agent CLIs and the tools the gates need are installed in the
+  image. Pipelines never install software. Logins are done once, by hand with
+  Ryan, into the mounted folders. Dev shares Ryan's Claude and Codex
+  subscription quotas with prod.
+- **Limits.** The container gets a memory limit, so dev and its canaries can't
+  starve prod.
+- **Build once.** CI builds the `arbitron` binary for each merge to `main` and
+  publishes it as an artifact named by commit. The same binary goes into the
+  dev image and, later, onto prod. Promotion moves a known, tested build, never
+  a rebuild.
+- **Pull-based deploy, not push.** The CI runners are Docker containers, and
+  giving a CI job the Docker socket gives every job the host. That matters more
+  once the repo is public. So a systemd timer on WorkerBee (host side) polls
+  for the newest `main` artifact and redeploys the dev container when it
+  changes. After the deploy, it runs the canary set against dev and records the
+  result next to the build (`~/.arbitron-dev/builds/<sha>/canary.json`).
+- **MCP.** Orchestrator sessions configure two servers: `arbitron-prod`
+  (:8080) and `arbitron-dev` (:9090).
+
+## 9b. Promotion to prod: `scripts/ops/promote-prod.sh`
+
+Promotion is a script, not a workflow. A workflow on prod can't restart the
+server it runs on: it would be marked failed partway through its own deploy.
+The script is in this repo and tested with bats. The ARB orchestrator runs it
+as a transient system unit (`sudo systemd-run --unit=arbitron-promote …`). It
+then survives SSH and tmux, and it can stop and start the `arbitron` system
+unit. Its log is the unit's journal plus a copy under
+`~/.arbitron/promotions/<timestamp>/`.
+
+1. **Preconditions.**
+   - The candidate build's dev canary passed.
+   - The build has been on dev for at least one canary cycle.
+   - Ryan has approved promoting this build.
+2. **Maintenance flag.** Write `~/.arbitron/maintenance` (JSON: by, reason,
+   started_at, build). Every dispatcher and orchestrator watch honours it (§11).
+3. **Pause.**
+   - Record every `running` instance in a promotion manifest, then pause them.
+   - Leave `waiting` instances alone; they survive a restart.
+4. **Drain.**
+   - Wait until the server process has no child processes. That means
+     in-flight nodes and their retries have finished naturally.
+   - The child-process check is the reliable signal. Missing agent processes or
+     missing node rows are not proof that nothing is running.
+   - Give up after a set timeout, report, and leave everything paused for
+     Ryan's call.
+5. **Backup.** Take an online SQLite backup and verify it. Keep the previous
+   binary.
+6. **Swap.** Stop the `arbitron` unit, install the binary, start it, and wait
+   for `/api/v1/health`.
+7. **Resume** exactly the instances in the manifest, one by one. Then check:
+   - each one moved to `running` and gained no duplicate chain (no overlapping
+     `node_executions` for the same node);
+   - any `wait_for_child` parent whose child reached a terminal state during
+     the pause is listed for the orchestrator to act on.
+8. **Post-checks.** Run the canary set against prod as a scratch owner.
+9. **Clear** the flag and tell the other orchestrators.
+10. **Rollback** on any failure in steps 6–8: restore the binary and, if a
+    migration ran, the database. Restart, resume the manifest, clear the flag
+    and report.
+
+Workflow and lib changes are promoted in the same window, as a diff Ryan has
+approved.
 
 ## 10. Escalation
 
@@ -313,11 +401,31 @@ This is also the "CD from main" step in the WorkerBee plan.
 
 ## 11. Orchestration
 
-A Claude Code session on WorkerBee, in tmux, running under a `/goal` (draft
-below). It follows CvK's cycle: read state → check runs → act → dispatch →
-write the books → sleep. It also runs an hourly watch (CronCreate) for stalls,
-waiting interactive steps, quota and provider errors, unrecorded endings and
-orphan processes.
+A Claude Code session on WorkerBee, in tmux, reached from the MacBook Air over
+SSH, running under a `/goal` (draft below). CvK and pretinder have their own
+orchestrator sessions on the same box; the sessions can message each other. It
+follows CvK's cycle: read state → check runs → act → dispatch → write the books
+→ sleep. It also runs an hourly watch (CronCreate) for stalls, waiting
+interactive steps, quota and provider errors, unrecorded endings and orphan
+processes.
+
+**It operates prod for every project.** The ARB orchestrator is the only
+session that promotes builds to prod and runs the pause protocol (§9b), for
+all running instances, not only `ARB-*`. Other orchestrators never restart
+prod. They ask the ARB orchestrator when they need a fix deployed.
+
+**The pause protocol** is written into all three orchestrators' operating
+instructions:
+
+- **While `~/.arbitron/maintenance` exists**, no orchestrator, dispatcher or
+  watch triggers, resumes, retries or cancels any run. Paused runs are
+  expected. Watches only observe and journal.
+- **The ARB orchestrator** writes the flag, pauses, drains, promotes, resumes
+  exactly what it paused, clears the flag, and messages the other sessions with
+  the result.
+- **After the flag clears**, each orchestrator reconciles its own runs. In
+  particular, it checks `wait_for_child` parents whose children finished during
+  the pause.
 
 **State** lives in this repo:
 
@@ -331,14 +439,29 @@ orphan processes.
 
 Bookkeeping PRs touch only these paths, run no CI and are self-merged.
 
-**Concurrency.** The per-user cap is 12 (raised 2026-11-30). CvK keeps its 5.
-ARB gets up to 6, and one slot stays free for hand-triggered work. Two changes
-make the split hold:
+**Concurrency.** Prod caps are 20 per user and 40 global (set and persisted
+2026-11-30). In local mode every project runs as one user, so the per-user cap
+is the real limit. Ryan's split:
 
-- `ARB-epic`'s dispatcher counts only `ARB-*` runs against its share.
-- CvK's `dispatch.sh` counts every running instance on the server, so ARB runs
-  would eat CvK's slots. It needs a one-line change to count only `CvK-*` runs.
-  That's a CvK workflow, so it is Ryan's call (open question 3).
+| Project | Runs |
+|---|---|
+| CvK | 6 |
+| ARB | 6 |
+| pretinder | 6 |
+| Free, for hand-triggered work | 2 |
+
+Arbitron can't enforce a split within one user, so each dispatcher counts only
+its own prefix:
+
+- **`ARB-epic`'s dispatcher** counts only `ARB-*` runs.
+- **CvK's `dispatch.sh`** was changed 2026-11-30, with Ryan's approval:
+  - it counts only `CvK-*` runs;
+  - `user_cap` defaults to 6;
+  - it dispatches nothing while the maintenance flag exists.
+
+  The CvK orchestrator was told, so it can record the change in its methodology
+  through `CvK-docfix`.
+- **pretinder's dispatcher** gets the same change later (Ryan).
 
 **Draft goal:**
 
@@ -346,43 +469,73 @@ make the split hold:
 > dispatches and keeps the books on, starting with remote runners live on
 > prod. Every change merged to `main` came from an `ARB-` run (bookkeeping
 > excepted). Every pass is judged by a family other than its doer's. Gates are
-> scripts. Gaps become decision requests and are never filled silently. Prod is
-> changed only by `ARB-deploy`, and never interrupts running work without
-> Ryan's approval. Stop and ask when a decision can't be undone and the docs
-> don't answer it, when the same failure repeats after a fix, or when something
-> would touch prod outside `ARB-deploy`, money or another person. Never modify
-> `CvK-*` workflows, `@lib/cvk/*`, the generic shared workflows on prod, or the
-> shared `@lib` on prod.
+> scripts. Gaps become decision requests and are never filled silently. Every
+> merge to `main` reaches dev automatically. Prod changes only through
+> `promote-prod.sh` under the pause protocol, after Ryan approves the build. Stop
+> and ask when a decision can't be undone and the docs don't answer it, when
+> the same failure repeats after a fix, or when something would touch prod
+> outside promotion, money or another person. Never modify `CvK-*` or
+> pretinder workflows, their private libraries, the generic shared workflows on
+> prod, or the shared `@lib` on prod, except through promotion.
 
-**Done when** (first goal): the remote-runners epic is merged to `main`,
-deployed by `ARB-deploy`, and the canary set includes and passes a
-remote-runner dispatch on prod.
+**Done when** (first goal): the remote-runners epic is merged to `main` and
+promoted to prod. The MacBook Air, with its logged-in harnesses, has run real
+work as a remote runner against dev and then prod. The canary set includes a
+remote-runner dispatch and passes.
 
 ## 12. Decision requests
 
 Same format and flow as CvK: one self-contained HTML page per request in
 `docs/decision-requests/`, published as a private artifact, answered with one
-line (`Answers to DR-NNN: 1A, 2B`), and closed with a decision record. Here,
-decision records are a short "Decisions" section in the affected design or
-`2026-11-20-contracts.md`-style file, not a separate `docs/decisions/` tree
-(open question 5).
+line (`Answers to DR-NNN: 1A, 2B`), and closed in two ways, both required:
+
+1. **A decision record** per answered question in `docs/decisions/NNNN-slug.md`
+   (CvK's format: context, decision, consequences, source DR).
+2. **The docs updated.** Every spec, design, plan or contract the answer
+   changes is updated to state the outcome, and so is every document further
+   down the chain that depends on it (a spec change reaches its designs, plans
+   and open slice plans). Product docs state the rule plainly and don't cite
+   the record number.
+
+An `ARB-docfix` run does both in one PR, and its judge checks that no
+downstream document still contradicts the decision.
 
 ## 13. Bootstrap order
 
-1. This doc, approved.
-2. **Library.** Write `@lib/arb/`: `init.sh` (branch policy `arb/<slug>`, resume
-   from merge-base), `preamble.md` (AGENTS.md rules, hexagonal layering,
-   never-invent-a-contract, no whole-disk searches, never change the machine),
-   `risk.sh`, `gates.sh` with the test semaphore, `tamper-gate.sh`,
-   `slice-check.sh`, `mark.sh`, `finalize-pr.sh`. Each with bats tests, in this
-   repo under `samples/_lib`-style layout but installed to the private lib.
-3. **Profiles** (§8), each proven with `ARB-smoke`.
-4. `ARB-baseline` on current `main`, then `ARB-gate-smoke`.
-5. `ARB-fix`, `ARB-review`, `ARB-docfix`, then `ARB-slice`, `ARB-epic`,
-   `ARB-sync`, `ARB-contract`. Each one is smoke-tested before real use.
-6. `ARB-canary` with the first canary set, then `ARB-deploy` with a dry run
-   that stops before the swap.
-7. The `/goal` orchestrator starts on remote runners (§14).
+1. This doc, approved (done 2026-11-30). Queue caps and the CvK dispatcher
+   change are done (§11).
+2. **Dev server** (§9a):
+   - image with every CLI and gate tool;
+   - persistent mount;
+   - firewall rule for 9090;
+   - the `arbitron-dev` MCP entry;
+   - logins done with Ryan.
+
+   Then the CI artifact, the host-side deploy timer and the first canary set.
+3. **Library.** Write `@lib/arb/` (copied from `@lib/cvk/`, then adapted; no
+   shared kit yet):
+   - `init.sh`: branch policy `arb/<slug>`, resume from merge-base;
+   - `preamble.md`: AGENTS.md rules, hexagonal layering, never invent a
+     contract, no whole-disk searches, never change the machine, honour the
+     maintenance flag;
+   - `risk.sh`, `gates.sh` with the test semaphore, `tamper-gate.sh`,
+     `slice-check.sh`, `mark.sh`, `finalize-pr.sh`.
+
+   Each script has bats tests. The sources live in this repo, installed to the
+   private lib.
+4. **Profiles** (§8), each proven with `ARB-smoke`.
+5. **Baseline and gate sizing.** `ARB-baseline` on current `main`, then
+   `ARB-gate-smoke` at 1, 2 and 4 concurrent suites to size the semaphore
+   (§6).
+6. **Workflows**, each smoke-tested before real use: `ARB-fix`, `ARB-review`,
+   `ARB-docfix`, then `ARB-slice`, `ARB-epic`, `ARB-sync`, `ARB-contract`,
+   `ARB-canary`, `ARB-workflow`.
+7. **`promote-prod.sh`** with bats tests, then a dry run against dev that stops
+   before the swap. The first real promotion is announced to all orchestrators
+   ahead of time.
+8. **The `/goal` orchestrator** starts on remote runners (§14). The pause
+   protocol goes into the CvK and ARB orchestrator instructions now; pretinder's
+   later (Ryan).
 
 Workflow definitions are built live through MCP (like CvK) and exported to
 `docs/state/orchestrator/arbitron-export/` for recovery.
@@ -411,28 +564,45 @@ Then, instead of resuming `feature-pipeline`:
 - An alternative to weigh at kickoff: land Phases 1–3 plus the runner core
   first as their own PR, and make Phase 4 (session mobility) and Phase 5 its
   own epic.
+- **Testing the feature.** Once it lands, the MacBook Air (where every harness
+  is already logged in) is the first remote runner. It dials in to dev
+  (`workerbee.local:9090`) first, then prod after promotion. The spec's
+  macOS-runner scope is unchanged. "Runners in WSL Docker" elsewhere in this doc
+  means the GitHub CI runners, not Arbitron remote runners.
 
-## 15. Open questions for Ryan
+## 15. Decisions (Ryan, 2026-11-30)
 
-1. **Orchestrator placement:** a second `/goal` session on WorkerBee next to
-   CvK's, or driven by hand at first?
-2. **Concurrency split:** CvK 5, ARB 6, 1 free?
-3. **CvK dispatcher fix:** may the ARB bootstrap change CvK's `dispatch.sh` to
-   count only `CvK-*` runs, or should the CvK orchestrator make that change?
-4. **Copy or extract:** copy CvK's machinery into `@lib/arb/` now (recommended),
-   and extract a shared "project kit" only once a third project wants it?
-5. **Decision records:** a `docs/decisions/` tree like CvK, or decisions folded
-   into the designs they change?
-6. **Deploy interruptions:** may `ARB-deploy` ever interrupt running CvK work
-   (for example after a 24 h wait), or always ask?
-7. **Branch prefix:** `arb/<slug>`, or keep `dev-<slug>-<date>-<id>`?
+1. **Orchestrators:** Claude Code sessions in tmux on WorkerBee, reached from
+   the MacBook Air over SSH; one each for Arbitron, CvK and pretinder.
+2. **Caps:** 20 per user, 40 global. Split CvK 6 / ARB 6 / pretinder 6 / 2 free,
+   enforced by each dispatcher counting its own prefix.
+3. **CvK dispatcher:** changed by this session (script and running instances),
+   since it is transparent to CvK. Done 2026-11-30.
+4. **Shared machinery:** copy now; keep each project's library separate and
+   free to evolve.
+5. **Decisions:** both a record in `docs/decisions/` and updates to every
+   affected doc and its downstream docs (§12).
+6. **Deploys:**
+   - Prod is never stopped without warning and preparation. It is paused,
+     in-flight nodes finish naturally, it is deployed, then the paused runs are
+     resumed (§9b).
+   - Every merge to `main` deploys to the dev/test container (§9a). Prod gets
+     builds only by promotion from dev.
+   - The ARB orchestrator runs this for all projects' instances.
+7. **Branches:** `arb/<slug>`.
+8. **Test concurrency and LunaRoute:** not capped on assumption. Measure first,
+   and buy more LunaRoute priority only when it is shown to be the
+   bottleneck (§6).
 
 ## 16. Risks
 
 | Risk | Mitigation |
 |---|---|
 | Tooling becomes the project | Build the minimum set (§13 steps 2–5), then improve it while remote runners runs through it |
-| A deploy breaks prod and the pipelines that would fix it | Canary before deploy, backup and previous binary kept, canary after swap, automatic rollback |
+| A deploy breaks prod and the pipelines that would fix it | Every build is proven on dev first; promotion keeps a backup and the previous binary, runs canaries after the swap, and rolls back automatically |
+| Pause/resume forks a duplicate run chain | Drain until the server has no child processes before the swap; check for overlapping node executions after resume |
+| Another orchestrator resumes or dispatches during a promotion | The maintenance flag, honoured by every dispatcher and watch; written into all three orchestrators' instructions |
+| A CI job gets control of the host | Pull-based dev deploys from a host timer; CI jobs never get the Docker socket |
 | ARB starves CvK, or the box overloads | Separate concurrency shares; the Go test semaphore; LunaRoute lanes counted across projects |
 | GLM quality on engine work | Cross-family judges, two on R3; rescue doer after two strikes |
 | The orchestrator answers its own questions in an echo chamber | Answers come only from the spec, designs, contracts and AGENTS.md; gaps become decision requests; every session is journaled |
