@@ -18,7 +18,7 @@ setup() {
   echo "Adds the thing." > "$BODY"
   run "$SCRIPT" --title "feat: thing" --body-file "$BODY" --base main
   [ "$status" -eq 0 ]
-  grep -q -- "pr create --title feat: thing --body-file $BODY --base main" "$GH_LOG"
+  grep -q -- "pr create --title feat: thing --body-file .* --base main" "$GH_LOG"
 }
 
 @test "a finding in the body stops creation" {
@@ -42,6 +42,26 @@ setup() {
   run "$SCRIPT" --title "t" --body-file "$BODY"
   [ "$status" -ne 0 ]
   [ ! -s "$GH_LOG" ]
+}
+
+@test "only flags that cannot change the published text pass through" {
+  echo "fine" > "$BODY"
+  run "$SCRIPT" --title "t" --body-file "$BODY" --body "AcmeSecretProj"
+  [ "$status" -eq 2 ]
+  [ ! -s "$GH_LOG" ]
+  run "$SCRIPT" --title "t" --body-file "$BODY" --fill
+  [ "$status" -eq 2 ]
+  run "$SCRIPT" --title "t" --body-file "$BODY" --base main --head feat --draft
+  [ "$status" -eq 0 ]
+}
+
+@test "the body published is the body that was scanned" {
+  echo "fine" > "$BODY"
+  # gh stub that rewrites the caller's body file before reading it would be
+  # caught: the wrapper must hand gh its own copy, not the caller's path.
+  run "$SCRIPT" --title "t" --body-file "$BODY"
+  [ "$status" -eq 0 ]
+  ! grep -q -- "--body-file $BODY" "$GH_LOG"
 }
 
 @test "title and body file are required" {

@@ -111,6 +111,8 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [ "$status" -eq 0 ]
   scan_text "prefix fe80:: on the link"
   [ "$status" -eq 1 ]
+  scan_text "peer ::2 answered"
+  [ "$status" -eq 1 ]
 }
 
 @test "does not flag a three-part version as an IP" {
@@ -360,6 +362,18 @@ git_repo() {
   [[ "$output" != *"cmesecretproj"* ]]
   [[ "$output" != *"tab"* ]]
   [ "$(grep -c '^file#[0-9]*@[0-9a-f]*:1: ip' <<<"$output")" -eq 2 ]
+}
+
+@test "--diff refuses a binary file whose name holds a newline" {
+  git_repo
+  printf 'a\0b' > "$R/docs/state/bin
+ary.bin"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "odd binary"
+  cd "$R"
+  run "$SCRIPT" --diff main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"file#"*": binary"* ]]
 }
 
 # --- usage errors ---------------------------------------------------------------

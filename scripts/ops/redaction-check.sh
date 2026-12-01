@@ -164,14 +164,14 @@ case "$mode" in
       # Changed paths, NUL-delimited so no name is quoted or split.
       "${g[@]}" --name-only -z "$parent" "$sha" -- "${paths[@]}" > "$work/names" || fail_git diff
       "${g[@]}" --numstat -z "$parent" "$sha" -- "${paths[@]}" > "$work/numstat" || fail_git diff
-      : > "$work/binary"
       # numstat -z: "<added>\t<deleted>\t<path>\0"; a binary change is "-\t-\t".
+      declare -A is_bin=()
       while IFS= read -r -d '' entry; do
-        case "$entry" in -$'\t'-$'\t'*) printf '%s\0' "${entry#-$'\t'-$'\t'}" >> "$work/binary" ;; esac
+        case "$entry" in -$'\t'-$'\t'*) is_bin["${entry#-$'\t'-$'\t'}"]=1 ;; esac
       done < "$work/numstat"
       while IFS= read -r -d '' p; do
         fid "$p"
-        if grep -qzxF -- "$p" "$work/binary"; then
+        if [ -n "${is_bin[$p]+x}" ]; then
           printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$c" >> "$rec"; continue
         fi
         GIT_LITERAL_PATHSPECS=1 "${g[@]}" --unified=0 "$parent" "$sha" -- "$p" > "$work/diff" || fail_git diff
@@ -242,7 +242,7 @@ sub scan {
       next unless $a =~ /::/ || ($a =~ tr/:/:/) >= 7;
       next if $a eq "::" || $a eq "::1";
       my @g = grep { length } split /:/, $a;
-      next unless @g >= 2 || (@g == 1 && $g[0] =~ /^[0-9A-Fa-f]{3,4}$/ && $g[0] =~ /\d/);
+      next unless @g >= 2 || (@g == 1 && $g[0] =~ /\d/);
       $c{ip} = 1; last;
     }
   }

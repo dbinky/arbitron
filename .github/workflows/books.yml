@@ -44,7 +44,13 @@ jobs:
           num="$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")"
           base="$(jq -r .pull_request.base.sha "$GITHUB_EVENT_PATH")"
           own="$(jq -r '.pull_request.head.repo.full_name == .repository.full_name' "$GITHUB_EVENT_PATH")"
+          head_sha="$(jq -r .pull_request.head.sha "$GITHUB_EVENT_PATH")"
           git fetch -q --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/pull/${num}/head:refs/arb/pr-head"
+          # Judge exactly the revision this event is about. If the PR moved
+          # since, fail: the newer push brings its own run.
+          if [ "$(git rev-parse refs/arb/pr-head)" != "$head_sha" ]; then
+            echo "the PR head moved since this event; its newer run decides" >&2; exit 1
+          fi
           require=(--require-denylist)
           if [ "$own" != "true" ]; then
             kind="$(scripts/ops/books-paths.sh "$base" refs/arb/pr-head)"   # exits 2 on a git error
