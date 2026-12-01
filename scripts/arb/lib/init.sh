@@ -1,0 +1,108 @@
+#!/bin/sh
+# init.sh: creates or resumes the ARB work branch arb/<slug> in a clone under
+# the instance workspace (ARB design §13 step 3, §15 decision 6).
+#
+# stdin (one JSON object):
+#   workspace   absolute instance workspace ({{workspace}})
+#   repo_url    https://, ssh://, git@host:path or file:// clone URL
+#   slug        branch label; lowered and reduced to [a-z0-9-]
+#   target      the branch the work PRs into: main or an epic branch
+#
+# stdout (one JSON object):
+#   {work_dir, src_dir, branch, target, slug, base_sha, head_sha, resumed,
+#    reused_worktree}
+#
+# work_dir is <workspace>/work, a worktree of the clone at <workspace>/src.
+#   - work_dir already a worktree of branch arb/<slug> from the same repo_url:
+#     reused as is (local commits and edits kept), after a fetch.
+#   - else the clone is made fresh; if origin has arb/<slug> it is checked out
+#     (resumed), otherwise arb/<slug> is cut from origin/<target>.
+# base_sha is always the merge-base of the branch and origin/<target>, so a
+# resumed branch is judged against where it actually forked (§3).
+#
+# Exit 2: bad input (nothing printed). Exit 1: git failure, target missing on
+# origin, or no merge-base. Git output goes to stderr.
+set -eu
+
+die() { echo "init: $*" >&2; exit 2; }
+fail() { echo "init: $*" >&2; exit 1; }
+
+IN="$(cat)"
+printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
+get() { printf '%s' "$IN" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
+
+WS="$(get workspace)"
+REPO_URL="$(get repo_url)"
+SLUG_IN="$(get slug)"
+TARGET="$(get target)"
+
+[ -n "$WS" ] || die "workspace not set"
+case "$WS" in /*) ;; *) die "workspace must be absolute: $WS" ;; esac
+[ -n "$REPO_URL" ] || die "repo_url not set"
+[ -n "$SLUG_IN" ] || die "slug not set"
+[ -n "$TARGET" ] || die "target not set"
+
+# SECURITY: repo_url reaches `git clone`. A leading "-" is an option and ext::
+# runs commands; allow only these transports and pass the URL after "--".
+case "$REPO_URL" in
+  -*) die "repo_url must not begin with '-'" ;;
+  https://*|ssh://*|file://*|git@*:*) ;;
+  *) die "repo_url is not an allowed git URL (https://, ssh://, git@host:path, file://)" ;;
+esac
+
+# check_ref <name> <value>: no leading '-', and a valid branch name.
+check_ref() {
+  case "$2" in -*) die "$1 must not begin with '-': $2" ;; esac
+  git check-ref-format "refs/heads/$2" >/dev/null 2>&1 || die "$1 is not a valid branch name: $2"
+}
+check_ref target "$TARGET"
+
+SLUG="$(printf '%s' "$SLUG_IN" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//')"
+[ -n "$SLUG" ] || die "slug has no usable characters: $SLUG_IN"
+BRANCH="arb/$SLUG"
+check_ref branch "$BRANCH"
+[ "$BRANCH" != "$TARGET" ] || die "target must not be the work branch itself: $TARGET"
+
+SRC="$WS/src"
+WORK="$WS/work"
+REUSED=false
+RESUMED=false
+
+reusable() {
+  [ -d "$WORK" ] || return 1
+  [ "$(git -C "$WORK" rev-parse --show-toplevel 2>/dev/null)" = "$WORK" ] || return 1
+  [ "$(git -C "$WORK" symbolic-ref --short -q HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
+  [ "$(git -C "$WORK" remote get-url origin 2>/dev/null)" = "$REPO_URL" ] || return 1
+}
+
+if reusable; then
+  REUSED=true
+  RESUMED=true
+  git -C "$WORK" fetch --quiet --prune origin 1>&2 || fail "fetch failed: $REPO_URL"
+else
+  # Per-instance scratch: anything here that is not the branch's worktree is
+  # a leftover from a failed attempt (the work itself lives on the remote).
+  rm -rf "$SRC" "$WORK"
+  mkdir -p "$WS"
+  git clone --quiet --no-checkout -- "$REPO_URL" "$SRC" 1>&2 || fail "clone failed: $REPO_URL"
+  git -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
+    fail "target '$TARGET' not found on origin"
+  if git -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$BRANCH" >/dev/null; then
+    RESUMED=true
+    git -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$BRANCH" 1>&2
+    git -C "$WORK" branch --quiet --set-upstream-to="origin/$BRANCH" 1>&2
+  else
+    git -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
+  fi
+fi
+
+git -C "$WORK" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
+  fail "target '$TARGET' not found on origin"
+BASE_SHA="$(git -C "$WORK" merge-base HEAD "refs/remotes/origin/$TARGET")" ||
+  fail "no merge-base between $BRANCH and origin/$TARGET"
+HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+
+jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \
+  --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --argjson resumed "$RESUMED" --argjson reused "$REUSED" \
+  '{work_dir:$work, src_dir:$src, branch:$br, target:$t, slug:$slug, base_sha:$base, head_sha:$head,
+    resumed:$resumed, reused_worktree:$reused}'
