@@ -7,7 +7,8 @@
 # dev is the one promoted to prod (docs/designs/2026-11-30-arb-workflows-design.md
 # §9a). Rebuild this image only when a tool version changes.
 #
-# Versions track WorkerBee prod's host (2026-11-30) so dev behaves like prod.
+# Versions match the prod host's so dev behaves like prod. Toolchains for your
+# own projects don't belong here: put them in a local layer (see arbdev.sh).
 FROM ubuntu:26.04
 
 ARG UBUNTU_MIRROR=http://mirrors.edge.kernel.org/ubuntu/
@@ -24,8 +25,8 @@ ARG ARB_GID=1000
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Canonical's archive was unreachable from WorkerBee on 2026-11-30; the host
-# uses the kernel.org mirror, and so does this image unless overridden.
+# Defaults to the kernel.org mirror (Canonical's archive has been unreachable
+# from some hosts); override UBUNTU_MIRROR to use another.
 RUN sed -i "s#http://archive.ubuntu.com/ubuntu/#${UBUNTU_MIRROR}#g; s#http://security.ubuntu.com/ubuntu/#${UBUNTU_MIRROR}#g" \
         /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get update \
@@ -75,8 +76,9 @@ RUN npx --yes @puppeteer/browsers install \
         /usr/local/bin/chrome-headless-shell \
  && chrome-headless-shell --version
 
-# Ubuntu images ship a uid-1000 "ubuntu" user; replace it with "arbitron" so the
-# bind-mounted home is owned by the host user (rbroo, uid 1000).
+# Ubuntu images ship a uid-1000 "ubuntu" user; replace it with "arbitron",
+# taking the host user's ids (ARB_UID/ARB_GID, set by arbdev.sh) so the
+# bind-mounted home is owned by that user.
 RUN (userdel -r ubuntu 2>/dev/null || true) \
  && groupadd -g "${ARB_GID}" arbitron \
  && useradd -m -u "${ARB_UID}" -g arbitron -s /bin/bash arbitron \

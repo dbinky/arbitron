@@ -4,17 +4,22 @@ name: arbitron-dev
 
 services:
   arbitron:
-    image: arbitron-dev-tools:latest
+    # arbdev.sh picks the image: the base, or the local layer when
+    # <ARB_DEV_ROOT>/local-image/Dockerfile exists.
+    image: ${ARB_DEV_IMAGE:-arbitron-dev-tools:latest}
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        ARB_UID: ${ARB_DEV_UID:-1000}
+        ARB_GID: ${ARB_DEV_GID:-1000}
     container_name: arbitron-dev
     # Host networking, like prod's native process: under WSL mirrored
     # networking, Docker's published-port NAT resets connections that arrive on
     # the LAN address, so the server binds 9090 on WSL's network directly.
     # No real isolation is lost: in bridge mode the container could already
-    # reach the host's LAN-facing ports. The Windows firewall rule
-    # WSL-Arbitron-9090 limits it to 192.168.1.0/24.
+    # reach the host's LAN-facing ports. Restrict who can reach 9090 with
+    # the host firewall (on WSL, a Windows firewall rule scoped to your LAN).
     network_mode: host
     volumes:
       # Persistent home: config, env file (dev master key), DB, workspaces,

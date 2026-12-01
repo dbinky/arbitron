@@ -131,11 +131,11 @@ check "F: ...but reports low confidence" \
 # git_ws <dir> <baseline-json>: a workspace whose work/ is a git repo with one
 # commit holding the suites' scripts and a few owned directories.
 git_ws() {
-  WS="$1"; rm -rf "$WS"; mkdir -p "$WS/work/shared" "$WS/work/Pretinder.API" "$WS/work/docs" "$WS/work/unmapped"
+  WS="$1"; rm -rf "$WS"; mkdir -p "$WS/work/shared" "$WS/work/Example.API" "$WS/work/docs" "$WS/work/unmapped"
   printf '%s\n' "$2" > "$WS/test-baseline.json"
   printf 'exit 0\n' > "$WS/work/go.sh"
   printf 'exit 0\n' > "$WS/work/dn.sh"
-  echo a > "$WS/work/shared/a.go"; echo b > "$WS/work/Pretinder.API/b.cs"
+  echo a > "$WS/work/shared/a.go"; echo b > "$WS/work/Example.API/b.cs"
   echo c > "$WS/work/docs/c.md"; echo d > "$WS/work/unmapped/d.txt"
   git -C "$WS/work" init -q
   git -C "$WS/work" -c user.email=t@t -c user.name=t add -A
@@ -147,7 +147,7 @@ commit_change() { # ws file
 }
 PATHS_BASELINE='{"suites":[
  {"name":"go-unit","command":"sh go.sh","paths":["shared","go.sh"],"build_ok":true,"failed_count":0,"failing_tests":[]},
- {"name":"dotnet-api","command":"sh dn.sh","paths":["Pretinder.API/","dn.sh"],"build_ok":true,"failed_count":0,"failing_tests":[]}
+ {"name":"dotnet-api","command":"sh dn.sh","paths":["Example.API/","dn.sh"],"build_ok":true,"failed_count":0,"failing_tests":[]}
 ]}'
 LEGACY_BASELINE='{"suites":[
  {"name":"go-unit","command":"sh ./shared/...","build_ok":true,"failed_count":0,"failing_tests":[]},
@@ -183,12 +183,12 @@ check "G3: last-pass-head takes precedence over baseline-head" \
   "$(run "$TMP/g3" | jq -r '.scope')" "skipped"
 
 # --- Case H: explicit per-suite paths scope suites the command cannot name ---
-# `dotnet test Pretinder.API/Pretinder.sln` names no ./dir or `cd dir`, so the
+# `dotnet test Example.API/Example.sln` names no ./dir or `cd dir`, so the
 # command parser could not map a .NET change to its suite and forced a FULL
 # sweep for every such pass.
 git_ws "$TMP/h" "$PATHS_BASELINE"
 git -C "$TMP/h/work" rev-parse HEAD > "$TMP/h/last-pass-head"
-commit_change "$TMP/h" Pretinder.API/b.cs
+commit_change "$TMP/h" Example.API/b.cs
 OUTH="$(run "$TMP/h")"
 check "H: a change under a suite's declared paths is scoped" \
   "$(printf '%s' "$OUTH" | jq -r '.scope')" "scoped"
@@ -198,7 +198,7 @@ check "H: ...and runs only that suite" \
 # H2: legacy baselines (no paths) keep the old command-parsing behaviour.
 git_ws "$TMP/h2" "$LEGACY_BASELINE"
 git -C "$TMP/h2/work" rev-parse HEAD > "$TMP/h2/last-pass-head"
-commit_change "$TMP/h2" Pretinder.API/b.cs
+commit_change "$TMP/h2" Example.API/b.cs
 check "H2: without paths, an unparseable command still forces a full sweep" \
   "$(run "$TMP/h2" | jq -r '.scope')" "full"
 

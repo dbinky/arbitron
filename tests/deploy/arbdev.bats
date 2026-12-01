@@ -11,7 +11,7 @@ setup() {
   export DOCKER_LOG="$BATS_TEST_TMPDIR/docker.log"
   cat > "$STUB_DIR/docker" <<'EOF'
 #!/bin/bash
-echo "$*" >> "$DOCKER_LOG"
+echo "$* | image=${ARB_DEV_IMAGE:-} uid=${ARB_DEV_UID:-} gid=${ARB_DEV_GID:-}" >> "$DOCKER_LOG"
 # `compose ... ps -q arbitron` prints an id only when STUB_RUNNING=1.
 case "$*" in *" ps -q arbitron"*) [ "${STUB_RUNNING:-0}" = 1 ] && echo abc123 ;; esac
 exit 0
@@ -181,4 +181,42 @@ EOF2
   bin="$(sed -n 's/^  binarypath: "\(.*\)"$/\1/p' "$ARB_DEV_ROOT/home/.arbitron/config.yaml")"
   [ -n "$bin" ]
   grep -q "test -x $bin" "$BATS_TEST_DIRNAME/../../deploy/dev/Dockerfile"
+}
+
+@test "build-tools builds only the base image when there is no local layer" {
+  run "$SCRIPT" build-tools
+  [ "$status" -eq 0 ]
+  grep -q "compose .* build | image=arbitron-dev-tools:latest " "$DOCKER_LOG"
+  ! grep -q "arbitron-dev-tools:local" "$DOCKER_LOG"
+}
+
+@test "build-tools layers ARB_DEV_ROOT/local-image over the base image" {
+  mkdir -p "$ARB_DEV_ROOT/local-image"
+  echo 'FROM arbitron-dev-tools:latest' > "$ARB_DEV_ROOT/local-image/Dockerfile"
+  run "$SCRIPT" build-tools
+  [ "$status" -eq 0 ]
+  # The base is built under its own tag first, then the local layer on top of it.
+  [ "$(sed -n 1p "$DOCKER_LOG" | grep -c ' build | image=arbitron-dev-tools:latest ')" -eq 1 ]
+  sed -n 2p "$DOCKER_LOG" | grep -q "^build -t arbitron-dev-tools:local $ARB_DEV_ROOT/local-image "
+}
+
+@test "deploy runs the local image when a local layer exists, the base image otherwise" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  "$SCRIPT" deploy "$SHA1"
+  grep -q "up -d arbitron | image=arbitron-dev-tools:latest " "$DOCKER_LOG"
+  mkdir -p "$ARB_DEV_ROOT/local-image"
+  echo 'FROM arbitron-dev-tools:latest' > "$ARB_DEV_ROOT/local-image/Dockerfile"
+  : > "$DOCKER_LOG"
+  "$SCRIPT" deploy "$SHA1"
+  grep -q "up -d arbitron | image=arbitron-dev-tools:local " "$DOCKER_LOG"
+}
+
+@test "the image user takes the host user's uid and gid so the home mount stays writable" {
+  run "$SCRIPT" build-tools
+  [ "$status" -eq 0 ]
+  grep -q "uid=$(id -u) gid=$(id -g)$" "$DOCKER_LOG"
+  c="$BATS_TEST_DIRNAME/../../deploy/dev/compose.yaml"
+  grep -q 'ARB_UID: ${ARB_DEV_UID:-1000}' "$c"
+  grep -q 'ARB_GID: ${ARB_DEV_GID:-1000}' "$c"
+  grep -q 'image: ${ARB_DEV_IMAGE:-arbitron-dev-tools:latest}' "$c"
 }
