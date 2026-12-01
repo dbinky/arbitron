@@ -1,0 +1,47 @@
+name: books
+
+# The redaction check (design §11) on every pull request: the orchestrator's
+# books (docs/state, docs/decision-requests, docs/decisions), every commit
+# message and the PR title and body. The repo is public, so nothing about the
+# host, its network or other projects may land in them.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: books-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  redaction:
+    # Own PRs run on the self-hosted runners, which mount the private denylist
+    # read-only at /etc/arbitron/redaction-denylist. A fork PR runs on a
+    # GitHub-hosted runner without it, and then may not touch the books.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 0
+
+      - name: Redaction check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          OWN: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          require=--require-denylist
+          if [ "$OWN" != "true" ]; then
+            if git diff --name-only "$BASE"...HEAD | grep -qE '^(docs/state/|docs/decision-requests/|docs/decisions/)'; then
+              echo "a fork PR may not change the orchestrator's books" >&2; exit 1
+            fi
+            require=
+          fi
+          rc=0
+          scripts/ops/redaction-check.sh $require --diff "$BASE" || rc=1
+          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" | scripts/ops/redaction-check.sh $require --stdin pr-text || rc=1
+          exit $rc

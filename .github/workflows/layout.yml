@@ -14,7 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Bookkeeping PRs (only the orchestrator's books) run no suites: the redaction
+  # check (books.yml) is their gate. A job skipped by `if:` still satisfies a
+  # required check, so `test` stays required for every other change.
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      books_only: ${{ steps.c.outputs.books_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 0
+      - name: Classify the change
+        id: c
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && git diff --name-only "$BASE"...HEAD | grep -q . \
+             && ! git diff --name-only "$BASE"...HEAD | grep -qvE '^(docs/state/|docs/decision-requests/|docs/decisions/)'; then
+            echo "books_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "books_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: classify
+    if: needs.classify.outputs.books_only != 'true'
     # Own pushes and PRs run on the WorkerBee runners; fork PRs stay on GitHub-hosted runners.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
     # test-render alone allows 90 minutes.
