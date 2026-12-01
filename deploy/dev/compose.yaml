@@ -9,9 +9,13 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: arbitron-dev
-    hostname: arbitron-dev
-    ports:
-      - "9090:9090"
+    # Host networking, like prod's native process: under WSL mirrored
+    # networking, Docker's published-port NAT resets connections that arrive on
+    # the LAN address, so the server binds 9090 on WSL's network directly.
+    # No real isolation is lost: in bridge mode the container could already
+    # reach the host's LAN-facing ports. The Windows firewall rule
+    # WSL-Arbitron-9090 limits it to 192.168.1.0/24.
+    network_mode: host
     volumes:
       # Persistent home: config, env file (dev master key), DB, workspaces,
       # libraries and the agent CLIs' logins survive rebuilds and reboots.

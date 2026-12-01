@@ -169,3 +169,9 @@ EOF2
   done
   grep -q 'seccomp=seccomp-dev.json' "$BATS_TEST_DIRNAME/../../deploy/dev/compose.yaml"
 }
+
+@test "the container uses host networking (Docker NAT breaks LAN access under WSL mirrored mode)" {
+  c="$BATS_TEST_DIRNAME/../../deploy/dev/compose.yaml"
+  grep -q '^    network_mode: host$' "$c"
+  ! grep -q '^    ports:' "$c"
+}
