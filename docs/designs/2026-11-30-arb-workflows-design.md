@@ -484,13 +484,14 @@ survives the orchestrator's terminal session and can stop and start the
     terminal state during the pause, for the orchestrator to act on. Then
     remove the flag, which releases the hold and reopens the queue, and tell
     the other orchestrators.
-11. **Watch.** For an hour after the flag clears, the script follows every
-    manifest instance as it actually proceeds (a queued or waiting run may
-    start only now) and checks, at each instance's first new node boundary,
-    that it gained no duplicate chain (no overlapping `node_executions` for
-    the same node). A duplicate is reported at once; the orchestrator stops
-    the orphan chain by hand (§3). The report lists any instance that did not
-    move within the hour.
+11. **Watch.** From each resume request, whether the run proceeds before
+    the flag clears or long after, the script tracks every manifest instance
+    until its first new node boundary or a terminal transition, and checks
+    at that point that it gained no duplicate chain (no overlapping
+    `node_executions` for the same node). A duplicate is reported at once;
+    the orchestrator stops the orphan chain by hand (§3). The watch has no
+    deadline: each hour it reports the instances still unaccounted for, and
+    it ends only when every one is accounted for or the owner closes it.
 
 After the cutoff (step 9), a problem is fixed forward, or rolled back by binary only
 when no migration ran. The database is never restored once real work has
@@ -515,15 +516,22 @@ the owner), so "private" means the owner's private library.
 - **The shared `@lib`**: `workflow_read_file`, `workflow_write_file` and
   `workflow_delete_file` with `name: "@lib"` and `scope: "shared"`.
 - **The owner's private `@lib/arb`**: the same calls with `scope: "private"`.
-- A workflow that the change set created (the snapshot records it absent) is
-  rolled back with `workflow_delete`, the only whole-workflow deletion
-  promotion ever makes; verification then confirms it is absent again.
+- A workflow that the change set created is rolled back with
+  `workflow_delete`, the only whole-workflow deletion promotion ever makes,
+  and only with proof of ownership: the snapshot records the name absent,
+  the script's own `workflow_create` succeeded, and the workflow's ID still
+  equals the ID that call returned. Anything else (the create failed, or the
+  ID differs because another writer made it) is left in place and reported.
+  Verification then confirms the deleted workflow is absent again.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
 reading every path back against the change set. Rollback, after any failure,
 works from the snapshot, not the log: restore each path that existed and
-delete each path that did not, then verify against the snapshot. If the
+delete each path that did not and that the script itself created (the
+same proof of ownership as for workflows: its own write succeeded and the
+content still matches what it wrote), then verify against the snapshot.
+Paths that fail the ownership proof are reported, never deleted. If the
 rollback's own verification fails, the script stops with the flag in place
 and everything paused, and reports the differing paths for the owner. On a
 first-promotion rollback, where the old binary cannot enforce the hold, it
