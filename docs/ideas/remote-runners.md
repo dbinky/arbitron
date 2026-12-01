@@ -29,7 +29,7 @@ Local mode keeps working exactly as today.
 
 ## 1. Why this exists
 
-**The immediate problem.** Arbitron and every harness it drives (`claude -p`, `codex exec`, `pi`, `opencode`) run on one machine, today an M2 MacBook Air. Large fan-outs saturate it: CvK-style orchestrations with a dozen agents, parallel reviewer groups, test suites in script nodes. The plan is to add a Mac mini and have it do the heavy lifting.
+**The immediate problem.** Arbitron and every harness it drives (`claude -p`, `codex exec`, `pi`, `opencode`) run on one machine, typically a laptop. Large fan-outs saturate it: orchestrations with a dozen agents, parallel reviewer groups, test suites in script nodes. The plan is to add a Mac mini and have it do the heavy lifting.
 
 **The showcase.** The quickest fix would be to move the whole server to the mini, which needs no code at all. This feature goes further on purpose. Arbitron is now open source, and a pool of runners that spreads work across machines and subscriptions, fails over as subscriptions run dry, brings them back when they reset, and survives a dead box, is a strong demonstration of what the engine can do.
 
