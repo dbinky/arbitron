@@ -603,3 +603,12 @@ ary.bin"
   [ "$status" -eq 1 ]
   [[ "$output" == *"denylist"* ]]
 }
+
+@test "a URL in an identity field is scanned, not exempt as an address" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email='https://u:p@hooks.slack.com/services/T000/B000/XXXX' -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+}

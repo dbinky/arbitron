@@ -368,7 +368,7 @@ while (my $rec = <STDIN>) {
   # Identity lines are scanned without their <address>: it is the authors
   # own git identity, published with every commit they make.
   # Only an address (local@domain) is removed; any other value is scanned.
-  $t =~ s/<[^<>\s@]+\@[^<>\s@]+>( [0-9]+ [+-][0-9]{4})$/<>$1/ if $kind eq "I";
+  $t =~ s/<[A-Za-z0-9._%+-]+\@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+>( [0-9]+ [+-][0-9]{4})$/<>$1/ if $kind eq "I";
   hit($w, $l, $_) for scan($t);
 }
 if ($n) { print "redaction-check: $n finding(s); nothing above may be published\n"; exit 1 }
