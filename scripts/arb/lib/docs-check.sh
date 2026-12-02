@@ -13,9 +13,12 @@
 #   scope          a changed path outside docs/ or a top-level *.md file.
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
 #                  newline, a conflict marker line (<<<<<<< or >>>>>>>), or
-#                  one that cannot be fully parsed: over 2 MiB, over 500
-#                  reference definitions, or nested too deeply (about 1000
-#                  levels). A file that cannot be inspected never passes.
+#                  one that cannot be fully inspected: over 2 MiB, nested too
+#                  deeply (about 1000 levels), or not parsed within
+#                  ARB_DOCS_PARSE_SECONDS (10) or the run's
+#                  ARB_DOCS_TOTAL_SECONDS (300). An unchanged *.md file over
+#                  2 MiB, or not parsed in time, also fails: it could hide a
+#                  dangling link.
 #   broken_link    a relative link, image or reference definition in a
 #                  changed *.md file, as markdown-it-py parses it (CommonMark
 #                  plus tables and strikethrough: code, HTML and titles are
@@ -71,21 +74,27 @@ arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$ARB_HEAD" || refuse "$ARB_ERR"
 
 arb_names "$TMP/changed" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
-tg ls-tree -r -z --full-tree "$INIT_BASE" > "$TMP/base.z" || fail "cannot list the tree at $INIT_BASE"
-tg ls-tree -r -z --full-tree "$ARB_HEAD" > "$TMP/head.z" || fail "cannot list the tree at $ARB_HEAD"
+tg ls-tree -r -z -l --full-tree "$INIT_BASE" > "$TMP/base.z" || fail "cannot list the tree at $INIT_BASE"
+tg ls-tree -r -z -l --full-tree "$ARB_HEAD" > "$TMP/head.z" || fail "cannot list the tree at $ARB_HEAD"
 
-# The checker runs twice: "plan" lists the blobs it needs (markdown to judge,
-# symlink targets to resolve), read from the trusted repo by object id and
-# never from a checkout, so no attribute or filter of the branch changes the
-# bytes judged; "check" judges them. Markdown is parsed by markdown-it-py
-# (CommonMark plus tables and strikethrough): a missing parser fails closed.
+# The checker runs twice: "plan" lists the blobs it needs (every symlink
+# target of both trees, which are small, and every regular markdown file at
+# HEAD under the size cap), read in one batch from the trusted repo by object
+# id and never from a checkout, so no attribute or filter of the branch
+# changes the bytes judged; "check" judges them. Markdown is parsed by
+# markdown-it-py (CommonMark plus tables and strikethrough), each file once,
+# under a time limit; a missing parser fails closed.
 cat > "$TMP/check.py" <<'PY'
-import json, re, sys
+import json, os, re, signal, sys
 from urllib.parse import unquote_to_bytes
 from markdown_it import MarkdownIt
 
 mode, tmp = sys.argv[1], sys.argv[2]
-MAXLINK = 4096
+MAXLINK = 4096                  # a relative path longer than this is broken
+MAXBYTES = 2 << 20              # a markdown file larger than this is not read
+MAXLINKBLOB = 4096              # a symlink target longer than this does not resolve
+PER_FILE = float(os.environ.get("ARB_DOCS_PARSE_SECONDS") or 10)
+TOTAL = float(os.environ.get("ARB_DOCS_TOTAL_SECONDS") or 300)
 
 def tree(name):
     t = {}
@@ -93,8 +102,8 @@ def tree(name):
         if not e:
             continue
         meta, path = e.split(b"\t", 1)
-        mode_, typ, oid = meta.split(b" ")
-        t[path] = (mode_, typ, oid)
+        mode_, typ, oid, size = meta.split()
+        t[path] = (mode_, typ, oid, int(size) if size != b"-" else 0)
     return t
 
 def dirs(t):
@@ -108,16 +117,34 @@ def dirs(t):
 changed = [l for l in open(f"{tmp}/changed", "rb").read().split(b"\n") if l]
 base, head = tree("base"), tree("head")
 bdirs, hdirs = dirs(base), dirs(head)
-blobs = {}
-# Both modes read what earlier rounds fetched: plan extends it.
-data = open(f"{tmp}/blobs", "rb").read(); i = 0
-while i < len(data):
-    j = data.index(b"\n", i); hdr = data[i:j].split(b" ")
-    if len(hdr) != 3 or hdr[1] != b"blob":
-        sys.exit(f"missing blob {hdr[0]!r}")
-    n = int(hdr[2]); blobs[hdr[0]] = data[j + 1:j + 1 + n]; i = j + 1 + n + 1
 
-need = set()
+def is_md(t, p):
+    e = t.get(p)
+    return e is not None and p.endswith(b".md") and e[1] == b"blob" and e[0] in (b"100644", b"100755")
+
+if mode == "plan":
+    want = set()
+    for t in (base, head):
+        for e in t.values():
+            if e[0] == b"120000" and e[3] <= MAXLINKBLOB:
+                want.add(e[2])
+    for p, e in head.items():
+        if is_md(head, p) and e[3] <= MAXBYTES:
+            want.add(e[2])
+    for oid in sorted(want):
+        sys.stdout.buffer.write(oid + b"\n")
+    sys.exit(0)
+
+blobs = {}
+with open(f"{tmp}/blobs", "rb") as f:
+    while True:
+        hdr = f.readline()
+        if not hdr:
+            break
+        h = hdr.split()
+        if len(h) != 3 or h[1] != b"blob":
+            sys.exit(f"missing blob {hdr!r}")
+        n = int(h[2]); blobs[h[0]] = f.read(n); f.read(1)
 
 def norm(parts):
     out = []
@@ -132,12 +159,12 @@ def norm(parts):
             out.append(c)
     return out
 
-def exists(t, d, path):
-    """path (components, already normalised lexically as a URL) names a file
-    or directory of tree t. Symlinks are followed within the tree with
-    filesystem semantics: their targets are walked component by component, so
-    "missing/.." does not resolve. At most 8 symlinks; absolute or escaping
-    targets do not resolve."""
+def exists(t, d, path, must_dir=False):
+    """path (components, normalised lexically as a URL) names a file or
+    directory of tree t (a directory when must_dir). Symlinks are followed
+    within the tree with filesystem semantics, component by component, so
+    "missing/.." does not resolve; at most 8 symlinks; absolute, escaping or
+    oversized targets do not resolve."""
     if path is None:
         return False
     todo = list(path); cur = []; hops = 0
@@ -152,59 +179,62 @@ def exists(t, d, path):
         cand = b"/".join(cur + [c]); e = t.get(cand)
         if e is not None and e[0] == b"120000":
             hops += 1
-            if hops > 8:
-                return False
-            if e[2] not in blobs:
-                need.add(e[2]); return False
-            tgt = blobs[e[2]]
-            if tgt.startswith(b"/"):
+            tgt = blobs.get(e[2])
+            if hops > 8 or tgt is None or tgt.startswith(b"/"):
                 return False
             todo = tgt.split(b"/") + todo
             continue
         if cand in d:
             cur.append(c)
-        elif e is not None and e[1] == b"blob" and not todo:
+        elif e is not None and e[1] == b"blob" and not todo and not must_dir:
             return True
         else:
             return False
     return True
 
-def regular_md(p):
-    e = head.get(p)
-    return e is not None and p.endswith(b".md") and e[1] == b"blob" and e[0] in (b"100644", b"100755")
-
-def md_blob(p):
-    oid = head[p][2]
-    if oid not in blobs:
-        need.add(oid); return None
-    return blobs[oid]
-
-# No nesting limit: markdown-it drops what lies past its limit silently, so it
+# No nesting limit: markdown-it silently drops what lies past its limit, so it
 # is lifted and nesting too deep for the recursion limit is reported instead.
 md = MarkdownIt("commonmark", {"maxNesting": 10**9}).enable(["table", "strikethrough"])
 sys.setrecursionlimit(4000)
-MAXREFS = 500        # reference definitions cost markdown-it quadratic time
-MAXBYTES = 2 << 20
-REFLINE = re.compile(rb"^[ >]*\[[^\n]*\]:", re.M)
-
-class Unparsed(Exception):
-    pass
 SCHEME = re.compile(rb"^[A-Za-z][A-Za-z0-9+.-]*:")
 
-def links(raw):
-    """(line, destination bytes) for each link, image and reference
-    definition, as markdown-it parses them."""
-    if len(raw) > MAXBYTES:
-        raise Unparsed(b"too large to check (over 2 MiB)")
-    if len(REFLINE.findall(raw)) > MAXREFS:
-        raise Unparsed(b"too many reference definitions to check (over 500)")
-    text = raw.decode("utf-8", "replace")
+class Unparsed(Exception):
+    """The file cannot be inspected (deterministic: same at base)."""
+class OutOfTime(Exception):
+    """The file was not inspected in time."""
+
+def alarm(*_):
+    raise OutOfTime()
+signal.signal(signal.SIGALRM, alarm)
+spent = 0.0
+parsed = {}
+
+def links(oid):
+    """[(line, href)] for each link, image and reference definition
+    (duplicates included), as markdown-it parses them; parsed once per blob."""
+    global spent
+    if oid in parsed:
+        r = parsed[oid]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    left = min(PER_FILE, TOTAL - spent)
+    if left <= 0:
+        parsed[oid] = OutOfTime(); raise parsed[oid]
+    text = blobs[oid].decode("utf-8", "replace")
     env = {}
-    out = []
+    t0 = os.times().elapsed
+    signal.setitimer(signal.ITIMER_REAL, left)
     try:
         toks = md.parse(text, env)
     except RecursionError:
-        raise Unparsed(b"nested too deeply to check")
+        parsed[oid] = Unparsed(b"nested too deeply to check"); raise parsed[oid]
+    except OutOfTime:
+        parsed[oid] = OutOfTime(); raise parsed[oid]
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        spent += os.times().elapsed - t0
+    out = []
     for tok in toks:
         if tok.type != "inline" or not tok.children:
             continue
@@ -216,24 +246,26 @@ def links(raw):
                 h = c.attrGet("href" if c.type == "link_open" else "src")
                 if h is not None and c.markup != "autolink":
                     out.append((line, h))
-    for ref in env.get("references", {}).values():
-        out.append((0, ref.get("href", "")))
+    for ref in list(env.get("references", {}).values()) + list(env.get("duplicate_refs", [])):
+        m = ref.get("map")
+        out.append((m[0] + 1 if m else 0, ref.get("href", "")))
+    parsed[oid] = out
     return out
 
 def resolve(frm, href):
-    """(components or None, checked?) for a link from repo path frm."""
+    """(components or None, must be a directory?, checked?) for a link from
+    repo path frm. URL semantics: ".." is resolved lexically."""
     h = href.encode("utf-8")
     if h == b"" or SCHEME.match(h) or h.startswith(b"//") or h.startswith(b"#"):
-        return None, False
+        return None, False, False
     h = re.split(rb"[#?]", h, maxsplit=1)[0]
     if h == b"":
-        return None, False
+        return None, False, False
     if len(h) > MAXLINK:
-        return None, True
+        return None, False, True
     h = unquote_to_bytes(h)
-    parts = h.split(b"/")
     start = [] if h.startswith(b"/") else frm.split(b"/")[:-1]
-    return norm(start + parts), True
+    return norm(start + h.split(b"/")), h.endswith(b"/"), True
 
 def shown_href(href):
     return unquote_to_bytes(href.encode("utf-8")[:MAXLINK])
@@ -248,13 +280,15 @@ for p in changed:
     if not (p.startswith(b"docs/") or (b"/" not in p and p.endswith(b".md"))):
         reason("scope", p, 0, b"outside docs/ and top-level *.md")
 
+TIMEMSG = b"could not be checked in time"
 changed_set = set(changed)
 for p in changed:
-    if not regular_md(p):
+    if not is_md(head, p):
         continue
-    raw = md_blob(p)
-    if raw is None:
-        continue
+    e = head[p]
+    if e[3] > MAXBYTES:
+        reason("format", p, 0, b"too large to check (over 2 MiB)"); continue
+    raw = blobs[e[2]]
     try:
         raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -265,39 +299,36 @@ for p in changed:
         if re.match(rb"^(?:<{7}|>{7})(?: |\r?$)", l):
             reason("format", p, n, b"conflict marker")
     try:
-        found = links(raw)
-    except Unparsed as e:
-        reason("format", p, 0, e.args[0]); continue
+        found = links(e[2])
+    except Unparsed as x:
+        reason("format", p, 0, x.args[0]); continue
+    except OutOfTime:
+        reason("format", p, 0, TIMEMSG); continue
     for line, href in found:
-        comp, chk = resolve(p, href)
-        if chk and not exists(head, hdirs, comp):
+        comp, must_dir, chk = resolve(p, href)
+        if chk and not exists(head, hdirs, comp, must_dir):
             reason("broken_link", p, line, shown_href(href))
 
 # Every unchanged markdown file is read for links that resolved at base and
 # no longer resolve at HEAD (a deletion, a type change, a retargeted symlink).
+# One that cannot be read or checked in time fails the check; one that cannot
+# be parsed (the same at base) is skipped.
 for p in sorted(head):
-    if p in changed_set or not regular_md(p):
+    if p in changed_set or not is_md(head, p):
         continue
-    raw = md_blob(p)
-    if raw is None:
-        continue
+    e = head[p]
+    if e[3] > MAXBYTES:
+        reason("format", p, 0, b"too large to check for dangling links (over 2 MiB)"); continue
     try:
-        found = links(raw)
+        found = links(e[2])
     except Unparsed:
-        continue  # unchanged and unparseable at base too; not this change's
+        continue
+    except OutOfTime:
+        reason("format", p, 0, TIMEMSG); continue
     for line, href in found:
-        comp, chk = resolve(p, href)
-        if chk and comp is not None and exists(base, bdirs, comp) and not exists(head, hdirs, comp):
+        comp, must_dir, chk = resolve(p, href)
+        if chk and comp is not None and exists(base, bdirs, comp, must_dir) and not exists(head, hdirs, comp, must_dir):
             reason("dangling_link", p, line, shown_href(href))
-
-if mode == "plan":
-    # One more round of symlink targets may be needed once those are read;
-    # the shell repeats plan until the list is stable.
-    for oid in sorted(need | set(blobs)):
-        sys.stdout.buffer.write(oid + b"\n")
-    sys.exit(0)
-if need:
-    sys.exit("blobs were not read: " + ", ".join(sorted(o.decode() for o in need)))
 
 def show(b):
     s = b.decode("utf-8", "replace")
@@ -309,17 +340,8 @@ json.dump({"reasons": shown, "reason_count": len(reasons), "files": [show(f) for
 sys.stdout.write("\n")
 PY
 
-# plan, read, repeat: each round may reveal symlink targets to read (at most
-# 10 rounds, since a resolution follows at most 8 hops).
-: > "$TMP/blobs"; : > "$TMP/need.prev"
-i=0
-while :; do
-  python3 -I "$TMP/check.py" plan "$TMP" > "$TMP/need" || fail "the checker failed (plan)"
-  cmp -s "$TMP/need" "$TMP/need.prev" && break
-  i=$((i + 1)); [ "$i" -le 10 ] || fail "symlink resolution did not settle"
-  tg cat-file --batch < "$TMP/need" > "$TMP/blobs" || fail "cannot read the needed blobs"
-  cp "$TMP/need" "$TMP/need.prev"
-done
+python3 -I "$TMP/check.py" plan "$TMP" > "$TMP/need" || fail "the checker failed (plan)"
+tg cat-file --batch < "$TMP/need" > "$TMP/blobs" || fail "cannot read the needed blobs"
 python3 -I "$TMP/check.py" check "$TMP" > "$TMP/out" || fail "the checker failed"
 
 jq -c --arg b "$INIT_BASE" --arg h "$ARB_HEAD" '

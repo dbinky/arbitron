@@ -370,6 +370,74 @@ x
   [ "$(rules)" = broken_link ]
 }
 
+# --- review round 4
+
+# at_base: push the work branch to origin main and make it the base.
+at_base() { git -C "$WORK" push -q origin arb/doc-x:main; BASE="$(git -C "$WORK" rev-parse HEAD)"; }
+
+@test "a trailing slash requires a directory" {
+  commit_file "$WORK" docs/a.md '[b](b.md/)'
+  dc
+  [ "$(rules)" = broken_link ]
+  commit_file "$WORK" docs/a.md '[d](../docs/) [r](/docs/)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "retargeting an 8-hop symlink chain to another 8-hop chain resolves within the round budget" {
+  local i
+  for i in 1 2 3 4 5 6 7; do ln -s "l$((i + 1)).md" "$WORK/docs/l$i.md"; done
+  ln -s b.md "$WORK/docs/l8.md"
+  printf '[x](l1.md)\n' > "$WORK/docs/u.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm chain
+  at_base
+  for i in 2 3 4 5 6 7; do ln -s "m$((i + 1)).md" "$WORK/docs/m$i.md"; done
+  ln -s a.md "$WORK/docs/m8.md"
+  rm "$WORK/docs/l1.md"; ln -s m2.md "$WORK/docs/l1.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm retarget
+  dc
+  [ "$status" -eq 0 ] || { echo "$output | $stderr"; return 1; }
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "reference definitions: fenced examples do not count; slow definitions fail closed on the time limit" {
+  { printf '```\n'; for i in $(seq 1 600); do printf '[r%s]: example\n' "$i"; done; printf '```\n'; } > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam fenced
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  for i in $(seq 1 3000); do printf '[r%s\nx]: b.md\n' "$i"; done > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam twoline
+  local t0 t1; t0="$(date +%s)"
+  ARB_DOCS_PARSE_SECONDS=1 dc
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ]
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+  [ $((t1 - t0)) -lt 15 ]
+}
+
+@test "duplicate reference definitions are checked too" {
+  commit_file "$WORK" docs/a.md '[r]: b.md
+[r]: missing.md
+
+[r]'
+  dc
+  [ "$(rules)" = broken_link ]
+  [ "$(j '.reasons[0].line')" = 2 ]
+}
+
+@test "an oversized markdown file fails as format without being read; an oversized unchanged one too" {
+  head -c 3145728 /dev/zero | tr '\0' 'a' > "$WORK/docs/big.md"; printf '\n' >> "$WORK/docs/big.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm big
+  dc
+  [ "$(rules)" = format ]
+  [ "$(j '.reasons[0].file')" = docs/big.md ]
+  at_base
+  commit_file "$WORK" docs/a.md '# A, edited'
+  dc
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+  [ "$(j '.reasons[0].file')" = docs/big.md ]
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
