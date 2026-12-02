@@ -1300,3 +1300,10 @@ esac'
   [ "$status" -eq 0 ]
   [ "$(jq -r .verdict "$(evidence)/judge.json")" = void ]
 }
+
+@test "a changed path with a control character fails the gates, never a skipped check" {
+  mkdir -p "$WORK/scripts"; printf 'echo hi\n' > "$WORK/scripts/a	b.sh"; change
+  gates
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"control character"* ]]
+}

@@ -304,7 +304,7 @@ tscan() {
 }
 
 if [ "$(jq -r '.history_rewritten' "$TMP/shared.json")" != true ]; then
-  g diff --no-ext-diff --no-textconv --no-renames --name-only "$B" "$H" -- > "$TMP/paths"
+  arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$B" "$H" -- || die "$ARB_ERR"
 
   # Scope (forced).
   jq -Rr --argjson S "$SCOPE" '

@@ -34,6 +34,19 @@
 # repository, so its config, hooks and attributes drivers are never honoured.
 # Callers set TR (arb_trusted_root) and TREPO (arb_sync).
 
+# arb_names <out> <diff args...>: the changed paths, one per line, read
+# NUL-delimited so none is quoted. A name holding a control character (tab,
+# newline ...) cannot be listed one per line faithfully, so it is refused:
+# returns 2 with ARB_ERR set. Returns 1 when git fails.
+arb_names() {
+  _out="$1"; shift
+  tg diff -z --name-only "$@" > "$_out.z" || { ARB_ERR="cannot list changed paths"; return 1; }
+  if tr -d '\000' < "$_out.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    ARB_ERR="a changed path holds a control character; rename it"; return 2
+  fi
+  tr '\000' '\n' < "$_out.z" > "$_out"
+}
+
 tg() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
     git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotepath=off "$@"

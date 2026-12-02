@@ -521,3 +521,20 @@ judged() {
   fin
   [ "$status" -eq 0 ]
 }
+
+@test "a changed path with a control character refuses" {
+  commit_file "$WORK" "scripts/a	b.sh" "echo hi"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"control character"* ]]
+}
+
+@test "the destination branch name is scanned before the push" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  fin '.init.branch = "arb/AcmeSecretProj-fix"'
+  refused
+  [ -z "$(remote_sha arb/AcmeSecretProj-fix)" ]
+}

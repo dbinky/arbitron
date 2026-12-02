@@ -115,10 +115,8 @@ arb_check_base "$H" || refuse "$ARB_ERR"
 
 # The tier the diff itself carries; the evidence may not claim less. The
 # same diff decides which skips are allowed.
-tg diff --no-ext-diff --no-textconv --no-renames --name-only "$INIT_BASE" "$H" -- > "$TMP/paths" 2>/dev/null ||
-  refuse "cannot diff $INIT_BASE..$H"
-tg diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d "$INIT_BASE" "$H" -- > "$TMP/paths.head" 2>/dev/null ||
-  refuse "cannot diff $INIT_BASE..$H"
+arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
+arb_names "$TMP/paths.head" --no-ext-diff --no-textconv --no-renames --diff-filter=d "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
 jq -Rn '{paths: [inputs]}' "$TMP/paths" | sh "$HERE/risk.sh" > "$TMP/risk.json" 2>/dev/null || refuse "cannot classify $INIT_BASE..$H"
 has() { if grep -qE "$1" "$2"; then echo true; else echo false; fi; }
 GO_CHANGE="$(has '(\.go|(^|/)go\.(mod|sum))$' "$TMP/paths")"
@@ -212,6 +210,9 @@ fi
   refuse "no redaction check at $TR/bin/redaction-check.sh (install it with install-lib.sh)"
 cp "$TR/bin/redaction-check.sh" "$TMP/redaction-check.sh" || refuse "cannot read the redaction check"
 { printf '%s\n' "$TITLE"; cat "$TMP/body.md"; } > "$TMP/pr-text"
+if ! printf 'refs/heads/%s\n' "$BRANCH" | bash "$TMP/redaction-check.sh" --require-denylist --stdin ref 1>&2; then
+  refuse "the redaction check flagged (or could not scan) the branch name"
+fi
 if ! bash "$TMP/redaction-check.sh" --require-denylist --stdin pr-text < "$TMP/pr-text" 1>&2; then
   refuse "the redaction check flagged (or could not scan) the PR title or body"
 fi

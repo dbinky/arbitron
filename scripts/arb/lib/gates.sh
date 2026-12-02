@@ -254,7 +254,7 @@ if [ "$MODE" = judge ]; then
     | ($r // []) as $rs
     | { sha: $h, recorded_at: $at,
         verdict: (if $r != null and ($F[0].force_void | not)
-                     and ($df | fam) != "" and ($df | fam) != ($jf | fam)
+                     and ($df | fam) != "" and ($jf | fam) != "" and ($df | fam) != ($jf | fam)
                      and all($need[]; . as $id | any($rs[]; (.id == $id) and (.legitimate == true)))
                   then "pass" else "void" end),
         judgeable: $need, rulings: $rs, findings_sha256: $fs,
@@ -479,8 +479,8 @@ mkdir -p "$EV/logs"
 LOGS="$EV/logs"
 SNAP="$TMP/snap"
 
-tg diff --no-ext-diff --no-textconv --no-renames --name-only "$B" "$H" -- > "$TMP/paths"
-tg diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d "$B" "$H" -- > "$TMP/paths.head"
+arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$B" "$H" -- || die "$ARB_ERR"
+arb_names "$TMP/paths.head" --no-ext-diff --no-textconv --no-renames --diff-filter=d "$B" "$H" -- || die "$ARB_ERR"
 
 jq -Rn '{paths: [inputs]}' "$TMP/paths" | sh "$HERE/risk.sh" > "$TMP/risk.json" || die "risk.sh failed"
 TIER="$(jq -r '.tier' "$TMP/risk.json")"

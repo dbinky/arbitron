@@ -129,7 +129,12 @@ else
   git -C "$WORK" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git worktree: $WORK"
   B="$(git -C "$WORK" rev-parse --verify -q "$BASE^{commit}")" || die "base_sha is not a commit: $BASE"
   H="$(git -C "$WORK" rev-parse --verify -q "$HEAD^{commit}")" || die "head is not a commit: $HEAD"
-  git -C "$WORK" -c core.quotepath=off diff --no-ext-diff --no-renames --name-only "$B" "$H" -- > "$TMP/paths"
+  # NUL-delimited, so no name is quoted; a control character is refused.
+  git -C "$WORK" diff -z --no-ext-diff --no-renames --name-only "$B" "$H" -- > "$TMP/paths.z" || die "cannot list changed paths"
+  if tr -d '\000' < "$TMP/paths.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    die "a changed path holds a control character; rename it"
+  fi
+  tr '\000' '\n' < "$TMP/paths.z" > "$TMP/paths"
 fi
 
 # Normalise: drop a leading ./, refuse absolute and parent-relative paths.
