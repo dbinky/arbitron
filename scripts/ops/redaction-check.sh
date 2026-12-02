@@ -302,7 +302,7 @@ my @secret = (
   qr/(?i)\bauthorization:\s*bearer\s+[A-Za-z0-9._\-]{16,}/,
 );
 # key = value: 16+ chars for keys and tokens, 6+ for passwords.
-my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*(?:(["\x27])((?:(?!\2).)+)\2|()([^\s"\x27,;]+))/;
+my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*(?:(["\x27])((?:\\.|(?!\2).)+)\2|()([^\s"\x27,;]+))/;
 sub placeholder { my $v = shift;
   return 1 if $v =~ /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/ || $v =~ /^\{\{.*\}\}$/ || $v =~ /^<[^>]*>$/;
   return 1 if $v =~ /^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD|PASS)$/;
@@ -315,7 +315,8 @@ sub scan {
   for my $re (@secret) { if ($t =~ $re) { $c{secret} = 1; last } }
   if (!$c{secret}) {
     while ($t =~ /$kv/g) {
-      # A quoted value is taken whole, spaces included, up to its closing quote.
+      # A quoted value is taken whole, spaces and escaped quotes included, up to
+      # its closing quote.
       my ($k, $q, $v) = ($1, $2 // "", defined $3 ? $3 : $5);
       next if !$q && $v =~ /^[A-Za-z_][A-Za-z0-9_.]*\(/;   # an unquoted call, not a value
       $v =~ s/\)+$// unless $q;

@@ -79,6 +79,12 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [ "$status" -eq 1 ]
 }
 
+@test "an escaped quote does not end a quoted value" {
+  scan_text 'password: "a\"long horse battery"'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+}
+
 @test "flags a short password" {
   scan_text 'password: hunter22'
   [ "$status" -eq 1 ]
