@@ -244,3 +244,9 @@ EOF2
   [[ "$output" == *"not this root"* ]]
   [ ! -f "$ARB_DEV_ROOT/builds/active.json" ]
 }
+
+@test "the tools image carries a C compiler, so the gates' go test -race can run" {
+  d="$BATS_TEST_DIRNAME/../../deploy/dev/Dockerfile"
+  grep -Eq '^\s+.*\bgcc\b' "$d"
+  grep -Eq '^\s+.*\blibc6-dev\b' "$d"
+}
