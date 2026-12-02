@@ -71,3 +71,15 @@ has() { grep -qF -- "$1" "$P"; }
   run grep -cE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$P"
   [ "$output" = 0 ]
 }
+
+@test "states the exact ARB-ALLOW step form for an authorized tamper (PR #22 review)" {
+  grep -qF -- '- [ ] ARB-ALLOW <delete-test|skip-test|raise-timeout> <key>' "$P"
+  grep -qF '<dir>:<TestName>' "$P"
+  grep -qF '<file>:<title>' "$P"
+}
+
+@test "states the root test form and that the plan is frozen once approved" {
+  grep -qF 'root_test: <package dir>:<TestName>' "$P"
+  grep -qF 'entry_point' "$P"
+  grep -qi 'approved plan' "$P"
+}

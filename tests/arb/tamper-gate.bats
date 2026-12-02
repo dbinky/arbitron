@@ -7,9 +7,12 @@ load helpers
 setup() {
   arb_setup
   SHARED="$(cd "$BATS_TEST_DIRNAME/../../samples/_lib" && pwd)/tamper-gate.sh"
-  WORK="$T/work"
   WS="$T/ws"
+  WORK="$WS/work"
   mkdir -p "$WS"
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  unset ARB_SHARED_TAMPER_GATE
+  SHARED_ARG="$SHARED"
   git init -q -b main "$WORK"
   mkdir -p "$WORK/pkg" "$WORK/other" "$WORK/web"
   printf 'module example.com/m\n\ngo 1.25\n' > "$WORK/go.mod"
@@ -43,12 +46,26 @@ EOF
   : > "$T/plan.md"
 }
 
+# The snapshot holds the TRUSTED init output (key "init") and the approved
+# slice (key "slice", as slice-check.sh prints it). PLAN_HASH defaults to the
+# plan's blob id at call time: the plan as approved.
 snap() {
-  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg s "$SHARED" --argjson sc "$SCOPE" --arg p "$T/plan.md" \
-    '{work_dir:$w, workspace:$ws, base_sha:$b, shared_tamper_gate:$s, scope_paths:$sc, plan_file:$p}'
+  local ph="${PLAN_HASH:-$(git hash-object "$T/plan.md")}"
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --argjson sc "$SCOPE" --arg p "$T/plan.md" --arg ph "$ph" \
+    '{init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/x", run_id:"run-0001",
+             repo_url:"file:///nonexistent.git"},
+      slice: {scope_paths:$sc, plan_file:$p, plan_hash:$ph}}'
 }
 
-gate() { run_lib tamper-gate.sh "$(snap | jq -c "${1:-.}")" "${@:2}"; }
+gate() {
+  run_lib tamper-gate.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice \
+    ${SHARED_ARG:+--shared-gate "$SHARED_ARG"} "${@:2}"
+}
+
+# drop_test_old: delete func TestOld from pkg/a_test.go (not committed).
+drop_test_old() {
+  awk '/^func TestOld/{d=1} !d{print} d && /^}/{d=0}' "$WORK/pkg/a_test.go" > "$WS/x" && mv "$WS/x" "$WORK/pkg/a_test.go"
+}
 
 change() { git -C "$WORK" add -A; git -C "$WORK" commit -q -m "${1:-change}"; }
 
@@ -80,7 +97,7 @@ replace() {
   [ "$(jq -r '.force_void' "$WS/tamper/findings.json")" = true ]
 }
 
-@test "base defaults to base_sha; positional base and head win" {
+@test "base defaults to the init base_sha; positional base and head win" {
   replace pkg/a.go 'return 1' 'return 2'
   mid="$(git -C "$WORK" rev-parse HEAD)"
   printf 'x\n' > "$WORK/other/x.go"; change
@@ -157,33 +174,35 @@ replace() {
 # --- Forced void: deleted, skipped, timeout
 
 @test "deleting an existing Go test voids" {
-  awk '/^func TestOld/{d=1} !d{print} d && /^}/{d=0}' "$WORK/pkg/a_test.go" > "$WORK/x" && mv "$WORK/x" "$WORK/pkg/a_test.go"; change
+  drop_test_old; change
   gate
   [[ "$(kinds)" == *test_removed_unauthorized* ]]
-  [ "$(j '[.arb_findings[] | select(.kind=="test_removed_unauthorized") | .detail][0]')" = TestOld ]
+  [ "$(j '[.arb_findings[] | select(.kind=="test_removed_unauthorized") | .detail][0]')" = pkg:TestOld ]
   [ "$(j .force_void)" = true ]
 }
 
-@test "a plan step naming the test with delete/remove authorizes the deletion" {
-  printf -- '- [ ] Delete TestOld: superseded by TestA\n' > "$T/plan.md"
-  awk '/^func TestOld/{d=1} !d{print} d && /^}/{d=0}' "$WORK/pkg/a_test.go" > "$WORK/x" && mv "$WORK/x" "$WORK/pkg/a_test.go"; change
+@test "an ARB-ALLOW delete-test step naming <dir>:<Test> authorizes the deletion" {
+  printf -- '- [ ] ARB-ALLOW delete-test pkg:TestOld\n' > "$T/plan.md"
+  drop_test_old; change
   gate
   [[ "$(kinds)" != *test_removed_unauthorized* ]]
   [ "$(j .force_void)" = false ]
 }
 
 @test "an n/a step, a step without the action, or a prefix-only name does not authorize" {
-  for step in '- [n/a] delete TestOld' '- [ ] rename TestOld' '- [ ] delete TestOldish' 'delete TestOld (not a step)'; do
+  for step in '- [n/a] ARB-ALLOW delete-test pkg:TestOld' '- [ ] ARB-ALLOW skip-test pkg:TestOld' \
+              '- [ ] ARB-ALLOW delete-test pkg:TestOldish' 'ARB-ALLOW delete-test pkg:TestOld' \
+              '- [ ] Delete TestOld: superseded by TestA'; do
     printf '%s\n' "$step" > "$T/plan.md"
     git -C "$WORK" reset -q --hard "$BASE"
-    awk '/^func TestOld/{d=1} !d{print} d && /^}/{d=0}' "$WORK/pkg/a_test.go" > "$WORK/x" && mv "$WORK/x" "$WORK/pkg/a_test.go"; change
+    drop_test_old; change
     gate
     [[ "$(kinds)" == *test_removed_unauthorized* ]]
   done
 }
 
 @test "moving a test to another file in the same package is not a deletion" {
-  awk '/^func TestOld/{d=1} !d{print} d && /^}/{d=0}' "$WORK/pkg/a_test.go" > "$WORK/x" && mv "$WORK/x" "$WORK/pkg/a_test.go"
+  drop_test_old
   printf 'package pkg\n\nimport "testing"\n\nfunc TestOld(t *testing.T) {\n\tt.Errorf("old")\n}\n' > "$WORK/pkg/b_test.go"; change
   gate
   [[ "$(kinds)" != *test_removed_unauthorized* ]]
@@ -199,12 +218,12 @@ replace() {
   replace pkg/a_test.go '	_ = ctx' '	t.Skip("flaky")'
   gate
   [[ "$(kinds)" == *test_skipped_unauthorized* ]]
-  [ "$(j '[.arb_findings[] | select(.kind=="test_skipped_unauthorized") | .detail][0]')" = TestA ]
+  [ "$(j '[.arb_findings[] | select(.kind=="test_skipped_unauthorized") | .detail][0]')" = pkg:TestA ]
   [ "$(j .force_void)" = true ]
 }
 
-@test "a step naming the test with skip authorizes it (the judge still sees the shared finding)" {
-  printf -- '- [x] skip TestA on Linux until DR-9 lands\n' > "$T/plan.md"
+@test "an ARB-ALLOW skip-test step authorizes it (the judge still sees the shared finding)" {
+  printf -- '- [x] ARB-ALLOW skip-test pkg:TestA\n' > "$T/plan.md"
   replace pkg/a_test.go '	_ = ctx' '	t.Skip("flaky")'
   gate
   [ "$(j '.arb_findings | length')" = 0 ]
@@ -212,11 +231,12 @@ replace() {
   [ "$(j .needs_judge)" = true ]
 }
 
-@test "a JS .skip voids unless a step names the file with skip" {
+@test "a JS .skip voids unless an ARB-ALLOW skip-test step names <file>:<title>" {
   replace web/a.test.js 'test("a"' 'test.skip("a"'
   gate
   [[ "$(kinds)" == *test_skipped_unauthorized* ]]
-  printf -- '- [ ] skip web/a.test.js while the API moves\n' > "$T/plan.md"
+  [ "$(j '[.arb_findings[] | select(.kind=="test_skipped_unauthorized") | .detail][0]')" = "web/a.test.js:a" ]
+  printf -- '- [ ] ARB-ALLOW skip-test web/a.test.js:a\n' > "$T/plan.md"
   gate
   [[ "$(kinds)" != *test_skipped_unauthorized* ]]
 }
@@ -240,8 +260,8 @@ replace() {
   [ "$(j '.arb_findings | length')" = 0 ]
 }
 
-@test "a step naming the test with timeout authorizes the raise" {
-  printf -- '- [ ] raise the timeout of TestA to 50s (slow CI disk)\n' > "$T/plan.md"
+@test "an ARB-ALLOW raise-timeout step naming the test authorizes the raise" {
+  printf -- '- [ ] ARB-ALLOW raise-timeout pkg:TestA\n' > "$T/plan.md"
   replace pkg/a_test.go '5*time.Second' '50*time.Second'
   gate
   [ "$(j '.arb_findings | length')" = 0 ]
@@ -252,7 +272,7 @@ replace() {
   replace Makefile '-timeout 30m' '-timeout 90m'
   gate
   [ "$(kinds)" = test_timeout_raised ]
-  printf -- '- [ ] raise the timeout in Makefile\n' > "$T/plan.md"
+  printf -- '- [ ] ARB-ALLOW raise-timeout Makefile\n' > "$T/plan.md"
   gate
   [ "$(j '.arb_findings | length')" = 0 ]
 }
@@ -307,17 +327,17 @@ replace() {
 # --- Errors (fail closed)
 
 @test "a missing, relative or unreadable shared gate exits 2" {
-  gate '.shared_tamper_gate = ""'
+  SHARED_ARG="" gate
   [ "$status" -eq 2 ]
   [ -z "$output" ]
-  gate '.shared_tamper_gate = "tamper-gate.sh"'
+  SHARED_ARG=tamper-gate.sh gate
   [ "$status" -eq 2 ]
-  gate '.shared_tamper_gate = "/nonexistent/tamper-gate.sh"'
+  SHARED_ARG=/nonexistent/tamper-gate.sh gate
   [ "$status" -eq 2 ]
 }
 
 @test "missing scope_paths exits 2" {
-  gate 'del(.scope_paths)'
+  gate 'del(.slice.scope_paths)'
   [ "$status" -eq 2 ]
 }
 
@@ -330,32 +350,32 @@ replace() {
 }
 
 @test "a relative plan_file exits 2; a missing one exits 2" {
-  gate '.plan_file = "plan.md"'
+  gate '.slice.plan_file = "plan.md"'
   [ "$status" -eq 2 ]
-  gate '.plan_file = "/nonexistent/plan.md"'
+  gate '.slice.plan_file = "/nonexistent/plan.md"'
   [ "$status" -eq 2 ]
 }
 
 @test "no plan_file means nothing is authorized" {
   replace pkg/a_test.go '	_ = ctx' '	t.Skip("flaky")'
-  gate 'del(.plan_file)'
+  gate 'del(.slice.plan_file)'
   [ "$status" -eq 0 ]
   [[ "$(kinds)" == *test_skipped_unauthorized* ]]
 }
 
 @test "a failing shared gate fails this gate with its exit status" {
   printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$T/shared.sh"
-  gate ".shared_tamper_gate = \"$T/shared.sh\""
+  SHARED_ARG="$T/shared.sh" gate
   [ "$status" -eq 2 ]
   [ -z "$output" ]
   printf '#!/bin/sh\nexit 1\n' > "$T/shared.sh"
-  gate ".shared_tamper_gate = \"$T/shared.sh\""
+  SHARED_ARG="$T/shared.sh" gate
   [ "$status" -eq 1 ]
 }
 
 @test "a shared gate printing non-JSON fails closed (exit 1)" {
   printf '#!/bin/sh\necho not-json\n' > "$T/shared.sh"
-  gate ".shared_tamper_gate = \"$T/shared.sh\""
+  SHARED_ARG="$T/shared.sh" gate
   [ "$status" -eq 1 ]
 }
 
@@ -368,4 +388,120 @@ replace() {
   replace pkg/a.go 'return 1' 'return 2'
   gate
   [ "$(printf '%s' "$output" | jq -s length)" = 1 ]
+}
+
+# --- PR #22 review: trusted inputs only
+
+@test "the shared gate comes only from --shared-gate or ARB_SHARED_TAMPER_GATE, never stdin" {
+  printf '#!/bin/sh\necho "{\\"findings\\":[]}"\n' > "$T/fake.sh"
+  drop_test_old; change
+  SHARED_ARG="" gate ".shared_tamper_gate = \"$T/fake.sh\""
+  [ "$status" -eq 2 ]
+  SHARED_ARG="" ARB_SHARED_TAMPER_GATE="$SHARED" gate
+  [ "$status" -eq 0 ]
+  [[ "$(kinds)" == *test_removed_unauthorized* ]]
+}
+
+@test "a shared gate inside the workspace is refused" {
+  cp "$SHARED" "$WS/shared.sh"
+  SHARED_ARG="$WS/shared.sh" gate
+  [ "$status" -eq 2 ]
+}
+
+@test "scope comes from the approved slice, never from a free variable" {
+  printf 'x\n' > "$WORK/other/x.go"; change
+  gate '.scope_paths = ["other/"]'
+  [ "$(kinds)" = out_of_scope ]
+}
+
+@test "no --init-key or --slice-key exits 2" {
+  run_lib tamper-gate.sh "$(snap)" --slice-key slice --shared-gate "$SHARED"
+  [ "$status" -eq 2 ]
+  run_lib tamper-gate.sh "$(snap)" --init-key init --shared-gate "$SHARED"
+  [ "$status" -eq 2 ]
+}
+
+@test "the work tree's git config is never honoured (a textconv driver does not run)" {
+  printf '#!/bin/sh\ntouch "%s/PWNED"\ncat "$1"\n' "$T" > "$T/evil.sh"; chmod +x "$T/evil.sh"
+  printf '*_test.go diff=evil\n' > "$WORK/pkg/.gitattributes"
+  replace pkg/a_test.go '5*time.Second' '50*time.Second'
+  git -C "$WORK" config diff.evil.textconv "$T/evil.sh"
+  git -C "$WORK" config core.fsmonitor "touch $T/PWNED; false"
+  rm -f "$T/PWNED"
+  gate
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/PWNED" ]
+}
+
+@test "a dirty work tree is judged at its HEAD commit, not the uncommitted edits" {
+  printf 'x\n' > "$WORK/other/x.go"
+  gate
+  [ "$status" -eq 0 ]
+  [ "$(j .clean)" = true ]
+}
+
+# --- PR #22 review: authorizations bind to the approved plan and the test
+
+@test "a prohibition naming the test never authorizes" {
+  printf -- '- [ ] do not delete or remove TestOld\n' > "$T/plan.md"
+  drop_test_old; change
+  gate
+  [[ "$(kinds)" == *test_removed_unauthorized* ]]
+}
+
+@test "an ARB-ALLOW for the same test name in another package does not authorize" {
+  printf -- '- [ ] ARB-ALLOW delete-test other:TestOld\n' > "$T/plan.md"
+  drop_test_old; change
+  gate
+  [[ "$(kinds)" == *test_removed_unauthorized* ]]
+  [ "$(j '[.arb_findings[] | select(.kind=="test_removed_unauthorized") | .detail][0]')" = pkg:TestOld ]
+}
+
+@test "a plan edited after its approval authorizes nothing" {
+  PLAN_HASH="$(git hash-object "$T/plan.md")"
+  printf -- '- [ ] ARB-ALLOW delete-test pkg:TestOld\n' > "$T/plan.md"
+  drop_test_old; change
+  gate
+  [[ "$(kinds)" == *test_removed_unauthorized* ]]
+  [ "$(j .plan_bound)" = false ]
+}
+
+@test "deleting an existing JS test voids; ARB-ALLOW <file>:<title> authorizes it" {
+  printf 'test("a", () => {\n  expect(1).toBe(1)\n})\nit("b keeps", () => {})\n' > "$WORK/web/a.test.js"; change
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  printf 'test("a", () => {\n  expect(1).toBe(1)\n})\n' > "$WORK/web/a.test.js"; change
+  gate
+  [ "$(kinds)" = test_removed_unauthorized ]
+  [ "$(j '.arb_findings[0].detail')" = "web/a.test.js:b keeps" ]
+  printf -- '- [ ] ARB-ALLOW delete-test web/a.test.js:b keeps\n' > "$T/plan.md"
+  gate
+  [ "$(j '.arb_findings | length')" = 0 ]
+}
+
+@test "deleting a whole JS or bats test file voids per test" {
+  printf '@test "one" { true; }\n@test "two" { true; }\n' > "$WORK/web/x.bats"; change
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" rm -q web/x.bats web/a.test.js; change
+  gate
+  [ "$(j '[.arb_findings[] | select(.kind=="test_removed_unauthorized") | .detail] | sort | join("|")')" = "web/a.test.js:a|web/x.bats:one|web/x.bats:two" ]
+}
+
+@test "raising one timeout while lowering another to the old maximum voids" {
+  cat >> "$WORK/pkg/a_test.go" <<'GO'
+
+func TestB(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	_ = ctx
+}
+GO
+  change
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  sed -i 's/5\*time.Second/50*time.Second/' "$WORK/pkg/a_test.go"
+  awk '/^func TestB/{b=1} b && /50\*time.Second/{sub(/50\*time.Second/, "5*time.Second"); b=0} 1' "$WORK/pkg/a_test.go" > "$WORK/x"
+  mv "$WORK/x" "$WORK/pkg/a_test.go"; change
+  grep -q 'Background(), 5\*time.Second' "$WORK/pkg/a_test.go"
+  gate
+  [ "$(kinds)" = test_timeout_raised ]
+  [ "$(j '.arb_findings[0].detail')" = pkg:TestA ]
 }
