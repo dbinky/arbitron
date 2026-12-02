@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for scripts/ops/books-paths.sh: classify a change by whether it touches
-# the orchestrator's books. CI uses it to let books-only PRs skip the suites and
-# to keep fork PRs out of the books.
+# the orchestrator's books. CI uses it to keep fork PRs out of the books (the
+# suite skip for docs-only PRs uses scripts/ops/docs-paths.sh).
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../../scripts/ops/books-paths.sh"
