@@ -32,7 +32,7 @@ RUN sed -i "s#http://archive.ubuntu.com/ubuntu/#${UBUNTU_MIRROR}#g; s#http://sec
  && apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg tini \
-        bash coreutils git jq make python3 rsync ripgrep \
+        bash coreutils git jq make python3 python3-markdown-it rsync ripgrep \
         gcc libc6-dev \
         shellcheck bats bubblewrap sqlite3 unzip xz-utils procps \
         fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \

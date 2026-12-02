@@ -41,7 +41,8 @@
 arb_names() {
   _out="$1"; shift
   tg diff -z --name-only "$@" > "$_out.z" || { ARB_ERR="cannot list changed paths"; return 1; }
-  if tr -d '\000' < "$_out.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+  # Counted byte-wise: a line-oriented grep never sees a newline in a name.
+  if [ "$(tr -d '\000' < "$_out.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
     ARB_ERR="a changed path holds a control character; rename it"; return 2
   fi
   tr '\000' '\n' < "$_out.z" > "$_out"
@@ -61,7 +62,7 @@ arb_evidence_lock() {
 
 tg() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
-    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotepath=off "$@"
+    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c core.quotepath=off "$@"
 }
 tgn() {
   GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
