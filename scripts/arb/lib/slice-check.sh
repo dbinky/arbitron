@@ -280,7 +280,7 @@ list depends_on > "$TMP/deps"
 if [ -n "$PLANS_DIR" ] && [ -d "$PLANS_DIR" ]; then
   for f in "$PLANS_DIR"/*.md; do
     [ -f "$f" ] || continue
-    [ "$f" -ef "$PLAN" ] && continue
+    [ "$(realpath "$f")" = "$(realpath "$PLAN")" ] && continue   # the plan itself (POSIX sh has no -ef)
     fm_json "$f" | jq -c '{slice: (.slice // ""), produces: (.produces // [] | if type == "array" then . else [.] end)}'
   done > "$TMP/others.ndjson"
 else
