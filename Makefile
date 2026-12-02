@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -197,3 +197,18 @@ test-deploy:
 test-arb:
 	shellcheck $(wildcard scripts/arb/*.sh scripts/arb/lib/*.sh)
 	bats tests/arb
+
+# Lint + test the canary runner (test/canary): shellcheck the runner and the
+# workflow scripts, then run the stubbed bats suite (no server needed). The
+# canary itself runs against a live server: test/canary/run.sh --base-url URL.
+test-canary:
+	shellcheck test/canary/*.sh
+	shellcheck -s sh test/canary/workflows/*/*.sh
+	bats tests/canary/run.bats
+
+# The canary restart scenario against a real, disposable server: builds
+# ./cmd/arbitron, starts a scratch server (temp home/DB, local auth, free
+# loopback port), SIGKILLs it mid-run and starts a replacement. Needs go,
+# bats, ss and setsid; not part of test-canary because of the build time.
+test-canary-integration:
+	ARB_CANARY_INTEGRATION=1 bats tests/canary/integration.bats

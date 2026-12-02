@@ -1,0 +1,1 @@
+{"workflowName":"ARB-canary-nodes","state":"completed","currentNodeId":"done","variables":{"path":"right","route":"right","branch_taken":"right","token_copy":"canary-token-7","a_result":"canary-token-7-a","b_result":"canary-token-7-b","outcome":"gathered","workspace":"/w/2"}}
