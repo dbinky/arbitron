@@ -134,8 +134,11 @@ arb_dirty() {
   _idx="$(mktemp)" || { ARB_ERR="cannot inspect the work tree (mktemp)"; return 1; }
   _drc=0
   if GIT_INDEX_FILE="$_idx" tg read-tree "$ARB_HEAD" >/dev/null 2>&1; then
-    # --refresh exits 1 when entries need updating; that is the normal case.
-    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" update-index -q --refresh >/dev/null 2>&1 || true
+    # --refresh exits 1 when entries need updating (the normal case for a
+    # fresh index); any other failure means the work tree was not inspected.
+    _rrc=0
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" update-index -q --refresh >/dev/null 2>&1 || _rrc=$?
+    [ "$_rrc" -le 1 ] || _drc=1
     GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" diff-files --name-only 2>/dev/null || _drc=1
     GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" ls-files --others --exclude-standard 2>/dev/null || _drc=1
   else

@@ -23,10 +23,19 @@
 #   tamper  {verdict: ruled|invalid, rulings: [{id, legitimate}]}, the input
 #           gates.sh --record-judge takes (--judge-key this node). Ids are
 #           unique.
-# The LAST ```json block is the verdict. No block, invalid JSON, a duplicate
-# key at any depth, a reply over 1 MiB, no python3 (needed for the duplicate
-# check) or any shape violation reads as {verdict: "invalid"} (exit 0), so a
-# workflow routes it like a failed judge and never like an approval.
+# The LAST ```json fence is the verdict, and it must be closed (an earlier
+# block never stands in for a broken last one). No block, invalid JSON, NaN
+# or Infinity, a duplicate key at any depth, a reply over 1 MiB, no python3
+# (needed for the duplicate check) or any shape violation reads as
+# {verdict: "invalid"} (exit 0), so a workflow routes it like a failed judge
+# and never like an approval. Nothing is written to disk.
+#
+# LIMITS. Only the judge authors its reply. A judge that replies with pure
+# JSON shaped like the engine's text wrapper ({"response": ...}) is read as
+# text; any ambiguity there is the judge's own, like any other verdict it
+# writes. A doer process that outlives its node could equally rewrite the
+# trusted root; that is DR-001's accepted residual risk, bounded by the doer
+# harnesses' sandboxes, not something one script can close.
 #
 # Exit 2: bad input (nothing printed).
 set -eu
@@ -43,10 +52,10 @@ done
 printf '%s\n' "$FROM" | grep -qE '^[A-Za-z0-9_-]+$' || die "--from must be a node key ([A-Za-z0-9_-]+)"
 case "$KIND" in review|tamper) ;; *) die "--kind must be review or tamper" ;; esac
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-cat > "$TMP/in"
-jq -e 'type == "object"' "$TMP/in" >/dev/null 2>&1 || die "stdin is not a JSON object"
+# Everything stays in pipes and process memory: no temporary file can be
+# swapped between a check and its use.
+IN="$(cat)"
+printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
 
 invalid() {
   [ -z "${1:-}" ] || echo "judge-verdict: invalid: $1" >&2
@@ -54,27 +63,42 @@ invalid() {
   else jq -n '{verdict: "invalid", rulings: []}'; fi
   exit 0
 }
-
-jq -j --arg k "$FROM" '.[$k] | if type == "object" and (.response | type) == "string" then .response else error("no text reply") end' \
-  "$TMP/in" > "$TMP/reply" 2>/dev/null || invalid "node '$FROM' has no text reply"
-[ "$(wc -c < "$TMP/reply")" -le 1048576 ] || invalid "the reply is over 1 MiB"
 command -v python3 >/dev/null 2>&1 || invalid "python3 is required for the duplicate-key check"
 
-# The last ```json block, parsed with duplicate keys refused, printed as JSON.
+# The judge's text reply; its LAST ```json fence, which must be closed; parsed
+# with duplicate keys and non-JSON constants (NaN, Infinity) refused.
 # shellcheck disable=SC2016 # a Python program, not shell
-python3 -I -c '
+BLOCK="$(printf '%s' "$IN" | python3 -I -c '
 import json, re, sys
-text = open(sys.argv[1], encoding="utf-8", errors="strict").read()
-blocks = re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", text, re.S | re.M)
-if not blocks:
-    sys.exit("no fenced json block")
+def fail(msg):
+    sys.stderr.write("judge-verdict: invalid: " + msg + "\n")
+    sys.exit(3)
+node = json.loads(sys.stdin.read()).get(sys.argv[1])
+if not isinstance(node, dict) or not isinstance(node.get("response"), str):
+    fail("node " + repr(sys.argv[1]) + " has no text reply")
+text = node["response"]
+if len(text.encode("utf-8", "surrogatepass")) > 1048576:
+    fail("the reply is over 1 MiB")
+opens = list(re.finditer(r"^```json[ \t]*$", text, re.M))
+if not opens:
+    fail("no fenced json block")
+rest = text[opens[-1].end():]
+close = re.search(r"^```[ \t]*$", rest, re.M)
+if not close:
+    fail("the last json fence is not closed")
 def no_dups(pairs):
     keys = [k for k, _ in pairs]
     if len(keys) != len(set(keys)):
         raise ValueError("duplicate key")
     return dict(pairs)
-print(json.dumps(json.loads(blocks[-1], object_pairs_hook=no_dups)))
-' "$TMP/reply" > "$TMP/block" 2> "$TMP/err" || invalid "$(tail -n 1 "$TMP/err")"
+def no_const(c):
+    raise ValueError("non-JSON constant " + c)
+try:
+    v = json.loads(rest[:close.start()], object_pairs_hook=no_dups, parse_constant=no_const)
+except ValueError as e:
+    fail(str(e))
+print(json.dumps(v))
+' "$FROM")" || invalid
 
 if [ "$KIND" = review ]; then
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -94,4 +118,5 @@ else
           then {id, legitimate} else error("ruling") end ]}
     | if (.rulings | map(.id) | unique | length) != (.rulings | length) then error("duplicate id") else . end'
 fi
-jq -e "$FILTER" "$TMP/block" 2>/dev/null || invalid "the verdict does not match the $KIND schema"
+OUT="$(printf '%s' "$BLOCK" | jq -e "$FILTER" 2>/dev/null)" || invalid "the verdict does not match the $KIND schema"
+printf '%s\n' "$OUT"

@@ -139,3 +139,28 @@ $(fence '{"verdict":"changes","must_fix":[{"title":"x"}]}')")"
   run_lib judge-verdict.sh "$r" --from judge --kind review --x; [ "$status" -eq 2 ]
   run_lib judge-verdict.sh 'not json' --from judge --kind review; [ "$status" -eq 2 ]
 }
+
+# --- PR #32 review round 4
+
+@test "an unterminated final json fence is invalid, not the earlier block" {
+  jv "$(reply "$(fence '{"verdict":"approve","must_fix":[]}')
+Wait, one more thing.
+
+\`\`\`json
+{\"verdict\":\"changes\",\"must_fix\":[{\"title\":\"x\"}]}")"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = invalid ]
+}
+
+@test "NaN, Infinity and -Infinity anywhere make the verdict invalid" {
+  for c in NaN Infinity -Infinity; do
+    jv "$(reply "$(fence '{"verdict":"approve","must_fix":[],"score":'"$c"'}')")"
+    [ "$(j .verdict)" = invalid ]
+  done
+}
+
+@test "no temporary file holds the snapshot or the verdict (static: no mktemp, no file redirection)" {
+  ! grep -n 'mktemp' "$LIB/judge-verdict.sh"
+  # No shell redirection into a file: no >>, no > "$path", no > /tmp or /var.
+  ! grep -nE '>>|> ?"\$|> ?/(tmp|var)' "$LIB/judge-verdict.sh"
+}

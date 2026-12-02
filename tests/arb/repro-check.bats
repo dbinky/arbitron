@@ -314,3 +314,13 @@ failing_git() {
   [ -z "$output" ]
   [[ "$stderr" == *"cannot inspect"* ]]
 }
+
+@test "refused: a fatal index refresh is not treated as a clean work tree" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  ev
+  local real; real="$(readlink -f "$T/bin/git")"
+  stub git 'for a in "$@"; do [ "$a" = --refresh ] && { echo "fatal: simulated" >&2; exit 128; }; done; exec '"$real"' "$@"'
+  red
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"cannot inspect"* ]]
+}
