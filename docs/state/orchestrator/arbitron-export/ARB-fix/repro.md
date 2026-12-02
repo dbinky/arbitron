@@ -24,6 +24,6 @@ Write the root test(s) the plan names so that they **fail on this branch because
 
 ## Feedback from the previous attempt (empty on the first pass)
 
-{{red-check.reasons}} {{red-check.non_test_files}}
+{{repro_feedback}}
 
 If a reason is listed, fix exactly that: `non_test_change` means you changed a non-test file; `build_not_passing` means the code or tests did not compile or vet; `root_test_not_failing` or `go_tests_not_failing` means the root test passed; `root_test_not_defined` means the root test function is not in a `_test.go` file of its own package.

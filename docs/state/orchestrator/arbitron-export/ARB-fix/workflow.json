@@ -1,7 +1,7 @@
 {
   "id": "d45d6542-2377-4e3b-8feb-10ebc72e416e",
   "name": "ARB-fix",
-  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -\u003e fix (GLM doer; rescue Sonnet after two strikes) -\u003e tamper and all gates, test files frozen (repro-check kept) -\u003e cross-family review (GPT; R3 adds DeepSeek) -\u003e PR. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
+  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -\u003e fix (GLM doer; rescue Sonnet after two strikes) -\u003e tamper and all gates, test files frozen (repro-check kept) -\u003e cross-family review (GPT; on R3 DeepSeek too, both before routing) -\u003e PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
   "author": "arb-orchestrator",
   "defaultErrorBehavior": {},
   "inputs": [
@@ -75,6 +75,13 @@
       "description": "review rounds before the run stops",
       "default": 3,
       "required": false
+    },
+    {
+      "name": "max_passes",
+      "type": "number",
+      "description": "doer passes (reproduce and fix, retries included) before the run stops",
+      "default": 10,
+      "required": false
     }
   ],
   "gitVariable": "init.branch",
@@ -116,6 +123,26 @@
             "variable": "outcome",
             "operation": "set",
             "value": "running"
+          },
+          {
+            "variable": "passes",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "repro_feedback",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": ""
           }
         ]
       },
@@ -258,7 +285,7 @@
           "--outcome",
           "gate_fail",
           "--failure",
-          "{{red-check.reasons}}"
+          "{{red-check.reasons}} {{red-check.non_test_files}}"
         ],
         "timeoutSeconds": 60
       },
@@ -311,22 +338,6 @@
         "timeoutSeconds": 3600
       },
       "label": "Fix the bug (rescue doer)",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "rescue-family",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "doer_family",
-            "operation": "set",
-            "value": "claude"
-          }
-        ]
-      },
-      "label": "The rescue doer is Claude",
       "description": "",
       "errorBehavior": {}
     },
@@ -514,7 +525,7 @@
           "--outcome",
           "void",
           "--failure",
-          "tamper"
+          "{{void_sig}}"
         ],
         "timeoutSeconds": 60
       },
@@ -534,7 +545,7 @@
           "--outcome",
           "gate_fail",
           "--failure",
-          "test_changed"
+          "test_changed {{kept-check.touched}}"
         ],
         "timeoutSeconds": 60
       },
@@ -554,7 +565,7 @@
           "--outcome",
           "gate_fail",
           "--failure",
-          "{{gates.failed}}"
+          "{{gates.failed}} {{gates.new_failures}}"
         ],
         "timeoutSeconds": 60
       },
@@ -643,6 +654,11 @@
             "variable": "review_round",
             "operation": "increment",
             "value": 1
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
           }
         ]
       },
@@ -681,54 +697,6 @@
       "errorBehavior": {}
     },
     {
-      "id": "review-verdict",
-      "type": "conditional",
-      "config": {
-        "conditions": [
-          {
-            "field": "read-review.verdict",
-            "operator": "eq",
-            "value": "approve",
-            "output": "approve"
-          },
-          {
-            "field": "read-review.must_fix_count",
-            "operator": "gt",
-            "value": "{{fix_budget}}",
-            "output": "promote"
-          },
-          {
-            "field": "read-review.verdict",
-            "operator": "eq",
-            "value": "changes",
-            "output": "changes"
-          }
-        ],
-        "defaultOutput": "invalid"
-      },
-      "label": "Review verdict",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "is-r3",
-      "type": "conditional",
-      "config": {
-        "conditions": [
-          {
-            "field": "gates.tier",
-            "operator": "eq",
-            "value": "R3",
-            "output": "r3"
-          }
-        ],
-        "defaultOutput": "done"
-      },
-      "label": "R3: a second judge?",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
       "id": "review2",
       "type": "agent_call",
       "config": {
@@ -755,68 +723,6 @@
         "timeoutSeconds": 60
       },
       "label": "Read the second verdict from the judge's reply",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "review2-verdict",
-      "type": "conditional",
-      "config": {
-        "conditions": [
-          {
-            "field": "read-review2.verdict",
-            "operator": "eq",
-            "value": "approve",
-            "output": "approve"
-          },
-          {
-            "field": "read-review2.must_fix_count",
-            "operator": "gt",
-            "value": "{{fix_budget}}",
-            "output": "promote"
-          },
-          {
-            "field": "read-review2.verdict",
-            "operator": "eq",
-            "value": "changes",
-            "output": "changes"
-          }
-        ],
-        "defaultOutput": "invalid"
-      },
-      "label": "Second verdict",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "take-must-fix",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "must_fix",
-            "operation": "set",
-            "value": "{{read-review.must_fix}}"
-          }
-        ]
-      },
-      "label": "Must-fix from the review",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "take-must-fix2",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "must_fix",
-            "operation": "set",
-            "value": "{{read-review2.must_fix}}"
-          }
-        ]
-      },
-      "label": "Must-fix from the second review",
       "description": "",
       "errorBehavior": {}
     },
@@ -985,6 +891,539 @@
       "label": "Outcome: review rounds exhausted",
       "description": "",
       "errorBehavior": {}
+    },
+    {
+      "id": "end-pass-cap",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "pass_cap"
+          }
+        ]
+      },
+      "label": "Outcome: doer pass cap reached (stop and ask the owner)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-halt",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "halted"
+          }
+        ]
+      },
+      "label": "Outcome: the doer wrote GAP: or DECISION: (a decision request)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "pre-repro",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "glm"
+          }
+        ]
+      },
+      "label": "Count the pass; doer family glm",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "cap-repro",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "gt",
+            "value": "{{max_passes}}",
+            "output": "exhausted"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "Doer passes left?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "halt-repro",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "repro"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the doer's reply?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-halt-repro",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-repro.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          }
+        ],
+        "defaultOutput": "go"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "pre-repro-rescue",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Count the pass; doer family claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "cap-repro-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "gt",
+            "value": "{{max_passes}}",
+            "output": "exhausted"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "Doer passes left?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "halt-repro-rescue",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "repro-rescue"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the doer's reply?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-halt-repro-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-repro-rescue.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          }
+        ],
+        "defaultOutput": "go"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "pre-fix",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "glm"
+          }
+        ]
+      },
+      "label": "Count the pass; doer family glm",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "cap-fix",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "gt",
+            "value": "{{max_passes}}",
+            "output": "exhausted"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "Doer passes left?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "halt-fix",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "fix"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the doer's reply?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-halt-fix",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-fix.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          }
+        ],
+        "defaultOutput": "go"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "pre-fix-rescue",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Count the pass; doer family claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "cap-fix-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "gt",
+            "value": "{{max_passes}}",
+            "output": "exhausted"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "Doer passes left?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "halt-fix-rescue",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "fix-rescue"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the doer's reply?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-halt-fix-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-fix-rescue.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          }
+        ],
+        "defaultOutput": "go"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "void-note",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The tamper judge ruled a change in the last pass illegitimate; undo or justify it. Findings: {{gates.evidence_dir}}/tamper/findings.json. Rulings: {{read-tamper.rulings}}"
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": "tamper {{read-tamper.rulings}}"
+          }
+        ]
+      },
+      "label": "Tamper feedback for the doer",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "fb-repro",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "repro_feedback",
+            "operation": "set",
+            "value": "Reasons: {{red-check.reasons}}. Non-test files changed: {{red-check.non_test_files}}"
+          }
+        ]
+      },
+      "label": "Feedback: not reproduced",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "fb-fail",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The last pass failed its gates. Gate failures: {{gates.failed}}. New failing tests: {{gates.new_failures}}. Logs: {{gates.evidence_dir}}/logs/"
+          }
+        ]
+      },
+      "label": "Feedback: gate failures",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "fb-changed",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The last pass changed test files after the reproducing commit, which is not allowed; revert them: {{kept-check.touched}}"
+          }
+        ]
+      },
+      "label": "Feedback: test files changed",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review.verdict",
+            "operator": "eq",
+            "value": "invalid",
+            "output": "invalid"
+          },
+          {
+            "field": "read-review.must_fix_count",
+            "operator": "gt",
+            "value": "{{fix_budget}}",
+            "output": "promote"
+          }
+        ],
+        "defaultOutput": "next"
+      },
+      "label": "Judge 1 verdict valid; within budget?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-r3",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          }
+        ],
+        "defaultOutput": "one"
+      },
+      "label": "R3: a second judge before routing",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review2-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review2.verdict",
+            "operator": "eq",
+            "value": "invalid",
+            "output": "invalid"
+          },
+          {
+            "field": "read-review2.must_fix_count",
+            "operator": "gt",
+            "value": "{{fix_budget}}",
+            "output": "promote"
+          }
+        ],
+        "defaultOutput": "next"
+      },
+      "label": "Judge 2 verdict valid; within budget?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "one-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "approve"
+      },
+      "label": "Verdict (one judge)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "both-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          },
+          {
+            "field": "read-review2.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "approve"
+      },
+      "label": "Verdict (both judges)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "take-must-fix",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": "{{read-review.must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix from the review",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "take-must-fix-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": "Judge 1 (GPT): {{read-review.must_fix}}\nJudge 2 (DeepSeek): {{read-review2.must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix from both reviews",
+      "description": "",
+      "errorBehavior": {}
     }
   ],
   "edges": [
@@ -1002,7 +1441,7 @@
     },
     {
       "source": "plan-ok",
-      "target": "repro",
+      "target": "pre-repro",
       "output": "pass"
     },
     {
@@ -1011,12 +1450,14 @@
       "output": "rejected"
     },
     {
-      "source": "repro",
-      "target": "gates-red"
+      "source": "is-halt-repro",
+      "target": "gates-red",
+      "output": "go"
     },
     {
-      "source": "repro-rescue",
-      "target": "gates-red"
+      "source": "is-halt-repro-rescue",
+      "target": "gates-red",
+      "output": "go"
     },
     {
       "source": "gates-red",
@@ -1028,12 +1469,12 @@
     },
     {
       "source": "is-red",
-      "target": "fix",
+      "target": "pre-fix",
       "output": "red"
     },
     {
       "source": "is-red",
-      "target": "mark-repro",
+      "target": "fb-repro",
       "output": "not_red"
     },
     {
@@ -1042,12 +1483,12 @@
     },
     {
       "source": "route-repro",
-      "target": "repro",
+      "target": "pre-repro",
       "output": "retry"
     },
     {
       "source": "route-repro",
-      "target": "repro-rescue",
+      "target": "pre-repro-rescue",
       "output": "rescue"
     },
     {
@@ -1056,16 +1497,14 @@
       "output": "stop"
     },
     {
-      "source": "fix",
-      "target": "gates"
+      "source": "is-halt-fix",
+      "target": "gates",
+      "output": "go"
     },
     {
-      "source": "fix-rescue",
-      "target": "rescue-family"
-    },
-    {
-      "source": "rescue-family",
-      "target": "gates"
+      "source": "is-halt-fix-rescue",
+      "target": "gates",
+      "output": "go"
     },
     {
       "source": "gates",
@@ -1082,7 +1521,7 @@
     },
     {
       "source": "is-kept",
-      "target": "mark-changed",
+      "target": "fb-changed",
       "output": "changed"
     },
     {
@@ -1092,7 +1531,7 @@
     },
     {
       "source": "gates-ok",
-      "target": "mark-fail",
+      "target": "fb-fail",
       "output": "fail"
     },
     {
@@ -1124,7 +1563,7 @@
     },
     {
       "source": "judge-ok",
-      "target": "mark-void",
+      "target": "void-note",
       "output": "void"
     },
     {
@@ -1133,12 +1572,12 @@
     },
     {
       "source": "route-fix-void",
-      "target": "fix",
+      "target": "pre-fix",
       "output": "retry"
     },
     {
       "source": "route-fix-void",
-      "target": "fix-rescue",
+      "target": "pre-fix-rescue",
       "output": "rescue"
     },
     {
@@ -1152,12 +1591,12 @@
     },
     {
       "source": "route-fix-changed",
-      "target": "fix",
+      "target": "pre-fix",
       "output": "retry"
     },
     {
       "source": "route-fix-changed",
-      "target": "fix-rescue",
+      "target": "pre-fix-rescue",
       "output": "rescue"
     },
     {
@@ -1171,12 +1610,12 @@
     },
     {
       "source": "route-fix-fail",
-      "target": "fix",
+      "target": "pre-fix",
       "output": "retry"
     },
     {
       "source": "route-fix-fail",
-      "target": "fix-rescue",
+      "target": "pre-fix-rescue",
       "output": "rescue"
     },
     {
@@ -1193,74 +1632,8 @@
       "target": "read-review"
     },
     {
-      "source": "read-review",
-      "target": "review-verdict"
-    },
-    {
-      "source": "review-verdict",
-      "target": "is-r3",
-      "output": "approve"
-    },
-    {
-      "source": "review-verdict",
-      "target": "end-promote",
-      "output": "promote"
-    },
-    {
-      "source": "review-verdict",
-      "target": "take-must-fix",
-      "output": "changes"
-    },
-    {
-      "source": "review-verdict",
-      "target": "end-review-invalid",
-      "output": "invalid"
-    },
-    {
-      "source": "is-r3",
-      "target": "review2",
-      "output": "r3"
-    },
-    {
-      "source": "is-r3",
-      "target": "finalize",
-      "output": "done"
-    },
-    {
       "source": "review2",
       "target": "read-review2"
-    },
-    {
-      "source": "read-review2",
-      "target": "review2-verdict"
-    },
-    {
-      "source": "review2-verdict",
-      "target": "finalize",
-      "output": "approve"
-    },
-    {
-      "source": "review2-verdict",
-      "target": "end-promote",
-      "output": "promote"
-    },
-    {
-      "source": "review2-verdict",
-      "target": "take-must-fix2",
-      "output": "changes"
-    },
-    {
-      "source": "review2-verdict",
-      "target": "end-review-invalid",
-      "output": "invalid"
-    },
-    {
-      "source": "take-must-fix",
-      "target": "rounds-left"
-    },
-    {
-      "source": "take-must-fix2",
-      "target": "rounds-left"
     },
     {
       "source": "rounds-left",
@@ -1278,28 +1651,420 @@
     },
     {
       "source": "route-progress",
-      "target": "fix",
+      "target": "pre-fix",
       "output": "default"
     },
     {
       "source": "route-progress",
-      "target": "fix-rescue",
+      "target": "pre-fix-rescue",
       "output": "rescue"
     },
     {
       "source": "finalize",
       "target": "end-pr"
+    },
+    {
+      "source": "pre-repro",
+      "target": "cap-repro"
+    },
+    {
+      "source": "cap-repro",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-repro",
+      "target": "repro",
+      "output": "ok"
+    },
+    {
+      "source": "repro",
+      "target": "halt-repro"
+    },
+    {
+      "source": "halt-repro",
+      "target": "is-halt-repro"
+    },
+    {
+      "source": "is-halt-repro",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "pre-repro-rescue",
+      "target": "cap-repro-rescue"
+    },
+    {
+      "source": "cap-repro-rescue",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-repro-rescue",
+      "target": "repro-rescue",
+      "output": "ok"
+    },
+    {
+      "source": "repro-rescue",
+      "target": "halt-repro-rescue"
+    },
+    {
+      "source": "halt-repro-rescue",
+      "target": "is-halt-repro-rescue"
+    },
+    {
+      "source": "is-halt-repro-rescue",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "pre-fix",
+      "target": "cap-fix"
+    },
+    {
+      "source": "cap-fix",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-fix",
+      "target": "fix",
+      "output": "ok"
+    },
+    {
+      "source": "fix",
+      "target": "halt-fix"
+    },
+    {
+      "source": "halt-fix",
+      "target": "is-halt-fix"
+    },
+    {
+      "source": "is-halt-fix",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "pre-fix-rescue",
+      "target": "cap-fix-rescue"
+    },
+    {
+      "source": "cap-fix-rescue",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-fix-rescue",
+      "target": "fix-rescue",
+      "output": "ok"
+    },
+    {
+      "source": "fix-rescue",
+      "target": "halt-fix-rescue"
+    },
+    {
+      "source": "halt-fix-rescue",
+      "target": "is-halt-fix-rescue"
+    },
+    {
+      "source": "is-halt-fix-rescue",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "void-note",
+      "target": "mark-void"
+    },
+    {
+      "source": "fb-repro",
+      "target": "mark-repro"
+    },
+    {
+      "source": "fb-fail",
+      "target": "mark-fail"
+    },
+    {
+      "source": "fb-changed",
+      "target": "mark-changed"
+    },
+    {
+      "source": "read-review",
+      "target": "review-verdict"
+    },
+    {
+      "source": "review-verdict",
+      "target": "end-review-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "review-verdict",
+      "target": "end-promote",
+      "output": "promote"
+    },
+    {
+      "source": "review-verdict",
+      "target": "is-r3",
+      "output": "next"
+    },
+    {
+      "source": "is-r3",
+      "target": "review2",
+      "output": "r3"
+    },
+    {
+      "source": "is-r3",
+      "target": "one-verdict",
+      "output": "one"
+    },
+    {
+      "source": "read-review2",
+      "target": "review2-verdict"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "end-review-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "end-promote",
+      "output": "promote"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "both-verdict",
+      "output": "next"
+    },
+    {
+      "source": "one-verdict",
+      "target": "finalize",
+      "output": "approve"
+    },
+    {
+      "source": "one-verdict",
+      "target": "take-must-fix",
+      "output": "changes"
+    },
+    {
+      "source": "both-verdict",
+      "target": "finalize",
+      "output": "approve"
+    },
+    {
+      "source": "both-verdict",
+      "target": "take-must-fix-both",
+      "output": "changes"
+    },
+    {
+      "source": "take-must-fix",
+      "target": "rounds-left"
+    },
+    {
+      "source": "take-must-fix-both",
+      "target": "rounds-left"
     }
   ],
   "presentation": {
-    "revision": "01a23655-662e-77d0-a73d-147c2e442c5e",
-    "savedAt": "2026-12-02T10:38:16.11051232Z",
-    "reason": "create",
+    "revision": "01a236fb-9537-7710-b108-c15aa400c0bd",
+    "savedAt": "2026-12-02T13:39:47.127463429Z",
+    "reason": "update",
     "scope": "private",
     "ownerId": "00000000-0000-0000-0000-000000000001",
     "name": "ARB-fix",
     "retained": {
-      "source": "none"
+      "source": "layout",
+      "fromRevision": "01a236e3-b5ed-73e6-8deb-8ed7c76be352",
+      "fromGeneration": 1,
+      "positions": {
+        "end-pr": {
+          "x": 267,
+          "y": 13538
+        },
+        "end-promote": {
+          "x": 1220,
+          "y": 12956
+        },
+        "end-rejected": {
+          "x": 1520.81,
+          "y": 932
+        },
+        "end-review-invalid": {
+          "x": 1504,
+          "y": 12956
+        },
+        "end-rounds": {
+          "x": 790.33,
+          "y": 14030
+        },
+        "end-stopped": {
+          "x": 1377.4,
+          "y": 8578
+        },
+        "finalize": {
+          "x": 245,
+          "y": 12956
+        },
+        "fix": {
+          "x": 1319.31,
+          "y": 2392
+        },
+        "fix-rescue": {
+          "x": 997.08,
+          "y": 14820
+        },
+        "gates": {
+          "x": 1408.06,
+          "y": 2918
+        },
+        "gates-ok": {
+          "x": 1095.22,
+          "y": 4294
+        },
+        "gates-red": {
+          "x": 1195.81,
+          "y": 1362
+        },
+        "init": {
+          "x": 1389.31,
+          "y": 40
+        },
+        "is-kept": {
+          "x": 1356.56,
+          "y": 3764
+        },
+        "is-r3": {
+          "x": 718.7,
+          "y": 9614
+        },
+        "is-red": {
+          "x": 1194.31,
+          "y": 1596
+        },
+        "judge-needed": {
+          "x": 875.6,
+          "y": 4938
+        },
+        "judge-ok": {
+          "x": 939.39,
+          "y": 6688
+        },
+        "kept-check": {
+          "x": 1363.56,
+          "y": 3448
+        },
+        "mark-changed": {
+          "x": 1487.22,
+          "y": 4294
+        },
+        "mark-fail": {
+          "x": 1202.6000000000001,
+          "y": 4938
+        },
+        "mark-progress": {
+          "x": 484.33,
+          "y": 14030
+        },
+        "mark-repro": {
+          "x": 1083.31,
+          "y": 2392
+        },
+        "mark-void": {
+          "x": 912.6700000000001,
+          "y": 7256
+        },
+        "plan-ok": {
+          "x": 1342.81,
+          "y": 364
+        },
+        "read-review": {
+          "x": 1052.4,
+          "y": 8578
+        },
+        "read-review2": {
+          "x": 762.5600000000001,
+          "y": 11008
+        },
+        "read-tamper": {
+          "x": 936.39,
+          "y": 6454
+        },
+        "record-judge": {
+          "x": 974.89,
+          "y": 6580
+        },
+        "red-check": {
+          "x": 1240.31,
+          "y": 1488
+        },
+        "repro": {
+          "x": 1195.81,
+          "y": 932
+        },
+        "repro-rescue": {
+          "x": 989.0600000000001,
+          "y": 3448
+        },
+        "review": {
+          "x": 1208.3700000000001,
+          "y": 7706
+        },
+        "review-start": {
+          "x": 1148.67,
+          "y": 7256
+        },
+        "review-verdict": {
+          "x": 933.72,
+          "y": 8932
+        },
+        "review2": {
+          "x": 768.5600000000001,
+          "y": 10654
+        },
+        "review2-verdict": {
+          "x": 461.45,
+          "y": 11476
+        },
+        "rounds-left": {
+          "x": 613.83,
+          "y": 13538
+        },
+        "route-fix-changed": {
+          "x": 1518.6000000000001,
+          "y": 4938
+        },
+        "route-fix-fail": {
+          "x": 1105.72,
+          "y": 5772
+        },
+        "route-fix-void": {
+          "x": 773.37,
+          "y": 7706
+        },
+        "route-progress": {
+          "x": 465.83,
+          "y": 14138
+        },
+        "route-repro": {
+          "x": 973.0600000000001,
+          "y": 2918
+        },
+        "setup": {
+          "x": 1358.31,
+          "y": 148
+        },
+        "slice": {
+          "x": 1369.81,
+          "y": 256
+        },
+        "take-must-fix": {
+          "x": 1027.7,
+          "y": 9614
+        },
+        "tamper-judge": {
+          "x": 789.72,
+          "y": 5772
+        }
+      }
     }
   }
 }
