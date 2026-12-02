@@ -438,6 +438,26 @@ at_base() { git -C "$WORK" push -q origin arb/doc-x:main; BASE="$(git -C "$WORK"
   [ "$(j '.reasons[0].file')" = docs/big.md ]
 }
 
+# --- review round 5
+
+@test "a terminal dot segment needs a directory; an encoded slash stays inside its segment" {
+  for body in '[b](b.md/.)' '[b](b.md/%2e)' '[r](%2FREADME.md)' '[r](..%2FREADME.md)'; do
+    commit_file "$WORK" docs/a.md "$body"
+    dc
+    [ "$(rules)" = broken_link ] || { echo "passed: $body"; return 1; }
+  done
+  commit_file "$WORK" docs/a.md '[d](sub/..) [e](.) [c](%63.md)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "conflict markers separated by bare CR are found" {
+  printf '# A\r<<<<<<< HEAD\rx\r>>>>>>> other\n' > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam cr
+  dc
+  [ "$(rules)" = format ]
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

@@ -263,9 +263,15 @@ def resolve(frm, href):
         return None, False, False
     if len(h) > MAXLINK:
         return None, False, True
-    h = unquote_to_bytes(h)
+    # Split the path into segments before decoding: an encoded slash stays
+    # inside its segment (and then names nothing in the tree).
+    raw = h.split(b"/")
+    segs = [unquote_to_bytes(x) for x in raw]
+    if any(b"/" in x for x in segs):
+        return None, False, True
     start = [] if h.startswith(b"/") else frm.split(b"/")[:-1]
-    return norm(start + h.split(b"/")), h.endswith(b"/"), True
+    must_dir = segs[-1] in (b"", b".", b"..")
+    return norm(start + segs), must_dir, True
 
 def shown_href(href):
     return unquote_to_bytes(href.encode("utf-8")[:MAXLINK])
@@ -295,8 +301,8 @@ for p in changed:
         reason("format", p, 0, b"not valid UTF-8"); continue
     if raw and not raw.endswith(b"\n"):
         reason("format", p, 0, b"no final newline")
-    for n, l in enumerate(raw.split(b"\n"), 1):
-        if re.match(rb"^(?:<{7}|>{7})(?: |\r?$)", l):
+    for n, l in enumerate(re.split(rb"\r\n|\r|\n", raw), 1):
+        if re.match(rb"^(?:<{7}|>{7})(?: |$)", l):
             reason("format", p, n, b"conflict marker")
     try:
         found = links(e[2])
