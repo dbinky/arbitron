@@ -9,6 +9,7 @@
 #   test/canary/run.sh --base-url URL [--only NAME] [--with-llm PROFILE]
 #                      [--restart-cmd CMD --isolated-server] [--out FILE]
 #                      [--timeout SECS] [--lock-file PATH] [--namespace NS]
+#                      [--callback-url URL]
 #
 # Exit status: 0 when every scenario that ran passed and the summary was
 # written, 1 otherwise, 2 on a usage error. Needs bash, curl, jq and flock.
@@ -19,8 +20,7 @@
 # 2), CANARY_SETTLE_SECONDS (wait before releasing an audit step, so a
 # duplicated or orphaned step has time to write, default 8),
 # CANARY_HOLD_SECONDS (how long a paused run must stay put, default 5),
-# CANARY_ARRIVE_SECONDS (grace between seeing a gated step start and
-# pausing it, default 2), CANARY_RESTART_SETTLE_SECONDS (settle before the
+# CANARY_RESTART_SETTLE_SECONDS (settle before the
 # restart audit, default 30), CANARY_LOCK_FILE (default
 # ${TMPDIR:-/tmp}/arbitron-canary.lock), CANARY_WORKFLOWS_DIR (workflow
 # definitions, default test/canary/workflows; for tests).
@@ -34,19 +34,18 @@ LLM_TOKEN="CANARY-ACK-4729"
 POLL="${CANARY_POLL_INTERVAL:-2}"
 SETTLE="${CANARY_SETTLE_SECONDS:-8}"
 HOLD="${CANARY_HOLD_SECONDS:-5}"
-ARRIVE="${CANARY_ARRIVE_SECONDS:-2}"
 RESTART_SETTLE="${CANARY_RESTART_SETTLE_SECONDS:-30}"
 LOCK_FILE="${CANARY_LOCK_FILE:-${TMPDIR:-/tmp}/arbitron-canary.lock}"
 
 usage() {
-  sed -n '9,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,3\}//' >&2
+  sed -n '9,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,3\}//' >&2
   echo "scenarios: ${SCENARIOS[*]} (or ARB-canary-<name>)" >&2
   exit 2
 }
 
 log() { echo "[canary] $*" >&2; }
 
-BASE_URL="" ONLY="" LLM_PROFILE="" RESTART_CMD="" OUT="" TIMEOUT=300 ISOLATED=0 NS=""
+BASE_URL="" ONLY="" LLM_PROFILE="" RESTART_CMD="" OUT="" TIMEOUT=300 ISOLATED=0 NS="" NS_SET=0 CALLBACK=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-url) BASE_URL="${2:-}"; shift 2 || usage ;;
@@ -57,16 +56,21 @@ while [ $# -gt 0 ]; do
     --out) OUT="${2:-}"; shift 2 || usage ;;
     --timeout) TIMEOUT="${2:-}"; shift 2 || usage ;;
     --lock-file) LOCK_FILE="${2:-}"; shift 2 || usage ;;
-    --namespace) NS="${2:-}"; shift 2 || usage ;;
+    --namespace) NS="${2:-}"; NS_SET=1; shift 2 || usage ;;
+    --callback-url) CALLBACK="${2:-}"; shift 2 || usage ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
 done
 [ -n "$BASE_URL" ] || { echo "--base-url is required" >&2; usage; }
 case "$TIMEOUT" in ''|*[!0-9]*) echo "--timeout must be whole seconds" >&2; usage ;; esac
-if [ -n "$NS" ] && ! [[ "$NS" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]]; then
-  echo "--namespace must be lower-case letters, digits and dashes (max 31)" >&2; usage
+# A namespace has no dash, so "ARB-canary-ns-<NS>--<name>" is unambiguous.
+if [ "$NS_SET" = 1 ] && ! [[ "$NS" =~ ^[a-z0-9]{1,20}$ ]]; then
+  echo "--namespace must be 1-20 lower-case letters and digits" >&2; usage
 fi
+CALLBACK="${CALLBACK:-$BASE_URL}"
+CALLBACK="${CALLBACK%/}"
+case "$CALLBACK" in http://*|https://*) ;; *) echo "--callback-url must be an http(s) URL" >&2; usage ;; esac
 if [ -n "$RESTART_CMD" ] && [ "$ISOLATED" != 1 ]; then
   echo "--restart-cmd needs --isolated-server: restarting fails EVERY running run on the server," >&2
   echo "so only use it against a server dedicated to canaries" >&2
@@ -134,8 +138,12 @@ expect() {
 
 # --------------------------------------------------------------- names ---
 
-# wfname BASE: the installed name of a bundled workflow, with the namespace.
-wfname() { echo "$1${NS:+-$NS}"; }
+# wfname BASE: the installed name of a bundled workflow. With a namespace:
+# ARB-canary-ns-<NS>--<name>; NS has no dash, so two (namespace, workflow)
+# pairs never produce the same name.
+wfname() {
+  if [ -n "$NS" ]; then echo "ARB-canary-ns-$NS--${1#ARB-canary-}"; else echo "$1"; fi
+}
 
 # allowed NAME: the only names this runner may create, update or trigger.
 allowed() { [[ "$1" =~ ^ARB-canary-[A-Za-z0-9-]+$ ]]; }
@@ -151,19 +159,22 @@ install() {
   manifest="$TMP/$name.workflow.json"
   # Namespace the workflow and every ARB-canary-* child it spawns; set the
   # llm profile when given.
-  jq --arg ns "${NS:+-$NS}" --arg p "$profile" '
-    .name += $ns
-    | (.nodes[] | select(.type == "spawn_workflow" and (.config.childWorkflow // "" | startswith("ARB-canary-")))
-       | .config.childWorkflow) += $ns
+  jq --arg ns "$NS" --arg p "$profile" '
+    def ren: if $ns == "" then . else "ARB-canary-ns-" + $ns + "--" + ltrimstr("ARB-canary-") end;
+    (.name |= ren)
+    | (.nodes[] | select(.type == "spawn_workflow" and (.config.childWorkflow | type == "string"))
+       | .config.childWorkflow) |= ren
     | if $p != "" then (.nodes[] | select(.type == "llm_call") | .config.model_profile) = $p else . end
   ' "$dir/workflow.json" > "$manifest" 2>/dev/null || { fail "install $name: unreadable manifest"; return 1; }
   got="$(jq -r '.name' "$manifest")"
   if [ "$got" != "$name" ] || ! allowed "$got"; then
     fail "install $name: manifest names '$got', not the allowlisted $name; not sending it"; return 1
   fi
-  if jq -e '[.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow] | any(startswith("ARB-canary-") | not)' \
-    "$manifest" >/dev/null; then
-    fail "install $name: spawns a workflow outside ARB-canary-*; not sending it"; return 1
+  # Affirmative check: only an explicit "true" lets the manifest through, so
+  # a malformed node (or a jq error) refuses instead of passing.
+  if [ "$(jq -r '[.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow]
+      | all(type == "string" and test("^ARB-canary-[A-Za-z0-9-]+$"))' "$manifest" 2>/dev/null)" != true ]; then
+    fail "install $name: a spawn_workflow node has no ARB-canary-* childWorkflow; not sending it"; return 1
   fi
   api GET "/workflows/$name"
   case "$CODE" in
@@ -442,53 +453,44 @@ scenario_spawn() {
   expect "$TMP/inst.json" '.variables.calc.doubled' 10 "fire_and_forget child calc.doubled"
 }
 
-# start_gated WORKFLOW: trigger a gated run; sets ID, GATE, AUDIT.
+# start_gated WORKFLOW: trigger a gated run; sets ID, GATE, AUDIT. The run
+# gets the callback URL and its own workflow name, so its gated step can
+# report arrival over REST.
 GATE="" AUDIT=""
 start_gated() {
   GATE="$(new_token)g" AUDIT="$(new_token)a"
-  trigger "$1" "{\"gate\":\"$GATE\",\"audit_gate\":\"$AUDIT\"}" || return 1
+  trigger "$1" "{\"gate\":\"$GATE\",\"audit_gate\":\"$AUDIT\",\"api\":\"$CALLBACK\",\"wf\":\"$1\"}" || return 1
   PENDING+=("$1 $GATE" "$1 $AUDIT")
 }
 
-# wait_arrived ID: the run has finished begin and is at the gated slow step;
-# give the step ARRIVE seconds to start its script, then confirm it is
-# still there. The step blocks on its gate, so it cannot finish on its own.
+# wait_arrived ID WORKFLOW TOKEN: wait until the gated step itself uploaded
+# arrived/<TOKEN>, which its script does right before blocking on the gate.
+# From then on the step is in flight and cannot finish on its own.
 wait_arrived() {
   local deadline=$(( $(date +%s) + TIMEOUT ))
   while :; do
-    wait_at_node "$1" slow || return 1
-    trace "$1" || return 1
-    [ "$(jq '[.[] | select(.nodeId == "begin" and .status == "succeeded")] | length' "$TMP/trace.json")" = 1 ] && break
-    if [ "$(date +%s)" -ge "$deadline" ]; then fail "$1: begin never finished"; return 1; fi
+    api GET "/workflows/$2/files/arrived/$3"
+    [ "$CODE" = 200 ] && return 0
+    if fetch "$1"; then
+      case "$(state_of)" in
+        completed|failed|cancelled) fail "$1 reached '$(state_of)' before its gated step reported arrival"; return 1 ;;
+      esac
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      fail "$1: gated step never reported arrival within ${TIMEOUT}s (no arrived/$3)"; return 1
+    fi
     sleep "$POLL"
   done
-  sleep "$ARRIVE"
-  wait_at_node "$1" slow
 }
 
-# pause_now ID WORKFLOW: pause, confirm paused, record the server's pause
-# time (updatedAt of the paused instance) in PAUSED_AT.
-PAUSED_AT=""
+# pause_now ID WORKFLOW: pause and confirm the run is paused.
 pause_now() {
   act "$1" "$2" pause || return 1
   if ! fetch "$1" || [ "$(state_of)" != paused ]; then fail "$1 not paused after pause"; return 1; fi
-  PAUSED_AT="$(jq -r '.updatedAt | fromdateiso8601' "$TMP/inst.json" 2>/dev/null)"
-  [[ "$PAUSED_AT" =~ ^[0-9]+$ ]] || { fail "$1: no readable updatedAt after pause"; return 1; }
-}
-
-# expect_arrived_before LABEL PAUSED_AT: the completed run's slow step
-# started (server clock, from its own output) before the pause landed, so
-# the pause really caught it mid-step.
-expect_arrived_before() {
-  local arrived
-  arrived="$(jq -r '.variables.slow.arrived_at // ""' "$TMP/inst.json")"
-  if ! [[ "$arrived" =~ ^[0-9]+$ ]]; then fail "$1: slow step reported no arrived_at"; return 1; fi
-  [ "$arrived" -lt "$2" ] ||
-    fail "$1: slow step had not started when the pause landed (arrived_at $arrived, paused at $2)"
 }
 
 scenario_pause() {
-  local wf id1 id2 deadline hold_end p1 p2
+  local wf id1 id2 deadline hold_end
   wf="$(wfname ARB-canary-pause)"
   install ARB-canary-pause || return
 
@@ -496,9 +498,8 @@ scenario_pause() {
   # stays paused at the node boundary for the hold window.
   start_gated "$wf" || return; id1="$ID"
   CUR_ID="$id1"
-  wait_arrived "$id1" || return
+  wait_arrived "$id1" "$wf" "$GATE" || return
   pause_now "$id1" "$wf" || return
-  p1="$PAUSED_AT"
   release "$wf" "$GATE" || return
   deadline=$(( $(date +%s) + TIMEOUT ))
   while :; do
@@ -519,20 +520,17 @@ scenario_pause() {
   done
   act "$id1" "$wf" resume || return
   finish_audited "$id1" "$wf" "$AUDIT" hold || return
-  expect_arrived_before hold "$p1"
   expect_each_once begin slow after audit finish
 
   # Early resume: pause and resume while the gated step is still blocked,
   # then release it. The run must not execute any step twice.
   start_gated "$wf" || return; id2="$ID"
-  wait_arrived "$id2" || return
+  wait_arrived "$id2" "$wf" "$GATE" || return
   pause_now "$id2" "$wf" || return
-  p2="$PAUSED_AT"
   act "$id2" "$wf" resume || return
   if ! fetch "$id2" || [ "$(state_of)" = paused ]; then fail "$id2 still paused after resume"; return; fi
   release "$wf" "$GATE" || return
   finish_audited "$id2" "$wf" "$AUDIT" "early resume" || return
-  expect_arrived_before "early resume" "$p2"
   expect_each_once begin slow after audit finish
   NOTE="hold=$id1 early_resume=$id2"
 }
@@ -563,13 +561,38 @@ wait_healthy() {
   done
 }
 
+# base_port: the TCP port of --base-url when its host is loopback; 1 otherwise.
+base_port() {
+  local rest host port
+  rest="${BASE_URL#*://}"; rest="${rest%%/*}"
+  case "$rest" in
+    \[::1\]:*) host="[::1]"; port="${rest##*:}" ;;
+    *:*) host="${rest%:*}"; port="${rest##*:}" ;;
+    *) host="$rest"; port=80; [[ "$BASE_URL" == https://* ]] && port=443 ;;
+  esac
+  case "$host" in 127.0.0.1|localhost|"[::1]") ;; *) return 1 ;; esac
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  echo "$port"
+}
+
+# listener_pid PORT: pid of the process listening on PORT on this host.
+listener_pid() {
+  ss -Hltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
+}
+
 scenario_restart() {
-  local wf id rc st failed_at old_pid new_pid
+  local wf id rc st failed_at old_pid new_pid port served_before served_after
   wf="$(wfname ARB-canary-restart)"
+  # The restart is tied to the server serving --base-url: that needs a
+  # loopback URL, so the listener's pid can be read on this host.
+  if ! port="$(base_port)"; then
+    fail "restart needs a loopback --base-url (127.0.0.1, localhost or [::1]) to tie pids to the server"; return
+  fi
+  command -v ss >/dev/null || { fail "restart needs ss to find the server's pid"; return; }
   install ARB-canary-restart || return
   start_gated "$wf" || return; id="$ID"
   CUR_ID="$id"
-  wait_at_node "$id" slow || return
+  wait_arrived "$id" "$wf" "$GATE" || return
   # Crash recovery fails EVERY run that is running at startup. Refuse unless
   # this canary's run is the only one.
   api GET "/instances?state=running&includeDismissed=true&limit=500"
@@ -581,6 +604,8 @@ scenario_restart() {
     return
   fi
   guard "$id" "$wf" || return
+  served_before="$(listener_pid "$port")"
+  [ -n "$served_before" ] || { fail "cannot find the pid serving port $port; not restarting"; return; }
   log "restart: running restart command"
   # fd 9 (the canary lock) is closed for the command: a server it starts
   # must not keep the lock. Output goes to a file, not a pipe, so a
@@ -597,9 +622,14 @@ scenario_restart() {
     fail "restart command must print ARB_CANARY_OLD_PID=<pid> and ARB_CANARY_NEW_PID=<pid>"; return
   fi
   [ "$old_pid" != "$new_pid" ] || { fail "old and new server pid are both $old_pid: no restart"; return; }
+  [ "$old_pid" = "$served_before" ] ||
+    { fail "old pid $old_pid was not serving port $port (pid $served_before was)"; return; }
   if kill -0 "$old_pid" 2>/dev/null; then fail "old server pid $old_pid is still alive"; return; fi
   wait_healthy || return
   kill -0 "$new_pid" 2>/dev/null || { fail "new server pid $new_pid is not running"; return; }
+  served_after="$(listener_pid "$port")"
+  [ "$served_after" = "$new_pid" ] ||
+    { fail "new pid $new_pid is not serving port $port (pid '${served_after}' is)"; return; }
   guard "$id" "$wf" || return
   st="$(state_of)"
   failed_at="$(jq -r '.failedNodeId // ""' "$TMP/inst.json")"

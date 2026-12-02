@@ -13,6 +13,7 @@
 #   STUB_UNPAUSE_ON_RELEASE=1  a gate release flips a paused run to running
 #                              (simulates a run escaping its pause)
 #   STUB_PAUSE_NOOP=1          pause answers 200 but changes nothing
+#   STUB_NO_ARRIVE=1           gated steps never report arrival
 #
 # Instances. A trigger of workflow W returns a UUID and maps it to the alias
 # "W-<n>"; calls.log records paths with the alias in place of the UUID.
@@ -133,6 +134,14 @@ case "$method $path" in
     respond 200 '{"status":"written"}' ;;
   PUT\ /workflows/*/files/*)
     respond 200 '{"status":"written"}' ;;
+  GET\ /workflows/*/files/arrived/*)
+    # A gated step reports arrival by uploading arrived/<gate token>; the
+    # stub reports it for any token a trigger used as its "gate".
+    tok="${path##*/}"
+    if [ "${STUB_NO_ARRIVE:-0}" != 1 ] &&
+       grep -lq "\"gate\":\"$tok\"" "$STUB_STATE"/trigger-*.json 2>/dev/null; then
+      respond 200 'arrived'
+    else respond 404 '{"error":"file not found"}'; fi ;;
   DELETE\ /workflows/*/files/*)
     respond 204 '' ;;
   GET\ /workflows/*)

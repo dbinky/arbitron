@@ -17,7 +17,6 @@ setup() {
   export CANARY_POLL_INTERVAL=0
   export CANARY_SETTLE_SECONDS=0
   export CANARY_HOLD_SECONDS=0
-  export CANARY_ARRIVE_SECONDS=0
   export CANARY_RESTART_SETTLE_SECONDS=0
   export CANARY_LOCK_FILE="$BATS_TEST_TMPDIR/canary.lock"
   OUT="$BATS_TEST_TMPDIR/result.json"
@@ -27,7 +26,11 @@ setup() {
   sleep 0 & DEAD=$!; wait "$DEAD"
   sleep 300 >/dev/null 2>&1 3>&- &
   LIVE=$!
-  PIDS="echo ARB_CANARY_OLD_PID=$DEAD; echo ARB_CANARY_NEW_PID=$LIVE"
+  # The stub ss reports STUB_STATE/listener.pid as the process serving the
+  # base URL: DEAD before the restart, LIVE after it.
+  echo "$DEAD" > "$STUB_STATE/listener.pid"
+  NEW_LISTENER="echo $LIVE > '$STUB_STATE/listener.pid'"
+  PIDS="$NEW_LISTENER; echo ARB_CANARY_OLD_PID=$DEAD; echo ARB_CANARY_NEW_PID=$LIVE"
   FAIL_RUN="echo failed > '$STUB_STATE/ARB-canary-restart-1.state'"
 }
 
@@ -114,6 +117,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
 @test "every bundled workflow is named ARB-canary-* after its folder" {
   for d in "$BATS_TEST_DIRNAME"/../../test/canary/workflows/*/; do
     [[ "$(basename "$d")" == ARB-canary-* ]]
+    [[ "$(basename "$d")" != ARB-canary-ns-* ]] # reserved for --namespace
     [ "$(jq -r .name "$d/workflow.json")" = "$(basename "$d")" ]
   done
 }
@@ -672,28 +676,6 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   [ "$status" -eq 0 ]
 }
 
-# -------------------------------------------- pause: arrival before pause ---
-
-@test "pause fails when the slow step had not started when the pause landed" {
-  jq '.variables.slow.arrived_at = 5000' "$DEF/ARB-canary-pause-2.json" > "$OVR/ARB-canary-pause-2.json"
-  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
-  [ "$status" -ne 0 ]
-  [[ "$(scenario ARB-canary-pause detail)" == *"had not started"* ]]
-}
-
-@test "pause fails when the slow step reports no arrival time" {
-  jq 'del(.variables.slow.arrived_at)' "$DEF/ARB-canary-pause-1.json" > "$OVR/ARB-canary-pause-1.json"
-  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
-  [ "$status" -ne 0 ]
-}
-
-@test "pause waits for begin to finish before pausing" {
-  jq '[.[] | select(.nodeId != "begin")]' "$DEF/ARB-canary-pause-1.trace.json" > "$OVR/ARB-canary-pause-1.trace.json"
-  run "$RUNNER" --base-url "$BASE" --only pause --timeout 2 --out "$OUT"
-  [ "$status" -ne 0 ]
-  ! called "POST /instances/ARB-canary-pause-1/pause"
-}
-
 # ------------------------------------------------- manifest allowlist ---
 
 @test "a manifest whose name is not the allowlisted name is never sent" {
@@ -706,29 +688,142 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   ! grep -q "^PUT /workflows" "$STUB_STATE/calls.log"
 }
 
+# ------------------------------------------- child allowlist (fail closed) ---
+
+spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edited
+  W="$BATS_TEST_TMPDIR/workflows"
+  cp -r "$BATS_TEST_DIRNAME/../../test/canary/workflows" "$W"
+  jq "$1" "$W/ARB-canary-spawn/workflow.json" > "$W/x" && mv "$W/x" "$W/ARB-canary-spawn/workflow.json"
+}
+
+@test "a spawn node without childWorkflow before an out-of-prefix one sends no write" {
+  spawn_copy '.nodes = [{"id":"bad","type":"spawn_workflow","config":{"spawnMode":"fire_and_forget"}}] + .nodes
+    | (.nodes[] | select(.id == "spawn-ff") | .config.childWorkflow) = "someone-elses-workflow"'
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --out "$OUT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
+  ! called "PUT /workflows/ARB-canary-spawn"
+  ! grep -q "^PUT /workflows/ARB-canary-spawn/files" "$STUB_STATE/calls.log"
+}
+
+@test "a spawn node without childWorkflow alone sends no write" {
+  spawn_copy '.nodes = [{"id":"bad","type":"spawn_workflow","config":{"spawnMode":"fire_and_forget"}}] + .nodes'
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --out "$OUT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
+}
+
+@test "a spawn of an out-of-prefix workflow sends no write" {
+  spawn_copy '(.nodes[] | select(.id == "spawn-wait") | .config.childWorkflow) = "someone-elses-workflow"'
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --out "$OUT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
+}
+
 # --------------------------------------------------------- namespace ---
 
-@test "--namespace renames the workflows it installs and triggers" {
-  for f in ARB-canary-loop-1.json ARB-canary-loop-1.trace.json; do
-    cp "$DEF/$f" "$OVR/${f/ARB-canary-loop-1/ARB-canary-loop-t1-1}"
-  done
-  jq '.workflowName = "ARB-canary-loop-t1"' "$DEF/ARB-canary-loop-1.json" > "$OVR/ARB-canary-loop-t1-1.json"
+@test "--namespace installs and triggers ARB-canary-ns-<NS>--<name>" {
+  jq '.workflowName = "ARB-canary-ns-t1--loop"' "$DEF/ARB-canary-loop-1.json" > "$OVR/ARB-canary-ns-t1--loop-1.json"
+  cp "$DEF/ARB-canary-loop-1.trace.json" "$OVR/ARB-canary-ns-t1--loop-1.trace.json"
   run "$RUNNER" --base-url "$BASE" --only loop --namespace t1 --out "$OUT"
   [ "$status" -eq 0 ]
-  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-loop-t1.json")" = ARB-canary-loop-t1 ]
-  called "POST /workflows/ARB-canary-loop-t1/trigger"
-  ! grep -q "ARB-canary-loop/" "$STUB_STATE/calls.log"
+  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-ns-t1--loop.json")" = ARB-canary-ns-t1--loop ]
+  called "POST /workflows/ARB-canary-ns-t1--loop/trigger"
+  ! grep -q "ARB-canary-loop" "$STUB_STATE/calls.log"
   [ "$(jq -r .namespace "$OUT")" = t1 ]
 }
 
 @test "--namespace renames child workflow references" {
   run "$RUNNER" --base-url "$BASE" --only spawn --namespace t1 --timeout 1 --out "$OUT"
   [ "$(jq -r '.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow' \
-    "$STUB_STATE/manifest-ARB-canary-spawn-t1.json" | sort -u)" = ARB-canary-spawn-child-t1 ]
-  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-spawn-child-t1.json")" = ARB-canary-spawn-child-t1 ]
+    "$STUB_STATE/manifest-ARB-canary-ns-t1--spawn.json" | sort -u)" = ARB-canary-ns-t1--spawn-child ]
+  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-ns-t1--spawn-child.json")" = ARB-canary-ns-t1--spawn-child ]
+}
+
+@test "--namespace cannot make spawn in one namespace collide with spawn-child in another" {
+  # The old <name>-<NS> scheme made spawn+child-t1 and spawn-child+t1 both
+  # ARB-canary-spawn-child-t1. A dash is no longer allowed in NS ...
+  run "$RUNNER" --base-url "$BASE" --only spawn --namespace child-t1
+  [ "$status" -eq 2 ]
+  # ... and the closest legal namespace yields a different name.
+  run "$RUNNER" --base-url "$BASE" --only spawn --namespace childt1 --timeout 1 --out "$OUT"
+  run "$RUNNER" --base-url "$BASE" --only spawn --namespace t1 --timeout 1 --out "$OUT"
+  # four distinct workflows: no install overwrote another namespace's
+  [ -e "$STUB_STATE/manifest-ARB-canary-ns-childt1--spawn.json" ]
+  [ -e "$STUB_STATE/manifest-ARB-canary-ns-t1--spawn-child.json" ]
+  [ "$(ls "$STUB_STATE"/manifest-*.json | wc -l)" -eq 4 ]
 }
 
 @test "--namespace rejects unsafe values" {
-  run "$RUNNER" --base-url "$BASE" --namespace "../x"
-  [ "$status" -eq 2 ]
+  for ns in "../x" "a-b" "a--b" "A1" ""; do
+    run "$RUNNER" --base-url "$BASE" --namespace "$ns"
+    [ "$status" -eq 2 ]
+  done
+}
+
+# ------------------------------------- pause: arrival signal from the step ---
+
+@test "the gated runs get the callback URL and their own workflow name" {
+  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .variables.api "$STUB_STATE/trigger-ARB-canary-pause-1.json")" = "$BASE" ]
+  [ "$(jq -r .variables.wf "$STUB_STATE/trigger-ARB-canary-pause-1.json")" = ARB-canary-pause ]
+}
+
+@test "--callback-url overrides the URL the steps report to" {
+  run "$RUNNER" --base-url "$BASE" --callback-url http://127.0.0.1:2 --only pause --out "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .variables.api "$STUB_STATE/trigger-ARB-canary-pause-1.json")" = http://127.0.0.1:2 ]
+}
+
+@test "pause is sent only after the gated step reported its arrival" {
+  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
+  [ "$status" -eq 0 ]
+  for n in 1 2; do
+    seen="$(line_of "GET /workflows/ARB-canary-pause/files/arrived/$(gate_of "ARB-canary-pause-$n" gate)")"
+    [ -n "$seen" ]
+    [ "$seen" -lt "$(line_of "POST /instances/ARB-canary-pause-$n/pause")" ]
+  done
+}
+
+@test "pause is never sent when the gated step does not report arrival" {
+  export STUB_NO_ARRIVE=1
+  run "$RUNNER" --base-url "$BASE" --only pause --timeout 2 --out "$OUT"
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-pause detail)" == *"arriv"* ]]
+  no_instance_mutations
+}
+
+@test "restart is never run before the gated step reported its arrival" {
+  export STUB_NO_ARRIVE=1
+  marker="$BATS_TEST_TMPDIR/restarted"
+  RESTART_CMD="touch '$marker'" restart_run --timeout 2
+  [ "$status" -ne 0 ]
+  [ ! -e "$marker" ]
+}
+
+# ------------------------------- restart: pids tied to the served URL ---
+
+@test "restart: an old pid that was not serving the URL is refused" {
+  echo 999999 > "$STUB_STATE/listener.pid"
+  restart_run
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-restart detail)" == *"serving"* ]]
+  ! grep -q "/retry" "$STUB_STATE/calls.log"
+}
+
+@test "restart: a new pid that is not serving the URL is refused" {
+  RESTART_CMD="$FAIL_RUN; echo ARB_CANARY_OLD_PID=$DEAD; echo ARB_CANARY_NEW_PID=$LIVE" restart_run
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-restart detail)" == *"serving"* ]]
+  ! grep -q "/retry" "$STUB_STATE/calls.log"
+}
+
+@test "restart: a non-loopback base URL is refused before restarting" {
+  marker="$BATS_TEST_TMPDIR/restarted"
+  BASE="http://canary.invalid:1"
+  RESTART_CMD="touch '$marker'" restart_run
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-restart detail)" == *"loopback"* ]]
+  [ ! -e "$marker" ]
 }

@@ -19,22 +19,23 @@ test/canary/run.sh --base-url http://127.0.0.1:9090 [--out result.json]
 | `--out FILE` | Write the JSON summary here instead of stdout. Progress goes to stderr. |
 | `--timeout SECS` | Per-wait limit (lock, terminal state, node reached, health after restart). Default 300. |
 | `--lock-file PATH` | Lock that serializes canary runs. Default `$CANARY_LOCK_FILE`, else `${TMPDIR:-/tmp}/arbitron-canary.lock`. |
-| `--namespace NS` | Install and run every workflow as `ARB-canary-<name>-NS` (child references renamed too), so separate callers do not share workflows. Lower-case letters, digits and dashes. |
+| `--namespace NS` | Install and run every workflow as `ARB-canary-ns-NS--<name>` (e.g. `ARB-canary-ns-t1--spawn-child`; child references renamed too), so separate callers do not share workflows. 1-20 lower-case letters and digits: with no dash in `NS`, two (namespace, workflow) pairs can never produce the same name. |
+| `--callback-url URL` | The server's REST base as seen from the server's own scripts (gated steps report arrival to it). Default: `--base-url`. |
 
 Environment: `CANARY_POLL_INTERVAL` (default 2s), `CANARY_SETTLE_SECONDS`
 (default 8s: the wait before the pause runs' audit step is released, so a
 duplicated step has time to write), `CANARY_RESTART_SETTLE_SECONDS` (default
 30s: the same for the restart run, where an orphaned pre-restart step may
 write late), `CANARY_HOLD_SECONDS` (default 5s: how long a paused run must
-stay put at a node boundary), `CANARY_ARRIVE_SECONDS` (default 2s: grace
-between seeing a gated step start and pausing it), `CANARY_LOCK_FILE`, and
+stay put at a node boundary), `CANARY_LOCK_FILE`, and
 `CANARY_WORKFLOWS_DIR` (definitions folder; for tests).
 
 Exit status is 0 only when every scenario that ran passed and the summary
 was written; 2 is a usage error. Skipped scenarios do not fail the run.
 
 Requirements: bash, curl, jq and `flock` (util-linux) on the machine running
-the canary.
+the canary; `ss` too for the restart scenario. The server's scripts need
+`curl` and must reach the callback URL.
 
 ## Authentication
 
@@ -85,25 +86,31 @@ restarts a server unless given `--restart-cmd`.
 **Gates.** Slow steps do not sleep for a fixed time. A gated step blocks
 until the runner uploads `gates/<token>` into the step's workflow folder (the
 script's own directory, which it only reads), so the runner decides exactly
-when the step can finish. Tokens are unique per run. Gate files stay in the
-workflow folder; they are a few bytes each.
+when the step can finish. Before blocking, the gated script reports that it
+is running by uploading `arrived/<token>` to its own workflow folder through
+the server's REST API (local auth); the runner pauses or restarts only
+after it has read that marker back, so the step is known to be in flight.
+Tokens are unique per run. Gate and arrival files stay in the workflow
+folder; they are a few bytes each.
 
 | Scenario | Workflow(s) | Checks |
 |---|---|---|
 | `nodes` | `ARB-canary-nodes` | script → transform → conditional → `parallel_group` (two branch tasks, `results` gather). Run once per branch (`path=left`, `path=right`): the right branch runs and the other does not, the script's output reaches the transform, both task results come back through `{{fan.byKey.<key>.result...}}`. |
 | `loop` | `ARB-canary-loop` | Back-edge loop: a script increments a counter, a conditional exits at 3. The body runs exactly 3 times and the workspace ledger has 3 lines. |
 | `spawn` | `ARB-canary-spawn`, `ARB-canary-spawn-child` | `spawn_workflow` in both modes with fully mapped `inputs` and no `model_profile`. The two children must be distinct UUIDs running `ARB-canary-spawn-child`. The awaited child's result is read through `{{spawn-wait.childOutput...}}`; both `inputSources` objects must equal `{"factor":"mapped","gate":"mapped","topic":"mapped"}` (so no LLM prepared inputs). The fire-and-forget child is gated: it must still be running when the parent has completed, then completes once released. |
-| `pause` | `ARB-canary-pause` | Two runs of `begin → slow (gated) → after → audit (gated) → finish`. Before each pause the runner waits for `begin` to succeed and the run to sit at `slow` for the arrive grace; afterwards `slow`'s own `arrived_at` (the server-clock second its script started) must be earlier than the paused instance's `updatedAt`, proving the pause caught the step mid-run. **Hold:** pause while `slow` is blocked, confirm `paused`, release `slow`, wait for it to succeed, then for the hold window confirm the run is still `paused` and `after` has not run (trace read after each state check), then resume. **Early resume:** pause, confirm `paused`, resume, confirm not paused, and only then release `slow`. In both runs `audit` is released after the settle time and must read the ledger `begin,slow,after,audit`; every node appears once in the trace. |
+| `pause` | `ARB-canary-pause` | Two runs of `begin → slow (gated) → after → audit (gated) → finish`. Each pause is sent only after `slow` itself reported arrival (`arrived/<token>`), so it lands while the step is in flight. **Hold:** pause while `slow` is blocked, confirm `paused`, release `slow`, wait for it to succeed, then for the hold window confirm the run is still `paused` and `after` has not run (trace read after each state check), then resume. **Early resume:** pause, confirm `paused`, resume, confirm not paused, and only then release `slow`. In both runs `audit` is released after the settle time and must read the ledger `begin,slow,after,audit`; every node appears once in the trace. |
 | `llm` (opt-in) | `ARB-canary-llm` | One `llm_call` on the given profile. Plain-text replies are stored as `{"response": "..."}`; the response must contain the token `CANARY-ACK-4729` the prompt asks for. The committed manifest holds the placeholder `CANARY_PROFILE`; the runner substitutes the alias before installing. |
-| `restart` (opt-in) | `ARB-canary-restart` | Same gated shape as `pause`. With `slow` blocked, the runner refuses unless its run is the only running instance, runs `--restart-cmd` (with the canary lock's descriptor closed), and checks the restart protocol below, then waits for `/api/v1/health`. Startup crash recovery marks running runs `failed` at their current node: the run must be `failed` with `failedNodeId` `slow`. The runner retries it, releases `slow` only after the retry (so its single success is the retried attempt), releases `audit` after the restart settle time (30s), and requires the ledger `begin,slow,after,audit` (an orphaned pre-restart step would add an entry). |
+| `restart` (opt-in) | `ARB-canary-restart` | Same gated shape as `pause`. Once `slow` reported arrival, the runner refuses unless its run is the only running instance, runs `--restart-cmd` (with the canary lock's descriptor closed), and checks the restart protocol below, then waits for `/api/v1/health`. Startup crash recovery marks running runs `failed` at their current node: the run must be `failed` with `failedNodeId` `slow`. The runner retries it, releases `slow` only after the retry (so its single success is the retried attempt), releases `audit` after the restart settle time (30s), and requires the ledger `begin,slow,after,audit` (an orphaned pre-restart step would add an entry). |
 
 **Restart protocol.** The server exposes no process identity, so the
 restart command must prove the restart: it prints `ARB_CANARY_OLD_PID=<pid>`
 (the server before) and `ARB_CANARY_NEW_PID=<pid>` (the server after) on
-stdout. The runner requires two different pids, the old one gone and the
-new one alive (`kill -0`), and the health endpoint answering. It must
-therefore run in the same pid namespace as the server, as a scratch-server
-harness does. Its stdout goes to a file, so a server it backgrounds does
+stdout. The runner ties both to the server serving `--base-url`: the URL
+must be loopback, the old pid must be the one `ss` showed listening on its
+port before the restart, the new pid the one listening after it. It also
+requires the old pid gone, the new one alive (`kill -0`) and the health
+endpoint answering. The runner must therefore run on the server's host, in
+its pid namespace, as a scratch-server harness does. Its stdout goes to a file, so a server it backgrounds does
 not hold the runner.
 
 Workflow scripts are POSIX `sh`, take the instance workspace as an argument,
@@ -132,7 +139,26 @@ and write only inside it.
 
 `make test-canary` shellchecks the runner and the workflow scripts and runs
 `tests/canary/run.bats`, which drives the runner against a stubbed `curl`
-serving fixture JSON. It needs no server.
+(and `ss`) serving fixture JSON. It needs no server.
+
+`make test-canary-integration` runs `tests/canary/integration.bats`: it
+builds `./cmd/arbitron`, starts a disposable server (temp home, database and
+master key, local auth, free loopback port), and runs the restart scenario
+with a restart command that SIGKILLs exactly that server process and starts
+a replacement on the same database and port. Needs go, `ss` and `setsid`.
+
+## Known failure: orphaned steps after a hard kill
+
+`make test-canary-integration` currently fails, and the failure is a real
+server gap, not a test fault. Crash recovery works (the run is `failed` at
+`slow`, retry completes it), but the `slow` script started by the killed
+server is not killed with it: script and agent subprocesses run in their own
+process group (`Setpgid`, no parent-death signal), and startup recovery does
+not reap them. The orphan keeps waiting on its gate and, once released,
+writes a second ledger entry (`begin,slow,slow,after,audit`): a side effect
+duplicated by the retry. A restart that kills the whole service (systemd
+control group, container stop) does not show this; a kill of the server
+process alone (for example by the OOM killer) does.
 
 ## TODO (not in this first set)
 
