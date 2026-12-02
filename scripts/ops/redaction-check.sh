@@ -189,14 +189,16 @@ merge_lines() {
 # Replacement refs would let a local object stand in for the one pushed.
 export GIT_NO_REPLACE_OBJECTS=1
 
-# object_lines <sha> <label>: a raw commit or tag object. Header lines
-# (author, committer, tagger, mergetag ...) become identity records, scanned
-# with their <address> removed (an author's own address is part of every
-# commit); the message becomes ordinary lines.
+# object_lines <sha> <label>: a raw commit or tag object. Its author,
+# committer and tagger lines become identity records, scanned with only their
+# trailing <address> removed (an author's own address is part of every
+# commit). Every other line, other headers (an embedded mergetag message
+# among them) and the message, is scanned in full.
 object_lines() {
   git cat-file -p "$1" > "$work/obj" 2>/dev/null || { echo "redaction-check: cannot read object" >&2; exit 2; }
   awk -v f="$2" 'h == 0 && $0 == "" { h = 1; next }
-    { printf "%s\t%s\t%d\t%s\n", (h ? "M" : "I"), f, NR, $0 }' "$work/obj" >> "$rec"
+    { id = (!h && $0 ~ /^(author|committer|tagger) .* <[^<>]*> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/)
+      printf "%s\t%s\t%d\t%s\n", (id ? "I" : "M"), f, NR, $0 }' "$work/obj" >> "$rec"
 }
 
 case "$mode" in
@@ -359,7 +361,7 @@ while (my $rec = <STDIN>) {
   my (undef, $w, $l, $t) = split /\t/, $rec, 4; $t //= "";
   # Identity lines are scanned without their <address>: it is the authors
   # own git identity, published with every commit they make.
-  $t =~ s/<[^<>]*>/<>/g if $kind eq "I";
+  $t =~ s/<[^<>]*>( [0-9]+ [+-][0-9]{4})$/<>$1/ if $kind eq "I";
   hit($w, $l, $_) for scan($t);
 }
 if ($n) { print "redaction-check: $n finding(s); nothing above may be published\n"; exit 1 }

@@ -559,3 +559,14 @@ ary.bin"
   run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
   [ "$status" -eq 0 ]
 }
+
+@test "a merged tag's message inside a merge commit is scanned in full" {
+  git_repo
+  cd "$R"
+  tree="$(git rev-parse main^{tree})"; parent="$(git rev-parse main)"
+  obj="$(printf 'tree %s\nparent %s\nauthor Owner <a@realmail.org> 1700000000 +0000\ncommitter Owner <a@realmail.org> 1700000000 +0000\nmergetag object %s\n type commit\n tag v1\n tagger Owner <a@realmail.org> 1700000000 +0000\n \n Release notes for <AcmeSecretProj>\n\nmerge v1\n' "$tree" "$parent" "$parent" | git hash-object -t commit -w --stdin)"
+  git update-ref refs/heads/work "$obj"
+  run "$SCRIPT" --published "$parent" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
