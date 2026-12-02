@@ -123,7 +123,8 @@ _w = open(f"{tmp}/widths.z", "rb").read().split(b"\0")
 width = {}
 for k in range(0, len(_w) - 2, 3):
     v = _w[k + 2]
-    d = v[1:] if v[:1] in (b"+", b"-") else v   # git parses a signed decimal
+    v = v.lstrip(b" \t\n\v\f\r")             # git parses with strtol:
+    d = v[1:] if v[:1] in (b"+", b"-") else v   # leading space, a sign
     n = int(d) if d.isdigit() else 0
     n = n if v[:1] != b"-" and n <= 2**31 - 1 else 0
     width[_w[k]] = n if n > 0 else 7

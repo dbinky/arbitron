@@ -582,6 +582,27 @@ x
   done
 }
 
+# --- review round 12
+
+@test "a host's global git attributes never set the marker width" {
+  mkdir -p "$T/xdg/git" "$T/home/.config/git"
+  printf '*.md conflict-marker-size=1000\n' | tee "$T/xdg/git/attributes" > "$T/home/.config/git/attributes"
+  commit_file "$WORK" docs/a.md '<<<<<<< HEAD
+>>>>>>> topic'
+  XDG_CONFIG_HOME="$T/xdg" HOME="$T/home" dc
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "a marker width with leading whitespace parses as strtol does" {
+  printf '*.md conflict-marker-size=\v+003\n' > "$WORK/.gitattributes"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm attrs
+  at_base
+  commit_file "$WORK" docs/a.md '<<< HEAD
+>>> topic'
+  dc
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

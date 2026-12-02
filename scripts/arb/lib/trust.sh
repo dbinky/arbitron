@@ -61,7 +61,7 @@ arb_evidence_lock() {
 
 tg() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
-    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotepath=off "$@"
+    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c core.quotepath=off "$@"
 }
 tgn() {
   GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
