@@ -105,8 +105,8 @@ GAP: <one sentence>
 done')"
   [ "$(j .halt)" = false ]
   hc "$(reply '```
-GAP: quoted
 ~~~
+GAP: quoted after a tilde line
 ```')"
   [ "$(j .halt)" = false ]
   hc "$(reply '~~~~
@@ -115,6 +115,34 @@ DECISION: quoted
 DECISION: real')"
   [ "$(j .halt)" = true ]
   [ "$(j '.decisions | tojson')" = '["real"]' ]
+}
+
+@test "inline code at the start of a line is not a fence (no backtick after a backtick opener)" {
+  hc "$(reply '```go``` is the language label.
+GAP: no producer
+```
+example
+```')"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps | tojson')" = '["no producer"]' ]
+  hc "$(reply '```go``` is the language label.
+```
+GAP: quoted example
+```')"
+  [ "$(j .halt)" = false ]
+}
+
+@test "a very long fence run is handled, not a crash" {
+  local run; run="$(printf '%*s' 100001 '' | tr ' ' '`')"
+  hc "$(reply "$run
+GAP: no producer")"
+  [ "$status" -eq 0 ]
+  [ "$(j .halt)" = true ]
+  hc "$(reply "\`\`\`
+GAP: quoted
+$run")"
+  [ "$status" -eq 0 ]
+  [ "$(j .halt)" = false ]
 }
 
 @test "an empty marker still halts" {
@@ -153,4 +181,8 @@ bad key'
   bad '' --from fixer
   bad '{}' --from fixer --bogus
   bad '{}' --from
+  bad '{"fixer":{"response":"GAP: x"}}' --from fixer --from other
+  printf '{"fixer":{"response":"x"}}\000' > "$T/nul.json"
+  run --separate-stderr bash -c 'sh "$1" --from fixer < "$2"' _ "$LIB/halt-check.sh" "$T/nul.json"
+  [ "$status" -eq 2 ] && [ -z "$output" ] || { echo "accepted a NUL"; return 1; }
 }
