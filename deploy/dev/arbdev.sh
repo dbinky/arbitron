@@ -62,6 +62,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # opened (same .inuse inode, compose.yaml present): a prune that won the race
 # between open and lock leaves an unlinked marker, and we stop rather than
 # run half-gone tooling. The next timer tick runs the current generation.
+# A copy running from inside a tooling generation must hold its marker; a
+# missing marker means the generation is being pruned, so fail closed.
+case "$(cd "$SCRIPT_DIR" && pwd -P)" in
+  */tooling.d/*)
+    [ -f "$SCRIPT_DIR/.inuse" ] || { echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75; } ;;
+esac
 if [ -f "$SCRIPT_DIR/.inuse" ]; then
   exec 8<"$SCRIPT_DIR/.inuse"; flock -s 8
   if [ ! -f "$SCRIPT_DIR/compose.yaml" ] ||
@@ -505,6 +511,12 @@ cmd_install_timer() {
   stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
   mkdir -p "$ROOT/tooling.d"
   new="$ROOT/tooling.d/$stamp"
+  # A plain tooling directory comes from an installer older than tooling
+  # generations; its timers read through that path, so it cannot be swapped
+  # safely while they run. Migrate it by hand (stop the timers, remove it).
+  if [ -e "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then
+    die "$ROOT/tooling is a plain directory from an older installer; stop the timers and remove it by hand, then rerun"
+  fi
   INSTALL_TMP="$(mktemp -d)" INSTALL_PARTIAL="$new.partial"
   trap 'rm -rf "$INSTALL_TMP" "$INSTALL_PARTIAL"' EXIT
   mkdir "$INSTALL_PARTIAL"
@@ -543,7 +555,6 @@ cmd_install_timer() {
   $SYSTEMCTL daemon-reload || die "daemon-reload failed; the tooling link still names the previous generation"
   $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer ||
     die "enabling the timers failed; the tooling link still names the previous generation"
-  if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; fi
   ln -sfn "tooling.d/$stamp" "$ROOT/.tooling.tmp"
   mv -T "$ROOT/.tooling.tmp" "$ROOT/tooling"
   # Prune older generations nobody is using; one still in use stays for the

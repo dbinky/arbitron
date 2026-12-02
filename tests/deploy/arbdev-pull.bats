@@ -607,18 +607,37 @@ refused() {
   [ ! -e "$ARB_DEV_ROOT/$t0" ]
 }
 
-@test "upgrade from a legacy install: a failed reload keeps the legacy path on the old tooling" {
+@test "install-timer refuses to replace a plain (non-symlink) tooling directory" {
   timer_env
   u="$ARB_DEV_SYSTEMD_DIR"; mkdir -p "$u" "$ARB_DEV_ROOT/tooling"
   printf '#!/bin/bash\necho legacy\n' > "$ARB_DEV_ROOT/tooling/arbdev.sh"; chmod +x "$ARB_DEV_ROOT/tooling/arbdev.sh"
   echo "legacy: true" > "$ARB_DEV_ROOT/tooling/compose.yaml"
   printf '[Service]\nExecStart="%s/tooling/arbdev.sh" pull\n' "$ARB_DEV_ROOT" > "$u/arbitron-dev-pull.service"
-  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n[ "$1" = daemon-reload ] && exit 1\nexit 0\n' > "$STUB_DIR/systemctl"
+  cp "$u/arbitron-dev-pull.service" "$BATS_TEST_TMPDIR/unit.before"
+  : > "$SYSTEMCTL_LOG"
   run "$SCRIPT" install-timer
   [ "$status" -ne 0 ]
-  ! grep -q '/tooling/arbdev.sh"' "$u/arbitron-dev-pull.service"        # the replacement unit was published
-  [ "$("$ARB_DEV_ROOT/tooling/arbdev.sh")" = legacy ]                   # legacy path still runs the old script
-  grep -qx "legacy: true" "$ARB_DEV_ROOT/tooling/compose.yaml"
+  [[ "$output" == *"by hand"* ]]
+  [ -d "$ARB_DEV_ROOT/tooling" ] && [ ! -L "$ARB_DEV_ROOT/tooling" ]
+  [ "$("$ARB_DEV_ROOT/tooling/arbdev.sh")" = legacy ]
+  cmp "$u/arbitron-dev-pull.service" "$BATS_TEST_TMPDIR/unit.before"
+  [ ! -s "$SYSTEMCTL_LOG" ]
+}
+
+@test "a failed reload still publishes units that name a complete new generation" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n[ "$1" = daemon-reload ] && exit 1\nexit 0\n' > "$STUB_DIR/systemctl"
+  sleep 1
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  x="$(sed -n 's/^ExecStart="\(.*\)" pull$/\1/p' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service")"
+  [ -n "$x" ]
+  [[ "$x" == "$ARB_DEV_ROOT/tooling.d/"*"/arbdev.sh" ]]
+  [ "$x" != "$ARB_DEV_ROOT/$t0/arbdev.sh" ]
+  [ -x "$x" ] && [ -f "$(dirname "$x")/compose.yaml" ]
+  [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
 }
 
 @test "install-timer never prunes a generation without an in-use marker (pre-lock installs)" {
@@ -636,6 +655,16 @@ refused() {
   "$SCRIPT" install-timer >/dev/null
   g="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
   rm "$g/compose.yaml"
+  run "$g/arbdev.sh" status
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"replaced"* ]]
+}
+
+@test "an invocation from a generation whose in-use marker is gone refuses" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  g="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
+  rm "$g/.inuse"
   run "$g/arbdev.sh" status
   [ "$status" -ne 0 ]
   [[ "$output" == *"replaced"* ]]
