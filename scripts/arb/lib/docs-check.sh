@@ -123,7 +123,9 @@ _w = open(f"{tmp}/widths.z", "rb").read().split(b"\0")
 width = {}
 for k in range(0, len(_w) - 2, 3):
     v = _w[k + 2]
-    width[_w[k]] = int(v) if v.isdigit() and 0 < int(v) <= 1000000 else 7
+    d = v[1:] if v[:1] in (b"+", b"-") else v   # git parses a signed decimal
+    n = int(v) if d.isdigit() and len(d) <= 7 else 0
+    width[_w[k]] = n if n > 0 else 7
 base, head = tree("base"), tree("head")
 bdirs, hdirs = dirs(base), dirs(head)
 
@@ -191,6 +193,9 @@ def exists(t, d, path, must_dir=False):
 # No nesting limit: markdown-it silently drops what lies past its limit, so it
 # is lifted and nesting too deep for the recursion limit is reported instead.
 md = MarkdownIt("commonmark", {"maxNesting": 10**9}).enable(["table", "strikethrough"])
+# The destination as written (entities and escapes decoded, nothing trimmed or
+# re-encoded): resolve() applies the browser's rules to it.
+md.normalizeLink = lambda url: url
 sys.setrecursionlimit(4000)
 SCHEME = re.compile(rb"^[A-Za-z][A-Za-z0-9+.-]*:")
 

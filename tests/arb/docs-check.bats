@@ -555,6 +555,27 @@ x
   [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
 }
 
+# --- review round 10
+
+@test "Unicode whitespace in a destination is kept, not trimmed" {
+  commit_file "$WORK" docs/guide.md '# G'
+  commit_file "$WORK" docs/a.md '[g](< guide.md>)'
+  dc
+  [ "$(rules)" = broken_link ] || { echo "$output | $stderr"; return 1; }
+  commit_file "$WORK" 'docs/ guide.md' '# NBSP'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "a signed base marker width (+3) is honoured" {
+  commit_file "$WORK" .gitattributes '*.md conflict-marker-size=+3'
+  at_base
+  commit_file "$WORK" docs/a.md '<<< HEAD
+>>> topic'
+  dc
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
