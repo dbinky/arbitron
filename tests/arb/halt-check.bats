@@ -145,6 +145,22 @@ $run")"
   [ "$(j .halt)" = false ]
 }
 
+@test "long whitespace runs inside a line cannot exhaust the matcher" {
+  local sp; sp="$(printf '%*s' 10000 '')"
+  hc "$(reply "GAP: x${sp}y")"
+  [ "$status" -eq 0 ]
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps[0] | length')" = 10002 ]
+  local run; run="$(printf '%*s' 100001 '' | tr ' ' '`')"
+  hc "$(reply "\`\`\`
+GAP: quoted
+${run}${sp}y
+DECISION: still inside")"
+  [ "$status" -eq 0 ]
+  [ "$(j .halt)" = true ]
+  [ "$(j '.decisions | tojson')" = '["still inside"]' ]
+}
+
 @test "an empty marker still halts" {
   hc "$(reply 'GAP:')"
   [ "$(j .halt)" = true ]
@@ -182,6 +198,7 @@ bad key'
   bad '{}' --from fixer --bogus
   bad '{}' --from
   bad '{"fixer":{"response":"GAP: x"}}' --from fixer --from other
+  bad '{"fixer":{"response":"GAP: x"}}' --from '' --from other
   printf '{"fixer":{"response":"x"}}\000' > "$T/nul.json"
   run --separate-stderr bash -c 'sh "$1" --from fixer < "$2"' _ "$LIB/halt-check.sh" "$T/nul.json"
   [ "$status" -eq 2 ] && [ -z "$output" ] || { echo "accepted a NUL"; return 1; }
