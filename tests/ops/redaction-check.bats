@@ -508,3 +508,54 @@ ary.bin"
   run "$SCRIPT" --history --published "$(git rev-parse feat~2)" --head feat
   [ "$status" -eq 1 ]
 }
+
+@test "a commit's author name is scanned; its address is not" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=owner@example.org -c user.name="AcmeSecretProj Bot" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "an ordinary author email is not a finding" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=someone@realmail.org -c user.name="Some One" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "replacement refs do not change what is scanned" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj"
+  bad="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "clean decoy"
+  git -C "$R" replace "$bad" HEAD
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head "$bad"
+  [ "$status" -eq 1 ]
+}
+
+@test "--object scans a tag's tagger and message" {
+  git_repo
+  git -C "$R" -c user.email=t@t -c user.name="AcmeSecretProj" tag -a v1 -m "fine" main
+  cd "$R"
+  run "$SCRIPT" --object "$(git rev-parse v1)"
+  [ "$status" -eq 1 ]
+  git -C "$R" -c user.email=a@realmail.org -c user.name="Owner" tag -a v2 -m "fine" main
+  run "$SCRIPT" --object "$(git rev-parse v2)"
+  [ "$status" -eq 0 ]
+}
+
+@test "a denylisted word inside an author's address is not a finding" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=me@acmesecretproj.com -c user.name="Owner" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 0 ]
+}

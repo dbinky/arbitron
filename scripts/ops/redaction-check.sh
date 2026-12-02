@@ -27,6 +27,8 @@
 #                        commit. For a ref whose destination base cannot be
 #                        trusted (a new branch); with no --published it
 #                        scans the whole history.
+#   --object <sha>       scan one raw commit or tag object: its headers
+#                        (author, committer, tagger) and its message
 #   --published <sha>    with --diff or --history, repeatable: skip commits reachable from
 #                        this commit, which the caller has verified is on
 #                        the public destination already (the pre-push hook
@@ -75,6 +77,7 @@ while [ $# -gt 0 ]; do
     --published) [ -n "${2:-}" ] || usage; published+=("$2"); shift 2 ;;
     --diff) mode="diff"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
     --history) mode="diff"; base=""; shift ;;
+    --object) mode="object"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
     --head) head="${2:-}"; [ -n "$head" ] || usage; shift 2 ;;
     --) shift; paths=("$@"); set -- ;;
     --files) mode="files"; shift; files=("$@"); set -- ;;
@@ -183,6 +186,19 @@ merge_lines() {
   done < "$work/names"
 }
 
+# Replacement refs would let a local object stand in for the one pushed.
+export GIT_NO_REPLACE_OBJECTS=1
+
+# object_lines <sha> <label>: a raw commit or tag object. Header lines
+# (author, committer, tagger, mergetag ...) become identity records, scanned
+# with their <address> removed (an author's own address is part of every
+# commit); the message becomes ordinary lines.
+object_lines() {
+  git cat-file -p "$1" > "$work/obj" 2>/dev/null || { echo "redaction-check: cannot read object" >&2; exit 2; }
+  awk -v f="$2" 'h == 0 && $0 == "" { h = 1; next }
+    { printf "%s\t%s\t%d\t%s\n", (h ? "M" : "I"), f, NR, $0 }' "$work/obj" >> "$rec"
+}
+
 case "$mode" in
   files)
     [ "${#files[@]}" -gt 0 ] || usage
@@ -197,6 +213,8 @@ case "$mode" in
   stdin)
     cat > "$work/stdin"
     awk -v f="$label" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/stdin" >> "$rec" ;;
+  object)
+    object_lines "$base" "object:${base:0:12}" ;;
   diff)
     [ "${#paths[@]}" -gt 0 ] || paths=("${BOOKS[@]}")
     git rev-parse -q --verify "$head^{commit}" >/dev/null || { echo "redaction-check: unknown head" >&2; exit 2; }
@@ -216,8 +234,7 @@ case "$mode" in
     while read -r sha; do
       c="${sha:0:12}"
       parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"
-      git log -1 --format=%B "$sha" > "$work/msg" || fail_git log
-      awk -v f="commit:$c" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/msg" >> "$rec"
+      object_lines "$sha" "commit:$c"
       if git rev-parse -q --verify "$sha^2" >/dev/null 2>&1; then
         merge_lines "$sha" "$c"
         continue
@@ -340,6 +357,9 @@ while (my $rec = <STDIN>) {
     next;
   }
   my (undef, $w, $l, $t) = split /\t/, $rec, 4; $t //= "";
+  # Identity lines are scanned without their <address>: it is the authors
+  # own git identity, published with every commit they make.
+  $t =~ s/<[^<>]*>/<>/g if $kind eq "I";
   hit($w, $l, $_) for scan($t);
 }
 if ($n) { print "redaction-check: $n finding(s); nothing above may be published\n"; exit 1 }

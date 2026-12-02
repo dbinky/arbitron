@@ -128,3 +128,10 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run bash -c "echo 'refs/tags/v9 $(git rev-parse v9) refs/tags/v9 $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
   [ "$status" -eq 0 ]
 }
+
+@test "the destination ref name is scanned" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git push -q "$BATS_TEST_TMPDIR/pub.git" books
+  run bash -c "echo 'refs/heads/books $(git rev-parse books) refs/heads/AcmeSecretProj-work $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -ne 0 ]
+}

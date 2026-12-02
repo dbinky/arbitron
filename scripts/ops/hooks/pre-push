@@ -7,6 +7,7 @@
 # remote branch it is the pushed history minus every commit the destination
 # reports it has (git ls-remote). Deletions pass.
 set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1   # scan the objects actually pushed
 CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/redaction-check.sh"
 ZERO=0000000000000000000000000000000000000000
 rc=0
@@ -25,8 +26,9 @@ while read -r _lref lsha _rref rsha; do
   # An annotated tag publishes its own message: scan each tag object in the
   # chain, then scan history from the commit it points to.
   obj="$lsha"
+  printf '%s\n' "$_rref" | "$CHECK" --require-denylist --stdin "ref" || rc=1
   while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
-    git cat-file tag "$obj" | "$CHECK" --require-denylist --stdin "tag:${obj:0:12}" || rc=1
+    "$CHECK" --require-denylist --object "$obj" || rc=1
     obj="$(git cat-file tag "$obj" | sed -n '1s/^object //p')"
   done
   if ! lsha="$(git rev-parse -q --verify "$obj^{commit}" 2>/dev/null)"; then
