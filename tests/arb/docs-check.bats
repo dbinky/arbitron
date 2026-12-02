@@ -657,17 +657,21 @@ x
   dc
   local h; h="$(git -C "$WORK" rev-parse HEAD)"
   [ -f "$T/trusted/evidence/run-0001/$h/docs.json" ]
-  # A checker that, when called, reports what a competing finalize would see.
+  # The real checker plans; the "check" call reports what a competing
+  # finalize would see at that moment.
+  local py; py="$(readlink -f "$T/bin/python3")"
   cat > "$T/stubs/python3" <<STUB
 #!/bin/sh
+case "\$3" in plan) exec "$py" "\$@" ;; esac
 if flock -n "$T/trusted/evidence/run-0001/.lock" true; then echo lock-free; else echo lock-held; fi >> "$T/judging.log"
 if [ -e "$T/trusted/evidence/run-0001/$h/docs.json" ]; then echo record-present; else echo record-gone; fi >> "$T/judging.log"
+echo "\$3" >> "$T/judging.log"
 exit 1
 STUB
   chmod +x "$T/stubs/python3"
   dc
   [ "$status" -eq 1 ]
-  [ "$(sort -u "$T/judging.log" | tr '\n' ' ')" = "lock-held record-gone " ]
+  [ "$(sort -u "$T/judging.log" | tr '\n' ' ')" = "check lock-held record-gone " ] || { cat "$T/judging.log"; return 1; }
 }
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

@@ -137,7 +137,7 @@ if [ "$DOCS" = true ]; then
   # only the net diff: a source change made and reverted is still published.
   tg log -z --format= --name-only --no-renames -m "$INIT_BASE..$H" -- > "$TMP/paths.z" 2>/dev/null ||
     refuse "cannot list the outgoing commits' paths"
-  if tr -d '\000' < "$TMP/paths.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+  if [ "$(tr -d '\000' < "$TMP/paths.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
     refuse "an outgoing commit touches a path holding a control character"
   fi
   { tr '\000' '\n' < "$TMP/paths.z"; cat "$TMP/paths.net"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u > "$TMP/paths"

@@ -41,7 +41,8 @@
 arb_names() {
   _out="$1"; shift
   tg diff -z --name-only "$@" > "$_out.z" || { ARB_ERR="cannot list changed paths"; return 1; }
-  if tr -d '\000' < "$_out.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+  # Counted byte-wise: a line-oriented grep never sees a newline in a name.
+  if [ "$(tr -d '\000' < "$_out.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
     ARB_ERR="a changed path holds a control character; rename it"; return 2
   fi
   tr '\000' '\n' < "$_out.z" > "$_out"

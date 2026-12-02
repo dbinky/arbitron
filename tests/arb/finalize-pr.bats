@@ -531,6 +531,15 @@ judged() {
   [[ "$stderr" == *"control character"* ]]
 }
 
+@test "a changed path holding a newline refuses (arb_names counts control bytes, not lines)" {
+  commit_file "$WORK" "$(printf 'docs/a\nb.md')" "hi"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"control character"* ]]
+}
+
 @test "the destination branch name is scanned before the push" {
   cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
   printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
@@ -580,8 +589,20 @@ docs_ev() {
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
   [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
   grep -q '^## Docs check' "$T/body.md"
-  ! grep -q '^## Gates' "$T/body.md"
+  if grep -q '^## Gates' "$T/body.md"; then echo "body has a Gates section"; return 1; fi
   grep -q -- "--diff refs/arb/target --head $HEAD_SHA" "$SCAN_LOG"
+}
+
+@test "--docs: a reverted path holding a newline cannot split into two in-scope names" {
+  docs_head
+  local nl; nl="$(printf 'guide.md\ndocs/payload.go')"
+  mkdir -p "$WORK/$(dirname "$nl")" 2>/dev/null || true
+  printf 'x\n' > "$WORK/$nl"; git -C "$WORK" add -A; git -C "$WORK" commit -qm add-nl
+  git -C "$WORK" rm -q -- "$nl"; git -C "$WORK" commit -qm rm-nl
+  commit_file "$WORK" docs/guide.md '# Guide, again'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  fin . --docs
+  refused
 }
 
 @test "--docs: refuses when any outgoing commit touched a path outside the docs scope, even if reverted" {
