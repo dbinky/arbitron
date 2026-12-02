@@ -31,7 +31,7 @@ books=0 other=0
 while IFS= read -r -d '' p; do
   [ -n "$p" ] || continue   # git log -z separates commits with empty entries
   case "$p" in
-    docs/state/*|docs/decision-requests/*|docs/decisions/*) books=$((books + 1)) ;;
+    docs/state|docs/state/*|docs/decision-requests|docs/decision-requests/*|docs/decisions|docs/decisions/*) books=$((books + 1)) ;;
     *) other=$((other + 1)) ;;
   esac
 done < "$names"

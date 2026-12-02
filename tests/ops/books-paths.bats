@@ -111,3 +111,11 @@ line.md"
   run "$SCRIPT" --commits main HEAD
   [ "$output" = "only" ]
 }
+
+@test "a file at a books root itself counts as a book change" {
+  rm -rf docs/decisions; echo x > docs/decisions; git add -A; c root-file
+  run "$SCRIPT" --commits main HEAD
+  [ "$output" = "only" ]
+  run "$SCRIPT" main HEAD
+  [ "$output" = "only" ]
+}
