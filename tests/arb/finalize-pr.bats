@@ -633,3 +633,14 @@ docs_ev() {
   fin . --docs
   refused
 }
+
+@test "--docs: a reverted source path with an invalid UTF-8 name is still out of scope, in a UTF-8 locale" {
+  docs_head
+  local bad; bad="$(printf 'src\377.go')"
+  printf 'x\n' > "$WORK/$bad"; git -C "$WORK" add -A; git -C "$WORK" commit -qm add-bad
+  git -C "$WORK" rm -q -- "$bad"; git -C "$WORK" commit -qm rm-bad
+  commit_file "$WORK" docs/guide.md '# Guide, again'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  LC_ALL=C.UTF-8 LANG=C.UTF-8 fin . --docs
+  refused
+}

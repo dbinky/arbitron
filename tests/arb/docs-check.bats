@@ -652,18 +652,23 @@ x
   [ ! -e "$T/trusted/evidence/run-0001/$h/docs.json" ]
 }
 
-@test "the check holds the run's evidence lock while it judges" {
+@test "while it judges, the check holds the run's evidence lock and the earlier record is gone" {
   commit_file "$WORK" docs/a.md '[b](b.md)'
-  mkdir -p "$T/trusted/evidence/run-0001"
-  exec 7>>"$T/trusted/evidence/run-0001/.lock"; flock 7
-  ARB_EVIDENCE_LOCK_WAIT=1 dc
-  exec 7>&-
-  [ "$status" -ne 0 ]
-  [ -z "$output" ]
-  [ -z "$(find "$T/trusted/evidence" -name docs.json)" ]
+  dc
+  local h; h="$(git -C "$WORK" rev-parse HEAD)"
+  [ -f "$T/trusted/evidence/run-0001/$h/docs.json" ]
+  # A checker that, when called, reports what a competing finalize would see.
+  cat > "$T/stubs/python3" <<STUB
+#!/bin/sh
+if flock -n "$T/trusted/evidence/run-0001/.lock" true; then echo lock-free; else echo lock-held; fi >> "$T/judging.log"
+if [ -e "$T/trusted/evidence/run-0001/$h/docs.json" ]; then echo record-present; else echo record-gone; fi >> "$T/judging.log"
+exit 1
+STUB
+  chmod +x "$T/stubs/python3"
+  dc
+  [ "$status" -eq 1 ]
+  [ "$(sort -u "$T/judging.log" | tr '\n' ' ')" = "lock-held record-gone " ]
 }
-
-# --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
   commit_file "$WORK" docs/a.md '[b](b.md)'

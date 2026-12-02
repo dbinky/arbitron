@@ -140,10 +140,11 @@ if [ "$DOCS" = true ]; then
   if tr -d '\000' < "$TMP/paths.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
     refuse "an outgoing commit touches a path holding a control character"
   fi
-  { tr '\000' '\n' < "$TMP/paths.z"; cat "$TMP/paths.net"; } | grep . | sort -u > "$TMP/paths"
-  OUTSIDE="$(grep -vE '^(docs/.+|[^/]+\.md)$' "$TMP/paths" || true)"
-  GITF="$(grep -E '(^|/)\.git[^/]*$' "$TMP/paths" || true)"
-  [ -z "$OUTSIDE$GITF" ] || refuse "not a docs-only change: $(printf '%s\n%s' "$OUTSIDE" "$GITF" | grep . | head -n 5 | tr '\n' ' ')"
+  { tr '\000' '\n' < "$TMP/paths.z"; cat "$TMP/paths.net"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u > "$TMP/paths"
+  # Byte-oriented throughout: a name that is not valid UTF-8 is still a line.
+  OUTSIDE="$(LC_ALL=C grep -avE '^(docs/.+|[^/]+\.md)$' "$TMP/paths" || true)"
+  GITF="$(LC_ALL=C grep -aE '(^|/)\.git[^/]*$' "$TMP/paths" || true)"
+  [ -z "$OUTSIDE$GITF" ] || refuse "not a docs-only change: $(printf '%s\n%s' "$OUTSIDE" "$GITF" | LC_ALL=C grep -a . | head -n 5 | tr '\n' ' ')"
   DPROB="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" '
     [ (if .head_sha != $h then "the docs check judged \(.head_sha // "no commit"), not \($h)" else empty end),
       (if .base_sha != $b then "the docs check base \(.base_sha // "none") is not the init base \($b)" else empty end),
