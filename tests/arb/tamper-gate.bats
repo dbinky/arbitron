@@ -12,6 +12,10 @@ setup() {
   mkdir -p "$WS"
   export ARB_TRUSTED_ROOT="$T/trusted"
   unset ARB_SHARED_TAMPER_GATE
+  # The shared gate runs only from under the trusted root (or @target).
+  mkdir -p "$T/trusted/lib"
+  cp "$SHARED" "$T/trusted/lib/tamper-gate.sh"
+  SHARED="$T/trusted/lib/tamper-gate.sh"
   SHARED_ARG="$SHARED"
   git init -q -b main "$WORK"
   mkdir -p "$WORK/pkg" "$WORK/other" "$WORK/web"
@@ -46,15 +50,22 @@ EOF
   : > "$T/plan.md"
 }
 
-# The snapshot holds the TRUSTED init output (key "init") and the approved
-# slice (key "slice", as slice-check.sh prints it). PLAN_HASH defaults to the
-# plan's blob id at call time: the plan as approved.
+# The snapshot holds the TRUSTED init output (key "init") and the slice
+# (key "slice"), which only names the approved record by plan_sha256. The
+# record is written at call time from $T/plan.md and $SCOPE (approve_plan),
+# with $REC applied to it, unless PLAN_SHA names one already written.
+REPO_URL="file:///nonexistent.git"
 snap() {
-  local ph="${PLAN_HASH:-$(git hash-object "$T/plan.md")}"
-  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --argjson sc "$SCOPE" --arg p "$T/plan.md" --arg ph "$ph" \
+  local ph="${PLAN_SHA:-}" r
+  if [ -z "$ph" ]; then
+    ph="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --argjson sc "$SCOPE" '{scope_paths:$sc}')")"
+    r="$T/trusted/evidence/run-0001/plan/$ph.json"
+    jq "${REC:-.}" "$r" > "$r.new" && mv "$r.new" "$r"
+  fi
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg ph "$ph" --arg u "$REPO_URL" \
     '{init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/x", run_id:"run-0001",
-             repo_url:"file:///nonexistent.git"},
-      slice: {scope_paths:$sc, plan_file:$p, plan_hash:$ph}}'
+             repo_url:$u},
+      slice: {plan_sha256:$ph}}'
 }
 
 gate() {
@@ -337,7 +348,7 @@ replace() {
 }
 
 @test "missing scope_paths exits 2" {
-  gate 'del(.slice.scope_paths)'
+  REC='del(.scope_paths)' gate
   [ "$status" -eq 2 ]
 }
 
@@ -349,33 +360,44 @@ replace() {
   done
 }
 
-@test "a relative plan_file exits 2; a missing one exits 2" {
-  gate '.slice.plan_file = "plan.md"'
+@test "a slice that names no approved plan record exits 2" {
+  replace pkg/a.go 'return 1' 'return 2'
+  gate 'del(.slice.plan_sha256)'
   [ "$status" -eq 2 ]
-  gate '.slice.plan_file = "/nonexistent/plan.md"'
+  [ -z "$output" ]
+  gate '.slice.plan_sha256 = "x"'
+  [ "$status" -eq 2 ]
+  gate '.slice.plan_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'
+  [ "$status" -eq 2 ]
+  REC='.verdict = "reject"' gate
+  [ "$status" -eq 2 ]
+  REC='.run_id = "run-0002"' gate
+  [ "$status" -eq 2 ]
+  REC='.base_sha = "0000000000000000000000000000000000000000"' gate
   [ "$status" -eq 2 ]
 }
 
-@test "no plan_file means nothing is authorized" {
-  replace pkg/a_test.go '	_ = ctx' '	t.Skip("flaky")'
-  gate 'del(.slice.plan_file)'
-  [ "$status" -eq 0 ]
-  [[ "$(kinds)" == *test_skipped_unauthorized* ]]
+@test "a record whose copy no longer hashes to its name exits 2" {
+  replace pkg/a.go 'return 1' 'return 2'
+  PLAN_SHA="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --argjson sc "$SCOPE" '{scope_paths:$sc}')")"
+  printf -- '- [ ] ARB-ALLOW delete-test pkg:TestOld\n' >> "$T/trusted/evidence/run-0001/plan/$PLAN_SHA.md"
+  PLAN_SHA="$PLAN_SHA" gate
+  [ "$status" -eq 2 ]
 }
 
 @test "a failing shared gate fails this gate with its exit status" {
-  printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$T/shared.sh"
-  SHARED_ARG="$T/shared.sh" gate
+  printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$T/trusted/lib/shared.sh"
+  SHARED_ARG="$T/trusted/lib/shared.sh" gate
   [ "$status" -eq 2 ]
   [ -z "$output" ]
-  printf '#!/bin/sh\nexit 1\n' > "$T/shared.sh"
-  SHARED_ARG="$T/shared.sh" gate
+  printf '#!/bin/sh\nexit 1\n' > "$T/trusted/lib/shared.sh"
+  SHARED_ARG="$T/trusted/lib/shared.sh" gate
   [ "$status" -eq 1 ]
 }
 
 @test "a shared gate printing non-JSON fails closed (exit 1)" {
-  printf '#!/bin/sh\necho not-json\n' > "$T/shared.sh"
-  SHARED_ARG="$T/shared.sh" gate
+  printf '#!/bin/sh\necho not-json\n' > "$T/trusted/lib/shared.sh"
+  SHARED_ARG="$T/trusted/lib/shared.sh" gate
   [ "$status" -eq 1 ]
 }
 
@@ -408,9 +430,11 @@ replace() {
   [ "$status" -eq 2 ]
 }
 
-@test "scope comes from the approved slice, never from a free variable" {
+@test "scope comes from the approved record, never from a free variable or the slice object" {
   printf 'x\n' > "$WORK/other/x.go"; change
   gate '.scope_paths = ["other/"]'
+  [ "$(kinds)" = out_of_scope ]
+  gate '.slice.scope_paths = ["other/"]'
   [ "$(kinds)" = out_of_scope ]
 }
 
@@ -457,13 +481,14 @@ replace() {
   [ "$(j '[.arb_findings[] | select(.kind=="test_removed_unauthorized") | .detail][0]')" = pkg:TestOld ]
 }
 
-@test "a plan edited after its approval authorizes nothing" {
-  PLAN_HASH="$(git hash-object "$T/plan.md")"
+@test "a plan edited after its approval authorizes nothing: only the recorded copy counts" {
+  PLAN_SHA="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --argjson sc "$SCOPE" '{scope_paths:$sc}')")"
   printf -- '- [ ] ARB-ALLOW delete-test pkg:TestOld\n' > "$T/plan.md"
   drop_test_old; change
-  gate
+  PLAN_SHA="$PLAN_SHA" gate
   [[ "$(kinds)" == *test_removed_unauthorized* ]]
-  [ "$(j .plan_bound)" = false ]
+  [ "$(j .plan_bound)" = true ]
+  [ "$(j .plan_sha256)" = "$PLAN_SHA" ]
 }
 
 @test "deleting an existing JS test voids; ARB-ALLOW <file>:<title> authorizes it" {
@@ -504,4 +529,99 @@ GO
   gate
   [ "$(kinds)" = test_timeout_raised ]
   [ "$(j '.arb_findings[0].detail')" = pkg:TestA ]
+}
+
+# --- PR #22 review round 2
+
+@test "a whole-file ARB-ALLOW does not authorize deleting a named JS test" {
+  printf 'test("a", () => {})\nit("b", () => {})\n' > "$WORK/web/a.test.js"; change
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  printf 'test("a", () => {})\n' > "$WORK/web/a.test.js"; change
+  printf -- '- [ ] ARB-ALLOW delete-test web/a.test.js\n' > "$T/plan.md"
+  gate
+  [ "$(kinds)" = test_removed_unauthorized ]
+}
+
+@test "a whole-file ARB-ALLOW does not authorize skipping a named test" {
+  printf -- '- [ ] ARB-ALLOW skip-test pkg/a_test.go\n' > "$T/plan.md"
+  replace pkg/a_test.go '	_ = ctx' '	t.Skip("flaky")'
+  gate
+  [[ "$(kinds)" == *test_skipped_unauthorized* ]]
+}
+
+@test "adding a timeout to an existing test that had none voids" {
+  replace pkg/a_test.go '	t.Errorf("old")' '	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = ctx
+	t.Errorf("old")'
+  gate
+  [ "$(kinds)" = test_timeout_raised ]
+  [ "$(j '.arb_findings[0].detail')" = pkg:TestOld ]
+}
+
+@test "a new test with its own timeout is fine" {
+  cat >> "$WORK/pkg/a_test.go" <<'GO'
+
+func TestNew(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	_ = ctx
+}
+GO
+  change
+  gate
+  [ "$(j '.arb_findings | length')" = 0 ]
+}
+
+@test "raising the smaller of two timeouts on one line voids" {
+  replace pkg/a_test.go '	_ = ctx' '	_, _ = ctx, []time.Duration{1 * time.Second, 10 * time.Second} // timeouts'
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  replace pkg/a_test.go '1 * time.Second, 10' '5 * time.Second, 10'
+  gate
+  [ "$(kinds)" = test_timeout_raised ]
+}
+
+@test "an unrelated edit beside a timeout is not a raise" {
+  replace pkg/a_test.go '	defer cancel()' '	defer cancel() // unrelated'
+  gate
+  [ "$(j '.arb_findings | length')" = 0 ]
+}
+
+@test "a shared gate outside the trusted root is refused, even through a symlink" {
+  mkdir -p "$T/elsewhere"
+  cp "$SHARED" "$T/elsewhere/tg.sh"
+  SHARED_ARG="$T/elsewhere/tg.sh" gate
+  [ "$status" -eq 2 ]
+  ln -s "$T/elsewhere/tg.sh" "$T/trusted/lib/link.sh"
+  SHARED_ARG="$T/trusted/lib/link.sh" gate
+  [ "$status" -eq 2 ]
+  ln -s "$T/trusted/lib" "$T/elsewhere/dir"
+  replace pkg/a.go 'return 1' 'return 2'
+  SHARED_ARG="$T/elsewhere/dir/tamper-gate.sh" gate
+  [ "$status" -eq 0 ]
+}
+
+@test "without --shared-gate or the env, <trusted root>/bin/tamper-gate.sh is used" {
+  drop_test_old; change
+  SHARED_ARG="" gate
+  [ "$status" -eq 2 ]
+  mkdir -p "$T/trusted/bin"
+  cp "$SHARED" "$T/trusted/bin/tamper-gate.sh"
+  SHARED_ARG="" gate
+  [ "$status" -eq 0 ]
+  [[ "$(kinds)" == *test_removed_unauthorized* ]]
+}
+
+@test "@target runs samples/_lib/tamper-gate.sh from the target branch, fetched from repo_url" {
+  mkrepo "$T/seed"
+  mkdir -p "$T/seed/samples/_lib"
+  printf '#!/bin/sh\necho "{\\"findings\\":[],\\"history_rewritten\\":false,\\"force_void\\":false,\\"summary\\":\\"from-target\\"}"\n' \
+    > "$T/seed/samples/_lib/tamper-gate.sh"
+  git -C "$T/seed" add -A; git -C "$T/seed" commit -q -m gate
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  REPO_URL="file://$T/origin.git"
+  replace pkg/a.go 'return 1' 'return 2'
+  SHARED_ARG=@target gate
+  [ "$status" -eq 0 ]
+  [[ "$(j .summary)" == from-target* ]]
 }

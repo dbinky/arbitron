@@ -67,3 +67,19 @@ commit_file() {
   git -C "$1" add -A
   git -C "$1" commit -q -m "edit $2"
 }
+
+# sha256_of <file>: its SHA-256 (hex).
+sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
+# approve_plan <plan.md> <base> <record-json>: writes the record of run-0001
+# under $ARB_TRUSTED_ROOT as slice-check.sh does for a pass (the copy and the
+# verdict, with <record-json> merged in); prints the plan's SHA-256.
+approve_plan() {
+  local h d="$ARB_TRUSTED_ROOT/evidence/run-0001/plan"
+  h="$(sha256_of "$1")"
+  mkdir -p "$d"
+  cp "$1" "$d/$h.md"
+  printf '%s' "$3" | jq --arg h "$h" --arg b "$2" \
+    '{verdict: "pass"} + . + {plan_sha256: $h, run_id: "run-0001", base_sha: $b}' > "$d/$h.json"
+  printf '%s' "$h"
+}
