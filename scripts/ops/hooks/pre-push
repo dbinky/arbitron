@@ -19,7 +19,11 @@ pub=()
 # Ask by the remote's name ($1), so URL rewriting (insteadOf) applies once,
 # exactly as for the push; $2 is the already-rewritten URL and a second
 # lookup of it could be rewritten again to another repository.
-if tips="$(git ls-remote --heads --tags "$1" 2>/dev/null)"; then
+# The lookup is used only when the URL it will query (after rewriting) is
+# the URL this push goes to; a remote with a different pushurl or
+# pushInsteadOf skips nothing.
+if [ "$(git ls-remote --get-url "$1" 2>/dev/null)" = "${2:-}" ] &&
+   tips="$(git ls-remote --heads --tags "$1" 2>/dev/null)"; then
   while read -r sha _ref; do
     if git cat-file -e "$sha^{commit}" 2>/dev/null; then pub+=(--published "$sha"); fi
   done <<< "$tips"

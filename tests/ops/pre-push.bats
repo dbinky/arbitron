@@ -152,3 +152,17 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub 'mid:'"
   [ "$status" -ne 0 ]
 }
+
+@test "a remote whose push URL differs from its fetch URL skips nothing" {
+  git init -q --bare "$BATS_TEST_TMPDIR/fetch.git"
+  git init -q --bare "$BATS_TEST_TMPDIR/push.git"
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, only on fetch"
+  git push -q "$BATS_TEST_TMPDIR/fetch.git" old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  git remote add pub "$BATS_TEST_TMPDIR/fetch.git"
+  git remote set-url --push pub "$BATS_TEST_TMPDIR/push.git"
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/push.git'"
+  [ "$status" -ne 0 ]
+}
