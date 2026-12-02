@@ -715,3 +715,15 @@ refused() {
   [ -n "$a" ] && [ "$a" = "$b" ]
   [[ "$a" == "$(getent passwd "$(id -u)" | cut -d: -f6)/"* ]]
 }
+
+@test "a timer command refuses while the two units name different generations" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  g="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
+  sed -i 's|tooling.d/[^/]*/arbdev.sh|tooling.d/older/arbdev.sh|' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-canary.service"
+  : > "$DOCKER_LOG"
+  run "$g/arbdev.sh" pull
+  [ "$status" -eq 75 ]
+  [[ "$output" == *"install-timer"* ]]
+  [ ! -s "$DOCKER_LOG" ]
+}

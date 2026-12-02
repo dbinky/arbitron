@@ -604,6 +604,22 @@ cmd_status() {
   if curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; then echo "health:  ok"; else echo "health:  DOWN"; fi
 }
 
+# units_paired: a pull or canary run from an installed generation does work
+# only when both timer services name that same generation. install-timer
+# writes the two service files one after the other; if it is interrupted
+# between them, both timers stand idle until it is rerun, never running
+# from different generations (whose locks or rules may differ).
+units_paired() {
+  case "$(cd "$SCRIPT_DIR" && pwd -P)" in */tooling.d/*) ;; *) return 0 ;; esac
+  local me n
+  me="$ROOT/tooling.d/$(basename "$SCRIPT_DIR")/arbdev.sh"
+  for n in arbitron-dev-pull.service arbitron-dev-canary.service; do
+    grep -qF "ExecStart=$(sd_quote "$me") " "$SYSTEMD_DIR/$n" 2>/dev/null || {
+      echo "arbdev: the timer units do not both name this tooling generation; rerun arbdev.sh install-timer" >&2
+      exit 75; }
+  done
+}
+
 main() {
   local cmd="${1:-}"; shift || true
   case "$cmd" in
@@ -613,8 +629,8 @@ main() {
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
     lock-path) printf '%s\n' "$CONTAINER_LOCK" ;;
-    pull) cmd_pull ;;
-    canary) cmd_canary ;;
+    pull) units_paired; cmd_pull ;;
+    canary) units_paired; cmd_canary ;;
     install-timer) with_lock cmd_install_timer ;;
     maintenance) cmd_maintenance "$@" ;;
     logs) compose logs -f arbitron ;;
