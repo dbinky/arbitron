@@ -22,6 +22,16 @@ if tips="$(git ls-remote --heads --tags "${2:-$1}" 2>/dev/null)"; then
 fi
 while read -r _lref lsha _rref rsha; do
   [ "$lsha" = "$ZERO" ] && continue
+  # An annotated tag publishes its own message: scan each tag object in the
+  # chain, then scan history from the commit it points to.
+  obj="$lsha"
+  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
+    git cat-file tag "$obj" | "$CHECK" --require-denylist --stdin "tag:${obj:0:12}" || rc=1
+    obj="$(git cat-file tag "$obj" | sed -n '1s/^object //p')"
+  done
+  if ! lsha="$(git rev-parse -q --verify "$obj^{commit}" 2>/dev/null)"; then
+    echo "pre-push: ${obj:0:12} is not a commit; refusing" >&2; rc=1; continue
+  fi
   if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
     # An update: the destination has rsha, so start there.
     "$CHECK" --require-denylist "${pub[@]}" --diff "$rsha" --head "$lsha" || rc=1

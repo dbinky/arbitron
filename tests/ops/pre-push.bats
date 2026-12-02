@@ -111,3 +111,20 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/missing.git'"
   [ "$status" -ne 0 ]
 }
+
+@test "a new annotated tag's own message is scanned even when its commit is public" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git push -q "$BATS_TEST_TMPDIR/pub.git" books
+  git -c user.email=t@t -c user.name=t tag -a v9 -m "release for AcmeSecretProj" books
+  run bash -c "echo 'refs/tags/v9 $(git rev-parse v9) refs/tags/v9 $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "a clean annotated tag on a public commit may be pushed" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git push -q "$BATS_TEST_TMPDIR/pub.git" books
+  git -c user.email=t@t -c user.name=t tag -a v9 -m "release" books
+  run bash -c "echo 'refs/tags/v9 $(git rev-parse v9) refs/tags/v9 $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -eq 0 ]
+}
