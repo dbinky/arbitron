@@ -456,6 +456,7 @@ at_base() { git -C "$WORK" push -q origin arb/doc-x:main; BASE="$(git -C "$WORK"
   git -C "$WORK" commit -qam cr
   dc
   [ "$(rules)" = format ]
+  [ "$(j '[.reasons[] | select(.detail == "conflict marker") | .line] | join(",")')" = 2,4 ]
 }
 
 # --- review round 6
@@ -534,6 +535,11 @@ x
 >>> topic'
   dc
   [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+  commit_file "$WORK" .gitattributes '*.md conflict-marker-size=1000'
+  at_base
+  commit_file "$WORK" docs/a.md '>>>>>>> a seven-level quote, fine at width 1000'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
 }
 
 @test "an empty segment left before a terminal .. is kept" {

@@ -123,7 +123,7 @@ _w = open(f"{tmp}/widths.z", "rb").read().split(b"\0")
 width = {}
 for k in range(0, len(_w) - 2, 3):
     v = _w[k + 2]
-    width[_w[k]] = int(v) if v.isdigit() and 0 < int(v) < 1000 else 7
+    width[_w[k]] = int(v) if v.isdigit() and 0 < int(v) <= 1000000 else 7
 base, head = tree("base"), tree("head")
 bdirs, hdirs = dirs(base), dirs(head)
 
@@ -262,7 +262,9 @@ def resolve(frm, href):
         return None, False, False
     if len(h) > MAXLINK:
         return None, False, True
-    # RFC 3986 dot-segment removal on the raw (still encoded) segments, empty
+    # Dot-segment removal on the raw (still encoded) segments as browsers do
+    # it (WHATWG: %2e counts as a dot, so the rendered link opens what this
+    # checks), empty
     # ones kept; only then is each remaining segment decoded and mapped to a
     # git path component. A decoded slash inside a segment names nothing.
     out = [] if h.startswith(b"/") else [(c, False) for c in frm.split(b"/")[:-1]]
