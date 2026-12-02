@@ -64,11 +64,11 @@ func labForName(id string) string {
 }
 
 // ClassifyFamily returns the vendor lab of model on routeProvider ("" for a
-// no-connection/sample input). It strips at most one routing or vendor prefix,
-// rejects a vendor prefix that contradicts the id, and resolves opaque aliases
-// only through reviewedAliasVendors.
+// no-connection/sample input). It trims surrounding whitespace, strips at most
+// one routing or vendor prefix, rejects a vendor prefix that contradicts the
+// id, and resolves opaque aliases only through reviewedAliasVendors.
 func ClassifyFamily(routeProvider, model string) Family {
-	m := strings.ToLower(model)
+	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" || strings.HasPrefix(m, "(") || !strings.ContainsFunc(m, func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r)
 	}) {
