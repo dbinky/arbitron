@@ -15,6 +15,11 @@ setup() {
   cat > "$STUB_DIR/docker" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$DOCKER_LOG"
+# `inspect` reports the container's builds mount: $STUB_MOUNT when set (one
+# value, or a file of values consumed per call), else this root's builds.
+case "$*" in inspect*)
+  if [ -f "${STUB_MOUNT:-/nonexistent}" ]; then head -1 "$STUB_MOUNT"; sed -i 1d "$STUB_MOUNT"
+  else echo "${STUB_MOUNT:-$ARB_DEV_ROOT/builds}"; fi; exit 0 ;; esac
 case " $* " in
   *" up "*|*" restart "*) if [ -e "$DOCKER_FAIL" ]; then rm -f "$DOCKER_FAIL"; exit 1; fi ;;
   *" ps -q "*) [ -e "$DOCKER_PS_FAIL" ] && exit 1; [ -e "$DOCKER_PS_ID" ] && cat "$DOCKER_PS_ID" ;;

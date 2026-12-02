@@ -225,6 +225,16 @@ deactivate_if() {
   if [ -f "$a" ] && [ "$(jq -r .sha "$a" 2>/dev/null)" = "$1" ]; then rm -f "$a"; fi
 }
 
+# bound_here: the running container's builds mount is this root's builds/.
+# A container started from another ARB_DEV_ROOT keeps its own mounts across
+# a restart, so it would keep serving that root's build.
+bound_here() {
+  local src want
+  src="$("$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/arbitron/builds"}}{{.Source}}{{end}}{{end}}' arbitron-dev 2>/dev/null)" || return 1
+  want="$ROOT/builds"
+  [ -n "$src" ] && { [ "$src" = "$want" ] || [ "$src" = "$(cd "$want" && pwd -P)" ]; }
+}
+
 # do_deploy <sha|ref>: builds/current names what the container runs. The
 # activation record (builds/active.json) is removed before the restart and
 # written, naming the exact build, only once it answers its health check; so a
@@ -245,11 +255,14 @@ do_deploy() {
   local ids
   ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing restarted or activated"
   relink current "$sha"
-  if [ -n "$ids" ]; then
+  if [ -z "$ids" ]; then
+    compose up -d arbitron
+  elif bound_here; then
     compose restart arbitron
   else
-    compose up -d arbitron
+    compose up -d --force-recreate arbitron
   fi
+  bound_here || die "the running container serves builds from another root, not this root ($ROOT); nothing activated"
   if ! wait_healthy; then
     printf '%s %s UNHEALTHY (previous %s)\n' "$(now)" "$sha" "$prev" >> "$ROOT/builds/deployed.log"
     die "$sha did not become healthy within ${HEALTH_TIMEOUT}s (see: arbdev.sh logs)"
