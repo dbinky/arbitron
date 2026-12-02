@@ -662,11 +662,12 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   touch_go
   gates
   mkdir -p "$T/sem"
-  flock "$T/sem/slot.1" sleep 3 &
+  flock "$T/sem/slot.1" sleep 30 3>&- >/dev/null 2>&1 &
   sleep 0.5
   ARB_TEST_SEM_LIMIT=2 gates
   kill "$!" 2>/dev/null || true
-  [ "$(j '.semaphore.wait_seconds.go')" = 0 ]
+  # Whole-second clocks: a crossed second reads 1; waiting for slot 1 takes 30.
+  [ "$(j '.semaphore.wait_seconds.go')" -le 1 ]
 }
 
 @test "semaphore: the limit may come from stdin" {

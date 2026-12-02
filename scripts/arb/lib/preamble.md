@@ -71,12 +71,16 @@ use it only when no step of your task can move.
   a test timeout unless the approved plan has a step of exactly this form:
   `- [ ] ARB-ALLOW <delete-test|skip-test|raise-timeout> <key>`, where the key
   is `<dir>:<TestName>` for Go, `<file>:<title>` for a JS/TS or bats test, and
-  otherwise the file. Any of these without that step voids the pass. Prose
-  that names a test authorizes nothing.
-- The approved plan is frozen: editing it after slice-check passed it
-  withdraws every authorization in it.
+  the file only for a change outside any test (a file never stands in for a
+  named test). Any of these without that step voids the pass. Prose that
+  names a test authorizes nothing.
+- The approved plan is frozen: only the copy slice-check recorded when it
+  passed the plan counts. Editing the plan file afterwards changes nothing;
+  a new revision needs a new slice-check pass.
 - A slice names `root_test: <package dir>:<TestName>` and one `entry_point`;
-  the root test must pass in that package and call the entry point directly.
+  the root test must be named in a step of a task, pass in that package and
+  call the entry point directly, in code (mentions in comments or strings do
+  not count). Outside the entry point's package, call it as `pkg.Name`.
 - Never edit the test baseline (`.arbitron/baselines/`). Only `ARB-baseline`
   records baselines.
 - A failure that also fails on the baseline is not yours to fix in this task;

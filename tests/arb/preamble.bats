@@ -83,3 +83,9 @@ has() { grep -qF -- "$1" "$P"; }
   grep -qF 'entry_point' "$P"
   grep -qi 'approved plan' "$P"
 }
+
+@test "says a file key covers only a change outside any test, and edits after approval count for nothing (round 2)" {
+  grep -qF 'outside any test' "$P"
+  grep -qF 'the copy slice-check recorded' "$P"
+  grep -qiF 'comments' "$P"
+}
