@@ -1291,3 +1291,12 @@ esac'
   [ "$(jq -r '[.doer_family, .judge_family] | join(" ")' "$(evidence)/judge.json")" = "openai anthropic" ]
   [ "$(jq -r .findings_sha256 "$(evidence)/judge.json")" = "$(sha256_of "$(evidence)/tamper/findings.json")" ]
 }
+
+@test "record-judge: a judge of the doer family records void, whatever it ruled" {
+  printf 'require x v1\n' >> "$WORK/go.mod"; change
+  gates
+  id="$(jq -r '[.findings[] | select(.judgeable)][0].id' "$(evidence)/tamper/findings.json")"
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: true}]}" --record-judge --judge-key judge --doer-family OpenAI --judge-family " openai "
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .verdict "$(evidence)/judge.json")" = void ]
+}

@@ -249,10 +249,12 @@ if [ "$MODE" = judge ]; then
   RULINGS="$(arb_getpath "$IN" "$JUDGE_KEY" | jq -c 'if type == "object" and (.rulings | type) == "array" then .rulings else null end')"
   jq -n --arg h "$H" --argjson r "$RULINGS" --slurpfile F "$EV/tamper/findings.json" \
      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg fs "$FSHA" --arg df "$DOER_FAM" --arg jf "$JUDGE_FAM" '
+    def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
     ($F[0].findings // [] | map(select(.judgeable) | .id)) as $need
     | ($r // []) as $rs
     | { sha: $h, recorded_at: $at,
         verdict: (if $r != null and ($F[0].force_void | not)
+                     and ($df | fam) != "" and ($df | fam) != ($jf | fam)
                      and all($need[]; . as $id | any($rs[]; (.id == $id) and (.legitimate == true)))
                   then "pass" else "void" end),
         judgeable: $need, rulings: $rs, findings_sha256: $fs,
@@ -935,7 +937,7 @@ if want layering; then
   else
     fresh "$H" "$SNAP"
     set +e
-    run_in "$SNAP" "$SNAP" go list -e -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./domain/... > "$TMP/deps" 2> "$LOGS/go-list.log"
+    run_in "$SNAP" "$SNAP" go list -e -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./domain/... > "$TMP/go-deps" 2> "$LOGS/go-list.log"
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -946,7 +948,7 @@ if want layering; then
           for (i = 2; i <= NF; i++)
             if ($i == m "/adapter" || index($i, m "/adapter/") == 1 || $i == m "/cmd" || index($i, m "/cmd/") == 1)
               print $1 " -> " $i
-        }' "$TMP/deps" > "$TMP/layer.bad"
+        }' "$TMP/go-deps" > "$TMP/layer.bad"
       if [ -s "$TMP/layer.bad" ]; then
         set_gate layering fail "domain depends on adapter/ or cmd/: $(head -n 10 "$TMP/layer.bad" | tr '\n' ';')"
       else

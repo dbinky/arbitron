@@ -362,10 +362,10 @@ judged() {
   grep -q -- '--require-denylist --stdin pr-text' "$SCAN_LOG"
 }
 
-@test "the outgoing commits are scanned in --diff mode against the fetched target" {
+@test "the whole outgoing change is scanned in --diff mode against the fetched target" {
   fin
   [ "$status" -eq 0 ]
-  grep -qx -- "--require-denylist --diff refs/arb/target --head $HEAD_SHA" "$SCAN_LOG"
+  grep -qx -- "--require-denylist --diff refs/arb/target --head $HEAD_SHA -- ." "$SCAN_LOG"
 }
 
 @test "a title or body the redaction check flags refuses: nothing pushed, no gh call" {
@@ -500,3 +500,24 @@ judged() {
   refused
 }
 
+
+@test "the installed scanner reads the whole outgoing change, not only the books" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  commit_file "$WORK" notes/build.txt "the runner is ci.internal"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"outgoing commits"* ]]
+}
+
+@test "the installed scanner passes a clean code change" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  commit_file "$WORK" notes/build.txt "nothing private"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  [ "$status" -eq 0 ]
+}

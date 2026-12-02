@@ -205,6 +205,8 @@ fi
 
 # Everything published is scanned by the redaction check installed under the
 # trusted root: the branch's and the target's copies are not trusted code.
+# The scan covers the whole outgoing change (pathspec "."), not only the
+# books: an ARB branch publishes code too.
 # Fails closed when it is missing, the denylist is missing, or the scan errors.
 [ -f "$TR/bin/redaction-check.sh" ] && [ ! -L "$TR/bin/redaction-check.sh" ] ||
   refuse "no redaction check at $TR/bin/redaction-check.sh (install it with install-lib.sh)"
@@ -214,7 +216,7 @@ if ! bash "$TMP/redaction-check.sh" --require-denylist --stdin pr-text < "$TMP/p
   refuse "the redaction check flagged (or could not scan) the PR title or body"
 fi
 if ! (cd "$TREPO" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-      bash "$TMP/redaction-check.sh" --require-denylist --diff refs/arb/target --head "$H") 1>&2; then
+      bash "$TMP/redaction-check.sh" --require-denylist --diff refs/arb/target --head "$H" -- .) 1>&2; then
   refuse "the redaction check flagged (or could not scan) the outgoing commits"
 fi
 
