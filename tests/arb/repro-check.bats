@@ -296,3 +296,21 @@ func TestBug2(t *testing.T) {}"
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
 }
+
+# --- PR #32 review round 3
+
+# failing_git <subcommand>: git fails that subcommand; everything else is real.
+failing_git() {
+  local real; real="$(readlink -f "$T/bin/git")"
+  stub git 'for a in "$@"; do [ "$a" = '"$1"' ] && { echo "fatal: simulated" >&2; exit 128; }; done; exec '"$real"' "$@"'
+}
+
+@test "refused: a work tree that cannot be inspected is not treated as clean" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  ev
+  failing_git diff-files
+  red
+  [ "$status" -eq 3 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot inspect"* ]]
+}
