@@ -13,9 +13,10 @@
 #   quote, another bullet, bold) is not the start of a line. Fences do not
 #   hide a marker: the preamble forbids writing one at the start of a line,
 #   quoted or not, unless it is meant, so a quoted marker halts (a human looks)
-#   rather than a real one ever being missed. CRLF is accepted.
-#   reply is false when the node has no text reply: absent, or an object the
-#   engine parsed. The engine parses a reply that begins with a fenced JSON
+#   rather than a real one ever being missed. LF, CRLF and a lone CR all end
+#   a line.
+#   reply is false when the node has no text reply: absent, empty, or an
+#   object the engine parsed. The engine parses a reply that begins with a fenced JSON
 #   block and DROPS any text after the closing fence, a GAP: line included,
 #   so that fails closed: halt, with one gap saying why. Doer prompts never
 #   ask for JSON.
@@ -54,11 +55,11 @@ printf '%s' "$IN" | jq -c --arg from "$FROM" '
       elif startswith("DECISION:") then {k: "DECISION", t: (.[9:] | strip)}
       else empty end;
   .[$from] as $n
-  | if ($n | type) != "object" or ($n.response | type) != "string"
+  | if ($n | type) != "object" or ($n.response | type) != "string" or $n.response == ""
     then {halt: true, gaps: ["the doer node has no text reply to check for GAP: or DECISION: lines"],
           decisions: [], reply: false}
     else
-      [$n.response | split("\n")[] | rtrimstr("\r") | marker] as $m
+      [$n.response | split("\r\n") | join("\n") | split("\r") | join("\n") | split("\n")[] | marker] as $m
       | {halt: (($m | length) > 0),
          gaps: [$m[] | select(.k == "GAP") | .t],
          decisions: [$m[] | select(.k == "DECISION") | .t],

@@ -113,13 +113,19 @@ GAP: after a long fence-like line")"
 @test "a node with no text reply halts (fails closed), and says so" {
   # The engine parses a reply that begins with a fenced JSON block and drops
   # any text after the closing fence, a GAP: line included.
-  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"status":"partial"}}' '{"workspace":"/w","fixer":"GAP: x"}' '{"workspace":"/w","fixer":{"response":7}}'; do
+  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"status":"partial"}}' '{"workspace":"/w","fixer":"GAP: x"}' '{"workspace":"/w","fixer":{"response":7}}' '{"workspace":"/w","fixer":{"response":""}}'; do
     hc "$s"
     [ "$status" -eq 0 ]
     [ "$(j .halt)" = true ] || { echo "no halt for: $s"; return 1; }
     [ "$(j .reply)" = false ]
     [ "$(j '.gaps | tojson')" = '["the doer node has no text reply to check for GAP: or DECISION: lines"]' ]
   done
+}
+
+@test "a lone CR ends a line too" {
+  hc "$(reply "$(printf 'Partly done.\rGAP: the contract is missing.')")"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps[0]')" = "the contract is missing." ]
 }
 
 @test "marker text is trimmed of spaces and tabs at both ends only" {
