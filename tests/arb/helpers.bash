@@ -27,7 +27,7 @@ isolate_path() {
   for c in sh bash dash env cat sed awk gawk mawk grep tr date mkdir rm rmdir mktemp dirname basename \
            sort uniq wc head tail cut git jq find diff cp mv ls touch chmod comm tee xargs \
            sleep printf test expr od flock readlink realpath stat cmp ln true false id kill ps \
-           uname nproc; do
+           uname nproc seq; do
     p="$(command -v "$c" 2>/dev/null)" || continue
     case "$p" in /*) ln -sf "$p" "$T/bin/$c" ;; esac
   done
