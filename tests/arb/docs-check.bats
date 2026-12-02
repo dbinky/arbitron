@@ -9,7 +9,9 @@ load helpers
 # and pkg/a/a.go.
 setup() {
   arb_setup
+  local py; py="$(command -v python3)"
   isolate_path
+  ln -sf "$py" "$T/bin/python3"
   mkrepo "$T/seed"
   commit_file "$T/seed" README.md '# Readme'
   commit_file "$T/seed" docs/a.md '# A'
@@ -241,6 +243,74 @@ x
   [ "$(j .reason_count)" = 3000 ]
   [ "$(j .truncated)" = true ]
   [ "$(printf '%s' "$output" | wc -c)" -lt 262144 ]
+}
+
+# --- review round 2
+
+@test "a fence inside a blockquote ends with the quote; links after it are checked" {
+  commit_file "$WORK" docs/a.md '> ```
+> code
+
+[bad](missing.md)'
+  dc
+  [ "$(rules)" = broken_link ]
+}
+
+@test "titles, HTML comments and indented code are not links; escaped reference labels resolve" {
+  commit_file "$WORK" docs/a.md '[ok](b.md "see ](missing.md)")
+
+<!-- [c](missing.md) -->
+
+    [i](missing.md)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output"; return 1; }
+  commit_file "$WORK" docs/a.md '[x][a\]b]
+
+[a\]b]: missing.md'
+  dc
+  [ "$(rules)" = broken_link ]
+}
+
+@test "entities and backticks in a destination are read as Markdown renders them" {
+  commit_file "$WORK" 'docs/a&b.md' '# AB'
+  commit_file "$WORK" docs/ac.md '# AC'
+  commit_file "$WORK" docs/a.md '[e](a&amp;b.md)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output"; return 1; }
+  commit_file "$WORK" docs/a.md '[t](a`b`c.md)'
+  dc
+  [ "$(rules)" = broken_link ]
+}
+
+@test "a link through a symlink counts only if the symlink resolves inside the tree" {
+  git -C "$WORK" rm -q docs/b.md
+  ln -s nowhere.md "$WORK/docs/b.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm dangling-symlink
+  dc
+  [ "$(rules)" = dangling_link ] || { echo "$output | $stderr"; return 1; }
+  rm "$WORK/docs/b.md"; ln -s a.md "$WORK/docs/b.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm good-symlink
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output"; return 1; }
+}
+
+@test "many overlapping link fragments on one line are handled quickly and in bounded output" {
+  { printf 'x'; for i in $(seq 1 20000); do printf '](<'; done; printf '>\n'; } > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam frags
+  local t0 t1; t0="$(date +%s)"
+  dc
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ]
+  [ $((t1 - t0)) -lt 20 ]
+  [ "$(printf '%s' "$output" | wc -c)" -lt 262144 ]
+}
+
+@test "without the markdown parser the check fails closed (exit 1), never passes" {
+  commit_file "$WORK" docs/a.md '[b](b.md)'
+  printf '#!/bin/sh\necho "ModuleNotFoundError" >&2; exit 1\n' > "$T/stubs/python3"; chmod +x "$T/stubs/python3"
+  dc
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
 }
 
 # --- refusals and bad input
