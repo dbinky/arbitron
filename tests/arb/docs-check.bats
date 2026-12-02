@@ -641,6 +641,28 @@ x
   jq -e '.verdict == "fail" and .reason_count == 1' "$T/trusted/evidence/run-0001/$h/docs.json"
 }
 
+@test "a recheck clears the earlier record for that head first, so an aborted recheck leaves no pass" {
+  commit_file "$WORK" docs/a.md '[b](b.md)'
+  dc
+  local h; h="$(git -C "$WORK" rev-parse HEAD)"
+  [ -f "$T/trusted/evidence/run-0001/$h/docs.json" ]
+  printf '#!/bin/sh\nexit 1\n' > "$T/stubs/python3"; chmod +x "$T/stubs/python3"
+  dc
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/trusted/evidence/run-0001/$h/docs.json" ]
+}
+
+@test "the check holds the run's evidence lock while it judges" {
+  commit_file "$WORK" docs/a.md '[b](b.md)'
+  mkdir -p "$T/trusted/evidence/run-0001"
+  exec 7>>"$T/trusted/evidence/run-0001/.lock"; flock 7
+  ARB_EVIDENCE_LOCK_WAIT=1 dc
+  exec 7>&-
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [ -z "$(find "$T/trusted/evidence" -name docs.json)" ]
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

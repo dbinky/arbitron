@@ -75,6 +75,12 @@ arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 arb_sync || refuse "$ARB_ERR"
+# The run's evidence lock, from here to exit: finalize-pr.sh --docs never
+# reads a record while this head is being rechecked, and an earlier record
+# for this head is removed first, so a recheck that aborts leaves no pass.
+EV="$TR/evidence/$INIT_RUN/$ARB_HEAD"
+arb_evidence_lock || fail "$ARB_ERR"
+rm -f "$EV/docs.json" || fail "cannot clear the earlier record for $ARB_HEAD"
 arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"
 [ ! -s "$TMP/dirty" ] || refuse "the work tree has uncommitted changes"
 arb_fetch_target || fail "$ARB_ERR"
@@ -405,9 +411,7 @@ jq -c --arg b "$INIT_BASE" --arg h "$ARB_HEAD" --arg run "$INIT_RUN" '
    files, file_count, reasons, reason_count, truncated}' "$TMP/out" > "$TMP/verdict" || fail "cannot write the verdict"
 
 # The verdict is evidence: finalize-pr.sh --docs pushes only a commit with a
-# passing record here, written under the run's evidence lock.
-EV="$TR/evidence/$INIT_RUN/$ARB_HEAD"
-arb_evidence_lock || fail "$ARB_ERR"
+# passing record here (still under the lock taken above).
 mkdir -p "$EV" || fail "cannot create $EV"
 cp "$TMP/verdict" "$EV/docs.json.tmp.$$" && mv -f "$EV/docs.json.tmp.$$" "$EV/docs.json" || fail "cannot record the verdict"
 cat "$TMP/verdict"

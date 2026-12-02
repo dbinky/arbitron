@@ -8,7 +8,8 @@
 # --docs (ARB-docfix): instead of gates.sh's evidence, a docs-check.sh record
 # <trusted root>/evidence/<run_id>/<sha>/docs.json for exactly that sha, the
 # init base and this run, verdict pass; and every changed path, recomputed
-# here, under docs/ or a top-level *.md, none a .git* file. No plan, gate
+# here for every outgoing commit (a change made and reverted counts), under
+# docs/ or a top-level *.md, none a .git* file. No plan, gate
 # summary or judge record is read. Everything else below (base revalidation,
 # redaction scans, push, PR) is the same; the PR body names the docs check.
 #
@@ -130,8 +131,16 @@ arb_fetch_target || refuse "$ARB_ERR"
 arb_check_base "$H" || refuse "$ARB_ERR"
 
 if [ "$DOCS" = true ]; then
-  arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
-  [ -s "$TMP/paths" ] || refuse "$INIT_BASE..$H changes nothing"
+  arb_names "$TMP/paths.net" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
+  [ -s "$TMP/paths.net" ] || refuse "$INIT_BASE..$H changes nothing"
+  # Every path any outgoing commit touches (merges against each parent), not
+  # only the net diff: a source change made and reverted is still published.
+  tg log -z --format= --name-only --no-renames -m "$INIT_BASE..$H" -- > "$TMP/paths.z" 2>/dev/null ||
+    refuse "cannot list the outgoing commits' paths"
+  if tr -d '\000' < "$TMP/paths.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    refuse "an outgoing commit touches a path holding a control character"
+  fi
+  { tr '\000' '\n' < "$TMP/paths.z"; cat "$TMP/paths.net"; } | grep . | sort -u > "$TMP/paths"
   OUTSIDE="$(grep -vE '^(docs/.+|[^/]+\.md)$' "$TMP/paths" || true)"
   GITF="$(grep -E '(^|/)\.git[^/]*$' "$TMP/paths" || true)"
   [ -z "$OUTSIDE$GITF" ] || refuse "not a docs-only change: $(printf '%s\n%s' "$OUTSIDE" "$GITF" | grep . | head -n 5 | tr '\n' ' ')"

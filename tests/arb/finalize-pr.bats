@@ -567,14 +567,31 @@ docs_ev() {
      reasons:[], reason_count:0, truncated:false}' | jq "${1:-.}" > "$(EVROOT)/docs.json"
 }
 
-@test "--docs: pushes a docs-only commit on a passing docs-check record, without gate evidence or a plan" {
+@test "--docs: pushes a docs-only commit on the record docs-check.sh writes, with no gate evidence or plan on disk" {
   docs_head
+  rm -rf "$T/trusted/evidence/run-0001/plan" "$(EVROOT)/docs.json"
+  find "$T/trusted/evidence" -name summary.json -delete
+  local py; py="$(PATH=/usr/bin:/bin command -v python3)"; ln -sf "$py" "$T/bin/python3"
+  run_lib docs-check.sh "$(snap)" --init-key init
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  [ ! -e "$T/trusted/evidence/run-0001/plan" ]
+  [ -z "$(find "$T/trusted/evidence" -name summary.json)" ]
   fin . --docs
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
   [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
   grep -q '^## Docs check' "$T/body.md"
   ! grep -q '^## Gates' "$T/body.md"
   grep -q -- "--diff refs/arb/target --head $HEAD_SHA" "$SCAN_LOG"
+}
+
+@test "--docs: refuses when any outgoing commit touched a path outside the docs scope, even if reverted" {
+  docs_head
+  commit_file "$WORK" a.txt changed
+  git -C "$WORK" revert --no-edit HEAD >/dev/null
+  commit_file "$WORK" docs/guide.md '# Guide, edited'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  fin . --docs
+  refused
 }
 
 @test "--docs: refuses without a docs-check record" {
