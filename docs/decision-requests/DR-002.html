@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-002: Remote runners, Phase 4 gaps</title>
+<style>
+/* VOICE: a formal decision memo, black on white, tables done carefully.
+   IDEA: a signed decision sheet: one question per ruled block, options side by side.
+   PICTURE: none beyond the options table; the answer line is the call to action.
+   COLOUR and TYPE: white, ink, one deep teal for the recommended option; Libre Caslon Text + Inter.
+   LAYOUT: one 760px column, question blocks, answer line boxed at top and bottom. */
+@import url('https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;600&display=swap');
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecee);--mute:light-dark(#5b6168,#9aa7ad);--rule:light-dark(#d9dde1,#26343a);--teal:light-dark(#0b5d63,#5fc2c9);--tint:light-dark(#eef5f5,#132529)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:clamp(28px,5vw,64px) max(5vw,16px)}
+h1{font:700 clamp(30px,5vw,44px)/1.08 'Libre Caslon Text',Georgia,serif;margin:0 0 10px;text-wrap:balance}
+h2{font:700 22px/1.25 'Libre Caslon Text',Georgia,serif;margin:0 0 8px}
+.meta{color:var(--mute);font-size:14px;margin:0 0 24px}
+.answer{border:1px solid var(--teal);background:var(--tint);padding:14px 16px;margin:24px 0}
+.answer code{font:600 16px/1.4 ui-monospace,monospace;color:var(--teal);overflow-wrap:anywhere}
+.answer button{font:600 14px Inter,sans-serif;margin-top:10px;padding:10px 14px;min-height:44px;border:1px solid var(--teal);background:var(--bg);color:var(--teal);cursor:pointer}
+.answer button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+section.q{border-top:2px solid var(--ink);padding-top:18px;margin-top:36px}
+table{width:100%;border-collapse:collapse;margin:14px 0 8px;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 10px 10px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600;font-size:13px;color:var(--mute)}
+td:first-child{font-weight:600;white-space:nowrap;width:3em}
+tr.rec td{color:var(--ink)}tr.rec td:first-child{color:var(--teal)}
+.tag{display:inline-block;font-size:12px;font-weight:600;color:var(--teal);border:1px solid var(--teal);padding:0 6px;margin-left:6px;white-space:nowrap}
+p.why{margin:8px 0 0}
+p.small{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<h1>DR-002: Remote runners — three Phase 4 gaps</h1>
+<p class="meta">Opened 2026-12-01 by the ARB orchestrator · Source: the remote-runners plans (Phase 4, Tasks 10 and 11) on the epic branch, which mark these as unspecified contracts · All three choices are reversible. The epic does not start Phase 4 work until you answer.</p>
+
+<div class="answer">
+<div>Recommended answer — reply with one line:</div>
+<code id="line">Answers to DR-002: 1A, 2A, 3A</code><br>
+<button type="button" id="copy">Copy answer line</button>
+</div>
+<section class="q">
+<h2>1. After a server restart, what happens to an interactive step&rsquo;s first turn?</h2>
+<p>Task 10 lets a restarted server recover interactive sessions. Later turns already have a rule: adopt the live turn, or stop it and resend the same message. The first turn has none: the plan&rsquo;s own code would either deadlock or send the turn twice, because the recovered ownership never reaches the step that the engine re-enters.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Stop it and run it again. The server proves the old first turn has stopped, releases its ownership, and re-runs the step with the same prompt. This is what the design already says (&ldquo;the step repeats as a whole&rdquo;).</td><td>The first answer streams again after a &ldquo;turn restarted&rdquo; notice; a remote first turn that was still running is wasted. Small to build, and it removes a dependency on unbuilt Task 12 code.</td></tr>
+<tr><td>B</td><td>Hand the live turn over in memory: the recovered ownership and the running turn are passed into the step, which takes the answer without resending.</td><td>No repeat and no extra tokens. Medium to build; a crash during the handover leaves ownership stuck until the next restart.</td></tr>
+<tr><td>C</td><td>Hand it over durably: the handover is written to the database, and the step takes ownership with a conditional update.</td><td>Same as B and survives a crash mid-handover. The most to build: a schema change and a new store method.</td></tr>
+</tbody>
+</table>
+</section>
+<section class="q">
+<h2>2. How does a merge-resolution step move to another runner?</h2>
+<p>Task 11 makes merge resolutions movable between runners, but the workspace-sync code keys every attempt to the parent run. A resolution needs its own key, storage and transfer scope, and the plan says this contract &ldquo;must be specified&rdquo;. Task 12 is blocked on the same gap.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Generalise the existing sync path: when a step carries a resource (a resolution), its attempt, checkpoint storage and transfer token are keyed to that resource; otherwise to the run, as now.</td><td>One move path, as the design requires. Medium to high effort in the Phase 3 hot path, so the Phase 3 tests must pass again.</td></tr>
+<tr><td>B</td><td>A separate attempt service just for resolutions.</td><td>Less regression risk, but duplicates claim, checkpoint and transfer logic and breaks the &ldquo;no parallel move path&rdquo; rule.</td></tr>
+<tr><td>C</td><td>Defer it: resolutions run only on built-in capacity for now.</td><td>Cheapest; unblocks Task 12 at once. Narrows the spec: a resolution cannot move to a remote runner in this release.</td></tr>
+</tbody>
+</table>
+</section>
+<section class="q">
+<h2>3. What happens to a closed resolution&rsquo;s finished but unapplied result?</h2>
+<p>A resolution turn can finish and commit, then crash before its result is copied into the shared staging area. The plan both promises a retry on restart and, if the attempt is closed or replaced first, drops the result. Separately, a close that fails as busy is never retried, so an ended attempt can still be copied in later.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Closing always discards, made crash-safe: once closed, nothing is copied in; the close is retried until it holds; a visible event records any discarded result.</td><td>In the rare crash-then-replace case the resolution is redone. Small to build.</td></tr>
+<tr><td>B</td><td>A clean end of the current attempt first copies in any finished result, then closes; replace and abandon discard.</td><td>Keeps more work. Medium to build; needs a &ldquo;still current&rdquo; check under the claim.</td></tr>
+<tr><td>C</td><td>Keep closed results and let the operator adopt or discard each one in the dashboard.</td><td>Nothing is lost silently. The most to build, including dashboard work.</td></tr>
+</tbody>
+</table>
+</section>
+<p class="small">Riding along with the recommendations unless you say otherwise: a first-turn intent left open by a failed run is closed with a recorded outcome, so a retry is not blocked; a resolution&rsquo;s first turn follows answer 1; a normal end closes the resolution&rsquo;s resource after its result is applied; private resource copies are cleaned up after close.</p>
+<p class="small">When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the remote-runners design and every document downstream of it are updated to state the outcome.</p>
+</main>
+<script>{
+const b=document.getElementById('copy');
+b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('line').textContent);b.textContent='Copied'}catch(e){b.textContent='Select the line above to copy'}});
+}</script>
+</body>
+</html>
