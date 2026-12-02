@@ -265,6 +265,21 @@ if [ "$MODE" = judge ]; then
   exit 0
 fi
 
+# run_files <list> <cmd> [args...]: run <cmd> [args...] <file>... in the
+# snapshot, one argument per line of <list>, each passed literally: split on
+# newlines only, never globbed. (Changed paths with a control character,
+# newline included, are refused upstream.)
+run_files() {
+  _list="$1"; shift
+  (
+    set -f
+    IFS='
+'
+    # shellcheck disable=SC2046 # split on newlines only, globbing off
+    run_in "$SNAP" "$SNAP" "$@" $(cat "$_list")
+  )
+}
+
 # run_in <root> <cwd> <cmd> [args...]: run branch code through the runner.
 # Exit 127: tool missing (host). Exit 126: runner missing.
 run_in() {
@@ -869,9 +884,13 @@ if want scripts; then
     fails=""
     # The suites, listed from the commit (the Makefile's test-scripts and
     # test-arb, plus the sample sh tests). A listing error fails.
-    if ! tg ls-tree -r --name-only "$H" -- samples tests/arb > "$TMP/suite.files" 2> "$TMP/suite.err"; then
+    # NUL-delimited, so no path is quoted; a control character fails.
+    if ! tg ls-tree -r -z --name-only "$H" -- samples tests/arb > "$TMP/suite.z" 2> "$TMP/suite.err"; then
       fails="cannot list the test suites at $H: $(head -n 1 "$TMP/suite.err");"
+    elif tr -d '\000' < "$TMP/suite.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      fails="a test suite path holds a control character;"
     fi
+    tr '\000' '\n' < "$TMP/suite.z" > "$TMP/suite.files" 2>/dev/null || : > "$TMP/suite.files"
     grep -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files" | sort > "$TMP/bats" || true
     grep -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files" | sort > "$TMP/shtests" || true
     grep -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head" > "$TMP/sh" || true
@@ -882,16 +901,14 @@ if want scripts; then
       fresh "$H" "$SNAP"
       if [ -s "$TMP/sh" ]; then
         set +e
-        # shellcheck disable=SC2046 # one argument per file
-        run_in "$SNAP" "$SNAP" shellcheck $(cat "$TMP/sh") > "$LOGS/shellcheck.log" 2>&1
+        run_files "$TMP/sh" shellcheck > "$LOGS/shellcheck.log" 2>&1
         rc=$?
         set -e
         [ "$rc" -eq 0 ] || fails="$fails shellcheck: $(why "$rc" "$LOGS/shellcheck.log");"
       fi
       if [ -s "$TMP/bats" ]; then
         set +e
-        # shellcheck disable=SC2046 # one argument per file
-        run_in "$SNAP" "$SNAP" bats $(cat "$TMP/bats") > "$LOGS/bats.log" 2>&1
+        run_files "$TMP/bats" bats > "$LOGS/bats.log" 2>&1
         rc=$?
         set -e
         [ "$rc" -eq 0 ] || fails="$fails bats: $(why "$rc" "$LOGS/bats.log");"
@@ -916,8 +933,7 @@ if want format; then
   else
     fresh "$H" "$SNAP"
     set +e
-    # shellcheck disable=SC2046 # one argument per file
-    run_in "$SNAP" "$SNAP" gofmt -l $(cat "$TMP/gofiles") > "$TMP/gofmt.out" 2> "$LOGS/gofmt.log"
+    run_files "$TMP/gofiles" gofmt -l > "$TMP/gofmt.out" 2> "$LOGS/gofmt.log"
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then set_gate format fail "gofmt -l: $(why "$rc" "$LOGS/gofmt.log")"

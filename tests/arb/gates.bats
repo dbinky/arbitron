@@ -1307,3 +1307,26 @@ esac'
   [ "$status" -ne 0 ]
   [[ "$stderr" == *"control character"* ]]
 }
+
+@test "scripts: a suite whose path git would quote still runs" {
+  mkdir -p "$WORK/tests/arb"
+  printf '@test "x" { true; }\n' > "$WORK/tests/arb/q\"x.bats"
+  printf '@test "y" { true; }\n' > "$WORK/tests/arb/plain.bats"; change
+  stub bats "for a in \"\$@\"; do printf '[%s]\\n' \"\$a\" >> '$T/bats.args'; done; exit 0"
+  gates . --only scripts
+  grep -qxF '[tests/arb/q"x.bats]' "$T/bats.args"
+  grep -qxF '[tests/arb/plain.bats]' "$T/bats.args"
+}
+
+@test "scripts: each changed script reaches shellcheck as one literal argument" {
+  mkdir -p "$WORK/scripts" "$WORK/tests/arb"
+  printf '#!/bin/sh\necho a\n' > "$WORK/scripts/a b.sh"
+  printf '#!/bin/sh\necho s\n' > "$WORK/scripts/s*.sh"
+  printf '#!/bin/sh\necho t\n' > "$WORK/scripts/st.sh"
+  printf '@test "y" { true; }\n' > "$WORK/tests/arb/plain.bats"; change
+  stub shellcheck "for a in \"\$@\"; do printf '[%s]\\n' \"\$a\" >> '$T/sc.args'; done; exit 0"
+  gates . --only scripts
+  grep -qxF '[scripts/a b.sh]' "$T/sc.args"
+  grep -qxF '[scripts/s*.sh]' "$T/sc.args"
+  [ "$(grep -c 'scripts/st.sh' "$T/sc.args")" -eq 1 ]
+}
