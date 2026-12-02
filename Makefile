@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-canary test-canary-integration
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -74,7 +74,7 @@ test-ui: $(DASHBOARD_DEPS)
 # job when its inputs change; together they are exactly test-all.
 test-all: test-gate test-font-portability
 
-test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-ops test-render test-dashboard-browser
+test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-ops test-arb test-render test-dashboard-browser
 
 # Workflow script tests: shellcheck every listed script (SCRIPT_LINT; each task
 # appends its new or changed scripts), bats for *_test.bats, sh for *_test.sh.
@@ -189,6 +189,14 @@ install-hooks:
 test-deploy:
 	shellcheck deploy/dev/arbdev.sh deploy/dev/entrypoint.sh
 	bats tests/deploy
+
+# Lint + test the private ARB script library (scripts/arb/lib, installed into
+# the owner's private @lib/arb/ by scripts/arb/install-lib.sh) and its
+# installer, then run the stubbed bats suite under tests/arb (no Go, Node,
+# Docker, gh or server needed). Requires `shellcheck` and `bats` on PATH.
+test-arb:
+	shellcheck $(wildcard scripts/arb/*.sh scripts/arb/lib/*.sh)
+	bats tests/arb
 
 # Lint + test the canary runner (test/canary): shellcheck the runner and the
 # workflow scripts, then run the stubbed bats suite (no server needed). The
