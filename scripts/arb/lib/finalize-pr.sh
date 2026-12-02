@@ -3,7 +3,14 @@
 # and opens or updates its pull request against the target. Gates are never
 # waived, and their result is never taken from the caller.
 #
-#   finalize-pr.sh --init-key <key> [--draft]
+#   finalize-pr.sh --init-key <key> [--draft] [--docs]
+#
+# --docs (ARB-docfix): instead of gates.sh's evidence, a docs-check.sh record
+# <trusted root>/evidence/<run_id>/<sha>/docs.json for exactly that sha, the
+# init base and this run, verdict pass; and every changed path, recomputed
+# here, under docs/ or a top-level *.md, none a .git* file. No plan, gate
+# summary or judge record is read. Everything else below (base revalidation,
+# redaction scans, push, PR) is the same; the PR body names the docs check.
 #
 # TRUSTED inputs (trust.sh): the init node's output at --init-key (work_dir,
 # workspace, branch, target, base_sha, run_id, repo_url) and the gate evidence
@@ -76,10 +83,12 @@ ALL_GATES="build go-tests race dashboard embedded-dist scripts format layering s
 
 INIT_KEY=""
 DRAFT=false
+DOCS=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
     --draft) DRAFT=true ;;
+    --docs) DOCS=true ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -108,12 +117,32 @@ H="$ARB_HEAD"
 EV="$TR/evidence/$INIT_RUN/$H"
 # One generation of the evidence from the first check to the push.
 arb_evidence_lock || refuse "$ARB_ERR"
-[ -f "$EV/summary.json" ] || refuse "no gate evidence for $H: run the gates on this commit"
-jq -e 'type == "object"' "$EV/summary.json" >/dev/null 2>&1 || refuse "the gate evidence for $H is not readable"
+if [ "$DOCS" = true ]; then
+  [ -f "$EV/docs.json" ] || refuse "no docs-check record for $H: run docs-check.sh on this commit"
+  jq -e 'type == "object"' "$EV/docs.json" >/dev/null 2>&1 || refuse "the docs-check record for $H is not readable"
+else
+  [ -f "$EV/summary.json" ] || refuse "no gate evidence for $H: run the gates on this commit"
+  jq -e 'type == "object"' "$EV/summary.json" >/dev/null 2>&1 || refuse "the gate evidence for $H is not readable"
+fi
 
 # The base, revalidated against the target as it is now.
 arb_fetch_target || refuse "$ARB_ERR"
 arb_check_base "$H" || refuse "$ARB_ERR"
+
+if [ "$DOCS" = true ]; then
+  arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
+  [ -s "$TMP/paths" ] || refuse "$INIT_BASE..$H changes nothing"
+  OUTSIDE="$(grep -vE '^(docs/.+|[^/]+\.md)$' "$TMP/paths" || true)"
+  GITF="$(grep -E '(^|/)\.git[^/]*$' "$TMP/paths" || true)"
+  [ -z "$OUTSIDE$GITF" ] || refuse "not a docs-only change: $(printf '%s\n%s' "$OUTSIDE" "$GITF" | grep . | head -n 5 | tr '\n' ' ')"
+  DPROB="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" '
+    [ (if .head_sha != $h then "the docs check judged \(.head_sha // "no commit"), not \($h)" else empty end),
+      (if .base_sha != $b then "the docs check base \(.base_sha // "none") is not the init base \($b)" else empty end),
+      (if .run_id != $run then "the docs check belongs to another run" else empty end),
+      (if .verdict != "pass" then "the docs check verdict is \(.verdict // "missing"), not pass" else empty end) ] | .[]' \
+    "$EV/docs.json")" || refuse "the docs-check record for $H is malformed"
+  [ -z "$DPROB" ] || refuse "$(printf '%s' "$DPROB" | tr '\n' ';')"
+else
 
 # The tier the diff itself carries; the evidence may not claim less. The
 # same diff decides which skips are allowed.
@@ -185,6 +214,7 @@ if [ "$(jq -r '.judge_required' "$EV/summary.json")" != false ]; then
     refuse "the judge's ruling is malformed"
   [ -z "$JPROB" ] || refuse "$(printf '%s' "$JPROB" | tr '\n' ';')"
 fi
+fi
 
 TITLE="$(get pr_title | tr '\r\n\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)"
 if [ -z "$TITLE" ]; then
@@ -194,12 +224,17 @@ fi
 {
   b="$(get pr_body)"
   if [ -n "$b" ]; then printf '%s\n\n' "$b"; fi
-  printf '## Gates\n\n'
-  jq -r --arg h "$(printf '%s' "$H" | cut -c1-12)" '
-    "Verdict: pass" + (if .tier then " (tier " + .tier + ")" else "" end) + " at " + $h + ".\n",
-    "| Gate | Status |", "|---|---|",
-    ((.gates // {}) | to_entries[] | "| " + (.key | gsub("[|\n]"; " ")) + " | " + ((.value.status // "") | gsub("[|\n]"; " ")) + " |")' \
-    "$EV/summary.json"
+  if [ "$DOCS" = true ]; then
+    printf '## Docs check\n\nVerdict: pass at %s: docs-only scope, links and format (docs-check.sh).\n' \
+      "$(printf '%s' "$H" | cut -c1-12)"
+  else
+    printf '## Gates\n\n'
+    jq -r --arg h "$(printf '%s' "$H" | cut -c1-12)" '
+      "Verdict: pass" + (if .tier then " (tier " + .tier + ")" else "" end) + " at " + $h + ".\n",
+      "| Gate | Status |", "|---|---|",
+      ((.gates // {}) | to_entries[] | "| " + (.key | gsub("[|\n]"; " ")) + " | " + ((.value.status // "") | gsub("[|\n]"; " ")) + " |")' \
+      "$EV/summary.json"
+  fi
   printf '\nOpened by an ARB pipeline run. Gates are scripts; none was waived.\n'
 } > "$TMP/body.md"
 

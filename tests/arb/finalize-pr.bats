@@ -549,3 +549,70 @@ judged() {
   [[ "$stderr" == *"evidence"*"lock"* ]]
   [ -z "$(remote_sha arb/feat-x)" ]
 }
+
+# --- --docs (ARB-docfix): docs-check.sh evidence instead of gates.sh's
+
+# docs_head: HEAD becomes BASE plus a docs-only commit, with a docs-check
+# record for it (docs_ev [jq-filter]).
+docs_head() {
+  git -C "$WORK" reset -q --hard "$BASE"
+  commit_file "$WORK" docs/guide.md '# Guide'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  docs_ev
+}
+docs_ev() {
+  mkdir -p "$(EVROOT)"
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" '
+    {verdict:"pass", base_sha:$b, head_sha:$h, run_id:"run-0001", files:["docs/guide.md"], file_count:1,
+     reasons:[], reason_count:0, truncated:false}' | jq "${1:-.}" > "$(EVROOT)/docs.json"
+}
+
+@test "--docs: pushes a docs-only commit on a passing docs-check record, without gate evidence or a plan" {
+  docs_head
+  fin . --docs
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+  grep -q '^## Docs check' "$T/body.md"
+  ! grep -q '^## Gates' "$T/body.md"
+  grep -q -- "--diff refs/arb/target --head $HEAD_SHA" "$SCAN_LOG"
+}
+
+@test "--docs: refuses without a docs-check record" {
+  docs_head
+  rm "$(EVROOT)/docs.json"
+  fin . --docs
+  refused
+}
+
+@test "--docs: refuses a record that failed, or is for another commit, base or run" {
+  docs_head
+  local f
+  for f in '.verdict = "fail"' '.head_sha = "0000000000000000000000000000000000000000"' \
+           '.base_sha = "0000000000000000000000000000000000000000"' '.run_id = "run-0002"'; do
+    docs_ev "$f"
+    fin . --docs
+    [ "$status" -eq 3 ] || { echo "not refused ($status): $f"; return 1; }
+    refused
+  done
+}
+
+@test "--docs: refuses a diff with any path outside the docs scope, whatever the record says" {
+  docs_head
+  commit_file "$WORK" a.txt two
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  fin . --docs
+  refused
+  git -C "$WORK" reset -q --hard HEAD~1
+  commit_file "$WORK" docs/.gitattributes '*.md -diff'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  fin . --docs
+  refused
+}
+
+@test "--docs: the redaction check still blocks" {
+  docs_head
+  commit_file "$WORK" docs/guide.md 'BLOCKME'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  fin . --docs
+  refused
+}

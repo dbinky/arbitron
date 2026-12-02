@@ -627,6 +627,20 @@ x
   [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
 }
 
+# --- evidence
+
+@test "each verdict is recorded under the trusted root for exactly that head" {
+  commit_file "$WORK" docs/a.md '[b](b.md)'
+  dc
+  local h; h="$(git -C "$WORK" rev-parse HEAD)"
+  jq -e --arg h "$h" --arg b "$BASE" '.verdict == "pass" and .head_sha == $h and .base_sha == $b and .run_id == "run-0001"' \
+    "$T/trusted/evidence/run-0001/$h/docs.json"
+  commit_file "$WORK" docs/a.md '[x](missing.md)'
+  dc
+  h="$(git -C "$WORK" rev-parse HEAD)"
+  jq -e '.verdict == "fail" and .reason_count == 1' "$T/trusted/evidence/run-0001/$h/docs.json"
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

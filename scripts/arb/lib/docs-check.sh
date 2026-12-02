@@ -40,7 +40,10 @@
 # not read. Paths and targets are compared as bytes. Needs python3 with
 # markdown-it-py (python3-markdown-it); without it the check fails (exit 1).
 #
-# stdout: {verdict: pass|fail, base_sha, head_sha, files (first 200),
+# The verdict is also recorded, for finalize-pr.sh --docs, at
+#   <trusted root>/evidence/<run_id>/<head>/docs.json
+#
+# stdout: {verdict: pass|fail, base_sha, head_sha, run_id, files (first 200),
 #   file_count, reasons (first 50), reason_count, truncated}; strings are cut
 #   to 300 characters, so the verdict stays far below the 1 MiB stdout cap.
 # Exit 2: bad input (nothing printed). Exit 3: refused (dirty work tree, moved
@@ -397,6 +400,14 @@ python3 -I "$TMP/check.py" plan "$TMP" > "$TMP/need" || fail "the checker failed
 tg cat-file --batch < "$TMP/need" > "$TMP/blobs" || fail "cannot read the needed blobs"
 python3 -I "$TMP/check.py" check "$TMP" > "$TMP/out" || fail "the checker failed"
 
-jq -c --arg b "$INIT_BASE" --arg h "$ARB_HEAD" '
-  {verdict: (if .reason_count == 0 then "pass" else "fail" end), base_sha: $b, head_sha: $h,
-   files, file_count, reasons, reason_count, truncated}' "$TMP/out"
+jq -c --arg b "$INIT_BASE" --arg h "$ARB_HEAD" --arg run "$INIT_RUN" '
+  {verdict: (if .reason_count == 0 then "pass" else "fail" end), base_sha: $b, head_sha: $h, run_id: $run,
+   files, file_count, reasons, reason_count, truncated}' "$TMP/out" > "$TMP/verdict" || fail "cannot write the verdict"
+
+# The verdict is evidence: finalize-pr.sh --docs pushes only a commit with a
+# passing record here, written under the run's evidence lock.
+EV="$TR/evidence/$INIT_RUN/$ARB_HEAD"
+arb_evidence_lock || fail "$ARB_ERR"
+mkdir -p "$EV" || fail "cannot create $EV"
+cp "$TMP/verdict" "$EV/docs.json.tmp.$$" && mv -f "$EV/docs.json.tmp.$$" "$EV/docs.json" || fail "cannot record the verdict"
+cat "$TMP/verdict"
