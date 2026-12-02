@@ -593,3 +593,13 @@ ary.bin"
   run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
   [ "$status" -eq 1 ]
 }
+
+@test "an identity field that is not an address is scanned in full" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=AcmeSecretProj -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
