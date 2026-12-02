@@ -98,16 +98,18 @@ pass edits the plans (docs only), then implement resumes.
 The Phase 4 plans were corrected to match the answered Phase 4 gaps:
 
 - **First turns after a restart** are stopped and re-run, never adopted live. The
-  server proves the old first turn stopped, releases its ownership, and re-runs
-  the step with the same rendered prompt and nonce. Resolution first turns follow
-  the same rule. A first-turn intent left open by a failed run is closed with a
-  recorded outcome, so a retry is not blocked. Later turns keep the
+  server proves the old first turn stopped, releases its ownership (the turn
+  lease and the workspace claim the fenced job still holds), and re-runs the step
+  with the same rendered prompt and nonce. A release that fails keeps the intent
+  pending so the next pass retries. Resolution first turns follow the same rule.
+  A first-turn intent left open by a failed run is closed with an outcome
+  recorded on the intent row, so a retry is not blocked. Later turns keep the
   adopt-or-stop-and-resend rule.
 - **Workspace attempts** for a step carrying a resource (a merge resolution) key
-  their claim, checkpoint storage and transfer token to that resource; otherwise
-  they key to the run as before. The job key keeps the parent run. Stream
-  operations may use a workspace when a resource descriptor is present. There is
-  one move path.
+  their claim, workspace home and generation, checkpoint storage and transfer
+  token to that resource; otherwise they key to the run as before. The job key
+  and ledger fences keep the parent run. Stream operations may use a workspace
+  when a resource descriptor is present. There is one move path.
 - **Closed resolutions.** Once a resolution attempt is closed, nothing more is
   copied in from it. The close is retried until it holds, including when the
   session already ended. A discarded committed result is recorded as a visible

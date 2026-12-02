@@ -56,7 +56,7 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
 ### 3.2 Session checkpoint store (port in `domain/engine`; server filesystem adapter)
 - **Job:** hold bundles keyed by (run, durable session/invocation identity, turn index), including the group-resolution attempt identity. Node ID alone can recur and must not alias a previous session. Only the bundle for the latest successful turn is kept per session (plus the one being written).
 - **Bundle bytes:** travel through the Phase 3 transfer endpoints, scoped to the exact parent job/session/resource and generation. P4 T12 OpenSessionBlobs fsyncs prepared bytes and records their immutable ref in the durable inbox before ACK; P4 T13 injects the persistent store into the real hub/transfer/export graph. An in-memory blob cannot back a terminal acknowledgment.
-- **Resource-keyed attempts:** when a step carries a resource (a resolution), its workspace attempt claim, checkpoint storage and transfer token use that resource identity and generation. Otherwise they use the run, as before. The job key always keeps the parent run.
+- **Resource-keyed attempts:** when a step carries a resource (a resolution), its workspace attempt claim, workspace home and generation, checkpoint storage and transfer token use that resource identity and generation. Otherwise they use the run, as before. The job key always keeps the parent run.
 - **Reference:** recorded in dedicated session columns with invocation/pin/generation; accepted binding and transcript remain in conversation metadata.
 
 ### 3.3 Durable turn lease (port in `domain/engine`; SQLite adapter)

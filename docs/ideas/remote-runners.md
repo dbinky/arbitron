@@ -222,7 +222,7 @@ Requirement: if an `interactive_agent` session's subscription runs out mid-sessi
 
 **Exhaustion mid-turn.** Arbitron's DB is already at a clean boundary. Roll the workspace and the session checkpoint back to the start of that turn, move, and **resend the same message automatically**. Exhaustion between turns is simple: move, then send. A first turn that is interrupted by a restart or a move is re-run as a whole, with the same rendered prompt and nonce; it is never adopted live. A first-turn intent left open by a failed run is closed with a recorded outcome so a retry is not blocked.
 
-**Closing a resolution.** A merge resolution is its own workspace resource. Its attempt claim, checkpoint storage and transfer token are keyed to the resolution, while the job stays with the parent run. Once an attempt is closed, nothing more is copied in from it; the close is retried until it holds, and a committed result discarded by the close is visible as an event. A normal end closes the resource after applying the result, and private copies are removed after close.
+**Closing a resolution.** A merge resolution is its own workspace resource. Its attempt claim, workspace home and generation, checkpoint storage and transfer token are keyed to the resolution, while the job stays with the parent run. Once an attempt is closed, nothing more is copied in from it; the close is retried until it holds, and a committed result discarded by the close is visible as an event. A normal end closes the resource after applying the result, and private copies are removed after close.
 
 **The turn guard must change.** The in-memory overlap guard (`conversation.go:86`) becomes a DB lease with a generation number, the same fencing as everywhere else.
 
