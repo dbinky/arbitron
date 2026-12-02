@@ -12,7 +12,8 @@
 #   no_change      base..HEAD changes nothing.
 #   scope          a changed path outside docs/ or a top-level *.md file.
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
-#                  newline, a conflict marker line (<<<<<<< or >>>>>>>), or
+#                  newline, a conflict marker line (7 or more < or >, outside
+#                  fenced and indented code), or
 #                  one that cannot be fully inspected: over 2 MiB, nested too
 #                  deeply (about 1000 levels), or not parsed within
 #                  ARB_DOCS_PARSE_SECONDS (10) or the run's
@@ -146,21 +147,8 @@ with open(f"{tmp}/blobs", "rb") as f:
             sys.exit(f"missing blob {hdr!r}")
         n = int(h[2]); blobs[h[0]] = f.read(n); f.read(1)
 
-def norm(parts):
-    out = []
-    for c in parts:
-        if c in (b"", b"."):
-            continue
-        if c == b"..":
-            if not out:
-                return None
-            out.pop()
-        else:
-            out.append(c)
-    return out
-
 def exists(t, d, path, must_dir=False):
-    """path (components, normalised lexically as a URL) names a file or
+    """path (components, dot segments already removed as a URL) names a file or
     directory of tree t (a directory when must_dir). Symlinks are followed
     within the tree with filesystem semantics, component by component, so
     "missing/.." does not resolve; at most 8 symlinks; absolute, escaping or
@@ -210,8 +198,9 @@ spent = 0.0
 parsed = {}
 
 def links(oid):
-    """[(line, href)] for each link, image and reference definition
-    (duplicates included), as markdown-it parses them; parsed once per blob."""
+    """([(line, href)], code lines): each link, image and reference
+    definition (duplicates included), and the 1-based lines inside fenced or
+    indented code, as markdown-it parses them; parsed once per blob."""
     global spent
     if oid in parsed:
         r = parsed[oid]
@@ -234,8 +223,10 @@ def links(oid):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         spent += os.times().elapsed - t0
-    out = []
+    out = []; code = set()
     for tok in toks:
+        if tok.type in ("fence", "code_block") and tok.map:
+            code.update(range(tok.map[0] + 1, tok.map[1] + 1))
         if tok.type != "inline" or not tok.children:
             continue
         line = tok.map[0] + 1 if tok.map else 0
@@ -249,8 +240,8 @@ def links(oid):
     for ref in list(env.get("references", {}).values()) + list(env.get("duplicate_refs", [])):
         m = ref.get("map")
         out.append((m[0] + 1 if m else 0, ref.get("href", "")))
-    parsed[oid] = out
-    return out
+    parsed[oid] = (out, code)
+    return parsed[oid]
 
 def resolve(frm, href):
     """(components or None, must be a directory?, checked?) for a link from
@@ -263,15 +254,38 @@ def resolve(frm, href):
         return None, False, False
     if len(h) > MAXLINK:
         return None, False, True
-    # Split the path into segments before decoding: an encoded slash stays
-    # inside its segment (and then names nothing in the tree).
+    # RFC 3986 dot-segment removal on the raw (still encoded) segments, empty
+    # ones kept; only then is each remaining segment decoded and mapped to a
+    # git path component. A decoded slash inside a segment names nothing.
+    out = [] if h.startswith(b"/") else [(c, False) for c in frm.split(b"/")[:-1]]
     raw = h.split(b"/")
-    segs = [unquote_to_bytes(x) for x in raw]
-    if any(b"/" in x for x in segs):
+    if h.startswith(b"/"):
+        raw = raw[1:]
+    must_dir = False
+    for k, seg in enumerate(raw):
+        d = unquote_to_bytes(seg) if b"%" in seg else seg
+        last = k == len(raw) - 1
+        if d == b".":
+            must_dir = last
+        elif d == b"..":
+            if not out:
+                return None, False, True
+            out.pop(); must_dir = last
+        else:
+            out.append((seg, True)); must_dir = last and seg == b""
+    comps = []
+    for c, encoded in out:
+        c = unquote_to_bytes(c) if encoded else c
+        if b"/" in c:
+            return None, False, True
+        comps.append(c)
+    # An empty segment left in the middle names no git path; a trailing one
+    # only marks a directory.
+    if comps and comps[-1] == b"":
+        comps.pop()
+    if b"" in comps:
         return None, False, True
-    start = [] if h.startswith(b"/") else frm.split(b"/")[:-1]
-    must_dir = segs[-1] in (b"", b".", b"..")
-    return norm(start + segs), must_dir, True
+    return comps, must_dir, True
 
 def shown_href(href):
     return unquote_to_bytes(href.encode("utf-8")[:MAXLINK])
@@ -301,15 +315,17 @@ for p in changed:
         reason("format", p, 0, b"not valid UTF-8"); continue
     if raw and not raw.endswith(b"\n"):
         reason("format", p, 0, b"no final newline")
-    for n, l in enumerate(re.split(rb"\r\n|\r|\n", raw), 1):
-        if re.match(rb"^(?:<{7}|>{7})(?: |$)", l):
-            reason("format", p, n, b"conflict marker")
     try:
-        found = links(e[2])
+        found, code = links(e[2])
     except Unparsed as x:
         reason("format", p, 0, x.args[0]); continue
     except OutOfTime:
         reason("format", p, 0, TIMEMSG); continue
+    # Conflict markers of any width (git's conflict-marker-size), outside
+    # fenced and indented code, where they would be document content.
+    for n, l in enumerate(re.split(rb"\r\n|\r|\n", raw), 1):
+        if n not in code and re.match(rb"^(?:<{7,}|>{7,})(?:[ \t]|$)", l):
+            reason("format", p, n, b"conflict marker")
     for line, href in found:
         comp, must_dir, chk = resolve(p, href)
         if chk and not exists(head, hdirs, comp, must_dir):
@@ -326,7 +342,7 @@ for p in sorted(head):
     if e[3] > MAXBYTES:
         reason("format", p, 0, b"too large to check for dangling links (over 2 MiB)"); continue
     try:
-        found = links(e[2])
+        found, _ = links(e[2])
     except Unparsed:
         continue
     except OutOfTime:

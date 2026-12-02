@@ -458,6 +458,42 @@ at_base() { git -C "$WORK" push -q origin arb/doc-x:main; BASE="$(git -C "$WORK"
   [ "$(rules)" = format ]
 }
 
+# --- review round 6
+
+@test "URL dot segments are removed before decoding, keeping empty segments" {
+  commit_file "$WORK" docs/a.md '[x](guide//../b.md)'
+  dc
+  [ "$(rules)" = broken_link ]
+  commit_file "$WORK" docs/a.md '[x](unused%2Fsegment/../b.md) [y](x/%2e%2E/b.md)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "conflict markers wider than seven fail; markers in fenced or indented code pass" {
+  commit_file "$WORK" docs/a.md '# A
+<<<<<<<< HEAD
+x
+========
+y
+>>>>>>>> topic'
+  dc
+  [ "$(rules)" = format ]
+  commit_file "$WORK" docs/a.md '# Resolving conflicts
+
+```
+<<<<<<< HEAD
+x
+=======
+y
+>>>>>>> topic
+```
+
+    <<<<<<< HEAD
+    >>>>>>> topic'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
