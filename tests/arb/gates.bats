@@ -1347,3 +1347,12 @@ esac'
   gates . --only scripts
   [ "$(gs scripts)" = fail ]
 }
+
+@test "scripts: one bats file cannot change what a later bats file checks" {
+  mkdir -p "$WORK/tests/arb"
+  printf '@test "a" { true; }\n' > "$WORK/tests/arb/a.bats"
+  printf '@test "b" { false; }\n' > "$WORK/tests/arb/b.bats"; change
+  stub bats 'for f in "$@"; do case "$f" in *a.bats) printf PASS > tests/arb/b.bats ;; *b.bats) grep -q PASS tests/arb/b.bats || exit 1 ;; esac; done; exit 0'
+  gates . --only scripts
+  [ "$(gs scripts)" = fail ]
+}

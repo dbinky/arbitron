@@ -908,14 +908,16 @@ if want scripts; then
       fi
       # Each suite runs on its own fresh snapshot, so one suite cannot
       # change what a later one checks.
-      if [ -s "$TMP/bats" ]; then
+      : > "$LOGS/bats.log"
+      while IFS= read -r t; do
         fresh "$H" "$SNAP"
+        printf '%s\n' "$t" > "$TMP/one"
         set +e
-        run_files "$TMP/bats" bats > "$LOGS/bats.log" 2>&1
+        run_files "$TMP/one" bats >> "$LOGS/bats.log" 2>&1
         rc=$?
         set -e
-        [ "$rc" -eq 0 ] || fails="$fails bats: $(why "$rc" "$LOGS/bats.log");"
-      fi
+        [ "$rc" -eq 0 ] || fails="$fails bats $t: $(why "$rc" "$LOGS/bats.log");"
+      done < "$TMP/bats"
       while IFS= read -r t; do
         fresh "$H" "$SNAP"
         set +e
