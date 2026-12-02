@@ -71,6 +71,14 @@ scan_text() { # scan_text <text>: scan one file holding <text>
   [[ "$output" == *": secret"* ]]
 }
 
+@test "a quoted passphrase with spaces is judged on its whole value" {
+  scan_text 'password: "the long horse battery"'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+  scan_text "secret = 'a b c d e f g h i j k'"
+  [ "$status" -eq 1 ]
+}
+
 @test "flags a short password" {
   scan_text 'password: hunter22'
   [ "$status" -eq 1 ]
