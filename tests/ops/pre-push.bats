@@ -183,3 +183,16 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run "$HOOK" pub "$BATS_TEST_TMPDIR/r.git" < "$BATS_TEST_TMPDIR/in"
   [ "$status" -ne 0 ]
 }
+
+@test "a remote with its own receive-pack command skips nothing" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, read side only"
+  git push -q "$BATS_TEST_TMPDIR/pub.git" old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  git remote add pub "$BATS_TEST_TMPDIR/pub.git"
+  git config remote.pub.receivepack "git receive-pack $BATS_TEST_TMPDIR/elsewhere.git #"
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -ne 0 ]
+}

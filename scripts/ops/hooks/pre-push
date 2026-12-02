@@ -23,9 +23,19 @@ pub=()
 # the URL this push goes to; a remote with a different pushurl or
 # pushInsteadOf skips nothing.
 # The comparison keeps every byte: command substitution would drop trailing
-# newlines, so a sentinel holds them.
+# newlines, so a sentinel holds them. A remote with its own transport
+# commands (receivepack, uploadpack) can read and write different places,
+# so it skips nothing either.
+#
+# Trust model: this hook is an early, local guard and trusts the owner's own
+# git configuration not to be hostile; it only refuses to skip where that
+# configuration makes reads and writes diverge. The enforcement boundary is
+# the required `redaction` CI check, which scans every commit of a pull
+# request and skips none.
 lookup="$(git ls-remote --get-url "$1" 2>/dev/null; printf x)"; lookup="${lookup%x}"
 if [ "$lookup" = "${2:-}"$'\n' ] &&
+   [ -z "$(git config --get "remote.$1.receivepack" 2>/dev/null)" ] &&
+   [ -z "$(git config --get "remote.$1.uploadpack" 2>/dev/null)" ] &&
    tips="$(git ls-remote --heads --tags "$1" 2>/dev/null)"; then
   while read -r sha _ref; do
     if git cat-file -e "$sha^{commit}" 2>/dev/null; then pub+=(--published "$sha"); fi
