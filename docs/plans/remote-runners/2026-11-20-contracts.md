@@ -572,7 +572,7 @@ JSON DTOs use separate adapter-local mappers in `adapter/http/runner_dto.go` and
 
 - `domain/engine/session_portability.go`: `type SessionBundle struct { Backend, SessionID, HarnessVersion, OriginWorkDir, Checksum string; Data []byte }`; `type SessionPortability interface { Export(ctx context.Context, sessionID, workDir string) (SessionBundle, error); Import(ctx context.Context, b SessionBundle, workDir string) (sessionID string, err error) }`; `var ErrBundleRequiresRebuild = errors.New(...)`. Adapters `adapter/claudecli/session_portability.go:SessionPortability`, `adapter/codex/session_portability.go:SessionPortability` (strips reasoning; compaction => ErrBundleRequiresRebuild).
 - `domain/engine/session_checkpoints.go`: `type SessionKey struct { RunID uuid.UUID; InvocationID uuid.UUID; TurnIndex int }`; `type SessionCheckpointStore interface { Put(ctx, SessionKey, SessionBundle) (ref string, err error); Get(ctx, ref string) (SessionBundle, error); Prune(ctx, runID, invocationID uuid.UUID, keepRef string) error }`; adapter `adapter/checkpoint/sessions.go`.
-- `domain/engine/turn_lease.go`: `type TurnLease struct { Key string /* "run:<id>" or "resolution:<identity>" */; Token uuid.UUID; Generation int64; ExpiresAt time.Time }`; `type TurnLeaseStore interface { Acquire(ctx, key string, ttl time.Duration) (TurnLease, error) /* ErrInteractiveTurnInProgress */; Renew(ctx, l TurnLease, ttl time.Duration) (TurnLease, error); Release(ctx, l TurnLease) error; BumpGeneration(ctx, l TurnLease) (TurnLease, error); Current(ctx, key string) (TurnLease, bool, error) }`; `type TurnIntent struct { ID uuid.UUID; RequestID uuid.UUID; Binding AcceptedTurnBinding; LeaseKey string; RunID, InvocationID uuid.UUID; NodeID string; TurnIndex int; Kind string /*first|message|end|abandon|move*/; Prompt, SystemPrompt, Nonce, Message string; Model string; Tools []string; PriorCheckpointRef string; SessionGeneration int64; OperationID string; CreatedAt time.Time; CompletedAt *time.Time; Outcome string /* "" = closed by its own commit; else the recorded terminal outcome */ }`; `type TurnIntentStore interface { Persist(ctx, TurnIntent) error; Complete(ctx, id uuid.UUID) error; CompleteWithOutcome(ctx, id uuid.UUID, outcome string) error; Pending(ctx) ([]TurnIntent, error); PendingFor(ctx, leaseKey string) (*TurnIntent, error) }`. `Complete` is `CompleteWithOutcome(ctx, id, "")`; both write `completed_at` and `outcome` together in one update guarded by `completed_at IS NULL`; repeating it with the same outcome returns nil, a different outcome on a completed row is an error, and an unknown id wraps `instance.ErrNotFound`. The recorded outcomes are `engine.TurnIntentOutcomeObsolete = "obsolete"` (the run left the node, or the resolution attempt is closed or replaced) and `engine.TurnIntentOutcomeNotFound = "not_found"` (the run no longer exists); the column comes from migration 049 (§26.3). SQLite `adapter/sqlite/turn_lease_repo.go`.
+- `domain/engine/turn_lease.go`: `type TurnLease struct { Key string /* "run:<id>" or "resolution:<identity>" */; Token uuid.UUID; Generation int64; ExpiresAt time.Time }`; `type TurnLeaseStore interface { Acquire(ctx, key string, ttl time.Duration) (TurnLease, error) /* ErrInteractiveTurnInProgress */; Renew(ctx, l TurnLease, ttl time.Duration) (TurnLease, error); Release(ctx, l TurnLease) error; BumpGeneration(ctx, l TurnLease) (TurnLease, error); Current(ctx, key string) (TurnLease, bool, error) }`; `type TurnIntent struct { ID uuid.UUID; RequestID uuid.UUID; Binding AcceptedTurnBinding; LeaseKey string; RunID, InvocationID uuid.UUID; NodeID string; TurnIndex int; Kind string /*first|message|end|abandon|move*/; Prompt, SystemPrompt, Nonce, Message string; Model string; Tools []string; PriorCheckpointRef string; SessionGeneration int64; OperationID string; CreatedAt time.Time; CompletedAt *time.Time; Outcome string /* "" = closed by its own commit; else the recorded terminal outcome */ }`; `type TurnIntentStore interface { Persist(ctx, TurnIntent) error; Complete(ctx, id uuid.UUID) error; CompleteWithOutcome(ctx, id uuid.UUID, outcome string) error; Pending(ctx) ([]TurnIntent, error); PendingFor(ctx, leaseKey string) (*TurnIntent, error) }`. `Complete` is `CompleteWithOutcome(ctx, id, "")`; both write `completed_at` and `outcome` together in one update guarded by `completed_at IS NULL`; repeating it with the same outcome returns nil, a different outcome on a completed row is an error, and an unknown id wraps `instance.ErrNotFound`. The recorded outcomes are `engine.TurnIntentOutcomeObsolete = "obsolete"` (the run left the node, or the resolution attempt is closed or replaced) and `engine.TurnIntentOutcomeNotFound = "not_found"` (the run no longer exists); the column comes from migration 049 (§26.3). SQLite: leases in `adapter/sqlite/turn_lease_repo.go`, intents in `adapter/sqlite/turn_intent_repo.go`.
 - Mover `domain/runner/session_mover.go`: `NewSessionMover(MoverDeps{...})`, `Move(ctx, lease engine.TurnLease, req MoveRequest) (MoveResult, error)`; `type MoveRequest struct { RunID, InvocationID uuid.UUID; NodeID string; Reason string /*exhausted|logged_out|drain|runner_lost*/; From RunnerID; Requirements ExecRequirements }`; `type MoveResult struct { To RunnerID; SessionID string; Lossy bool; Notice string; Generation int64 }`. Engine port `engine.SessionMover interface { MoveSession(ctx context.Context, lease TurnLease, req SessionMoveRequest) (SessionMoveResult, error) }` (domain/engine mirror types so engine does not import runner).
 - Events: `interactive.turn_restarted` `{instanceId,nodeId,turnIndex,generation}`; `interactive.context_notice` `{instanceId,nodeId,notice:"tool details and reasoning may be lost",lossy:true}`; `session.moved` `{from,to,reason,lossy}`.
 - (unstick 2026-11-23, P4 T10) Active session selection: `adapter/sqlite/session_pin_index.go:activeSessionExecSQL`. It selects the record whose `session_invocation_id` is the OPEN `node_invocations` row of (run, node), ordered by `session_generation DESC, started_at DESC, rowid DESC`. `MAX(attempt)` is never used. A zero or NULL invocation is never active. It is shared by `ListPinned` (P4 T10) and `ListByRunner` (P4 T14). The index reports a `source_id` only when it belongs to the pinned runner.
@@ -586,10 +586,10 @@ JSON DTOs use separate adapter-local mappers in `adapter/http/runner_dto.go` and
   - `engine.PendingFirstTurnResumer` and `(*Engine).ResumeFirstTurn` (re-run a first turn only after its old owner is proven stopped and its ownership is released; there is no live first-turn hand-off), plus `engine.ContextWithRecoveredTurnLease` (adopted by `holdTurnLease` and never re-acquired).
   - `engine.ErrAdoptedTurnIncomplete`, `engine.ErrNotSessionTurnIntent`.
   - `engine.AdoptedTurn.PreparedBundleRef` for adopted later turns only.
-  - `SessionRecoveryDeps` drops `Adopter` and gains `Coordinator`, `Leases`, `RecoveryLeases`, `FirstTurns`, `Moves` and `Claims` (the Engine's shared session-claim map).
-  - **First turns never adopt.** `TurnRecoveryCoordinator.PrepareTurn` never returns an adopted first turn. For a first-turn intent it proves the old turn stopped (restart/loss/revocation/cancel plus process-stop or durable job fencing); a still-live owner on a connected runner is cancelled and must return the exact typed stopped acknowledgement before the job is fenced. It then releases that ownership — the turn lease and the workspace claim the fenced job still holds, taken over with `Supersede` under the same proven kind and released — before handing the original prompt and nonce to `ResumeFirstTurn`; `BeginAttempt` then claims the step's resource as a new job. A release that cannot be proven or completed returns not-ready, so the intent stays pending and the next pass retries. A first-turn intent left open by a failed run is closed with `TurnIntentStore.CompleteWithOutcome(ctx, id, TurnIntentOutcomeObsolete)` (or `TurnIntentOutcomeNotFound`), which writes the recorded outcome on the intent row, so a retry is not blocked; a failed write leaves the intent pending and the next pass retries the same close. Later turns keep adopt-or-stop-and-resend.
-  - StartupScan registers every pending first-turn `RunID` in the shared claim map BEFORE any `PrepareTurn`, and retains it while stop proof, release or reconnect grace defers, so `RecoverRunningInstances` runs after that registration and skips those runs. A successful `ResumeFirstTurn` keeps the claim for its re-entry; a recorded `obsolete` or `not_found` outcome completes the intent and releases the claim.
-- **Resource-keyed workspace attempts (P3 T6/T7, consumed by P4 T11/T12).** The existing sync path is generalised: when a step carries a resource descriptor (a resolution), its attempt claim, home and home generation, checkpoint storage and transfer token are keyed to that resource identity/generation; otherwise they are keyed to the run as before. The job key and the ledger fences keep the parent run. `WorkspaceDispatch.RunID` / `runnerproto.WireWorkspace.RunID` / `runneragent.WorkspaceJob.RunID` are the checkpoint storage identity (the run or the resource), and `BaseRef` plus `FenceKey` (either `run:<RunID>` or `resolution:<RunID>`) name that same identity; they are never the parent-run job key for a resource-bearing step. Stream and session operations may use a workspace when a resource descriptor is present. There is one move path, not a separate resolution path. At the HTTP transfer boundary, `BaseRef.RunID` is the checkpoint storage ID and is passed to `StageDelta`; `TransferSession.RunID` stays the parent run for job authorization and progress. Pull manifest/file reads and push commits are not rejected merely because the resource storage ID differs from the parent run. `SessionJobDeps{Tokens; Blobs; Claims ResourceLeaseStore; Resolutions ResolutionAdoptionState; TokenTTL}` issues session/stream tokens with the parent fence/RunID and the exact descriptor claim, or the live run claim when no descriptor exists.
+  - `SessionRecoveryDeps` drops `Adopter` and gains `Coordinator`, `Leases`, `RecoveryLeases`, `FirstTurns`, `Moves` and `Claims` (the engine's session-claim registry, a convenience over the durable barrier in §26.3).
+  - **First turns never adopt.** First-turn recovery (stop proof, release, re-run, recorded outcomes) is specified in §26.3.
+  - Startup ordering and the durable first-turn barrier: §26.3.
+- **Resource-keyed workspace attempts (P3 T6/T7, consumed by P4 T11/T12).** Storage identity, wire fields, transfer scopes and `SessionJobDeps`: §26.1; claim holders: §26.2.
 - P4 T11 resolution resources (unstick 2026-11-23 additions; exact names in `2026-11-20-phase-4-task-11.md` Produces): `engine.ResolutionResourceKey(id) = "resolution:<resourceUUID>"`, `ResolutionResource.Validate`, `ContextWithResolutionResource`/`ResolutionResourceFromContext`, `ErrMissingResolutionResource`/`ErrObsoleteResolutionAttempt`/`ErrResolutionNotCommitted`; `ResolutionResourcePort` adds `GetResolution(ctx, id)` and `CloseResolution(ctx, id)`; `(*conversationHandler).SetResolutionResources(port)`; `SessionMoveRequest.Resolution *ResolutionResource`; runner `ResourceKindWorkspace|ResourceKindResolution`, `ResolutionDescriptor`, `(*ResourceDescriptor).Validate`, `WorkspaceResourceID(er, job)`, `ErrMissingResourceDescriptor`, `ResolutionPins.PinForResolution(ctx, invocationID, identity)` (implemented by `sqlite.SessionPinRepo`), `MoveRequest.Resource *ResourceDescriptor`, registry `MaterializedRef`/`CloseResolution`, `ErrResolutionClosed`/`ErrResolutionResourceConflict`; adapter/git `ResolutionResourceRoot()`, `WithPortableGit(fn)` (injects P3 T2 `checkpoint.MaterializePortableGit`), `WithResolutionMaxBytes`, `ErrResolutionPortability`/`ErrResolutionTooLarge`; migration 045 table `resolution_resources`.
 
 - P4 T6 rebuild additions (unstick 2026-11-23): `engine.TurnCommit` also carries `RequireWorkspace bool`, `RequestID uuid.UUID`, `TurnIndex int` and `ResourceRunID uuid.UUID` (Nil = the run workspace; P4 T11 sets `ResolutionResourceID`); `engine.ErrMissingTurnReceipt`, `engine.ErrUnknownSessionBackend`; `(*SessionCheckpointDeps).commitOperation` (End/Abandon, no stream fence); `checkpoint.SessionStore.SetMaxBundleBytes(int64)`, `CollectGarbage(ctx, live func(ref string) bool, olderThan time.Time) (int, error)`, `checkpoint.DefaultMaxSessionBundleBytes`, `checkpoint.ErrSessionBundleTooLarge`; `runner.ParseTurnWorkspaceRef(string) (CheckpointRef, error)` (inverse of `FormatTurnWorkspaceRef`, format `<resourceUUID>@<version>:<manifestHash>`). `TurnWorkspaceCheckpointer` has `StageTurn` only. Native session bundles exist for `claude-code`/`codex`; `opencode`/`pi` turns commit transcript+workspace without a bundle and later moves rebuild visibly.
@@ -1732,10 +1732,10 @@ Protocol v1 carries `process` and `agent` dispatches; there is no version bump. 
 ## 26. First-turn recovery, resource-keyed attempts and closed resolutions (authoritative, 2026-12-02)
 
 This section is the single source for the three DR-002 rules. Where an earlier
-section, a task plan or a code listing disagrees with it, this section wins and
-the plan's cycle carries a requirement block pointing here. Plans that were
-amended to this section state requirements and the failing tests that start
-each change instead of full code listings; the implementing run writes the code
+section, a task plan or a code listing disagrees with it, this section wins.
+Checked plan steps record verified history and are not edited; each affected
+plan carries an unchecked requirement block that points here and names the
+failing tests that start each change. The implementing run writes the code
 under TDD.
 
 ### 26.1 Storage identity
@@ -1743,33 +1743,63 @@ under TDD.
 Every workspace attempt has two identities:
 
 - the **parent run** `R` (`Job.Key.RunID`): the job key, ledger fences, the
-  `RunID` of transfer scopes, status and events stay keyed to `R`, always;
+  `RunID` of every transfer scope, status and events stay keyed to `R`;
 - the **storage identity** `S`: the resolution resource's ID when the step
-  carries a resource descriptor of kind `resolution`, otherwise `R`.
+  carries a resource descriptor of kind `resolution`, otherwise `R`. A
+  resolution's `S` never equals `R`.
 
-Keyed by `S`, never by `R` when they differ: the resource claim
-(`"run:<S>"` when `S == R`, `"resolution:<S>"` otherwise), the workspace home
-row and its generation, committed and prepared checkpoints (`Latest(S)`,
-`BaseRef` names `S`), local runner copies and their deletion, and the transfer
-scope's `Resource` fence. A resolution's home row is created by the resolution
-registry when the resource is created (`RunID = S`, server home, generation 1)
-and moves like any home. A parent run's home is never handed off by a
-resolution step, and a resolution step never reads or writes the parent's
-checkpoints.
+Keyed by `S`: the resource claim `key(S)` (`"run:<R>"` when `S == R`,
+`"resolution:<S>"` otherwise), the workspace home row and its generation,
+committed and prepared checkpoints (`Latest(S)`, `BaseRef` names `S`),
+checkpoint promotion and replay, local runner copies and their deletion, and
+the transfer scope's `Resource` fence. A resolution's home row is created by
+the resolution registry when the resource is created (`RunID = S`, server
+home, generation 1). A resolution step never reads or writes the parent's
+home or checkpoints.
 
-**Durable resource on the job.** The dispatcher writes the claim key a job will
-use into `runner_jobs.resource_key` (migration 049) when the job is created;
-empty means `"run:<run_id>"`. Recovery, adoption, pull and the hub derive `S`
-from that column, never from an in-memory `StepJob`. `WorkspaceDispatch` and
-the runner's `WorkspaceJob` carry `RunID = R`, `StorageID = S` and
-`FenceKey` = the claim key; validation accepts exactly
-`FenceKey == "run:<RunID>"` with `StorageID == RunID`, or
-`FenceKey == "resolution:<StorageID>"` with a resolution descriptor, and the
-pinned `BaseRef` must name `StorageID`.
+**Carried before placement, persisted with the job.** The dispatcher copies
+the descriptor's claim key into `ExecRequirements.ResourceKey` before
+requirement normalisation and placement. `Ledger.EnsureIntent` writes it to
+`runner_jobs.resource_key` (migration 049) in the same insert as the job row;
+empty means `"run:<run_id>"`. Re-ensuring an existing logical job with a
+different key is an error. Every later reader (attempts, recovery, adoption,
+pull, push, the issuer, the hub) derives `S` from the persisted job, never
+from an in-memory `StepJob`. Helpers that take only an ID (`WorkspaceBytes`,
+`RestoreBuiltIn`) take `S` explicitly.
+
+**On the wire.** `WorkspaceDispatch`, `runnerproto.WireWorkspace` and the
+runner's `WorkspaceJob` carry `RunID = R`, `StorageID = S` and `FenceKey`.
+Validation at each boundary accepts exactly:
+`FenceKey == "run:<RunID>"` and `StorageID == RunID` and no resolution
+descriptor; or `FenceKey == "resolution:<StorageID>"`, `StorageID != RunID`,
+and a resolution descriptor whose ID is `StorageID`. `BaseRef` must name
+`StorageID`. A frame without `StorageID` (an older server) is read as
+`StorageID = RunID` and must then satisfy the run case. The boundary that
+holds the descriptor (the containing `Dispatch` on the server, the
+translated runner request on the runner) performs the descriptor check.
 
 **Placement.** The dispatcher prepares a workspace attempt for every job with
 `AffinityWorkspace` and for every job that carries a resource descriptor
 (resolution turns are `AffinitySession`). Size and home lookups use `S`.
+
+**Transfer scopes.** Every job-scoped token carries `RunID = R` and the exact
+job fence; the issuer reads the job's persisted `resource_key` and requires
+`Resource.Key` to equal it, in both directions (a resolution job cannot use
+`"run:<R>"`, and a run job cannot use a resolution key), and
+`Active(Resource.Key)` to be the holder §26.2 names for that operation.
+
+| Direction | `Resource` | `BaseRef` | Notes |
+|---|---|---|---|
+| `pull`, `push` | `key(S)` | non-zero, names `S` | staged and served under `S` |
+| `session` | `key(S)`, held as §26.2 says for the operation | empty | session bundle data; no base pin |
+| `bundle` | run scope, unchanged | empty | script bundles are never resource-scoped |
+| maintenance pull (no job fence) | `key(S)` held by the maintenance claim | names `S` | only P3 T12 drain/revoke paths; routed per §26.6 |
+
+`SessionJobDeps{Tokens; Blobs; Receipts PreparedWorkspaceReceipts; Claims
+ResourceLeaseStore; Resolutions ResolutionAdoptionState; TokenTTL}` is the
+hub's complete session dependency set: `Receipts` hands a prepared receipt to a
+resolution commit, `Claims` reads `Active(key(S))`, and `Resolutions` reads the
+durable open/closed/replaced state (a missing state fails closed).
 
 ### 26.2 Who holds the claim on `key(S)`
 
@@ -1777,101 +1807,172 @@ pinned `BaseRef` must name `StorageID`.
 |---|---|---|---|
 | Step attempt (P3 T6 `BeginAttempt`) | the job: `ClaimJob(key(S), JobHolder(job), fence)` | before restore | commit or rollback of the attempt |
 | Restart recovery of an interrupted attempt (P3 T10) | server: `Supersede(old, proof, "recovery:<jobID>", builtin)` | after the old job is fenced and the proof holds | after restore, before re-entry |
-| Session move restore (P4 T8) | server: `Claim(key(S), "move:<moveID>", builtin)` | move state `restoring` | before the import job is dispatched |
-| Session import (P4 T8/T12) | the import job: `ClaimJob(key(S), JobHolder(importJob), importFence)` taken by the hub before it issues the transfer token | `runSession` | when the import result commits or fails |
+| Session move, including its import (P4 T8/T12) | server: `Claim(key(S), "session-move:<moveID>", builtin)`, recorded as the move's `NewResource` | move state `restoring` | by `CommitMove` in the commit transaction, or by the move's retry release |
 | First-turn recovery (P4 T10) | server: `Supersede(old, proof, "recovery:<intentID>", builtin)` | after the stop proof and the fence | before the step re-runs |
 | Resolution close (P4 T11) | server: `Claim` or `Supersede(..., "close:<S>", builtin)` | `close_state = 'closing'` | after `close_state = 'closed'` |
 
-A transfer proves ownership by reading `Active(key(S))` and requiring
-`LeaseRecord.Job` to equal the requesting job's exact fence. A descriptor's
-owner string, or any other live claim, is never proof. A server-side holder
+The move's reserved import job does not take a claim of its own: its session
+token's `Resource` is the move's recorded `NewResource`, and the issuer
+requires `Active(key(S))` to equal it and the job to be that move's reserved
+import job. `CommitMove` validates and releases that claim exactly as it does
+today.
+
+A transfer proves ownership by the `Active(key(S))` comparison above; a
+descriptor's owner string, or any other live claim, is never proof. Fence
+comparisons compare key, owner, generation and token. A server-side holder
 left by an earlier boot is taken over only with `SupersedeServerRestart`.
-Every step above is retried from durable state: an operation that finds its
-own holder already in place continues; one that finds any other holder
-waits and retries, and never releases a claim it does not hold.
+Every step is retried from durable state: an operation that finds its own
+holder already in place continues; one that finds any other holder waits and
+retries, and never releases a claim it does not hold.
 
 ### 26.3 First turns are stopped, released and re-run
 
-`TurnRecoveryCoordinator.PrepareTurn` never adopts a first turn. The first-turn
-operations are the ordinary interactive node operation and
-`resolution/<group>:<merge>:<attempt>` without a `/turn/<n>` suffix; only
-`/turn/<n>` operations may be adopted. For a first-turn intent, recovery runs
-these steps, each idempotent and re-derived from durable state after a crash:
+A first turn is the ordinary interactive node operation (`node` and its
+sub-operations) or `resolution/<group>:<merge>:<attempt>` without a
+`/turn/<n>` suffix. Only `/turn/<n>` operations may be adopted.
 
-1. **Stop proof for every job of the intent**, by owner:
+**Eligible intents.** A pending first-turn intent (`turn_intents.kind =
+'first'`, `completed_at IS NULL`) is recovered when its run is `running` (or
+`waiting` for a resolution) with `CurrentNodeID == intent.NodeID` and the
+open invocation equal to `intent.InvocationID`; an execution row is not
+required. Otherwise it is classified:
+
+- the run does not exist: complete with outcome `not_found`;
+- the run is terminal, at another node or invocation, or the resolution
+  attempt is closed or replaced: complete with outcome `obsolete`;
+- any read error: not ready, the intent stays pending.
+
+Outcomes are written by `TurnIntentStore.CompleteWithOutcome` on the intent
+row (`turn_intents.outcome`, migration 049); a failed write keeps the intent
+pending.
+
+**Recovery of an eligible intent**, each step idempotent and re-derived from
+durable state after a crash:
+
+1. **Stop proof for every job of the intent's operation**, by owner:
    - built-in: fence the job (`Ledger.Fail`, `ErrFenced` tolerated), then
-     `StopAndWait`; evidence is `builtin_processes.state = 'stopped'`
+     `StopAndWait`; evidence `builtin_processes.state = 'stopped'`
      (`SupersedeStopped`);
    - remote and connected: send the existing `cancel` for the exact
-     generation, then wait for that runner's terminal `result` for the same
+     generation and wait for the runner's terminal `result` for that
      generation, recorded as `runner_inbox_cursors.result_received = 1`
-     (`SupersedeStopped`). A sent cancel, a timeout or a disconnect is not
-     proof; the intent stays pending and is retried;
-   - remote and reconnected without the job in its hello: the
+     (`SupersedeStopped`). The runner sends a cancelled job's terminal
+     `result` only after the job's process group has exited (P3 T9). Recovery reads
+     only this result; the typed `stopped` acknowledgement P3 T9 planned is
+     superseded by it and is not built. A sent cancel, a timeout or a disconnect is not proof;
+   - remote, reconnected without the job in its hello: the
      `runner_job_absences` row (`SupersedeReconnectAbsent`);
    - remote, revoked: `runner_keys.revoked_at` (`SupersedeRevoked`);
    - remote, lost after the restart grace: `runners.liveness = 'lost'`
      (`SupersedeRunnerLost`);
-   - a runner with no row is not proof: the intent stays pending and
-     `job.recovery_blocked` is recorded.
-   The runner sends a job's terminal `result` only after the job's process
-   group has exited; P3 T9 holds a test for it.
-2. **Fence** the job if it still holds a slot.
-3. **Release the workspace claim.** If `Active(key(S)).Job` is the old fence,
+   - a runner with no row: not proof; `job.recovery_blocked` is recorded.
+   - **no job at all** (a crash before dispatch): the old turn lease is
+     recovered with the existing stale-holder proof (`StaleHolder`: holder
+     boot ID differs from this boot and no `runner_jobs` row exists for the
+     operation).
+2. **Fence** each job that still holds a slot.
+3. **Turn lease.** If the old lease is still held, recover it with the
+   proof-gated `RecoverTurnLease` (replay, holder `recovery:<intentID>`);
+   then release only the lease `PendingRecoveryRelease(intentID, key)`
+   returns, never a lease found by generation alone.
+4. **Workspace claim.** If `Active(key(S)).Job` is the old fence,
    `Supersede` it with the proven kind to holder `recovery:<intentID>`; if the
    holder is already `recovery:<intentID>`, continue; any other holder means
-   not ready. Then `Release` the recovery claim.
-4. **Release the turn lease** the recovery holds, found by
-   `PendingRecoveryRelease(intentID, key)` (holder `recovery:<intentID>`);
-   never by generation alone.
-5. **Re-run the step** with the same rendered prompt and nonce. The re-run
-   takes its own claims (§26.2 step attempt).
+   not ready. Then `Release` it.
+5. **Notice and re-run.** Publish `interactive.turn_restarted` for the run
+   (reason `server_restart`), then re-enter the node so `InteractiveExecutor`
+   reuses the pending intent's rendered prompt and nonce and takes fresh
+   claims (§26.2 step attempt); a resolution re-runs through P4 T11's bridge.
+   The run stays marked as under first-turn recovery until the re-run's job
+   is recorded in the ledger, so a later scan pass does not start a second
+   worker; a second pass that finds that job does nothing.
 
-A first-turn intent whose run is no longer waiting at its node, or whose
-resolution attempt is closed or replaced, is completed with a recorded outcome
-(`turn_intents.outcome`, migration 049: `obsolete` when the run left the
-node or the resolution attempt is closed or replaced, `not_found` when the
-run no longer exists) through the production repository, so a retry is never blocked;
-a repository failure keeps the intent pending.
+**Startup barrier (durable).** Before any recovery path runs, the server
+knows which runs have a pending first-turn intent by querying `turn_intents`;
+no in-memory registration is needed for safety. While such an intent is
+pending:
 
-**Startup order.** `StartupScan` registers every pending first-turn run in the
-engine's shared session-claim map before any `PrepareTurn`, and keeps a run
-registered while its proof, release or grace defers. `RecoverRunningInstances`
-runs only after the scan has succeeded; a failed scan is retried and generic
-recovery waits for it. A registered run is skipped by generic recovery.
+- the hub does not adopt a held job of that operation at hello: it keeps the
+  connection, records the job as held and running for stop evidence, and
+  leaves it to step 1 above;
+- `Engine.RecoverRunningInstances` neither re-enters nor fails the run: an
+  interactive current node with a pending first-turn intent is skipped,
+  where today `nonResumable` would fail it; without such an intent the
+  existing classification stands;
+- `PoolRecovery` does not take over the run's claims.
+
+`StartupScan` then recovers each intent; a failed scan is retried with
+backoff, and the barrier stays in force because it is the durable query.
 
 ### 26.4 Closed resolutions discard their unapplied result
 
 A resolution's normal end applies its committed result to the parent staging
-area and then closes the resource. Close is one durable operation:
+area, records it as applied (`materialized_ref`), and then closes the
+resource. Columns: `state` (`open`/`closed`, the gate every reader checks),
+`close_state` (`''`/`closing`/`closed`, the close operation's progress),
+`discarded_ref`, `discard_reported`.
 
-1. Take the claim on `key(S)` as holder `close:<S>` and set
-   `close_state = 'closing'`.
-2. If the attempt has a committed result that was not applied, write it to
-   `discarded_ref` in the same transaction as `state = 'closed'`.
-3. Delete the server copy and ask every runner copy of `S` to be deleted
-   through the copy-deletion path, authorised by the claim key
-   `"resolution:<S>"`.
+**Close request.** `CloseResolution` first durably records the request by
+setting `close_state = 'closing'` (no claim needed for this write, which only
+moves `''` to `closing`). If the claim on `key(S)` is busy, it returns a
+retryable error, and the startup and sweep scan retries every row in
+`closing`, so contention cannot lose the request.
+
+**Close operation**, under holder `close:<S>`, each step idempotent:
+
+1. Take the claim (`Claim`, or `Supersede` with a proof when the holder is a
+   fenced job or an earlier boot).
+2. In one transaction: set `state = 'closed'` and, if the latest committed
+   checkpoint of `S` is a turn result (not the initial baseline) and differs
+   from `materialized_ref`, set `discarded_ref` to it. Apply and replace take
+   the same row lock and re-check `state = 'open'` and the current attempt in
+   their own transaction, so apply, replace and close are serialised.
+3. Delete the server copy and send copy deletion for every runner copy of
+   `S`, authorised by `"resolution:<S>"` (§26.6).
 4. Set `close_state = 'closed'` and release the claim.
 
-A startup scan resumes every `closing` row from its recorded step. Once
-`state = 'closed'`, nothing is copied in from the attempt: materialization,
-adoption and import refuse a closed or replaced resource. A publisher emits
-`resolution.result_discarded` (run-scoped to the group run, with the resource
-ID and `discarded_ref`) for every row with `discarded_ref != ''` and
-`discard_reported = 0`, then sets `discard_reported = 1`; delivery is at least
-once and consumers key on the resource ID. `CloseSession` closes the resource
-whether or not the session was newly ended, and whether or not an execution
-row exists yet. Recovery that finds a finished attempt with a committed result
-applies it only while the resource is open and not replaced; otherwise the
-close above records the discard.
+A row with `close_state = 'closing'` is resumed by the scan from the first
+step not yet durable; a row in `closed` whose claim is still held by
+`close:<S>` is released by the scan.
 
-### 26.5 Session imports and moves
+**After close.** Materialization, adoption, import and the gather refuse a
+resource whose `state` is `closed` or which is not the gather's current
+attempt (`ErrResolutionClosed`, `ErrObsoleteResolutionAttempt`). A publisher
+emits `resolution.result_discarded` (run-scoped to the group run: merge
+index, attempt, resource ID, `discarded_ref`) for each row with
+`discarded_ref != ''` and `discard_reported = 0`, then sets
+`discard_reported = 1`; delivery is at least once and consumers key on the
+resource ID.
 
-A session move restores `S` under its `move:<moveID>` claim, releases it, and
-dispatches the import job. The hub's `runSession` takes the import job's claim
-on `key(S)` (§26.2) before issuing the token, scopes the token to that claim,
-and releases it when the import result commits or fails. `ResumeMove` rebuilds
-`S` from `session_moves.resource_id` (empty or equal to the run means `R`) and
-resumes from the recorded state. A closed or replaced resolution is never
-imported or adopted.
+**Who closes.** `CloseSession` closes the resource whether it ended the
+session, another closer ended it, or it was already ended, and when no
+execution row exists it finds the resource by identity in the registry. It
+returns success only once the close holds. The gather paths
+(`GroupGatherReconciler.RecoverRun`, `FileGatherer.reenterResolution`) close an
+ended attempt before they clear `Gather.ActiveSession`, open a replacement or
+advance the merge index; a close error leaves those unchanged.
+
+### 26.5 Session moves
+
+A session move claims `key(S)` as `session-move:<moveID>` when it restores, keeps that
+claim for the import, and releases it in `CommitMove` (§26.2). `ResumeMove`
+rebuilds `S` from `session_moves.resource_id` (empty means `R`), and the
+reserved import job's descriptor, parent and `resource_key` from the move row
+and the ledger, then resumes from the recorded state; a crash between
+restore, import and commit resumes at the recorded state with the same claim.
+A closed or replaced resolution is never imported or adopted.
+
+### 26.6 Resolution homes outside the step path
+
+Copy deletion carries the claim key: `DeleteCopyPayload` and
+`runnerproto.DeleteCopy` gain `ResourceKey` (empty means `"run:<RunID>"`,
+for older frames), and the runner's copy store and janitor key copies by
+storage ID and refuse a delete whose key does not match the copy. A close
+already holds `close:<S>`, so its copy deletion uses that claim and never
+acquires one. Tombstones that are retried on reconnect keep their
+`ResourceKey`.
+
+Drain, revocation and maintenance pulls (P3 T12) enumerate homes. A home
+whose row belongs to a resolution is not moved by them: drain and revocation
+hand it to the session mover (P4 T8), which moves it under §26.5; maintenance
+pulls skip it. They never pass a resolution home to `runKey`.
