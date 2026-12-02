@@ -1,2 +1,1 @@
-{"id":"ARB-canary-restart-1","workflowName":"ARB-canary-restart","state":"running","currentNodeId":"slow",
- "variables":{"sleep_seconds":30,"begin":{"step":"begin","lines":1},"after":{"step":"after","lines":3},"workspace":"/w/9"}}
+{"workflowName":"ARB-canary-restart","state":"running","currentNodeId":"slow","variables":{"gate":"g","audit_gate":"a","begin":{"step":"begin","lines":1},"audit":{"step":"audit","lines":4,"ledger":"begin,slow,after,audit"},"ledger":"begin,slow,after,audit","workspace":"/w/9"},"failedNodeId":"slow"}

@@ -1,2 +1,0 @@
-{"id":"ff-child-1","workflowName":"ARB-canary-spawn-child","state":"completed","currentNodeId":"answer",
- "variables":{"topic":"ff-canary","factor":5,"calc":{"doubled":10},"answer":"child-saw-ff-canary","workspace":"/w/5"}}

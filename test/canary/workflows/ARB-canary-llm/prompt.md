@@ -1,1 +1,1 @@
-This is an automated health check. Reply with the single word PONG and nothing else.
+This is an automated health check. Reply with exactly this token and nothing else: CANARY-ACK-4729

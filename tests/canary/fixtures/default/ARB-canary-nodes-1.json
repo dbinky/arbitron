@@ -1,2 +1,1 @@
-{"id":"ARB-canary-nodes-1","workflowName":"ARB-canary-nodes","state":"completed","currentNodeId":"done",
- "variables":{"path":"left","route":"left","branch_taken":"left","token_copy":"canary-token-7","a_result":"canary-token-7-a","b_result":"canary-token-7-b","outcome":"gathered","workspace":"/w/1"}}
+{"workflowName":"ARB-canary-nodes","state":"completed","currentNodeId":"done","variables":{"path":"left","route":"left","branch_taken":"left","token_copy":"canary-token-7","a_result":"canary-token-7-a","b_result":"canary-token-7-b","outcome":"gathered","workspace":"/w/1"}}

@@ -10,11 +10,24 @@
 #   STUB_STATE     writable dir: call log, counters, created workflows, states
 #   STUB_FIXTURES  space-separated fixture dirs, searched in order
 #   STUB_HEALTH_STATUS / STUB_HEALTH_BODY  override GET /health
+#   STUB_UNPAUSE_ON_RELEASE=1  a gate release flips a paused run to running
+#                              (simulates a run escaping its pause)
+#   STUB_PAUSE_NOOP=1          pause answers 200 but changes nothing
 #
-# Instance fixtures: <id>.json is the GET /instances/<id> body; a state file
-# STUB_STATE/<id>.state overrides its "state". <id>.trace.<state>.json (when
-# present) or <id>.trace.json is the trace body. pause -> "paused",
-# resume/retry -> "completed".
+# Instances. A trigger of workflow W returns a UUID and maps it to the alias
+# "W-<n>"; calls.log records paths with the alias in place of the UUID.
+# <alias>.json is the GET body (".id" is filled in when absent). A state file
+# STUB_STATE/<alias>.state overrides ".state": pause -> paused, resume and
+# retry -> completed. Gates (from the trigger's "gate"/"audit_gate"
+# variables) hold a run: while "audit_gate" is unreleased a completed run
+# shows as running at node "audit"; while "gate" is unreleased it shows as
+# running at "slow". A fixture with "_held": true shows as running until any
+# gate of its workflow is released. Trace: <alias>.trace.<state>.json when
+# present, else <alias>.trace.json.
+#
+# Optional fixtures: validate-W.json (validate body), trigger-W.json (trigger
+# body), create-W.json (create response body), create-status-W (create HTTP
+# status), instances-running.json (GET /instances?state=running body).
 set -u
 
 method=GET out="" data="" url=""
@@ -29,9 +42,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+mkdir -p "$STUB_STATE/released"
+touch "$STUB_STATE/ids"
 path="/${url#*/api/v1/}"
-mkdir -p "$STUB_STATE"
-echo "$method $path" >> "$STUB_STATE/calls.log"
+
+alias_of() { # alias_of <id>: the fixture alias for an instance id
+  local a
+  a="$(awk -v id="$1" '$1 == id { print $2; exit }' "$STUB_STATE/ids")"
+  echo "${a:-$1}"
+}
+
+logpath="$path"
+if [[ "$path" =~ ^/instances/([0-9a-f-]{36}) ]]; then
+  logpath="${path/${BASH_REMATCH[1]}/$(alias_of "${BASH_REMATCH[1]}")}"
+fi
+echo "$method $logpath" >> "$STUB_STATE/calls.log"
 
 body_in=""
 if [ "${data:0:1}" = "@" ]; then
@@ -46,6 +71,27 @@ fixture() { # fixture <file>: print the first matching fixture path
   return 1
 }
 
+released() { [ -n "$1" ] && [ "$1" != "-" ] && [ -f "$STUB_STATE/released/$1" ]; }
+
+# instance <id>: print the effective instance JSON, or fail.
+instance() {
+  local id="$1" a f st cur="" gate="" audit="" wf
+  a="$(alias_of "$id")"
+  f="$(fixture "$a.json")" || return 1
+  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { cat "$f"; return 0; }
+  st="$(cat "$STUB_STATE/$a.state" 2>/dev/null || jq -r .state "$f")"
+  if [ -f "$STUB_STATE/trigger-$a.json" ]; then
+    gate="$(jq -r '.variables.gate // ""' "$STUB_STATE/trigger-$a.json")"
+    audit="$(jq -r '.variables.audit_gate // ""' "$STUB_STATE/trigger-$a.json")"
+  fi
+  if [ "$st" = completed ] && [ -n "$gate" ] && ! released "$gate"; then st=running cur=slow; fi
+  if [ "$st" = completed ] && [ -n "$audit" ] && ! released "$audit"; then st=running cur=audit; fi
+  wf="$(jq -r '.workflowName // ""' "$f")"
+  if jq -e '._held == true' "$f" >/dev/null && [ ! -f "$STUB_STATE/released-wf-$wf" ]; then st=running; fi
+  jq -c --arg id "$id" --arg s "$st" --arg c "$cur" \
+    'del(._held) | .id = (.id // $id) | .state = $s | if $c != "" then .currentNodeId = $c else . end' "$f"
+}
+
 status=200 body='{}'
 respond() { status="$1"; body="$2"; }
 
@@ -55,9 +101,13 @@ case "$method $path" in
     respond "${STUB_HEALTH_STATUS:-200}" "${STUB_HEALTH_BODY:-$default_health}" ;;
   "POST /workflows")
     name="$(printf '%s' "$body_in" | jq -r .name)"
-    echo "$name" >> "$STUB_STATE/existing"
-    printf '%s' "$body_in" > "$STUB_STATE/manifest-$name.json"
-    respond 201 "$body_in" ;;
+    st="$(f=$(fixture "create-status-$name") && cat "$f" || echo 201)"
+    if [ "$st" = 201 ]; then
+      echo "$name" >> "$STUB_STATE/existing"
+      printf '%s' "$body_in" > "$STUB_STATE/manifest-$name.json"
+    fi
+    if f="$(fixture "create-$name.json")"; then respond "$st" "$(cat "$f")"
+    else respond "$st" "$body_in"; fi ;;
   POST\ /workflows/*/validate)
     name="${path#/workflows/}"; name="${name%/validate}"
     if f="$(fixture "validate-$name.json")"; then respond 200 "$(cat "$f")"
@@ -66,11 +116,25 @@ case "$method $path" in
     name="${path#/workflows/}"; name="${name%/trigger}"
     n=$(( $(cat "$STUB_STATE/count-$name" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$STUB_STATE/count-$name"
-    printf '%s' "$body_in" > "$STUB_STATE/trigger-$name-$n.json"
+    a="$name-$n"
+    id="$(printf '%08x-0000-4000-8000-%012x' "$(cksum <<<"$name" | cut -d' ' -f1)" "$n")"
+    echo "$id $a" >> "$STUB_STATE/ids"
+    printf '%s' "$body_in" > "$STUB_STATE/trigger-$a.json"
     if f="$(fixture "trigger-$name.json")"; then respond 201 "$(cat "$f")"
-    else respond 201 "{\"instanceId\":\"$name-$n\",\"state\":\"running\"}"; fi ;;
+    else respond 201 "{\"instanceId\":\"$id\",\"state\":\"running\"}"; fi ;;
+  PUT\ /workflows/*/files/gates/*)
+    name="${path#/workflows/}"; name="${name%%/*}"; tok="${path##*/}"
+    touch "$STUB_STATE/released/$tok" "$STUB_STATE/released-wf-$name"
+    if [ "${STUB_UNPAUSE_ON_RELEASE:-0}" = 1 ]; then
+      for s in "$STUB_STATE"/*.state; do
+        [ -f "$s" ] && [ "$(cat "$s")" = paused ] && echo running > "$s"
+      done
+    fi
+    respond 200 '{"status":"written"}' ;;
   PUT\ /workflows/*/files/*)
     respond 200 '{"status":"written"}' ;;
+  DELETE\ /workflows/*/files/*)
+    respond 204 '' ;;
   GET\ /workflows/*)
     name="${path#/workflows/}"
     if grep -qx "$name" "$STUB_STATE/existing" 2>/dev/null; then respond 200 "{\"name\":\"$name\"}"
@@ -78,31 +142,39 @@ case "$method $path" in
   PUT\ /workflows/*)
     name="${path#/workflows/}"
     printf '%s' "$body_in" > "$STUB_STATE/manifest-$name.json"
-    respond 200 "$body_in" ;;
+    if f="$(fixture "update-$name.json")"; then respond 200 "$(cat "$f")"
+    else respond 200 "$(printf '%s' "$body_in" | jq -c --arg n "$name" '.name = $n')"; fi ;;
+  GET\ /instances\?*)
+    if f="$(fixture instances-running.json)"; then respond 200 "$(cat "$f")"
+    else
+      list="[]"
+      while read -r id _; do
+        [ -n "$id" ] || continue
+        if inst="$(instance "$id")" && [ "$(jq -r .state <<<"$inst")" = running ]; then
+          list="$(jq -c --arg id "$id" '. + [{id: $id}]' <<<"$list")"
+        fi
+      done < "$STUB_STATE/ids"
+      respond 200 "$list"
+    fi ;;
   POST\ /instances/*/pause)
     id="${path#/instances/}"; id="${id%/pause}"
-    echo paused > "$STUB_STATE/$id.state"; respond 200 '{"status":"paused"}' ;;
+    [ "${STUB_PAUSE_NOOP:-0}" = 1 ] || echo paused > "$STUB_STATE/$(alias_of "$id").state"
+    respond 200 '{"status":"paused"}' ;;
   POST\ /instances/*/resume)
     id="${path#/instances/}"; id="${id%/resume}"
-    echo completed > "$STUB_STATE/$id.state"; respond 200 '{"status":"resumed"}' ;;
+    echo completed > "$STUB_STATE/$(alias_of "$id").state"; respond 200 '{"status":"resumed"}' ;;
   POST\ /instances/*/retry)
     id="${path#/instances/}"; id="${id%/retry}"
-    echo completed > "$STUB_STATE/$id.state"; respond 200 '{"status":"retrying"}' ;;
+    echo completed > "$STUB_STATE/$(alias_of "$id").state"; respond 200 '{"status":"retrying"}' ;;
   GET\ /instances/*/trace)
-    id="${path#/instances/}"; id="${id%/trace}"
-    st="$(cat "$STUB_STATE/$id.state" 2>/dev/null || true)"
-    if [ -n "$st" ] && f="$(fixture "$id.trace.$st.json")"; then respond 200 "$(cat "$f")"
-    elif f="$(fixture "$id.trace.json")"; then respond 200 "$(cat "$f")"
+    id="${path#/instances/}"; id="${id%/trace}"; a="$(alias_of "$id")"
+    st="$(cat "$STUB_STATE/$a.state" 2>/dev/null || true)"
+    if [ -n "$st" ] && f="$(fixture "$a.trace.$st.json")"; then respond 200 "$(cat "$f")"
+    elif f="$(fixture "$a.trace.json")"; then respond 200 "$(cat "$f")"
     else respond 404 '{"error":"instance not found"}'; fi ;;
   GET\ /instances/*)
     id="${path#/instances/}"
-    if f="$(fixture "$id.json")"; then
-      st="$(cat "$STUB_STATE/$id.state" 2>/dev/null || true)"
-      if [ -n "$st" ] && jq -e . "$f" >/dev/null 2>&1; then
-        respond 200 "$(jq -c --arg s "$st" '.state = $s' "$f")"
-      else
-        respond 200 "$(cat "$f")"
-      fi
+    if inst="$(instance "$id")"; then respond 200 "$inst"
     else respond 404 '{"error":"instance not found"}'; fi ;;
   *)
     respond 404 '{"error":"no stub route"}' ;;

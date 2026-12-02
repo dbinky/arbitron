@@ -1,2 +1,1 @@
-{"id":"ARB-canary-pause-2","workflowName":"ARB-canary-pause","state":"running","currentNodeId":"slow",
- "variables":{"sleep_seconds":8,"begin":{"step":"begin","lines":1},"slow":{"step":"slow","lines":2},"after":{"step":"after","lines":3},"ticks":"3","workspace":"/w/7"}}
+{"workflowName":"ARB-canary-pause","state":"running","currentNodeId":"slow","variables":{"gate":"g","audit_gate":"a","begin":{"step":"begin","lines":1},"slow":{"step":"slow","lines":2},"after":{"step":"after","lines":3},"audit":{"step":"audit","lines":4,"ledger":"begin,slow,after,audit"},"ledger":"begin,slow,after,audit","workspace":"/w/2"}}

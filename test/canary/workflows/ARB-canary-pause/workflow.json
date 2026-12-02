@@ -1,23 +1,27 @@
 {
   "name": "ARB-canary-pause",
-  "description": "Canary: a slow script the runner pauses mid-run and resumes; each step records a line so a duplicated execution is visible. No LLM calls.",
+  "description": "Canary: a gated step the runner pauses mid-run and resumes. Each step records a ledger entry; a final gated audit step reads the ledger after any duplicate could have written. No LLM calls.",
   "author": "canary",
   "inputs": [
-    {"name": "sleep_seconds", "type": "number", "required": false, "default": 8, "description": "How long the slow step sleeps."}
+    {"name": "gate", "type": "string", "required": true, "description": "Token the slow step waits on (the runner uploads gates/<token> to release it)."},
+    {"name": "audit_gate", "type": "string", "required": true, "description": "Token the audit step waits on."}
   ],
   "nodes": [
     {"id": "begin", "type": "script", "entrypoint": true, "label": "Begin",
-     "config": {"scriptFile": "tick.sh", "args": ["begin", "0", "{{workspace}}"], "timeoutSeconds": 60}},
-    {"id": "slow", "type": "script", "label": "Slow step",
-     "config": {"scriptFile": "tick.sh", "args": ["slow", "{{sleep_seconds}}", "{{workspace}}"], "timeoutSeconds": 300}},
+     "config": {"scriptFile": "tick.sh", "args": ["begin", "-", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "slow", "type": "script", "label": "Gated step",
+     "config": {"scriptFile": "tick.sh", "args": ["slow", "{{gate}}", "{{workspace}}", "600"], "timeoutSeconds": 660}},
     {"id": "after", "type": "script", "label": "After",
-     "config": {"scriptFile": "tick.sh", "args": ["after", "0", "{{workspace}}"], "timeoutSeconds": 60}},
+     "config": {"scriptFile": "tick.sh", "args": ["after", "-", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "audit", "type": "script", "label": "Audit ledger",
+     "config": {"scriptFile": "tick.sh", "args": ["audit", "{{audit_gate}}", "{{workspace}}", "600"], "timeoutSeconds": 660}},
     {"id": "finish", "type": "transform", "label": "Finish",
-     "config": {"operations": [{"variable": "ticks", "operation": "set", "value": "{{after.lines}}"}]}}
+     "config": {"operations": [{"variable": "ledger", "operation": "set", "value": "{{audit.ledger}}"}]}}
   ],
   "edges": [
     {"source": "begin", "target": "slow"},
     {"source": "slow", "target": "after"},
-    {"source": "after", "target": "finish"}
+    {"source": "after", "target": "audit"},
+    {"source": "audit", "target": "finish"}
   ]
 }
