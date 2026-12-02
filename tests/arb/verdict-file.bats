@@ -144,3 +144,23 @@ put() { mkdir -p "$V"; printf '%s' "$2" > "$V/$1.json"; }
   run_lib verdict-file.sh '{"workspace":"rel"}' prepare --name review; [ "$status" -eq 2 ]
   run_lib verdict-file.sh '{}' prepare --name review;                  [ "$status" -eq 2 ]
 }
+
+# --- PR #32 review round 2
+
+@test "read tamper: duplicate finding ids are invalid (no conflicting rulings)" {
+  put tamper '{"rulings":[{"id":"F1","legitimate":false},{"id":"F1","legitimate":true}]}'
+  vf read --name tamper --kind tamper
+  [ "$(j .verdict)" = invalid ]
+  [ "$(j '.rulings | length')" = 0 ]
+}
+
+@test "read review: must_fix must be an explicit array" {
+  for mf in false null '"none"' 0 '{}'; do
+    put review '{"verdict":"approve","must_fix":'"$mf"'}'
+    vf read --name review --kind review
+    [ "$(j .verdict)" = invalid ]
+  done
+  put review '{"verdict":"approve"}'
+  vf read --name review --kind review
+  [ "$(j .verdict)" = invalid ]
+}

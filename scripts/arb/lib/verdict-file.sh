@@ -16,10 +16,12 @@
 #
 # READ prints the verdict, rebuilt from known fields only:
 #   review  {verdict: approve|changes|invalid, must_fix_count, must_fix:
-#           [{title, file, detail}]}. approve needs an empty must_fix;
+#           [{title, file, detail}]}. must_fix must be an array (an absent
+#           or non-array value is invalid); approve needs it empty;
 #           changes needs at least one item; every item needs a title.
 #   tamper  {verdict: ruled|invalid, rulings: [{id, legitimate}]}, the input
-#           gates.sh --record-judge takes (--judge-key this node).
+#           gates.sh --record-judge takes (--judge-key this node). Ids are
+#           unique: two rulings on one finding are invalid.
 # A missing file, a symlink, more than 1 MiB, invalid JSON or any shape
 # violation reads as {verdict: "invalid"} (exit 0), so a workflow routes it
 # like a failed judge and never like an approval.
@@ -69,9 +71,8 @@ invalid() {
 # shellcheck disable=SC2016 # jq variables, not shell ones
 if [ "$KIND" = review ]; then
   FILTER='
-    if type != "object" then error("shape") else . end
-    | (.must_fix // []) as $m
-    | if ($m | type) != "array" then error("shape") else . end
+    if type != "object" or (.must_fix | type) != "array" then error("shape") else . end
+    | .must_fix as $m
     | [ $m[] | if type == "object" and (.title | type) == "string" and (.title | length) > 0
                then {title, file: ((.file // "") | tostring), detail: ((.detail // "") | tostring)}
                else error("item") end ] as $items
@@ -83,6 +84,7 @@ else
     if type != "object" or (.rulings | type) != "array" then error("shape") else . end
     | {verdict: "ruled", rulings: [ .rulings[]
         | if type == "object" and (.id | type) == "string" and (.id | length) > 0 and (.legitimate | type) == "boolean"
-          then {id, legitimate} else error("ruling") end ]}'
+          then {id, legitimate} else error("ruling") end ]}
+    | if (.rulings | map(.id) | unique | length) != (.rulings | length) then error("duplicate") else . end'
 fi
 jq -e "$FILTER" "$F" 2>/dev/null || invalid
