@@ -16,7 +16,8 @@
 #   rather than a real one ever being missed. LF, CRLF and a lone CR all end
 #   a line.
 #   Output stays far below the script runner's 1 MiB stdout cap: each text is
-#   cut to 2000 characters and each list to its first 50 (truncated: true);
+#   cut to 500 characters and each list to its first 20 (truncated: true),
+#   at most ~120 KB even when every character is JSON-escaped;
 #   halt is decided before any cut.
 #   reply is false when the node has no text reply: absent, blank, or an
 #   object the engine parsed. The engine parses a reply that begins with a fenced JSON
@@ -67,9 +68,9 @@ printf '%s' "$IN" | jq -c --arg from "$FROM" '
       | [$m[] | select(.k == "GAP") | .t] as $g
       | [$m[] | select(.k == "DECISION") | .t] as $d
       | {halt: (($m | length) > 0),
-         gaps: [$g[:50][] | .[:2000]],
-         decisions: [$d[:50][] | .[:2000]],
+         gaps: [$g[:20][] | .[:500]],
+         decisions: [$d[:20][] | .[:500]],
          reply: true,
-         truncated: (($g + $d | length) > 0 and (($g | length) > 50 or ($d | length) > 50
-                     or ([$g[], $d[] | length > 2000] | any)))}
+         truncated: (($g + $d | length) > 0 and (($g | length) > 20 or ($d | length) > 20
+                     or ([$g[], $d[] | length > 500] | any)))}
     end'

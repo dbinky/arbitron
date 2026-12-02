@@ -91,7 +91,7 @@ DECISION: x
   hc "$(reply "GAP: x${sp}y")"
   [ "$status" -eq 0 ]
   [ "$(j .halt)" = true ]
-  [ "$(j '.gaps[0] | length')" = 2000 ]
+  [ "$(j '.gaps[0] | length')" = 500 ]
   [ "$(j .truncated)" = true ]
   hc "$(reply "\`\`\`${sp}y
 GAP: after a long fence-like line")"
@@ -123,20 +123,29 @@ GAP: after a long fence-like line")"
   done
 }
 
-@test "output stays small: each text at most 2000 characters, at most 50 of each kind" {
+@test "output stays small: each text at most 500 characters, at most 20 of each kind" {
   local big; big="$(printf '%*s' 100000 '' | tr ' ' 'x')"
   printf '%s' "$(reply "GAP: $big")" > "$T/big.json"
   for i in $(seq 1 80); do printf 'DECISION: d%s\n' "$i"; done > "$T/many.txt"
   run --separate-stderr bash -c 'sh "$1" --from fixer < "$2"' _ "$LIB/halt-check.sh" "$T/big.json"
   [ "$(j .halt)" = true ]
-  [ "$(j '.gaps[0] | length')" = 2000 ]
+  [ "$(j '.gaps[0] | length')" = 500 ]
   [ "$(j .truncated)" = true ]
   hc "$(reply "$(cat "$T/many.txt")")"
-  [ "$(j '.decisions | length')" = 50 ]
-  [ "$(j '.decisions[49]')" = d50 ]
+  [ "$(j '.decisions | length')" = 20 ]
+  [ "$(j '.decisions[19]')" = d20 ]
   [ "$(j .truncated)" = true ]
   hc "$(reply 'GAP: small')"
   [ "$(j .truncated)" = false ]
+}
+
+@test "worst case: every slot full of text that expands when JSON-escaped stays far below 1 MiB" {
+  local esc; esc="$(printf '%*s' 3000 '' | tr ' ' '\033')"
+  jq -n --arg e "$esc" '{fixer: {response: ([range(0; 60) | "GAP: \($e)", "DECISION: \($e)"] | join("\n"))}}' > "$T/esc.json"
+  run --separate-stderr bash -c 'sh "$1" --from fixer < "$2"' _ "$LIB/halt-check.sh" "$T/esc.json"
+  [ "$status" -eq 0 ]
+  [ "$(j .halt)" = true ]
+  [ "$(printf '%s' "$output" | wc -c)" -lt 262144 ]
 }
 
 @test "a lone CR ends a line too" {
