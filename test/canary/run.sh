@@ -157,6 +157,18 @@ install() {
   local base="$1" profile="${2:-}" dir="$WF_DIR/$1" name manifest f rel got
   name="$(wfname "$base")"
   manifest="$TMP/$name.workflow.json"
+  # Validate the ORIGINAL spawn targets before any rewrite: each must be a
+  # string naming a bundled ARB-canary-* workflow. jq must exit 0 (-e: the
+  # result must be true), so a malformed manifest or jq error refuses.
+  local bundled
+  bundled="$(find "$WF_DIR" -mindepth 1 -maxdepth 1 -type d -name 'ARB-canary-*' -printf '%f\n' \
+    | jq -R . | jq -sc .)" || { fail "install $name: cannot list bundled workflows"; return 1; }
+  if ! jq -e --argjson b "$bundled" '
+      [.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow]
+      | all(type == "string" and test("^ARB-canary-[A-Za-z0-9-]+$") and (. as $c | $b | index($c) != null))
+    ' "$dir/workflow.json" >/dev/null 2>&1; then
+    fail "install $name: a spawn_workflow node does not name a bundled ARB-canary-* workflow; not sending it"; return 1
+  fi
   # Namespace the workflow and every ARB-canary-* child it spawns; set the
   # llm profile when given.
   jq --arg ns "$NS" --arg p "$profile" '
@@ -170,10 +182,9 @@ install() {
   if [ "$got" != "$name" ] || ! allowed "$got"; then
     fail "install $name: manifest names '$got', not the allowlisted $name; not sending it"; return 1
   fi
-  # Affirmative check: only an explicit "true" lets the manifest through, so
-  # a malformed node (or a jq error) refuses instead of passing.
-  if [ "$(jq -r '[.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow]
-      | all(type == "string" and test("^ARB-canary-[A-Za-z0-9-]+$"))' "$manifest" 2>/dev/null)" != true ]; then
+  # Re-check after the rewrite (jq -e: only a true result passes).
+  if ! jq -e '[.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow]
+      | all(type == "string" and test("^ARB-canary-[A-Za-z0-9-]+$"))' "$manifest" >/dev/null 2>&1; then
     fail "install $name: a spawn_workflow node has no ARB-canary-* childWorkflow; not sending it"; return 1
   fi
   api GET "/workflows/$name"

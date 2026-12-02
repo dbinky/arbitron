@@ -76,8 +76,10 @@ triggers the run, drives it, and checks the variables and
 `GET /instances/{id}/trace`.
 
 Every manifest's `name` is checked against the allowlist (`ARB-canary-*`,
-the exact namespaced name expected) before it is sent, and spawned child
-workflows must be `ARB-canary-*` too. Before every pause, resume or retry
+the exact namespaced name expected) before it is sent. Every spawn target
+in the bundled definition must name a bundled `ARB-canary-*` workflow; this
+is checked on the original target, before the namespace rewrite, so a
+foreign name cannot pass by gaining the prefix. Before every pause, resume or retry
 the runner checks that the instance id
 is a UUID and that `GET /instances/{id}` returns that same id running the
 expected `ARB-canary-*` workflow. It never deletes anything and never
@@ -142,8 +144,10 @@ and write only inside it.
 (and `ss`) serving fixture JSON. It needs no server.
 
 `make test-canary-integration` runs `tests/canary/integration.bats`: it
-builds `./cmd/arbitron`, starts a disposable server (temp home, database and
-master key, local auth, free loopback port), and runs the restart scenario
+builds `./cmd/arbitron`, starts a disposable server (temp home and
+database, local auth, free loopback port) under `env -i` with only `PATH`,
+`HOME` and `TMPDIR`, so no `ARBITRON_*` variable from the caller can
+override the scratch config, checks the recorded pid owns the listener, and runs the restart scenario
 with a restart command that SIGKILLs exactly that server process and starts
 a replacement on the same database and port. Needs go, `ss` and `setsid`.
 

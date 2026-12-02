@@ -720,6 +720,24 @@ spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edite
   [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
 }
 
+@test "a spawn of a non-bundled ARB-canary-* workflow sends no write" {
+  spawn_copy '(.nodes[] | select(.id == "spawn-wait") | .config.childWorkflow) = "ARB-canary-not-bundled"'
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --out "$OUT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
+}
+
+@test "with --namespace, an out-of-prefix spawn target is refused before the rewrite" {
+  # The rewrite would turn it into ARB-canary-ns-t1--someone-elses-workflow,
+  # which matches the prefix; the original target must be checked.
+  spawn_copy '(.nodes[] | select(.id == "spawn-wait") | .config.childWorkflow) = "someone-elses-workflow"'
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --namespace t1 --out "$OUT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$STUB_STATE/manifest-ARB-canary-ns-t1--spawn.json" ]
+  ! grep -Eq "^(POST|PUT) /workflows/ARB-canary-ns-t1--spawn(/|$| )" "$STUB_STATE/calls.log"
+  ! grep -q "someone-elses-workflow" "$STUB_STATE/calls.log"
+}
+
 # --------------------------------------------------------- namespace ---
 
 @test "--namespace installs and triggers ARB-canary-ns-<NS>--<name>" {

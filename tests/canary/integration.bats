@@ -4,8 +4,8 @@
 # PATH (run it with `make test-canary-integration`).
 #
 # It builds ./cmd/arbitron into a temp dir, starts a scratch server on a free
-# loopback port with its own temp home, database and master key in local
-# auth mode, and runs the restart scenario with a restart command that
+# loopback port with its own temp home and database in local auth mode
+# (under env -i, so no caller ARBITRON_* variable reaches it), and runs the restart scenario with a restart command that
 # SIGKILLs that exact server process and starts a replacement on the same
 # database and port. The runner ties both pids to the process listening on
 # the port and must see the replacement recover and finish the run.
@@ -48,14 +48,17 @@ auth:
 samples:
   seed: false
 YAML
-  printf '%s' "$(head -c 32 /dev/urandom | base64 | tr -d '\n')" > "$SCRATCH/master.key"
+  mkdir -p "$SCRATCH/tmp"
 
   # start.sh: start the server detached from this shell (so a SIGKILL leaves
-  # no zombie behind) and record its pid.
+  # no zombie behind) and record its pid. env -i: no ARBITRON_* (or other)
+  # variable from the caller can override the scratch config (for example
+  # point the database at a real one); only PATH, the scratch HOME and
+  # TMPDIR are passed. No connections are created, so no master key.
   cat > "$SCRATCH/start.sh" <<EOF
 #!/usr/bin/env bash
 rm -f '$PIDFILE'
-( HOME='$SCRATCH/home' ARBITRON_MASTER_KEY="\$(cat '$SCRATCH/master.key')" \\
+( env -i PATH='$PATH' HOME='$SCRATCH/home' TMPDIR='$SCRATCH/tmp' \\
   setsid bash -c 'echo \$\$ > "\$1"; exec "\$2" serve --config "\$3"' _ \\
   '$PIDFILE' '$SCRATCH/arbitron' '$H/config.yaml' >> '$SCRATCH/server.out' 2>&1 < /dev/null 3>&- 9>&- & )
 for _ in \$(seq 100); do [ -s '$PIDFILE' ] && break; sleep 0.1; done
@@ -79,6 +82,10 @@ EOF
     sleep 0.2
   done
   curl -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null
+  # Before any workflow is uploaded: the recorded pid must be the process
+  # listening on the scratch port, so nothing else answers the canary.
+  [ -s "$PIDFILE" ]
+  ss -Hltnp "sport = :$PORT" | grep -q "pid=$(cat "$PIDFILE"),"
 }
 
 teardown() {
