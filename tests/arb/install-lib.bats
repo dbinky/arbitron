@@ -66,9 +66,22 @@ printf '%s' "$code"
 EOF
   chmod +x "$T/stubs/curl"
   export STUB_T="$T"
+  # The source repo: main holds the scanner and the shared tamper gate; the
+  # checked-out branch holds other (doer-made) copies that must not be used.
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  SRC="$T/src"
+  mkrepo "$SRC"
+  mkdir -p "$SRC/scripts/ops" "$SRC/samples/_lib"
+  printf '#!/bin/bash\necho main-scanner\n' > "$SRC/scripts/ops/redaction-check.sh"
+  printf '#!/bin/sh\necho main-gate\n' > "$SRC/samples/_lib/tamper-gate.sh"
+  git -C "$SRC" add -A
+  git -C "$SRC" commit -q -m tools
+  git -C "$SRC" checkout -q -b other
+  printf '#!/bin/bash\nexit 0\n' > "$SRC/scripts/ops/redaction-check.sh"
+  git -C "$SRC" commit -qam neutered
 }
 
-inst() { run --separate-stderr sh "$SCRIPT" "$@"; }
+inst() { run --separate-stderr sh "$SCRIPT" --source-repo "$SRC" "$@"; }
 
 reqs() { jq -sr "$1" "$T/requests.ndjson"; }
 
@@ -211,4 +224,33 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   mkdir -p "$L/sub"; printf 'x\n' > "$L/sub/x.sh"
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 2 ]
+}
+
+# --- PR #22 review round 2: the trusted tools come from main
+
+@test "installs the redaction check and the shared tamper gate from main under the trusted root" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/trusted/bin/redaction-check.sh")" = "$(git -C "$SRC" show main:scripts/ops/redaction-check.sh)" ]
+  [ "$(cat "$T/trusted/bin/tamper-gate.sh")" = "$(git -C "$SRC" show main:samples/_lib/tamper-gate.sh)" ]
+  [ -x "$T/trusted/bin/redaction-check.sh" ]
+  [[ "$output" == *"installed redaction-check.sh"* ]]
+}
+
+@test "--from-ref picks another ref; a ref without the tools fails before any request" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref other
+  [ "$status" -eq 0 ]
+  grep -q 'exit 0' "$T/trusted/bin/redaction-check.sh"
+  rm -rf "$T/trusted" "$T/requests.ndjson"
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref nope
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin/redaction-check.sh" ]
+}
+
+@test "--dry-run lists the trusted tools and installs nothing" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"would install redaction-check.sh"* ]]
+  [ ! -e "$T/trusted/bin" ]
 }

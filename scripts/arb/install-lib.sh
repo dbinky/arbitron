@@ -3,6 +3,16 @@
 # library as @lib/arb/<file>, on the Arbitron server at --base-url.
 #
 #   install-lib.sh --base-url <http(s)://host[:port]> [--dry-run] [--lib-dir <dir>]
+#                  [--source-repo <dir>] [--from-ref <ref>]
+#
+# FIRST it installs the tools the ARB scripts trust into the trusted root
+# (${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin, outside every workspace),
+# each taken from <ref> (default main) of the source repo (default: the repo
+# this script is in), never from the checked-out files:
+#   bin/redaction-check.sh   scripts/ops/redaction-check.sh (finalize-pr.sh)
+#   bin/tamper-gate.sh       samples/_lib/tamper-gate.sh (tamper-gate.sh's
+#                            default shared gate)
+# A ref without them fails before anything is sent.
 #
 # The REST file routes (/api/v1/workflows/{name}/files/...) do not serve
 # @lib: they treat "@lib" as a plain, missing workflow name. Library files are
@@ -20,8 +30,9 @@
 # The library is flat: a subdirectory or a file name outside [A-Za-z0-9._-]
 # is refused before anything is sent.
 #
-# Exit 0: every file written (or listed). Exit 1: curl missing, the server
-# refused, or a write failed (it stops at the first failure). Exit 2: usage.
+# Exit 0: every file written (or listed). Exit 1: a trusted tool missing at
+# the ref, curl missing, the server refused, or a write failed (it stops at
+# the first failure). Exit 2: usage.
 set -eu
 
 die() { echo "install-lib: $*" >&2; exit 2; }
@@ -30,11 +41,15 @@ fail() { echo "install-lib: $*" >&2; exit 1; }
 BASE_URL=""
 DRY=false
 LIB_DIR="$(cd "$(dirname "$0")" && pwd)/lib"
+SRC_REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+FROM_REF=main
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-url) [ $# -ge 2 ] || die "--base-url needs a URL"; BASE_URL="$2"; shift ;;
     --dry-run) DRY=true ;;
     --lib-dir) [ $# -ge 2 ] || die "--lib-dir needs a directory"; LIB_DIR="$2"; shift ;;
+    --source-repo) [ $# -ge 2 ] || die "--source-repo needs a directory"; SRC_REPO="$2"; shift ;;
+    --from-ref) [ $# -ge 2 ] || die "--from-ref needs a ref"; FROM_REF="$2"; shift ;;
     *) die "unknown argument: $1 (usage: install-lib.sh --base-url URL [--dry-run])" ;;
   esac
   shift
@@ -63,13 +78,34 @@ done
 sort -o "$TMP/files" "$TMP/files"
 [ -s "$TMP/files" ] || fail "nothing to install in $LIB_DIR"
 
+case "$FROM_REF" in ''|-*) die "--from-ref must not be empty or begin with '-'" ;; esac
+TRUSTED="${ARB_TRUSTED_ROOT:-${HOME:-}/.arbitron/arb}"
+case "$TRUSTED" in /?*) ;; *) die "the trusted root must be an absolute path: $TRUSTED" ;; esac
+TOOLS="redaction-check.sh=scripts/ops/redaction-check.sh tamper-gate.sh=samples/_lib/tamper-gate.sh"
+srcgit() { git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+for t in $TOOLS; do
+  srcgit cat-file -e "$FROM_REF:${t#*=}" 2>/dev/null || fail "$FROM_REF has no ${t#*=} in $SRC_REPO"
+done
+
 if [ "$DRY" = true ]; then
+  for t in $TOOLS; do echo "would install ${t%%=*} from $FROM_REF:${t#*=} to $TRUSTED/bin"; done
   while IFS= read -r n; do echo "would write @lib/arb/$n (private) to $URL"; done < "$TMP/files"
   echo "dry run: $(wc -l < "$TMP/files" | tr -d ' ') file(s), nothing sent"
   exit 0
 fi
 
 command -v curl >/dev/null 2>&1 || fail "curl not found"
+
+# The trusted tools, from the ref (never the working tree), each replaced
+# atomically.
+mkdir -p "$TRUSTED/bin" || fail "cannot create $TRUSTED/bin"
+chmod 700 "$TRUSTED" 2>/dev/null || true
+for t in $TOOLS; do
+  srcgit show "$FROM_REF:${t#*=}" > "$TRUSTED/bin/.${t%%=*}.tmp.$$" || fail "cannot read $FROM_REF:${t#*=}"
+  chmod 755 "$TRUSTED/bin/.${t%%=*}.tmp.$$"
+  mv -f "$TRUSTED/bin/.${t%%=*}.tmp.$$" "$TRUSTED/bin/${t%%=*}"
+  echo "installed ${t%%=*} from $FROM_REF:${t#*=} into $TRUSTED/bin"
+done
 
 # Headers live in a private file so a token never reaches argv.
 umask 077
