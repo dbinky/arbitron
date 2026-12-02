@@ -1,0 +1,142 @@
+# shellcheck shell=sh
+# shellcheck disable=SC2034 # ARB_ERR, ARB_HEAD and INIT_* are read by the callers
+# trust.sh: sourced by gates.sh, tamper-gate.sh and finalize-pr.sh. It holds the
+# ARB trust boundary in one place.
+#
+# UNTRUSTED: anything a doer can influence. That is the work tree and its git
+# metadata (config, hooks, refs), workspace files, agent-node outputs and free
+# workflow variables.
+#
+# TRUSTED: script ARGUMENTS in the manifest (owner-authored), the output of
+# the init node (computed before any doer ran) and of the slice-check node,
+# both found by a key named in an argument, and files under the trusted root.
+# The trusted root lies outside every workspace and is never mounted into a
+# gate container:
+#   ${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}
+#     repos/<run_id>/                 a git repo this file creates. Objects
+#                                     are fetched into it from the work tree;
+#                                     only its own config is ever honoured.
+#     baselines/<sha>.json            Go test baselines (gates.sh)
+#     evidence/<run_id>/<sha>/        gate evidence (gates.sh), read by
+#                                     finalize-pr.sh
+#
+# Every host git command runs in that repo through tg (or tgn for the network:
+# the operator's global config, for credentials, but never the system's nor
+# the workspace's). No git command runs with the work tree's .git as its
+# repository, so its config, hooks and attributes drivers are never honoured.
+# Callers set TR (arb_trusted_root) and TREPO (arb_sync).
+
+tg() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
+    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotepath=off "$@"
+}
+tgn() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
+    git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+
+# arb_getpath <json> <dotted-key>: the value at the key, or null.
+arb_getpath() { printf '%s' "$1" | jq -c --arg k "$2" 'getpath($k | split(".")) // null'; }
+
+# arb_trusted_root: sets TR.
+arb_trusted_root() {
+  TR="${ARB_TRUSTED_ROOT:-${HOME:-}/.arbitron/arb}"
+  case "$TR" in /?*) ;; *) ARB_ERR="the trusted root must be an absolute path: $TR"; return 1 ;; esac
+  TR="${TR%/}"
+  return 0
+}
+
+# arb_load_init <json> <key>: reads the init node's output object at <key> and
+# sets INIT_WORK INIT_WS INIT_BASE INIT_TARGET INIT_BRANCH INIT_RUN INIT_REPO.
+# Needs TR. Returns 1 with ARB_ERR set when anything is missing or unsafe.
+arb_load_init() {
+  _io="$(arb_getpath "$1" "$2")"
+  if ! printf '%s' "$_io" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    ARB_ERR="no init output object at '$2'"; return 1
+  fi
+  INIT_WORK="$(printf '%s' "$_io" | jq -r '.work_dir // "" | tostring')"
+  INIT_WS="$(printf '%s' "$_io" | jq -r '.workspace // "" | tostring')"
+  INIT_BASE="$(printf '%s' "$_io" | jq -r '.base_sha // "" | tostring')"
+  INIT_TARGET="$(printf '%s' "$_io" | jq -r '.target // "" | tostring')"
+  INIT_BRANCH="$(printf '%s' "$_io" | jq -r '.branch // "" | tostring')"
+  INIT_RUN="$(printf '%s' "$_io" | jq -r '.run_id // "" | tostring')"
+  INIT_REPO="$(printf '%s' "$_io" | jq -r '.repo_url // "" | tostring')"
+  case "$INIT_WORK" in /?*) ;; *) ARB_ERR="init work_dir is not an absolute path"; return 1 ;; esac
+  case "$INIT_WS" in /?*) ;; *) ARB_ERR="init workspace is not an absolute path"; return 1 ;; esac
+  INIT_WS="${INIT_WS%/}"
+  case "$INIT_WORK/" in "$INIT_WS"/?*) ;; *) ARB_ERR="init work_dir is not inside the workspace"; return 1 ;; esac
+  printf '%s\n' "$INIT_BASE" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' || { ARB_ERR="init base_sha is not a full commit id"; return 1; }
+  printf '%s\n' "$INIT_RUN" | grep -qE '^[A-Za-z0-9_-]{8,128}$' || { ARB_ERR="init run_id is missing or malformed"; return 1; }
+  for _r in "$INIT_TARGET" "$INIT_BRANCH"; do
+    case "$_r" in ''|-*) ARB_ERR="init target/branch missing or begins with '-'"; return 1 ;; esac
+    git check-ref-format "refs/heads/$_r" >/dev/null 2>&1 || { ARB_ERR="init target/branch is not a branch name: $_r"; return 1; }
+  done
+  case "$INIT_REPO" in ''|-*) ARB_ERR="init repo_url missing or begins with '-'"; return 1 ;; esac
+  case "$TR/" in "$INIT_WS"/*) ARB_ERR="the trusted root is inside the workspace"; return 1 ;; esac
+  case "$INIT_WS/" in "$TR"/*) ARB_ERR="the workspace is inside the trusted root"; return 1 ;; esac
+  return 0
+}
+
+# arb_sync: makes TREPO (TR/repos/<run_id>) and fetches the work tree's HEAD
+# into it as refs/arb/head over the pack protocol. Sets ARB_HEAD.
+arb_sync() {
+  TREPO="$TR/repos/$INIT_RUN"
+  if [ ! -d "$TREPO/.git" ]; then
+    mkdir -p "$TR/repos" || { ARB_ERR="cannot create $TR/repos"; return 1; }
+    chmod 700 "$TR" 2>/dev/null || true
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q "$TREPO" >/dev/null 2>&1 ||
+      { ARB_ERR="cannot create the trusted repo"; return 1; }
+  fi
+  tg fetch --quiet --no-tags --prune --no-write-fetch-head "file://$INIT_WORK" "+HEAD:refs/arb/head" "+refs/*:refs/ws/*" >/dev/null 2>&1 ||
+    { ARB_ERR="cannot fetch the work tree's HEAD"; return 1; }
+  ARB_HEAD="$(tg rev-parse --verify -q 'refs/arb/head^{commit}')" || { ARB_ERR="the work tree has no HEAD commit"; return 1; }
+  return 0
+}
+
+# arb_dirty: prints the paths where the work tree differs from ARB_HEAD
+# (modified, deleted or untracked and not ignored). Uses a private index and
+# the trusted repo's config only.
+arb_dirty() {
+  _idx="$(mktemp)"
+  GIT_INDEX_FILE="$_idx" tg read-tree "$ARB_HEAD" &&
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" update-index -q --refresh >/dev/null 2>&1
+  {
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" diff-files --name-only
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" ls-files --others --exclude-standard
+  } 2>/dev/null
+  rm -f "$_idx"
+}
+
+# arb_fetch_target: fetches the target branch from the init repo_url into
+# refs/arb/target.
+arb_fetch_target() {
+  tgn fetch --quiet --no-tags --no-write-fetch-head "$INIT_REPO" "+refs/heads/$INIT_TARGET:refs/arb/target" >/dev/null 2>&1 ||
+    { ARB_ERR="cannot fetch $INIT_TARGET from the repository"; return 1; }
+}
+
+# arb_check_base <sha>: INIT_BASE is an ancestor of <sha> and its merge-base
+# with the target. Needs refs/arb/target.
+arb_check_base() {
+  tg cat-file -e "$INIT_BASE^{commit}" 2>/dev/null || { ARB_ERR="base $INIT_BASE is not in the fetched history"; return 1; }
+  tg merge-base --is-ancestor "$INIT_BASE" "$1" || { ARB_ERR="base $INIT_BASE is not an ancestor of $1"; return 1; }
+  _mb="$(tg merge-base "$1" refs/arb/target 2>/dev/null || true)"
+  [ "$_mb" = "$INIT_BASE" ] || { ARB_ERR="base $INIT_BASE is not the merge-base of $1 and $INIT_TARGET (${_mb:-none})"; return 1; }
+  return 0
+}
+
+# arb_snapshot <sha> <dir> [<path>...]: a fresh copy of the tree at <sha> (or
+# of the given paths) in <dir>, written from the trusted repo: no .git, and
+# no attribute (export-ignore, filters) of the branch is honoured.
+arb_snapshot() {
+  _sha="$1"; _dir="$2"; shift 2
+  rm -rf "$_dir" && mkdir -p "$_dir" || return 1
+  _sidx="$(mktemp)"
+  GIT_INDEX_FILE="$_sidx" tg read-tree "$_sha" || { rm -f "$_sidx"; return 1; }
+  if [ $# -eq 0 ]; then
+    GIT_INDEX_FILE="$_sidx" tg checkout-index -a -f -q --prefix="$_dir/" || { rm -f "$_sidx"; return 1; }
+  else
+    GIT_INDEX_FILE="$_sidx" tg ls-files -z -- "$@" |
+      GIT_INDEX_FILE="$_sidx" tg checkout-index -f -q -z --stdin --prefix="$_dir/" || { rm -f "$_sidx"; return 1; }
+  fi
+  rm -f "$_sidx"
+}

@@ -10,7 +10,10 @@
 #
 # stdout (one JSON object):
 #   {work_dir, src_dir, branch, target, slug, base_sha, head_sha, resumed,
-#    reused_worktree}
+#    reused_worktree, workspace, repo_url, run_id}
+# This output is TRUSTED by later nodes (trust.sh): gates.sh and
+# finalize-pr.sh read it by the key their --init-key argument names. run_id is
+# the git blob id of the workspace path.
 #
 # work_dir is <workspace>/work, a worktree of the clone at <workspace>/src.
 #   - work_dir already a worktree of branch arb/<slug> from the same repo_url:
@@ -63,6 +66,10 @@ BRANCH="arb/$SLUG"
 check_ref branch "$BRANCH"
 [ "$BRANCH" != "$TARGET" ] || die "target must not be the work branch itself: $TARGET"
 
+# gx: git that never runs a hook or fsmonitor from a repo's own config. A
+# reused worktree has been in a doer's hands since the last run.
+gx() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+
 SRC="$WS/src"
 WORK="$WS/work"
 REUSED=false
@@ -70,39 +77,44 @@ RESUMED=false
 
 reusable() {
   [ -d "$WORK" ] || return 1
-  [ "$(git -C "$WORK" rev-parse --show-toplevel 2>/dev/null)" = "$WORK" ] || return 1
-  [ "$(git -C "$WORK" symbolic-ref --short -q HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
-  [ "$(git -C "$WORK" remote get-url origin 2>/dev/null)" = "$REPO_URL" ] || return 1
+  [ "$(gx -C "$WORK" rev-parse --show-toplevel 2>/dev/null)" = "$WORK" ] || return 1
+  [ "$(gx -C "$WORK" symbolic-ref --short -q HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
+  [ "$(gx -C "$WORK" remote get-url origin 2>/dev/null)" = "$REPO_URL" ] || return 1
 }
 
 if reusable; then
   REUSED=true
   RESUMED=true
-  git -C "$WORK" fetch --quiet --prune origin 1>&2 || fail "fetch failed: $REPO_URL"
+  gx -C "$WORK" fetch --quiet --prune origin 1>&2 || fail "fetch failed: $REPO_URL"
 else
   # Per-instance scratch: anything here that is not the branch's worktree is
   # a leftover from a failed attempt (the work itself lives on the remote).
   rm -rf "$SRC" "$WORK"
   mkdir -p "$WS"
-  git clone --quiet --no-checkout -- "$REPO_URL" "$SRC" 1>&2 || fail "clone failed: $REPO_URL"
-  git -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
+  gx clone --quiet --no-checkout -- "$REPO_URL" "$SRC" 1>&2 || fail "clone failed: $REPO_URL"
+  gx -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
     fail "target '$TARGET' not found on origin"
-  if git -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$BRANCH" >/dev/null; then
+  if gx -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$BRANCH" >/dev/null; then
     RESUMED=true
-    git -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$BRANCH" 1>&2
-    git -C "$WORK" branch --quiet --set-upstream-to="origin/$BRANCH" 1>&2
+    gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$BRANCH" 1>&2
+    gx -C "$WORK" branch --quiet --set-upstream-to="origin/$BRANCH" 1>&2
   else
-    git -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
+    gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
   fi
 fi
 
-git -C "$WORK" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
+gx -C "$WORK" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
   fail "target '$TARGET' not found on origin"
-BASE_SHA="$(git -C "$WORK" merge-base HEAD "refs/remotes/origin/$TARGET")" ||
+BASE_SHA="$(gx -C "$WORK" merge-base HEAD "refs/remotes/origin/$TARGET")" ||
   fail "no merge-base between $BRANCH and origin/$TARGET"
-HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+HEAD_SHA="$(gx -C "$WORK" rev-parse HEAD)"
+
+# run_id names this run's trusted state (trust.sh): stable for the workspace,
+# so a re-run of init in the same instance keeps its gate evidence.
+RUN_ID="$(printf '%s' "$WS" | git hash-object --stdin)"
 
 jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \
   --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --argjson resumed "$RESUMED" --argjson reused "$REUSED" \
+  --arg ws "$WS" --arg url "$REPO_URL" --arg run "$RUN_ID" \
   '{work_dir:$work, src_dir:$src, branch:$br, target:$t, slug:$slug, base_sha:$base, head_sha:$head,
-    resumed:$resumed, reused_worktree:$reused}'
+    resumed:$resumed, reused_worktree:$reused, workspace:$ws, repo_url:$url, run_id:$run}'

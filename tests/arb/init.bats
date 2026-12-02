@@ -188,3 +188,36 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   init
   [ "$status" -eq 1 ]
 }
+
+# --- Trusted run identity (PR #22 review): later nodes trust only this output
+
+@test "the output carries workspace, repo_url and a run_id that is stable per workspace" {
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .workspace)" = "$WS" ]
+  [ "$(j .repo_url)" = "$URL" ]
+  id1="$(j .run_id)"
+  [[ "$id1" =~ ^[0-9a-f]{40}$ ]]
+  init
+  [ "$(j .run_id)" = "$id1" ]
+  WS="$T/ws2"; mkdir -p "$WS"
+  init
+  [ "$(j .run_id)" != "$id1" ]
+}
+
+@test "a reused worktree's own hooks and fsmonitor are never run" {
+  init
+  mkdir -p "$T/hooks"
+  printf '#!/bin/sh\ntouch "%s/HOOK_RAN"\n' "$T" > "$T/hooks/reference-transaction"
+  chmod +x "$T/hooks/reference-transaction"
+  git -C "$WS/work" config core.hooksPath "$T/hooks"
+  git -C "$WS/work" config core.fsmonitor "touch $T/FSMON_RAN; false"
+  rm -f "$T/HOOK_RAN" "$T/FSMON_RAN"
+  commit_file "$T/seed" b.txt two
+  push_from_seed main
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  [ ! -e "$T/HOOK_RAN" ]
+  [ ! -e "$T/FSMON_RAN" ]
+}
