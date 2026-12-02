@@ -166,3 +166,20 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/push.git'"
   [ "$status" -ne 0 ]
 }
+
+@test "URLs that differ only by a trailing newline are different destinations" {
+  nl='
+'
+  git init -q --bare "$BATS_TEST_TMPDIR/r.git$nl"
+  git init -q --bare "$BATS_TEST_TMPDIR/r.git"
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, only on the first"
+  git push -q "$BATS_TEST_TMPDIR/r.git$nl" old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  git remote add pub "$BATS_TEST_TMPDIR/r.git$nl"
+  git remote set-url --push pub "$BATS_TEST_TMPDIR/r.git"
+  printf 'refs/heads/books %s refs/heads/books %s\n' "$(git rev-parse HEAD)" "$Z" > "$BATS_TEST_TMPDIR/in"
+  run "$HOOK" pub "$BATS_TEST_TMPDIR/r.git" < "$BATS_TEST_TMPDIR/in"
+  [ "$status" -ne 0 ]
+}
