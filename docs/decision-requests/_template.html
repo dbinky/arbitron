@@ -9,8 +9,8 @@
 /* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
    one logo colour per question (violet, sky, mint, amber, repeating). */
 :root{color-scheme:dark;
-  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#3a3a48;
-  --text:#f4f2fb;--mute:#a7a4b8;--dim:#75738a;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
   --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
   --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
   --body:"Inter",ui-sans-serif,system-ui,sans-serif;
@@ -47,7 +47,7 @@ header{display:grid;gap:16px}
 .options{display:grid;gap:10px}
 .option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
   background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
-.option:hover{border-color:var(--ctl)}
+.option:hover{border-color:var(--mute)}
 .option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
   box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
 .option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
@@ -62,7 +62,7 @@ header{display:grid;gap:16px}
 .opt-body dt{color:var(--dim);font-weight:600}.opt-body dd{margin:0}
 .qnote{display:grid;gap:6px}
 .qnote label{font-size:13px;color:var(--dim)}
-textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;font-size:15px}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
 textarea:focus-visible{outline:none;border-color:var(--q,var(--violet));box-shadow:0 0 0 1px var(--q,var(--violet))}
 .small{font-size:14px;color:var(--dim)}
 ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
@@ -107,7 +107,7 @@ footer .mark{width:20px}
 <textarea id="answer-note" placeholder="Anything that applies across questions"></textarea>
 <div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
 </section>
-<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>Arbitron · each answer becomes a record in <code>docs/decisions/</code>, and every document it changes is updated to state the outcome.</span></footer>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
 </main>
 <script>
 (function(){
