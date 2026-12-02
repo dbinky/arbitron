@@ -10,6 +10,11 @@ setup() {
   export ARB_REDACT_DENYLIST="$DENY"
   W="$BATS_TEST_TMPDIR/w"
   mkdir -p "$W"
+  # A neutral committer identity for every repo a test builds, as config (not
+  # GIT_AUTHOR_* env), so a test's own -c user.* still wins. CI runners have no
+  # global identity.
+  export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig"
+  printf '[user]\n\tname = Test\n\temail = test@example.org\n' > "$GIT_CONFIG_GLOBAL"
 }
 
 scan_text() { # scan_text <text>: scan one file holding <text>
