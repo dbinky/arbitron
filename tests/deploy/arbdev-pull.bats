@@ -727,3 +727,19 @@ refused() {
   [[ "$output" == *"install-timer"* ]]
   [ ! -s "$DOCKER_LOG" ]
 }
+
+@test "the generation check runs under the lock the installer holds" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  g="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
+  : > "$DOCKER_LOG"
+  ( flock 9; sleep 2
+    sed -i 's|tooling.d/[^/]*/arbdev.sh|tooling.d/newer/arbdev.sh|' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-canary.service"
+  ) 9> "$ARB_DEV_ROOT/.arbdev.lock" &
+  holder=$!
+  sleep 0.5
+  run "$g/arbdev.sh" pull
+  wait "$holder"
+  [ "$status" -eq 75 ]
+  [ ! -s "$DOCKER_LOG" ]
+}

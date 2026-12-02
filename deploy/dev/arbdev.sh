@@ -492,8 +492,11 @@ do_canary() {
 cmd_stage() { with_lock manual do_stage "$@"; }
 cmd_deploy() { with_lock manual do_deploy "$@"; }
 cmd_maintenance() { with_lock do_maintenance "$@"; }
-cmd_pull() { with_lock do_pull; }
-cmd_canary() { with_lock do_canary; }
+# The generation check runs under the locks install-timer holds, so a timer
+# that waited out an install sees the units it published.
+paired() { units_paired; "$@"; }
+cmd_pull() { with_lock paired do_pull; }
+cmd_canary() { with_lock paired do_canary; }
 
 # sd_quote <value>: one double-quoted systemd word (\, " escaped; % doubled).
 sd_quote() {
@@ -629,8 +632,8 @@ main() {
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
     lock-path) printf '%s\n' "$CONTAINER_LOCK" ;;
-    pull) units_paired; cmd_pull ;;
-    canary) units_paired; cmd_canary ;;
+    pull) cmd_pull ;;
+    canary) cmd_canary ;;
     install-timer) with_lock cmd_install_timer ;;
     maintenance) cmd_maintenance "$@" ;;
     logs) compose logs -f arbitron ;;
