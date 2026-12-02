@@ -6,7 +6,7 @@ Updated 2026-12-02. Overwritten on every bookkeeping pass.
 
 | Epic | Phase | State |
 |---|---|---|
-| remote-runners | Phase 0, bootstrap (design §13) | In progress; the epic itself starts after bootstrap and DR-002 |
+| remote-runners | Phase 0, bootstrap (design §13) | In progress; the epic itself starts after bootstrap |
 
 ## Bootstrap (design §13)
 
@@ -27,13 +27,13 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 
 ## Blocked
 
-- Phase 4 work on remote runners waits on DR-002.
+- Phase 4 work on remote runners waits on the `ARB-docfix` run that writes DR-002 into the remote-runners docs.
 
 ## Decision requests
 
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
 
-- [DR-002](../../decision-requests/DR-002.html): remote runners, three Phase 4 gaps.
+- DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans are updated by the first `ARB-docfix` run.
 
 ## Next 3 actions
 
