@@ -101,15 +101,20 @@ The Phase 4 plans were corrected to match the answered Phase 4 gaps:
   server proves the old first turn stopped, releases its ownership (the turn
   lease and the workspace claim the fenced job still holds), and re-runs the step
   with the same rendered prompt and nonce. A release that fails keeps the intent
-  pending so the next pass retries. Resolution first turns follow the same rule.
-  A first-turn intent left open by a failed run is closed with an outcome
-  recorded on the intent row, so a retry is not blocked. Later turns keep the
-  adopt-or-stop-and-resend rule.
+  pending so the next pass retries; a retry releases only the exact recovered
+  lease marker, never a legitimate executor's lease at the next generation.
+  Pending first-turn runs are registered as claimed before recovery starts, so
+  generic crash recovery cannot touch them while recovery defers. Resolution
+  first turns follow the same rule. A first-turn intent left open by a failed
+  run is closed with an outcome recorded on the intent row, so a retry is not
+  blocked. Later turns keep the adopt-or-stop-and-resend rule.
 - **Workspace attempts** for a step carrying a resource (a merge resolution) key
   their claim, workspace home and generation, checkpoint storage and transfer
   token to that resource; otherwise they key to the run as before. The job key
-  and ledger fences keep the parent run. Stream operations may use a workspace
-  when a resource descriptor is present. There is one move path.
+  and ledger fences keep the parent run, while the workspace dispatch/runner
+  `RunID`, `BaseRef` and fence key all name the checkpoint storage identity (the
+  run or the resource). Stream operations may use a workspace when a resource
+  descriptor is present. There is one move path.
 - **Closed resolutions.** Once a resolution attempt is closed, nothing more is
   copied in from it. The close is retried until it holds, including when the
   session already ended. A discarded committed result is recorded as a visible
