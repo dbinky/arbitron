@@ -12,13 +12,13 @@ Updated 2026-12-02. Overwritten on every bookkeeping pass.
 
 | Step | State |
 |---|---|
-| Redaction check for the books | Merged (#19) |
-| Dev CI artifact, pull-and-deploy timer | In review (#21; merges after #20) |
-| First canary set | In review (#20) |
-| `@lib/arb` | In review (#22) |
+| Redaction check for the books | Merged (#19, #25) |
+| Dev CI artifact, pull-and-deploy timer | Merged (#21); live |
+| First canary set | Merged (#20); runs on dev |
+| `@lib/arb` | Merged (#22, #32, #35, #40); installed on prod (private library) |
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
-| Baseline and gate-semaphore sizing | Next, after #22 |
-| Workflows, in the design's order | Not started |
+| Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
+| Workflows, in the design's order | ARB-fix, ARB-review and ARB-docfix built and smoke-tested; ARB-slice, ARB-epic, ARB-sync, ARB-contract, ARB-canary and ARB-workflow not started |
 | Server maintenance hold, `promote-prod.sh`, dev dry run | Not started |
 
 ## In flight
@@ -32,11 +32,11 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 ## Decision requests
 
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
-
 - DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans are updated by the first `ARB-docfix` run.
+- DR-003: open (keeping judges out of the doer's reach).
 
 ## Next 3 actions
 
-1. Land #20, #21 and #22 after their cross-family reviews.
-2. Install the dev pull timer and confirm the first automatic deploy.
-3. Run `ARB-baseline` on `main`, then size the gate semaphore.
+1. Run ARB-docfix to write DR-002's outcomes into the remote-runners docs on the epic branch.
+2. Build and smoke-test ARB-slice, then the rest of the catalogue in the design's order.
+3. Write `promote-prod.sh` with bats tests and dry-run it against dev.
