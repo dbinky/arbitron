@@ -29,9 +29,10 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 
 - Phase 4 work on remote runners waits on DR-002.
 
-## Open decision requests
+## Decision requests
 
-- [DR-001](../../decision-requests/DR-001.html): promotion safety and where branch code runs. Work proceeds on the recommendations, which are reversible.
+- DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
+
 - [DR-002](../../decision-requests/DR-002.html): remote runners, three Phase 4 gaps.
 
 ## Next 3 actions
