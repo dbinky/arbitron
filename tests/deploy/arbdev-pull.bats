@@ -559,3 +559,50 @@ refused() {
     [ -f "$(dirname "$x")/compose.yaml" ]
   done
 }
+
+@test "install-timer: a failed daemon-reload keeps the shared tooling link on the old generation" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n[ "$1" = daemon-reload ] && exit 1\nexit 0\n' > "$STUB_DIR/systemctl"
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
+  [ -x "$ARB_DEV_ROOT/$t0/arbdev.sh" ]
+}
+
+@test "install-timer: a failure after one unit was renamed leaves every unit on a complete generation" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  rm -f "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.timer"
+  mkdir -p "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.timer/blocker"   # second unit cannot be replaced
+  sleep 1
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  new="$(sed -n 's/^ExecStart="\(.*\)\/arbdev.sh" .*/\1/p' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service")"
+  [ "$new" != "$ARB_DEV_ROOT/$t0" ]          # the first unit was published
+  for f in "$ARB_DEV_SYSTEMD_DIR"/*.service; do
+    x="$(sed -n 's/^ExecStart="\(.*\)" .*/\1/p' "$f")"
+    [ -x "$x" ]; [ -f "$(dirname "$x")/compose.yaml" ]
+  done
+  [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
+}
+
+@test "install-timer never prunes a generation an invocation is still using" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  # An old-generation invocation holds its generation (as a timer run waiting on the lock would).
+  ( exec 8<"$ARB_DEV_ROOT/$t0/.inuse"; flock -s 8; sleep 5 ) &
+  holder=$!
+  sleep 1
+  run "$SCRIPT" install-timer
+  [ "$status" -eq 0 ]
+  [ -x "$ARB_DEV_ROOT/$t0/arbdev.sh" ]
+  [ -f "$ARB_DEV_ROOT/$t0/compose.yaml" ]
+  wait "$holder"
+  run "$SCRIPT" install-timer          # released now: pruned
+  [ "$status" -eq 0 ]
+  [ ! -e "$ARB_DEV_ROOT/$t0" ]
+}

@@ -54,6 +54,11 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# An installed tooling generation carries .inuse: every invocation from it
+# holds a shared lock on it for its whole life (including time spent waiting
+# for the arbdev lock), and install-timer prunes a generation only when it
+# can take that lock exclusively.
+if [ -f "$SCRIPT_DIR/.inuse" ]; then exec 8<"$SCRIPT_DIR/.inuse"; flock -s 8; fi
 REPO="${ARB_DEV_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 ROOT="${ARB_DEV_ROOT:-$HOME/.arbitron-dev}"
 DOCKER="${ARB_DEV_DOCKER:-docker}"
@@ -495,6 +500,7 @@ cmd_install_timer() {
   mkdir "$INSTALL_PARTIAL"
   install -m 0755 "$SCRIPT_DIR/arbdev.sh" "$INSTALL_PARTIAL/arbdev.sh"
   install -m 0644 "$SCRIPT_DIR/compose.yaml" "$INSTALL_PARTIAL/compose.yaml"
+  : > "$INSTALL_PARTIAL/.inuse"
   if [ -f "$SCRIPT_DIR/seccomp-dev.json" ]; then install -m 0644 "$SCRIPT_DIR/seccomp-dev.json" "$INSTALL_PARTIAL/seccomp-dev.json"; fi
   render_units "$INSTALL_PARTIAL" "$INSTALL_TMP/check"
   if [ -n "$SYSTEMD_ANALYZE" ] && command -v "${SYSTEMD_ANALYZE%% *}" >/dev/null 2>&1; then
@@ -514,20 +520,31 @@ cmd_install_timer() {
   INSTALL_PARTIAL=""
   for name in $UNITS; do
     if [ -w "$u" ] || { [ ! -e "$u" ] && mkdir -p "$u" 2>/dev/null; }; then
-      { install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && mv -f "$u/.$name.tmp" "$u/$name"; } ||
+      { install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && mv -fT "$u/.$name.tmp" "$u/$name"; } ||
         die "could not install $name; the units still point at complete generations"
     else
-      { sudo install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && sudo mv -f "$u/.$name.tmp" "$u/$name"; } ||
+      { sudo install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && sudo mv -fT "$u/.$name.tmp" "$u/$name"; } ||
         die "could not install $name; the units still point at complete generations"
     fi
   done
-  if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; fi
+  # The shared link moves only after systemd has the new units: until then,
+  # units from an older installer that still point through <root>/tooling
+  # keep running the tooling they were written for.
+  $SYSTEMCTL daemon-reload || die "daemon-reload failed; the tooling link still names the previous generation"
+  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer ||
+    die "enabling the timers failed; the tooling link still names the previous generation"
+  if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; : > "$ROOT/tooling.d/legacy-$stamp/.inuse"; fi
   ln -sfn "tooling.d/$stamp" "$ROOT/.tooling.tmp"
   mv -T "$ROOT/.tooling.tmp" "$ROOT/tooling"
-  $SYSTEMCTL daemon-reload
-  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer
+  # Prune older generations nobody is using; one still in use stays for the
+  # next install to collect.
   for name in "$ROOT"/tooling.d/*; do
-    [ "$name" = "$new" ] || rm -rf "$name"
+    [ "$name" = "$new" ] && continue
+    if [ -f "$name/.inuse" ]; then
+      ( flock -n -x 7 && rm -rf "$name" ) 7<"$name/.inuse" || true
+    else
+      rm -rf "$name"
+    fi
   done
   echo "arbdev: timers installed (tooling in $new)"
 }
