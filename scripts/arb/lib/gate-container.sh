@@ -20,6 +20,9 @@
 #   ARB_GATE_NPM_CACHE    absolute host npm cache, mounted read-only
 #   ARB_GATE_MEMORY       --memory limit (for example 8g)
 #   ARB_GATE_CPUS         --cpus limit
+#   ARB_GATE_RO           set by gates.sh, not the node: an absolute directory
+#                         outside root (the prepared dashboard dependencies),
+#                         mounted read-only at the same path
 #
 # Inside: HOME=/tmp/home, GOCACHE=/tmp/gocache, GOFLAGS="-mod=readonly
 # -buildvcs=false", GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local, npm offline
@@ -81,6 +84,15 @@ if check_cache ARB_GATE_GOMODCACHE "${ARB_GATE_GOMODCACHE:-}"; then
 fi
 if check_cache ARB_GATE_NPM_CACHE "${ARB_GATE_NPM_CACHE:-}"; then
   set -- "$@" -v "$ARB_GATE_NPM_CACHE:/cache/npm:ro" -e npm_config_cache=/cache/npm
+fi
+if [ -n "${ARB_GATE_RO:-}" ]; then
+  # gates.sh's prepared dependencies: mounted read-only at the same path, and
+  # never the root or anything inside or above it.
+  check_cache ARB_GATE_RO "$ARB_GATE_RO" || true
+  RO="${ARB_GATE_RO%/}"
+  case "$RO/" in "$ROOT"/*) fail "ARB_GATE_RO must lie outside root: $RO" ;; esac
+  case "$ROOT/" in "$RO"/*) fail "ARB_GATE_RO must not contain root: $RO" ;; esac
+  set -- "$@" -v "$RO:$RO:ro"
 fi
 if [ -n "${ARB_GATE_MEMORY:-}" ]; then
   case "$ARB_GATE_MEMORY" in *[!0-9kmgKMG]*) fail "ARB_GATE_MEMORY is not a size: $ARB_GATE_MEMORY" ;; esac

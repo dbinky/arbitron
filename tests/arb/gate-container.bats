@@ -153,3 +153,25 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   gc "$ROOT" "$ROOT/work" go test ./...
   [ "$status" -eq 125 ]
 }
+
+# --- PR #22 review round 2: prepared dashboard dependencies, read-only
+
+@test "ARB_GATE_RO mounts the prepared dependencies read-only at the same path" {
+  mkdir -p "$T/deps/dashboard/node_modules"
+  ARB_GATE_RO="$T/deps" gc "$ROOT" "$ROOT/work" npx tsc --noEmit
+  [ "$status" -eq 0 ]
+  has_pair -v "$T/deps:$T/deps:ro"
+}
+
+@test "without ARB_GATE_RO nothing else is mounted" {
+  gc "$ROOT" "$ROOT/work" go build ./...
+  [ "$(grep -c '^-v$' "$T/argv")" = 1 ]
+}
+
+@test "a bad ARB_GATE_RO exits 125" {
+  mkdir -p "$T/a:b"
+  for ro in rel/dir "$T/none" "$T/a:b" "$ROOT" "$ROOT/work"; do
+    ARB_GATE_RO="$ro" gc "$ROOT" "$ROOT/work" true
+    [ "$status" -eq 125 ]
+  done
+}

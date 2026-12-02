@@ -5,15 +5,19 @@
 #
 #   gates.sh --init-key <key> [--slice-key <key>] [--shared-gate <path>]
 #            [--only <gate>[,<gate>...]]                 check mode (default)
-#   gates.sh --init-key <key> --record-baseline          ARB-baseline
+#   gates.sh --init-key <key> --record-baseline [--baseline-sha <sha>]
+#            [--replace]                                 ARB-baseline
 #   gates.sh --init-key <key> --record-judge --judge-key <key>
+#            --doer-family <family> --judge-family <family>
 #
 # TRUST (trust.sh). Everything that decides the verdict is trusted: the
 # arguments (owner-authored, in the manifest), the init node's output
-# (--init-key: work_dir, workspace, base_sha, target, run_id, repo_url), the
-# slice-check node's output (--slice-key: scope_paths, plan_file, plan_hash,
-# root_tests, entry_point) and files under the trusted root
-# ${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}. Nothing else on stdin is trusted:
+# (--init-key: work_dir, workspace, base_sha, target, run_id, repo_url) and
+# files under the trusted root ${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}. The
+# slice object at --slice-key only NAMES the approved plan (plan_sha256);
+# scope, root_tests and entry_point come from the record slice-check.sh
+# wrote for this run (trust.sh arb_load_plan), which must be a pass. A slice
+# with no such record fails tamper and wiring. Nothing else on stdin is trusted:
 # only these untrusted keys are read, and each can only make the gates
 # stricter or slower:
 #   named_tests      Go test names that must pass (string or array)
@@ -53,38 +57,60 @@
 #   build          go build ./... and go vet on the touched packages
 #   go-tests       go test -json ./... against the trusted baseline of
 #                  base_sha: no new failing test or package, and every named
-#                  test passes. Results must be complete (every started test
-#                  and package finished) and agree with go test's exit status.
-#                  A missing baseline is recorded first, from a snapshot of
-#                  base_sha, into <trusted root>/baselines/<base>.json.
-#   race           go test -race on the touched packages at R2/R3, against the
+#                  test passes. Results must be complete: every package `go
+#                  list ./...` names on the same snapshot has a final result
+#                  (a failing go list, or none, fails), every started test
+#                  finished, and the results agree with go test's exit
+#                  status. A missing baseline is recorded first, from a
+#                  snapshot of base_sha, into <trusted root>/baselines/<base>.json.
+#   race           go test -race at R2/R3 on every package the change reaches:
+#                  the directory of each added, modified or DELETED Go file,
+#                  and every package when go.mod/go.sum changed or a
+#                  package directory went away. Judged against the
 #                  baseline's own race section (recorded per package, from
-#                  base_sha, on first need); the ordinary baseline never
-#                  excuses a race failure
-#   dashboard      npm ci --offline, npx tsc --noEmit, npx vitest run, when
-#                  dashboard/ or the embedded dist changed
-#   embedded-dist  npm ci --offline and npm run build from an empty
-#                  dashboard/dist; the output must equal adapter/dashboard/dist
-#                  as committed at the head (extracted separately, never
-#                  mounted)
+#                  base_sha, on first need; merged under flock so concurrent
+#                  runs keep each other's coverage); the ordinary baseline
+#                  never excuses a race failure
+#   dashboard      when dashboard/ or the embedded dist changed: the
+#                  dependencies are prepared ONCE, by npm ci --ignore-scripts
+#                  --offline in a snapshot holding only package.json and the
+#                  lock file, then made read-only; npx tsc --noEmit and npx
+#                  vitest run each get a FRESH snapshot whose node_modules
+#                  links into them (the runner mounts them read-only), so a
+#                  check can change neither the sources nor the tools a later
+#                  check uses
+#   embedded-dist  the same prepared dependencies, a fresh snapshot, and npm
+#                  run build from an empty dashboard/dist; the output must
+#                  equal adapter/dashboard/dist as committed at the head
+#                  (extracted separately, never mounted). Both trees hold
+#                  only regular files and directories (a symlink or special
+#                  file fails, and diff never dereferences); a comparison
+#                  error fails
 #   scripts        shellcheck on changed *.sh; bats on samples/**/*_test.bats
 #                  and every tests/arb/*.bats (the Makefile's suites); sh on
 #                  samples/**/*_test.sh; when samples/, scripts/ or tests/
-#                  changed
+#                  changed. The suites are listed from the commit itself; a
+#                  listing error, or no suite at all, fails (shellcheck alone
+#                  never passes)
 #   format         gofmt -l on the changed Go files
 #   layering       no domain/ package depends on adapter/ or cmd/
 #   sqlc           adapter/sqlite/generated/ changes only in <q>.sql.go for a
 #                  changed queries/<q>.sql, plus models.go and db.go when a
 #                  migration or query changed
-#   secrets        no credential-shaped string on an added line of the diff
-#                  or in this run's logs (findings name file:line, never the
-#                  text)
-#   tamper         the sibling tamper-gate.sh with the approved slice: a
+#   secrets        no credential-shaped string on a line ANY outgoing commit
+#                  adds (each commit against its first parent, so text added
+#                  and removed again is still caught), in any outgoing commit
+#                  message, or in this run's logs (findings name
+#                  file@commit:line, never the text)
+#   tamper         the sibling tamper-gate.sh with the approved plan: a
 #                  forced void fails; judgeable findings pass and set
 #                  judge_required (resolved by --record-judge). Without
 #                  --slice-key or a shared gate it fails closed.
-#   wiring         each root test of the approved slice passed in ITS package
-#                  and its function references the slice's entry_point.
+#   wiring         each root test of the approved plan passed in ITS package
+#                  and its function body, with comments and string literals
+#                  removed, uses the plan's entry_point: called, or followed
+#                  by "{", "." or "[". A qualified entry point pkg.Name must
+#                  be written pkg.Name unless the test is in package pkg.
 #                  Required with --slice-key; skipped (not_a_slice) without.
 # A missing tool or runner is a failure with a detail, never a pass.
 #
@@ -96,17 +122,25 @@
 # tries. ARB_GO_TEST_TIMEOUT (default 30m) is go test's -timeout.
 # ARB_BASELINE_OS (default linux) is the only OS a baseline is accepted from.
 #
-# RECORD-BASELINE MODE runs the full Go suite on a snapshot of the work tree's
-# HEAD (which must be clean) and writes <trusted root>/baselines/<HEAD>.json.
-# stdout: {sha, path, packages, failed_packages, tests, failed_tests,
-# semaphore_wait_seconds}. Exit 1 when the results are missing or incomplete.
+# RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
+# base_sha, or of --baseline-sha, which must equal the target branch's tip
+# fetched from repo_url, and writes <trusted root>/baselines/<sha>.json. It
+# never records the work tree's HEAD. An existing baseline is never
+# overwritten without --replace (exit 3). stdout: {sha, path, packages,
+# failed_packages, tests, failed_tests, semaphore_wait_seconds}. Exit 1 when
+# the results are missing or incomplete.
 #
 # RECORD-JUDGE MODE reads the tamper judge's rulings ({rulings: [{id,
 # legitimate}]}) from the node output --judge-key names, checks them against
 # the evidence's tamper/findings.json for the HEAD commit, and writes
-# evidence/<run_id>/<head>/judge.json {sha, verdict: pass|void, rulings}.
-# pass needs a legitimate ruling for every judgeable finding. stdout: that
-# object. Exit 3 when there is no evidence for HEAD.
+# evidence/<run_id>/<head>/judge.json {sha, verdict: pass|void, judgeable,
+# rulings, findings_sha256, doer_family, judge_family}. pass needs a
+# legitimate ruling for every judgeable finding and no forced void. The two
+# families are manifest arguments (required); finalize-pr.sh refuses a judge
+# of the doer's own family. stdout: that object. Exit 3 when there is no
+# evidence for HEAD. The rulings are an LLM verdict, trusted as such by
+# design: a judge can only clear JUDGEABLE findings (or void a pass); no
+# ruling waives a failing script gate or a forced void.
 #
 # BASELINE FORMAT (version 1):
 #   {"version": 1, "sha": "<commit>", "recorded_at": "<UTC ISO 8601>",
@@ -134,6 +168,10 @@ ONLY=""
 INIT_KEY=""
 SLICE_KEY=""
 JUDGE_KEY=""
+BL_SHA_ARG=""
+REPLACE=false
+DOER_FAM=""
+JUDGE_FAM=""
 SHARED="${ARB_SHARED_TAMPER_GATE:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -144,6 +182,10 @@ while [ $# -gt 0 ]; do
     --slice-key) [ $# -ge 2 ] || die "--slice-key needs a key"; SLICE_KEY="$2"; shift ;;
     --judge-key) [ $# -ge 2 ] || die "--judge-key needs a key"; JUDGE_KEY="$2"; shift ;;
     --shared-gate) [ $# -ge 2 ] || die "--shared-gate needs a path"; SHARED="$2"; shift ;;
+    --baseline-sha) [ $# -ge 2 ] || die "--baseline-sha needs a commit"; BL_SHA_ARG="$2"; shift ;;
+    --replace) REPLACE=true ;;
+    --doer-family) [ $# -ge 2 ] || die "--doer-family needs a family"; DOER_FAM="$2"; shift ;;
+    --judge-family) [ $# -ge 2 ] || die "--judge-family needs a family"; JUDGE_FAM="$2"; shift ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -188,7 +230,9 @@ case "$GO_TIMEOUT" in ''|*[!0-9hms]*) die "ARB_GO_TEST_TIMEOUT is not a Go durat
 BASELINE_OS="${ARB_BASELINE_OS:-linux}"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+# The prepared dashboard dependencies are made read-only; restore write
+# permission before removing them.
+trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
@@ -199,25 +243,25 @@ EV="$TR/evidence/$INIT_RUN/$H"
 # =========================================================================
 if [ "$MODE" = judge ]; then
   [ -n "$JUDGE_KEY" ] || die "--judge-key not given"
+  [ -n "$DOER_FAM" ] && [ -n "$JUDGE_FAM" ] || die "--doer-family and --judge-family are required (manifest arguments)"
   [ -f "$EV/summary.json" ] && [ -f "$EV/tamper/findings.json" ] || refuse "no gate evidence for $H: run the gates first"
+  FSHA="$(arb_sha256 < "$EV/tamper/findings.json")" || fail "cannot hash the findings"
   RULINGS="$(arb_getpath "$IN" "$JUDGE_KEY" | jq -c 'if type == "object" and (.rulings | type) == "array" then .rulings else null end')"
   jq -n --arg h "$H" --argjson r "$RULINGS" --slurpfile F "$EV/tamper/findings.json" \
-     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg fs "$FSHA" --arg df "$DOER_FAM" --arg jf "$JUDGE_FAM" '
     ($F[0].findings // [] | map(select(.judgeable) | .id)) as $need
     | ($r // []) as $rs
     | { sha: $h, recorded_at: $at,
         verdict: (if $r != null and ($F[0].force_void | not)
                      and all($need[]; . as $id | any($rs[]; (.id == $id) and (.legitimate == true)))
                   then "pass" else "void" end),
-        judgeable: $need, rulings: $rs }' > "$TMP/judge.json"
+        judgeable: $need, rulings: $rs, findings_sha256: $fs,
+        doer_family: $df, judge_family: $jf }' > "$TMP/judge.json"
   cp "$TMP/judge.json" "$EV/judge.json.tmp.$$"
   mv -f "$EV/judge.json.tmp.$$" "$EV/judge.json"
   cat "$TMP/judge.json"
   exit 0
 fi
-
-DIRTY="$(arb_dirty | head -n 20 | tr '\n' ' ')"
-[ -z "$DIRTY" ] || refuse "the work tree has uncommitted changes (commit or discard them): $DIRTY"
 
 # run_in <root> <cwd> <cmd> [args...]: run branch code through the runner.
 # Exit 127: tool missing (host). Exit 126: runner missing.
@@ -228,7 +272,7 @@ run_in() {
     (cd "$_cwd" && "$@") 9>&-
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&-
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&-
   fi
 }
 
@@ -293,12 +337,27 @@ go_results() {
         unfinished: ([$ev[] | .Package] | unique | map(select(. as $p | $r.packages[$p] == null))) }' "$1"
 }
 
-# go_suite <root> <cwd> <name> <args...>: go test -json under the semaphore,
-# logged to $LOGS/<name>.json; results in $TMP/<name>.res. Sets SUITE_WAIT
-# and SUITE_ERR. Returns 0 with complete, consistent results; 1 otherwise;
-# 2 on a semaphore problem.
+# go_list <root> <out> <name>: the import path of every package of the module
+# in a snapshot (go list ./...), one per line. Sets SUITE_ERR and returns 1
+# when go list fails or finds none.
+go_list() {
+  _lrc=0
+  run_in "$1" "$1" go list -f '{{.ImportPath}}' ./... > "$2.raw" 2> "$LOGS/go-list.$3.log" || _lrc=$?
+  if [ "$_lrc" -ne 0 ]; then SUITE_ERR="go list ./...: $(why "$_lrc" "$LOGS/go-list.$3.log")"; return 1; fi
+  grep -v '^[[:space:]]*$' "$2.raw" | sort -u > "$2" || true
+  [ -s "$2" ] || { SUITE_ERR="go list ./... found no package"; return 1; }
+}
+
+# pkg_paths <dirs-file>: the import paths of ./dir lines.
+pkg_paths() { awk -v m="$MOD" '{ d = $0; sub(/^\.\/?/, "", d); print (d == "" ? m : m "/" d) }' "$1"; }
+
+# go_suite <root> <cwd> <name> <expected> <args...>: go test -json under the
+# semaphore, logged to $LOGS/<name>.json; results in $TMP/<name>.res. Every
+# package in the <expected> file (import paths) must have a final result.
+# Sets SUITE_WAIT and SUITE_ERR. Returns 0 with complete, consistent
+# results; 1 otherwise; 2 on a semaphore problem.
 go_suite() {
-  _r="$1"; _c="$2"; _n="$3"; shift 3
+  _r="$1"; _c="$2"; _n="$3"; _exp="$4"; shift 4
   SUITE_ERR=""
   if sem_acquire; then :; else
     SUITE_WAIT="$SEM_WAIT"; SUITE_ERR="$SEM_ERR"; return 2
@@ -310,6 +369,12 @@ go_suite() {
   go_results "$LOGS/$_n.json" > "$TMP/$_n.res"
   if [ "$(jq '(.packages | length) + (.tests | length)' "$TMP/$_n.res")" -eq 0 ]; then
     SUITE_ERR="go test produced no results ($(why "$_rc" "$LOGS/$_n.stderr"))"; return 1
+  fi
+  jq -Rn --slurpfile r "$TMP/$_n.res" '[inputs | select(. != "") | select(($r[0].packages[.] // null) == null)]' \
+    "$_exp" > "$TMP/$_n.missing"
+  if [ "$(jq length "$TMP/$_n.missing")" -gt 0 ]; then
+    SUITE_ERR="go test reported no result for expected package(s): $(jq -r '.[0:10] | join(", ")' "$TMP/$_n.missing") ($(why "$_rc" "$LOGS/$_n.stderr"))"
+    return 1
   fi
   if [ "$(jq '(.incomplete | length) + (.unfinished | length)' "$TMP/$_n.res")" -gt 0 ]; then
     SUITE_ERR="incomplete go test results: $(jq -r '(.incomplete + (.unfinished | map(. + " (package)")))[0:10] | join("; ")' "$TMP/$_n.res") ($(why "$_rc" "$LOGS/$_n.stderr"))"
@@ -342,24 +407,52 @@ write_baseline() {
 
 BL_DIR="$TR/baselines"
 
+# bl_lock <baseline-path> / bl_unlock: an exclusive flock on <path>.lock (fd 8)
+# around every read-modify-write of a baseline.
+bl_lock() {
+  command -v flock >/dev/null 2>&1 || { BL_LOCK_ERR="flock not found (needed to update a baseline)"; return 1; }
+  exec 8>>"$1.lock" || { BL_LOCK_ERR="cannot open $1.lock"; return 1; }
+  flock 8 || { exec 8>&-; BL_LOCK_ERR="cannot lock $1"; return 1; }
+}
+bl_unlock() { exec 8>&-; }
+
 # =========================================================================
 # Record-baseline mode
 # =========================================================================
 if [ "$MODE" = record ]; then
   LOGS="$TMP/logs"
   mkdir -p "$LOGS" "$BL_DIR"
-  fresh "$H" "$TMP/snap"
+  if [ -n "$BL_SHA_ARG" ]; then
+    arb_fetch_target || fail "$ARB_ERR"
+    TIP="$(tg rev-parse --verify -q 'refs/arb/target^{commit}')" || fail "no tip for $INIT_TARGET"
+    S="$(tg rev-parse --verify -q "$BL_SHA_ARG^{commit}" 2>/dev/null || true)"
+    [ -n "$S" ] && [ "$S" = "$TIP" ] || refuse "--baseline-sha $BL_SHA_ARG is not the tip of $INIT_TARGET ($TIP)"
+  else
+    S="$(tg rev-parse --verify -q "$INIT_BASE^{commit}")" || refuse "the init base $INIT_BASE is not a commit"
+  fi
+  OUT="$BL_DIR/$S.json"
+  [ "$REPLACE" = true ] || [ ! -e "$OUT" ] || refuse "a baseline of $S already exists (--replace to overwrite it)"
+  MOD="$(tg show "$S:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
+  fresh "$S" "$TMP/snap-base"
+  go_list "$TMP/snap-base" "$TMP/baseline.pkgs" baseline || fail "$SUITE_ERR"
   set +e
-  go_suite "$TMP/snap" "$TMP/snap" baseline ./...
+  go_suite "$TMP/snap-base" "$TMP/snap-base" baseline "$TMP/baseline.pkgs" ./...
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "$SUITE_ERR"
-  write_baseline "$TMP/baseline.res" "$H" "$BL_DIR/$H.json"
-  jq --arg p "$BL_DIR/$H.json" --argjson w "$SUITE_WAIT" \
+  write_baseline "$TMP/baseline.res" "$S" "$TMP/new-baseline.json"
+  bl_lock "$OUT" || fail "$BL_LOCK_ERR"
+  if [ "$REPLACE" != true ] && [ -e "$OUT" ]; then bl_unlock; refuse "a baseline of $S appeared meanwhile (--replace to overwrite it)"; fi
+  mv -f "$TMP/new-baseline.json" "$OUT"
+  bl_unlock
+  jq --arg p "$OUT" --argjson w "$SUITE_WAIT" \
     '{sha, path: $p, packages: .summary.packages, failed_packages: .summary.failed_packages,
-      tests: .summary.tests, failed_tests: .summary.failed_tests, semaphore_wait_seconds: $w}' "$BL_DIR/$H.json"
+      tests: .summary.tests, failed_tests: .summary.failed_tests, semaphore_wait_seconds: $w}' "$OUT"
   exit 0
 fi
+
+DIRTY="$(arb_dirty | head -n 20 | tr '\n' ' ')"
+[ -z "$DIRTY" ] || refuse "the work tree has uncommitted changes (commit or discard them): $DIRTY"
 
 # =========================================================================
 # Check mode
@@ -367,10 +460,12 @@ fi
 IN_TIER="$(get tier)"
 case "$IN_TIER" in ''|R1|R2|R3) ;; *) die "tier must be R1, R2 or R3: $IN_TIER" ;; esac
 
-SLICE='null'
+# The approved plan (trust.sh): only a pass record of this run counts.
+PLAN_OK=false; PLAN_ERR=""; PLAN_SHA=""
+echo '{}' > "$TMP/plan.json"
 if [ -n "$SLICE_KEY" ]; then
   SLICE="$(arb_getpath "$IN" "$SLICE_KEY")"
-  printf '%s' "$SLICE" | jq -e 'type == "object"' >/dev/null 2>&1 || die "no slice output object at '$SLICE_KEY'"
+  if arb_load_plan "$SLICE" "$TMP"; then PLAN_OK=true; else PLAN_ERR="$ARB_ERR"; PLAN_SHA=""; fi
 fi
 
 arb_fetch_target || fail "$ARB_ERR"
@@ -391,6 +486,20 @@ case "$IN_TIER$TIER" in R3*|*R3) TIER=R3 ;; R2*|*R2) TIER=R2 ;; esac
 
 grep -E '\.go$' "$TMP/paths.head" | grep -vE '(^|/)(testdata|vendor)/' > "$TMP/gofiles" || true
 awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' "$TMP/gofiles" | sort -u > "$TMP/pkgs"
+# Race reaches every changed Go file's package, deleted files included; a
+# module change, or a package directory gone at head, reaches every package.
+grep -E '\.go$' "$TMP/paths" | grep -vE '(^|/)(testdata|vendor)/' |
+  awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' | sort -u > "$TMP/race.touched" || true
+RACE_ALL=false
+grep -qE '(^|/)go\.(mod|sum)$' "$TMP/paths" && RACE_ALL=true
+: > "$TMP/race.dirs"
+while IFS= read -r d; do
+  if [ "$d" = . ] || [ "$(tg cat-file -t "$H:${d#./}" 2>/dev/null || true)" = tree ]; then
+    printf '%s\n' "$d" >> "$TMP/race.dirs"
+  else
+    RACE_ALL=true
+  fi
+done < "$TMP/race.touched"
 GO_CHANGED=false
 grep -qE '(\.go|(^|/)go\.(mod|sum))$' "$TMP/paths" && GO_CHANGED=true
 DASH_CHANGED=false
@@ -398,6 +507,16 @@ grep -qE '^(dashboard/|adapter/dashboard/dist/)' "$TMP/paths" && DASH_CHANGED=tr
 SCRIPTS_CHANGED=false
 grep -qE '^(samples/|scripts/|tests/)' "$TMP/paths" && SCRIPTS_CHANGED=true
 MOD="$(tg show "$H:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
+
+# head_pkgs: $TMP/head.pkgs from go list on a fresh snapshot of the head
+# (once). Returns 1 with SUITE_ERR set.
+HEAD_PKGS_DONE=""
+head_pkgs() {
+  [ -z "$HEAD_PKGS_DONE" ] || return "$HEAD_PKGS_DONE"
+  fresh "$H" "$TMP/snap-list"
+  if go_list "$TMP/snap-list" "$TMP/head.pkgs" head; then HEAD_PKGS_DONE=0; else HEAD_PKGS_DONE=1; HEAD_PKGS_ERR="$SUITE_ERR"; fi
+  return "$HEAD_PKGS_DONE"
+}
 
 : > "$TMP/gates.ndjson"
 # set_gate <name> <status> <detail> [<reason>]
@@ -437,23 +556,33 @@ fi
 NEED_HEAD=false; NEED_BASE=false
 selected go-tests && { NEED_HEAD=true; NEED_BASE=true; }
 if selected wiring && [ -n "$SLICE_KEY" ]; then NEED_HEAD=true; fi
-if selected race && [ "$TIER" != R1 ] && [ -s "$TMP/pkgs" ]; then NEED_BASE=true; fi
+if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
 
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
 if [ "$NEED_BASE" = true ]; then
   mkdir -p "$BL_DIR"
   if [ ! -f "$BL_PATH" ]; then
     fresh "$B" "$TMP/snap-base"
-    set +e
-    go_suite "$TMP/snap-base" "$TMP/snap-base" baseline ./...
-    rc=$?
-    set -e
-    WAIT_BASE="$SUITE_WAIT"
-    if [ "$rc" -eq 0 ]; then
-      write_baseline "$TMP/baseline.res" "$B" "$BL_PATH"
-      BL_RECORDED=true
-    else
+    if ! go_list "$TMP/snap-base" "$TMP/baseline.pkgs" baseline; then
       BL_ERR="could not record the baseline at $B: $SUITE_ERR"
+    else
+      set +e
+      go_suite "$TMP/snap-base" "$TMP/snap-base" baseline "$TMP/baseline.pkgs" ./...
+      rc=$?
+      set -e
+      WAIT_BASE="$SUITE_WAIT"
+      if [ "$rc" -ne 0 ]; then
+        BL_ERR="could not record the baseline at $B: $SUITE_ERR"
+      else
+        write_baseline "$TMP/baseline.res" "$B" "$TMP/new-baseline.json"
+        if bl_lock "$BL_PATH"; then
+          # A concurrent run may have recorded it meanwhile: keep theirs.
+          if [ ! -f "$BL_PATH" ]; then mv -f "$TMP/new-baseline.json" "$BL_PATH"; BL_RECORDED=true; fi
+          bl_unlock
+        else
+          BL_ERR="$BL_LOCK_ERR"
+        fi
+      fi
     fi
   fi
   if [ -z "$BL_ERR" ]; then
@@ -469,13 +598,17 @@ fi
 
 HEAD_OK=false; HEAD_ERR=""
 if [ "$NEED_HEAD" = true ]; then
-  fresh "$H" "$SNAP"
-  set +e
-  go_suite "$SNAP" "$SNAP" go-test ./...
-  rc=$?
-  set -e
-  WAIT_GO="$SUITE_WAIT"
-  if [ "$rc" -eq 0 ]; then HEAD_OK=true; else HEAD_ERR="$SUITE_ERR"; fi
+  if ! head_pkgs; then
+    HEAD_ERR="$HEAD_PKGS_ERR"
+  else
+    fresh "$H" "$SNAP"
+    set +e
+    go_suite "$SNAP" "$SNAP" go-test "$TMP/head.pkgs" ./...
+    rc=$?
+    set -e
+    WAIT_GO="$SUITE_WAIT"
+    if [ "$rc" -eq 0 ]; then HEAD_OK=true; else HEAD_ERR="$SUITE_ERR"; fi
+  fi
 fi
 
 # new_failures <baseline-section> <results>: JSON array of "pkg Test" and
@@ -520,40 +653,58 @@ fi
 
 # --- race (its own baseline section) ---------------------------------------------
 if want race; then
+  RACE_ERR=""
   if [ "$TIER" = R1 ]; then
     skip_gate race tier_r1 "tier R1"
-  elif [ ! -s "$TMP/pkgs" ]; then
+  elif [ ! -s "$TMP/race.dirs" ] && [ "$RACE_ALL" != true ]; then
     skip_gate race no_go_package "no Go package touched"
   elif [ -n "$BL_ERR" ]; then
     set_gate race fail "$BL_ERR"
   else
-    RACE_ERR=""
-    # Record the race baseline for touched packages it does not cover yet.
-    jq -r '(.race.covered // [])[]' "$BL_PATH" | sort -u > "$TMP/race.covered"
-    comm -23 "$TMP/pkgs" "$TMP/race.covered" > "$TMP/race.missing"
-    if [ -s "$TMP/race.missing" ]; then
+    if [ "$RACE_ALL" = true ]; then
+      if head_pkgs; then
+        awk -v m="$MOD" '$0 == m { print "."; next } index($0, m "/") == 1 { print "./" substr($0, length(m) + 2) }' \
+          "$TMP/head.pkgs" | sort -u > "$TMP/race.dirs"
+        [ -s "$TMP/race.dirs" ] || RACE_ERR="no package of module $MOD to race"
+      else
+        RACE_ERR="$HEAD_PKGS_ERR"
+      fi
+    fi
+    if [ -z "$RACE_ERR" ]; then
+      # Record the race baseline for packages it does not cover yet.
+      jq -r '(.race.covered // [])[]' "$BL_PATH" | sort -u > "$TMP/race.covered"
+      comm -23 "$TMP/race.dirs" "$TMP/race.covered" > "$TMP/race.missing"
+    fi
+    if [ -z "$RACE_ERR" ] && [ -s "$TMP/race.missing" ]; then
       : > "$TMP/race.atbase"
       while IFS= read -r d; do
-        if [ "$d" = . ] || tg cat-file -e "$B:${d#./}" 2>/dev/null; then printf '%s\n' "$d" >> "$TMP/race.atbase"; fi
+        if [ "$d" = . ] || [ "$(tg cat-file -t "$B:${d#./}" 2>/dev/null || true)" = tree ]; then printf '%s\n' "$d" >> "$TMP/race.atbase"; fi
       done < "$TMP/race.missing"
       echo '{"packages":{},"tests":{}}' > "$TMP/race-base.res"
       if [ -s "$TMP/race.atbase" ]; then
         fresh "$B" "$TMP/snap-base"
+        pkg_paths "$TMP/race.atbase" > "$TMP/race-base.exp"
         set +e
         # shellcheck disable=SC2046 # one argument per package
-        go_suite "$TMP/snap-base" "$TMP/snap-base" race-base -race $(cat "$TMP/race.atbase")
+        go_suite "$TMP/snap-base" "$TMP/snap-base" race-base "$TMP/race-base.exp" -race $(cat "$TMP/race.atbase")
         rc=$?
         set -e
         WAIT_BASE=$((WAIT_BASE + SUITE_WAIT))
         [ "$rc" -eq 0 ] || RACE_ERR="could not record the race baseline at $B: $SUITE_ERR"
       fi
       if [ -z "$RACE_ERR" ]; then
-        jq --slurpfile r "$TMP/race-base.res" --rawfile m "$TMP/race.missing" '
-          .race = ((.race // {covered: [], packages: {}, tests: {}})
-            | .covered = ((.covered + ($m | split("\n") | map(select(. != "")))) | unique)
-            | .packages = (.packages + $r[0].packages)
-            | .tests = (.tests * $r[0].tests))' "$BL_PATH" > "$BL_PATH.tmp.$$"
-        mv -f "$BL_PATH.tmp.$$" "$BL_PATH"
+        # Read-merge-write under the lock: a concurrent run's coverage stays.
+        if bl_lock "$BL_PATH"; then
+          jq --slurpfile r "$TMP/race-base.res" --rawfile m "$TMP/race.missing" '
+            .race = ((.race // {covered: [], packages: {}, tests: {}})
+              | .covered = ((.covered + ($m | split("\n") | map(select(. != "")))) | unique)
+              | .packages = (.packages + $r[0].packages)
+              | .tests = (.tests * $r[0].tests))' "$BL_PATH" > "$BL_PATH.tmp.$$" &&
+            mv -f "$BL_PATH.tmp.$$" "$BL_PATH" || RACE_ERR="cannot update the race baseline"
+          bl_unlock
+        else
+          RACE_ERR="$BL_LOCK_ERR"
+        fi
       fi
     fi
     if [ -n "$RACE_ERR" ]; then
@@ -561,9 +712,10 @@ if want race; then
     else
       jq '.race // {packages: {}, tests: {}}' "$BL_PATH" > "$TMP/race.bl"
       fresh "$H" "$SNAP"
+      pkg_paths "$TMP/race.dirs" > "$TMP/race.exp"
       set +e
       # shellcheck disable=SC2046 # one argument per package
-      go_suite "$SNAP" "$SNAP" race -race $(cat "$TMP/pkgs")
+      go_suite "$SNAP" "$SNAP" race "$TMP/race.exp" -race $(cat "$TMP/race.dirs")
       rc=$?
       set -e
       WAIT_RACE="$SUITE_WAIT"
@@ -573,7 +725,7 @@ if want race; then
         new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new"
         n="$(jq length "$TMP/race.new")"
         if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")"
-        else set_gate race pass "go test -race on $(wc -l < "$TMP/pkgs" | tr -d ' ') package(s)"; fi
+        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)"; fi
         jq -s 'add | unique' "$TMP/new.json" "$TMP/race.new" > "$TMP/new2.json" && mv "$TMP/new2.json" "$TMP/new.json"
       fi
     fi
@@ -581,12 +733,40 @@ if want race; then
 fi
 
 # --- dashboard and embedded-dist -------------------------------------------------
-# npm_ci <dir>: clean dependencies in a fresh snapshot (never the work tree's).
-npm_ci() {
-  _rc=0
-  run_in "$SNAP" "$1" npm ci --offline > "$LOGS/npm-ci.$2.log" 2>&1 || _rc=$?
-  [ "$_rc" -eq 0 ] || { DEPS_ERR="npm ci --offline (packages missing from the cache?): $(why "$_rc" "$LOGS/npm-ci.$2.log")"; return 1; }
+# deps_prepare: npm ci --ignore-scripts --offline ONCE, in a snapshot holding
+# only dashboard/package.json and the lock file; the result is made
+# read-only. Sets DEPS (the node_modules) or DEPS_ERR.
+DEPS=""; DEPS_ERR=""; DEPS_DONE=""
+deps_prepare() {
+  [ -z "$DEPS_DONE" ] || return "$DEPS_DONE"
+  DEPS_DONE=1
+  if ! arb_snapshot "$H" "$TMP/deps" dashboard/package.json dashboard/package-lock.json ||
+     [ ! -f "$TMP/deps/dashboard/package.json" ]; then
+    DEPS_ERR="cannot extract dashboard/package.json and its lock file"; return 1
+  fi
+  _drc=0
+  run_in "$TMP/deps" "$TMP/deps/dashboard" npm ci --ignore-scripts --offline > "$LOGS/npm-ci.log" 2>&1 || _drc=$?
+  if [ "$_drc" -ne 0 ]; then DEPS_ERR="npm ci --ignore-scripts --offline (packages missing from the cache?): $(why "$_drc" "$LOGS/npm-ci.log")"; return 1; fi
+  if [ -L "$TMP/deps/dashboard/node_modules" ] || [ ! -d "$TMP/deps/dashboard/node_modules" ]; then
+    DEPS_ERR="npm ci left no node_modules directory"; return 1
+  fi
+  chmod -R a-w "$TMP/deps" || { DEPS_ERR="cannot make the dependencies read-only"; return 1; }
+  DEPS="$TMP/deps/dashboard/node_modules"
+  DEPS_DONE=0
 }
+# deps_link <dashboard-dir>: a writable node_modules in a fresh snapshot whose
+# every entry links into the read-only DEPS (tool caches may still be
+# written beside them). The runner mounts $TMP/deps read-only (RO_MOUNT).
+deps_link() {
+  rm -rf "$1/node_modules" && mkdir -p "$1/node_modules" || return 1
+  for _e in "$DEPS"/* "$DEPS"/.[!.]*; do
+    [ -e "$_e" ] || [ -L "$_e" ] || continue
+    ln -s "$_e" "$1/node_modules/$(basename "$_e")" || return 1
+  done
+}
+# no_links <dir>...: prints the first symlink or special file under the dirs.
+no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
+
 DASH_SEL=false; DIST_SEL=false
 selected dashboard && DASH_SEL=true
 selected embedded-dist && DIST_SEL=true
@@ -609,52 +789,71 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
     if [ "$src" -ne 0 ]; then
       [ "$DASH_SEL" = true ] && set_gate dashboard fail "$SEM_ERR"
       [ "$DIST_SEL" = true ] && set_gate embedded-dist fail "$SEM_ERR"
+    elif ! deps_prepare; then
+      [ "$DASH_SEL" = true ] && set_gate dashboard fail "$DEPS_ERR"
+      [ "$DIST_SEL" = true ] && set_gate embedded-dist fail "$DEPS_ERR"
+      sem_release
     else
+      RO_MOUNT="$TMP/deps"
       if [ "$DASH_SEL" = true ]; then
-        fresh "$H" "$SNAP"
-        DEPS_ERR=""
-        if ! npm_ci "$D" dashboard; then set_gate dashboard fail "$DEPS_ERR"
-        else
+        derr=""
+        for chk in tsc vitest; do
+          fresh "$H" "$SNAP"
+          deps_link "$D" || { derr="cannot link the dependencies"; break; }
           set +e
-          run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1
+          case "$chk" in
+            tsc) run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1 ;;
+            vitest) run_in "$SNAP" "$D" npx vitest run > "$LOGS/vitest.log" 2>&1 ;;
+          esac
           rc=$?
           set -e
-          if [ "$rc" -ne 0 ]; then set_gate dashboard fail "npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")"
-          else
-            set +e
-            run_in "$SNAP" "$D" npx vitest run > "$LOGS/vitest.log" 2>&1
-            rc=$?
-            set -e
-            if [ "$rc" -ne 0 ]; then set_gate dashboard fail "npx vitest run: $(why "$rc" "$LOGS/vitest.log")"
-            else set_gate dashboard pass "npm ci --offline, tsc --noEmit and vitest run"; fi
+          if [ "$rc" -ne 0 ]; then
+            case "$chk" in
+              tsc) derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")" ;;
+              vitest) derr="npx vitest run: $(why "$rc" "$LOGS/vitest.log")" ;;
+            esac
+            break
           fi
-        fi
+        done
+        if [ -n "$derr" ]; then set_gate dashboard fail "$derr"
+        else set_gate dashboard pass "npm ci --ignore-scripts once; tsc --noEmit and vitest run, each on a fresh snapshot"; fi
       fi
       if [ "$DIST_SEL" = true ]; then
         fresh "$H" "$SNAP"
         rm -rf "$D/dist"
-        DEPS_ERR=""
-        if ! npm_ci "$D" dist; then set_gate embedded-dist fail "$DEPS_ERR"
+        if ! deps_link "$D"; then set_gate embedded-dist fail "cannot link the dependencies"
         else
           set +e
           run_in "$SNAP" "$D" npm run build > "$LOGS/npm-build.log" 2>&1
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then set_gate embedded-dist fail "npm run build: $(why "$rc" "$LOGS/npm-build.log")"
-          elif [ ! -d "$D/dist" ]; then set_gate embedded-dist fail "npm run build left no dashboard/dist"
+          elif [ -L "$D/dist" ] || [ ! -d "$D/dist" ]; then set_gate embedded-dist fail "npm run build left no dashboard/dist"
           else
             # The committed artifact, extracted on its own (never mounted).
             fresh "$H" "$TMP/embedded" adapter/dashboard/dist
             mkdir -p "$TMP/embedded/adapter/dashboard/dist"
-            diff -rq "$D/dist" "$TMP/embedded/adapter/dashboard/dist" > "$TMP/dist.diff" 2>&1 || true
-            if [ -s "$TMP/dist.diff" ]; then
-              set_gate embedded-dist fail "adapter/dashboard/dist is stale (rebuild with npm run build and copy): $(sed -e "s|$D/||g" -e "s|$TMP/embedded/||g" "$TMP/dist.diff" | head -n 10 | tr '\n' ';')"
+            E="$TMP/embedded/adapter/dashboard/dist"
+            bad="$(no_links "$D/dist" "$E")"
+            if [ -n "$bad" ]; then
+              set_gate embedded-dist fail "a symlink or special file in the build or the committed dist: $(printf '%s' "$bad" | sed -e "s|$D/||" -e "s|$TMP/embedded/||")"
             else
-              set_gate embedded-dist pass "the committed adapter/dashboard/dist matches a fresh build"
+              set +e
+              diff -rq --no-dereference "$D/dist" "$E" > "$TMP/dist.diff" 2>&1
+              rc=$?
+              set -e
+              if [ "$rc" -eq 0 ]; then
+                set_gate embedded-dist pass "the committed adapter/dashboard/dist matches a fresh build"
+              elif [ "$rc" -eq 1 ]; then
+                set_gate embedded-dist fail "adapter/dashboard/dist is stale (rebuild with npm run build and copy): $(sed -e "s|$D/||g" -e "s|$TMP/embedded/||g" "$TMP/dist.diff" | head -n 10 | tr '\n' ';')"
+              else
+                set_gate embedded-dist fail "the comparison failed (exit $rc): $(sed -e "s|$D/||g" -e "s|$TMP/embedded/||g" "$TMP/dist.diff" | head -n 3 | tr '\n' ';')"
+              fi
             fi
           fi
         fi
       fi
+      RO_MOUNT=""
       sem_release
     fi
   fi
@@ -665,40 +864,45 @@ if want scripts; then
   if [ "$SCRIPTS_CHANGED" != true ]; then
     skip_gate scripts no_script_change "samples/, scripts/ and tests/ not changed"
   else
-    fresh "$H" "$SNAP"
     fails=""
+    # The suites, listed from the commit (the Makefile's test-scripts and
+    # test-arb, plus the sample sh tests). A listing error fails.
+    if ! tg ls-tree -r --name-only "$H" -- samples tests/arb > "$TMP/suite.files" 2> "$TMP/suite.err"; then
+      fails="cannot list the test suites at $H: $(head -n 1 "$TMP/suite.err");"
+    fi
+    grep -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files" | sort > "$TMP/bats" || true
+    grep -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files" | sort > "$TMP/shtests" || true
     grep -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head" > "$TMP/sh" || true
-    if [ -s "$TMP/sh" ]; then
-      set +e
-      # shellcheck disable=SC2046 # one argument per file
-      run_in "$SNAP" "$SNAP" shellcheck $(cat "$TMP/sh") > "$LOGS/shellcheck.log" 2>&1
-      rc=$?
-      set -e
-      [ "$rc" -eq 0 ] || fails="$fails shellcheck: $(why "$rc" "$LOGS/shellcheck.log");"
+    if [ -z "$fails" ] && [ ! -s "$TMP/bats" ] && [ ! -s "$TMP/shtests" ]; then
+      fails="no test suite found for a script change (samples/**/*_test.bats, tests/arb/*.bats or samples/**/*_test.sh): shellcheck alone never passes;"
     fi
-    # The Makefile's suites: test-scripts (samples/**/*_test.bats) and
-    # test-arb (every tests/arb/*.bats).
-    ( cd "$SNAP" && { [ -d samples ] && find samples -name '*_test.bats' -type f
-                      [ -d tests/arb ] && find tests/arb -name '*.bats' -type f; } | sort ) > "$TMP/bats" || true
-    if [ -s "$TMP/bats" ]; then
-      set +e
-      # shellcheck disable=SC2046 # one argument per file
-      run_in "$SNAP" "$SNAP" bats $(cat "$TMP/bats") > "$LOGS/bats.log" 2>&1
-      rc=$?
-      set -e
-      [ "$rc" -eq 0 ] || fails="$fails bats: $(why "$rc" "$LOGS/bats.log");"
+    if [ -z "$fails" ]; then
+      fresh "$H" "$SNAP"
+      if [ -s "$TMP/sh" ]; then
+        set +e
+        # shellcheck disable=SC2046 # one argument per file
+        run_in "$SNAP" "$SNAP" shellcheck $(cat "$TMP/sh") > "$LOGS/shellcheck.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -eq 0 ] || fails="$fails shellcheck: $(why "$rc" "$LOGS/shellcheck.log");"
+      fi
+      if [ -s "$TMP/bats" ]; then
+        set +e
+        # shellcheck disable=SC2046 # one argument per file
+        run_in "$SNAP" "$SNAP" bats $(cat "$TMP/bats") > "$LOGS/bats.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -eq 0 ] || fails="$fails bats: $(why "$rc" "$LOGS/bats.log");"
+      fi
+      while IFS= read -r t; do
+        set +e
+        run_in "$SNAP" "$SNAP" sh "$t" >> "$LOGS/sh-tests.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -eq 0 ] || fails="$fails $t: exit $rc;"
+      done < "$TMP/shtests"
     fi
-    ( cd "$SNAP" && [ -d samples ] && find samples -name '*_test.sh' -type f | sort ) > "$TMP/shtests" || true
-    while IFS= read -r t; do
-      set +e
-      run_in "$SNAP" "$SNAP" sh "$t" >> "$LOGS/sh-tests.log" 2>&1
-      rc=$?
-      set -e
-      [ "$rc" -eq 0 ] || fails="$fails $t: exit $rc;"
-    done < "$TMP/shtests"
     if [ -n "$fails" ]; then set_gate scripts fail "${fails# }"
-    elif [ ! -s "$TMP/sh" ] && [ ! -s "$TMP/bats" ] && [ ! -s "$TMP/shtests" ]; then
-      set_gate scripts fail "scripts changed but no shell script or suite was found to check"
     else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$TMP/bats" | tr -d ' ') suite(s), $(wc -l < "$TMP/shtests" | tr -d ' ') sh test(s)"; fi
   fi
 fi
@@ -775,6 +979,8 @@ fi
 if want tamper; then
   if [ -z "$SLICE_KEY" ]; then
     set_gate tamper fail "no approved slice (--slice-key): the tamper gate needs its scope and plan"
+  elif [ "$PLAN_OK" != true ]; then
+    set_gate tamper fail "no approved plan: $PLAN_ERR"
   else
     set +e
     printf '%s' "$IN" | sh "$HERE/tamper-gate.sh" --init-key "$INIT_KEY" --slice-key "$SLICE_KEY" \
@@ -795,21 +1001,78 @@ if want tamper; then
 fi
 
 # --- wiring ----------------------------------------------------------------------
+# uses_entry <file-at-H> <test> <name> <qualifier>: the test function's body,
+# with comments and string/rune literals removed, uses the entry point:
+# <name> (or <q>.<name>) followed by "(", "{", "." or "[". A qualified entry
+# point must be written <q>.<name> unless the test's package is <q>.
+uses_entry() {
+  tg show "$H:$1" | awk -v fn="$2" -v n="$3" -v q="$4" -v sq="'" '
+    {
+      line = $0; out = ""; i = 1; L = length(line)
+      while (i <= L) {
+        if (inblk) { j = index(substr(line, i), "*/"); if (j == 0) { i = L + 1 } else { i += j + 1; inblk = 0; out = out " " }; continue }
+        if (inraw) { j = index(substr(line, i), "`"); if (j == 0) { i = L + 1 } else { i += j; inraw = 0; out = out "\"\"" }; continue }
+        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        if (c2 == "//") break
+        if (c2 == "/*") { inblk = 1; i += 2; continue }
+        if (c == "`") { inraw = 1; i++; continue }
+        if (c == "\"" || c == sq) {
+          k = i + 1
+          while (k <= L) { d = substr(line, k, 1); if (d == "\\") { k += 2; continue }; if (d == c) break; k++ }
+          out = out "\"\""; i = k + 1; continue
+        }
+        out = out c; i++
+      }
+      S[NR] = out
+    }
+    END {
+      pkg = ""
+      for (r = 1; r <= NR; r++) if (match(S[r], /^package[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        pkg = S[r]; sub(/^package[ \t]+/, "", pkg); sub(/[^A-Za-z0-9_].*$/, "", pkg); sub(/_test$/, "", pkg); break
+      }
+      body = ""; depth = 0; started = 0; inf = 0
+      for (r = 1; r <= NR; r++) {
+        if (!inf && index(S[r], "func " fn "(") == 1) inf = 1
+        if (!inf) continue
+        t = S[r]
+        for (i = 1; i <= length(t); i++) {
+          c = substr(t, i, 1)
+          if (c == "{") { depth++; started = 1 } else if (c == "}") depth--
+        }
+        body = body " " t
+        if (started && depth <= 0) break
+      }
+      if (!started) exit 1
+      tail = "[ \t]*[[({.]"
+      qual = "(^|[^A-Za-z0-9_.])" q "[ \t]*\\.[ \t]*" n tail
+      bare = "(^|[^A-Za-z0-9_.])" n tail
+      anyq = "[A-Za-z0-9_)][ \t]*\\.[ \t]*" n tail
+      if (q != "") ok = (body ~ qual) || (pkg == q && body ~ bare)
+      else ok = (body ~ bare) || (body ~ anyq)
+      exit ok ? 0 : 1
+    }'
+}
+
 if want wiring; then
   if [ -z "$SLICE_KEY" ]; then
     skip_gate wiring not_a_slice "no --slice-key (not a slice run)"
+  elif [ "$PLAN_OK" != true ]; then
+    set_gate wiring fail "no approved plan: $PLAN_ERR"
   else
-    printf '%s' "$SLICE" | jq -r '.root_tests // [] | .[]
+    jq -r '.root_tests // [] | .[]
       | if type == "object" then "\(.dir // "")\t\(.name // "")"
         elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
-        else "\t\(.)" end' > "$TMP/roots"
-    ENTRY="$(printf '%s' "$SLICE" | jq -r '.entry_point // "" | tostring')"
-    EP="${ENTRY##*.}"
+        else "\t\(.)" end' "$TMP/plan.json" > "$TMP/roots"
+    ENTRY="$(jq -r '.entry_point // "" | tostring' "$TMP/plan.json")"
+    case "$ENTRY" in *.*) EQ="${ENTRY%.*}"; EP="${ENTRY##*.}" ;; *) EQ=""; EP="$ENTRY" ;; esac
     werr=""
     if [ ! -s "$TMP/roots" ]; then
-      werr="the approved slice names no root test"
+      werr="the approved plan names no root test"
     elif [ -z "$EP" ]; then
-      werr="the approved slice names no entry_point"
+      werr="the approved plan names no entry_point"
+    elif ! printf '%s\n' "$EP" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' ||
+         { [ -n "$EQ" ] && ! printf '%s\n' "$EQ" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
+      werr="the entry_point is not Name or pkg.Name: $ENTRY"
     elif [ "$HEAD_OK" != true ]; then
       werr="no Go test results: $HEAD_ERR"
     elif [ -z "$MOD" ]; then
@@ -818,24 +1081,15 @@ if want wiring; then
       while IFS="$(printf '\t')" read -r d n; do
         d="${d#./}"; d="${d%/}"
         if [ -z "$d" ] || [ -z "$n" ]; then werr="$werr root test without its package: $n;"; continue; fi
+        if ! printf '%s\n' "$n" | grep -qE '^Test[A-Za-z0-9_]*$'; then werr="$werr $d:$n is not a Go test name;"; continue; fi
         if [ "$d" = . ]; then pkg="$MOD"; else pkg="$MOD/$d"; fi
         st="$(jq -r --arg p "$pkg" --arg n "$n" '(.tests[$p] // {})[$n] // "absent"' "$TMP/go-test.res")"
         if [ "$st" != pass ]; then werr="$werr $d:$n $st in $pkg;"; continue; fi
-        # The root test's own body must reference the entry point.
         if [ "$d" = . ]; then spec=':(glob)*_test.go'; else spec=":(glob)$d/*_test.go"; fi
         f="$(tg grep -l -E "^func $n\\(" "$H" -- "$spec" 2>/dev/null | head -n 1 | sed "s|^$H:||")" || true
         if [ -z "$f" ]; then werr="$werr $d:$n has no func in $d;"; continue; fi
-        if ! tg show "$H:$f" | awk -v n="$n" -v e="$EP" '
-             function idc(c) { return c ~ /[A-Za-z0-9_]/ }
-             index($0, "func " n "(") == 1 { inb = 1 }
-             inb { s = $0
-                   while ((i = index(s, e)) > 0) {
-                     b = (i == 1) ? "" : substr(s, i - 1, 1); a = substr(s, i + length(e), 1)
-                     if (!idc(b) && !idc(a)) { f = 1; exit }
-                     s = substr(s, i + 1) }
-                   if ($0 ~ /^}/) inb = 0 }
-             END { exit f ? 0 : 1 }'; then
-          werr="$werr $d:$n does not reference the entry point $ENTRY;"
+        if ! uses_entry "$f" "$n" "$EP" "$EQ"; then
+          werr="$werr $d:$n does not call the entry point $ENTRY (outside comments and strings);"
         fi
       done < "$TMP/roots"
     fi
@@ -846,12 +1100,23 @@ fi
 
 # --- secrets (last: it scans this run's logs) ------------------------------------
 if want secrets; then
-  # Records: where<TAB>line<TAB>text for added diff lines and every log line.
-  tg diff --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$B" "$H" -- |
-    awk '/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
+  # Records: where<TAB>line<TAB>text for the lines EVERY outgoing commit adds
+  # (against its first parent), every commit message, and every log line.
+  : > "$TMP/rec.tsv"
+  SECRETS_ERR=""
+  tg rev-list --reverse "$B..$H" > "$TMP/commits" 2>/dev/null || SECRETS_ERR="cannot list the commits $B..$H"
+  EMPTY_TREE="$(tg hash-object -t tree /dev/null)"
+  while IFS= read -r c; do
+    sc="$(printf '%s' "$c" | cut -c1-12)"
+    p="$(tg rev-parse --verify -q "$c^1" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
+    tg diff --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$p" "$c" -- > "$TMP/c.diff" 2>/dev/null ||
+      { SECRETS_ERR="cannot diff $sc"; break; }
+    awk -v c="$sc" '/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
          /^--- / { next }
          /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; next }
-         /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }' > "$TMP/rec.tsv"
+         /^\+/ { printf "%s@%s\t%d\t%s\n", f, c, n, substr($0, 2); n++ }' "$TMP/c.diff" >> "$TMP/rec.tsv"
+    tg log -1 --format=%B "$c" 2>/dev/null | awk -v c="$sc" '{ printf "message@%s\t%d\t%s\n", c, NR, $0 }' >> "$TMP/rec.tsv"
+  done < "$TMP/commits"
   find "$LOGS" -type f | sort > "$TMP/logfiles"
   while IFS= read -r f; do
     awk -v w="log:${f#"$LOGS"/}" '{ printf "%s\t%d\t%s\n", w, NR, $0 }' "$f" >> "$TMP/rec.tsv"
@@ -878,11 +1143,13 @@ if want secrets; then
                  if (v ~ /^[A-Z][A-Z0-9_]*$/ && v ~ /_/) next
                  print n }'
   } 2>/dev/null | sort -un > "$TMP/hits" || true
-  if [ -s "$TMP/hits" ]; then
+  if [ -n "$SECRETS_ERR" ]; then
+    set_gate secrets fail "$SECRETS_ERR"
+  elif [ -s "$TMP/hits" ]; then
     awk -F '\t' 'NR == FNR { hit[$1] = 1; next } (FNR in hit) { print $1 ":" $2 }' "$TMP/hits" "$TMP/rec.tsv" > "$TMP/hits.where"
     set_gate secrets fail "credential-shaped string at: $(head -n 20 "$TMP/hits.where" | tr '\n' ' ')"
   else
-    set_gate secrets pass "no credential-shaped strings in the added lines or this run's logs"
+    set_gate secrets pass "no credential-shaped strings in any outgoing commit, its message, or this run's logs"
   fi
 fi
 
@@ -893,7 +1160,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --argjson judge "$JUDGE" --arg blp "$BL_PATH" --argjson blr "$BL_RECORDED" --argjson bln "$NEED_BASE" \
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
-  --arg slice "$SLICE_KEY" '
+  --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -901,6 +1168,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       partial: ($only != ""),
       tier: $tier, base_sha: $b, head_sha: $h, run_id: $run, runner: $runner,
       slice_run: ($slice != ""),
+      plan_sha256: (if $psha == "" then null else $psha end),
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
