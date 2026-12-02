@@ -37,7 +37,7 @@ write_plan() {
     printf -- '---\n%s\n---\n\n# Slice\n\n' "$fm"
     if [ -n "${BODY:-}" ]; then printf '%s\n' "$BODY"; else cat <<'EOF'
 ## Task 1: build the dispatcher
-- [ ] write TestDispatch_Root through the HTTP entry point
+- [ ] write adapter/runner:TestDispatch_Root driving Dispatcher from the HTTP entry point
 - [ ] make it pass
 - [n/a] migrate (no schema change)
 
@@ -51,7 +51,8 @@ EOF
 GOOD_FM='slice: S02-dispatch
 title: Dispatch
 depends_on: [S01-registry]
-root_test: TestDispatch_Root
+root_test: adapter/runner:TestDispatch_Root
+entry_point: Dispatcher
 scope_paths: [adapter/runner/, cmd/arbitron/]
 produces: [Dispatcher]
 consumes: [RunnerRegistry, thing.Existing, Method, Helper, Limit, existingTs, Dispatcher]'
@@ -88,7 +89,8 @@ rules() { j '[.violations[].rule] | unique | join(",")'; }
 depends_on:
   - S01-registry
 root_test:
-  - TestDispatch_Root
+  - adapter/runner:TestDispatch_Root
+entry_point: thing.Existing
 scope_paths:
   - '"'"'adapter/runner/'"'"'
 consumes:
@@ -121,7 +123,7 @@ consumes:
 }
 
 @test "rule 1: a root test no task mentions rejects" {
-  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's/^root_test: .*/root_test: TestOther_Root/')"
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^root_test: .*|root_test: adapter/runner:TestOther_Root|')"
   check
   [ "$(rules)" = 1 ]
 }
@@ -129,7 +131,7 @@ consumes:
 # --- Rule 2: small
 
 @test "rule 2: more than 8 tasks rejects; exactly 8 passes" {
-  BODY="$(for i in 1 2 3 4 5 6 7 8; do printf '## Task %s\n- [ ] TestDispatch_Root step\n\n' "$i"; done)"
+  BODY="$(for i in 1 2 3 4 5 6 7 8; do printf '## Task %s\n- [ ] adapter/runner:TestDispatch_Root step\n\n' "$i"; done)"
   write_plan "$GOOD_FM"
   check
   [ "$(j .verdict)" = pass ]
@@ -150,7 +152,7 @@ consumes:
   check
   [ "$(j .verdict)" = pass ]
   [ "$(j .r3_areas)" = 1 ]
-  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: .*|scope_paths: [domain/engine/, adapter/sqlite/migrations/]|')"
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: .*|scope_paths: [domain/engine/, adapter/sqlite/migrations/, adapter/runner/]|')"
   check
   [ "$(rules)" = 2 ]
 }
@@ -223,7 +225,7 @@ consumes:
 
 @test "rule 4: a task with no steps rejects" {
   BODY='## Task 1
-- [ ] TestDispatch_Root
+- [ ] adapter/runner:TestDispatch_Root
 
 ## Task 2
 Just prose, no boxes.'
@@ -234,7 +236,7 @@ Just prose, no boxes.'
 
 @test "rule 4: a task with only - [n/a] steps rejects" {
   BODY='## Task 1
-- [ ] TestDispatch_Root
+- [ ] adapter/runner:TestDispatch_Root
 
 ## Task 2
 - [n/a] nothing'
@@ -246,7 +248,7 @@ Just prose, no boxes.'
 @test "rule 4: a malformed checkbox rejects" {
   for box in '[N/A]' '[-]' '[na]' '[ x]'; do
     BODY="## Task 1
-- [ ] TestDispatch_Root
+- [ ] adapter/runner:TestDispatch_Root
 - $box odd"
     write_plan "$GOOD_FM"
     check
@@ -266,19 +268,19 @@ Just prose, no boxes.'
 
 @test "rule 5: a GAP: line halts the slice" {
   BODY='## Task 1
-- [ ] TestDispatch_Root
+- [ ] adapter/runner:TestDispatch_Root
 GAP: the handoff owner is not specified'
   write_plan "$GOOD_FM"
   check
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = halt ]
   [ "$(j '.halts[0].kind')" = GAP ]
-  [ "$(j '.halts[0].line')" = 15 ]
+  [ "$(j '.halts[0].line')" = 16 ]
 }
 
 @test "rule 5: bulleted and indented DECISION: lines halt too" {
   BODY='## Task 1
-- [ ] TestDispatch_Root
+- [ ] adapter/runner:TestDispatch_Root
   - DECISION: A or B?'
   write_plan "$GOOD_FM"
   check
@@ -288,7 +290,7 @@ GAP: the handoff owner is not specified'
 
 @test "rule 5: NOTE: lines and mid-line mentions do not halt" {
   BODY='## Task 1
-- [ ] TestDispatch_Root, and record any `GAP:` you find
+- [ ] adapter/runner:TestDispatch_Root, and record any `GAP:` you find
 NOTE: a non-blocking observation'
   write_plan "$GOOD_FM"
   check
@@ -349,4 +351,82 @@ NOTE: a non-blocking observation'
   write_plan "$GOOD_FM"
   check
   [ "$(printf '%s' "$output" | jq -s length)" = 1 ]
+}
+
+# --- PR #22 review: the root test is bound to its package and entry point,
+# and a scope prefix counts every R3 area it can reach
+
+@test "rule 1: a bare test name without its package dir rejects" {
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^root_test: .*|root_test: TestDispatch_Root|')"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a root test named only in prose, not in a step, rejects" {
+  BODY='Drives adapter/runner:TestDispatch_Root through Dispatcher.
+
+## Task 1: adapter/runner:TestDispatch_Root
+- [ ] build it'
+  write_plan "$GOOD_FM"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a longer test name containing the root test does not count" {
+  BODY='## Task 1
+- [ ] write adapter/runner:TestDispatch_RootX driving Dispatcher'
+  write_plan "$GOOD_FM"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a root test whose package is outside scope_paths rejects" {
+  BODY='## Task 1
+- [ ] write domain/thing:TestDispatch_Root driving Dispatcher'
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^root_test: .*|root_test: domain/thing:TestDispatch_Root|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(j '.violations[0].detail')" == *scope* ]]
+}
+
+@test "rule 1: a missing entry_point rejects" {
+  write_plan "$(printf '%s\n' "$GOOD_FM" | grep -v '^entry_point')"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: an entry_point nobody produces and base does not define rejects" {
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^entry_point: .*|entry_point: Phantom|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(j '.violations[0].detail')" == *Phantom* ]]
+}
+
+@test "rule 2: a broad scope prefix that reaches two R3 areas rejects" {
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: .*|scope_paths: [adapter/]|')"
+  check
+  [ "$(rules)" = 2 ]
+  [ "$(j .r3_areas)" -ge 2 ]
+}
+
+@test "rule 2: files on base under a scope prefix are classified" {
+  mkdir -p "$T/w/adapter/runner"
+  printf 'package runner\n' > "$T/w/adapter/runner/env.go"
+  git -C "$T/w" add -A
+  git -C "$T/w" commit -q -m env
+  BASE="$(git -C "$T/w" rev-parse HEAD)"
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: .*|scope_paths: [adapter/runner/, domain/engine/]|')"
+  check
+  [ "$(rules)" = 2 ]
+  [ "$(j '.r3_area_names | join(",")')" = "credentials,engine" ]
+}
+
+@test "the output binds the approved plan: root tests with packages, entry point, plan path and blob id" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"adapter/runner","name":"TestDispatch_Root"}]' ]
+  [ "$(j .entry_point)" = Dispatcher ]
+  [ "$(j .plan_file)" = "$T/plan.md" ]
+  [ "$(j .plan_hash)" = "$(git hash-object "$T/plan.md")" ]
 }

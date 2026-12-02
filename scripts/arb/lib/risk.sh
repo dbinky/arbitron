@@ -8,7 +8,14 @@
 #                                                     the diff base_sha..head
 #                                                     (head defaults to HEAD;
 #                                                     renames count both sides)
+#   {"scope": ["prefix/", "file"], "files": [...]?}  scope mode: the areas a
+#                                                     scope MAY reach (below)
 # "paths" wins when both are given.
+#
+# Scope mode classifies prefixes, not files: an entry reaches an area when the
+# area's literal path prefix lies under it, when a probe path under it
+# matches, when the entry itself does, or when a listed file under it does.
+# stdout: {tier, areas, r3_areas, r3_area_names, scope: [{entry, areas}]}.
 #
 # stdout (one JSON object):
 #   tier               R1 | R2 | R3: the highest tier touched. Bookkeeping
@@ -71,6 +78,43 @@ printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is no
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+if ! printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null && printf '%s' "$IN" | jq -e 'has("scope")' >/dev/null; then
+  printf '%s' "$IN" | jq -e '(.scope | type == "array" and all(.[]; type == "string"))
+                              and ((.files // []) | type == "array" and all(.[]; type == "string"))' >/dev/null ||
+    die "scope and files must be arrays of strings"
+  printf '%s' "$IN" | jq -e '.scope | all(.[]; ltrimstr("./") as $e
+      | $e != "" and $e != "." and ($e | startswith("/") | not) and ($e | test("(^|/)\\.\\.(/|$)") | not)
+        and ($e | test("\\\\") | not))' >/dev/null || die "unsafe scope entry"
+  # A scope entry reaches an area when the area's literal path prefix lies
+  # under the entry, when a probe path under the entry matches the area, when
+  # the entry itself (as a file) matches it, or when a listed file under the
+  # entry does. Over-approximate on purpose: the scope is what a doer MAY
+  # touch, so a broad prefix counts every R3 area it could reach.
+  printf '%s' "$IN" | jq --argjson A "$AREAS" '
+    def rank: {"bookkeeping": 0, "R1": 1, "R2": 2, "R3": 3}[.];
+    def lit: ltrimstr("^") | match("^[^.\\[\\](){}*+?|\\\\$^]*").string;
+    def classify($p): (first($A[] | select(any(.re[]; . as $r | $p | test($r)))) // {area: "unclassified", tier: "R2"})
+                      | {area, tier};
+    (.files // []) as $files
+    | [ .scope[] | ltrimstr("./") as $e
+        | (if ($e | endswith("/")) then $e else $e + "/" end) as $d
+        | ([$d + "x", $d + "x/y", $d + "x.go", $d + "x/y.go"]) as $probes
+        | { entry: $e,
+            areas: ( [ $A[] | select(any(.re[]; . as $r | ($r | lit) as $l
+                         | ($l | startswith($d)) or (($d | startswith($l)) and any($probes[]; test($r)))))
+                       | {area, tier} ]
+                     + [ $probes[] | classify(.) ]
+                     + (if ($e | endswith("/")) then [] else [classify($e)] end)
+                     + [ $files[] | select(. == $e or startswith($d)) | classify(.) ]
+                     | unique) } ] as $per
+    | ([$per[].areas[]] | unique) as $all
+    | ($all | map(select(.tier != "bookkeeping"))) as $real
+    | ($all | map(select(.tier == "R3") | .area) | unique | sort) as $r3
+    | { tier: (if ($real | length) == 0 then "R1" else ($real | max_by(.tier | rank) | .tier) end),
+        areas: $all, r3_areas: ($r3 | length), r3_area_names: $r3, scope: $per }'
+  exit 0
+fi
 
 if printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null; then
   printf '%s' "$IN" | jq -e '.paths | type == "array" and all(.[]; type == "string")' >/dev/null ||

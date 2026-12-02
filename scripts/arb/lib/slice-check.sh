@@ -12,7 +12,13 @@
 #
 # stdout (one JSON object):
 #   verdict      pass | reject | halt. halt (rule 5) wins over reject.
-#   slice, depends_on, root_tests, scope_paths, tier, r3_areas, task_count,
+#   slice, depends_on, scope_paths, tier, r3_areas, r3_area_names, task_count,
+#   root_tests         [{dir, name}]: each root test bound to its package dir
+#   entry_point        the real entry point the root test drives
+#   plan_file, plan_hash   the plan checked and its git blob id. A pass
+#                      approves exactly this revision: gates.sh and
+#                      tamper-gate.sh read this output (--slice-key) and
+#                      refuse a plan whose blob id differs.
 #   tasks              [{title, line, real_steps, na_steps}]
 #   consumes_resolved  [{name, via}] via = own | dep:<slice> | base
 #   violations         [{rule, detail}] rule = 1..4 or "format"
@@ -27,7 +33,9 @@
 #   slice: S02-dispatch                  required, the slice id
 #   title: Dispatch a node               optional
 #   depends_on: [S01-registry]           slices that must merge first
-#   root_test: TestDispatch_Root         one name or a list (rule 1)
+#   root_test: adapter/runner:TestDispatch_Root   <package dir>:<TestName>,
+#                                        one or a list (rule 1)
+#   entry_point: Dispatcher              the real entry point it drives
 #   scope_paths: [adapter/runner/, cmd/arbitron/]   fixed scope; path prefixes
 #   produces: [Dispatcher, NewDispatcher]           names this slice defines
 #   consumes: [RunnerRegistry, thing.Existing]      names it uses, not its own
@@ -39,10 +47,13 @@
 # skipped conditional step, "- [n/a]" (exactly; "*" bullets also count).
 #
 # RULES.
-#   1 vertical: at least one root test, each a Go test name (Test...), each
-#     mentioned in the plan body.
+#   1 vertical: at least one root test, each <package dir>:<TestName> with
+#     the dir inside scope_paths, each named whole in a real step line
+#     ("- [ ]"/"- [x]"; prose and headings do not count); exactly one
+#     entry_point, produced by this slice or a dependency or defined on base.
 #   2 small: at most max_tasks tasks; scope_paths present; at most one R3
-#     area among them (risk.sh, a sibling of this script).
+#     area among everything the scope MAY reach (risk.sh scope mode: broad
+#     prefixes are expanded, and files already under them on base count).
 #   3 producers first: every consumed name is in produces, in the produces of
 #     a depends_on slice, or defined (not just mentioned) on base_sha in a
 #     non-test Go file or an exported TS/JS declaration. "pkg.Name" must be
@@ -161,16 +172,47 @@ SLICE="$(jq -r '.slice // "" | if type == "array" then (.[0] // "") else . end' 
 
 list() { jq -r --arg k "$1" '.[$k] // [] | if type == "array" then .[] else . end | select(. != "")' "$TMP/fm.json"; }
 
-# Rule 1: root tests.
+list scope_paths > "$TMP/scope"
+
+# in_scope <path>: under one of scope_paths ("dir/" or "dir" covers dir).
+in_scope() {
+  while IFS= read -r s; do
+    s="${s#./}"
+    case "$s" in */) case "$1/" in "$s"*) return 0 ;; esac ;;
+      *) [ "$1" = "$s" ] && return 0; case "$1/" in "$s"/*) return 0 ;; esac ;;
+    esac
+  done < "$TMP/scope"
+  return 1
+}
+
+# Rule 1: root tests, each <package dir>:<TestName>, named whole in a real
+# step (not prose, not a heading), its package inside scope_paths.
 list root_test > "$TMP/roots"
+: > "$TMP/roots.ok"
 if [ ! -s "$TMP/roots" ]; then
   viol 1 "no root_test: a slice must name a root test that drives the behaviour through a real entry point"
 fi
+grep -E '^[[:space:]]*[-*] \[( |x|X)\] ' "$TMP/body" > "$TMP/steps" || true
 while IFS= read -r rt; do
-  if ! printf '%s\n' "$rt" | grep -qE '^Test[A-Za-z0-9_]*(/.*)?$'; then
-    viol 1 "root_test is not a Go test name: $rt"
-  elif ! grep -qF -- "$rt" "$TMP/body"; then
-    viol 1 "root_test is not mentioned in any task: $rt"
+  if ! printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
+     printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
+    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root): $rt"
+    continue
+  fi
+  printf '%s\t%s\n' "${rt%%:*}" "${rt#*:}" >> "$TMP/roots.ok"
+  if [ -s "$TMP/scope" ] && ! in_scope "${rt%%:*}"; then
+    viol 1 "root_test package is outside scope_paths: $rt"
+  fi
+  if ! awk -v n="$rt" '
+      function idc(c) { return c ~ /[A-Za-z0-9_\/.:-]/ }
+      { s = $0
+        while ((i = index(s, n)) > 0) {
+          before = (i == 1) ? "" : substr(s, i - 1, 1); after = substr(s, i + length(n), 1)
+          if (!idc(before) && !idc(after)) { found = 1; exit }
+          s = substr(s, i + 1)
+        } }
+      END { exit found ? 0 : 1 }' "$TMP/steps"; then
+    viol 1 "root_test is not named in any task step: $rt"
   fi
 done < "$TMP/roots"
 
@@ -179,13 +221,22 @@ TASKS="$(grep -c '^T' "$TMP/tasks.tsv" || true)"
 if [ "$TASKS" -gt "$MAX_TASKS" ]; then
   viol 2 "$TASKS tasks: at most $MAX_TASKS per slice; split it"
 fi
-list scope_paths > "$TMP/scope"
 TIER=null
 R3=0
+echo '{}' > "$TMP/risk.json"
 if [ ! -s "$TMP/scope" ]; then
   viol 2 "no scope_paths: a slice declares its fixed scope"
 else
-  jq -Rn '{paths: [inputs]}' "$TMP/scope" | sh "$HERE/risk.sh" > "$TMP/risk.json" || die "risk.sh failed on scope_paths"
+  # Classify what the scope MAY reach (prefixes expanded), plus the files
+  # already under it on base.
+  : > "$TMP/scope.files"
+  if [ -n "$BASE_SHA" ]; then
+    sed 's|^\./||' "$TMP/scope" | tr '\n' '\0' |
+      xargs -0 git -C "$WORK" -c core.quotepath=off ls-tree -r --name-only "$BASE_SHA" -- > "$TMP/scope.files" 2>/dev/null || true
+  fi
+  jq -n --rawfile s "$TMP/scope" --rawfile f "$TMP/scope.files" \
+    '{scope: ($s | split("\n") | map(select(. != ""))), files: ($f | split("\n") | map(select(. != "")))}' |
+    sh "$HERE/risk.sh" > "$TMP/risk.json" || die "risk.sh failed on scope_paths"
   TIER="$(jq '.tier' "$TMP/risk.json")"
   R3="$(jq '.r3_areas' "$TMP/risk.json")"
   if [ "$R3" -gt 1 ]; then
@@ -269,6 +320,26 @@ while IFS= read -r c; do
   fi
 done < "$TMP/consumes"
 
+# Rule 1 (continued): exactly one entry_point, the real entry point the root
+# test drives; produced here or by a dependency, or defined on base.
+list entry_point > "$TMP/entry"
+ENTRY=""
+if [ ! -s "$TMP/entry" ]; then
+  viol 1 "no entry_point: name the real entry point (Name or pkg.Name) the root test drives"
+elif [ "$(wc -l < "$TMP/entry")" -gt 1 ]; then
+  viol 1 "more than one entry_point: name exactly one"
+else
+  ENTRY="$(cat "$TMP/entry")"
+  case "$ENTRY" in *.*) q="${ENTRY%.*}"; n="${ENTRY##*.}" ;; *) q=""; n="$ENTRY" ;; esac
+  if ! printf '%s\n' "$n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || { [ -n "$q" ] && ! printf '%s\n' "$q" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
+    viol 1 "entry_point is not an identifier or pkg.Identifier: $ENTRY"
+  elif ! grep -qxF -- "$ENTRY" "$TMP/own" && ! grep -qxF -- "$n" "$TMP/own" &&
+       ! jq -e --arg c "$ENTRY" --arg n "$n" 'select(.produces | index($c) != null or index($n) != null)' "$TMP/others.ndjson" 2>/dev/null | grep -q . &&
+       ! defined_on_base "$n" "$q"; then
+    viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
+  fi
+fi
+
 # Rule 4: real steps.
 [ "$TASKS" -gt 0 ] || viol 4 "no tasks: a slice plan needs '## Task' sections with '- [ ]' steps"
 jq -Rn '
@@ -290,12 +361,18 @@ jq -Rn '[inputs | capture("^(?<line>[0-9]+):(?<text>.*)$") | {line: (.line | ton
 
 jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile r "$TMP/resolved.ndjson" \
   --slurpfile tasks "$TMP/tasks.json" --slurpfile h "$TMP/halts.json" \
-  --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" '
+  --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" \
+  --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$PLAN")" \
+  --slurpfile risk "$TMP/risk.json" '
   def l($k): $fm[0][$k] // [] | if type == "array" then . else [.] end;
   { verdict: (if ($h[0] | length) > 0 then "halt" elif ($v | length) > 0 then "reject" else "pass" end),
     slice: $slice,
     depends_on: l("depends_on"),
-    root_tests: l("root_test"),
+    root_tests: ($roots | split("\n") | map(select(. != "") | split("\t") | {dir: .[0], name: .[1]})),
+    entry_point: (if $entry == "" then null else $entry end),
+    plan_file: $plan,
+    plan_hash: $ph,
+    r3_area_names: ($risk[0].r3_area_names // []),
     scope_paths: l("scope_paths"),
     tier: $tier,
     r3_areas: $r3,

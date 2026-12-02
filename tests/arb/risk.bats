@@ -251,3 +251,52 @@ area_of() { risk_paths "$1"; [ "$status" -eq 0 ]; j '.paths[0].area + " " + .pat
   [ "$(printf '%s' "$output" | jq -s 'length')" = 1 ]
   [ "$(printf '%s' "$output" | jq -r 'type')" = object ]
 }
+
+# --- Scope mode (PR #22 review): a scope prefix reaches every area under it
+
+risk_scope() { run_lib risk.sh "$(jq -nc --argjson s "$(paths_json "$@")" '{scope:$s}')"; }
+
+@test "scope: a broad domain/ prefix reaches several R3 areas" {
+  risk_scope domain/
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j '.r3_area_names | join(",")')" = "authz,credentials,engine,wire-contracts" ]
+}
+
+@test "scope: a broad adapter/ prefix reaches credentials, db-schema and wire-contracts" {
+  risk_scope adapter/
+  [ "$(j '.r3_area_names | join(",")')" = "credentials,db-schema,wire-contracts" ]
+}
+
+@test "scope: domain/workflow/ reaches authz and wire-contracts" {
+  risk_scope domain/workflow/
+  [ "$(j '.r3_areas')" = 2 ]
+}
+
+@test "scope: a narrow prefix or a single file stays in its own area" {
+  risk_scope adapter/runner/ cmd/arbitron/
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  risk_scope domain/workflow/workflow.go
+  [ "$(j '.r3_area_names | join(",")')" = wire-contracts ]
+  risk_scope domain/engine
+  [ "$(j '.r3_area_names | join(",")')" = engine ]
+}
+
+@test "scope: files listed under a prefix are classified too" {
+  run_lib risk.sh '{"scope":["adapter/runner/"],"files":["adapter/runner/env.go","adapter/runner/run.go"]}'
+  [ "$(j '.r3_area_names | join(",")')" = credentials ]
+}
+
+@test "scope: books only is R1; files outside every scope entry are ignored" {
+  run_lib risk.sh '{"scope":["docs/state/"],"files":["domain/engine/a.go"]}'
+  [ "$(j .tier)" = R1 ]
+  [ "$(j .r3_areas)" = 0 ]
+}
+
+@test "scope: an unsafe entry exits 2" {
+  risk_scope ../x
+  [ "$status" -eq 2 ]
+  risk_scope /abs/
+  [ "$status" -eq 2 ]
+}
