@@ -84,6 +84,7 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
   git checkout -q -b old main
   git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, published long ago"
+  git remote add pub "$BATS_TEST_TMPDIR/pub.git"
   git push -q "$BATS_TEST_TMPDIR/pub.git" old
   git checkout -q books
   git -c user.email=t@t -c user.name=t merge -q --no-edit old
@@ -133,5 +134,21 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
   git push -q "$BATS_TEST_TMPDIR/pub.git" books
   run bash -c "echo 'refs/heads/books $(git rev-parse books) refs/heads/AcmeSecretProj-work $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -ne 0 ]
+}
+
+@test "the destination is asked by remote name, as the push resolved it" {
+  git init -q --bare "$BATS_TEST_TMPDIR/real.git"
+  git init -q --bare "$BATS_TEST_TMPDIR/decoy.git"
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, never on real"
+  git push -q "$BATS_TEST_TMPDIR/decoy.git" old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  git remote add pub "$BATS_TEST_TMPDIR/real.git"
+  # Rewrites that would make a second lookup of the resolved URL land on
+  # the decoy.
+  git config "url.$BATS_TEST_TMPDIR/decoy.git.insteadOf" "mid:"
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub 'mid:'"
   [ "$status" -ne 0 ]
 }

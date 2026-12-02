@@ -16,7 +16,10 @@ rc=0
 # (`git ls-remote`), never a local ref. If it cannot be asked, nothing is
 # skipped.
 pub=()
-if tips="$(git ls-remote --heads --tags "${2:-$1}" 2>/dev/null)"; then
+# Ask by the remote's name ($1), so URL rewriting (insteadOf) applies once,
+# exactly as for the push; $2 is the already-rewritten URL and a second
+# lookup of it could be rewritten again to another repository.
+if tips="$(git ls-remote --heads --tags "$1" 2>/dev/null)"; then
   while read -r sha _ref; do
     if git cat-file -e "$sha^{commit}" 2>/dev/null; then pub+=(--published "$sha"); fi
   done <<< "$tips"

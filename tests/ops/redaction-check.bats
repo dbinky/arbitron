@@ -612,3 +612,13 @@ ary.bin"
   run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
   [ "$status" -eq 1 ]
 }
+
+@test "a credential shaped like an address in an identity is still a secret" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email="ghp_$(printf 'a%.0s' {1..36})@example.org" -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"secret"* ]]
+}
