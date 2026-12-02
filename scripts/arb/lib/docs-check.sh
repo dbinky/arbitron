@@ -15,7 +15,8 @@
 #                  conflict markers, so only the base may set their width).
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
 #                  newline, a bare CR line ending, a conflict marker line (7
-#                  or more <, > or |, outside fenced and indented code), or
+#                  or more <, > or | by default; the width is the base's
+#                  conflict-marker-size; outside fenced and indented code), or
 #                  one that cannot be fully inspected: over 2 MiB, nested too
 #                  deeply (about 1000 levels), or not parsed within
 #                  ARB_DOCS_PARSE_SECONDS (10) or the run's
@@ -118,6 +119,11 @@ def dirs(t):
     return d
 
 changed = [l for l in open(f"{tmp}/changed", "rb").read().split(b"\n") if l]
+_w = open(f"{tmp}/widths.z", "rb").read().split(b"\0")
+width = {}
+for k in range(0, len(_w) - 2, 3):
+    v = _w[k + 2]
+    width[_w[k]] = int(v) if v.isdigit() and 0 < int(v) < 1000 else 7
 base, head = tree("base"), tree("head")
 bdirs, hdirs = dirs(base), dirs(head)
 
@@ -281,9 +287,9 @@ def resolve(frm, href):
         if b"/" in c:
             return None, False, True
         comps.append(c)
-    # An empty segment left in the middle names no git path; a trailing one
-    # only marks a directory.
-    if comps and comps[-1] == b"":
+    # The href's own trailing slash leaves one empty segment that only marks a
+    # directory; any other empty segment names no git path.
+    if raw and raw[-1] == b"" and comps and comps[-1] == b"":
         comps.pop()
     if b"" in comps:
         return None, False, True
@@ -327,10 +333,13 @@ for p in changed:
         reason("format", p, 0, x.args[0]); continue
     except OutOfTime:
         reason("format", p, 0, TIMEMSG); continue
-    # Conflict markers of any width (git's conflict-marker-size), outside
-    # fenced and indented code, where they would be document content.
+    # Conflict markers at least the base's width for this path (git's
+    # conflict-marker-size, default 7), outside fenced and indented code,
+    # where they would be document content.
+    w = width.get(p, 7)
+    marker = re.compile(rb"^(?:<{%d,}|>{%d,}|\|{%d,})(?:[ \t]|$)" % (w, w, w))
     for n, l in enumerate(re.split(rb"\r\n|\r|\n", raw), 1):
-        if n not in code and re.match(rb"^(?:<{7,}|>{7,}|\|{7,})(?:[ \t]|$)", l):
+        if n not in code and marker.match(l):
             reason("format", p, n, b"conflict marker")
     for line, href in found:
         comp, must_dir, chk = resolve(p, href)
@@ -368,6 +377,10 @@ json.dump({"reasons": shown, "reason_count": len(reasons), "files": [show(f) for
 sys.stdout.write("\n")
 PY
 
+# Conflict-marker width per changed path, from the base's attributes only (a
+# .git* file in the change is out of scope).
+tg check-attr --source="$INIT_BASE" -z --stdin conflict-marker-size < "$TMP/changed.z" > "$TMP/widths.z" ||
+  fail "cannot read the base's attributes"
 python3 -I "$TMP/check.py" plan "$TMP" > "$TMP/need" || fail "the checker failed (plan)"
 tg cat-file --batch < "$TMP/need" > "$TMP/blobs" || fail "cannot read the needed blobs"
 python3 -I "$TMP/check.py" check "$TMP" > "$TMP/out" || fail "the checker failed"

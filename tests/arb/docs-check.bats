@@ -519,6 +519,36 @@ old'
   [ "$(j '[.reasons[].detail] | index("bare CR line ending") != null')" = true ]
 }
 
+# --- review round 8
+
+@test "the base's conflict-marker-size is honoured; the default is seven" {
+  commit_file "$WORK" docs/a.md '>>> a nested quote, fine at the default width'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  git -C "$WORK" reset -q --hard "$BASE"
+  commit_file "$WORK" .gitattributes '*.md conflict-marker-size=3'
+  at_base
+  commit_file "$WORK" docs/a.md '# A
+<<< HEAD
+x
+>>> topic'
+  dc
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "an empty segment left before a terminal .. is kept" {
+  commit_file "$WORK" docs/guide/x.md '# X'
+  at_base
+  for body in '[x](guide//missing/..)' '[x](guide//)'; do
+    commit_file "$WORK" docs/a.md "$body"
+    dc
+    [ "$(rules)" = broken_link ] || { echo "passed: $body"; return 1; }
+  done
+  commit_file "$WORK" docs/a.md '[x](guide/missing/..) [y](guide/)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
