@@ -390,6 +390,8 @@ at_base() { git -C "$WORK" push -q origin arb/doc-x:main; BASE="$(git -C "$WORK"
   ln -s b.md "$WORK/docs/l8.md"
   printf '[x](l1.md)\n' > "$WORK/docs/u.md"
   git -C "$WORK" add -A && git -C "$WORK" commit -qm chain
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "the 8-hop chain does not resolve: $output | $stderr"; return 1; }
   at_base
   for i in 2 3 4 5 6 7; do ln -s "m$((i + 1)).md" "$WORK/docs/m$i.md"; done
   ln -s a.md "$WORK/docs/m8.md"
