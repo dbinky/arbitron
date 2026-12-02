@@ -222,8 +222,12 @@ do_deploy() {
   [ -x "$d/arbitron" ] || die "build $sha is not staged"
   prev="$(jq -r '.sha // "none"' "$ROOT/builds/active.json" 2>/dev/null || echo none)"
   rm -f "$ROOT/builds/active.json"
+  # A failed lookup must not fall through to `up -d`: Compose can leave the
+  # old container running unchanged, and its health would credit this build.
+  local ids
+  ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing restarted or activated"
   relink current "$sha"
-  if [ -n "$(compose ps -q arbitron 2>/dev/null)" ]; then
+  if [ -n "$ids" ]; then
     compose restart arbitron
   else
     compose up -d arbitron
@@ -458,7 +462,7 @@ sd_quote() {
 render_units() {
   local t="$1" o="$2" me env="" kv
   me="$(id -un)"
-  for kv in ARB_DEV_ROOT="$ROOT" ARB_DEV_REPO="$ROOT/tooling" ARB_DEV_GH_REPO="$GH_REPO" ARB_DEV_PORT="$PORT" \
+  for kv in ARB_DEV_ROOT="$ROOT" ARB_DEV_REPO="$t" ARB_DEV_GH_REPO="$GH_REPO" ARB_DEV_PORT="$PORT" \
             ARB_DEV_BASE_URL="$BASE_URL" ARB_DEV_HEALTH_URL="$HEALTH_URL"; do
     env+="Environment=$(sd_quote "$kv")"$'\n'
   done
@@ -498,24 +502,33 @@ cmd_install_timer() {
     ( cd "$INSTALL_TMP/check" && $SYSTEMD_ANALYZE verify $UNITS ) ||
       die "systemd-analyze rejected the units; nothing installed"
   fi
-  render_units "$ROOT/tooling" "$INSTALL_TMP/final"
+  # Each unit names its own immutable generation (tooling.d/<stamp>), never
+  # the shared link, so a unit is always paired with the tooling it was
+  # rendered for. Publication: the generation, then each unit, then the
+  # convenience link; old generations are pruned only after systemd has
+  # reloaded. An interrupted or failed publication leaves every unit pointing
+  # at a complete generation that still exists.
+  render_units "$new" "$INSTALL_TMP/final"
 
   mv "$INSTALL_PARTIAL" "$new"
+  INSTALL_PARTIAL=""
+  for name in $UNITS; do
+    if [ -w "$u" ] || { [ ! -e "$u" ] && mkdir -p "$u" 2>/dev/null; }; then
+      { install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && mv -f "$u/.$name.tmp" "$u/$name"; } ||
+        die "could not install $name; the units still point at complete generations"
+    else
+      { sudo install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && sudo mv -f "$u/.$name.tmp" "$u/$name"; } ||
+        die "could not install $name; the units still point at complete generations"
+    fi
+  done
   if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; fi
   ln -sfn "tooling.d/$stamp" "$ROOT/.tooling.tmp"
   mv -T "$ROOT/.tooling.tmp" "$ROOT/tooling"
-  for name in $UNITS; do
-    if [ -w "$u" ] || { [ ! -e "$u" ] && mkdir -p "$u" 2>/dev/null; }; then
-      install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && mv -f "$u/.$name.tmp" "$u/$name"
-    else
-      sudo install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && sudo mv -f "$u/.$name.tmp" "$u/$name"
-    fi
-  done
+  $SYSTEMCTL daemon-reload
+  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer
   for name in "$ROOT"/tooling.d/*; do
     [ "$name" = "$new" ] || rm -rf "$name"
   done
-  $SYSTEMCTL daemon-reload
-  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer
   echo "arbdev: timers installed (tooling in $new)"
 }
 

@@ -10,11 +10,15 @@ setup() {
   export ARB_DEV_GH_REPO="acme/arbitron"
   STUB_DIR="$BATS_TEST_TMPDIR/stub"; mkdir -p "$STUB_DIR"
   export DOCKER_LOG="$BATS_TEST_TMPDIR/docker.log" GH_LOG="$BATS_TEST_TMPDIR/gh.log"
-  export DOCKER_FAIL="$BATS_TEST_TMPDIR/docker.fail"
+  export DOCKER_FAIL="$BATS_TEST_TMPDIR/docker.fail" DOCKER_PS_FAIL="$BATS_TEST_TMPDIR/docker.psfail"
+  export DOCKER_PS_ID="$BATS_TEST_TMPDIR/docker.psid"
   cat > "$STUB_DIR/docker" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$DOCKER_LOG"
-case " $* " in *" up "*|*" restart "*) if [ -e "$DOCKER_FAIL" ]; then rm -f "$DOCKER_FAIL"; exit 1; fi ;; esac
+case " $* " in
+  *" up "*|*" restart "*) if [ -e "$DOCKER_FAIL" ]; then rm -f "$DOCKER_FAIL"; exit 1; fi ;;
+  *" ps -q "*) [ -e "$DOCKER_PS_FAIL" ] && exit 1; [ -e "$DOCKER_PS_ID" ] && cat "$DOCKER_PS_ID" ;;
+esac
 exit 0
 EOF
   chmod +x "$STUB_DIR/docker"
@@ -331,6 +335,8 @@ refused() {
 
 @test "a failed restart of the active build is retried by the next pull" {
   "$SCRIPT" pull >/dev/null
+  echo c0ffee > "$DOCKER_PS_ID"   # the container is running: deploys restart it
+  : > "$DOCKER_LOG"
   touch "$DOCKER_FAIL"
   run "$SCRIPT" deploy "$MAIN_SHA"
   [ "$status" -ne 0 ]
@@ -340,6 +346,19 @@ refused() {
   [[ "$output" != *"up to date"* ]]
   [ "$(active .sha)" = "$MAIN_SHA" ]
   [ "$(downloads)" -eq 1 ]
+  [ "$(grep -c ' restart arbitron' "$DOCKER_LOG")" -eq 2 ]   # the failed deploy and the retry
+  ! grep -q ' up ' "$DOCKER_LOG"
+}
+
+@test "a failed compose lookup aborts the deploy before any restart and activates nothing" {
+  "$SCRIPT" pull >/dev/null
+  : > "$DOCKER_LOG"
+  touch "$DOCKER_PS_FAIL"
+  run "$SCRIPT" deploy "$MAIN_SHA"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lookup"* ]]
+  [ ! -e "$ARB_DEV_ROOT/builds/active.json" ]
+  ! grep -qE ' (up|restart) ' "$DOCKER_LOG"
 }
 
 @test "canary refuses a build without a completed activation of those exact bytes" {
@@ -466,7 +485,8 @@ refused() {
   [ -f "$ARB_DEV_ROOT/tooling/compose.yaml" ]
   for s in pull canary; do
     f="$u/arbitron-dev-$s.service"
-    grep -qx "ExecStart=\"$ARB_DEV_ROOT/tooling/arbdev.sh\" $s" "$f"
+    gen="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
+    grep -qx "ExecStart=\"$gen/arbdev.sh\" $s" "$f"   # bound to its own generation
     grep -qx "Requires=docker.service" "$f"
     grep -qx "After=docker.service network-online.target" "$f"
     grep -qx "Wants=network-online.target" "$f"
@@ -488,7 +508,7 @@ refused() {
   [ "$status" -eq 0 ]
   f="$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
   grep -qxF "Environment=\"ARB_DEV_ROOT=$BATS_TEST_TMPDIR/r%%oot x\"" "$f"
-  grep -qxF "ExecStart=\"$BATS_TEST_TMPDIR/r%%oot x/tooling/arbdev.sh\" pull" "$f"
+  grep -qxF "ExecStart=\"$BATS_TEST_TMPDIR/r%%oot x/$(readlink "$ARB_DEV_ROOT/tooling")/arbdev.sh\" pull" "$f"
   grep -qxF 'Environment="ARB_DEV_BASE_URL=http://h/a\"b\\c"' "$f"
 }
 
@@ -519,4 +539,23 @@ refused() {
   [ ! -e "$ARB_DEV_ROOT/tooling" ]
   [ ! -e "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service" ]
   [ ! -e "$SYSTEMCTL_LOG" ]
+}
+
+@test "install-timer: a failed unit write leaves every unit on a complete, existing generation" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  : > "$SYSTEMCTL_LOG"
+  printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/sudo"; chmod +x "$STUB_DIR/sudo"
+  chmod 555 "$ARB_DEV_SYSTEMD_DIR"
+  run "$SCRIPT" install-timer
+  chmod 755 "$ARB_DEV_SYSTEMD_DIR"
+  [ "$status" -ne 0 ]
+  [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
+  [ ! -s "$SYSTEMCTL_LOG" ]
+  for f in "$ARB_DEV_SYSTEMD_DIR"/*.service; do
+    x="$(sed -n 's/^ExecStart="\(.*\)" .*/\1/p' "$f")"
+    [ -x "$x" ]
+    [ -f "$(dirname "$x")/compose.yaml" ]
+  done
 }
