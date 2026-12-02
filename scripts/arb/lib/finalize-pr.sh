@@ -20,9 +20,10 @@
 #   action = created | updated
 #
 # Refusals, exit 3, nothing pushed: no gates object; gates.verdict is not
-# exactly "pass" (partial is not pass); any gate inside reports fail; or
+# exactly "pass" (partial is not pass); any gate inside reports fail;
 # gates.head_sha is not the work tree's HEAD (gates must have run on what is
-# pushed). Exit 2: bad input. Exit 1: gh missing, the push was rejected (never
+# pushed); or the target's scripts/ops/redaction-check.sh is missing or flags
+# the PR title or body. Exit 2: bad input. Exit 1: gh missing, the push was rejected (never
 # forced), or gh failed (the push may then already have happened).
 #
 # The PR body lists gate names and statuses only, never gate details (they can
@@ -101,6 +102,19 @@ fi
     ((.gates // {}) | to_entries[] | "| " + (.key | gsub("[|\n]"; " ")) + " | " + ((.value.status // "") | gsub("[|\n]"; " ")) + " |")'
   printf '\nOpened by an ARB pipeline run. Gates are scripts; none was waived.\n'
 } > "$TMP/body.md"
+
+# The title and body are public. Scan them with the TARGET's redaction check,
+# fetched fresh from origin: the branch's own copy is doer-controlled. Fails
+# closed when the target has no scanner, the denylist is missing, or the scan
+# errors. Findings name lines and categories only, never the matched text.
+git -C "$WORK" fetch --quiet origin "+refs/heads/$TARGET:refs/arb/scan-base" 1>&2 ||
+  refuse "cannot fetch $TARGET to read its redaction check"
+git -C "$WORK" show "refs/arb/scan-base:scripts/ops/redaction-check.sh" > "$TMP/redaction-check.sh" 2>/dev/null ||
+  refuse "$TARGET has no scripts/ops/redaction-check.sh"
+{ printf '%s\n' "$TITLE"; cat "$TMP/body.md"; } > "$TMP/pr-text"
+if ! bash "$TMP/redaction-check.sh" --require-denylist --stdin pr-text < "$TMP/pr-text" 1>&2; then
+  refuse "the redaction check flagged (or could not scan) the PR title or body"
+fi
 
 git -C "$WORK" push --quiet origin "HEAD:refs/heads/$BRANCH" 1>&2 ||
   fail "push of $BRANCH was rejected (never forced): fetch and merge, then re-run the gates"

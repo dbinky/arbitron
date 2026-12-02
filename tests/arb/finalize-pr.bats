@@ -12,6 +12,17 @@ setup() {
   arb_setup
   isolate_path
   mkrepo "$T/seed"
+  # The target's redaction scanner: blocks text containing BLOCKME and logs
+  # its arguments. finalize-pr must run this copy, never the branch's.
+  mkdir -p "$T/seed/scripts/ops"
+  cat > "$T/seed/scripts/ops/redaction-check.sh" <<'SCAN'
+#!/bin/bash
+echo "$*" >> "${SCAN_LOG:?}"
+if grep -q BLOCKME; then echo "pr-text:1: denylist" >&2; exit 1; fi
+exit 0
+SCAN
+  git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m scanner
+  export SCAN_LOG="$T/scan.log"
   git clone -q --bare "$T/seed" "$T/origin.git"
   git clone -q "$T/origin.git" "$T/work"
   WORK="$T/work"
@@ -221,4 +232,44 @@ remote_sha() { git -C "$T/origin.git" rev-parse --verify -q "refs/heads/$1" || t
 @test "stdout is one JSON object" {
   fin
   [ "$(printf '%s' "$output" | jq -s length)" = 1 ]
+}
+
+# --- Redaction: the PR title and body are public
+
+@test "title and body are scanned by the target's redaction check before anything is pushed" {
+  fin
+  [ "$status" -eq 0 ]
+  grep -q -- '--require-denylist --stdin pr-text' "$SCAN_LOG"
+}
+
+@test "a title the redaction check flags refuses: nothing pushed, no gh call" {
+  fin '.pr_title = "Fix BLOCKME thing"'
+  [ "$status" -eq 3 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+  [ "$(calls gh | grep -c '^pr ' || true)" = 0 ]
+}
+
+@test "a body the redaction check flags refuses: nothing pushed, no gh call" {
+  fin '.pr_body = "see BLOCKME"'
+  [ "$status" -eq 3 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+  [ "$(calls gh | grep -c '^pr ' || true)" = 0 ]
+}
+
+@test "the branch's own (neutered) scanner is never used" {
+  printf '#!/bin/bash\nexit 0\n' > "$WORK/scripts/ops/redaction-check.sh"
+  git -C "$WORK" commit -qam "neuter scanner"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  fin '.pr_body = "see BLOCKME"'
+  [ "$status" -eq 3 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "a target without the redaction check refuses (fails closed)" {
+  git -C "$T/seed" rm -q scripts/ops/redaction-check.sh
+  git -C "$T/seed" commit -qm "drop scanner"
+  git -C "$T/seed" push -q "$T/origin.git" main
+  fin
+  [ "$status" -eq 3 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
 }
