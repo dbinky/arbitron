@@ -567,13 +567,19 @@ x
   [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
 }
 
-@test "a signed base marker width (+3) is honoured" {
-  commit_file "$WORK" .gitattributes '*.md conflict-marker-size=+3'
-  at_base
-  commit_file "$WORK" docs/a.md '<<< HEAD
+@test "signed and zero-padded base marker widths (+3, 00000003) are honoured" {
+  local w
+  for w in +3 00000003; do
+    git -C "$WORK" checkout -q -B arb/doc-x "$BASE"
+    commit_file "$WORK" .gitattributes "*.md conflict-marker-size=$w"
+    git -C "$WORK" push -q -f origin arb/doc-x:main; local b; b="$(git -C "$WORK" rev-parse HEAD)"
+    commit_file "$WORK" docs/a.md '<<< HEAD
 >>> topic'
-  dc
-  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+    BASE0="$BASE"; BASE="$b"
+    dc
+    BASE="$BASE0"
+    [ "$(rules)" = format ] || { echo "width $w: $output | $stderr"; return 1; }
+  done
 }
 
 # --- refusals and bad input
