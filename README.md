@@ -1,4 +1,10 @@
-# Arbitron
+<p align="center">
+  <img src="docs/images/arbitron-mark.svg" width="132" alt="The Arbitron mark: four interlocking triangles in violet, sky blue, mint and amber">
+</p>
+
+<h1 align="center">Arbitron</h1>
+
+<p align="center"><em>Many models. One workflow. Nobody grades their own work.</em></p>
 
 Arbitron is a self-hosted workflow engine for AI-assisted software work. A
 workflow is a directed graph of steps: chat calls, coding agents, scripts,

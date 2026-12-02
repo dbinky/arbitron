@@ -1,3 +1,5 @@
+<img src="../images/arbitron-mark.svg" width="56" align="right" alt="Arbitron">
+
 # Installing Arbitron
 
 Arbitron ships as a **single self-contained binary** with two subcommands —

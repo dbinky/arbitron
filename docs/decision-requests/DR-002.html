@@ -3,91 +3,141 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DR-002: Remote runners, Phase 4 gaps</title>
+<title>DR-002: Remote runners, three Phase 4 gaps</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
 <style>
-/* VOICE: a formal decision memo, black on white, tables done carefully.
-   IDEA: a signed decision sheet: one question per ruled block, options side by side.
-   PICTURE: none beyond the options table; the answer line is the call to action.
-   COLOUR and TYPE: white, ink, one deep teal for the recommended option; Libre Caslon Text + Inter.
-   LAYOUT: one 760px column, question blocks, answer line boxed at top and bottom. */
-@import url('https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;600&display=swap');
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecee);--mute:light-dark(#5b6168,#9aa7ad);--rule:light-dark(#d9dde1,#26343a);--teal:light-dark(#0b5d63,#5fc2c9);--tint:light-dark(#eef5f5,#132529)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#3a3a48;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#75738a;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
-main{max-width:760px;margin:0 auto;padding:clamp(28px,5vw,64px) max(5vw,16px)}
-h1{font:700 clamp(30px,5vw,44px)/1.08 'Libre Caslon Text',Georgia,serif;margin:0 0 10px;text-wrap:balance}
-h2{font:700 22px/1.25 'Libre Caslon Text',Georgia,serif;margin:0 0 8px}
-.meta{color:var(--mute);font-size:14px;margin:0 0 24px}
-.answer{border:1px solid var(--teal);background:var(--tint);padding:14px 16px;margin:24px 0}
-.answer code{font:600 16px/1.4 ui-monospace,monospace;color:var(--teal);overflow-wrap:anywhere}
-.answer button{font:600 14px Inter,sans-serif;margin-top:10px;padding:10px 14px;min-height:44px;border:1px solid var(--teal);background:var(--bg);color:var(--teal);cursor:pointer}
-.answer button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
-section.q{border-top:2px solid var(--ink);padding-top:18px;margin-top:36px}
-table{width:100%;border-collapse:collapse;margin:14px 0 8px;font-size:15px}
-th,td{text-align:left;vertical-align:top;padding:10px 10px 10px 0;border-bottom:1px solid var(--rule)}
-th{font-weight:600;font-size:13px;color:var(--mute)}
-td:first-child{font-weight:600;white-space:nowrap;width:3em}
-tr.rec td{color:var(--ink)}tr.rec td:first-child{color:var(--teal)}
-.tag{display:inline-block;font-size:12px;font-weight:600;color:var(--teal);border:1px solid var(--teal);padding:0 6px;margin-left:6px;white-space:nowrap}
-p.why{margin:8px 0 0}
-p.small{color:var(--mute);font-size:14px}
-@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+h3{font-size:19px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q:nth-of-type(4n+2){--q:var(--sky)}.q:nth-of-type(4n+3){--q:var(--mint)}.q:nth-of-type(4n){--q:var(--amber)}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--ctl)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0;font-size:14.5px;color:var(--mute)}
+.opt-body dt{color:var(--dim);font-weight:600}.opt-body dd{margin:0}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;font-size:15px}
+textarea:focus-visible{outline:none;border-color:var(--q,var(--violet));box-shadow:0 0 0 1px var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body dl{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
-<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
-<main>
-<h1>DR-002: Remote runners — three Phase 4 gaps</h1>
-<p class="meta">Opened 2026-12-01 by the ARB orchestrator · Source: the remote-runners plans (Phase 4, Tasks 10 and 11) on the epic branch, which mark these as unspecified contracts · All three choices are reversible. The epic does not start Phase 4 work until you answer.</p>
-
-<div class="answer">
-<div>Recommended answer — reply with one line:</div>
-<code id="line">Answers to DR-002: 1A, 2A, 3A</code><br>
-<button type="button" id="copy">Copy answer line</button>
+<main data-dr="DR-002">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-002</span></div>
+<h1>Remote runners: three Phase 4 gaps</h1>
+<div class="chips"><span class="chip answered">Answered 2026-12-02: 1A, 2A, 3A → records <a href="../decisions/0005-first-turn-recovery-redispatch.md">0005</a>, <a href="../decisions/0006-resource-keyed-workspace-attempts.md">0006</a>, <a href="../decisions/0007-closed-resolutions-discard.md">0007</a></span><span class="chip">Opened 2026-12-01</span><span class="chip">Source: remote-runners plans, Phase 4 Tasks 10 and 11</span><span class="chip">Reversible</span><span class="chip">Blocks Phase 4</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>The decision:</strong> three contracts the remote-runners plans leave unspecified: an interactive step&rsquo;s first turn after a restart, how a merge resolution moves between runners, and what a closed resolution&rsquo;s unapplied result becomes.</p>
+<p><strong>Recommendation:</strong> 1A, 2A, 3A. Each follows the design where it speaks and is the smallest safe build where it doesn&rsquo;t.</p>
+<p><strong>If no answer:</strong> the epic does not start Phase 4 work.</p>
 </div>
-<section class="q">
-<h2>1. After a server restart, what happens to an interactive step&rsquo;s first turn?</h2>
-<p>Task 10 lets a restarted server recover interactive sessions. Later turns already have a rule: adopt the live turn, or stop it and resend the same message. The first turn has none: the plan&rsquo;s own code would either deadlock or send the turn twice, because the recovered ownership never reaches the step that the engine re-enters.</p>
-<table class="stack">
-<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
-<tbody>
-<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Stop it and run it again. The server proves the old first turn has stopped, releases its ownership, and re-runs the step with the same prompt. This is what the design already says (&ldquo;the step repeats as a whole&rdquo;).</td><td>The first answer streams again after a &ldquo;turn restarted&rdquo; notice; a remote first turn that was still running is wasted. Small to build, and it removes a dependency on unbuilt Task 12 code.</td></tr>
-<tr><td>B</td><td>Hand the live turn over in memory: the recovered ownership and the running turn are passed into the step, which takes the answer without resending.</td><td>No repeat and no extra tokens. Medium to build; a crash during the handover leaves ownership stuck until the next restart.</td></tr>
-<tr><td>C</td><td>Hand it over durably: the handover is written to the database, and the step takes ownership with a conditional update.</td><td>Same as B and survives a crash mid-handover. The most to build: a schema change and a new store method.</td></tr>
-</tbody>
-</table>
+
+<section class="q" data-q="1" aria-labelledby="q1-t"><span class="num">Question 1</span><h3 id="q1-t">After a server restart, what happens to an interactive step&rsquo;s first turn?</h3><p class="why">Task 10 lets a restarted server recover interactive sessions. Later turns already have a rule: adopt the live turn, or stop it and resend the same message. The first turn has none: the plan&rsquo;s own code would either deadlock or send the turn twice, because the recovered ownership never reaches the step that the engine re-enters.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Stop it and run it again<span class=rec>Recommended</span></span><span>The server proves the old first turn has stopped, releases its ownership, and re-runs the step with the same prompt. This is what the design already says (&ldquo;the step repeats as a whole&rdquo;).</span><dl><dt>Cost</dt><dd>The first answer streams again after a &ldquo;turn restarted&rdquo; notice; a remote first turn that was still running is wasted. Small to build, and it removes a dependency on unbuilt Task 12 code.</dd></dl></span></label><label class="option"><input type="radio" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Hand the live turn over in memory</span><span>The recovered ownership and the running turn are passed into the step, which takes the answer without resending.</span><dl><dt>Cost</dt><dd>No repeat and no extra tokens. Medium to build; a crash during the handover leaves ownership stuck until the next restart.</dd></dl></span></label><label class="option"><input type="radio" name="q1" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Hand it over durably</span><span>The handover is written to the database, and the step takes ownership with a conditional update.</span><dl><dt>Cost</dt><dd>Same as B and survives a crash mid-handover. The most to build: a schema change and a new store method.</dd></dl></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" rows="1" placeholder="Anything the options miss"></textarea></div></section><section class="q" data-q="2" aria-labelledby="q2-t"><span class="num">Question 2</span><h3 id="q2-t">How does a merge-resolution step move to another runner?</h3><p class="why">Task 11 makes merge resolutions movable between runners, but the workspace-sync code keys every attempt to the parent run. A resolution needs its own key, storage and transfer scope, and the plan says this contract &ldquo;must be specified&rdquo;. Task 12 is blocked on the same gap.</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Generalise the existing sync path<span class=rec>Recommended</span></span><span>When a step carries a resource (a resolution), its attempt, checkpoint storage and transfer token are keyed to that resource; otherwise to the run, as now.</span><dl><dt>Cost</dt><dd>One move path, as the design requires. Medium to high effort in the Phase 3 hot path, so the Phase 3 tests must pass again.</dd></dl></span></label><label class="option"><input type="radio" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>A separate attempt service for resolutions</span><dl><dt>Cost</dt><dd>Less regression risk, but duplicates claim, checkpoint and transfer logic and breaks the &ldquo;no parallel move path&rdquo; rule.</dd></dl></span></label><label class="option"><input type="radio" name="q2" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Defer: resolutions stay on built-in capacity</span><dl><dt>Cost</dt><dd>Cheapest; unblocks Task 12 at once. Narrows the spec: a resolution cannot move to a remote runner in this release.</dd></dl></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" rows="1" placeholder="Anything the options miss"></textarea></div></section><section class="q" data-q="3" aria-labelledby="q3-t"><span class="num">Question 3</span><h3 id="q3-t">What happens to a closed resolution&rsquo;s finished but unapplied result?</h3><p class="why">A resolution turn can finish and commit, then crash before its result is copied into the shared staging area. The plan both promises a retry on restart and, if the attempt is closed or replaced first, drops the result. Separately, a close that fails as busy is never retried, so an ended attempt can still be copied in later.</p><div class="options" role="radiogroup" aria-labelledby="q3-t"><label class="option"><input type="radio" name="q3" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Closing always discards, made crash-safe<span class=rec>Recommended</span></span><span>Once closed, nothing is copied in; the close is retried until it holds; a visible event records any discarded result.</span><dl><dt>Cost</dt><dd>In the rare crash-then-replace case the resolution is redone. Small to build.</dd></dl></span></label><label class="option"><input type="radio" name="q3" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>A clean end copies in first</span><span>A clean end of the current attempt first copies in any finished result, then closes; replace and abandon discard.</span><dl><dt>Cost</dt><dd>Keeps more work. Medium to build; needs a &ldquo;still current&rdquo; check under the claim.</dd></dl></span></label><label class="option"><input type="radio" name="q3" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>The operator decides</span><span>Closed results are kept, and the operator adopts or discards each one in the dashboard.</span><dl><dt>Cost</dt><dd>Nothing is lost silently. The most to build, including dashboard work.</dd></dl></span></label></div><div class="qnote"><label for="q3-note">Note on question 3 (optional)</label><textarea id="q3-note" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<p class=small>Riding along with the recommendations unless you say otherwise: a first-turn intent left open by a failed run is closed with a recorded outcome, so a retry is not blocked; a resolution&rsquo;s first turn follows answer 1; a normal end closes the resolution&rsquo;s resource after its result is applied; private resource copies are cleaned up after close.</p>
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-002: 1A, 2A, 3A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
 </section>
-<section class="q">
-<h2>2. How does a merge-resolution step move to another runner?</h2>
-<p>Task 11 makes merge resolutions movable between runners, but the workspace-sync code keys every attempt to the parent run. A resolution needs its own key, storage and transfer scope, and the plan says this contract &ldquo;must be specified&rdquo;. Task 12 is blocked on the same gap.</p>
-<table class="stack">
-<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
-<tbody>
-<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Generalise the existing sync path: when a step carries a resource (a resolution), its attempt, checkpoint storage and transfer token are keyed to that resource; otherwise to the run, as now.</td><td>One move path, as the design requires. Medium to high effort in the Phase 3 hot path, so the Phase 3 tests must pass again.</td></tr>
-<tr><td>B</td><td>A separate attempt service just for resolutions.</td><td>Less regression risk, but duplicates claim, checkpoint and transfer logic and breaks the &ldquo;no parallel move path&rdquo; rule.</td></tr>
-<tr><td>C</td><td>Defer it: resolutions run only on built-in capacity for now.</td><td>Cheapest; unblocks Task 12 at once. Narrows the spec: a resolution cannot move to a remote runner in this release.</td></tr>
-</tbody>
-</table>
-</section>
-<section class="q">
-<h2>3. What happens to a closed resolution&rsquo;s finished but unapplied result?</h2>
-<p>A resolution turn can finish and commit, then crash before its result is copied into the shared staging area. The plan both promises a retry on restart and, if the attempt is closed or replaced first, drops the result. Separately, a close that fails as busy is never retried, so an ended attempt can still be copied in later.</p>
-<table class="stack">
-<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
-<tbody>
-<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Closing always discards, made crash-safe: once closed, nothing is copied in; the close is retried until it holds; a visible event records any discarded result.</td><td>In the rare crash-then-replace case the resolution is redone. Small to build.</td></tr>
-<tr><td>B</td><td>A clean end of the current attempt first copies in any finished result, then closes; replace and abandon discard.</td><td>Keeps more work. Medium to build; needs a &ldquo;still current&rdquo; check under the claim.</td></tr>
-<tr><td>C</td><td>Keep closed results and let the operator adopt or discard each one in the dashboard.</td><td>Nothing is lost silently. The most to build, including dashboard work.</td></tr>
-</tbody>
-</table>
-</section>
-<p class="small">Riding along with the recommendations unless you say otherwise: a first-turn intent left open by a failed run is closed with a recorded outcome, so a retry is not blocked; a resolution&rsquo;s first turn follows answer 1; a normal end closes the resolution&rsquo;s resource after its result is applied; private resource copies are cleaned up after close.</p>
-<p class="small">When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the remote-runners design and every document downstream of it are updated to state the outcome.</p>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>Arbitron · each answer becomes a record in <code>docs/decisions/</code>, and every document it changes is updated to state the outcome.</span></footer>
 </main>
-<script>{
-const b=document.getElementById('copy');
-b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('line').textContent);b.textContent='Copied'}catch(e){b.textContent='Select the line above to copy'}});
-}</script>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
 </body>
 </html>
