@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -74,7 +74,7 @@ test-ui: $(DASHBOARD_DEPS)
 # job when its inputs change; together they are exactly test-all.
 test-all: test-gate test-font-portability
 
-test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-render test-dashboard-browser
+test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-ops test-render test-dashboard-browser
 
 # Workflow script tests: shellcheck every listed script (SCRIPT_LINT; each task
 # appends its new or changed scripts), bats for *_test.bats, sh for *_test.sh.
@@ -174,6 +174,15 @@ test-release:
 test-install:
 	shellcheck install.sh
 	bats tests/install
+
+# Lint + test the operations scripts (scripts/ops: redaction check, promotion).
+test-ops:
+	shellcheck scripts/ops/*.sh scripts/ops/hooks/pre-push
+	bats tests/ops
+
+# Use the repo's git hooks (the redaction check before every push).
+install-hooks:
+	git config core.hooksPath scripts/ops/hooks
 
 # Lint + test the dev/test server tooling (deploy/dev): shellcheck the scripts,
 # then run the stubbed bats suite (no Docker or Go build needed).

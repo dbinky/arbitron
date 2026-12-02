@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-001: Promotion safety</title>
+<style>
+/* VOICE: a formal decision memo, black on white, tables done carefully.
+   IDEA: a signed decision sheet: one question per ruled block, options side by side.
+   PICTURE: none beyond the options table; the answer line is the call to action.
+   COLOUR and TYPE: white, ink, one deep teal for the recommended option; Libre Caslon Text + Inter.
+   LAYOUT: one 760px column, question blocks, answer line boxed at top and bottom. */
+@import url('https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;600&display=swap');
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecee);--mute:light-dark(#5b6168,#9aa7ad);--rule:light-dark(#d9dde1,#26343a);--teal:light-dark(#0b5d63,#5fc2c9);--tint:light-dark(#eef5f5,#132529)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:clamp(28px,5vw,64px) max(5vw,16px)}
+h1{font:700 clamp(30px,5vw,44px)/1.08 'Libre Caslon Text',Georgia,serif;margin:0 0 10px;text-wrap:balance}
+h2{font:700 22px/1.25 'Libre Caslon Text',Georgia,serif;margin:0 0 8px}
+.meta{color:var(--mute);font-size:14px;margin:0 0 24px}
+.answer{border:1px solid var(--teal);background:var(--tint);padding:14px 16px;margin:24px 0}
+.answer code{font:600 16px/1.4 ui-monospace,monospace;color:var(--teal);overflow-wrap:anywhere}
+.answer button{font:600 14px Inter,sans-serif;margin-top:10px;padding:10px 14px;min-height:44px;border:1px solid var(--teal);background:var(--bg);color:var(--teal);cursor:pointer}
+.answer button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+section.q{border-top:2px solid var(--ink);padding-top:18px;margin-top:36px}
+table{width:100%;border-collapse:collapse;margin:14px 0 8px;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 10px 10px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600;font-size:13px;color:var(--mute)}
+td:first-child{font-weight:600;white-space:nowrap;width:3em}
+tr.rec td{color:var(--ink)}tr.rec td:first-child{color:var(--teal)}
+.tag{display:inline-block;font-size:12px;font-weight:600;color:var(--teal);border:1px solid var(--teal);padding:0 6px;margin-left:6px;white-space:nowrap}
+p.why{margin:8px 0 0}
+p.small{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<h1>DR-001: Promotion safety and where branch code runs</h1>
+<p class="meta">Opened 2026-12-01 by the ARB orchestrator · Source: the cross-family (GPT) review of the ARB workflows design, PR #15 · All four choices are reversible, so work proceeds on the recommendations unless you answer otherwise.</p>
+
+<div class="answer">
+<div>Recommended answer — reply with one line:</div>
+<code id="line">Answers to DR-001: 1A, 2A, 3A, 4A</code><br>
+<button type="button" id="copy">Copy answer line</button>
+</div>
+
+<section class="q">
+<h2>1. How is new work held off while prod is promoted?</h2>
+<p>Pausing running instances frees queue capacity, and queued runs, schedules, webhooks and direct triggers can then start work in the middle of a promotion. The maintenance flag binds only cooperating orchestrator sessions; the server ignores it today.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>The server honours the maintenance flag file (an opt-in config path): the queue starts nothing, schedules and webhooks enqueue only, triggers queue. Built during bootstrap. The flag is on disk, so the hold survives the restart. The first promotion installs it, using the script's pause sweep one last time.</td><td>A small product change (queue, scheduler, trigger path) with tests, before the first promotion.</td></tr>
+<tr><td>B</td><td>The promotion script pauses everything and keeps sweeping for new starts; no server change.</td><td>A short window between the last sweep and the stop remains; a run admitted in it is marked failed and needs a retry.</td></tr>
+</tbody>
+</table>
+</section>
+
+<section class="q">
+<h2>2. Where does unmerged branch code run?</h2>
+<p>Gate scripts run a branch's build and tests. Today every pipeline does this on the server host as the server's user, which can read that user's logins and keys.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td><code>gates.sh</code> runs builds and tests in a throwaway container from the dev tools image: work tree mounted, read-only module cache, no network, no credentials. Doer agents keep running in their harness sandbox on the host, as all pipelines do today; that residual risk is accepted and bounded by cross-family review, the tamper gate and the gate containers.</td><td>A little gate latency; a module missing from the cache fails the gate instead of reaching the network.</td></tr>
+<tr><td>B</td><td>Run gates on the host, as today.</td><td>Branch code can read the server user's credentials.</td></tr>
+<tr><td>C</td><td>Also move doer agents into containers.</td><td>Needs every harness and its login inside a container per run; a project of its own.</td></tr>
+</tbody>
+</table>
+</section>
+
+<section class="q">
+<h2>3. What does the watch do with orphaned processes?</h2>
+<p>Cancelling a run does not kill its processes. Nothing ties a process to one run: Arbitron does not tag subprocesses with their instance, and a working directory or parent process is not proof.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>The watch reports candidates in the journal and never kills; the orchestrator kills one only after checking it by hand. A later slice tags each subprocess with its instance and node, and then reaping by tag is automatic.</td><td>Orphans live until someone looks, at most an hour (the watch's period).</td></tr>
+<tr><td>B</td><td>Kill by working directory inside a terminal instance's workspace.</td><td>Can kill the wrong process.</td></tr>
+</tbody>
+</table>
+</section>
+
+<section class="q">
+<h2>4. How much of the setup stays public?</h2>
+<p>The reviewer asked to move deployment details (default ports, a dev container beside prod, the owner's machine as the first remote runner) into private notes. You decided the method and the books are public.</p>
+<table class="stack">
+<thead><tr><th>Option</th><th>What happens</th><th>Cost</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A <span class="tag">recommended</span></td><td>Generic topology stays public as part of the method. Host names, addresses, network and firewall details, other projects and other people stay out, enforced by the redaction check.</td><td>Readers learn the shape of the setup, which is the point of publishing the method.</td></tr>
+<tr><td>B</td><td>Move all deployment detail to private notes.</td><td>The public method loses its worked example.</td></tr>
+</tbody>
+</table>
+</section>
+
+<p class="small">When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the design and every document downstream of it are updated to state the outcome.</p>
+</main>
+<script>{
+const b=document.getElementById('copy');
+b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('line').textContent);b.textContent='Copied'}catch(e){b.textContent='Select the line above to copy'}});
+}</script>
+</body>
+</html>
