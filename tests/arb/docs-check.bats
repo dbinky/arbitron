@@ -558,13 +558,35 @@ x
 # --- review round 10
 
 @test "Unicode whitespace in a destination is kept, not trimmed" {
+  local nb; nb="$(printf '\302\240')"
   commit_file "$WORK" docs/guide.md '# G'
-  commit_file "$WORK" docs/a.md '[g](< guide.md>)'
+  commit_file "$WORK" docs/a.md "[g](<${nb}guide.md>)"
   dc
   [ "$(rules)" = broken_link ] || { echo "$output | $stderr"; return 1; }
-  commit_file "$WORK" 'docs/ guide.md' '# NBSP'
+  commit_file "$WORK" "docs/${nb}guide.md" '# NBSP'
   dc
   [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "browser URL preprocessing: tabs and newlines dropped, ends trimmed, backslash is a slash" {
+  commit_file "$WORK" docs/a.md '[b](b&#9;.md) [c](< c.md >)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  commit_file "$WORK" 'docs/x\y.md' '# literal backslash'
+  commit_file "$WORK" docs/a.md '[x](x\\y.md)'
+  dc
+  [ "$(rules)" = broken_link ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "a marker width padded with 2000 zeros (under git's attribute line limit) is honoured" {
+  { printf '*.md conflict-marker-size='; printf '%*s' 2000 '' | tr ' ' 0; printf '3\n'; } > "$WORK/.gitattributes"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm attrs
+  at_base
+  commit_file "$WORK" docs/a.md '<<< HEAD
+>>> topic'
+  dc
+  [ "$status" -eq 0 ] || { echo "$output | $stderr"; return 1; }
+  [ "$(rules)" = format ]
 }
 
 @test "signed and zero-padded base marker widths (+3, 00000003) are honoured" {

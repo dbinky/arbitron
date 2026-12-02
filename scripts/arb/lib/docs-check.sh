@@ -125,7 +125,8 @@ for k in range(0, len(_w) - 2, 3):
     v = _w[k + 2]
     v = v.lstrip(b" \t\n\v\f\r")             # git parses with strtol:
     d = v[1:] if v[:1] in (b"+", b"-") else v   # leading space, a sign
-    n = int(d) if d.isdigit() else 0
+    d = d.lstrip(b"0") or (b"0" if d else b"")
+    n = int(d) if d.isdigit() and len(d) <= 10 else 0
     n = n if v[:1] != b"-" and n <= 2**31 - 1 else 0
     width[_w[k]] = n if n > 0 else 7
 base, head = tree("base"), tree("head")
@@ -260,8 +261,10 @@ def links(oid):
 
 def resolve(frm, href):
     """(components or None, must be a directory?, checked?) for a link from
-    repo path frm. URL semantics: ".." is resolved lexically."""
-    h = href.encode("utf-8")
+    repo path frm, by the browser's URL rules (WHATWG): tab, CR and LF are
+    dropped, C0 controls and spaces trimmed from both ends, and a backslash
+    is a slash; dot segments are removed lexically."""
+    h = re.sub(rb"[\t\r\n]", b"", href.encode("utf-8")).strip(bytes(range(0x21))).replace(b"\\", b"/")
     if h == b"" or SCHEME.match(h) or h.startswith(b"//") or h.startswith(b"#"):
         return None, False, False
     h = re.split(rb"[#?]", h, maxsplit=1)[0]
