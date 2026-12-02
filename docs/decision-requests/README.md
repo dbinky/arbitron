@@ -1,0 +1,58 @@
+# Decision requests
+
+A decision request (DR) asks the owner a question the docs don't answer. Each
+is one self-contained HTML page here, `DR-NNN.html`. That file is the source:
+the private artifact used for answering is published from it, after the
+redaction check, and the page stays here, public, once merged.
+[`index.html`](index.html) lists them all.
+
+## The page
+
+Start from [`_template.html`](_template.html). Every page has:
+
+- **A header** with the Arbitron mark, the DR number, the title, and status
+  chips: open or answered (with the answer and links to its records), when it
+  was opened, where the gap was found, whether it is reversible, and what it
+  blocks.
+- **A summary**: the decision, the recommendation, and what happens if no
+  answer comes.
+- **Background**, only as much as the choice needs, linking the evidence.
+- **One card per question**: the question, why it matters, and its options as
+  selectable cards (letter, name, what happens, cost, reversibility). The
+  recommended option is badged and preselected. Each card also has an
+  optional note field.
+- **The answer panel**: a live answer line, an optional note on the whole
+  request, and a copy button.
+
+An answered page preselects the answer given, not the recommendation.
+
+## The answer line
+
+The line is what the owner pastes back, and the page builds it as options
+are picked and notes typed:
+
+```text
+Answers to DR-002: 1A, 2B, 3A
+Note 2: keep the old path for one release
+Note: ask again after Phase 4
+```
+
+The first line is the contract (design §12): `Answers to DR-NNN:` then
+`<question><letter>` pairs, comma-separated, in question order. Note lines
+follow only when a note was typed.
+
+## Style
+
+Polyglot Intelligence: bright pastels on black, from the logo's four colours.
+Each question takes the next colour in turn (violet, sky, mint, amber).
+Type is Space Grotesk for display, Inter for text and JetBrains Mono for the
+answer line. Pages work without the web fonts, need no other assets, and
+use no external scripts.
+
+## Rules
+
+- Public: every page passes `scripts/ops/redaction-check.sh`, so it holds no
+  secrets, hosts, addresses, home paths, other people or other projects.
+- Closing a DR takes a decision record per question in `docs/decisions/` and
+  every affected document updated to state the outcome. The page then gets
+  its answered chip, and the index its new state.

@@ -667,7 +667,8 @@ set includes a remote-runner dispatch and passes.
 
 ## 12. Decision requests
 
-One self-contained HTML page per request in `docs/decision-requests/`. The
+One self-contained HTML page per request in `docs/decision-requests/`, in the
+format its `README.md` describes (option cards, notes and a live answer line). The
 page is public once merged. For answering, the same page (after the redaction
 check) is also published as a private artifact, answered with one line
 (`Answers to DR-NNN: 1A, 2B`), and closed in two ways, both required:
