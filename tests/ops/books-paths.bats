@@ -77,3 +77,45 @@ line.md"
   [ "$status" -eq 2 ]
   [[ "$output" != "none" && "$output" != "only" ]]
 }
+
+@test "--commits counts a book change a later commit undoes" {
+  echo y >> src/a.go; echo secret >> docs/state/STATUS.md; git add -A; c add
+  sed -i '$d' docs/state/STATUS.md; git add -A; c undo
+  run "$SCRIPT" main HEAD
+  [ "$output" = "none" ]                       # the net diff hides it
+  run "$SCRIPT" --commits main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "mixed" ]
+}
+
+@test "--commits counts a book change carried in by a merge" {
+  git checkout -q -b side main
+  echo z >> docs/state/STATUS.md; git add -A; c side-books
+  sed -i '$d' docs/state/STATUS.md; git add -A; c side-undo
+  git checkout -q pr
+  echo y >> src/a.go; git add -A; c code
+  git -c user.email=t@t -c user.name=t merge -q --no-edit side
+  run "$SCRIPT" --commits main HEAD
+  [ "$output" = "mixed" ]
+}
+
+@test "--commits on a code-only history is none" {
+  echo y >> src/a.go; git add -A; c one
+  echo z >> src/a.go; git add -A; c two
+  run "$SCRIPT" --commits main HEAD
+  [ "$output" = "none" ]
+}
+
+@test "--commits on a books-only history is only" {
+  echo a >> docs/state/STATUS.md; git add -A; c one
+  echo b >> docs/state/STATUS.md; git add -A; c two
+  run "$SCRIPT" --commits main HEAD
+  [ "$output" = "only" ]
+}
+
+@test "a file at a books root itself counts as a book change" {
+  rm -rf docs/decisions; echo x > docs/decisions; git add -A; c root-file
+  run "$SCRIPT" --commits main HEAD
+  [ "$output" = "only" ]
+  run "$SCRIPT" main HEAD
+  [ "$output" = "only" ]
+}

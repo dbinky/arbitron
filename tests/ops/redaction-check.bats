@@ -10,6 +10,11 @@ setup() {
   export ARB_REDACT_DENYLIST="$DENY"
   W="$BATS_TEST_TMPDIR/w"
   mkdir -p "$W"
+  # A neutral committer identity for every repo a test builds, as config (not
+  # GIT_AUTHOR_* env), so a test's own -c user.* still wins. CI runners have no
+  # global identity.
+  export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig"
+  printf '[user]\n\tname = Test\n\temail = test@example.org\n' > "$GIT_CONFIG_GLOBAL"
 }
 
 scan_text() { # scan_text <text>: scan one file holding <text>
@@ -67,6 +72,20 @@ scan_text() { # scan_text <text>: scan one file holding <text>
 
 @test "a quoted password containing a parenthesis is a secret" {
   scan_text 'password: "hunter(22x"'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+}
+
+@test "a quoted passphrase with spaces is judged on its whole value" {
+  scan_text 'password: "the long horse battery"'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *": secret"* ]]
+  scan_text "secret = 'a b c d e f g h i j k'"
+  [ "$status" -eq 1 ]
+}
+
+@test "an escaped quote does not end a quoted value" {
+  scan_text 'password: "a\"long horse battery"'
   [ "$status" -eq 1 ]
   [[ "$output" == *": secret"* ]]
 }
@@ -389,4 +408,270 @@ ary.bin"
 @test "unreadable file is an error, not a pass" {
   run "$SCRIPT" --files "$W/missing.md"
   [ "$status" -eq 2 ]
+}
+
+# --- merges and published history ---------------------------------------------
+
+@test "--diff scans a merge only for lines new against every parent" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  echo "side note 10.9.9.9" >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "side"
+  git -C "$R" update-ref refs/remotes/origin/side side      # already published
+  git -C "$R" checkout -q -b work main
+  echo "work clean" > "$R/docs/state/WORK.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q --no-edit side
+  cd "$R"
+  # The merge brings in side's (published) line; scanning from side's tip,
+  # only the merge itself and "work" are new, and neither adds a finding.
+  run "$SCRIPT" --diff side --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "--diff still flags a line a merge resolution adds itself" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  echo "side" > "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "side"
+  git -C "$R" checkout -q -b work main
+  echo "work" > "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q side >/dev/null 2>&1 || true
+  echo "resolved at 10.7.7.7" > "$R/docs/state/STATUS.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "merge side"
+  cd "$R"
+  run "$SCRIPT" --diff side --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"STATUS.md@"*": ip"* ]]
+}
+
+@test "--published skips commits reachable from a given published commit" {
+  git_repo
+  git -C "$R" checkout -q -b old
+  git -C "$R" commit -q --allow-empty -m "published long ago: AcmeSecretProj"
+  git -C "$R" checkout -q -b work main
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q --no-edit old
+  echo ok >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "clean"
+  cd "$R"
+  run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]                                  # by default every commit counts
+  run "$SCRIPT" --published "$(git rev-parse old)" --diff main --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "--published still scans commits not reachable from it" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "a remote-tracking ref alone is not proof of publication" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  git -C "$R" update-ref refs/remotes/origin/work work
+  cd "$R"
+  run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "skipping is never inherited from the environment" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  cd "$R"
+  skip_published=1 published="$(git rev-parse work)" run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "--published rejects something that is not a commit" {
+  git_repo
+  cd "$R"
+  run "$SCRIPT" --published nope --diff main
+  [ "$status" -eq 2 ]
+}
+
+@test "a combined hunk header's trailing text does not move line numbers" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  printf 'a\nb\n' > "$R/docs/state/X.md"; git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "side"
+  git -C "$R" checkout -q -b work main
+  printf 'c\nd\n' > "$R/docs/state/X.md"; git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q side >/dev/null 2>&1 || true
+  printf 'line one\nline two at 10.7.7.7\n' > "$R/docs/state/X.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "merge"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse side)" --diff side --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"X.md@"*":2: ip"* ]]
+}
+
+@test "--history scans every commit reachable from head, minus --published" {
+  git_repo
+  git -C "$R" commit -q --allow-empty -m "AcmeSecretProj in old history"
+  git -C "$R" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --history --head feat
+  [ "$status" -eq 1 ]
+  run "$SCRIPT" --history --published "$(git rev-parse feat~0)" --head feat
+  [ "$status" -eq 0 ]
+  run "$SCRIPT" --history --published "$(git rev-parse feat~2)" --head feat
+  [ "$status" -eq 1 ]
+}
+
+@test "a commit's author name is scanned; its address is not" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=owner@example.org -c user.name="AcmeSecretProj Bot" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "an ordinary author email is not a finding" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=someone@realmail.org -c user.name="Some One" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "replacement refs do not change what is scanned" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj"
+  bad="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "clean decoy"
+  git -C "$R" replace "$bad" HEAD
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head "$bad"
+  [ "$status" -eq 1 ]
+}
+
+@test "--object scans a tag's tagger and message" {
+  git_repo
+  git -C "$R" -c user.email=t@t -c user.name="AcmeSecretProj" tag -a v1 -m "fine" main
+  cd "$R"
+  run "$SCRIPT" --object "$(git rev-parse v1)"
+  [ "$status" -eq 1 ]
+  git -C "$R" -c user.email=a@realmail.org -c user.name="Owner" tag -a v2 -m "fine" main
+  run "$SCRIPT" --object "$(git rev-parse v2)"
+  [ "$status" -eq 0 ]
+}
+
+@test "a denylisted word inside an author's address is not a finding" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=me@acmesecretproj.com -c user.name="Owner" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "a merged tag's message inside a merge commit is scanned in full" {
+  git_repo
+  cd "$R"
+  tree="$(git rev-parse main^{tree})"; parent="$(git rev-parse main)"
+  obj="$(printf 'tree %s\nparent %s\nauthor Owner <a@realmail.org> 1700000000 +0000\ncommitter Owner <a@realmail.org> 1700000000 +0000\nmergetag object %s\n type commit\n tag v1\n tagger Owner <a@realmail.org> 1700000000 +0000\n \n Release notes for <AcmeSecretProj>\n\nmerge v1\n' "$tree" "$parent" "$parent" | git hash-object -t commit -w --stdin)"
+  git update-ref refs/heads/work "$obj"
+  run "$SCRIPT" --published "$parent" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "only a commit's own author and committer lines are identities" {
+  git_repo
+  cd "$R"
+  tree="$(git rev-parse main^{tree})"; parent="$(git rev-parse main)"
+  obj="$(printf 'tree %s\nparent %s\nauthor Owner <a@realmail.org> 1700000000 +0000\ncommitter Owner <a@realmail.org> 1700000000 +0000\ntagger X <AcmeSecretProj> 1700000000 +0000\nauthor Y <AcmeSecretProj> 1700000000 +0000\n\nmsg\n' "$tree" "$parent" | git hash-object -t commit -w --stdin --literally)"
+  git update-ref refs/heads/work "$obj"
+  run "$SCRIPT" --published "$parent" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "a diff driver's text conversion does not hide content" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'AcmeSecretProj\n' > "$R/docs/state/X.md"
+  printf '*.md diff=hide\n' > "$R/.gitattributes"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "x"
+  git -C "$R" config diff.hide.textconv "sed d"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "an identity field that is not an address is scanned in full" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email=AcmeSecretProj -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "a URL in an identity field is scanned, not exempt as an address" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email='https://u:p@hooks.slack.com/services/T000/B000/XXXX' -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "a credential shaped like an address in an identity is still a secret" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" -c user.email="ghp_$(printf 'a%.0s' {1..36})@example.org" -c user.name=Owner commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"secret"* ]]
+}
+
+@test "a binary book file with a long text header is refused as binary" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  { for i in $(seq 1 2000); do echo "header line $i"; done; printf 'tail\000\001\002\n'; } > "$R/docs/state/blob.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "blob"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"binary"* ]]
+}
+
+@test "invalid UTF-8 in a book file is refused as binary" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'ok\n\377\376 bytes\n' > "$R/docs/state/bad.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "bad"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"binary"* ]]
+}
+
+@test "encoded surrogates and code points above U+10FFFF are not valid UTF-8" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'a\n\355\240\200 surrogate\n' > "$R/docs/state/s.md"
+  printf 'b\n\364\220\200\200 too high\n' > "$R/docs/state/h.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "odd"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [ "$(grep -c binary <<< "$output")" -eq 2 ]
 }

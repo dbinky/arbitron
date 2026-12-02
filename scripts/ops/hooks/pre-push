@@ -3,23 +3,65 @@
 # being pushed, so nothing private reaches the public remote even for a
 # moment. Install with: git config core.hooksPath scripts/ops/hooks
 #
-# For a new remote branch the range starts at its merge-base with
-# origin/main; for an update, at what the remote already has. A missing
-# origin/main fails closed. Deletions pass.
+# For an update the range starts at what the remote already has; for a new
+# remote branch it is the pushed history minus every commit the destination
+# reports it has (git ls-remote). Deletions pass.
 set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1   # scan the objects actually pushed
 CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/redaction-check.sh"
 ZERO=0000000000000000000000000000000000000000
 rc=0
+# Commits the destination already has are public; a merge that brings them in
+# is not refused for them. Proof is what the destination itself reports
+# (`git ls-remote`), never a local ref. If it cannot be asked, nothing is
+# skipped.
+pub=()
+# Ask by the remote's name ($1), so URL rewriting (insteadOf) applies once,
+# exactly as for the push; $2 is the already-rewritten URL and a second
+# lookup of it could be rewritten again to another repository.
+# The lookup is used only when the URL it will query (after rewriting) is
+# the URL this push goes to; a remote with a different pushurl or
+# pushInsteadOf skips nothing.
+# The comparison keeps every byte: command substitution would drop trailing
+# newlines, so a sentinel holds them. A remote with its own transport
+# commands (receivepack, uploadpack) can read and write different places,
+# so it skips nothing either.
+#
+# Trust model: this hook is an early, local guard and trusts the owner's own
+# git configuration not to be hostile; it only refuses to skip where that
+# configuration makes reads and writes diverge. The enforcement boundary is
+# the required `redaction` CI check, which scans every commit of a pull
+# request and skips none.
+lookup="$(git ls-remote --get-url "$1" 2>/dev/null; printf x)"; lookup="${lookup%x}"
+if [ "$lookup" = "${2:-}"$'\n' ] &&
+   [ -z "$(git config --get "remote.$1.receivepack" 2>/dev/null)" ] &&
+   [ -z "$(git config --get "remote.$1.uploadpack" 2>/dev/null)" ] &&
+   tips="$(git ls-remote --heads --tags "$1" 2>/dev/null)"; then
+  while read -r sha _ref; do
+    if git cat-file -e "$sha^{commit}" 2>/dev/null; then pub+=(--published "$sha"); fi
+  done <<< "$tips"
+fi
 while read -r _lref lsha _rref rsha; do
   [ "$lsha" = "$ZERO" ] && continue
-  if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
-    if ! base="$(git merge-base "$lsha" refs/remotes/origin/main 2>/dev/null)"; then
-      echo "pre-push: no merge-base with origin/main; fetch first" >&2; rc=1; continue
-    fi
-  else
-    base="$rsha"
+  # An annotated tag publishes its own message: scan each tag object in the
+  # chain, then scan history from the commit it points to.
+  obj="$lsha"
+  printf '%s\n' "$_rref" | "$CHECK" --require-denylist --stdin "ref" || rc=1
+  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
+    "$CHECK" --require-denylist --object "$obj" || rc=1
+    obj="$(git cat-file tag "$obj" | sed -n '1s/^object //p')"
+  done
+  if ! lsha="$(git rev-parse -q --verify "$obj^{commit}" 2>/dev/null)"; then
+    echo "pre-push: ${obj:0:12} is not a commit; refusing" >&2; rc=1; continue
   fi
-  "$CHECK" --require-denylist --diff "$base" --head "$lsha" || rc=1
+  if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    # An update: the destination has rsha, so start there.
+    "$CHECK" --require-denylist "${pub[@]}" --diff "$rsha" --head "$lsha" || rc=1
+  else
+    # A new ref (or an old tip we lack): no local ref is trusted as a base;
+    # walk the pushed history minus what the destination reported it has.
+    "$CHECK" --require-denylist "${pub[@]}" --history --head "$lsha" || rc=1
+  fi
 done
 [ "$rc" = 0 ] || echo "pre-push: refused by the redaction check (fix the books, then push)" >&2
 exit "$rc"

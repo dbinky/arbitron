@@ -8,6 +8,9 @@
 #       books) against its first parent, the names of the files it changes,
 #       and its message. Content added in one commit and removed in a later
 #       one is still caught: every commit is published. Binary changes fail.
+#       A merge commit is scanned only for what it adds against EVERY parent
+#       (its own resolution); what a parent brought in is scanned on the
+#       commits that made it.
 #   redaction-check.sh [opts] --files <file>...
 #       every line of each file, and the file names
 #   redaction-check.sh [opts] --stdin <label>
@@ -19,6 +22,19 @@
 #                        then ~/.arbitron/redaction-denylist. The list never
 #                        lives in this repo: it is what the repo must not say.
 #   --require-denylist   exit 2 when no denylist is found (CI uses this)
+#   --history            instead of --diff: scan every commit reachable from
+#                        --head except those reachable from a --published
+#                        commit. For a ref whose destination base cannot be
+#                        trusted (a new branch); with no --published it
+#                        scans the whole history.
+#   --object <sha>       scan one raw commit or tag object: its headers
+#                        (author, committer, tagger) and its message
+#   --published <sha>    with --diff or --history, repeatable: skip commits reachable from
+#                        this commit, which the caller has verified is on
+#                        the public destination already (the pre-push hook
+#                        passes the branch tips `git ls-remote` reports). A
+#                        local ref is never taken as proof. CI passes none
+#                        and scans every commit.
 #
 # Categories: secret, webhook, ip, hostname, home-path, email, denylist,
 # binary. Findings print as <file>[@<commit>]:<line>: <category>, never with
@@ -53,16 +69,20 @@ usage() {
 
 denylist="" require=0 mode="" base="" head="HEAD" label=""
 files=() paths=()
+published=()   # never read from the environment
 while [ $# -gt 0 ]; do
   case "$1" in
     --denylist) denylist="${2:?}"; shift 2 ;;
     --require-denylist) require=1; shift ;;
+    --published) [ -n "${2:-}" ] || usage; published+=("$2"); shift 2 ;;
     --diff) mode="diff"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
+    --history) mode="diff"; base=""; shift ;;
+    --object) mode="object"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
     --head) head="${2:-}"; [ -n "$head" ] || usage; shift 2 ;;
     --) shift; paths=("$@"); set -- ;;
     --files) mode="files"; shift; files=("$@"); set -- ;;
     --stdin) mode="stdin"; label="${2:-}"; [ -n "$label" ] || usage; shift 2 ;;
-    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "redaction-check: unknown argument: $1" >&2; usage ;;
   esac
 done
@@ -134,6 +154,73 @@ added_lines() {
       next }' "$3" >> "$rec"
 }
 
+# merge_lines <sha> <commit12>: the paths a merge changes against every
+# parent, and the lines it adds against every parent (combined diff, --cc:
+# a line is new only when every prefix column is "+").
+# blob_binary <commit> <path>: the file as committed holds a NUL byte or is
+# not valid UTF-8 anywhere. Git decides "binary" from a sample of the start
+# only, so the whole blob is read. A path absent at <commit> is not binary.
+blob_binary() {
+  local b
+  b="$(GIT_LITERAL_PATHSPECS=1 git ls-tree -z "$1" -- "$2" | awk -v RS='\0' '$2 == "blob" { print $3; exit }')" || fail_git ls-tree
+  [ -n "$b" ] || return 1
+  # Strict UTF-8 (Encode's "UTF-8", not the lax utf8::decode): surrogates and
+  # code points above U+10FFFF are invalid.
+  git cat-file blob "$b" | perl -MEncode -e 'local $/; my $d = <STDIN> // "";
+    exit 0 if index($d, "\0") >= 0;
+    exit(eval { Encode::decode("UTF-8", $d, Encode::FB_CROAK); 1 } ? 1 : 0)'
+}
+
+merge_lines() {
+  local p
+  git -c core.quotePath=false diff-tree -c --no-commit-id --name-only -z -r "$1" -- "${paths[@]}" > "$work/names" ||
+    fail_git diff-tree
+  while IFS= read -r -d '' p; do
+    fid "$p"
+    GIT_LITERAL_PATHSPECS=1 git -c core.quotePath=false diff-tree --cc -U0 --no-color --no-ext-diff --no-commit-id -r "$1" -- "$p" > "$work/diff" ||
+      fail_git diff-tree
+    if grep -q '^Binary files ' "$work/diff" || blob_binary "$1" "$p"; then
+      printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$2" >> "$rec"; continue
+    fi
+    awk -v id="${fid_of[$p]}" -v c="$2" '
+      /^@@@+ / {
+        k = 0; while (substr($0, k + 1, 1) == "@") k++; np = k - 1
+        # "@@@ -a,b -c,d +e,f @@@ text": the result range is field np + 2,
+        # just before the closing marker; trailing text is ignored.
+        split(substr($(np + 2), 2), a, ","); n = a[1] + 0
+        inhunk = 1; next }
+      /^diff / { inhunk = 0; next }
+      inhunk == 1 {
+        pre = substr($0, 1, np)
+        if (index(pre, "-") > 0) next
+        if (pre == sprintf("%" np "s", "") ) { n++; next }
+        all = 1; for (i = 1; i <= np; i++) if (substr(pre, i, 1) != "+") all = 0
+        if (all) printf "L\t%s\t%s\t%d\t%s\n", id, c, n, substr($0, np + 1)
+        n++ }' "$work/diff" >> "$rec"
+  done < "$work/names"
+}
+
+# Replacement refs would let a local object stand in for the one pushed.
+export GIT_NO_REPLACE_OBJECTS=1
+
+# object_lines <sha> <label>: a raw commit or tag object. Its author,
+# committer and tagger lines become identity records, scanned with only their
+# trailing <address> removed (an author's own address is part of every
+# commit). Every other line, other headers (an embedded mergetag message
+# among them) and the message, is scanned in full.
+object_lines() {
+  git cat-file -p "$1" > "$work/obj" 2>/dev/null || { echo "redaction-check: cannot read object" >&2; exit 2; }
+  local type; type="$(git cat-file -t "$1")" || { echo "redaction-check: cannot read object" >&2; exit 2; }
+  # The identity fields are the first author and committer of a commit, or
+  # the first tagger of a tag; any other header is scanned in full.
+  awk -v f="$2" -v t="$type" 'h == 0 && $0 == "" { h = 1; next }
+    { k = $1
+      ok = (t == "commit" && (k == "author" || k == "committer")) || (t == "tag" && k == "tagger")
+      id = (!h && ok && !(k in seen) && $0 ~ /^[a-z]+ .* <[^<>]*> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/)
+      if (!h) seen[k] = 1
+      printf "%s\t%s\t%d\t%s\n", (id ? "I" : "M"), f, NR, $0 }' "$work/obj" >> "$rec"
+}
+
 case "$mode" in
   files)
     [ "${#files[@]}" -gt 0 ] || usage
@@ -148,19 +235,32 @@ case "$mode" in
   stdin)
     cat > "$work/stdin"
     awk -v f="$label" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/stdin" >> "$rec" ;;
+  object)
+    object_lines "$base" "object:${base:0:12}" ;;
   diff)
     [ "${#paths[@]}" -gt 0 ] || paths=("${BOOKS[@]}")
-    git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "redaction-check: unknown base" >&2; exit 2; }
     git rev-parse -q --verify "$head^{commit}" >/dev/null || { echo "redaction-check: unknown head" >&2; exit 2; }
-    mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
+    if [ -n "$base" ]; then
+      git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "redaction-check: unknown base" >&2; exit 2; }
+      mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
+      range=("$mb..$head")
+    else
+      range=("$head")
+    fi
     empty_tree="$(git hash-object -t tree /dev/null)"
-    g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
-    git rev-list --reverse "$mb..$head" > "$work/revs" || fail_git rev-list
+    g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --no-textconv --diff-filter=d)
+    for p in "${published[@]}"; do
+      git rev-parse -q --verify "$p^{commit}" >/dev/null || { echo "redaction-check: --published is not a known commit" >&2; exit 2; }
+    done
+    git rev-list --reverse "${range[@]}" ${published[@]+--not "${published[@]}"} > "$work/revs" || fail_git rev-list
     while read -r sha; do
       c="${sha:0:12}"
       parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"
-      git log -1 --format=%B "$sha" > "$work/msg" || fail_git log
-      awk -v f="commit:$c" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/msg" >> "$rec"
+      object_lines "$sha" "commit:$c"
+      if git rev-parse -q --verify "$sha^2" >/dev/null 2>&1; then
+        merge_lines "$sha" "$c"
+        continue
+      fi
       # Changed paths, NUL-delimited so no name is quoted or split.
       "${g[@]}" --name-only -z "$parent" "$sha" -- "${paths[@]}" > "$work/names" || fail_git diff
       "${g[@]}" --numstat -z "$parent" "$sha" -- "${paths[@]}" > "$work/numstat" || fail_git diff
@@ -171,7 +271,7 @@ case "$mode" in
       done < "$work/numstat"
       while IFS= read -r -d '' p; do
         fid "$p"
-        if [ -n "${is_bin[$p]+x}" ]; then
+        if [ -n "${is_bin[$p]+x}" ] || blob_binary "$sha" "$p"; then
           printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$c" >> "$rec"; continue
         fi
         GIT_LITERAL_PATHSPECS=1 "${g[@]}" --unified=0 "$parent" "$sha" -- "$p" > "$work/diff" || fail_git diff
@@ -202,7 +302,7 @@ my @secret = (
   qr/(?i)\bauthorization:\s*bearer\s+[A-Za-z0-9._\-]{16,}/,
 );
 # key = value: 16+ chars for keys and tokens, 6+ for passwords.
-my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*(["\x27]?)([^\s"\x27,;]+)/;
+my $kv = qr/(?i)\b(api[_-]?key|apikey|secret|token|password|passwd|pwd|master[_-]?key|client[_-]?secret|access[_-]?key)\b["\x27]?\s*[:=]\s*(?:(["\x27])((?:\\.|(?!\2).)+)\2|()([^\s"\x27,;]+))/;
 sub placeholder { my $v = shift;
   return 1 if $v =~ /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/ || $v =~ /^\{\{.*\}\}$/ || $v =~ /^<[^>]*>$/;
   return 1 if $v =~ /^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD|PASS)$/;
@@ -215,7 +315,9 @@ sub scan {
   for my $re (@secret) { if ($t =~ $re) { $c{secret} = 1; last } }
   if (!$c{secret}) {
     while ($t =~ /$kv/g) {
-      my ($k, $q, $v) = ($1, $2, $3);
+      # A quoted value is taken whole, spaces and escaped quotes included, up to
+      # its closing quote.
+      my ($k, $q, $v) = ($1, $2 // "", defined $3 ? $3 : $5);
       next if !$q && $v =~ /^[A-Za-z_][A-Za-z0-9_.]*\(/;   # an unquoted call, not a value
       $v =~ s/\)+$// unless $q;
       my $min = $k =~ /pass|pwd/i ? 6 : 16;
@@ -279,6 +381,20 @@ while (my $rec = <STDIN>) {
     next;
   }
   my (undef, $w, $l, $t) = split /\t/, $rec, 4; $t //= "";
+  # Identity lines are scanned without their <address>: it is the authors
+  # own git identity, published with every commit they make.
+  # Only an address (local@domain) is removed; any other value is scanned.
+  if ($kind eq "I") {
+    # The address is exempt from the address-shaped checks (email, the
+    # denylist, hostnames ...) but never from secret and webhook checks,
+    # which run on the full field.
+    my $full = $t;
+    $t =~ s/<[A-Za-z0-9._%+-]+\@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+>( [0-9]+ [+-][0-9]{4})$/<>$1/;
+    my %c = map { $_ => 1 } scan($t);
+    $c{$_} = 1 for grep { $_ eq "secret" || $_ eq "webhook" } scan($full);
+    hit($w, $l, $_) for sort keys %c;
+    next;
+  }
   hit($w, $l, $_) for scan($t);
 }
 if ($n) { print "redaction-check: $n finding(s); nothing above may be published\n"; exit 1 }
