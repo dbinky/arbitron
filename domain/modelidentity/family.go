@@ -68,7 +68,7 @@ func labForName(id string) string {
 // rejects a vendor prefix that contradicts the id, and resolves opaque aliases
 // only through reviewedAliasVendors.
 func ClassifyFamily(routeProvider, model string) Family {
-	m := strings.ToLower(model)
+	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" || strings.HasPrefix(m, "(") || !strings.ContainsFunc(m, func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r)
 	}) {
