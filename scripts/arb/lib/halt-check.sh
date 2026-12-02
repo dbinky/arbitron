@@ -14,11 +14,13 @@
 #   hide a marker: the preamble forbids writing one at the start of a line,
 #   quoted or not, unless it is meant, so a quoted marker halts (a human looks)
 #   rather than a real one ever being missed. CRLF is accepted.
-#   reply is false when the node has no text reply (absent, or an object the
-#   engine parsed): nothing to read, so no halt; the gates still judge the
-#   commit.
+#   reply is false when the node has no text reply: absent, or an object the
+#   engine parsed. The engine parses a reply that begins with a fenced JSON
+#   block and DROPS any text after the closing fence, a GAP: line included,
+#   so that fails closed: halt, with one gap saying why. Doer prompts never
+#   ask for JSON.
 #
-# Needs jq 1.7.1+ (trim). Exit 2: bad input (nothing printed).
+# Uses no jq builtin newer than jq 1.6 (only tested on 1.8.1). Exit 2: bad input (nothing printed).
 set -eu
 die() { echo "halt-check: $*" >&2; exit 2; }
 FROM="" SEEN=""
@@ -42,13 +44,19 @@ printf '%s' "$IN" | jq -c --arg from "$FROM" '
   # No regular expressions on reply lines: a long run would exhaust the
   # backtracking limit and the workflow would get no verdict. Plain string
   # scans only.
+  # Strip spaces and tabs at both ends, in one linear scan each way.
+  def strip: explode as $e | ($e | length) as $n
+    | ([range(0; $n) | select($e[.] != 32 and $e[.] != 9)] | first // $n) as $a
+    | ([range($n - 1; $a - 1; -1) | select($e[.] != 32 and $e[.] != 9)] | first // ($a - 1)) as $b
+    | $e[$a:$b + 1] | implode;
   def marker: (if startswith("- ") then .[2:] else . end)
-    | if startswith("GAP:") then {k: "GAP", t: (.[4:] | trim)}
-      elif startswith("DECISION:") then {k: "DECISION", t: (.[9:] | trim)}
+    | if startswith("GAP:") then {k: "GAP", t: (.[4:] | strip)}
+      elif startswith("DECISION:") then {k: "DECISION", t: (.[9:] | strip)}
       else empty end;
   .[$from] as $n
   | if ($n | type) != "object" or ($n.response | type) != "string"
-    then {halt: false, gaps: [], decisions: [], reply: false}
+    then {halt: true, gaps: ["the doer node has no text reply to check for GAP: or DECISION: lines"],
+          decisions: [], reply: false}
     else
       [$n.response | split("\n")[] | rtrimstr("\r") | marker] as $m
       | {halt: (($m | length) > 0),

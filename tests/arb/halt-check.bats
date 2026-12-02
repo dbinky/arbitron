@@ -110,13 +110,23 @@ GAP: after a long fence-like line")"
   [ "$(j '.gaps[0]')" = crlf ]
 }
 
-@test "a node with no text reply does not halt, and says so" {
-  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"verdict":"x"}}' '{"workspace":"/w","fixer":"GAP: x"}'; do
+@test "a node with no text reply halts (fails closed), and says so" {
+  # The engine parses a reply that begins with a fenced JSON block and drops
+  # any text after the closing fence, a GAP: line included.
+  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"status":"partial"}}' '{"workspace":"/w","fixer":"GAP: x"}' '{"workspace":"/w","fixer":{"response":7}}'; do
     hc "$s"
     [ "$status" -eq 0 ]
-    [ "$(j .halt)" = false ]
+    [ "$(j .halt)" = true ] || { echo "no halt for: $s"; return 1; }
     [ "$(j .reply)" = false ]
+    [ "$(j '.gaps | tojson')" = '["the doer node has no text reply to check for GAP: or DECISION: lines"]' ]
   done
+}
+
+@test "marker text is trimmed of spaces and tabs at both ends only" {
+  hc "$(reply "$(printf 'GAP: \t a  b \t ')")"
+  [ "$(j '.gaps[0]')" = "a  b" ]
+  hc "$(reply 'DECISION:x')"
+  [ "$(j '.decisions[0]')" = x ]
 }
 
 @test "bad input: exit 2, nothing printed" {
