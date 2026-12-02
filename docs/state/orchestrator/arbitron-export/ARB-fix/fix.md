@@ -23,9 +23,8 @@ Change the code so the root test(s) pass, through the real `entry_point`, with t
 
 ## Feedback from the previous pass (empty on the first pass)
 
-Gate failures: {{gates.failed}}
-New failing tests: {{gates.new_failures}}
-Test files you changed (not allowed): {{kept-check.touched}}
+{{feedback}}
+
 Review must-fix items: {{must_fix}}
 
-Address every item listed. A review must-fix item is mandatory unless it would require changing a test file; in that case write a line starting `BLOCKED:` explaining why.
+Address every item listed. A review must-fix item is mandatory unless it would require changing a test file; in that case write a line starting `DECISION:` explaining why and what you recommend; it halts the run for a human.
