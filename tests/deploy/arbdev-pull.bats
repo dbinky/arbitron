@@ -606,3 +606,37 @@ refused() {
   [ "$status" -eq 0 ]
   [ ! -e "$ARB_DEV_ROOT/$t0" ]
 }
+
+@test "upgrade from a legacy install: a failed reload keeps the legacy path on the old tooling" {
+  timer_env
+  u="$ARB_DEV_SYSTEMD_DIR"; mkdir -p "$u" "$ARB_DEV_ROOT/tooling"
+  printf '#!/bin/bash\necho legacy\n' > "$ARB_DEV_ROOT/tooling/arbdev.sh"; chmod +x "$ARB_DEV_ROOT/tooling/arbdev.sh"
+  echo "legacy: true" > "$ARB_DEV_ROOT/tooling/compose.yaml"
+  printf '[Service]\nExecStart="%s/tooling/arbdev.sh" pull\n' "$ARB_DEV_ROOT" > "$u/arbitron-dev-pull.service"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n[ "$1" = daemon-reload ] && exit 1\nexit 0\n' > "$STUB_DIR/systemctl"
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  ! grep -q '/tooling/arbdev.sh"' "$u/arbitron-dev-pull.service"        # the replacement unit was published
+  [ "$("$ARB_DEV_ROOT/tooling/arbdev.sh")" = legacy ]                   # legacy path still runs the old script
+  grep -qx "legacy: true" "$ARB_DEV_ROOT/tooling/compose.yaml"
+}
+
+@test "install-timer never prunes a generation without an in-use marker (pre-lock installs)" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  mkdir -p "$ARB_DEV_ROOT/tooling.d/old-prelock"
+  echo x > "$ARB_DEV_ROOT/tooling.d/old-prelock/compose.yaml"
+  run "$SCRIPT" install-timer
+  [ "$status" -eq 0 ]
+  [ -f "$ARB_DEV_ROOT/tooling.d/old-prelock/compose.yaml" ]
+}
+
+@test "an invocation from a generation pruned under it refuses instead of running half-gone tooling" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  g="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
+  rm "$g/compose.yaml"
+  run "$g/arbdev.sh" status
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"replaced"* ]]
+}

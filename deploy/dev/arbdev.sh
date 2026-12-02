@@ -58,7 +58,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # holds a shared lock on it for its whole life (including time spent waiting
 # for the arbdev lock), and install-timer prunes a generation only when it
 # can take that lock exclusively.
-if [ -f "$SCRIPT_DIR/.inuse" ]; then exec 8<"$SCRIPT_DIR/.inuse"; flock -s 8; fi
+# After the shared lock is held, the generation must still be the one we
+# opened (same .inuse inode, compose.yaml present): a prune that won the race
+# between open and lock leaves an unlinked marker, and we stop rather than
+# run half-gone tooling. The next timer tick runs the current generation.
+if [ -f "$SCRIPT_DIR/.inuse" ]; then
+  exec 8<"$SCRIPT_DIR/.inuse"; flock -s 8
+  if [ ! -f "$SCRIPT_DIR/compose.yaml" ] ||
+     [ "$(stat -L -c %i /proc/self/fd/8)" != "$(stat -c %i "$SCRIPT_DIR/.inuse" 2>/dev/null)" ]; then
+    echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75
+  fi
+fi
 REPO="${ARB_DEV_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 ROOT="${ARB_DEV_ROOT:-$HOME/.arbitron-dev}"
 DOCKER="${ARB_DEV_DOCKER:-docker}"
@@ -533,7 +543,7 @@ cmd_install_timer() {
   $SYSTEMCTL daemon-reload || die "daemon-reload failed; the tooling link still names the previous generation"
   $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer ||
     die "enabling the timers failed; the tooling link still names the previous generation"
-  if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; : > "$ROOT/tooling.d/legacy-$stamp/.inuse"; fi
+  if [ -d "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then mv "$ROOT/tooling" "$ROOT/tooling.d/legacy-$stamp"; fi
   ln -sfn "tooling.d/$stamp" "$ROOT/.tooling.tmp"
   mv -T "$ROOT/.tooling.tmp" "$ROOT/tooling"
   # Prune older generations nobody is using; one still in use stays for the
@@ -543,7 +553,9 @@ cmd_install_timer() {
     if [ -f "$name/.inuse" ]; then
       ( flock -n -x 7 && rm -rf "$name" ) 7<"$name/.inuse" || true
     else
-      rm -rf "$name"
+      # A generation from before in-use markers cannot prove it is idle:
+      # keep it, and say so.
+      echo "arbdev: keeping $(basename "$name") (no in-use marker; remove it by hand once idle)" >&2
     fi
   done
   echo "arbdev: timers installed (tooling in $new)"
