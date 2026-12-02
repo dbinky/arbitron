@@ -3,9 +3,9 @@
 # being pushed, so nothing private reaches the public remote even for a
 # moment. Install with: git config core.hooksPath scripts/ops/hooks
 #
-# For a new remote branch the range starts at its merge-base with
-# origin/main; for an update, at what the remote already has. A missing
-# origin/main fails closed. Deletions pass.
+# For an update the range starts at what the remote already has; for a new
+# remote branch it is the pushed history minus every commit the destination
+# reports it has (git ls-remote). Deletions pass.
 set -euo pipefail
 CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/redaction-check.sh"
 ZERO=0000000000000000000000000000000000000000
@@ -22,14 +22,14 @@ if tips="$(git ls-remote --heads --tags "${2:-$1}" 2>/dev/null)"; then
 fi
 while read -r _lref lsha _rref rsha; do
   [ "$lsha" = "$ZERO" ] && continue
-  if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
-    if ! base="$(git merge-base "$lsha" refs/remotes/origin/main 2>/dev/null)"; then
-      echo "pre-push: no merge-base with origin/main; fetch first" >&2; rc=1; continue
-    fi
+  if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    # An update: the destination has rsha, so start there.
+    "$CHECK" --require-denylist "${pub[@]}" --diff "$rsha" --head "$lsha" || rc=1
   else
-    base="$rsha"
+    # A new ref (or an old tip we lack): no local ref is trusted as a base;
+    # walk the pushed history minus what the destination reported it has.
+    "$CHECK" --require-denylist "${pub[@]}" --history --head "$lsha" || rc=1
   fi
-  "$CHECK" --require-denylist "${pub[@]}" --diff "$base" --head "$lsha" || rc=1
 done
 [ "$rc" = 0 ] || echo "pre-push: refused by the redaction check (fix the books, then push)" >&2
 exit "$rc"

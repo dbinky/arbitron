@@ -22,7 +22,12 @@
 #                        then ~/.arbitron/redaction-denylist. The list never
 #                        lives in this repo: it is what the repo must not say.
 #   --require-denylist   exit 2 when no denylist is found (CI uses this)
-#   --published <sha>    with --diff, repeatable: skip commits reachable from
+#   --history            instead of --diff: scan every commit reachable from
+#                        --head except those reachable from a --published
+#                        commit. For a ref whose destination base cannot be
+#                        trusted (a new branch); with no --published it
+#                        scans the whole history.
+#   --published <sha>    with --diff or --history, repeatable: skip commits reachable from
 #                        this commit, which the caller has verified is on
 #                        the public destination already (the pre-push hook
 #                        passes the branch tips `git ls-remote` reports). A
@@ -69,6 +74,7 @@ while [ $# -gt 0 ]; do
     --require-denylist) require=1; shift ;;
     --published) [ -n "${2:-}" ] || usage; published+=("$2"); shift 2 ;;
     --diff) mode="diff"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
+    --history) mode="diff"; base=""; shift ;;
     --head) head="${2:-}"; [ -n "$head" ] || usage; shift 2 ;;
     --) shift; paths=("$@"); set -- ;;
     --files) mode="files"; shift; files=("$@"); set -- ;;
@@ -193,15 +199,20 @@ case "$mode" in
     awk -v f="$label" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/stdin" >> "$rec" ;;
   diff)
     [ "${#paths[@]}" -gt 0 ] || paths=("${BOOKS[@]}")
-    git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "redaction-check: unknown base" >&2; exit 2; }
     git rev-parse -q --verify "$head^{commit}" >/dev/null || { echo "redaction-check: unknown head" >&2; exit 2; }
-    mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
+    if [ -n "$base" ]; then
+      git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "redaction-check: unknown base" >&2; exit 2; }
+      mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
+      range=("$mb..$head")
+    else
+      range=("$head")
+    fi
     empty_tree="$(git hash-object -t tree /dev/null)"
     g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
     for p in "${published[@]}"; do
       git rev-parse -q --verify "$p^{commit}" >/dev/null || { echo "redaction-check: --published is not a known commit" >&2; exit 2; }
     done
-    git rev-list --reverse "$mb..$head" ${published[@]+--not "${published[@]}"} > "$work/revs" || fail_git rev-list
+    git rev-list --reverse "${range[@]}" ${published[@]+--not "${published[@]}"} > "$work/revs" || fail_git rev-list
     while read -r sha; do
       c="${sha:0:12}"
       parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"

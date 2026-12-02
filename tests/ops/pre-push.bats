@@ -68,10 +68,15 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   [ "$status" -ne 0 ]
 }
 
-@test "no origin/main means fail closed" {
-  git update-ref -d refs/remotes/origin/main
-  echo "x" >> docs/state/STATUS.md; commit x
-  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+@test "a new branch built on an unpublished local origin/main commit is scanned for it" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git push -q "$BATS_TEST_TMPDIR/pub.git" main
+  git checkout -q main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, only local"
+  git update-ref refs/remotes/origin/main main        # local tracking ref, never pushed
+  git checkout -q -b fresh main
+  echo fine >> docs/state/STATUS.md; commit ok
+  run bash -c "echo 'refs/heads/fresh $(git rev-parse HEAD) refs/heads/fresh $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
   [ "$status" -ne 0 ]
 }
 

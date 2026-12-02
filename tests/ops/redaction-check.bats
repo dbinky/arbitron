@@ -495,3 +495,16 @@ ary.bin"
   [ "$status" -eq 1 ]
   [[ "$output" == *"X.md@"*":2: ip"* ]]
 }
+
+@test "--history scans every commit reachable from head, minus --published" {
+  git_repo
+  git -C "$R" commit -q --allow-empty -m "AcmeSecretProj in old history"
+  git -C "$R" commit -q --allow-empty -m "clean"
+  cd "$R"
+  run "$SCRIPT" --history --head feat
+  [ "$status" -eq 1 ]
+  run "$SCRIPT" --history --published "$(git rev-parse feat~0)" --head feat
+  [ "$status" -eq 0 ]
+  run "$SCRIPT" --history --published "$(git rev-parse feat~2)" --head feat
+  [ "$status" -eq 1 ]
+}
