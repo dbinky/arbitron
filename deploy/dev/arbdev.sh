@@ -58,23 +58,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # holds a shared lock on it for its whole life (including time spent waiting
 # for the arbdev lock), and install-timer prunes a generation only when it
 # can take that lock exclusively.
-# After the shared lock is held, the generation must still be the one we
-# opened (same .inuse inode, compose.yaml present): a prune that won the race
-# between open and lock leaves an unlinked marker, and we stop rather than
-# run half-gone tooling. The next timer tick runs the current generation.
-# A copy running from inside a tooling generation must hold its marker; a
-# missing marker means the generation is being pruned, so fail closed.
-case "$(cd "$SCRIPT_DIR" && pwd -P)" in
+# A copy running from inside a tooling generation (tooling.d/<stamp>) must
+# open and share-lock its .inuse marker, then confirm the generation is still
+# the one it opened (same marker inode, compose.yaml present). Any failure
+# means a prune is removing it: stop; the next timer tick runs the current
+# generation. Copies outside tooling.d (a checkout) take no marker.
+gen_gone() { echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75; }
+case "$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P)" in
+  "") gen_gone ;;
   */tooling.d/*)
-    [ -f "$SCRIPT_DIR/.inuse" ] || { echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75; } ;;
+    { exec 8<"$SCRIPT_DIR/.inuse"; } 2>/dev/null || gen_gone
+    flock -s 8 || gen_gone
+    [ -f "$SCRIPT_DIR/compose.yaml" ] || gen_gone
+    [ "$(stat -L -c %i /proc/self/fd/8)" = "$(stat -c %i "$SCRIPT_DIR/.inuse" 2>/dev/null)" ] || gen_gone ;;
 esac
-if [ -f "$SCRIPT_DIR/.inuse" ]; then
-  exec 8<"$SCRIPT_DIR/.inuse"; flock -s 8
-  if [ ! -f "$SCRIPT_DIR/compose.yaml" ] ||
-     [ "$(stat -L -c %i /proc/self/fd/8)" != "$(stat -c %i "$SCRIPT_DIR/.inuse" 2>/dev/null)" ]; then
-    echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75
-  fi
-fi
 REPO="${ARB_DEV_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 ROOT="${ARB_DEV_ROOT:-$HOME/.arbitron-dev}"
 DOCKER="${ARB_DEV_DOCKER:-docker}"
