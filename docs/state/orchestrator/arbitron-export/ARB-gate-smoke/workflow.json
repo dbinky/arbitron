@@ -1,0 +1,112 @@
+{
+  "id": "389ac6a4-6c73-4507-9f7d-ff5befe3e92d",
+  "name": "ARB-gate-smoke",
+  "description": "Run gates.sh (check mode, --only build,go-tests by default) on a fresh arb/\u003cslug\u003e cut from the target and report the summary: proves the gate container, the baseline lookup, the test semaphore and the evidence summary (ARB design §6, §13 step 5). The semaphore limit is 2 (sized 2026-12-02 from 1/2/4 concurrent runs; see the decision record).",
+  "author": "arb-orchestrator",
+  "defaultErrorBehavior": {},
+  "inputs": [
+    {
+      "name": "repo_url",
+      "type": "string",
+      "description": "clone URL",
+      "default": "https://github.com/dbinky/arbitron.git",
+      "required": true
+    },
+    {
+      "name": "target",
+      "type": "string",
+      "description": "branch the work branch is cut from",
+      "default": "main",
+      "required": true
+    },
+    {
+      "name": "slug",
+      "type": "string",
+      "description": "work branch label (arb/\u003cslug\u003e, local only)",
+      "default": "gate-smoke",
+      "required": true
+    },
+    {
+      "name": "only",
+      "type": "string",
+      "description": "comma-separated gates to run",
+      "default": "build,go-tests",
+      "required": true
+    },
+    {
+      "name": "gomodcache",
+      "type": "string",
+      "description": "absolute host Go module cache, mounted read-only into the gate container",
+      "required": true
+    }
+  ],
+  "nodes": [
+    {
+      "id": "init",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/init.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 600
+      },
+      "label": "Clone and cut the work branch",
+      "description": "",
+      "errorBehavior": {},
+      "entrypoint": true
+    },
+    {
+      "id": "gates",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--only",
+          "{{only}}"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "Gates (gate container)",
+      "description": "",
+      "errorBehavior": {}
+    }
+  ],
+  "edges": [
+    {
+      "source": "init",
+      "target": "gates"
+    }
+  ],
+  "presentation": {
+    "revision": "01a235fb-f3bf-7661-ad9c-7fde85070f54",
+    "savedAt": "2026-12-02T09:00:34.11141842Z",
+    "reason": "update",
+    "scope": "private",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "name": "ARB-gate-smoke",
+    "retained": {
+      "source": "layout",
+      "fromRevision": "01a23591-0c1b-76a2-b88b-31bcc75b85dd",
+      "fromGeneration": 1,
+      "positions": {
+        "gates": {
+          "x": 61,
+          "y": 148
+        },
+        "init": {
+          "x": 40,
+          "y": 40
+        }
+      }
+    }
+  }
+}
