@@ -19,11 +19,16 @@ test/canary/run.sh --base-url http://127.0.0.1:9090 [--out result.json]
 | `--out FILE` | Write the JSON summary here instead of stdout. Progress goes to stderr. |
 | `--timeout SECS` | Per-wait limit (lock, terminal state, node reached, health after restart). Default 300. |
 | `--lock-file PATH` | Lock that serializes canary runs. Default `$CANARY_LOCK_FILE`, else `${TMPDIR:-/tmp}/arbitron-canary.lock`. |
+| `--namespace NS` | Install and run every workflow as `ARB-canary-<name>-NS` (child references renamed too), so separate callers do not share workflows. Lower-case letters, digits and dashes. |
 
 Environment: `CANARY_POLL_INTERVAL` (default 2s), `CANARY_SETTLE_SECONDS`
-(default 8s: the wait before an audit step is released, so a duplicated or
-orphaned step has time to write), `CANARY_HOLD_SECONDS` (default 5s: how
-long a paused run must stay put at a node boundary), `CANARY_LOCK_FILE`.
+(default 8s: the wait before the pause runs' audit step is released, so a
+duplicated step has time to write), `CANARY_RESTART_SETTLE_SECONDS` (default
+30s: the same for the restart run, where an orphaned pre-restart step may
+write late), `CANARY_HOLD_SECONDS` (default 5s: how long a paused run must
+stay put at a node boundary), `CANARY_ARRIVE_SECONDS` (default 2s: grace
+between seeing a gated step start and pausing it), `CANARY_LOCK_FILE`, and
+`CANARY_WORKFLOWS_DIR` (definitions folder; for tests).
 
 Exit status is 0 only when every scenario that ran passed and the summary
 was written; 2 is a usage error. Skipped scenarios do not fail the run.
@@ -48,9 +53,15 @@ fails.
   are serialized by the lock file (on the machine running the canary). Do
   not run the restart scenario there: startup crash recovery fails every run
   that was running, including other people's pipelines. The runner refuses
-  the restart unless `GET /instances?state=running` shows only its own run,
-  but that is a last check, not a licence.
+  the restart unless `GET /instances?state=running&includeDismissed=true`
+  lists exactly one entry, its own run, but that is a last check, not a
+  licence.
 - **Never prod.**
+
+**One host per server.** The lock only serializes runs on the machine that
+holds it. Against a given server, canaries run from one host (for the dev
+server: its scheduled canary timer). A second caller that must run against
+the same server uses `--namespace` so its workflows and gates are separate.
 
 ## What it does
 
@@ -63,7 +74,10 @@ requires `POST /workflows/{name}/validate` to report `valid: true`. Then it
 triggers the run, drives it, and checks the variables and
 `GET /instances/{id}/trace`.
 
-Before every pause, resume or retry the runner checks that the instance id
+Every manifest's `name` is checked against the allowlist (`ARB-canary-*`,
+the exact namespaced name expected) before it is sent, and spawned child
+workflows must be `ARB-canary-*` too. Before every pause, resume or retry
+the runner checks that the instance id
 is a UUID and that `GET /instances/{id}` returns that same id running the
 expected `ARB-canary-*` workflow. It never deletes anything and never
 restarts a server unless given `--restart-cmd`.
@@ -79,9 +93,18 @@ workflow folder; they are a few bytes each.
 | `nodes` | `ARB-canary-nodes` | script → transform → conditional → `parallel_group` (two branch tasks, `results` gather). Run once per branch (`path=left`, `path=right`): the right branch runs and the other does not, the script's output reaches the transform, both task results come back through `{{fan.byKey.<key>.result...}}`. |
 | `loop` | `ARB-canary-loop` | Back-edge loop: a script increments a counter, a conditional exits at 3. The body runs exactly 3 times and the workspace ledger has 3 lines. |
 | `spawn` | `ARB-canary-spawn`, `ARB-canary-spawn-child` | `spawn_workflow` in both modes with fully mapped `inputs` and no `model_profile`. The two children must be distinct UUIDs running `ARB-canary-spawn-child`. The awaited child's result is read through `{{spawn-wait.childOutput...}}`; both `inputSources` objects must equal `{"factor":"mapped","gate":"mapped","topic":"mapped"}` (so no LLM prepared inputs). The fire-and-forget child is gated: it must still be running when the parent has completed, then completes once released. |
-| `pause` | `ARB-canary-pause` | Two runs of `begin → slow (gated) → after → audit (gated) → finish`. **Hold:** pause while `slow` is blocked, confirm `paused`, release `slow`, wait for it to succeed, then for the hold window confirm the run is still `paused` and `after` has not run (trace read after each state check), then resume. **Early resume:** pause, confirm `paused`, resume, confirm not paused, and only then release `slow`. In both runs `audit` is released after the settle time and must read the ledger `begin,slow,after,audit`; every node appears once in the trace. |
+| `pause` | `ARB-canary-pause` | Two runs of `begin → slow (gated) → after → audit (gated) → finish`. Before each pause the runner waits for `begin` to succeed and the run to sit at `slow` for the arrive grace; afterwards `slow`'s own `arrived_at` (the server-clock second its script started) must be earlier than the paused instance's `updatedAt`, proving the pause caught the step mid-run. **Hold:** pause while `slow` is blocked, confirm `paused`, release `slow`, wait for it to succeed, then for the hold window confirm the run is still `paused` and `after` has not run (trace read after each state check), then resume. **Early resume:** pause, confirm `paused`, resume, confirm not paused, and only then release `slow`. In both runs `audit` is released after the settle time and must read the ledger `begin,slow,after,audit`; every node appears once in the trace. |
 | `llm` (opt-in) | `ARB-canary-llm` | One `llm_call` on the given profile. Plain-text replies are stored as `{"response": "..."}`; the response must contain the token `CANARY-ACK-4729` the prompt asks for. The committed manifest holds the placeholder `CANARY_PROFILE`; the runner substitutes the alias before installing. |
-| `restart` (opt-in) | `ARB-canary-restart` | Same gated shape as `pause`. With `slow` blocked, the runner refuses unless its run is the only running instance, runs `--restart-cmd`, and waits for `/api/v1/health`. Startup crash recovery marks running runs `failed` at their current node: the run must be `failed` with `failedNodeId` `slow`. The runner retries it, releases `slow` only after the retry (so its single success is the retried attempt), releases `audit` after the settle time, and requires the ledger `begin,slow,after,audit` (an orphaned pre-restart step would add an entry). |
+| `restart` (opt-in) | `ARB-canary-restart` | Same gated shape as `pause`. With `slow` blocked, the runner refuses unless its run is the only running instance, runs `--restart-cmd` (with the canary lock's descriptor closed), and checks the restart protocol below, then waits for `/api/v1/health`. Startup crash recovery marks running runs `failed` at their current node: the run must be `failed` with `failedNodeId` `slow`. The runner retries it, releases `slow` only after the retry (so its single success is the retried attempt), releases `audit` after the restart settle time (30s), and requires the ledger `begin,slow,after,audit` (an orphaned pre-restart step would add an entry). |
+
+**Restart protocol.** The server exposes no process identity, so the
+restart command must prove the restart: it prints `ARB_CANARY_OLD_PID=<pid>`
+(the server before) and `ARB_CANARY_NEW_PID=<pid>` (the server after) on
+stdout. The runner requires two different pids, the old one gone and the
+new one alive (`kill -0`), and the health endpoint answering. It must
+therefore run in the same pid namespace as the server, as a scratch-server
+harness does. Its stdout goes to a file, so a server it backgrounds does
+not hold the runner.
 
 Workflow scripts are POSIX `sh`, take the instance workspace as an argument,
 and write only inside it.
@@ -93,6 +116,7 @@ and write only inside it.
   "server": "http://127.0.0.1:9090",
   "build": null,
   "started_at": "2026-12-01T00:00:00Z",
+  "namespace": null,
   "scenarios": [
     {"name": "ARB-canary-loop", "status": "pass", "instance_id": "…", "duration_s": 2, "detail": ""}
   ],

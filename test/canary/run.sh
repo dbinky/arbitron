@@ -8,7 +8,7 @@
 # Usage:
 #   test/canary/run.sh --base-url URL [--only NAME] [--with-llm PROFILE]
 #                      [--restart-cmd CMD --isolated-server] [--out FILE]
-#                      [--timeout SECS] [--lock-file PATH]
+#                      [--timeout SECS] [--lock-file PATH] [--namespace NS]
 #
 # Exit status: 0 when every scenario that ran passed and the summary was
 # written, 1 otherwise, 2 on a usage error. Needs bash, curl, jq and flock.
@@ -19,17 +19,23 @@
 # 2), CANARY_SETTLE_SECONDS (wait before releasing an audit step, so a
 # duplicated or orphaned step has time to write, default 8),
 # CANARY_HOLD_SECONDS (how long a paused run must stay put, default 5),
-# CANARY_LOCK_FILE (default ${TMPDIR:-/tmp}/arbitron-canary.lock).
+# CANARY_ARRIVE_SECONDS (grace between seeing a gated step start and
+# pausing it, default 2), CANARY_RESTART_SETTLE_SECONDS (settle before the
+# restart audit, default 30), CANARY_LOCK_FILE (default
+# ${TMPDIR:-/tmp}/arbitron-canary.lock), CANARY_WORKFLOWS_DIR (workflow
+# definitions, default test/canary/workflows; for tests).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WF_DIR="$HERE/workflows"
+WF_DIR="${CANARY_WORKFLOWS_DIR:-$HERE/workflows}"
 SCENARIOS=(nodes loop spawn pause llm restart)
 LLM_TOKEN="CANARY-ACK-4729"
 
 POLL="${CANARY_POLL_INTERVAL:-2}"
 SETTLE="${CANARY_SETTLE_SECONDS:-8}"
 HOLD="${CANARY_HOLD_SECONDS:-5}"
+ARRIVE="${CANARY_ARRIVE_SECONDS:-2}"
+RESTART_SETTLE="${CANARY_RESTART_SETTLE_SECONDS:-30}"
 LOCK_FILE="${CANARY_LOCK_FILE:-${TMPDIR:-/tmp}/arbitron-canary.lock}"
 
 usage() {
@@ -40,7 +46,7 @@ usage() {
 
 log() { echo "[canary] $*" >&2; }
 
-BASE_URL="" ONLY="" LLM_PROFILE="" RESTART_CMD="" OUT="" TIMEOUT=300 ISOLATED=0
+BASE_URL="" ONLY="" LLM_PROFILE="" RESTART_CMD="" OUT="" TIMEOUT=300 ISOLATED=0 NS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-url) BASE_URL="${2:-}"; shift 2 || usage ;;
@@ -51,12 +57,16 @@ while [ $# -gt 0 ]; do
     --out) OUT="${2:-}"; shift 2 || usage ;;
     --timeout) TIMEOUT="${2:-}"; shift 2 || usage ;;
     --lock-file) LOCK_FILE="${2:-}"; shift 2 || usage ;;
+    --namespace) NS="${2:-}"; shift 2 || usage ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
 done
 [ -n "$BASE_URL" ] || { echo "--base-url is required" >&2; usage; }
 case "$TIMEOUT" in ''|*[!0-9]*) echo "--timeout must be whole seconds" >&2; usage ;; esac
+if [ -n "$NS" ] && ! [[ "$NS" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]]; then
+  echo "--namespace must be lower-case letters, digits and dashes (max 31)" >&2; usage
+fi
 if [ -n "$RESTART_CMD" ] && [ "$ISOLATED" != 1 ]; then
   echo "--restart-cmd needs --isolated-server: restarting fails EVERY running run on the server," >&2
   echo "so only use it against a server dedicated to canaries" >&2
@@ -122,17 +132,38 @@ expect() {
   [ "$got" = "$3" ] || fail "$4: expected '$3', got '${got:0:120}'"
 }
 
+# --------------------------------------------------------------- names ---
+
+# wfname BASE: the installed name of a bundled workflow, with the namespace.
+wfname() { echo "$1${NS:+-$NS}"; }
+
+# allowed NAME: the only names this runner may create, update or trigger.
+allowed() { [[ "$1" =~ ^ARB-canary-[A-Za-z0-9-]+$ ]]; }
+
 # ------------------------------------------------------------- install ---
 
-# install NAME [PROFILE]: create or update the workflow, upload its files,
-# validate it. Returns 1 (with a failure recorded) on any problem.
+# install BASE [PROFILE]: create or update the bundled workflow BASE under
+# its namespaced name, upload its files, validate it. Returns 1 (with a
+# failure recorded) on any problem.
 install() {
-  local name="$1" profile="${2:-}" dir="$WF_DIR/$1" manifest f rel got
-  manifest="$dir/workflow.json"
-  if [ -n "$profile" ]; then
-    manifest="$TMP/$name.workflow.json"
-    jq --arg p "$profile" '(.nodes[] | select(.type == "llm_call") | .config.model_profile) = $p' \
-      "$dir/workflow.json" > "$manifest" || { fail "install $name: cannot set the profile"; return 1; }
+  local base="$1" profile="${2:-}" dir="$WF_DIR/$1" name manifest f rel got
+  name="$(wfname "$base")"
+  manifest="$TMP/$name.workflow.json"
+  # Namespace the workflow and every ARB-canary-* child it spawns; set the
+  # llm profile when given.
+  jq --arg ns "${NS:+-$NS}" --arg p "$profile" '
+    .name += $ns
+    | (.nodes[] | select(.type == "spawn_workflow" and (.config.childWorkflow // "" | startswith("ARB-canary-")))
+       | .config.childWorkflow) += $ns
+    | if $p != "" then (.nodes[] | select(.type == "llm_call") | .config.model_profile) = $p else . end
+  ' "$dir/workflow.json" > "$manifest" 2>/dev/null || { fail "install $name: unreadable manifest"; return 1; }
+  got="$(jq -r '.name' "$manifest")"
+  if [ "$got" != "$name" ] || ! allowed "$got"; then
+    fail "install $name: manifest names '$got', not the allowlisted $name; not sending it"; return 1
+  fi
+  if jq -e '[.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow] | any(startswith("ARB-canary-") | not)' \
+    "$manifest" >/dev/null; then
+    fail "install $name: spawns a workflow outside ARB-canary-*; not sending it"; return 1
   fi
   api GET "/workflows/$name"
   case "$CODE" in
@@ -197,6 +228,7 @@ release_pending() {
 ID=""
 trigger() {
   ID=""
+  allowed "$1" || { fail "refusing to trigger '$1': not an ARB-canary-* workflow"; return 1; }
   printf '{"variables":%s}' "$2" > "$TMP/trigger.json"
   api POST "/workflows/$1/trigger" "$TMP/trigger.json"
   if [ "$CODE" != 201 ] && [ "$CODE" != 202 ]; then
@@ -306,12 +338,12 @@ expect_each_once() {
   done
 }
 
-# finish_audited ID WORKFLOW AUDIT_TOKEN LABEL: wait at the gated audit step,
+# finish_audited ID WORKFLOW AUDIT_TOKEN LABEL [SETTLE]: wait at the gated audit step,
 # give any duplicated or orphaned step time to write, release the audit,
 # then require completion and a ledger with each step exactly once.
 finish_audited() {
   wait_at_node "$1" audit || return 1
-  sleep "$SETTLE"
+  sleep "${5:-$SETTLE}"
   release "$2" "$3" || return 1
   wait_terminal "$1" || return 1
   expect_completed "$1" || return 1
@@ -324,10 +356,11 @@ finish_audited() {
 
 scenario_nodes() {
   install ARB-canary-nodes || return
-  local path other id ids=()
+  local path other id ids=() wf
+  wf="$(wfname ARB-canary-nodes)"
   for path in left right; do
     other=right; [ "$path" = right ] && other=left
-    trigger ARB-canary-nodes "{\"path\":\"$path\"}" || continue; id="$ID"
+    trigger "$wf" "{\"path\":\"$path\"}" || continue; id="$ID"
     ids+=("$path=$id")
     [ -n "$CUR_ID" ] || CUR_ID="$id"
     wait_terminal "$id" || continue
@@ -347,7 +380,7 @@ scenario_nodes() {
 scenario_loop() {
   install ARB-canary-loop || return
   local id
-  trigger ARB-canary-loop '{"max_passes":3}' || return; id="$ID"
+  trigger "$(wfname ARB-canary-loop)" '{"max_passes":3}' || return; id="$ID"
   CUR_ID="$id"
   wait_terminal "$id" || return
   expect_completed "$id" || return
@@ -363,7 +396,7 @@ scenario_loop() {
 
 # child_check ID LABEL: the child is the expected workflow; leaves it fetched.
 child_check() {
-  guard "$1" ARB-canary-spawn-child || return 1
+  guard "$1" "$(wfname ARB-canary-spawn-child)" || return 1
 }
 
 scenario_spawn() {
@@ -371,8 +404,8 @@ scenario_spawn() {
   install ARB-canary-spawn || return
   local id ff awaited st tok want='{"factor":"mapped","gate":"mapped","topic":"mapped"}'
   tok="$(new_token)"
-  trigger ARB-canary-spawn "{\"topic\":\"canary\",\"ff_gate\":\"$tok\"}" || return; id="$ID"
-  PENDING+=("ARB-canary-spawn-child $tok")
+  trigger "$(wfname ARB-canary-spawn)" "{\"topic\":\"canary\",\"ff_gate\":\"$tok\"}" || return; id="$ID"
+  PENDING+=("$(wfname ARB-canary-spawn-child) $tok")
   CUR_ID="$id"
   wait_terminal "$id" || return
   expect_completed "$id" || return
@@ -402,7 +435,7 @@ scenario_spawn() {
   esac
   child_check "$awaited" || return
   expect_completed "awaited child $awaited" || return
-  release ARB-canary-spawn-child "$tok" || return
+  release "$(wfname ARB-canary-spawn-child)" "$tok" || return
   wait_terminal "$ff" || return
   expect_completed "fire_and_forget child $ff" || return
   expect "$TMP/inst.json" '.variables.answer' child-saw-ff-canary "fire_and_forget child answer"
@@ -417,17 +450,55 @@ start_gated() {
   PENDING+=("$1 $GATE" "$1 $AUDIT")
 }
 
+# wait_arrived ID: the run has finished begin and is at the gated slow step;
+# give the step ARRIVE seconds to start its script, then confirm it is
+# still there. The step blocks on its gate, so it cannot finish on its own.
+wait_arrived() {
+  local deadline=$(( $(date +%s) + TIMEOUT ))
+  while :; do
+    wait_at_node "$1" slow || return 1
+    trace "$1" || return 1
+    [ "$(jq '[.[] | select(.nodeId == "begin" and .status == "succeeded")] | length' "$TMP/trace.json")" = 1 ] && break
+    if [ "$(date +%s)" -ge "$deadline" ]; then fail "$1: begin never finished"; return 1; fi
+    sleep "$POLL"
+  done
+  sleep "$ARRIVE"
+  wait_at_node "$1" slow
+}
+
+# pause_now ID WORKFLOW: pause, confirm paused, record the server's pause
+# time (updatedAt of the paused instance) in PAUSED_AT.
+PAUSED_AT=""
+pause_now() {
+  act "$1" "$2" pause || return 1
+  if ! fetch "$1" || [ "$(state_of)" != paused ]; then fail "$1 not paused after pause"; return 1; fi
+  PAUSED_AT="$(jq -r '.updatedAt | fromdateiso8601' "$TMP/inst.json" 2>/dev/null)"
+  [[ "$PAUSED_AT" =~ ^[0-9]+$ ]] || { fail "$1: no readable updatedAt after pause"; return 1; }
+}
+
+# expect_arrived_before LABEL PAUSED_AT: the completed run's slow step
+# started (server clock, from its own output) before the pause landed, so
+# the pause really caught it mid-step.
+expect_arrived_before() {
+  local arrived
+  arrived="$(jq -r '.variables.slow.arrived_at // ""' "$TMP/inst.json")"
+  if ! [[ "$arrived" =~ ^[0-9]+$ ]]; then fail "$1: slow step reported no arrived_at"; return 1; fi
+  [ "$arrived" -lt "$2" ] ||
+    fail "$1: slow step had not started when the pause landed (arrived_at $arrived, paused at $2)"
+}
+
 scenario_pause() {
-  local wf=ARB-canary-pause id1 id2 deadline hold_end
-  install "$wf" || return
+  local wf id1 id2 deadline hold_end p1 p2
+  wf="$(wfname ARB-canary-pause)"
+  install ARB-canary-pause || return
 
   # Hold: pause while the gated step runs, release it, and check the run
   # stays paused at the node boundary for the hold window.
   start_gated "$wf" || return; id1="$ID"
   CUR_ID="$id1"
-  wait_at_node "$id1" slow || return
-  act "$id1" "$wf" pause || return
-  if ! fetch "$id1" || [ "$(state_of)" != paused ]; then fail "$id1 not paused after pause"; return; fi
+  wait_arrived "$id1" || return
+  pause_now "$id1" "$wf" || return
+  p1="$PAUSED_AT"
   release "$wf" "$GATE" || return
   deadline=$(( $(date +%s) + TIMEOUT ))
   while :; do
@@ -448,18 +519,20 @@ scenario_pause() {
   done
   act "$id1" "$wf" resume || return
   finish_audited "$id1" "$wf" "$AUDIT" hold || return
+  expect_arrived_before hold "$p1"
   expect_each_once begin slow after audit finish
 
   # Early resume: pause and resume while the gated step is still blocked,
   # then release it. The run must not execute any step twice.
   start_gated "$wf" || return; id2="$ID"
-  wait_at_node "$id2" slow || return
-  act "$id2" "$wf" pause || return
-  if ! fetch "$id2" || [ "$(state_of)" != paused ]; then fail "$id2 not paused after pause"; return; fi
+  wait_arrived "$id2" || return
+  pause_now "$id2" "$wf" || return
+  p2="$PAUSED_AT"
   act "$id2" "$wf" resume || return
   if ! fetch "$id2" || [ "$(state_of)" = paused ]; then fail "$id2 still paused after resume"; return; fi
   release "$wf" "$GATE" || return
   finish_audited "$id2" "$wf" "$AUDIT" "early resume" || return
+  expect_arrived_before "early resume" "$p2"
   expect_each_once begin slow after audit finish
   NOTE="hold=$id1 early_resume=$id2"
 }
@@ -467,7 +540,7 @@ scenario_pause() {
 scenario_llm() {
   install ARB-canary-llm "$LLM_PROFILE" || return
   local id reply
-  trigger ARB-canary-llm '{}' || return; id="$ID"
+  trigger "$(wfname ARB-canary-llm)" '{}' || return; id="$ID"
   CUR_ID="$id"
   wait_terminal "$id" || return
   expect_completed "$id" || return
@@ -491,27 +564,42 @@ wait_healthy() {
 }
 
 scenario_restart() {
-  local wf=ARB-canary-restart id rc st others failed_at
-  install "$wf" || return
+  local wf id rc st failed_at old_pid new_pid
+  wf="$(wfname ARB-canary-restart)"
+  install ARB-canary-restart || return
   start_gated "$wf" || return; id="$ID"
   CUR_ID="$id"
   wait_at_node "$id" slow || return
   # Crash recovery fails EVERY run that is running at startup. Refuse unless
   # this canary's run is the only one.
-  api GET "/instances?state=running&limit=500"
+  api GET "/instances?state=running&includeDismissed=true&limit=500"
   if [ "$CODE" != 200 ] || ! is_json_array "$RESP"; then
     fail "cannot list running instances (HTTP $CODE); not restarting"; return
   fi
-  others="$(jq -r --arg id "$id" '[.[] | .id? // empty | select(. != $id)] | join(" ")' "$RESP")"
-  if [ -n "$others" ]; then
-    fail "server not isolated: other running instances ($others); not restarting"; return
+  if ! jq -e --arg id "$id" 'length == 1 and (.[0] | type == "object" and .id == $id)' "$RESP" >/dev/null 2>&1; then
+    fail "server not isolated: the running instances must be exactly this canary's run, got $(jq -c '[.[] | .id? // "?"]' "$RESP" 2>/dev/null | head -c 200); not restarting"
+    return
   fi
   guard "$id" "$wf" || return
   log "restart: running restart command"
-  bash -c "$RESTART_CMD" >&2
+  # fd 9 (the canary lock) is closed for the command: a server it starts
+  # must not keep the lock. Output goes to a file, not a pipe, so a
+  # backgrounded child cannot hold the runner.
+  bash -c "$RESTART_CMD" > "$TMP/restart.out" 9>&-
   rc=$?
+  cat "$TMP/restart.out" >&2
   [ "$rc" = 0 ] || { fail "restart command exited $rc"; return; }
+  # Proof of a real restart: the command reports the server's pid before
+  # and after; the old one must be gone and the new one alive.
+  old_pid="$(sed -n 's/^ARB_CANARY_OLD_PID=\([0-9][0-9]*\)$/\1/p' "$TMP/restart.out" | tail -1)"
+  new_pid="$(sed -n 's/^ARB_CANARY_NEW_PID=\([0-9][0-9]*\)$/\1/p' "$TMP/restart.out" | tail -1)"
+  if [ -z "$old_pid" ] || [ -z "$new_pid" ]; then
+    fail "restart command must print ARB_CANARY_OLD_PID=<pid> and ARB_CANARY_NEW_PID=<pid>"; return
+  fi
+  [ "$old_pid" != "$new_pid" ] || { fail "old and new server pid are both $old_pid: no restart"; return; }
+  if kill -0 "$old_pid" 2>/dev/null; then fail "old server pid $old_pid is still alive"; return; fi
   wait_healthy || return
+  kill -0 "$new_pid" 2>/dev/null || { fail "new server pid $new_pid is not running"; return; }
   guard "$id" "$wf" || return
   st="$(state_of)"
   failed_at="$(jq -r '.failedNodeId // ""' "$TMP/inst.json")"
@@ -526,7 +614,7 @@ scenario_restart() {
   # retried attempt.
   wait_at_node "$id" slow || return
   release "$wf" "$GATE" || return
-  finish_audited "$id" "$wf" "$AUDIT" restart || return
+  finish_audited "$id" "$wf" "$AUDIT" restart "$RESTART_SETTLE" || return
   local ok
   ok="$(jq '[.[] | select(.nodeId == "slow" and .status == "succeeded")] | length' "$TMP/trace.json")"
   [ "$ok" = 1 ] || fail "interrupted step slow succeeded $ok times after the retry, want 1"
@@ -582,7 +670,8 @@ for s in "${SELECTED[@]}"; do
 done
 
 if ! SUMMARY="$(jq -s --arg server "$BASE_URL" --argjson build "$BUILD" --arg started "$STARTED_AT" \
-  '{server: $server, build: $build, started_at: $started, scenarios: .,
+  --arg ns "$NS" '{server: $server, build: $build, started_at: $started,
+    namespace: (if $ns == "" then null else $ns end), scenarios: .,
     pass: all(.[]; .status != "fail")}' "$RESULTS")" || [ -z "$SUMMARY" ]; then
   log "cannot build the summary"; exit 1
 fi

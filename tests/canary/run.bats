@@ -17,10 +17,23 @@ setup() {
   export CANARY_POLL_INTERVAL=0
   export CANARY_SETTLE_SECONDS=0
   export CANARY_HOLD_SECONDS=0
+  export CANARY_ARRIVE_SECONDS=0
+  export CANARY_RESTART_SETTLE_SECONDS=0
   export CANARY_LOCK_FILE="$BATS_TEST_TMPDIR/canary.lock"
   OUT="$BATS_TEST_TMPDIR/result.json"
   BASE="http://127.0.0.1:1"
   UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  # Server pids for the restart protocol: DEAD has exited, LIVE is running.
+  sleep 0 & DEAD=$!; wait "$DEAD"
+  sleep 300 >/dev/null 2>&1 3>&- &
+  LIVE=$!
+  PIDS="echo ARB_CANARY_OLD_PID=$DEAD; echo ARB_CANARY_NEW_PID=$LIVE"
+  FAIL_RUN="echo failed > '$STUB_STATE/ARB-canary-restart-1.state'"
+}
+
+teardown() {
+  kill "$LIVE" 2>/dev/null || true
+  if [ -f "$BATS_TEST_TMPDIR/child.pid" ]; then kill "$(cat "$BATS_TEST_TMPDIR/child.pid")" 2>/dev/null || true; fi
 }
 
 scenario() { # scenario <name> <field>: print one field of one scenario
@@ -34,7 +47,7 @@ no_instance_mutations() { ! grep -qE '^POST /instances/' "$STUB_STATE/calls.log"
 
 restart_run() { # restart_run [extra args...]: run the restart scenario
   run "$RUNNER" --base-url "$BASE" --only restart --isolated-server \
-    --restart-cmd "${RESTART_CMD:-echo failed > '$STUB_STATE/ARB-canary-restart-1.state'}" --out "$OUT" "$@"
+    --restart-cmd "${RESTART_CMD:-$FAIL_RUN; $PIDS}" --out "$OUT" "$@"
 }
 
 # ------------------------------------------------------------- general ---
@@ -544,6 +557,29 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   [ ! -e "$marker" ]
 }
 
+@test "restart: the running-instances query includes dismissed runs" {
+  restart_run
+  [ "$status" -eq 0 ]
+  grep -q '^GET /instances?.*state=running.*includeDismissed=true' "$STUB_STATE/calls.log"
+}
+
+@test "restart: refused when the running-instances list is empty" {
+  marker="$BATS_TEST_TMPDIR/restarted"
+  echo '[]' > "$OVR/instances-running.json"
+  RESTART_CMD="touch '$marker'" restart_run
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-restart detail)" == *"not isolated"* ]]
+  [ ! -e "$marker" ]
+}
+
+@test "restart: refused when a running-instances entry has no id" {
+  marker="$BATS_TEST_TMPDIR/restarted"
+  echo '[{"state":"running"}]' > "$OVR/instances-running.json"
+  RESTART_CMD="touch '$marker'" restart_run
+  [ "$status" -ne 0 ]
+  [ ! -e "$marker" ]
+}
+
 @test "restart: refused when the running-instances list is unreadable" {
   marker="$BATS_TEST_TMPDIR/restarted"
   echo 'oops' > "$OVR/instances-running.json"
@@ -553,7 +589,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
 }
 
 @test "restart: a run still marked running after the restart fails" {
-  RESTART_CMD=true restart_run --timeout 2
+  RESTART_CMD="$PIDS" restart_run --timeout 2
   [ "$status" -ne 0 ]
   [[ "$(scenario ARB-canary-restart detail)" == *"running"* ]]
   ! grep -q "/retry" "$STUB_STATE/calls.log"
@@ -588,7 +624,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
 }
 
 @test "restart: a server that never comes back fails the scenario" {
-  RESTART_CMD="echo failed > '$STUB_STATE/ARB-canary-restart-1.state'; touch '$STUB_STATE/down'"
+  RESTART_CMD="$FAIL_RUN; $PIDS; touch '$STUB_STATE/down'"
   printf '#!/usr/bin/env bash\n[ -f "%s/down" ] && export STUB_HEALTH_STATUS=503\nexec "%s/curl" "$@"\n' \
     "$STUB_STATE" "$BATS_TEST_DIRNAME/stub" > "$BATS_TEST_TMPDIR/curl"
   chmod +x "$BATS_TEST_TMPDIR/curl"
@@ -596,4 +632,103 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   restart_run --timeout 2
   [ "$status" -ne 0 ]
   [[ "$(scenario ARB-canary-restart detail)" == *"health"* ]]
+}
+
+# ------------------------------------------------- restart: real restart ---
+
+@test "restart: a command that prints no server pids is not proof of a restart" {
+  RESTART_CMD="$FAIL_RUN" restart_run
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-restart detail)" == *"ARB_CANARY_OLD_PID"* ]]
+  ! grep -q "/retry" "$STUB_STATE/calls.log"
+}
+
+@test "restart: the old server pid still alive is not a restart" {
+  RESTART_CMD="$FAIL_RUN; echo ARB_CANARY_OLD_PID=$LIVE; echo ARB_CANARY_NEW_PID=$LIVE" restart_run
+  [ "$status" -ne 0 ]
+  ! grep -q "/retry" "$STUB_STATE/calls.log"
+}
+
+@test "restart: a new server pid that is not running fails" {
+  RESTART_CMD="$FAIL_RUN; echo ARB_CANARY_OLD_PID=$DEAD; echo ARB_CANARY_NEW_PID=$DEAD" restart_run
+  [ "$status" -ne 0 ]
+  ! grep -q "/retry" "$STUB_STATE/calls.log"
+}
+
+@test "restart: the audit gate waits for the restart settle window" {
+  export CANARY_RESTART_SETTLE_SECONDS=2
+  t0=$(date +%s)
+  restart_run
+  [ "$status" -eq 0 ]
+  [ $(( $(date +%s) - t0 )) -ge 2 ]
+}
+
+@test "restart: the restart command does not inherit the canary lock" {
+  command -v flock >/dev/null || skip "flock not installed"
+  RESTART_CMD="$FAIL_RUN; $PIDS; sleep 20 >/dev/null 2>&1 3>&- & echo \$! > '$BATS_TEST_TMPDIR/child.pid'" restart_run
+  [ "$status" -eq 0 ]
+  kill -0 "$(cat "$BATS_TEST_TMPDIR/child.pid")"
+  run "$RUNNER" --base-url "$BASE" --only loop --timeout 1 --out "$OUT"
+  [ "$status" -eq 0 ]
+}
+
+# -------------------------------------------- pause: arrival before pause ---
+
+@test "pause fails when the slow step had not started when the pause landed" {
+  jq '.variables.slow.arrived_at = 5000' "$DEF/ARB-canary-pause-2.json" > "$OVR/ARB-canary-pause-2.json"
+  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
+  [ "$status" -ne 0 ]
+  [[ "$(scenario ARB-canary-pause detail)" == *"had not started"* ]]
+}
+
+@test "pause fails when the slow step reports no arrival time" {
+  jq 'del(.variables.slow.arrived_at)' "$DEF/ARB-canary-pause-1.json" > "$OVR/ARB-canary-pause-1.json"
+  run "$RUNNER" --base-url "$BASE" --only pause --out "$OUT"
+  [ "$status" -ne 0 ]
+}
+
+@test "pause waits for begin to finish before pausing" {
+  jq '[.[] | select(.nodeId != "begin")]' "$DEF/ARB-canary-pause-1.trace.json" > "$OVR/ARB-canary-pause-1.trace.json"
+  run "$RUNNER" --base-url "$BASE" --only pause --timeout 2 --out "$OUT"
+  [ "$status" -ne 0 ]
+  ! called "POST /instances/ARB-canary-pause-1/pause"
+}
+
+# ------------------------------------------------- manifest allowlist ---
+
+@test "a manifest whose name is not the allowlisted name is never sent" {
+  W="$BATS_TEST_TMPDIR/workflows"
+  cp -r "$BATS_TEST_DIRNAME/../../test/canary/workflows" "$W"
+  jq '.name = "someone-elses-workflow"' "$W/ARB-canary-loop/workflow.json" > "$W/x" && mv "$W/x" "$W/ARB-canary-loop/workflow.json"
+  CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only loop --out "$OUT"
+  [ "$status" -ne 0 ]
+  ! called "POST /workflows"
+  ! grep -q "^PUT /workflows" "$STUB_STATE/calls.log"
+}
+
+# --------------------------------------------------------- namespace ---
+
+@test "--namespace renames the workflows it installs and triggers" {
+  for f in ARB-canary-loop-1.json ARB-canary-loop-1.trace.json; do
+    cp "$DEF/$f" "$OVR/${f/ARB-canary-loop-1/ARB-canary-loop-t1-1}"
+  done
+  jq '.workflowName = "ARB-canary-loop-t1"' "$DEF/ARB-canary-loop-1.json" > "$OVR/ARB-canary-loop-t1-1.json"
+  run "$RUNNER" --base-url "$BASE" --only loop --namespace t1 --out "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-loop-t1.json")" = ARB-canary-loop-t1 ]
+  called "POST /workflows/ARB-canary-loop-t1/trigger"
+  ! grep -q "ARB-canary-loop/" "$STUB_STATE/calls.log"
+  [ "$(jq -r .namespace "$OUT")" = t1 ]
+}
+
+@test "--namespace renames child workflow references" {
+  run "$RUNNER" --base-url "$BASE" --only spawn --namespace t1 --timeout 1 --out "$OUT"
+  [ "$(jq -r '.nodes[] | select(.type == "spawn_workflow") | .config.childWorkflow' \
+    "$STUB_STATE/manifest-ARB-canary-spawn-t1.json" | sort -u)" = ARB-canary-spawn-child-t1 ]
+  [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-spawn-child-t1.json")" = ARB-canary-spawn-child-t1 ]
+}
+
+@test "--namespace rejects unsafe values" {
+  run "$RUNNER" --base-url "$BASE" --namespace "../x"
+  [ "$status" -eq 2 ]
 }

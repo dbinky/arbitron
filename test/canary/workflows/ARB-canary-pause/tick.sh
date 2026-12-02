@@ -8,8 +8,10 @@
 # reads that folder; it writes only inside the workspace.
 #
 # Then it appends the step name to a ledger in the workspace and prints the
-# ledger. A step that runs twice shows up as an extra ledger entry.
+# ledger and arrived_at, the epoch second the script started (server clock),
+# which the runner compares with the server's pause time. A step that runs twice shows up as an extra ledger entry.
 set -eu
+arrived_at=$(date +%s)
 step="$1"
 gate="$2"
 ws="$3"
@@ -32,4 +34,4 @@ fi
 printf '%s\n' "$step" >> "$ws/canary-ledger.txt"
 lines=$(wc -l < "$ws/canary-ledger.txt" | tr -d ' ')
 ledger=$(paste -sd, "$ws/canary-ledger.txt")
-printf '{"step":"%s","lines":%s,"ledger":"%s"}\n' "$step" "$lines" "$ledger"
+printf '{"step":"%s","lines":%s,"ledger":"%s","arrived_at":%s}\n' "$step" "$lines" "$ledger" "$arrived_at"
