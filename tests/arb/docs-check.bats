@@ -674,12 +674,17 @@ STUB
   [ "$(sort -u "$T/judging.log" | tr '\n' ' ')" = "check lock-held record-gone " ] || { cat "$T/judging.log"; return 1; }
 }
 
-@test "an uncommitted change is refused (exit 3), nothing judged" {
+@test "an uncommitted change fails as uncommitted, naming the paths, and is recorded as a fail" {
   commit_file "$WORK" docs/a.md '[b](b.md)'
   printf 'dirty\n' >> "$WORK/docs/a.md"
+  printf 'new\n' > "$WORK/docs/new.md"
   dc
-  [ "$status" -eq 3 ]
-  [ -z "$output" ]
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = fail ]
+  [ "$(rules)" = uncommitted ]
+  [ "$(j '[.reasons[].file] | sort | join(",")')" = "docs/a.md,docs/new.md" ]
+  local h; h="$(git -C "$WORK" rev-parse HEAD)"
+  jq -e '.verdict == "fail"' "$T/trusted/evidence/run-0001/$h/docs.json"
 }
 
 @test "bad input: exit 2, nothing printed" {

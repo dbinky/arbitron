@@ -5,10 +5,12 @@
 #   docs-check.sh --init-key <key>
 #
 # TRUSTED (trust.sh): the init output at --init-key. Everything else on stdin
-# is ignored. The work tree must be clean and the init base must still be the
-# merge-base of HEAD and the target.
+# is ignored. The init base must still be the merge-base of HEAD and the
+# target.
 #
 # Rules (each failure is one reason {rule, file, line, detail}):
+#   uncommitted    the work tree differs from HEAD (judged before anything
+#                  else; nothing else is checked until it is clean).
 #   no_change      base..HEAD changes nothing.
 #   scope          a changed path outside docs/ or a top-level *.md file, or
 #                  a .git* file anywhere (it could change how git writes
@@ -46,8 +48,7 @@
 # stdout: {verdict: pass|fail, base_sha, head_sha, run_id, files (first 200),
 #   file_count, reasons (first 50), reason_count, truncated}; strings are cut
 #   to 300 characters, so the verdict stays far below the 1 MiB stdout cap.
-# Exit 2: bad input (nothing printed). Exit 3: refused (dirty work tree, moved
-# base). Exit 1: git failure.
+# Exit 2: bad input (nothing printed). Exit 3: refused (moved base). Exit 1: git failure.
 # shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
 set -eu
 die() { echo "docs-check: $*" >&2; exit 2; }
@@ -82,7 +83,19 @@ EV="$TR/evidence/$INIT_RUN/$ARB_HEAD"
 arb_evidence_lock || fail "$ARB_ERR"
 rm -f "$EV/docs.json" || fail "cannot clear the earlier record for $ARB_HEAD"
 arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"
-[ ! -s "$TMP/dirty" ] || refuse "the work tree has uncommitted changes"
+if [ -s "$TMP/dirty" ]; then
+  # Uncommitted work is the doer's to fix: a failing verdict naming it (and
+  # recorded, so no earlier pass stands), not a refusal that ends the run.
+  mkdir -p "$EV" || fail "cannot create $EV"
+  LC_ALL=C sort -u "$TMP/dirty" | jq -Rnc --arg b "$INIT_BASE" --arg h "$ARB_HEAD" --arg run "$INIT_RUN" '
+    [inputs | select(length > 0) | .[0:300]] as $p
+    | {verdict: "fail", base_sha: $b, head_sha: $h, run_id: $run, files: [], file_count: 0,
+       reasons: [$p[0:50][] | {rule: "uncommitted", file: ., line: 0, detail: "not committed: commit it or remove it"}],
+       reason_count: ($p | length), truncated: (($p | length) > 50)}' > "$TMP/verdict" || fail "cannot write the verdict"
+  cp "$TMP/verdict" "$EV/docs.json.tmp.$$" && mv -f "$EV/docs.json.tmp.$$" "$EV/docs.json" || fail "cannot record the verdict"
+  cat "$TMP/verdict"
+  exit 0
+fi
 arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$ARB_HEAD" || refuse "$ARB_ERR"
 
