@@ -461,10 +461,15 @@ survives the orchestrator's terminal session and can stop and start the
    The canary set never runs against prod; it ran against this same binary
    on dev (step 1).
 8. **Apply the workflow and library change set** (if any), still under the
-   hold, then verify it (below).
+   hold, then verify it (below). The first promotion carries no change set:
+   it only installs the build that brings the hold and its write fence, so
+   every workflow or library change is applied and, if need be, rolled back
+   while the fence is enforced.
 9. **Rollback cutoff.** Steps 6–8 passed, or the promotion rolls back now:
-   - restore the previous binary and, if a migration ran, the database
-     backup; roll the change set back from its snapshot;
+   - first roll the change set back from its snapshot, while the new build
+     is still running and its write fence holds;
+   - then restore the previous binary and, if a migration ran, the database
+     backup;
    - restart with the flag still in place. The old binary may not honour the
      hold (first promotion), so the script re-runs the step 3 sweep against
      it until step 10 resumes the manifest. That sweep only catches work
@@ -527,12 +532,12 @@ library write (create, update, write, delete, rename, archive) except from a
 token minted for this promotion (`token_create` before step 6, revoked at
 step 10). With no other writer possible between the snapshot and the
 rollback, everything the snapshot records absent was created by the
-script, and deleting it is safe. The first promotion runs on a build
-without the fence: there the other orchestrators' pause instructions are
-the fence, and before deleting anything rollback reads `workflow_audit` for
-each affected workflow and `@lib`; if any write since the snapshot came
-from another actor, it deletes nothing in that workflow or library, reports
-the paths, and stops for the owner.
+script, and deleting it is safe. Every rollback mutation, restores as well
+as deletions, runs before the binary swap back (step 9), so the fence covers
+the whole window from snapshot to rollback. If the new build cannot run
+well enough to roll back under its fence, the script does not touch
+workflows or libraries at all: it restores the binary, leaves the change set
+in place, and reports it for the owner.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
