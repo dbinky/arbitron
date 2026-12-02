@@ -8,11 +8,13 @@
 #
 # stdin: the variable snapshot; the doer node's output is {"response": text}.
 # stdout: {halt, gaps: [text], decisions: [text], reply}
-#   A marker begins its line, after optional spaces and one list bullet
-#   (-, *, +), quote (>) or number (1. / 1)), optionally in bold (**GAP:**).
-#   Upper case and the colon are required. Lines inside a CLOSED ``` or ~~~
-#   fence are quotes and never halt; an unclosed fence hides nothing. CRLF is
-#   accepted. reply is false when the node has no text reply (absent, or an
+#   Exactly as preamble.md says: the line starts with `GAP:` or `DECISION:`,
+#   after at most one optional `- ` bullet. Anything else first (spaces, a
+#   quote, another bullet, bold) is not the start of a line. Lines inside a
+#   CLOSED fence are quotes and never halt: a fence opens with 3+ backticks or
+#   tildes (up to 3 spaces of indent) and closes only with a line of the same
+#   character, at least as long, and nothing else after it; an unclosed fence
+#   hides nothing. CRLF is accepted. reply is false when the node has no text reply (absent, or an
 #   object the engine parsed): nothing to read, so no halt; the gates still
 #   judge the commit.
 #
@@ -27,26 +29,31 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-printf '%s\n' "$FROM" | grep -qE '^[A-Za-z0-9_-]+$' || die "--from must be a node key ([A-Za-z0-9_-]+)"
+case "$FROM" in ""|*[!A-Za-z0-9_-]*) die "--from must be a node key ([A-Za-z0-9_-]+)" ;; esac
 IN="$(cat)"
-printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
+printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 ||
+  die "stdin is not exactly one JSON object"
 
 # shellcheck disable=SC2016 # jq variables, not shell ones
 printf '%s' "$IN" | jq -c --arg from "$FROM" '
-  def marker: capture("^\\s*(?:(?:[-*+]|>|[0-9]+[.)])\\s*)?(?:\\*\\*)?(?<k>GAP|DECISION):(?:\\*\\*)?\\s*(?<t>.*?)\\s*$");
-  def fence: capture("^\\s*(?<f>```|~~~)") | .f;
+  def marker: capture("^(?:- )?(?<k>GAP|DECISION):\\s*(?<t>.*?)\\s*$");
+  # An opening fence: its run of ``` or ~~~ (an info string may follow).
+  def opener: capture("^ {0,3}(?<f>`{3,}|~{3,})") | .f;
+  # Closes the fence $o: the same character, at least as long, nothing after.
+  def closes($o): test("^ {0,3}" + ($o[0:1] | if . == "`" then "`" else "~" end)
+                       + "{" + ($o | length | tostring) + ",}[ \\t]*$");
   .[$from] as $n
   | if ($n | type) != "object" or ($n.response | type) != "string"
     then {halt: false, gaps: [], decisions: [], reply: false}
     else
       reduce ($n.response | split("\n")[] | sub("\r$"; "")) as $l
         ({open: null, held: [], out: []};
-         ($l | [fence][0]) as $f
-         | if .open == null then
-             if $f != null then .open = $f | .held = []
+         if .open == null then
+           ($l | [opener][0]) as $f
+           | if $f != null then .open = $f | .held = []
              else .out += [$l | [marker][0] // empty] end
-           elif $f == .open then .open = null | .held = []
-           else .held += [$l | [marker][0] // empty] end)
+         elif (.open as $o | $l | closes($o)) then .open = null | .held = []
+         else .held += [$l | [marker][0] // empty] end)
       | (.out + (if .open != null then .held else [] end)) as $m
       | {halt: (($m | length) > 0),
          gaps: [$m[] | select(.k == "GAP") | .t],

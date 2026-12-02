@@ -51,12 +51,18 @@ GAP: three')"
   [ "$(j .halt)" = false ]
 }
 
-@test "leading spaces, a list bullet or a quote marker still begin the line" {
-  for l in '   GAP: a' '- GAP: a' '* GAP: a' '> GAP: a' '1. GAP: a' '**GAP:** a'; do
+@test "an optional \"- \" bullet still begins the line (preamble.md)" {
+  hc "$(reply 'x
+- GAP: a')"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps[0]')" = a ]
+}
+
+@test "anything else before the marker is not the start of a line: quotes, indents, other bullets, bold" {
+  for l in '> GAP: example only' '   GAP: a' '* GAP: a' '+ GAP: a' '1. GAP: a' '1.GAP: a' '-GAP: a' '**GAP:** a' '`GAP:` a'; do
     hc "$(reply "x
 $l")"
-    [ "$(j .halt)" = true ] || { echo "not a halt: $l"; return 1; }
-    [ "$(j '.gaps[0]')" = a ] || { echo "text for $l: $(j '.gaps[0]')"; return 1; }
+    [ "$(j .halt)" = false ] || { echo "halted on: $l"; return 1; }
   done
 }
 
@@ -86,6 +92,31 @@ GAP: still a halt')"
   [ "$(j .halt)" = true ]
 }
 
+@test "a fence closes only with a bare line of the same character, at least as long" {
+  hc "$(reply '```text
+GAP: the plan names no producer
+``` is how I tried to close the block')"
+  [ "$(j .halt)" = true ]
+  hc "$(reply '````md
+```
+GAP: <one sentence>
+```
+````
+done')"
+  [ "$(j .halt)" = false ]
+  hc "$(reply '```
+GAP: quoted
+~~~
+```')"
+  [ "$(j .halt)" = false ]
+  hc "$(reply '~~~~
+DECISION: quoted
+~~~~~
+DECISION: real')"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.decisions | tojson')" = '["real"]' ]
+}
+
 @test "an empty marker still halts" {
   hc "$(reply 'GAP:')"
   [ "$(j .halt)" = true ]
@@ -108,14 +139,18 @@ GAP: still a halt')"
 }
 
 @test "bad input: exit 2, nothing printed" {
-  run_lib halt-check.sh '{"fixer":{"response":"x"}}'
-  [ "$status" -eq 2 ]; [ -z "$output" ]
-  run_lib halt-check.sh '{"fixer":{"response":"x"}}' --from 'a b'
-  [ "$status" -eq 2 ]
-  run_lib halt-check.sh 'not json' --from fixer
-  [ "$status" -eq 2 ]
-  run_lib halt-check.sh '[1]' --from fixer
-  [ "$status" -eq 2 ]
-  run_lib halt-check.sh '{}' --from fixer --bogus
-  [ "$status" -eq 2 ]
+  local nl='fixer
+bad key'
+  bad() { run_lib halt-check.sh "$@"; [ "$status" -eq 2 ] && [ -z "$output" ] || { echo "accepted: $*"; return 1; }; }
+  bad '{"fixer":{"response":"x"}}'
+  bad '{"fixer":{"response":"x"}}' --from 'a b'
+  bad '{"fixer":{"response":"x"}}' --from "$nl"
+  bad '{"fixer":{"response":"x"}}' --from ''
+  bad 'not json' --from fixer
+  bad '[1]' --from fixer
+  bad '[] {}' --from fixer
+  bad '{"fixer":{"response":"GAP: stop"}} {}' --from fixer
+  bad '' --from fixer
+  bad '{}' --from fixer --bogus
+  bad '{}' --from
 }
