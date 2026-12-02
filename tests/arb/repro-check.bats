@@ -1,0 +1,244 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+# A bare origin and a work clone at $WS/work on arb/fix-x, cut from BASE. The
+# approved plan's root test is pkg/a:TestBug. ev() writes a gates.sh summary
+# for a commit under the trusted root, as gates.sh would.
+setup() {
+  arb_setup
+  isolate_path
+  mkrepo "$T/seed"
+  commit_file "$T/seed" pkg/a/a.go 'package a'
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  WS="$T/ws"; WORK="$WS/work"
+  mkdir -p "$WS"
+  git clone -q "$T/origin.git" "$WORK"
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -b arb/fix-x
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  printf -- '---\nslice: FIX-1\n---\n' > "$T/plan.md"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"}]}')"
+}
+
+head_sha() { git -C "$WORK" rev-parse HEAD; }
+
+# ev [jq-filter]: a summary for HEAD: build pass, go-tests fail, TestBug new.
+ev() {
+  local h; h="$(head_sha)"
+  mkdir -p "$T/trusted/evidence/run-0001/$h"
+  jq -n --arg h "$h" --arg b "$BASE" '
+    {verdict:"fail", partial:true, base_sha:$b, head_sha:$h, run_id:"run-0001", runner:"container",
+     gates:{build:{status:"pass"}, "go-tests":{status:"fail"}},
+     new_failures:["example.com/m/pkg/a TestBug"]}' | jq "${1:-.}" > "$T/trusted/evidence/run-0001/$h/summary.json"
+}
+
+snap() {
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg u "file://$T/origin.git" --arg p "$PSHA" '
+    {init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/fix-x", run_id:"run-0001", repo_url:$u},
+     slice: {plan_sha256:$p}}'
+}
+
+red() { run_lib repro-check.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice red; }
+kept() { run_lib repro-check.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice --red-key repro kept; }
+
+# red_commit: the reproducing test, committed, judged red.
+red_commit() {
+  commit_file "$WORK" pkg/a/a_test.go 'package a // TestBug'
+  ev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+}
+
+with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
+
+# --- red: happy path
+
+@test "red: a test-only commit whose root test is a new failure, build passing" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a // TestBug'
+  ev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+  [ "$(j .red_sha)" = "$(head_sha)" ]
+  [ "$(j '.root_tests | join(",")')" = "example.com/m/pkg/a TestBug" ]
+  [ "$(j '.files | join(",")')" = "pkg/a/a_test.go" ]
+  [ "$(j '.reasons | length')" = 0 ]
+  jq -e --arg h "$(head_sha)" '.verdict == "red" and .red_sha == $h' "$T/trusted/evidence/run-0001/repro/$(head_sha).json"
+}
+
+@test "red: testdata files count as test files" {
+  commit_file "$WORK" pkg/a/testdata/case.json '{}'
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+@test "red: a root test in the module's root directory" {
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":".","name":"TestTop"}]}')"
+  commit_file "$WORK" top_test.go 'package m'
+  ev '.new_failures = ["example.com/m TestTop"]'
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+# --- red: not red
+
+@test "not red: the root test is not among the new failures" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev '.new_failures = ["example.com/m/pkg/a TestOther"]'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$(head_sha).json" ]
+}
+
+@test "not red: a build failure (a test that does not compile) is not a reproduction" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev '.gates.build.status = "fail"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *build_not_passing* ]]
+}
+
+@test "not red: go-tests skipped or passing" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev '.gates["go-tests"].status = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *go_tests_not_failing* ]]
+}
+
+@test "not red: the commit changes a non-test file" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed already'
+  ev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *non_test_change* ]]
+  [[ "$(j '.non_test_files | join(",")')" == pkg/a/a.go ]]
+}
+
+@test "not red: nothing changed since the base" {
+  ev '.new_failures = []'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *no_change* ]]
+}
+
+@test "not red: every root test must fail, not just one" {
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"pkg/a","name":"TestBug2"}]}')"
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+# --- red: refused (exit 3, no record)
+
+@test "refused: no gate evidence for HEAD" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  red
+  [ "$status" -eq 3 ]
+  [ -z "$output" ]
+}
+
+@test "refused: evidence for another base, sha or runner" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  for f in '.base_sha = "0000000000000000000000000000000000000000"' '.head_sha = "1111111111111111111111111111111111111111"' '.runner = "host"' '.run_id = "run-0002"'; do
+    ev "$f"
+    red
+    [ "$status" -eq 3 ]
+  done
+}
+
+@test "refused: a slice naming no approved plan" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev
+  red '.slice.plan_sha256 = "'"$(printf '%064d' 0)"'"'
+  [ "$status" -eq 3 ]
+  red 'del(.slice)'
+  [ "$status" -eq 3 ]
+}
+
+@test "refused: uncommitted changes in the work tree" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev
+  echo dirty >> "$WORK/pkg/a/a.go"
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "a verdict or red_sha on stdin is ignored" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev '.new_failures = []'
+  red '.verdict = "red" | .red_sha = "x" | .new_failures = ["example.com/m/pkg/a TestBug"]'
+  [ "$(j .verdict)" = not_red ]
+}
+
+# --- kept
+
+@test "kept: the fix changes only code; the reproducing files are as they were" {
+  red_commit
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red)"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+  [ "$(j .red_sha)" = "$RED" ]
+  [ "$(j .head_sha)" = "$(head_sha)" ]
+}
+
+@test "not kept: the fix edits the reproducing test" {
+  red_commit
+  commit_file "$WORK" pkg/a/a_test.go 'package a // weakened'
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [[ "$(j '.touched | join(",")')" == pkg/a/a_test.go ]]
+}
+
+@test "not kept: the fix deletes the reproducing test" {
+  red_commit
+  git -C "$WORK" rm -q pkg/a/a_test.go && git -C "$WORK" commit -q -m gone
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+}
+
+@test "not kept: the head does not descend from the red commit" {
+  red_commit
+  git -C "$WORK" reset -q --hard "$BASE"
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [[ "$(j '.reasons | join(" ")')" == *not_descended* ]]
+}
+
+@test "refused: kept needs this run's red record for the named sha" {
+  red_commit
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red "$BASE")"
+  [ "$status" -eq 3 ]
+  kept 'del(.repro)'
+  [ "$status" -eq 3 ]
+  jq '.verdict = "not_red"' "$T/trusted/evidence/run-0001/repro/$RED.json" > "$T/r" && mv "$T/r" "$T/trusted/evidence/run-0001/repro/$RED.json"
+  kept "$(with_red)"
+  [ "$status" -eq 3 ]
+}
+
+# --- bad input (exit 2)
+
+@test "bad input: unknown mode, missing keys, no init output" {
+  run_lib repro-check.sh "$(snap)" --init-key init --slice-key slice sideways
+  [ "$status" -eq 2 ]
+  run_lib repro-check.sh "$(snap)" --slice-key slice red
+  [ "$status" -eq 2 ]
+  run_lib repro-check.sh "$(snap)" --init-key init --slice-key slice kept
+  [ "$status" -eq 2 ]
+  run_lib repro-check.sh '{}' --init-key init --slice-key slice red
+  [ "$status" -eq 2 ]
+}
