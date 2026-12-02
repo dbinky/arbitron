@@ -190,15 +190,18 @@ x
   [ "$(j '.reasons[0].detail')" = missing.md ]
 }
 
-@test "a line of 80000 brackets is scanned in linear time" {
+@test "bracket runs: 900 parse and pass; 80000 fail closed as format, quickly" {
+  { printf '%*s' 900 '' | tr ' ' '['; printf '\n'; printf '%*s\n' 80000 '' | tr ' ' '`'; } > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam b900
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
   printf '%*s\n' 80000 '' | tr ' ' '[' > "$WORK/docs/a.md"
-  printf '%*s\n' 80000 '' | tr ' ' '`' >> "$WORK/docs/a.md"
-  git -C "$WORK" commit -qam brackets
+  git -C "$WORK" commit -qam b80000
   local t0 t1; t0="$(date +%s)"
   dc
   t1="$(date +%s)"
   [ "$status" -eq 0 ]
-  [ "$(j .verdict)" = pass ]
+  [ "$(rules)" = format ]
   [ $((t1 - t0)) -lt 10 ]
 }
 
@@ -311,6 +314,60 @@ x
   dc
   [ "$status" -eq 1 ]
   [ -z "$output" ]
+}
+
+# --- review round 3
+
+@test "a symlink whose target climbs through a missing directory does not resolve" {
+  ln -s missing/../b.md "$WORK/docs/s.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm s
+  commit_file "$WORK" docs/a.md '[s](s.md)'
+  dc
+  [ "$(rules)" = broken_link ] || { echo "$output | $stderr"; return 1; }
+  git -C "$WORK" reset -q --hard "$BASE"
+  git -C "$WORK" rm -q docs/b.md
+  ln -s missing/../a.md "$WORK/docs/b.md"
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm retarget
+  dc
+  [ "$(rules)" = dangling_link ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "a link climbing through a missing directory lexically is fine (URL semantics)" {
+  commit_file "$WORK" docs/a.md '[b](nowhere/../b.md)'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "too many reference definitions fail as format, quickly" {
+  for i in $(seq 1 4000); do printf '[r%s]: b.md\n' "$i"; done > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam refs
+  local t0 t1; t0="$(date +%s)"
+  dc
+  t1="$(date +%s)"
+  [ "$(rules)" = format ]
+  [ $((t1 - t0)) -lt 20 ]
+}
+
+@test "nesting too deep to parse fails as format, never passes" {
+  { for i in $(seq 1 3000); do printf '> '; done; printf '[x](missing.md)\n'; } > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam deep
+  dc
+  [ "$status" -eq 0 ]
+  [ "$(rules)" = format ] || { echo "$output | $stderr"; return 1; }
+  { for i in $(seq 1 25); do printf '> '; done; printf '[x](missing.md)\n'; } > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam deep25
+  dc
+  [ "$(rules)" = broken_link ] || { echo "$output | $stderr"; return 1; }
+}
+
+@test "long queries and fragments do not count toward the path length limit" {
+  local long; long="$(printf '%*s' 5000 '' | tr ' ' 'q')"
+  commit_file "$WORK" docs/a.md "[b](b.md#$long) [c](c.md?$long) [w](https://example.com/?$long)"
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  commit_file "$WORK" docs/a.md "[p]($long.md)"
+  dc
+  [ "$(rules)" = broken_link ]
 }
 
 # --- refusals and bad input

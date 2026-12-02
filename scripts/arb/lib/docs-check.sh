@@ -12,7 +12,10 @@
 #   no_change      base..HEAD changes nothing.
 #   scope          a changed path outside docs/ or a top-level *.md file.
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
-#                  newline, or a conflict marker line (<<<<<<< or >>>>>>>).
+#                  newline, a conflict marker line (<<<<<<< or >>>>>>>), or
+#                  one that cannot be fully parsed: over 2 MiB, over 500
+#                  reference definitions, or nested too deeply (about 1000
+#                  levels). A file that cannot be inspected never passes.
 #   broken_link    a relative link, image or reference definition in a
 #                  changed *.md file, as markdown-it-py parses it (CommonMark
 #                  plus tables and strikethrough: code, HTML and titles are
@@ -129,22 +132,42 @@ def norm(parts):
             out.append(c)
     return out
 
-def exists(t, d, path, depth=0):
-    """path (list of components) names a file or directory of tree t,
-    following symlinks only within the tree (at most 8 hops)."""
-    if path is None or depth > 8:
+def exists(t, d, path):
+    """path (components, already normalised lexically as a URL) names a file
+    or directory of tree t. Symlinks are followed within the tree with
+    filesystem semantics: their targets are walked component by component, so
+    "missing/.." does not resolve. At most 8 symlinks; absolute or escaping
+    targets do not resolve."""
+    if path is None:
         return False
-    for k in range(1, len(path) + 1):
-        pre = b"/".join(path[:k]); e = t.get(pre)
-        if e and e[0] == b"120000":
+    todo = list(path); cur = []; hops = 0
+    while todo:
+        c = todo.pop(0)
+        if c in (b"", b"."):
+            continue
+        if c == b"..":
+            if not cur:
+                return False
+            cur.pop(); continue
+        cand = b"/".join(cur + [c]); e = t.get(cand)
+        if e is not None and e[0] == b"120000":
+            hops += 1
+            if hops > 8:
+                return False
             if e[2] not in blobs:
                 need.add(e[2]); return False
             tgt = blobs[e[2]]
             if tgt.startswith(b"/"):
                 return False
-            return exists(t, d, norm(path[:k - 1] + tgt.split(b"/") + path[k:]), depth + 1)
-    p = b"/".join(path)
-    return p in d or (p in t and t[p][1] == b"blob")
+            todo = tgt.split(b"/") + todo
+            continue
+        if cand in d:
+            cur.append(c)
+        elif e is not None and e[1] == b"blob" and not todo:
+            return True
+        else:
+            return False
+    return True
 
 def regular_md(p):
     e = head.get(p)
@@ -156,16 +179,33 @@ def md_blob(p):
         need.add(oid); return None
     return blobs[oid]
 
-md = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+# No nesting limit: markdown-it drops what lies past its limit silently, so it
+# is lifted and nesting too deep for the recursion limit is reported instead.
+md = MarkdownIt("commonmark", {"maxNesting": 10**9}).enable(["table", "strikethrough"])
+sys.setrecursionlimit(4000)
+MAXREFS = 500        # reference definitions cost markdown-it quadratic time
+MAXBYTES = 2 << 20
+REFLINE = re.compile(rb"^[ >]*\[[^\n]*\]:", re.M)
+
+class Unparsed(Exception):
+    pass
 SCHEME = re.compile(rb"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 def links(raw):
     """(line, destination bytes) for each link, image and reference
     definition, as markdown-it parses them."""
+    if len(raw) > MAXBYTES:
+        raise Unparsed(b"too large to check (over 2 MiB)")
+    if len(REFLINE.findall(raw)) > MAXREFS:
+        raise Unparsed(b"too many reference definitions to check (over 500)")
     text = raw.decode("utf-8", "replace")
     env = {}
     out = []
-    for tok in md.parse(text, env):
+    try:
+        toks = md.parse(text, env)
+    except RecursionError:
+        raise Unparsed(b"nested too deeply to check")
+    for tok in toks:
         if tok.type != "inline" or not tok.children:
             continue
         line = tok.map[0] + 1 if tok.map else 0
@@ -182,14 +222,14 @@ def links(raw):
 
 def resolve(frm, href):
     """(components or None, checked?) for a link from repo path frm."""
-    if len(href) > MAXLINK:
-        return None, True
     h = href.encode("utf-8")
     if h == b"" or SCHEME.match(h) or h.startswith(b"//") or h.startswith(b"#"):
         return None, False
     h = re.split(rb"[#?]", h, maxsplit=1)[0]
     if h == b"":
         return None, False
+    if len(h) > MAXLINK:
+        return None, True
     h = unquote_to_bytes(h)
     parts = h.split(b"/")
     start = [] if h.startswith(b"/") else frm.split(b"/")[:-1]
@@ -224,7 +264,11 @@ for p in changed:
     for n, l in enumerate(raw.split(b"\n"), 1):
         if re.match(rb"^(?:<{7}|>{7})(?: |\r?$)", l):
             reason("format", p, n, b"conflict marker")
-    for line, href in links(raw):
+    try:
+        found = links(raw)
+    except Unparsed as e:
+        reason("format", p, 0, e.args[0]); continue
+    for line, href in found:
         comp, chk = resolve(p, href)
         if chk and not exists(head, hdirs, comp):
             reason("broken_link", p, line, shown_href(href))
@@ -237,7 +281,11 @@ for p in sorted(head):
     raw = md_blob(p)
     if raw is None:
         continue
-    for line, href in links(raw):
+    try:
+        found = links(raw)
+    except Unparsed:
+        continue  # unchanged and unparseable at base too; not this change's
+    for line, href in found:
         comp, chk = resolve(p, href)
         if chk and comp is not None and exists(base, bdirs, comp) and not exists(head, hdirs, comp):
             reason("dangling_link", p, line, shown_href(href))

@@ -87,10 +87,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      # python3-markdown-it: docs-check.sh parses markdown with it.
       # bubblewrap: the harden sandbox refuses to run repository code on Linux
       # without it, and its script tests exercise the real sandbox.
       - name: Install script-test tools
-        run: sudo apt-get install -y shellcheck bats bubblewrap
+        run: sudo apt-get install -y shellcheck bats bubblewrap python3-markdown-it
 
       - name: Test all surfaces with a real browser
         env:
