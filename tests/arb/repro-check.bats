@@ -25,6 +25,12 @@ setup() {
 
 head_sha() { git -C "$WORK" rev-parse HEAD; }
 
+ROOTSRC='package a
+
+import "testing"
+
+func TestBug(t *testing.T) {}'
+
 # ev [jq-filter]: a summary for HEAD: build pass, go-tests fail, TestBug new.
 ev() {
   local h; h="$(head_sha)"
@@ -46,7 +52,7 @@ kept() { run_lib repro-check.sh "$(snap | jq -c "${1:-.}")" --init-key init --sl
 
 # red_commit: the reproducing test, committed, judged red.
 red_commit() {
-  commit_file "$WORK" pkg/a/a_test.go 'package a // TestBug'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
   ev
   red
   [ "$(j .verdict)" = red ]
@@ -58,7 +64,7 @@ with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
 # --- red: happy path
 
 @test "red: a test-only commit whose root test is a new failure, build passing" {
-  commit_file "$WORK" pkg/a/a_test.go 'package a // TestBug'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
   ev
   red
   [ "$status" -eq 0 ]
@@ -72,7 +78,7 @@ with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
 
 @test "red: testdata files count as test files" {
   commit_file "$WORK" pkg/a/testdata/case.json '{}'
-  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
   ev
   red
   [ "$(j .verdict)" = red ]
@@ -80,7 +86,9 @@ with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
 
 @test "red: a root test in the module's root directory" {
   PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":".","name":"TestTop"}]}')"
-  commit_file "$WORK" top_test.go 'package m'
+  commit_file "$WORK" top_test.go 'package m
+
+func TestTop(t *testing.T) {}'
   ev '.new_failures = ["example.com/m TestTop"]'
   red
   [ "$(j .verdict)" = red ]
@@ -133,7 +141,8 @@ with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
 
 @test "not red: every root test must fail, not just one" {
   PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"pkg/a","name":"TestBug2"}]}')"
-  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC
+func TestBug2(t *testing.T) {}"
   ev
   red
   [ "$(j .verdict)" = not_red ]
@@ -241,4 +250,49 @@ with_red() { printf '.repro = {red_sha: "%s", verdict: "red"}' "${1:-$RED}"; }
   [ "$status" -eq 2 ]
   run_lib repro-check.sh '{}' --init-key init --slice-key slice red
   [ "$status" -eq 2 ]
+}
+
+# --- PR #32 review round 1
+
+@test "not red: a root test that is not defined in a _test.go file of its package (a forged event)" {
+  commit_file "$WORK" pkg/a/a_test.go 'package a // mentions TestBug but defines nothing'
+  ev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_defined* ]]
+}
+
+@test "not red: a root test defined only in another package does not count" {
+  commit_file "$WORK" pkg/b/b_test.go "$(printf '%s' "$ROOTSRC" | sed 's/package a/package b/')"
+  commit_file "$WORK" pkg/a/a_test.go 'package a'
+  ev
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "refused: build or go-tests skipped or absent in the evidence" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  for f in '.gates.build = {status:"skipped", reason:"not_selected"}' '.gates["go-tests"] = {status:"skipped", reason:"not_selected"}' 'del(.gates.build)' 'del(.gates["go-tests"])'; do
+    ev "$f"
+    red
+    [ "$status" -eq 3 ]
+  done
+}
+
+@test "not kept: the fix changes any test file, even one the red commit did not touch" {
+  commit_file "$WORK" pkg/a/helper_test.go 'package a // helper'
+  red_commit
+  commit_file "$WORK" pkg/a/helper_test.go 'package a // helper weakened'
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [[ "$(j '.touched | join(",")')" == pkg/a/helper_test.go ]]
+}
+
+@test "not kept: the fix changes a testdata file" {
+  red_commit
+  commit_file "$WORK" pkg/a/testdata/golden.txt 'new golden'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
 }

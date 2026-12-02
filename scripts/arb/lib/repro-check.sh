@@ -21,16 +21,30 @@
 #   - the build gate passed (a test that does not compile reproduces nothing);
 #   - the go-tests gate failed, and every root test of the plan
 #     ("<module>/<dir> <Name>", the module read from go.mod at HEAD) is in
-#     the summary's new_failures.
+#     the summary's new_failures;
+#   - every root test is defined ("func <Name>(") in a *_test.go file of its
+#     own directory at HEAD.
+# Both gates must have run: a summary with build or go-tests absent or
+# skipped is refused, not judged.
+#
+# WHAT RED PROVES. Branch code produced the evidence, so a test can make
+# itself fail on purpose, or print a failure event. Neither gets further than
+# a genuine test whose outcome depends on the code the fix changes: kept
+# freezes every test file after red, and the fix must then make the root test
+# pass in the full gates. Whether the root test exercises the reported bug is
+# the review's judgement, not this script's.
 # A red verdict is recorded at <trusted root>/evidence/<run_id>/repro/<HEAD>.json.
 # stdout: {verdict: red|not_red, red_sha, base_sha, root_tests, files,
 #   non_test_files, reasons}. reasons: no_change, non_test_change,
-#   build_not_passing, go_tests_not_failing, root_test_not_failing.
+#   build_not_passing, go_tests_not_failing, root_test_not_failing,
+#   root_test_not_defined.
 #
 # KEPT judges HEAD against the red commit the node at --red-key names
 # (red_sha), which counts only through its red record. HEAD is kept when it
-# descends from the red commit and no file the red commit's change touched
-# (base..red) differs between red and HEAD.
+# descends from the red commit and red..HEAD changes no test file at all
+# (*_test.go or testdata/): every test change belongs in the reproducing
+# commit, where red judged it, so the fix cannot weaken the root test or a
+# helper or fixture it relies on.
 # stdout: {verdict: kept|not_kept, red_sha, head_sha, touched, reasons}.
 #   reasons: not_descended, test_changed.
 #
@@ -85,6 +99,8 @@ if [ "$MODE" = red ]; then
   jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" '
     .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")' \
     "$SUM" >/dev/null 2>&1 || refuse "the gate evidence is not for this commit, base, run and the gate container"
+  jq -e '[.gates.build.status, .gates["go-tests"].status] | all(. == "pass" or . == "fail")' "$SUM" >/dev/null 2>&1 ||
+    refuse "build and go-tests must both have run (gates.sh --only build,go-tests at least)"
 
   arb_names "$TMP/files" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   : > "$TMP/nontest"
@@ -101,9 +117,27 @@ if [ "$MODE" = red ]; then
       (if .dir == "." or .dir == "" then $m else $m + "/" + (.dir | sub("/+$"; "")) end) + " " + .name' \
     "$TMP/plan.json" > "$TMP/roots"
   [ -s "$TMP/roots" ] || refuse "the approved plan names no root test"
+  # Each root test must be defined in a *_test.go file directly in its own
+  # directory (not a subdirectory: that is another package).
+  : > "$TMP/undefined"
+  jq -r '.root_tests // [] | .[] | [(.dir | sub("/+$"; "") | if . == "" then "." else . end), .name] | @tsv' "$TMP/plan.json" > "$TMP/rootdirs"
+  while IFS="$(printf '\t')" read -r d n; do
+    if [ "$d" = . ]; then spec=""; else spec="$d/"; fi
+    found=""
+    if [ -z "$spec" ]; then tg ls-tree --name-only "$ARB_HEAD" > "$TMP/ls" 2>/dev/null || true
+    else tg ls-tree --name-only "$ARB_HEAD" -- "$spec" > "$TMP/ls" 2>/dev/null || true; fi
+    while IFS= read -r f; do
+      case "$f" in *_test.go) ;; *) continue ;; esac
+      rest="${f#"$spec"}"
+      case "$rest" in */*) continue ;; esac
+      if tg show "$ARB_HEAD:$f" 2>/dev/null | grep -qE "^func $n\\("; then found=1; break; fi
+    done < "$TMP/ls"
+    [ -n "$found" ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
+  done < "$TMP/rootdirs"
 
   jq -n --slurpfile s "$SUM" --argjson files "$(lines_json "$TMP/files")" \
      --argjson nontest "$(lines_json "$TMP/nontest")" --argjson roots "$(lines_json "$TMP/roots")" \
+     --argjson undef "$(lines_json "$TMP/undefined")" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
     $s[0] as $sum
     | ($sum.new_failures // []) as $nf
@@ -111,7 +145,8 @@ if [ "$MODE" = red ]; then
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
         (if $sum.gates["go-tests"].status != "fail" then "go_tests_not_failing" else empty end),
-        (if ($roots | all(. as $r | $nf | index([$r]))) then empty else "root_test_not_failing" end)
+        (if ($roots | all(. as $r | $nf | index([$r]))) then empty else "root_test_not_failing" end),
+        (if ($undef | length) > 0 then "root_test_not_defined" else empty end)
       ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
        red_sha: $h, base_sha: $b, root_tests: $roots, files: $files,
@@ -138,10 +173,10 @@ tg cat-file -e "$RED^{commit}" 2>/dev/null || refuse "the red commit $RED is not
 : > "$TMP/touched"
 if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
-  arb_names "$TMP/redfiles" --no-renames "$INIT_BASE" "$RED" || fail "${ARB_ERR:-git diff failed}"
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
-  sort -u "$TMP/redfiles" > "$TMP/a"; sort -u "$TMP/since" > "$TMP/b"
-  comm -12 "$TMP/a" "$TMP/b" > "$TMP/touched"
+  while IFS= read -r p; do
+    case "$p" in *_test.go|testdata/*|*/testdata/*) printf '%s\n' "$p" ;; esac
+  done < "$TMP/since" > "$TMP/touched"
 else
   DESC=false
 fi
