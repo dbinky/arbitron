@@ -196,8 +196,14 @@ export GIT_NO_REPLACE_OBJECTS=1
 # among them) and the message, is scanned in full.
 object_lines() {
   git cat-file -p "$1" > "$work/obj" 2>/dev/null || { echo "redaction-check: cannot read object" >&2; exit 2; }
-  awk -v f="$2" 'h == 0 && $0 == "" { h = 1; next }
-    { id = (!h && $0 ~ /^(author|committer|tagger) .* <[^<>]*> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/)
+  local type; type="$(git cat-file -t "$1")" || { echo "redaction-check: cannot read object" >&2; exit 2; }
+  # The identity fields are the first author and committer of a commit, or
+  # the first tagger of a tag; any other header is scanned in full.
+  awk -v f="$2" -v t="$type" 'h == 0 && $0 == "" { h = 1; next }
+    { k = $1
+      ok = (t == "commit" && (k == "author" || k == "committer")) || (t == "tag" && k == "tagger")
+      id = (!h && ok && !(k in seen) && $0 ~ /^[a-z]+ .* <[^<>]*> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/)
+      if (!h) seen[k] = 1
       printf "%s\t%s\t%d\t%s\n", (id ? "I" : "M"), f, NR, $0 }' "$work/obj" >> "$rec"
 }
 
@@ -228,7 +234,7 @@ case "$mode" in
       range=("$head")
     fi
     empty_tree="$(git hash-object -t tree /dev/null)"
-    g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
+    g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --no-textconv --diff-filter=d)
     for p in "${published[@]}"; do
       git rev-parse -q --verify "$p^{commit}" >/dev/null || { echo "redaction-check: --published is not a known commit" >&2; exit 2; }
     done

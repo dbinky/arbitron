@@ -570,3 +570,26 @@ ary.bin"
   [ "$status" -eq 1 ]
   [[ "$output" == *"denylist"* ]]
 }
+
+@test "only a commit's own author and committer lines are identities" {
+  git_repo
+  cd "$R"
+  tree="$(git rev-parse main^{tree})"; parent="$(git rev-parse main)"
+  obj="$(printf 'tree %s\nparent %s\nauthor Owner <a@realmail.org> 1700000000 +0000\ncommitter Owner <a@realmail.org> 1700000000 +0000\ntagger X <AcmeSecretProj> 1700000000 +0000\nauthor Y <AcmeSecretProj> 1700000000 +0000\n\nmsg\n' "$tree" "$parent" | git hash-object -t commit -w --stdin --literally)"
+  git update-ref refs/heads/work "$obj"
+  run "$SCRIPT" --published "$parent" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"denylist"* ]]
+}
+
+@test "a diff driver's text conversion does not hide content" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'AcmeSecretProj\n' > "$R/docs/state/X.md"
+  printf '*.md diff=hide\n' > "$R/.gitattributes"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "x"
+  git -C "$R" config diff.hide.textconv "sed d"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+}
