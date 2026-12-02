@@ -47,6 +47,18 @@ arb_names() {
   tr '\000' '\n' < "$_out.z" > "$_out"
 }
 
+# arb_evidence_lock: an exclusive lock (fd 6) on this run's evidence,
+# held until the script exits. Gate runs, the judge recorder and finalize all
+# take it, so finalize checks and pushes against one generation of the
+# evidence. Waits ARB_EVIDENCE_LOCK_WAIT seconds (default 3600). Branch code
+# never inherits fd 6 (run_in closes it).
+arb_evidence_lock() {
+  mkdir -p "$TR/evidence/$INIT_RUN" || { ARB_ERR="cannot create the evidence directory"; return 1; }
+  exec 6>>"$TR/evidence/$INIT_RUN/.lock" || { ARB_ERR="cannot open the evidence lock"; return 1; }
+  flock -w "${ARB_EVIDENCE_LOCK_WAIT:-3600}" 6 ||
+    { ARB_ERR="the run's evidence lock is held by another gate run or finalize"; return 1; }
+}
+
 tg() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
     git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotepath=off "$@"

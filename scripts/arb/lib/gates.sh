@@ -237,6 +237,7 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT HUP INT TERM
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
 EV="$TR/evidence/$INIT_RUN/$H"
+arb_evidence_lock || fail "$ARB_ERR"
 
 # =========================================================================
 # Record-judge mode
@@ -286,10 +287,10 @@ run_in() {
   _root="$1"; _cwd="$2"; shift 2
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&-
+    (cd "$_cwd" && "$@") 9>&- 6>&-
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&-
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&-
   fi
 }
 

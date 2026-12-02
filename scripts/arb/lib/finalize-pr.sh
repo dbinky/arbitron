@@ -106,6 +106,8 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
 EV="$TR/evidence/$INIT_RUN/$H"
+# One generation of the evidence from the first check to the push.
+arb_evidence_lock || refuse "$ARB_ERR"
 [ -f "$EV/summary.json" ] || refuse "no gate evidence for $H: run the gates on this commit"
 jq -e 'type == "object"' "$EV/summary.json" >/dev/null 2>&1 || refuse "the gate evidence for $H is not readable"
 

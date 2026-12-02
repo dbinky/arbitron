@@ -1356,3 +1356,14 @@ esac'
   gates . --only scripts
   [ "$(gs scripts)" = fail ]
 }
+
+@test "a gate run holds the run's evidence lock while it writes" {
+  touch_go
+  mkdir -p "$T/trusted/evidence/run-0001"
+  flock "$T/trusted/evidence/run-0001/.lock" sleep 4 &
+  holder=$!; sleep 0.5
+  ARB_EVIDENCE_LOCK_WAIT=1 gates
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"evidence"*"lock"* ]]
+}
