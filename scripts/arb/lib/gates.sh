@@ -469,7 +469,8 @@ if [ "$MODE" = record ]; then
   exit 0
 fi
 
-DIRTY="$(arb_dirty | head -n 20 | tr '\n' ' ')"
+arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"
+DIRTY="$(head -n 20 "$TMP/dirty" | tr '\n' ' ')"
 [ -z "$DIRTY" ] || refuse "the work tree has uncommitted changes (commit or discard them): $DIRTY"
 
 # =========================================================================

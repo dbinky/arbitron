@@ -127,17 +127,26 @@ arb_sync() {
 }
 
 # arb_dirty: prints the paths where the work tree differs from ARB_HEAD
-# (modified, deleted or untracked and not ignored). Uses a private index and
-# the trusted repo's config only.
+# (modified, deleted or untracked), compared through a private index so the
+# work tree's own index is never trusted. Returns 1 (ARB_ERR set) when git
+# cannot inspect the work tree: a failure is never an empty, clean answer.
 arb_dirty() {
-  _idx="$(mktemp)"
-  GIT_INDEX_FILE="$_idx" tg read-tree "$ARB_HEAD" &&
-    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" update-index -q --refresh >/dev/null 2>&1
-  {
-    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" diff-files --name-only
-    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" ls-files --others --exclude-standard
-  } 2>/dev/null
+  _idx="$(mktemp)" || { ARB_ERR="cannot inspect the work tree (mktemp)"; return 1; }
+  _drc=0
+  if GIT_INDEX_FILE="$_idx" tg read-tree "$ARB_HEAD" >/dev/null 2>&1; then
+    # --refresh exits 1 when entries need updating (the normal case for a
+    # fresh index); any other failure means the work tree was not inspected.
+    _rrc=0
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" update-index -q --refresh >/dev/null 2>&1 || _rrc=$?
+    [ "$_rrc" -le 1 ] || _drc=1
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" diff-files --name-only 2>/dev/null || _drc=1
+    GIT_INDEX_FILE="$_idx" tg --work-tree="$INIT_WORK" ls-files --others --exclude-standard 2>/dev/null || _drc=1
+  else
+    _drc=1
+  fi
   rm -f "$_idx"
+  [ "$_drc" = 0 ] || ARB_ERR="cannot inspect the work tree (git failed)"
+  return "$_drc"
 }
 
 # arb_fetch_target: fetches the target branch from the init repo_url into

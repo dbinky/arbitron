@@ -836,6 +836,15 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$status" -eq 3 ]
 }
 
+@test "snapshot: a work tree that cannot be inspected is refused, not judged clean (PR #32 review)" {
+  touch_go
+  local real; real="$(readlink -f "$T/bin/git")"
+  stub git 'for a in "$@"; do [ "$a" = diff-files ] && { echo "fatal: simulated" >&2; exit 128; }; done; exec '"$real"' "$@"'
+  gates
+  [ "$status" -eq 3 ]
+  [ ! -e "$(evidence)/summary.json" ]
+}
+
 @test "snapshot: branch code runs outside the workspace, with no .git" {
   touch_go
   GO_BUILD_HOOK="pwd > $T/build.pwd; ls -a > $T/build.ls" gates . --only build
