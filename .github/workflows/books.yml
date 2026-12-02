@@ -53,7 +53,9 @@ jobs:
           fi
           require=(--require-denylist)
           if [ "$own" != "true" ]; then
-            kind="$(scripts/ops/books-paths.sh "$base" refs/arb/pr-head)"   # exits 2 on a git error
+            # Every commit's paths, not the net diff: a book change a later
+            # commit undoes is still published in the history.
+            kind="$(scripts/ops/books-paths.sh --commits "$base" refs/arb/pr-head)"   # exits 2 on a git error
             if [ "$kind" = "only" ] || [ "$kind" = "mixed" ]; then
               echo "a fork PR may not change the orchestrator's books" >&2; exit 1
             fi
