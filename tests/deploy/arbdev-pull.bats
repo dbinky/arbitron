@@ -28,6 +28,7 @@ exit 0
 EOF
   chmod +x "$STUB_DIR/docker"
   export ARB_DEV_DOCKER="$STUB_DIR/docker"
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
   touch "$BATS_TEST_TMPDIR/health"
   export ARB_DEV_HEALTH_URL="file://$BATS_TEST_TMPDIR/health"
   export ARB_DEV_REPO="$BATS_TEST_TMPDIR/norepo"   # pull needs no checkout
@@ -673,4 +674,36 @@ refused() {
   run "$g/arbdev.sh" status
   [ "$status" -ne 0 ]
   [[ "$output" == *"replaced"* ]]
+}
+
+@test "a canary refuses when the container now serves another root's builds" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  n1="$(ls "$d/canary" | wc -l)"
+  STUB_MOUNT=/elsewhere/builds run "$SCRIPT" canary
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"another root"* ]]
+  [ "$(ls "$d/canary" | wc -l)" -eq "$n1" ]
+}
+
+@test "commands from another root wait on the shared container lock" {
+  "$SCRIPT" pull >/dev/null
+  : > "$DOCKER_LOG"
+  flock "$ARB_DEV_CONTAINER_LOCK" sleep 5 &
+  holder=$!
+  sleep 0.5
+  ARB_DEV_LOCK_WAIT=1 run "$SCRIPT" deploy "$MAIN_SHA"
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lock"* ]]
+  [ ! -s "$DOCKER_LOG" ]
+}
+
+@test "pull redeploys an active build whose container now serves another root" {
+  "$SCRIPT" pull >/dev/null
+  echo "$MAIN_SHA" > "$DOCKER_PS_ID"
+  : > "$DOCKER_LOG"
+  printf '%s\n%s\n%s\n' /elsewhere/builds /elsewhere/builds "$ARB_DEV_ROOT/builds" > "$BATS_TEST_TMPDIR/mounts"
+  STUB_MOUNT="$BATS_TEST_TMPDIR/mounts" run "$SCRIPT" pull
+  grep -q "up -d --force-recreate arbitron" "$DOCKER_LOG"
 }

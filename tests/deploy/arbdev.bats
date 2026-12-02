@@ -23,6 +23,7 @@ exit 0
 EOF
   chmod +x "$STUB_DIR/docker"
   export ARB_DEV_DOCKER="$STUB_DIR/docker"
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
   HEALTH_FILE="$BATS_TEST_TMPDIR/health"
   export ARB_DEV_HEALTH_URL="file://$HEALTH_FILE"
 

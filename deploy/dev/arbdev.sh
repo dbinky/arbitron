@@ -85,6 +85,9 @@ SYSTEMD_DIR="${ARB_DEV_SYSTEMD_DIR:-/etc/systemd/system}"
 SYSTEMCTL="${ARB_DEV_SYSTEMCTL:-sudo systemctl}"
 SYSTEMD_ANALYZE="${ARB_DEV_SYSTEMD_ANALYZE-systemd-analyze}"
 LOCK_WAIT="${ARB_DEV_LOCK_WAIT:-1800}"
+# The container (arbitron-dev) is shared by every root on this docker
+# daemon, so commands that touch it also hold one lock per user, not per root.
+CONTAINER_LOCK="${ARB_DEV_CONTAINER_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/arbitron-dev.container.lock}"
 BASE_IMAGE=arbitron-dev-tools:latest
 LOCAL_IMAGE=arbitron-dev-tools:local
 LOCAL_DIR="$ROOT/local-image"
@@ -282,6 +285,8 @@ with_lock() {
   mkdir -p "$ROOT"
   exec 9> "$ROOT/.arbdev.lock"
   flock -w "$LOCK_WAIT" 9 || die "another arbdev command holds $ROOT/.arbdev.lock"
+  exec 7> "$CONTAINER_LOCK" || die "cannot open the container lock $CONTAINER_LOCK"
+  flock -w "$LOCK_WAIT" 7 || die "another arbdev root holds the container lock $CONTAINER_LOCK"
   "$@"
 }
 
@@ -320,6 +325,7 @@ run_canary() {
   local sha="$1" d set out raw rc reason="" build
   d="$ROOT/builds/$sha"
   is_active "$sha" || die "build $sha has no completed activation of its staged bytes; not running its canary set"
+  bound_here || die "the container serves builds from another root, not this root ($ROOT); not running its canary set"
   build="$(build_id "$sha")"
   set="$d/canary-set"
   mkdir -p "$d/canary"
@@ -452,7 +458,7 @@ do_pull() {
   local main run d
   main="$(main_head)"
   d="$ROOT/builds/$main"
-  if ci_staged "$main" && is_active "$main"; then
+  if ci_staged "$main" && is_active "$main" && bound_here; then
     if [ -e "$d/canary-pending" ]; then run_canary "$main"; fi
     echo "arbdev: up to date at $main"; return 0
   fi
