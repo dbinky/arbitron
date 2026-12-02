@@ -1,0 +1,1305 @@
+{
+  "id": "d45d6542-2377-4e3b-8feb-10ebc72e416e",
+  "name": "ARB-fix",
+  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -\u003e fix (GLM doer; rescue Sonnet after two strikes) -\u003e tamper and all gates, test files frozen (repro-check kept) -\u003e cross-family review (GPT; R3 adds DeepSeek) -\u003e PR. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
+  "author": "arb-orchestrator",
+  "defaultErrorBehavior": {},
+  "inputs": [
+    {
+      "name": "repo_url",
+      "type": "string",
+      "description": "clone URL",
+      "default": "https://github.com/dbinky/arbitron.git",
+      "required": true
+    },
+    {
+      "name": "target",
+      "type": "string",
+      "description": "the branch the PR targets (main or an epic branch)",
+      "default": "main",
+      "required": true
+    },
+    {
+      "name": "slug",
+      "type": "string",
+      "description": "work branch label: arb/\u003cslug\u003e",
+      "required": true
+    },
+    {
+      "name": "bug",
+      "type": "string",
+      "description": "the bug or regression, as the orchestrator states it",
+      "required": true
+    },
+    {
+      "name": "plan_file",
+      "type": "string",
+      "description": "absolute path of the fix plan (slice plan format: root_test, entry_point, scope_paths; one task)",
+      "required": true
+    },
+    {
+      "name": "pr_title",
+      "type": "string",
+      "description": "pull request title",
+      "required": true
+    },
+    {
+      "name": "pr_body",
+      "type": "string",
+      "description": "pull request text above the gate table",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "gomodcache",
+      "type": "string",
+      "description": "absolute host Go module cache (gate container, read-only)",
+      "required": true
+    },
+    {
+      "name": "npmcache",
+      "type": "string",
+      "description": "absolute host npm cache (gate container, read-only)",
+      "required": true
+    },
+    {
+      "name": "fix_budget",
+      "type": "number",
+      "description": "most must-fix findings a review may return before the run promotes itself to ARB-slice",
+      "default": 3,
+      "required": false
+    },
+    {
+      "name": "max_review_rounds",
+      "type": "number",
+      "description": "review rounds before the run stops",
+      "default": 3,
+      "required": false
+    }
+  ],
+  "gitVariable": "init.branch",
+  "nodes": [
+    {
+      "id": "init",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/init.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 600
+      },
+      "label": "Clone and cut arb/\u003cslug\u003e",
+      "description": "",
+      "errorBehavior": {},
+      "entrypoint": true
+    },
+    {
+      "id": "setup",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "glm"
+          },
+          {
+            "variable": "review_round",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "running"
+          }
+        ]
+      },
+      "label": "Doer family, review round, outcome",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "slice",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/slice-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Check the fix plan (slice-check)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "plan-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "rejected"
+      },
+      "label": "Plan approved?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "repro",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "repro.md",
+        "model_profile": "ARB-LR-doer",
+        "timeoutSeconds": 3600
+      },
+      "label": "Reproduce: write the failing root test (doer)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "repro-rescue",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "repro.md",
+        "model_profile": "ARB-rescue-sonnet",
+        "timeoutSeconds": 3600
+      },
+      "label": "Reproduce (rescue doer)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "gates-red",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--only",
+          "build,go-tests"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "Gates on the reproduction (build, go-tests)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "red-check",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/repro-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "red"
+        ],
+        "timeoutSeconds": 600
+      },
+      "label": "Is it red? (repro-check)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-red",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "red-check.verdict",
+            "operator": "eq",
+            "value": "red",
+            "output": "red"
+          }
+        ],
+        "defaultOutput": "not_red"
+      },
+      "label": "Reproduced?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "mark-repro",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "repro",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "{{red-check.reasons}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: not reproduced",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "route-repro",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-repro.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-repro.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "fix",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "fix.md",
+        "model_profile": "ARB-LR-doer",
+        "timeoutSeconds": 3600
+      },
+      "label": "Fix the bug (doer)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "fix-rescue",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "fix.md",
+        "model_profile": "ARB-rescue-sonnet",
+        "timeoutSeconds": 3600
+      },
+      "label": "Fix the bug (rescue doer)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "rescue-family",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "The rescue doer is Claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "gates",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "All gates",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "kept-check",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/repro-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--red-key",
+          "red-check",
+          "kept"
+        ],
+        "timeoutSeconds": 600
+      },
+      "label": "Reproducing test untouched? (repro-check)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-kept",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "kept-check.verdict",
+            "operator": "eq",
+            "value": "kept",
+            "output": "kept"
+          }
+        ],
+        "defaultOutput": "changed"
+      },
+      "label": "Tests untouched?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "gates-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "fail"
+      },
+      "label": "Gates",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "judge-needed",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.judge_required",
+            "operator": "eq",
+            "value": true,
+            "output": "judge"
+          }
+        ],
+        "defaultOutput": "clear"
+      },
+      "label": "Tamper judge needed?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "tamper-judge",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "tamper-judge.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 1800
+      },
+      "label": "Tamper judge (GPT)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "read-tamper",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "tamper-judge",
+          "--kind",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the tamper rulings from the judge's reply",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "record-judge",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--record-judge",
+          "--judge-key",
+          "read-tamper",
+          "--doer-family",
+          "{{doer_family}}",
+          "--judge-family",
+          "gpt"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Record the tamper rulings",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "judge-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "record-judge.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "void"
+      },
+      "label": "Tamper rulings",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "mark-void",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "fix",
+          "--outcome",
+          "void",
+          "--failure",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: tamper void",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "mark-changed",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "fix",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "test_changed"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: tests changed after red",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "mark-fail",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "fix",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "{{gates.failed}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: gates failed",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "route-fix-void",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-void.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-void.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "route-fix-changed",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-changed.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-changed.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "route-fix-fail",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-fail.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-fail.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review-start",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_round",
+            "operation": "increment",
+            "value": 1
+          }
+        ]
+      },
+      "label": "Review round",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 2700
+      },
+      "label": "Review (GPT)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "read-review",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "review",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the review verdict from the judge's reply",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review.verdict",
+            "operator": "eq",
+            "value": "approve",
+            "output": "approve"
+          },
+          {
+            "field": "read-review.must_fix_count",
+            "operator": "gt",
+            "value": "{{fix_budget}}",
+            "output": "promote"
+          },
+          {
+            "field": "read-review.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "invalid"
+      },
+      "label": "Review verdict",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "is-r3",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          }
+        ],
+        "defaultOutput": "done"
+      },
+      "label": "R3: a second judge?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review2",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-deepseek",
+        "timeoutSeconds": 2700
+      },
+      "label": "Second review, R3 (DeepSeek)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "read-review2",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "review2",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the second verdict from the judge's reply",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review2-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-review2.verdict",
+            "operator": "eq",
+            "value": "approve",
+            "output": "approve"
+          },
+          {
+            "field": "read-review2.must_fix_count",
+            "operator": "gt",
+            "value": "{{fix_budget}}",
+            "output": "promote"
+          },
+          {
+            "field": "read-review2.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "invalid"
+      },
+      "label": "Second verdict",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "take-must-fix",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": "{{read-review.must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix from the review",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "take-must-fix2",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": "{{read-review2.must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix from the second review",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "rounds-left",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "review_round",
+            "operator": "gte",
+            "value": "{{max_review_rounds}}",
+            "output": "exhausted"
+          }
+        ],
+        "defaultOutput": "again"
+      },
+      "label": "Review rounds left?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "mark-progress",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "fix",
+          "--outcome",
+          "progress"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Pass accepted, changes requested",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "route-progress",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-progress.doer",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "default"
+      },
+      "label": "Default or rescue doer",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "finalize",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/finalize-pr.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 600
+      },
+      "label": "Push and open the PR",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-pr",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "pr"
+          }
+        ]
+      },
+      "label": "Outcome: PR open",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-rejected",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_{{slice.verdict}}"
+          }
+        ]
+      },
+      "label": "Outcome: plan rejected or halted",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-stopped",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "stopped"
+          }
+        ]
+      },
+      "label": "Outcome: stopped (repeat failure)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-promote",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "promote_to_slice"
+          }
+        ]
+      },
+      "label": "Outcome: promote to ARB-slice",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-review-invalid",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "judge_invalid"
+          }
+        ]
+      },
+      "label": "Outcome: a judge wrote no valid verdict",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-rounds",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "review_rounds_exhausted"
+          }
+        ]
+      },
+      "label": "Outcome: review rounds exhausted",
+      "description": "",
+      "errorBehavior": {}
+    }
+  ],
+  "edges": [
+    {
+      "source": "init",
+      "target": "setup"
+    },
+    {
+      "source": "setup",
+      "target": "slice"
+    },
+    {
+      "source": "slice",
+      "target": "plan-ok"
+    },
+    {
+      "source": "plan-ok",
+      "target": "repro",
+      "output": "pass"
+    },
+    {
+      "source": "plan-ok",
+      "target": "end-rejected",
+      "output": "rejected"
+    },
+    {
+      "source": "repro",
+      "target": "gates-red"
+    },
+    {
+      "source": "repro-rescue",
+      "target": "gates-red"
+    },
+    {
+      "source": "gates-red",
+      "target": "red-check"
+    },
+    {
+      "source": "red-check",
+      "target": "is-red"
+    },
+    {
+      "source": "is-red",
+      "target": "fix",
+      "output": "red"
+    },
+    {
+      "source": "is-red",
+      "target": "mark-repro",
+      "output": "not_red"
+    },
+    {
+      "source": "mark-repro",
+      "target": "route-repro"
+    },
+    {
+      "source": "route-repro",
+      "target": "repro",
+      "output": "retry"
+    },
+    {
+      "source": "route-repro",
+      "target": "repro-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "route-repro",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "fix",
+      "target": "gates"
+    },
+    {
+      "source": "fix-rescue",
+      "target": "rescue-family"
+    },
+    {
+      "source": "rescue-family",
+      "target": "gates"
+    },
+    {
+      "source": "gates",
+      "target": "kept-check"
+    },
+    {
+      "source": "kept-check",
+      "target": "is-kept"
+    },
+    {
+      "source": "is-kept",
+      "target": "gates-ok",
+      "output": "kept"
+    },
+    {
+      "source": "is-kept",
+      "target": "mark-changed",
+      "output": "changed"
+    },
+    {
+      "source": "gates-ok",
+      "target": "judge-needed",
+      "output": "pass"
+    },
+    {
+      "source": "gates-ok",
+      "target": "mark-fail",
+      "output": "fail"
+    },
+    {
+      "source": "judge-needed",
+      "target": "tamper-judge",
+      "output": "judge"
+    },
+    {
+      "source": "judge-needed",
+      "target": "review-start",
+      "output": "clear"
+    },
+    {
+      "source": "tamper-judge",
+      "target": "read-tamper"
+    },
+    {
+      "source": "read-tamper",
+      "target": "record-judge"
+    },
+    {
+      "source": "record-judge",
+      "target": "judge-ok"
+    },
+    {
+      "source": "judge-ok",
+      "target": "review-start",
+      "output": "pass"
+    },
+    {
+      "source": "judge-ok",
+      "target": "mark-void",
+      "output": "void"
+    },
+    {
+      "source": "mark-void",
+      "target": "route-fix-void"
+    },
+    {
+      "source": "route-fix-void",
+      "target": "fix",
+      "output": "retry"
+    },
+    {
+      "source": "route-fix-void",
+      "target": "fix-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "route-fix-void",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "mark-changed",
+      "target": "route-fix-changed"
+    },
+    {
+      "source": "route-fix-changed",
+      "target": "fix",
+      "output": "retry"
+    },
+    {
+      "source": "route-fix-changed",
+      "target": "fix-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "route-fix-changed",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "mark-fail",
+      "target": "route-fix-fail"
+    },
+    {
+      "source": "route-fix-fail",
+      "target": "fix",
+      "output": "retry"
+    },
+    {
+      "source": "route-fix-fail",
+      "target": "fix-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "route-fix-fail",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "review-start",
+      "target": "review"
+    },
+    {
+      "source": "review",
+      "target": "read-review"
+    },
+    {
+      "source": "read-review",
+      "target": "review-verdict"
+    },
+    {
+      "source": "review-verdict",
+      "target": "is-r3",
+      "output": "approve"
+    },
+    {
+      "source": "review-verdict",
+      "target": "end-promote",
+      "output": "promote"
+    },
+    {
+      "source": "review-verdict",
+      "target": "take-must-fix",
+      "output": "changes"
+    },
+    {
+      "source": "review-verdict",
+      "target": "end-review-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "is-r3",
+      "target": "review2",
+      "output": "r3"
+    },
+    {
+      "source": "is-r3",
+      "target": "finalize",
+      "output": "done"
+    },
+    {
+      "source": "review2",
+      "target": "read-review2"
+    },
+    {
+      "source": "read-review2",
+      "target": "review2-verdict"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "finalize",
+      "output": "approve"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "end-promote",
+      "output": "promote"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "take-must-fix2",
+      "output": "changes"
+    },
+    {
+      "source": "review2-verdict",
+      "target": "end-review-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "take-must-fix",
+      "target": "rounds-left"
+    },
+    {
+      "source": "take-must-fix2",
+      "target": "rounds-left"
+    },
+    {
+      "source": "rounds-left",
+      "target": "end-rounds",
+      "output": "exhausted"
+    },
+    {
+      "source": "rounds-left",
+      "target": "mark-progress",
+      "output": "again"
+    },
+    {
+      "source": "mark-progress",
+      "target": "route-progress"
+    },
+    {
+      "source": "route-progress",
+      "target": "fix",
+      "output": "default"
+    },
+    {
+      "source": "route-progress",
+      "target": "fix-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "finalize",
+      "target": "end-pr"
+    }
+  ],
+  "presentation": {
+    "revision": "01a23655-662e-77d0-a73d-147c2e442c5e",
+    "savedAt": "2026-12-02T10:38:16.11051232Z",
+    "reason": "create",
+    "scope": "private",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "name": "ARB-fix",
+    "retained": {
+      "source": "none"
+    }
+  }
+}
