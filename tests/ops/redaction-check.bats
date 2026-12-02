@@ -644,3 +644,15 @@ ary.bin"
   [ "$status" -eq 1 ]
   [[ "$output" == *"binary"* ]]
 }
+
+@test "encoded surrogates and code points above U+10FFFF are not valid UTF-8" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'a\n\355\240\200 surrogate\n' > "$R/docs/state/s.md"
+  printf 'b\n\364\220\200\200 too high\n' > "$R/docs/state/h.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "odd"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [ "$(grep -c binary <<< "$output")" -eq 2 ]
+}

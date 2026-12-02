@@ -164,7 +164,11 @@ blob_binary() {
   local b
   b="$(GIT_LITERAL_PATHSPECS=1 git ls-tree -z "$1" -- "$2" | awk -v RS='\0' '$2 == "blob" { print $3; exit }')" || fail_git ls-tree
   [ -n "$b" ] || return 1
-  git cat-file blob "$b" | perl -e 'local $/; my $d = <STDIN> // ""; exit((index($d, "\0") >= 0 || !utf8::decode($d)) ? 0 : 1)'
+  # Strict UTF-8 (Encode's "UTF-8", not the lax utf8::decode): surrogates and
+  # code points above U+10FFFF are invalid.
+  git cat-file blob "$b" | perl -MEncode -e 'local $/; my $d = <STDIN> // "";
+    exit 0 if index($d, "\0") >= 0;
+    exit(eval { Encode::decode("UTF-8", $d, Encode::FB_CROAK); 1 } ? 1 : 0)'
 }
 
 merge_lines() {
