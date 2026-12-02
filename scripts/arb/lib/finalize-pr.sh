@@ -18,17 +18,36 @@
 # for exactly that sha and the init base:
 #   - verdict "pass", not partial, from the gate container (a host or custom
 #     runner only with ARB_TEST_MODE=1);
-#   - every gate present, each pass, or skipped for a reason the tier allows
-#     (never "not selected"; race at R2/R3 only when no Go package changed;
-#     wiring only when the run was not a slice);
 #   - a tier no lower than risk.sh's tier for base..sha;
-#   - when judge_required, a judge.json beside it recording verdict "pass"
-#     for that sha (gates.sh --record-judge).
-# Then the TARGET's scripts/ops/redaction-check.sh (fetched fresh from
-# repo_url, never the branch's copy) scans the PR title and body
-# (--stdin pr-text) and every outgoing commit (--diff <target> --head <sha>:
-# messages, file names and the books, each commit on its own, so text added
-# and removed again is still caught), with --require-denylist.
+#   - every gate present and pass, or skipped only where THIS diff allows it
+#     (recomputed here, never taken from the summary):
+#       race            tier_r1 at R1; no_go_package when no .go, go.mod or
+#                       go.sum path changed
+#       dashboard, embedded-dist   no_dashboard_change when nothing under
+#                       dashboard/ or adapter/dashboard/dist/ changed
+#       scripts         no_script_change when nothing under samples/,
+#                       scripts/ or tests/ changed
+#       format          no_go_file when no .go file is changed at head
+#       layering        no_go_change as race's no_go_package
+#       sqlc            no_generated_change when nothing under
+#                       adapter/sqlite/generated/ changed
+#     build, go-tests, secrets, tamper and wiring are never skippable: an ARB
+#     run is a slice run, so wiring must pass;
+#   - plan_sha256 naming an approved plan record of this run and base
+#     (trust.sh arb_load_plan);
+#   - when judge_required, a judge.json beside it (gates.sh --record-judge)
+#     for that sha, verdict pass, ruled on exactly the tamper findings beside
+#     it (findings_sha256), with a legitimate ruling for every judgeable
+#     finding and no forced void, by a judge whose family differs from the
+#     doer's (case-insensitive; both from the manifest).
+# The init base is revalidated against the target fetched now: it must still
+# be the merge-base of the sha and the target.
+# Then <trusted root>/bin/redaction-check.sh (installed from main by
+# install-lib.sh; never the branch's or the target's copy; missing refuses)
+# scans the PR title and body (--stdin pr-text) and every outgoing commit
+# (--diff <target> --head <sha>: messages, file names and the books, each
+# commit on its own, so text added and removed again is still caught), with
+# --require-denylist. A private copy is what runs.
 # The push is `git push <repo_url> <sha>:refs/heads/<branch>` from the trusted
 # repo (never forced): the work tree's remotes, config and hooks play no
 # part. gh runs outside the work tree with --repo taken from repo_url.
@@ -38,7 +57,7 @@
 #   action = created | updated
 #
 # Exit 3: refused, nothing pushed (evidence missing or not good enough, the
-# scanner missing or flagging). Exit 2: bad input. Exit 1: gh missing, the
+# base no longer the merge-base, the scanner missing or flagging). Exit 2: bad input. Exit 1: gh missing, the
 # push was rejected (never forced), or gh failed (the push may then already
 # have happened).
 #
@@ -90,15 +109,40 @@ EV="$TR/evidence/$INIT_RUN/$H"
 [ -f "$EV/summary.json" ] || refuse "no gate evidence for $H: run the gates on this commit"
 jq -e 'type == "object"' "$EV/summary.json" >/dev/null 2>&1 || refuse "the gate evidence for $H is not readable"
 
-# The tier the diff itself carries; the evidence may not claim less.
-tg diff --no-ext-diff --no-textconv --no-renames --name-only "$INIT_BASE" "$H" -- 2>/dev/null |
-  jq -Rn '{paths: [inputs]}' | sh "$HERE/risk.sh" > "$TMP/risk.json" 2>/dev/null || refuse "cannot classify $INIT_BASE..$H"
+# The base, revalidated against the target as it is now.
+arb_fetch_target || refuse "$ARB_ERR"
+arb_check_base "$H" || refuse "$ARB_ERR"
+
+# The tier the diff itself carries; the evidence may not claim less. The
+# same diff decides which skips are allowed.
+tg diff --no-ext-diff --no-textconv --no-renames --name-only "$INIT_BASE" "$H" -- > "$TMP/paths" 2>/dev/null ||
+  refuse "cannot diff $INIT_BASE..$H"
+tg diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d "$INIT_BASE" "$H" -- > "$TMP/paths.head" 2>/dev/null ||
+  refuse "cannot diff $INIT_BASE..$H"
+jq -Rn '{paths: [inputs]}' "$TMP/paths" | sh "$HERE/risk.sh" > "$TMP/risk.json" 2>/dev/null || refuse "cannot classify $INIT_BASE..$H"
+has() { if grep -qE "$1" "$2"; then echo true; else echo false; fi; }
+GO_CHANGE="$(has '(\.go|(^|/)go\.(mod|sum))$' "$TMP/paths")"
+GO_FILE="$(grep -E '\.go$' "$TMP/paths.head" | grep -qvE '(^|/)(testdata|vendor)/' && echo true || echo false)"
+DASH="$(has '^(dashboard/|adapter/dashboard/dist/)' "$TMP/paths")"
+SCRIPTS="$(has '^(samples/|scripts/|tests/)' "$TMP/paths")"
+GEN="$(has '^adapter/sqlite/generated/' "$TMP/paths")"
 
 TEST_MODE=false
 [ "${ARB_TEST_MODE:-}" = 1 ] && TEST_MODE=true
 PROBLEMS="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg order "$ALL_GATES" \
-  --argjson tm "$TEST_MODE" --slurpfile R "$TMP/risk.json" '
+  --argjson tm "$TEST_MODE" --slurpfile R "$TMP/risk.json" \
+  --argjson go "$GO_CHANGE" --argjson gofile "$GO_FILE" --argjson dash "$DASH" --argjson scripts "$SCRIPTS" \
+  --argjson gen "$GEN" '
   def rank: {"R1": 1, "R2": 2, "R3": 3}[.] // 0;
+  # allowed($g; $reason; $tier): may gate $g be skipped for $reason on THIS diff?
+  def allowed($g; $r; $tier):
+    if $g == "race" then ($r == "tier_r1" and $tier == "R1") or ($r == "no_go_package" and ($go | not))
+    elif $g == "dashboard" or $g == "embedded-dist" then $r == "no_dashboard_change" and ($dash | not)
+    elif $g == "scripts" then $r == "no_script_change" and ($scripts | not)
+    elif $g == "format" then $r == "no_go_file" and ($gofile | not)
+    elif $g == "layering" then $r == "no_go_change" and ($go | not)
+    elif $g == "sqlc" then $r == "no_generated_change" and ($gen | not)
+    else false end;
   . as $s
   | ($order | split(" ")) as $o
   | [ (if .head_sha != $h then "evidence is for \(.head_sha // "no commit"), not \($h)" else empty end),
@@ -114,18 +158,32 @@ PROBLEMS="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg 
           elif $e.status == "pass" then empty
           elif $e.status != "skipped" then "gate \($g) is \($e.status)"
           elif ($e.reason // "") == "not_selected" or ($e.reason // "") == "" then "gate \($g) was not run"
-          elif $g == "race" and ($s.tier == "R2" or $s.tier == "R3") and $e.reason != "no_go_package" then "race skipped at \($s.tier)"
-          elif $e.reason == "tier_r1" and $s.tier != "R1" then "gate \($g) skipped as R1 at \($s.tier)"
-          elif $e.reason == "not_a_slice" and ($g != "wiring" or $s.slice_run != false) then "gate \($g) skipped as not a slice"
-          elif ($e.reason | IN("tier_r1", "no_go_package", "no_go_file", "no_go_change", "no_dashboard_change",
-                               "no_script_change", "no_generated_change", "not_a_slice")) then empty
-          else "gate \($g) skipped for an unknown reason" end) ] | .[]' "$EV/summary.json")" ||
+          elif allowed($g; $e.reason; $s.tier) then empty
+          else "gate \($g) skipped (\($e.reason)) where this diff does not allow it" end) ] | .[]' "$EV/summary.json")" ||
   refuse "the gate evidence for $H is malformed"
 [ -z "$PROBLEMS" ] || refuse "$(printf '%s' "$PROBLEMS" | tr '\n' ';')"
+# The approved plan the gates judged against must still be a pass record.
+arb_load_plan "$(jq -c '{plan_sha256: (.plan_sha256 // "")}' "$EV/summary.json")" "$TMP" ||
+  refuse "the evidence names no approved plan: $ARB_ERR"
 if [ "$(jq -r '.judge_required' "$EV/summary.json")" != false ]; then
   [ -f "$EV/judge.json" ] || refuse "the tamper judge has not ruled on $H (judge_required)"
-  jq -e --arg h "$H" '.sha == $h and .verdict == "pass"' "$EV/judge.json" >/dev/null 2>&1 ||
-    refuse "the tamper judge did not pass $H"
+  [ -f "$EV/tamper/findings.json" ] || refuse "no tamper findings beside the judge's ruling"
+  FSHA="$(arb_sha256 < "$EV/tamper/findings.json")" || refuse "cannot hash the tamper findings"
+  JPROB="$(jq -r --arg h "$H" --arg fs "$FSHA" --slurpfile F "$EV/tamper/findings.json" '
+    def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
+    ($F[0].findings // [] | map(select(.judgeable == true) | .id)) as $need
+    | [ (if .sha != $h then "the judge ruled on \(.sha // "no commit"), not \($h)" else empty end),
+        (if .verdict != "pass" then "the judge did not pass \($h)" else empty end),
+        (if .findings_sha256 != $fs then "the judge ruled on other tamper findings" else empty end),
+        (if ($F[0].force_void // false) then "the tamper findings are a forced void" else empty end),
+        (if (.doer_family | fam) == "" or (.judge_family | fam) == "" then "the doer or judge family is not recorded"
+         elif (.doer_family | fam) == (.judge_family | fam) then "the judge is of the doer family (\(.judge_family | fam))"
+         else empty end),
+        ( $need[] as $id
+          | if any((.rulings // [])[]; .id == $id and .legitimate == true) then empty
+            else "no legitimate ruling on finding \($id)" end) ] | .[]' "$EV/judge.json" 2>/dev/null)" ||
+    refuse "the judge's ruling is malformed"
+  [ -z "$JPROB" ] || refuse "$(printf '%s' "$JPROB" | tr '\n' ';')"
 fi
 
 TITLE="$(get pr_title | tr '\r\n\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)"
@@ -145,12 +203,12 @@ fi
   printf '\nOpened by an ARB pipeline run. Gates are scripts; none was waived.\n'
 } > "$TMP/body.md"
 
-# Everything published is scanned by the TARGET's redaction check, fetched
-# fresh: the branch's own copy is doer-controlled. Fails closed when the
-# target has no scanner, the denylist is missing, or the scan errors.
-arb_fetch_target || refuse "$ARB_ERR"
-tg show "refs/arb/target:scripts/ops/redaction-check.sh" > "$TMP/redaction-check.sh" 2>/dev/null ||
-  refuse "$TARGET has no scripts/ops/redaction-check.sh"
+# Everything published is scanned by the redaction check installed under the
+# trusted root: the branch's and the target's copies are not trusted code.
+# Fails closed when it is missing, the denylist is missing, or the scan errors.
+[ -f "$TR/bin/redaction-check.sh" ] && [ ! -L "$TR/bin/redaction-check.sh" ] ||
+  refuse "no redaction check at $TR/bin/redaction-check.sh (install it with install-lib.sh)"
+cp "$TR/bin/redaction-check.sh" "$TMP/redaction-check.sh" || refuse "cannot read the redaction check"
 { printf '%s\n' "$TITLE"; cat "$TMP/body.md"; } > "$TMP/pr-text"
 if ! bash "$TMP/redaction-check.sh" --require-denylist --stdin pr-text < "$TMP/pr-text" 1>&2; then
   refuse "the redaction check flagged (or could not scan) the PR title or body"

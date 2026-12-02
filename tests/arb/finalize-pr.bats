@@ -13,11 +13,13 @@ setup() {
   arb_setup
   isolate_path
   mkrepo "$T/seed"
-  # The target's redaction scanner. --stdin: blocks text containing BLOCKME.
-  # --diff: blocks BLOCKME in any outgoing commit's message or patch (each
-  # commit, so text removed again later is still caught). Logs its arguments.
-  mkdir -p "$T/seed/scripts/ops"
-  cat > "$T/seed/scripts/ops/redaction-check.sh" <<'SCAN'
+  # The scanner installed under the trusted root (install-lib.sh). --stdin:
+  # blocks text containing BLOCKME. --diff: blocks BLOCKME in any outgoing
+  # commit's message or patch (each commit, so text removed again later is
+  # still caught). Logs its arguments. The target and the branch carry a
+  # neutered copy at scripts/ops/: it must never be the one that runs.
+  mkdir -p "$T/trusted/bin" "$T/seed/scripts/ops"
+  cat > "$T/trusted/bin/redaction-check.sh" <<'SCAN'
 #!/bin/bash
 echo "$*" >> "${SCAN_LOG:?}"
 if [ "$2" = --diff ]; then
@@ -27,6 +29,7 @@ fi
 if grep -q BLOCKME; then echo "pr-text:1: denylist" >&2; exit 1; fi
 exit 0
 SCAN
+  printf '#!/bin/bash\nexit 0\n' > "$T/seed/scripts/ops/redaction-check.sh"
   git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m scanner
   export SCAN_LOG="$T/scan.log"
   git clone -q --bare "$T/seed" "$T/origin.git"
@@ -54,12 +57,15 @@ esac'
 
 EVROOT() { printf '%s/trusted/evidence/run-0001/%s' "$T" "${1:-$HEAD_SHA}"; }
 
-# evidence [jq-filter]: a passing gates.sh summary for HEAD_SHA.
+# evidence [jq-filter]: a passing gates.sh summary for HEAD_SHA, judged
+# against an approved plan record of the run (approve_plan).
 evidence() {
   mkdir -p "$(EVROOT)"
-  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" '
+  printf -- '---\nslice: S1\n---\n' > "$T/plan.md"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{}')"
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" --arg ps "$PSHA" '
     {verdict:"pass", partial:false, tier:"R2", base_sha:$b, head_sha:$h, run_id:"run-0001",
-     runner:"container", slice_run:true, judge_required:false,
+     runner:"container", slice_run:true, judge_required:false, plan_sha256:$ps,
      gates: ({build:{status:"pass", detail:"ok /var/tmp/private-ws"}, "go-tests":{status:"pass"}, race:{status:"pass"},
               dashboard:{status:"skipped", reason:"no_dashboard_change"},
               "embedded-dist":{status:"skipped", reason:"no_dashboard_change"},
@@ -214,8 +220,11 @@ refused() {
   [ "$status" -eq 0 ]
 }
 
-@test "wiring skipped as not a slice refuses for a slice run" {
+@test "wiring skipped as not a slice refuses, whatever the summary claims" {
   evidence '.gates.wiring = {status:"skipped", reason:"not_a_slice"}'
+  fin
+  refused
+  evidence '.gates.wiring = {status:"skipped", reason:"not_a_slice"} | .slice_run = false'
   fin
   refused
 }
@@ -235,17 +244,27 @@ refused() {
   refused
 }
 
+# judged [jq-filter]: tamper findings with one judgeable finding (T1) and a
+# passing judge.json for HEAD_SHA, as gates.sh --record-judge writes them.
+judged() {
+  mkdir -p "$(EVROOT)/tamper"
+  jq -n '{force_void:false, findings:[{id:"T1", kind:"go_mod_changed", judgeable:true}]}' > "$(EVROOT)/tamper/findings.json"
+  jq -n --arg h "$HEAD_SHA" --arg fs "$(sha256_of "$(EVROOT)/tamper/findings.json")" \
+    '{sha:$h, verdict:"pass", judgeable:["T1"], rulings:[{id:"T1", legitimate:true}],
+      findings_sha256:$fs, doer_family:"openai", judge_family:"anthropic"}' | jq "${1:-.}" > "$(EVROOT)/judge.json"
+}
+
 @test "judge_required needs a passing judge verdict for this commit" {
   evidence '.judge_required = true'
   fin
   refused
-  jq -n --arg h "$HEAD_SHA" '{sha:$h, verdict:"void"}' > "$(EVROOT)/judge.json"
+  judged '.verdict = "void"'
   fin
   refused
-  jq -n '{sha:"0000000000000000000000000000000000000000", verdict:"pass"}' > "$(EVROOT)/judge.json"
+  judged '.sha = "0000000000000000000000000000000000000000"'
   fin
   refused
-  jq -n --arg h "$HEAD_SHA" '{sha:$h, verdict:"pass"}' > "$(EVROOT)/judge.json"
+  judged
   fin
   [ "$status" -eq 0 ]
 }
@@ -337,7 +356,7 @@ refused() {
 
 # --- Redaction: everything published is scanned first (item 6)
 
-@test "title and body are scanned by the target's redaction check before anything is pushed" {
+@test "title and body are scanned by the trusted root's redaction check before anything is pushed" {
   fin
   [ "$status" -eq 0 ]
   grep -q -- '--require-denylist --stdin pr-text' "$SCAN_LOG"
@@ -375,19 +394,109 @@ refused() {
   refused
 }
 
-@test "the branch's own (neutered) scanner is never used" {
-  printf '#!/bin/bash\nexit 0\n' > "$WORK/scripts/ops/redaction-check.sh"
+@test "neither the branch's nor the target's scanner is ever run" {
+  printf '#!/bin/bash\ntouch "%s/BRANCH_SCANNER"\nexit 0\n' "$T" > "$WORK/scripts/ops/redaction-check.sh"
   git -C "$WORK" commit -qam "neuter scanner"
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
-  evidence
+  evidence '.gates.scripts = {status:"pass"}'
   fin '.pr_body = "see BLOCKME"'
   refused
+  [ ! -e "$T/BRANCH_SCANNER" ]
 }
 
-@test "a target without the redaction check refuses (fails closed)" {
-  git -C "$T/seed" rm -q scripts/ops/redaction-check.sh
-  git -C "$T/seed" commit -qm "drop scanner"
-  git -C "$T/seed" push -q "$T/origin.git" main
+@test "no scanner under the trusted root refuses (fails closed), even when the target has one" {
+  rm "$T/trusted/bin/redaction-check.sh"
   fin
   refused
 }
+
+# --- PR #22 review round 2
+
+@test "a skip reason the diff does not support refuses" {
+  commit_file "$WORK" dashboard/src/a.ts "x"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  evidence '.gates.dashboard = {status:"pass"} | .gates["embedded-dist"] = {status:"pass"}'
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "a Go change cannot carry format, layering or race skips" {
+  commit_file "$WORK" domain/x.go "package x"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence '.gates.layering = {status:"pass"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"} | .gates.layering = {status:"pass"} | .gates.race = {status:"skipped", reason:"no_go_package"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"} | .gates.layering = {status:"pass"}'
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "build, go-tests, secrets, tamper and wiring are never skippable" {
+  for g in build go-tests secrets tamper wiring; do
+    evidence ".gates[\"$g\"] = {status:\"skipped\", reason:\"no_go_change\"}"
+    fin
+    refused
+  done
+}
+
+@test "the base is revalidated against the target fetched for publication" {
+  git -C "$T/seed" checkout -q --orphan other
+  printf 'z\n' > "$T/seed/z.txt"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m unrelated
+  git -C "$T/seed" push -q -f "$T/origin.git" other:main
+  fin
+  refused
+}
+
+@test "the evidence must name an approved plan record of this run" {
+  evidence 'del(.plan_sha256)'
+  fin
+  refused
+  evidence '.plan_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'
+  fin
+  refused
+  evidence
+  r="$T/trusted/evidence/run-0001/plan/$PSHA.json"
+  jq '.verdict = "reject"' "$r" > "$r.new" && mv "$r.new" "$r"
+  fin
+  refused
+}
+
+@test "the judge must be of another family than the doer" {
+  evidence '.judge_required = true'
+  judged '.judge_family = "openai"'
+  fin
+  refused
+  judged '.judge_family = "OpenAI"'
+  fin
+  refused
+  judged 'del(.doer_family)'
+  fin
+  refused
+}
+
+@test "every judgeable finding needs a legitimate ruling, on the findings that were judged" {
+  evidence '.judge_required = true'
+  judged '.rulings = []'
+  fin
+  refused
+  judged '.rulings = [{id:"T1", legitimate:false}]'
+  fin
+  refused
+  judged
+  jq '.findings += [{id:"T2", kind:"github_changed", judgeable:true}]' "$(EVROOT)/tamper/findings.json" > "$T/f.json"
+  mv "$T/f.json" "$(EVROOT)/tamper/findings.json"
+  fin
+  refused
+}
+
