@@ -73,92 +73,29 @@ $l")"
   done
 }
 
-@test "markers inside a fenced code block are quotes, not halts" {
+@test "a fence does not hide a marker: preamble.md forbids quoting one at the start of a line" {
   hc "$(reply 'The preamble says:
 ```
 GAP: <one sentence>
 ```
-~~~text
+~~~
 DECISION: x
-~~~
-All done.')"
-  [ "$(j .halt)" = false ]
+~~~')"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps | tojson')" = '["<one sentence>"]' ]
+  [ "$(j '.decisions | tojson')" = '["x"]' ]
 }
 
-@test "an unclosed fence hides nothing: markers after it still halt" {
-  hc "$(reply 'see
-```
-GAP: still a halt')"
-  [ "$(j .halt)" = true ]
-}
-
-@test "a fence closes only with a bare line of the same character, at least as long" {
-  hc "$(reply '```text
-GAP: the plan names no producer
-``` is how I tried to close the block')"
-  [ "$(j .halt)" = true ]
-  hc "$(reply '````md
-```
-GAP: <one sentence>
-```
-````
-done')"
-  [ "$(j .halt)" = false ]
-  hc "$(reply '```
-~~~
-GAP: quoted after a tilde line
-```')"
-  [ "$(j .halt)" = false ]
-  hc "$(reply '~~~~
-DECISION: quoted
-~~~~~
-DECISION: real')"
-  [ "$(j .halt)" = true ]
-  [ "$(j '.decisions | tojson')" = '["real"]' ]
-}
-
-@test "inline code at the start of a line is not a fence (no backtick after a backtick opener)" {
-  hc "$(reply '```go``` is the language label.
-GAP: no producer
-```
-example
-```')"
-  [ "$(j .halt)" = true ]
-  [ "$(j '.gaps | tojson')" = '["no producer"]' ]
-  hc "$(reply '```go``` is the language label.
-```
-GAP: quoted example
-```')"
-  [ "$(j .halt)" = false ]
-}
-
-@test "a very long fence run is handled, not a crash" {
-  local run; run="$(printf '%*s' 100001 '' | tr ' ' '`')"
-  hc "$(reply "$run
-GAP: no producer")"
-  [ "$status" -eq 0 ]
-  [ "$(j .halt)" = true ]
-  hc "$(reply "\`\`\`
-GAP: quoted
-$run")"
-  [ "$status" -eq 0 ]
-  [ "$(j .halt)" = false ]
-}
-
-@test "long whitespace runs inside a line cannot exhaust the matcher" {
+@test "long runs inside a line cannot exhaust the matcher" {
   local sp; sp="$(printf '%*s' 10000 '')"
   hc "$(reply "GAP: x${sp}y")"
   [ "$status" -eq 0 ]
   [ "$(j .halt)" = true ]
   [ "$(j '.gaps[0] | length')" = 10002 ]
-  local run; run="$(printf '%*s' 100001 '' | tr ' ' '`')"
-  hc "$(reply "\`\`\`
-GAP: quoted
-${run}${sp}y
-DECISION: still inside")"
+  hc "$(reply "\`\`\`${sp}y
+GAP: after a long fence-like line")"
   [ "$status" -eq 0 ]
-  [ "$(j .halt)" = true ]
-  [ "$(j '.decisions | tojson')" = '["still inside"]' ]
+  [ "$(j '.gaps | tojson')" = '["after a long fence-like line"]' ]
 }
 
 @test "an empty marker still halts" {
