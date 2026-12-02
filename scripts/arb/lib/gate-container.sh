@@ -71,7 +71,9 @@ check_cache() {
 # The command is in "$@". Append the engine options after it, then rotate the
 # command to the end, so no argument is ever re-split.
 N=$#
-set -- "$@" run --rm --pull=never --init --network none \
+# --entrypoint= clears the image's own entrypoint (the dev tools image starts
+# the dev server by default): the container runs only the gate's command.
+set -- "$@" run --rm --pull=never --init --entrypoint= --network none \
   --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
   -v "$ROOT:$ROOT" -w "$CWD" \
