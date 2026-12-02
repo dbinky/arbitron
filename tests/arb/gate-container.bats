@@ -37,6 +37,12 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   has_pair -w "$ROOT/work"
 }
 
+@test "the image's own entrypoint is cleared: the gate runs only its command" {
+  gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 0 ]
+  grep -qx -- --entrypoint= "$T/argv"
+}
+
 @test "the image comes right before the command, which keeps its argument order" {
   gc "$ROOT" "$ROOT/work" sh -c 'echo "a b"' x
   [ "$(tail -n 5 "$T/argv" | tr '\n' '|')" = 'arb-gate:test|sh|-c|echo "a b"|x|' ]
