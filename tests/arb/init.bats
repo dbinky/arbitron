@@ -7,6 +7,7 @@ load helpers
 # origin.git is a bare remote with main (two commits) and an epic branch.
 setup() {
   arb_setup
+  export ARB_TRUSTED_ROOT="$T/trusted"
   WS="$T/ws"
   mkdir -p "$WS"
   mkrepo "$T/seed"
@@ -220,4 +221,45 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .reused_worktree)" = true ]
   [ ! -e "$T/HOOK_RAN" ]
   [ ! -e "$T/FSMON_RAN" ]
+}
+
+# --- PR #22 review round 2: a resumed init fetches into the trusted repo
+
+@test "a reused worktree is never fetched in: its remote config cannot run anything" {
+  init
+  git -C "$WS/work" config remote.origin.uploadpack "touch $T/PWNED; git-upload-pack"
+  rm -f "$T/PWNED"
+  commit_file "$T/seed" b.txt two
+  push_from_seed main
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  [ ! -e "$T/PWNED" ]
+}
+
+@test "a reused worktree's base comes from the target fetched into the trusted repo" {
+  init
+  commit_file "$WS/work" local.txt unpushed
+  git -C "$WS/work" update-ref refs/remotes/origin/main HEAD
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .base_sha)" = "$MAIN1" ]
+  [ -d "$T/trusted/repos/$(j .run_id)/.git" ]
+}
+
+@test "a reused worktree sees the target's new commits through the trusted fetch" {
+  init
+  commit_file "$T/seed" b.txt two
+  push_from_seed main
+  git -C "$WS/work" fetch -q "$T/origin.git" main
+  git -C "$WS/work" merge -q --no-edit FETCH_HEAD
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .base_sha)" = "$(git -C "$T/seed" rev-parse main)" ]
+}
+
+@test "a trusted root inside the workspace exits 2 on reuse" {
+  init
+  ARB_TRUSTED_ROOT="$WS/trusted" init
+  [ "$status" -eq 2 ]
 }

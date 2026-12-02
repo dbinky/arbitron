@@ -17,18 +17,28 @@
 #
 # work_dir is <workspace>/work, a worktree of the clone at <workspace>/src.
 #   - work_dir already a worktree of branch arb/<slug> from the same repo_url:
-#     reused as is (local commits and edits kept), after a fetch.
+#     reused as is (local commits and edits kept). It has been in a doer's
+#     hands, so NO git command fetches in it (its remotes, transport and
+#     credential config could run code with the operator's credentials):
+#     its HEAD and the target are fetched into the trusted repo instead
+#     (trust.sh: <trusted root>/repos/<run_id>), and base_sha and head_sha
+#     come from there.
 #   - else the clone is made fresh; if origin has arb/<slug> it is checked out
 #     (resumed), otherwise arb/<slug> is cut from origin/<target>.
-# base_sha is always the merge-base of the branch and origin/<target>, so a
+# base_sha is always the merge-base of the branch and the target, so a
 # resumed branch is judged against where it actually forked (§3).
 #
-# Exit 2: bad input (nothing printed). Exit 1: git failure, target missing on
-# origin, or no merge-base. Git output goes to stderr.
+# Exit 2: bad input (nothing printed), or a trusted root inside the
+# workspace. Exit 1: git failure, target missing on origin, or no
+# merge-base. Git output goes to stderr.
+# shellcheck disable=SC2153,SC2034 # TREPO, INIT_* and ARB_* are shared with trust.sh
 set -eu
 
 die() { echo "init: $*" >&2; exit 2; }
 fail() { echo "init: $*" >&2; exit 1; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
+. "$HERE/trust.sh"
 
 IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
@@ -82,10 +92,22 @@ reusable() {
   [ "$(gx -C "$WORK" remote get-url origin 2>/dev/null)" = "$REPO_URL" ] || return 1
 }
 
+# run_id names this run's trusted state (trust.sh): stable for the workspace,
+# so a re-run of init in the same instance keeps its gate evidence.
+RUN_ID="$(printf '%s' "$WS" | git hash-object --stdin)"
+
 if reusable; then
   REUSED=true
   RESUMED=true
-  gx -C "$WORK" fetch --quiet --prune origin 1>&2 || fail "fetch failed: $REPO_URL"
+  arb_trusted_root || die "$ARB_ERR"
+  WS_N="${WS%/}"
+  case "$TR/" in "$WS_N"/*) die "the trusted root is inside the workspace" ;; esac
+  case "$WS_N/" in "$TR"/*) die "the workspace is inside the trusted root" ;; esac
+  INIT_RUN="$RUN_ID"; INIT_WORK="$WORK"; INIT_REPO="$REPO_URL"; INIT_TARGET="$TARGET"
+  arb_sync || fail "$ARB_ERR"
+  arb_fetch_target || fail "target '$TARGET' not found on origin ($ARB_ERR)"
+  BASE_SHA="$(tg merge-base "$ARB_HEAD" refs/arb/target)" || fail "no merge-base between $BRANCH and $TARGET"
+  HEAD_SHA="$ARB_HEAD"
 else
   # Per-instance scratch: anything here that is not the branch's worktree is
   # a leftover from a failed attempt (the work itself lives on the remote).
@@ -101,17 +123,11 @@ else
   else
     gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
   fi
+  # A fresh clone: nothing in it has been in a doer's hands yet.
+  BASE_SHA="$(gx -C "$WORK" merge-base HEAD "refs/remotes/origin/$TARGET")" ||
+    fail "no merge-base between $BRANCH and origin/$TARGET"
+  HEAD_SHA="$(gx -C "$WORK" rev-parse HEAD)"
 fi
-
-gx -C "$WORK" rev-parse --verify -q "refs/remotes/origin/$TARGET" >/dev/null ||
-  fail "target '$TARGET' not found on origin"
-BASE_SHA="$(gx -C "$WORK" merge-base HEAD "refs/remotes/origin/$TARGET")" ||
-  fail "no merge-base between $BRANCH and origin/$TARGET"
-HEAD_SHA="$(gx -C "$WORK" rev-parse HEAD)"
-
-# run_id names this run's trusted state (trust.sh): stable for the workspace,
-# so a re-run of init in the same instance keeps its gate evidence.
-RUN_ID="$(printf '%s' "$WS" | git hash-object --stdin)"
 
 jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \
   --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --argjson resumed "$RESUMED" --argjson reused "$REUSED" \
