@@ -494,6 +494,31 @@ y
   [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
 }
 
+# --- review round 7
+
+@test "a .git* file anywhere is out of scope (it could change conflict-marker width)" {
+  commit_file "$WORK" docs/.gitattributes '*.md conflict-marker-size=3'
+  dc
+  [ "$(rules)" = scope ]
+  [ "$(j '.reasons[0].file')" = docs/.gitattributes ]
+}
+
+@test "a leftover diff3 base marker alone fails" {
+  commit_file "$WORK" docs/a.md '# A
+||||||| base
+old'
+  dc
+  [ "$(rules)" = format ]
+}
+
+@test "a bare CR line ending fails as format, even as the last byte" {
+  printf '# A\r[b](b.md)\r' > "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam cr
+  dc
+  [ "$(rules)" = format ]
+  [ "$(j '[.reasons[].detail] | index("bare CR line ending") != null')" = true ]
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {

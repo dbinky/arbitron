@@ -10,10 +10,12 @@
 #
 # Rules (each failure is one reason {rule, file, line, detail}):
 #   no_change      base..HEAD changes nothing.
-#   scope          a changed path outside docs/ or a top-level *.md file.
+#   scope          a changed path outside docs/ or a top-level *.md file, or
+#                  a .git* file anywhere (it could change how git writes
+#                  conflict markers, so only the base may set their width).
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
-#                  newline, a conflict marker line (7 or more < or >, outside
-#                  fenced and indented code), or
+#                  newline, a bare CR line ending, a conflict marker line (7
+#                  or more <, > or |, outside fenced and indented code), or
 #                  one that cannot be fully inspected: over 2 MiB, nested too
 #                  deeply (about 1000 levels), or not parsed within
 #                  ARB_DOCS_PARSE_SECONDS (10) or the run's
@@ -299,6 +301,8 @@ if not changed:
 for p in changed:
     if not (p.startswith(b"docs/") or (b"/" not in p and p.endswith(b".md"))):
         reason("scope", p, 0, b"outside docs/ and top-level *.md")
+    elif p.split(b"/")[-1].startswith(b".git"):
+        reason("scope", p, 0, b"a .git* file (attributes, ignores, modules) is not documentation")
 
 TIMEMSG = b"could not be checked in time"
 changed_set = set(changed)
@@ -315,6 +319,8 @@ for p in changed:
         reason("format", p, 0, b"not valid UTF-8"); continue
     if raw and not raw.endswith(b"\n"):
         reason("format", p, 0, b"no final newline")
+    if re.search(rb"\r(?!\n)", raw):
+        reason("format", p, 0, b"bare CR line ending")
     try:
         found, code = links(e[2])
     except Unparsed as x:
@@ -324,7 +330,7 @@ for p in changed:
     # Conflict markers of any width (git's conflict-marker-size), outside
     # fenced and indented code, where they would be document content.
     for n, l in enumerate(re.split(rb"\r\n|\r|\n", raw), 1):
-        if n not in code and re.match(rb"^(?:<{7,}|>{7,})(?:[ \t]|$)", l):
+        if n not in code and re.match(rb"^(?:<{7,}|>{7,}|\|{7,})(?:[ \t]|$)", l):
             reason("format", p, n, b"conflict marker")
     for line, href in found:
         comp, must_dir, chk = resolve(p, href)
