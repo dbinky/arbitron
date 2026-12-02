@@ -111,19 +111,38 @@ The Phase 4 plans were corrected to match the answered Phase 4 gaps:
 - **Workspace attempts** for a step carrying a resource (a merge resolution) key
   their claim, workspace home and generation, checkpoint storage and transfer
   token to that resource; otherwise they key to the run as before. The job key
-  and ledger fences keep the parent run, while the workspace dispatch/runner
-  `RunID`, `BaseRef` and fence key all name the checkpoint storage identity (the
-  run or the resource). Stream operations may use a workspace when a resource
-  descriptor is present. There is one move path.
+  and ledger fences keep the parent run. The workspace dispatch and the runner
+  carry `RunID` (the parent run) and `StorageID` (the run or the resource);
+  `BaseRef` and the fence key name `StorageID`. Stream operations may use a
+  workspace when a resource descriptor is present. There is one move path.
 - **Closed resolutions.** Once a resolution attempt is closed, nothing more is
   copied in from it. The close is retried until it holds, including when the
   session already ended. A discarded committed result is recorded as a visible
   event. A normal end closes the resource after its result is applied, and
   private resource copies are cleaned up after close.
 
-The design, spec, shared contracts, Phase 4 task plans and the Phase 3 sync plans
-state these rules. Open task counts in the table above are unchanged; the plan
-wording and tests changed, not the implementation scope.
+Contracts §26 is the authoritative statement of these rules. The design, spec
+and ideas pages state them in prose. The checked steps of every plan are
+unchanged: they record what was built and verified, which is run-keyed and
+adopts first turns. Each affected plan gains an unchecked, requirement-level
+section with named failing tests; the implementing run writes the code under
+TDD. This adds implementation work:
+
+| Plan | New unchecked section |
+|---|---|
+| P3 T6 | Resource-keyed workspace attempts |
+| P3 T7 | Resource-scoped transfers |
+| P3 T8 | Resource-keyed workspace dispatch |
+| P3 T9 | Terminal result after cancel; resource-keyed runner workspaces |
+| P3 T10 | Resource-keyed recovery |
+| P4 T1 | Cycle 2b, migration 049 |
+| P4 T2 | Cycle 2b follow-up, recovered-release marker |
+| P4 T3 | Closed-intent outcome follow-up |
+| P4 T8 | Cycle 4b, resource-keyed import and move ownership |
+| P4 T10 | First-turn recovery under DR-002 (governs Cycles 4–7) |
+| P4 T11 | Cycle 8, first-turn re-run, resource attempts, closed resolutions |
+| P4 T12 | Cycle 7, resource storage through the session protocol |
+| P4 T13 | Cycle 5, DR-002 wiring |
 
 ## Merge-time TODO
 
