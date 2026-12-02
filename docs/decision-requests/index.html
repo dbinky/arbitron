@@ -57,8 +57,9 @@ header{display:grid;gap:16px}
 .opt-name{font-weight:600;color:var(--text)}
 .letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
 .rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
-.opt-body dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0;font-size:14.5px;color:var(--mute)}
-.opt-body dt{color:var(--dim);font-weight:600}.opt-body dd{margin:0}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
 .qnote{display:grid;gap:6px}
 .qnote label{font-size:13px;color:var(--dim)}
 textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
@@ -80,7 +81,7 @@ footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);
 footer .mark{width:20px}
 @media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
   .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
-@media (max-width:560px){.q,.answer{padding:16px}.opt-body dl{grid-template-columns:1fr}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 
 .idx{display:grid;gap:12px}
