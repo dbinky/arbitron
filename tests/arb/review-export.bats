@@ -135,3 +135,25 @@ b.md export-subst'
   [ "$(wc -c < "$OUT/head/docs/big.html")" -eq 30000000 ]
   cmp -s "$WORK/docs/big.html" "$OUT/head/docs/big.html"
 }
+
+@test "an export that fails after staging leaves nothing behind, and the retry succeeds" {
+  commit_file "$WORK" docs/a.md '# A one'
+  local py; py="$(readlink "$T/bin/python3")"
+  printf '#!/bin/sh\n[ "$3" = write ] && [ -e "%s/fail-write" ] && exit 1\nexec "%s" "$@"\n' "$T" "$py" > "$T/stubs/python3"
+  chmod +x "$T/stubs/python3"
+  touch "$T/fail-write"
+  rx --sha "$(head_sha)"
+  [ "$status" -eq 1 ] || { echo "status $status: $stderr"; return 1; }
+  [ -z "$(ls -A "$WS" | grep -v '^src$' | grep -v '^work$')" ] || { ls -A "$WS"; return 1; }
+  rm "$T/fail-write"
+  rx --sha "$(head_sha)"
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+}
+
+@test "a staging directory left by a killed export does not block the next one" {
+  commit_file "$WORK" docs/a.md '# A one'
+  mkdir -p "$WS/.arb-review.tmp.12345/head"
+  rx --sha "$(head_sha)"
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ ! -e "$WS/.arb-review.tmp.12345" ]
+}

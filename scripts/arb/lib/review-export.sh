@@ -59,10 +59,13 @@ arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 
 OUT="$INIT_WS/arb-review"
 case "$OUT/" in "$INIT_WORK"/*) die "the export would land inside the work tree" ;; esac
-rm -rf "$OUT" || fail "cannot remove the earlier export"
+# The earlier export, and staging left by an export that was killed (its
+# trap never ran), go first: neither may reach the judge or block this run.
+rm -rf "$OUT" "$INIT_WS"/.arb-review.tmp.* || fail "cannot remove the earlier export"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+NEW=""
+trap 'rm -rf "$TMP" ${NEW:+"$NEW"}' EXIT HUP INT TERM
 arb_sync || fail "$ARB_ERR"
 [ "$ARB_HEAD" = "$SHA" ] || refuse "HEAD $ARB_HEAD is not $SHA"
 arb_dirty > "$TMP/dirty" || fail "$ARB_ERR"
@@ -140,6 +143,7 @@ tg diff --no-ext-diff --no-textconv --no-renames --no-color "$INIT_BASE" "$SHA" 
 tg diff --no-ext-diff --no-renames --name-status "$INIT_BASE" "$SHA" -- > "$NEW/files.txt" ||
   fail "cannot write the changed paths"
 mv "$NEW" "$OUT" || fail "cannot move the export into place"
+NEW=""
 
 jq -nc --arg s "$SHA" --arg b "$INIT_BASE" --arg d "$OUT" '
   {sha: $s, base_sha: $b, dir: $d, base: ($d + "/base"), head: ($d + "/head"),
