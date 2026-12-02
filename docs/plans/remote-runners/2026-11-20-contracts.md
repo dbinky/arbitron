@@ -581,11 +581,13 @@ JSON DTOs use separate adapter-local mappers in `adapter/http/runner_dto.go` and
   - `runner.NewTurnStopEvidence(TurnStopEvidenceDeps{Registry; Presence RunnerPresence; Ledger; Stopper BuiltInStopper; Grace; Started; Clock}) (TurnStopEvidence, error)`.
   - `(*Hub).Connected(RunnerID) bool` and `(*Hub).Revoked(RunnerID) bool`.
   - `runner.TurnPreparer`, `runner.SessionMoveResumer`, `runner.NewFirstTurnResumeRouter`.
-  - `engine.PendingFirstTurnResumer`, `(*Engine).ResumeFirstTurn`, `engine.NewAdoptedTurns`/`AdoptedTurns`, `engine.ContextWithAdoptedTurn` and `engine.ContextWithRecoveredTurnLease` (adopted by `holdTurnLease` and never re-acquired).
+  - `engine.PendingFirstTurnResumer` and `(*Engine).ResumeFirstTurn` (re-run a first turn only after its old owner is proven stopped and its ownership is released; there is no live first-turn hand-off), plus `engine.ContextWithRecoveredTurnLease` (adopted by `holdTurnLease` and never re-acquired).
   - `engine.ErrAdoptedTurnIncomplete`, `engine.ErrNotSessionTurnIntent`.
-  - `engine.AdoptedTurn.PreparedBundleRef`.
+  - `engine.AdoptedTurn.PreparedBundleRef` for adopted later turns only.
   - `SessionRecoveryDeps` drops `Adopter` and gains `Coordinator`, `Leases`, `FirstTurns` and `Moves`.
+  - **First turns never adopt.** `TurnRecoveryCoordinator.PrepareTurn` never returns an adopted first turn. For a first-turn intent it proves the old turn stopped (restart/loss/revocation/cancel plus process-stop or durable job fencing), releases that ownership, and hands the original prompt and nonce to `ResumeFirstTurn`. A first-turn intent left open by a failed run is completed with a recorded terminal restoration outcome so a retry is not blocked. Later turns keep adopt-or-stop-and-resend.
   - StartupScan runs BEFORE `RecoverRunningInstances`, which skips runs claimed by `ResumeFirstTurn`.
+- **Resource-keyed workspace attempts (P3 T6/T7, consumed by P4 T11/T12).** The existing sync path is generalised: when a step carries a resource descriptor (a resolution), its attempt claim, checkpoint storage and transfer token are keyed to that resource identity/generation; otherwise they are keyed to the run as before. The job key keeps the parent run. Stream and session operations may use a workspace when a resource descriptor is present. There is one move path, not a separate resolution path.
 - P4 T11 resolution resources (unstick 2026-11-23 additions; exact names in `2026-11-20-phase-4-task-11.md` Produces): `engine.ResolutionResourceKey(id) = "resolution:<resourceUUID>"`, `ResolutionResource.Validate`, `ContextWithResolutionResource`/`ResolutionResourceFromContext`, `ErrMissingResolutionResource`/`ErrObsoleteResolutionAttempt`/`ErrResolutionNotCommitted`; `ResolutionResourcePort` adds `GetResolution(ctx, id)` and `CloseResolution(ctx, id)`; `(*conversationHandler).SetResolutionResources(port)`; `SessionMoveRequest.Resolution *ResolutionResource`; runner `ResourceKindWorkspace|ResourceKindResolution`, `ResolutionDescriptor`, `(*ResourceDescriptor).Validate`, `WorkspaceResourceID(er, job)`, `ErrMissingResourceDescriptor`, `ResolutionPins.PinForResolution(ctx, invocationID, identity)` (implemented by `sqlite.SessionPinRepo`), `MoveRequest.Resource *ResourceDescriptor`, registry `MaterializedRef`/`CloseResolution`, `ErrResolutionClosed`/`ErrResolutionResourceConflict`; adapter/git `ResolutionResourceRoot()`, `WithPortableGit(fn)` (injects P3 T2 `checkpoint.MaterializePortableGit`), `WithResolutionMaxBytes`, `ErrResolutionPortability`/`ErrResolutionTooLarge`; migration 045 table `resolution_resources`.
 
 - P4 T6 rebuild additions (unstick 2026-11-23): `engine.TurnCommit` also carries `RequireWorkspace bool`, `RequestID uuid.UUID`, `TurnIndex int` and `ResourceRunID uuid.UUID` (Nil = the run workspace; P4 T11 sets `ResolutionResourceID`); `engine.ErrMissingTurnReceipt`, `engine.ErrUnknownSessionBackend`; `(*SessionCheckpointDeps).commitOperation` (End/Abandon, no stream fence); `checkpoint.SessionStore.SetMaxBundleBytes(int64)`, `CollectGarbage(ctx, live func(ref string) bool, olderThan time.Time) (int, error)`, `checkpoint.DefaultMaxSessionBundleBytes`, `checkpoint.ErrSessionBundleTooLarge`; `runner.ParseTurnWorkspaceRef(string) (CheckpointRef, error)` (inverse of `FormatTurnWorkspaceRef`, format `<resourceUUID>@<version>:<manifestHash>`). `TurnWorkspaceCheckpointer` has `StageTurn` only. Native session bundles exist for `claude-code`/`codex`; `opencode`/`pi` turns commit transcript+workspace without a bundle and later moves rebuild visibly.
@@ -636,7 +638,7 @@ chat-only admission or built-in-only recovery does not prove workspace mobility.
 | RR-09 process descriptors, bundles, local environment | P1 T9/T10; P3 T8/T9; P1 T16/P3 T13 | real remote process sees relative bundle entrypoint, canonical workspace, runner environment; remote scripts only with `portable: true` and declared `requires` (§22 RR-09a/b) |
 | RR-10 crash-safe completion/replay | P3 T2/T3/T5/T6/T10; P4 T6/T10; roots P3 T13/P4 T13 | validated result + exact prepared refs + all fences + continuation commit atomically, replay without execution |
 | RR-11 branch/gather and resolution resource mobility | P3 T13; P4 T11/T12/T13 | remote staging turn commits and server gather consumes restored committed staging without touching branch/parent copies |
-| RR-12 durable turns, leases, accepted request and recovery | P4 T1–T3/T6–T10; P4 T13 | restart of a waiting run adopts live turn or resends exact accepted message under current fences |
+| RR-12 durable turns, leases, accepted request and recovery | P4 T1–T3/T6–T10; P4 T13 | restart of a waiting run adopts a live later turn or resends its exact accepted message under current fences; a first turn is stopped, its ownership released and the same prompt/nonce re-run, never adopted live |
 | RR-13 bundle export/import and visible fallback | P4 T4–T6/T8/T12; P4 T13 | native import preserving available bytes or automatic transcript rebuild with durable loss notice |
 | RR-14 cross-account uncertainty | P4 T4/T5/T8 conservative policies | always strip Codex reasoning; uncertain Claude fidelity/refused native import visibly falls back; optional fingerprint is not consumed |
 | RR-15 archive codec | P3 T2/T8/T9 | standard-library tar+gzip round trip and integrity checks; no zstd dependency |
@@ -845,9 +847,12 @@ Ordinary `Acquire` never steals an expired occupied turn token. P4 T10's
 coordinator produces a recovery proof only after exact live-job adoption, or
 after confirmed loss/revocation/cancel plus process-stop acknowledgment and
 durable job/resource fencing. SQLite validates the current intent, lease and
-job/resource facts with CAS. Adoption preserves the session generation; replay
-increments it. P4 T13 injects the same SQLite turn lease repository as
-`RecoveryLeases`; nil or fabricated proofs cannot permit overlapping turns.
+job/resource facts with CAS. Adoption preserves the session generation and is
+only for a later turn. A first turn is never adopted live: after the same stop
+proof the old ownership is released and the step re-runs with the same rendered
+prompt and nonce. Replay increments the generation. P4 T13 injects the same
+SQLite turn lease repository as `RecoveryLeases`; nil or fabricated proofs
+cannot permit overlapping turns.
 
 ### Checkpoint catalog candidate (P3 T2)
 
@@ -1408,7 +1413,7 @@ CREATE TABLE workspace_lease_supersessions (
 
 There is no TTL and no liveness-only path; suspect never authorizes Supersede. `Release` is exact token/generation (stale release returns `ErrResourceFenced` and changes nothing). `NewResourceLeaseRepo(db *sql.DB, bootID string) *ResourceLeaseRepo`; P3 T13 passes one process-lifetime `uuid.NewString()` boot ID created at startup and builds exactly one repo shared by sync, group, recovery, token issuer and committers.
 
-Consumers: P3 T6 `BeginAttempt` uses `ClaimJob(ctx, "run:<uuid>", JobHolder(a.Job), a.Fence)`; P3 T10 PoolRecovery reads `Active`, fences the old job, `StopAndWait`s (built-in), then `Supersede` with the matching kind, restores under the new claim and `Release`s it before re-entry; P3 T13 group mutations use `Claim`; P3 T7 issuer and P3 T5/T13/P4 T6 transactions use `checkResourceFenceTx`/`releaseResourceTx` inside their own transaction.
+Consumers: P3 T6 `BeginAttempt` uses `ClaimJob` with the step's resource key when it carries a resource, else `"run:<uuid>"`, and `JobHolder(a.Job)`; the job key remains the parent run. P3 T10 PoolRecovery reads `Active` on the same key, fences the old job, `StopAndWait`s (built-in), then `Supersede` with the matching kind, restores under the new claim and `Release`s it before re-entry; P3 T13 group mutations use `Claim`; P3 T7 issuer and P3 T5/T13/P4 T6 transactions use `checkResourceFenceTx`/`releaseResourceTx` inside their own transaction.
 
 ### Transfer token issuer (owner P3 T7)
 
@@ -1418,11 +1423,15 @@ func NewTransferTokenService(store TransferSessionStore, fences FenceChecker, re
 func (s *TransferTokenService) Issue(ctx context.Context, scope TransferScope, ttl time.Duration) (TransferToken, error)
 ```
 `Issue` requires exactly one authority (job fence with `Resource.Owner == Fence.RunnerID`,
-or a maintenance operation ID with zero job fence), `Resource.Key == "run:<RunID>"`
-and a non-zero pinned `BaseRef` of the same run for pull/push, a 64-hex
-`BundleHash` and empty `BaseRef` for bundle. `Issue` and every `Validate` re-check
-the job fence (job scope) and `resources.Check` (all scopes). Pulls are served
-only from the pinned `BaseRef`, never `Latest`.
+or a maintenance operation ID with zero job fence). For a step carrying a
+resource, `Resource.Key` is that resource key and the non-zero pinned
+`BaseRef` names that same resource for pull/push. Without a resource,
+`Resource.Key == "run:<RunID>"` and `BaseRef` names the same run. In both
+cases `RunID` remains the actual parent run and the job key stays `JobKey`.
+Bundle tokens keep run scope: a 64-hex `BundleHash` and empty `BaseRef`.
+`Issue` and every `Validate` re-check the job fence (job scope) and
+`resources.Check` (all scopes). Pulls are served only from the pinned
+`BaseRef`, never `Latest`.
 
 ### Portable-script bundle checker binding (owner P3 T8)
 

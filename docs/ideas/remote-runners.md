@@ -199,7 +199,7 @@ Exhaustion applies only to subscriptions. **LunaRoute never becomes exhausted.**
 
 **Fencing.** Every handoff bumps the generation, and every runner write carries it. A runner that reconnects after being declared lost reports which generations it holds. The server tells it to delete stale copies, and rejects results from jobs that were reassigned. Without fencing, two copies of a run carry on in parallel, the same class of bug as the pause/resume duplicate chain.
 
-**Server restarts.** After a server restart, **extend** the leases of jobs still running instead of reassigning them, as Nomad does after a control-plane failover. Otherwise every server restart becomes a failover storm.
+**Server restarts.** After a server restart, **extend** the leases of jobs still running instead of reassigning them, as Nomad does after a control-plane failover. Otherwise every server restart becomes a failover storm. A first interactive turn is the exception: it is never handed over live. The server proves the old first turn stopped, releases its ownership and re-runs the step with the same prompt and nonce. Later interactive turns adopt a live turn or stop it and resend the same message.
 
 **Side effects outside the workspace** (a `git push`, a PR comment) happen at least once, even if the runner is later fenced. That is the same contract retries already have.
 
@@ -220,7 +220,9 @@ Requirement: if an `interactive_agent` session's subscription runs out mid-sessi
 
 **Fallback: rebuild from Arbitron's transcript.** If import or resume fails, start a fresh session from the original first prompt, with the same completion nonce, plus the transcript so far. Context survives, but tool and reasoning detail is lost.
 
-**Exhaustion mid-turn.** Arbitron's DB is already at a clean boundary. Roll the workspace and the session checkpoint back to the start of that turn, move, and **resend the same message automatically**. Exhaustion between turns is simple: move, then send.
+**Exhaustion mid-turn.** Arbitron's DB is already at a clean boundary. Roll the workspace and the session checkpoint back to the start of that turn, move, and **resend the same message automatically**. Exhaustion between turns is simple: move, then send. A first turn that is interrupted by a restart or a move is re-run as a whole, with the same rendered prompt and nonce; it is never adopted live. A first-turn intent left open by a failed run is closed with a recorded outcome so a retry is not blocked.
+
+**Closing a resolution.** A merge resolution is its own workspace resource. Its attempt claim, checkpoint storage and transfer token are keyed to the resolution, while the job stays with the parent run. Once an attempt is closed, nothing more is copied in from it; the close is retried until it holds, and a committed result discarded by the close is visible as an event. A normal end closes the resource after applying the result, and private copies are removed after close.
 
 **The turn guard must change.** The in-memory overlap guard (`conversation.go:86`) becomes a DB lease with a generation number, the same fencing as everywhere else.
 

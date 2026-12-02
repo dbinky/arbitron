@@ -93,6 +93,31 @@ pass edits the plans (docs only), then implement resumes.
   - symlinks kept as written;
   - `Store.Prune`.
 
+## Phase 4 recovery and resolution contract corrections
+
+The Phase 4 plans were corrected to match the answered Phase 4 gaps:
+
+- **First turns after a restart** are stopped and re-run, never adopted live. The
+  server proves the old first turn stopped, releases its ownership, and re-runs
+  the step with the same rendered prompt and nonce. Resolution first turns follow
+  the same rule. A first-turn intent left open by a failed run is closed with a
+  recorded outcome, so a retry is not blocked. Later turns keep the
+  adopt-or-stop-and-resend rule.
+- **Workspace attempts** for a step carrying a resource (a merge resolution) key
+  their claim, checkpoint storage and transfer token to that resource; otherwise
+  they key to the run as before. The job key keeps the parent run. Stream
+  operations may use a workspace when a resource descriptor is present. There is
+  one move path.
+- **Closed resolutions.** Once a resolution attempt is closed, nothing more is
+  copied in from it. The close is retried until it holds, including when the
+  session already ended. A discarded committed result is recorded as a visible
+  event. A normal end closes the resource after its result is applied, and
+  private resource copies are cleaned up after close.
+
+The design, spec, shared contracts, Phase 4 task plans and the Phase 3 sync plans
+state these rules. Open task counts in the table above are unchanged; the plan
+wording and tests changed, not the implementation scope.
+
 ## Merge-time TODO
 
 `reviewer-codex-medium` and `security-astra-high` have `allowed_tools` with
