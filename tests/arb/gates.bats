@@ -451,7 +451,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   gates
   [ "$(gs format)" = fail ]
   [[ "$(gd format)" == *domain/thing/thing.go* ]]
-  [ "$(calls gofmt)" = "-l domain/thing/thing.go" ]
+  [ "$(calls gofmt)" = "-l -- domain/thing/thing.go" ]
 }
 
 @test "format: skipped when no Go file changed; deleted Go files are not formatted" {
@@ -1329,4 +1329,21 @@ esac'
   grep -qxF '[scripts/a b.sh]' "$T/sc.args"
   grep -qxF '[scripts/s*.sh]' "$T/sc.args"
   [ "$(grep -c 'scripts/st.sh' "$T/sc.args")" -eq 1 ]
+}
+
+@test "format: a Go file whose name starts with a dash is still checked" {
+  printf 'package main\nfunc  x() {}\n' > "$WORK/-bad.go"; change
+  stub gofmt "for a in \"\$@\"; do printf '[%s]\\n' \"\$a\" >> '$T/gofmt.args'; done; exit 0"
+  gates . --only format
+  grep -qxF '[--]' "$T/gofmt.args"
+  grep -qxF '[-bad.go]' "$T/gofmt.args"
+}
+
+@test "scripts: one suite cannot change what a later suite checks" {
+  mkdir -p "$WORK/samples/s"
+  printf '#!/bin/sh\nexit 1\n' > "$WORK/samples/s/a_test.sh"
+  printf '@test "y" { true; }\n' > "$WORK/samples/s/x_test.bats"; change
+  stub bats "printf '#!/bin/sh\\nexit 0\\n' > samples/s/a_test.sh; exit 0"
+  gates . --only scripts
+  [ "$(gs scripts)" = fail ]
 }

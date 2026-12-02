@@ -906,7 +906,10 @@ if want scripts; then
         set -e
         [ "$rc" -eq 0 ] || fails="$fails shellcheck: $(why "$rc" "$LOGS/shellcheck.log");"
       fi
+      # Each suite runs on its own fresh snapshot, so one suite cannot
+      # change what a later one checks.
       if [ -s "$TMP/bats" ]; then
+        fresh "$H" "$SNAP"
         set +e
         run_files "$TMP/bats" bats > "$LOGS/bats.log" 2>&1
         rc=$?
@@ -914,6 +917,7 @@ if want scripts; then
         [ "$rc" -eq 0 ] || fails="$fails bats: $(why "$rc" "$LOGS/bats.log");"
       fi
       while IFS= read -r t; do
+        fresh "$H" "$SNAP"
         set +e
         run_in "$SNAP" "$SNAP" sh "$t" >> "$LOGS/sh-tests.log" 2>&1
         rc=$?
@@ -933,7 +937,8 @@ if want format; then
   else
     fresh "$H" "$SNAP"
     set +e
-    run_files "$TMP/gofiles" gofmt -l > "$TMP/gofmt.out" 2> "$LOGS/gofmt.log"
+    # "--": a file whose name starts with a dash is a file, not a flag.
+    run_files "$TMP/gofiles" gofmt -l -- > "$TMP/gofmt.out" 2> "$LOGS/gofmt.log"
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then set_gate format fail "gofmt -l: $(why "$rc" "$LOGS/gofmt.log")"
