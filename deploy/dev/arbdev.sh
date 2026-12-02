@@ -11,20 +11,67 @@
 #                                   (re)start the container, wait for health
 #   arbdev.sh status                current build, container state, health
 #   arbdev.sh logs                  follow the container log
+#   arbdev.sh pull                  continuous deploy: unless main's CI build is
+#                                   active and canaried, fetch it
+#                                   (this repo's build.yml push run on main for
+#                                   main's head; the attempt's one artifact,
+#                                   bound by id and zip digest; an exact
+#                                   checksum manifest; BUILD.json naming the
+#                                   commit, run and attempt), recheck main,
+#                                   deploy it, run its canary set
+#   arbdev.sh canary                rerun the current build's canary set
+#   arbdev.sh install-timer         verify, then install the tooling under
+#                                   <root>/tooling and the pull (5 min) and
+#                                   canary (6 h) systemd timers
+#   arbdev.sh maintenance on|off    hold or release dev for a promotion dry run
+#   arbdev.sh stage|deploy --force-maintenance ...
+#                                   for the promotion script only: act while
+#                                   dev is held
+#
+# While <root>/maintenance exists (a promotion dry run is using dev), pull and
+# canary do nothing and stage and deploy refuse. Every command that changes
+# dev, including maintenance on|off, takes <root>/.arbdev.lock, so none of
+# them overlap and a hold never lands in the middle of a deploy.
 #
 # Layout under ARB_DEV_ROOT (default ~/.arbitron-dev):
 #   home/                 bind-mounted at /home/arbitron (persistent)
 #   builds/<sha>/         arbitron, samples/, BUILD.json
-#   builds/current        symlink to <sha>, switched atomically
+#   builds/current        symlink to the <sha> the container runs
+#   builds/active.json    the exact build (sha + BUILD.json hash, artifact id
+#                         and digest) last brought up healthy; removed before
+#                         every restart, so a failed deploy is retried and
+#                         canaries run only against an activated build
+#   builds/<sha>/canary-pending  deployed, canary set not yet run
 #   builds/deployed.log   one line per deploy
+#   builds/<sha>/canary/  one JSON result per canary run; canary.json = latest
+#   tooling -> tooling.d/<stamp>/  the copy of this script the timers run
 #   local-image/          optional, never in git: a Dockerfile starting
 #                         `FROM arbitron-dev-tools:latest` that adds your own
 #                         projects' toolchains; dev then runs that image
 #
 # Design: docs/designs/2026-11-30-arb-workflows-design.md §9a.
 set -euo pipefail
+shopt -s inherit_errexit
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# An installed tooling generation carries .inuse: every invocation from it
+# holds a shared lock on it for its whole life (including time spent waiting
+# for the arbdev lock), and install-timer prunes a generation only when it
+# can take that lock exclusively.
+# A copy running from inside a tooling generation (tooling.d/<stamp>) must
+# open and share-lock its .inuse marker, then confirm the generation is still
+# the one it opened (same marker inode, compose.yaml present). Any failure
+# means a prune is removing it: stop; the next timer tick runs the current
+# generation. Copies outside tooling.d (a checkout) take no marker.
+gen_gone() { echo "arbdev: this tooling generation was replaced while starting; rerun" >&2; exit 75; }
+case "$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P)" in
+  "") gen_gone ;;
+  */tooling.d/*)
+    { exec 8<"$SCRIPT_DIR/.inuse"; } 2>/dev/null || gen_gone
+    flock -s 8 || gen_gone
+    [ -f "$SCRIPT_DIR/compose.yaml" ] || gen_gone
+    [ "$(stat -L -c %i /proc/self/fd/8)" = "$(stat -c %i "$SCRIPT_DIR/.inuse" 2>/dev/null)" ] || gen_gone ;;
+esac
 REPO="${ARB_DEV_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 ROOT="${ARB_DEV_ROOT:-$HOME/.arbitron-dev}"
 DOCKER="${ARB_DEV_DOCKER:-docker}"
@@ -32,6 +79,23 @@ GO="${ARB_DEV_GO:-go}"
 PORT="${ARB_DEV_PORT:-9090}"
 HEALTH_URL="${ARB_DEV_HEALTH_URL:-http://127.0.0.1:$PORT/api/v1/health}"
 HEALTH_TIMEOUT="${ARB_DEV_HEALTH_TIMEOUT:-120}"
+GH_REPO="${ARB_DEV_GH_REPO:-dbinky/arbitron}"
+BASE_URL="${ARB_DEV_BASE_URL:-http://127.0.0.1:$PORT}"
+SYSTEMD_DIR="${ARB_DEV_SYSTEMD_DIR:-/etc/systemd/system}"
+SYSTEMCTL="${ARB_DEV_SYSTEMCTL:-sudo systemctl}"
+SYSTEMD_ANALYZE="${ARB_DEV_SYSTEMD_ANALYZE-systemd-analyze}"
+LOCK_WAIT="${ARB_DEV_LOCK_WAIT:-1800}"
+# The container (arbitron-dev) is shared by every root on this docker
+# daemon, so commands that touch it also hold one lock per user, not per root.
+# The path comes from the account's home in the password database, not from
+# HOME or XDG_RUNTIME_DIR, so timer units and login shells agree on it.
+# (ARB_DEV_CONTAINER_LOCK overrides it for tests only.)
+CONTAINER_LOCK="${ARB_DEV_CONTAINER_LOCK:-}"
+if [ -z "$CONTAINER_LOCK" ]; then
+  _pwhome="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  case "$_pwhome" in /?*) CONTAINER_LOCK="$_pwhome/.arbitron-dev.container.lock" ;;
+    *) echo "arbdev: no home directory for uid $(id -u) in the password database" >&2; exit 1 ;; esac
+fi
 BASE_IMAGE=arbitron-dev-tools:latest
 LOCAL_IMAGE=arbitron-dev-tools:local
 LOCAL_DIR="$ROOT/local-image"
@@ -103,9 +167,14 @@ YAML
   chmod 600 "$h/arbitron.env"
 }
 
-resolve_sha() { git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null || die "unknown ref: $1"; }
+# resolve_sha <ref>: a full SHA that is already staged needs no checkout (CI
+# builds arrive without one); anything else resolves in the repo.
+resolve_sha() {
+  if [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [ -x "$ROOT/builds/$1/arbitron" ]; then echo "$1"; return; fi
+  git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null || die "unknown ref: $1"
+}
 
-cmd_stage() {
+do_stage() {
   [ $# -eq 1 ] || die "usage: arbdev.sh stage <ref>"
   local sha dir tmp
   sha="$(resolve_sha "$1")"
@@ -119,7 +188,7 @@ cmd_stage() {
   if ! { git -C "$REPO" archive "$sha" | tar -x -C "$tmp" \
          && ( cd "$tmp" && CGO_ENABLED=0 "$GO" build -trimpath -o "$dir.partial/arbitron" ./cmd/arbitron ) \
          && ( cd "$tmp/samples" && tar -c --exclude='*_test.go' . ) | tar -x -C "$dir.partial/samples" \
-         && jq -n --arg sha "$sha" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg src "local:$REPO" \
+         && jq -n --arg sha "$sha" --arg at "$(now)" --arg src "local:$REPO" \
               '{sha: $sha, built_at: $at, source: $src}' > "$dir.partial/BUILD.json"; }; then
     rm -rf "$tmp" "$dir.partial"
     die "staging $sha failed"
@@ -129,50 +198,429 @@ cmd_stage() {
   echo "arbdev: staged $sha"
 }
 
-# switch_current <sha>: atomically repoint builds/current (relative link, so it
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# relink <name> <sha>: atomically repoint builds/<name> (relative link, so it
 # resolves the same inside the container's read-only mount).
-switch_current() {
+relink() {
   local b="$ROOT/builds"
-  [ -x "$b/$1/arbitron" ] || die "build $1 is not staged"
-  ln -sfn "$1" "$b/.current.tmp"
-  mv -T "$b/.current.tmp" "$b/current"
+  ln -sfn "$2" "$b/.$1.tmp"
+  mv -T "$b/.$1.tmp" "$b/$1"
 }
 
 wait_healthy() {
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
   until curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$deadline" ] || return 1
-    sleep 2
+    sleep 1
   done
 }
 
-cmd_deploy() {
-  [ $# -eq 1 ] || die "usage: arbdev.sh deploy <sha|ref>"
-  local sha prev
+# build_id <sha>: the identity of the exact bytes staged as builds/<sha>; the
+# hash of its BUILD.json, which for a CI build carries the artifact id and
+# digest, and for a local build its build time.
+build_id() { sha256sum "$ROOT/builds/$1/BUILD.json" | cut -d' ' -f1; }
+
+# is_active <sha>: the container was last brought up healthy on exactly the
+# bytes now staged as builds/<sha>, and builds/current still names them.
+is_active() {
+  local a="$ROOT/builds/active.json"
+  [ -f "$a" ] && [ -f "$ROOT/builds/$1/BUILD.json" ] &&
+    [ "$(readlink "$ROOT/builds/current" 2>/dev/null)" = "$1" ] &&
+    jq -e --arg sha "$1" --arg b "$(build_id "$1")" '.sha == $sha and .build == $b' "$a" >/dev/null 2>&1
+}
+
+# deactivate_if <sha>: drop the activation record when it names <sha>.
+deactivate_if() {
+  local a="$ROOT/builds/active.json"
+  if [ -f "$a" ] && [ "$(jq -r .sha "$a" 2>/dev/null)" = "$1" ]; then rm -f "$a"; fi
+}
+
+# bound_here: the running container's builds mount is this root's builds/.
+# A container started from another ARB_DEV_ROOT keeps its own mounts across
+# a restart, so it would keep serving that root's build.
+bound_here() {
+  local src want
+  src="$("$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/arbitron/builds"}}{{.Source}}{{end}}{{end}}' arbitron-dev 2>/dev/null)" || return 1
+  want="$ROOT/builds"
+  [ -n "$src" ] && { [ "$src" = "$want" ] || [ "$src" = "$(cd "$want" && pwd -P)" ]; }
+}
+
+# do_deploy <sha|ref>: builds/current names what the container runs. The
+# activation record (builds/active.json) is removed before the restart and
+# written, naming the exact build, only once it answers its health check; so a
+# failed or interrupted restart leaves no record and the next pull retries.
+# A healthy deploy leaves canary-pending until its canary set has a result.
+do_deploy() {
+  [ $# -eq 1 ] || die "usage: arbdev.sh deploy [--force-maintenance] <sha|ref>"
+  local sha prev d
   [ -f "$ROOT/home/.arbitron/config.yaml" ] || die "not initialised: run arbdev.sh init"
   sha="$(resolve_sha "$1")"
-  cmd_stage "$sha"
-  prev="$(readlink "$ROOT/builds/current" 2>/dev/null || true)"
-  switch_current "$sha"
-  if [ -n "$(compose ps -q arbitron 2>/dev/null)" ]; then
+  do_stage "$sha"
+  d="$ROOT/builds/$sha"
+  [ -x "$d/arbitron" ] || die "build $sha is not staged"
+  prev="$(jq -r '.sha // "none"' "$ROOT/builds/active.json" 2>/dev/null || echo none)"
+  rm -f "$ROOT/builds/active.json"
+  # A failed lookup must not fall through to `up -d`: Compose can leave the
+  # old container running unchanged, and its health would credit this build.
+  local ids
+  ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing restarted or activated"
+  relink current "$sha"
+  if [ -z "$ids" ]; then
+    compose up -d arbitron
+  elif bound_here; then
     compose restart arbitron
   else
-    compose up -d arbitron
+    compose up -d --force-recreate arbitron
   fi
-  if wait_healthy; then
-    printf '%s %s deployed (previous %s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sha" "${prev:-none}" >> "$ROOT/builds/deployed.log"
-    echo "arbdev: $sha is up on :$PORT"
-  else
-    printf '%s %s UNHEALTHY (previous %s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sha" "${prev:-none}" >> "$ROOT/builds/deployed.log"
+  bound_here || die "the running container serves builds from another root, not this root ($ROOT); nothing activated"
+  if ! wait_healthy; then
+    printf '%s %s UNHEALTHY (previous %s)\n' "$(now)" "$sha" "$prev" >> "$ROOT/builds/deployed.log"
     die "$sha did not become healthy within ${HEALTH_TIMEOUT}s (see: arbdev.sh logs)"
   fi
+  touch "$d/canary-pending"
+  jq -n --arg sha "$sha" --arg b "$(build_id "$sha")" --arg at "$(now)" --slurpfile build "$d/BUILD.json" \
+    '{sha: $sha, build: $b, artifact: ($build[0].artifact // null), source: $build[0].source, activated_at: $at}' \
+    > "$ROOT/builds/.active.json.tmp"
+  mv -f "$ROOT/builds/.active.json.tmp" "$ROOT/builds/active.json"
+  printf '%s %s deployed (previous %s) build %s\n' "$(now)" "$sha" "$prev" "$(build_id "$sha")" >> "$ROOT/builds/deployed.log"
+  echo "arbdev: $sha is up on :$PORT"
+}
+
+# with_lock <fn> [args]: every command that changes builds/ or the container
+# (stage, deploy, pull, canary) holds one lock, so none of them overlap.
+with_lock() {
+  mkdir -p "$ROOT"
+  exec 9> "$ROOT/.arbdev.lock"
+  flock -w "$LOCK_WAIT" 9 || die "another arbdev command holds $ROOT/.arbdev.lock"
+  exec 7> "$CONTAINER_LOCK" || die "cannot open the container lock $CONTAINER_LOCK"
+  flock -w "$LOCK_WAIT" 7 || die "another arbdev root holds the container lock $CONTAINER_LOCK"
+  "$@"
+}
+
+in_maintenance() {
+  if [ -e "$ROOT/maintenance" ]; then echo "arbdev: $ROOT/maintenance exists; skipping"; return 0; fi
+  return 1
+}
+
+# do_maintenance on|off: claim or release dev for a promotion dry run. Taken
+# under the lock, so it waits for a running stage, deploy, pull or canary.
+do_maintenance() {
+  case "${1:-}" in
+    on) : > "$ROOT/maintenance"; echo "arbdev: maintenance on ($ROOT/maintenance)" ;;
+    off) rm -f "$ROOT/maintenance"; echo "arbdev: maintenance off" ;;
+    *) die "usage: arbdev.sh maintenance on|off" ;;
+  esac
+}
+
+# manual <fn> [--force-maintenance] [args]: stage and deploy refuse while dev
+# is held for a promotion; only the promotion script passes the override.
+manual() {
+  local fn="$1"; shift
+  if [ "${1:-}" = --force-maintenance ]; then
+    shift
+  elif [ -e "$ROOT/maintenance" ]; then
+    die "$ROOT/maintenance exists: dev is held for a promotion (--force-maintenance is for the promotion script)"
+  fi
+  "$fn" "$@"
+}
+
+# run_canary <sha>: run the build's own canary set against dev and keep the
+# result. It fails closed: a set that writes no report, a report that is not a
+# JSON object with a boolean pass, or a pass that disagrees with the exit
+# status all record a failure. Dies when the canaries did not pass.
+run_canary() {
+  local sha="$1" d set out raw rc reason="" build
+  d="$ROOT/builds/$sha"
+  is_active "$sha" || die "build $sha has no completed activation of its staged bytes; not running its canary set"
+  bound_here || die "the container serves builds from another root, not this root ($ROOT); not running its canary set"
+  build="$(build_id "$sha")"
+  set="$d/canary-set"
+  mkdir -p "$d/canary"
+  out="$d/canary/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM.json"
+  raw="$out.raw"
+  if [ -x "$set/run.sh" ]; then
+    rc=0
+    "$set/run.sh" --base-url "$BASE_URL" --out "$raw" || rc=$?
+    if [ ! -s "$raw" ]; then
+      reason="canary set wrote no report"
+    elif ! jq -e 'type == "object" and (.pass | type == "boolean")' "$raw" >/dev/null 2>&1; then
+      reason="canary report is not a JSON object with a boolean pass"
+    elif [ "$(jq -r .pass "$raw")" != "$([ "$rc" = 0 ] && echo true || echo false)" ]; then
+      reason="canary report pass disagrees with exit status $rc"
+    fi
+  else
+    rc=1 reason="build has no canary set"
+  fi
+  if [ -n "$reason" ]; then
+    jq -n --arg e "$reason" --argjson rc "$rc" --arg sha "$sha" --arg b "$build" \
+      '{pass: false, error: $e, exit: $rc, sha: $sha, build: $b}' > "$out"
+  else
+    jq --arg sha "$sha" --arg b "$build" '. + {sha: $sha, build: $b}' "$raw" > "$out"
+    rm -f "$raw"
+  fi
+  relink_canary "$d" "canary/$(basename "$out")"
+  rm -f "$d/canary-pending"
+  if [ -z "$reason" ] && [ "$rc" = 0 ]; then
+    printf '%s %s canary pass\n' "$(now)" "$sha" >> "$ROOT/builds/deployed.log"
+    return 0
+  fi
+  printf '%s %s canary FAIL\n' "$(now)" "$sha" >> "$ROOT/builds/deployed.log"
+  die "canary failed for $sha${reason:+: $reason} (see $d/canary.json)"
+}
+
+relink_canary() {
+  ln -sfn "$2" "$1/.canary.json.tmp"
+  mv -T "$1/.canary.json.tmp" "$1/canary.json"
+}
+
+main_head() {
+  local sha
+  sha="$(gh api "repos/$GH_REPO/commits/main" | jq -r .sha)"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "could not read main's head"
+  echo "$sha"
+}
+
+# ci_staged <sha>: builds/<sha> was staged by pull from this repo's CI and
+# carries the artifact binding (run, attempt, artifact id, name and digest).
+# Anything else, including round-1 cache entries, is fetched again.
+ci_staged() {
+  local b="$ROOT/builds/$1/BUILD.json"
+  [ -x "$ROOT/builds/$1/arbitron" ] && [ -f "$b" ] &&
+    jq -e --arg sha "$1" --arg repo "$GH_REPO" '
+      .sha == $sha and (.run_id | type == "number") and (.run_attempt | type == "number")
+      and .source == "ci:\($repo):run/\(.run_id)/attempt/\(.run_attempt)"
+      and (.artifact.id | type == "number")
+      and .artifact.name == "arbitron-linux-amd64-\($sha)-\(.run_attempt)"
+      and (.artifact.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$b" >/dev/null 2>&1
+}
+
+# find_run <sha>: the newest successful build.yml push run on main for <sha>,
+# from this repo, as {id, run_attempt}; empty when there is none.
+find_run() {
+  gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?branch=main&event=push&status=success&head_sha=$1" |
+    jq -c --arg sha "$1" --arg repo "$GH_REPO" '
+      [.workflow_runs[]? | select(.head_sha == $sha and .head_branch == "main" and .event == "push"
+        and .conclusion == "success" and .path == ".github/workflows/build.yml"
+        and .repository.full_name == $repo and .head_repository.full_name == $repo
+        and (.id | type == "number") and (.run_attempt | type == "number"))]
+      | sort_by(.id) | last | if . then {id, run_attempt} else empty end'
+}
+
+ART_FILES="BUILD.json SHA256SUMS arbitron canary.tar.gz samples.tar.gz"
+
+# fetch_ci_build <sha> <run json>: fetch the run's artifact for its attempt,
+# bound by id and digest, check every byte against its manifest, and stage it
+# as builds/<sha>. Dies on any mismatch; stages nothing unless all pass.
+fetch_ci_build() {
+  local sha="$1" run_id attempt name arts art_id digest tmp d names sums
+  run_id="$(jq -r .id <<<"$2")"; attempt="$(jq -r .run_attempt <<<"$2")"
+  name="arbitron-linux-amd64-$sha-$attempt"
+  arts="$(gh api "repos/$GH_REPO/actions/runs/$run_id/artifacts?per_page=100")"
+  [ "$(jq --arg n "$name" '[.artifacts[]? | select(.name == $n)] | length' <<<"$arts")" = 1 ] ||
+    die "run $run_id does not hold exactly one artifact named $name; not deploying"
+  art_id="$(jq -r --arg n "$name" '.artifacts[] | select(.name == $n) | if .expired then "expired" else .id end' <<<"$arts")"
+  [[ "$art_id" =~ ^[0-9]+$ ]] || die "artifact $name is $art_id; not deploying"
+  digest="$(jq -r --arg n "$name" '.artifacts[] | select(.name == $n) | .digest // ""' <<<"$arts")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "artifact $name has no sha256 digest; not deploying"
+
+  PULL_TMP="$(mktemp -d)"
+  trap 'rm -rf "$PULL_TMP"' EXIT
+  tmp="$PULL_TMP"
+  gh api "repos/$GH_REPO/actions/artifacts/$art_id/zip" > "$tmp/a.zip"
+  [ "sha256:$(sha256sum "$tmp/a.zip" | cut -d' ' -f1)" = "$digest" ] ||
+    die "artifact zip does not match its digest $digest; not deploying"
+  names="$(unzip -Z1 "$tmp/a.zip" | LC_ALL=C sort | tr '\n' ' ')"
+  [ "$names" = "$ART_FILES " ] || die "artifact holds an unexpected file set ($names); not deploying"
+  mkdir "$tmp/a"
+  unzip -q "$tmp/a.zip" -d "$tmp/a"
+  sums="$tmp/a/SHA256SUMS"
+  [ "$(wc -l < "$sums")" -eq 4 ] &&
+    [ "$(grep -cE '^[0-9a-f]{64}  (arbitron|samples\.tar\.gz|canary\.tar\.gz|BUILD\.json)$' "$sums")" -eq 4 ] &&
+    [ "$(cut -c67- "$sums" | LC_ALL=C sort -u | wc -l)" -eq 4 ] ||
+    die "artifact checksum list is malformed; not deploying"
+  ( cd "$tmp/a" && sha256sum --quiet --strict -c SHA256SUMS ) || die "artifact checksum mismatch; not deploying"
+  jq -e --arg sha "$sha" --argjson run "$run_id" --argjson at "$attempt" \
+    '.sha == $sha and .run_id == $run and .run_attempt == $at' "$tmp/a/BUILD.json" >/dev/null ||
+    die "artifact BUILD.json does not name commit $sha, run $run_id, attempt $attempt; not deploying"
+
+  d="$ROOT/builds/$sha"
+  rm -rf "$d.partial"; mkdir -p "$d.partial/samples" "$d.partial/canary-set"
+  install -m 0755 "$tmp/a/arbitron" "$d.partial/arbitron"
+  tar -xzf "$tmp/a/samples.tar.gz" -C "$d.partial/samples"
+  tar -xzf "$tmp/a/canary.tar.gz" -C "$d.partial/canary-set"
+  jq --arg src "ci:$GH_REPO:run/$run_id/attempt/$attempt" --arg at "$(now)" \
+     --argjson id "$art_id" --arg n "$name" --arg dg "$digest" \
+    '. + {source: $src, fetched_at: $at, artifact: {id: $id, name: $n, digest: $dg}}' \
+    "$tmp/a/BUILD.json" > "$d.partial/BUILD.json"
+  deactivate_if "$sha"
+  rm -rf "$d"; mv "$d.partial" "$d"
+  echo "arbdev: staged $sha from run $run_id attempt $attempt (artifact $art_id)"
+}
+
+# do_pull: dev is up to date when main's verified CI build is current and was
+# brought up healthy on exactly those bytes, and its canary set has a result. Otherwise fetch it (unless CI already staged it), recheck main,
+# deploy, and run the canary set.
+do_pull() {
+  in_maintenance && return 0
+  local main run d
+  main="$(main_head)"
+  d="$ROOT/builds/$main"
+  if ci_staged "$main" && is_active "$main" && bound_here; then
+    if [ -e "$d/canary-pending" ]; then run_canary "$main"; fi
+    echo "arbdev: up to date at $main"; return 0
+  fi
+  if ! ci_staged "$main"; then
+    run="$(find_run "$main")"
+    if [ -z "$run" ]; then echo "arbdev: main $main is not built yet"; return 0; fi
+    fetch_ci_build "$main" "$run"
+  fi
+  if [ "$(main_head)" != "$main" ]; then
+    echo "arbdev: main moved on from $main; the next pull deploys the new head"; return 0
+  fi
+  do_deploy "$main"
+  run_canary "$main"
+}
+
+do_canary() {
+  in_maintenance && return 0
+  local cur
+  cur="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
+  run_canary "$cur"
+}
+
+cmd_stage() { with_lock manual do_stage "$@"; }
+cmd_deploy() { with_lock manual do_deploy "$@"; }
+cmd_maintenance() { with_lock do_maintenance "$@"; }
+# The generation check runs under the locks install-timer holds, so a timer
+# that waited out an install sees the units it published.
+paired() { units_paired; "$@"; }
+cmd_pull() { with_lock paired do_pull; }
+cmd_canary() { with_lock paired do_canary; }
+
+# sd_quote <value>: one double-quoted systemd word (\, " escaped; % doubled).
+sd_quote() {
+  local v="$1"
+  v="${v//\\/\\\\}"; v="${v//\"/\\\"}"; v="${v//%/%%}"
+  printf '"%s"' "$v"
+}
+
+# render_units <tooling dir> <out dir>: the two services and two timers, with
+# ExecStart under <tooling dir>.
+render_units() {
+  local t="$1" o="$2" me env="" kv
+  me="$(id -un)"
+  for kv in ARB_DEV_ROOT="$ROOT" ARB_DEV_REPO="$t" ARB_DEV_GH_REPO="$GH_REPO" ARB_DEV_PORT="$PORT" \
+            ARB_DEV_BASE_URL="$BASE_URL" ARB_DEV_HEALTH_URL="$HEALTH_URL"; do
+    env+="Environment=$(sd_quote "$kv")"$'\n'
+  done
+  mkdir -p "$o"
+  svc() { # svc <description> <command>
+    printf '[Unit]\nDescription=%s\nRequires=docker.service\nAfter=docker.service network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nUser=%s\n%sExecStart=%s %s\n' \
+      "$1" "$me" "$env" "$(sd_quote "$t/arbdev.sh")" "$2"
+  }
+  svc "Arbitron dev: deploy main's newest CI build and run its canaries" pull > "$o/arbitron-dev-pull.service"
+  svc "Arbitron dev: rerun the canary set against the current build" canary > "$o/arbitron-dev-canary.service"
+  printf '[Unit]\nDescription=Arbitron dev: poll main for a new build\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n' \
+    > "$o/arbitron-dev-pull.timer"
+  printf '[Unit]\nDescription=Arbitron dev: canary cycle every 6 hours\n\n[Timer]\nOnCalendar=*-*-* 00/6:30:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+    > "$o/arbitron-dev-canary.timer"
+}
+
+UNITS="arbitron-dev-pull.service arbitron-dev-pull.timer arbitron-dev-canary.service arbitron-dev-canary.timer"
+
+# cmd_install_timer (under the lock): stage a new tooling copy and the units,
+# verify the units against the staged copy, and only then publish: the
+# tooling by atomically repointing <root>/tooling at tooling.d/<stamp>, each
+# unit by rename. A rejected unit changes nothing that is installed.
+cmd_install_timer() {
+  local u="$SYSTEMD_DIR" stamp new name
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$ROOT/tooling.d"
+  new="$ROOT/tooling.d/$stamp"
+  # A plain tooling directory comes from an installer older than tooling
+  # generations; its timers read through that path, so it cannot be swapped
+  # safely while they run. Migrate it by hand (stop the timers, remove it).
+  if [ -e "$ROOT/tooling" ] && [ ! -L "$ROOT/tooling" ]; then
+    die "$ROOT/tooling is a plain directory from an older installer; stop the timers and remove it by hand, then rerun"
+  fi
+  INSTALL_TMP="$(mktemp -d)" INSTALL_PARTIAL="$new.partial"
+  trap 'rm -rf "$INSTALL_TMP" "$INSTALL_PARTIAL"' EXIT
+  mkdir "$INSTALL_PARTIAL"
+  install -m 0755 "$SCRIPT_DIR/arbdev.sh" "$INSTALL_PARTIAL/arbdev.sh"
+  install -m 0644 "$SCRIPT_DIR/compose.yaml" "$INSTALL_PARTIAL/compose.yaml"
+  : > "$INSTALL_PARTIAL/.inuse"
+  if [ -f "$SCRIPT_DIR/seccomp-dev.json" ]; then install -m 0644 "$SCRIPT_DIR/seccomp-dev.json" "$INSTALL_PARTIAL/seccomp-dev.json"; fi
+  render_units "$INSTALL_PARTIAL" "$INSTALL_TMP/check"
+  if [ -n "$SYSTEMD_ANALYZE" ] && command -v "${SYSTEMD_ANALYZE%% *}" >/dev/null 2>&1; then
+    # shellcheck disable=SC2086 # the override may carry arguments
+    ( cd "$INSTALL_TMP/check" && $SYSTEMD_ANALYZE verify $UNITS ) ||
+      die "systemd-analyze rejected the units; nothing installed"
+  fi
+  # Each unit names its own immutable generation (tooling.d/<stamp>), never
+  # the shared link, so a unit is always paired with the tooling it was
+  # rendered for. Publication: the generation, then each unit, then the
+  # convenience link; old generations are pruned only after systemd has
+  # reloaded. An interrupted or failed publication leaves every unit pointing
+  # at a complete generation that still exists.
+  render_units "$new" "$INSTALL_TMP/final"
+
+  mv "$INSTALL_PARTIAL" "$new"
+  INSTALL_PARTIAL=""
+  for name in $UNITS; do
+    if [ -w "$u" ] || { [ ! -e "$u" ] && mkdir -p "$u" 2>/dev/null; }; then
+      { install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && mv -fT "$u/.$name.tmp" "$u/$name"; } ||
+        die "could not install $name; the units still point at complete generations"
+    else
+      { sudo install -m 0644 "$INSTALL_TMP/final/$name" "$u/.$name.tmp" && sudo mv -fT "$u/.$name.tmp" "$u/$name"; } ||
+        die "could not install $name; the units still point at complete generations"
+    fi
+  done
+  # The shared link moves only after systemd has the new units: until then,
+  # units from an older installer that still point through <root>/tooling
+  # keep running the tooling they were written for.
+  $SYSTEMCTL daemon-reload || die "daemon-reload failed; the tooling link still names the previous generation"
+  $SYSTEMCTL enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer ||
+    die "enabling the timers failed; the tooling link still names the previous generation"
+  ln -sfn "tooling.d/$stamp" "$ROOT/.tooling.tmp"
+  mv -T "$ROOT/.tooling.tmp" "$ROOT/tooling"
+  # Prune older generations nobody is using; one still in use stays for the
+  # next install to collect.
+  for name in "$ROOT"/tooling.d/*; do
+    [ "$name" = "$new" ] && continue
+    if [ -f "$name/.inuse" ]; then
+      ( flock -n -x 7 && rm -rf "$name" ) 7<"$name/.inuse" || true
+    else
+      # A generation from before in-use markers cannot prove it is idle:
+      # keep it, and say so.
+      echo "arbdev: keeping $(basename "$name") (no in-use marker; remove it by hand once idle)" >&2
+    fi
+  done
+  echo "arbdev: timers installed (tooling in $new)"
 }
 
 cmd_status() {
   echo "root:    $ROOT"
   echo "current: $(readlink "$ROOT/builds/current" 2>/dev/null || echo none)"
+  echo "active:  $(jq -c . "$ROOT/builds/active.json" 2>/dev/null || echo none)"
   compose ps arbitron 2>/dev/null || true
   if curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; then echo "health:  ok"; else echo "health:  DOWN"; fi
+}
+
+# units_paired: a pull or canary run from an installed generation does work
+# only when both timer services name that same generation. install-timer
+# writes the two service files one after the other; if it is interrupted
+# between them, both timers stand idle until it is rerun, never running
+# from different generations (whose locks or rules may differ).
+units_paired() {
+  case "$(cd "$SCRIPT_DIR" && pwd -P)" in */tooling.d/*) ;; *) return 0 ;; esac
+  local me n
+  me="$ROOT/tooling.d/$(basename "$SCRIPT_DIR")/arbdev.sh"
+  for n in arbitron-dev-pull.service arbitron-dev-canary.service; do
+    grep -qF "ExecStart=$(sd_quote "$me") " "$SYSTEMD_DIR/$n" 2>/dev/null || {
+      echo "arbdev: the timer units do not both name this tooling generation; rerun arbdev.sh install-timer" >&2
+      exit 75; }
+  done
 }
 
 main() {
@@ -183,8 +631,13 @@ main() {
     stage) cmd_stage "$@" ;;
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
+    lock-path) printf '%s\n' "$CONTAINER_LOCK" ;;
+    pull) cmd_pull ;;
+    canary) cmd_canary ;;
+    install-timer) with_lock cmd_install_timer ;;
+    maintenance) cmd_maintenance "$@" ;;
     logs) compose logs -f arbitron ;;
-    *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
+    *) sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
   esac
 }
 
