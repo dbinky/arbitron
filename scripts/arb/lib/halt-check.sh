@@ -7,7 +7,7 @@
 #   halt-check.sh --from <node-key>
 #
 # stdin: the variable snapshot; the doer node's output is {"response": text}.
-# stdout: {halt, gaps: [text], decisions: [text], reply}
+# stdout: {halt, gaps: [text], decisions: [text], reply, truncated}
 #   Exactly as preamble.md says: the line starts with `GAP:` or `DECISION:`,
 #   after at most one optional `- ` bullet. Anything else first (spaces, a
 #   quote, another bullet, bold) is not the start of a line. Fences do not
@@ -15,7 +15,10 @@
 #   quoted or not, unless it is meant, so a quoted marker halts (a human looks)
 #   rather than a real one ever being missed. LF, CRLF and a lone CR all end
 #   a line.
-#   reply is false when the node has no text reply: absent, empty, or an
+#   Output stays far below the script runner's 1 MiB stdout cap: each text is
+#   cut to 2000 characters and each list to its first 50 (truncated: true);
+#   halt is decided before any cut.
+#   reply is false when the node has no text reply: absent, blank, or an
 #   object the engine parsed. The engine parses a reply that begins with a fenced JSON
 #   block and DROPS any text after the closing fence, a GAP: line included,
 #   so that fails closed: halt, with one gap saying why. Doer prompts never
@@ -55,13 +58,18 @@ printf '%s' "$IN" | jq -c --arg from "$FROM" '
       elif startswith("DECISION:") then {k: "DECISION", t: (.[9:] | strip)}
       else empty end;
   .[$from] as $n
-  | if ($n | type) != "object" or ($n.response | type) != "string" or $n.response == ""
+  | if ($n | type) != "object" or ($n.response | type) != "string"
+       or ($n.response | explode | all(. == 32 or . == 9 or . == 10 or . == 13))
     then {halt: true, gaps: ["the doer node has no text reply to check for GAP: or DECISION: lines"],
-          decisions: [], reply: false}
+          decisions: [], reply: false, truncated: false}
     else
       [$n.response | split("\r\n") | join("\n") | split("\r") | join("\n") | split("\n")[] | marker] as $m
+      | [$m[] | select(.k == "GAP") | .t] as $g
+      | [$m[] | select(.k == "DECISION") | .t] as $d
       | {halt: (($m | length) > 0),
-         gaps: [$m[] | select(.k == "GAP") | .t],
-         decisions: [$m[] | select(.k == "DECISION") | .t],
-         reply: true}
+         gaps: [$g[:50][] | .[:2000]],
+         decisions: [$d[:50][] | .[:2000]],
+         reply: true,
+         truncated: (($g + $d | length) > 0 and (($g | length) > 50 or ($d | length) > 50
+                     or ([$g[], $d[] | length > 2000] | any)))}
     end'

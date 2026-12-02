@@ -91,7 +91,8 @@ DECISION: x
   hc "$(reply "GAP: x${sp}y")"
   [ "$status" -eq 0 ]
   [ "$(j .halt)" = true ]
-  [ "$(j '.gaps[0] | length')" = 10002 ]
+  [ "$(j '.gaps[0] | length')" = 2000 ]
+  [ "$(j .truncated)" = true ]
   hc "$(reply "\`\`\`${sp}y
 GAP: after a long fence-like line")"
   [ "$status" -eq 0 ]
@@ -113,13 +114,29 @@ GAP: after a long fence-like line")"
 @test "a node with no text reply halts (fails closed), and says so" {
   # The engine parses a reply that begins with a fenced JSON block and drops
   # any text after the closing fence, a GAP: line included.
-  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"status":"partial"}}' '{"workspace":"/w","fixer":"GAP: x"}' '{"workspace":"/w","fixer":{"response":7}}' '{"workspace":"/w","fixer":{"response":""}}'; do
+  for s in '{"workspace":"/w"}' '{"workspace":"/w","fixer":{"status":"partial"}}' '{"workspace":"/w","fixer":"GAP: x"}' '{"workspace":"/w","fixer":{"response":7}}' '{"workspace":"/w","fixer":{"response":""}}' '{"workspace":"/w","fixer":{"response":" \t\r\n \n"}}'; do
     hc "$s"
     [ "$status" -eq 0 ]
     [ "$(j .halt)" = true ] || { echo "no halt for: $s"; return 1; }
     [ "$(j .reply)" = false ]
     [ "$(j '.gaps | tojson')" = '["the doer node has no text reply to check for GAP: or DECISION: lines"]' ]
   done
+}
+
+@test "output stays small: each text at most 2000 characters, at most 50 of each kind" {
+  local big; big="$(printf '%*s' 100000 '' | tr ' ' 'x')"
+  printf '%s' "$(reply "GAP: $big")" > "$T/big.json"
+  for i in $(seq 1 80); do printf 'DECISION: d%s\n' "$i"; done > "$T/many.txt"
+  run --separate-stderr bash -c 'sh "$1" --from fixer < "$2"' _ "$LIB/halt-check.sh" "$T/big.json"
+  [ "$(j .halt)" = true ]
+  [ "$(j '.gaps[0] | length')" = 2000 ]
+  [ "$(j .truncated)" = true ]
+  hc "$(reply "$(cat "$T/many.txt")")"
+  [ "$(j '.decisions | length')" = 50 ]
+  [ "$(j '.decisions[49]')" = d50 ]
+  [ "$(j .truncated)" = true ]
+  hc "$(reply 'GAP: small')"
+  [ "$(j .truncated)" = false ]
 }
 
 @test "a lone CR ends a line too" {
