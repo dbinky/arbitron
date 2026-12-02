@@ -622,3 +622,25 @@ ary.bin"
   [ "$status" -eq 1 ]
   [[ "$output" == *"secret"* ]]
 }
+
+@test "a binary book file with a long text header is refused as binary" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  { for i in $(seq 1 2000); do echo "header line $i"; done; printf 'tail\000\001\002\n'; } > "$R/docs/state/blob.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "blob"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"binary"* ]]
+}
+
+@test "invalid UTF-8 in a book file is refused as binary" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  printf 'ok\n\377\376 bytes\n' > "$R/docs/state/bad.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "bad"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"binary"* ]]
+}

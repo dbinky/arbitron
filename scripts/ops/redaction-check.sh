@@ -157,6 +157,16 @@ added_lines() {
 # merge_lines <sha> <commit12>: the paths a merge changes against every
 # parent, and the lines it adds against every parent (combined diff, --cc:
 # a line is new only when every prefix column is "+").
+# blob_binary <commit> <path>: the file as committed holds a NUL byte or is
+# not valid UTF-8 anywhere. Git decides "binary" from a sample of the start
+# only, so the whole blob is read. A path absent at <commit> is not binary.
+blob_binary() {
+  local b
+  b="$(GIT_LITERAL_PATHSPECS=1 git ls-tree -z "$1" -- "$2" | awk -v RS='\0' '$2 == "blob" { print $3; exit }')" || fail_git ls-tree
+  [ -n "$b" ] || return 1
+  git cat-file blob "$b" | perl -e 'local $/; my $d = <STDIN> // ""; exit((index($d, "\0") >= 0 || !utf8::decode($d)) ? 0 : 1)'
+}
+
 merge_lines() {
   local p
   git -c core.quotePath=false diff-tree -c --no-commit-id --name-only -z -r "$1" -- "${paths[@]}" > "$work/names" ||
@@ -165,7 +175,7 @@ merge_lines() {
     fid "$p"
     GIT_LITERAL_PATHSPECS=1 git -c core.quotePath=false diff-tree --cc -U0 --no-color --no-ext-diff --no-commit-id -r "$1" -- "$p" > "$work/diff" ||
       fail_git diff-tree
-    if grep -q '^Binary files ' "$work/diff"; then
+    if grep -q '^Binary files ' "$work/diff" || blob_binary "$1" "$p"; then
       printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$2" >> "$rec"; continue
     fi
     awk -v id="${fid_of[$p]}" -v c="$2" '
@@ -257,7 +267,7 @@ case "$mode" in
       done < "$work/numstat"
       while IFS= read -r -d '' p; do
         fid "$p"
-        if [ -n "${is_bin[$p]+x}" ]; then
+        if [ -n "${is_bin[$p]+x}" ] || blob_binary "$sha" "$p"; then
           printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$c" >> "$rec"; continue
         fi
         GIT_LITERAL_PATHSPECS=1 "${g[@]}" --unified=0 "$parent" "$sha" -- "$p" > "$work/diff" || fail_git diff
