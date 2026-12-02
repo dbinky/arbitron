@@ -87,7 +87,15 @@ SYSTEMD_ANALYZE="${ARB_DEV_SYSTEMD_ANALYZE-systemd-analyze}"
 LOCK_WAIT="${ARB_DEV_LOCK_WAIT:-1800}"
 # The container (arbitron-dev) is shared by every root on this docker
 # daemon, so commands that touch it also hold one lock per user, not per root.
-CONTAINER_LOCK="${ARB_DEV_CONTAINER_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/arbitron-dev.container.lock}"
+# The path comes from the account's home in the password database, not from
+# HOME or XDG_RUNTIME_DIR, so timer units and login shells agree on it.
+# (ARB_DEV_CONTAINER_LOCK overrides it for tests only.)
+CONTAINER_LOCK="${ARB_DEV_CONTAINER_LOCK:-}"
+if [ -z "$CONTAINER_LOCK" ]; then
+  _pwhome="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  case "$_pwhome" in /?*) CONTAINER_LOCK="$_pwhome/.arbitron-dev.container.lock" ;;
+    *) echo "arbdev: no home directory for uid $(id -u) in the password database" >&2; exit 1 ;; esac
+fi
 BASE_IMAGE=arbitron-dev-tools:latest
 LOCAL_IMAGE=arbitron-dev-tools:local
 LOCAL_DIR="$ROOT/local-image"
@@ -604,6 +612,7 @@ main() {
     stage) cmd_stage "$@" ;;
     deploy) cmd_deploy "$@" ;;
     status) cmd_status ;;
+    lock-path) printf '%s\n' "$CONTAINER_LOCK" ;;
     pull) cmd_pull ;;
     canary) cmd_canary ;;
     install-timer) with_lock cmd_install_timer ;;

@@ -707,3 +707,11 @@ refused() {
   STUB_MOUNT="$BATS_TEST_TMPDIR/mounts" run "$SCRIPT" pull
   grep -q "up -d --force-recreate arbitron" "$DOCKER_LOG"
 }
+
+@test "the container lock path does not depend on the caller's environment" {
+  unset ARB_DEV_CONTAINER_LOCK
+  a="$(XDG_RUNTIME_DIR=/run/user/x HOME=/nowhere "$SCRIPT" lock-path)"
+  b="$(env -u XDG_RUNTIME_DIR -u HOME "$SCRIPT" lock-path)"
+  [ -n "$a" ] && [ "$a" = "$b" ]
+  [[ "$a" == "$(getent passwd "$(id -u)" | cut -d: -f6)/"* ]]
+}
