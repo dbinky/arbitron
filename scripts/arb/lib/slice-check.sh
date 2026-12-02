@@ -1,24 +1,35 @@
 #!/bin/sh
 # slice-check.sh: deterministic checker for one ARB slice plan (design §7).
 #
-# stdin (one JSON object):
-#   plan_file   absolute path of the slice plan (required)
+#   slice-check.sh --init-key <key>
+#
+# --init-key names the init node's output in the variable snapshot. It is
+# TRUSTED (trust.sh): names and scope are looked up on its base_sha, in the
+# trusted repo (the work tree's HEAD fetched into it), never in the work
+# tree. A git failure there is an error (exit 1), never an empty answer.
+#
+# stdin (one JSON object; untrusted apart from the init output):
+#   plan_file   absolute path of the slice plan (required). It is read ONCE,
+#               into a private copy; every rule and the record use that copy.
 #   plans_dir   absolute directory holding the epic's other slice plans
 #               (*.md, found by their front-matter slice id); needed to read
 #               the producers of depends_on slices
-#   work_dir    absolute repo path and
-#   base_sha    commit of the base branch: consumed names are looked up there
 #   max_tasks   task limit (default 8)
+# work_dir and base_sha on stdin are ignored.
+#
+# RECORD. The copy and this verdict are written under the trusted root:
+#   evidence/<run_id>/plan/<sha256>.md     the bytes checked (written once)
+#   evidence/<run_id>/plan/<sha256>.json   this output plus run_id, base_sha
+# gates.sh and tamper-gate.sh trust a plan only through that record, by the
+# plan_sha256 a slice object names, and only with verdict pass.
 #
 # stdout (one JSON object):
 #   verdict      pass | reject | halt. halt (rule 5) wins over reject.
 #   slice, depends_on, scope_paths, tier, r3_areas, r3_area_names, task_count,
 #   root_tests         [{dir, name}]: each root test bound to its package dir
 #   entry_point        the real entry point the root test drives
-#   plan_file, plan_hash   the plan checked and its git blob id. A pass
-#                      approves exactly this revision: gates.sh and
-#                      tamper-gate.sh read this output (--slice-key) and
-#                      refuse a plan whose blob id differs.
+#   plan_file, plan_hash, plan_sha256   the plan checked, its git blob id
+#                      and the SHA-256 that names its record
 #   tasks              [{title, line, real_steps, na_steps}]
 #   consumes_resolved  [{name, via}] via = own | dep:<slice> | base
 #   violations         [{rule, detail}] rule = 1..4 or "format"
@@ -48,14 +59,15 @@
 #
 # RULES.
 #   1 vertical: at least one root test, each <package dir>:<TestName> with
-#     the dir inside scope_paths, each named whole in a real step line
-#     ("- [ ]"/"- [x]"; prose and headings do not count); exactly one
+#     the dir inside scope_paths, each named whole in a real step line of a
+#     task ("- [ ]"/"- [x]" under a "## Task" heading; prose, headings and
+#     steps outside a task do not count); exactly one
 #     entry_point, produced by this slice or a dependency or defined on base.
 #   2 small: at most max_tasks tasks; scope_paths present; at most one R3
 #     area among everything the scope MAY reach (risk.sh scope mode: broad
 #     prefixes are expanded, and files already under them on base count).
 #   3 producers first: every consumed name is in produces, in the produces of
-#     a depends_on slice, or defined (not just mentioned) on base_sha in a
+#     a depends_on slice, or defined (not just mentioned) on the init base in a
 #     non-test Go file or an exported TS/JS declaration. "pkg.Name" must be
 #     defined in a directory named pkg. Every depends_on slice needs a plan;
 #     a slice may not depend on itself.
@@ -63,10 +75,24 @@
 #     "- [x]" step, and no malformed checkbox ("- [N/A]", "- [-]", ...).
 #   5 gaps halt: a line that starts (after spaces and an optional "-"/"*"
 #     bullet) with "GAP:" or "DECISION:" halts this slice. "NOTE:" never does.
+# shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
 set -eu
 
 die() { echo "slice-check: $*" >&2; exit 2; }
+fail() { echo "slice-check: $*" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
+. "$HERE/trust.sh"
+
+INIT_KEY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+[ -n "$INIT_KEY" ] || die "--init-key not given"
 
 IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
@@ -74,8 +100,6 @@ get() { printf '%s' "$IN" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
 
 PLAN="$(get plan_file)"
 PLANS_DIR="$(get plans_dir)"
-WORK="$(get work_dir)"
-BASE="$(get base_sha)"
 MAX_TASKS="$(get max_tasks)"
 [ -n "$MAX_TASKS" ] || MAX_TASKS=8
 case "$MAX_TASKS" in ''|*[!0-9]*) die "max_tasks must be a non-negative integer" ;; esac
@@ -87,14 +111,18 @@ if [ -n "$PLANS_DIR" ]; then
   case "$PLANS_DIR" in /*) ;; *) die "plans_dir must be absolute" ;; esac
 fi
 
-BASE_SHA=""
-if [ -n "$WORK" ] && [ -n "$BASE" ]; then
-  git -C "$WORK" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git worktree: $WORK"
-  BASE_SHA="$(git -C "$WORK" rev-parse --verify -q "$BASE^{commit}")" || die "base_sha is not a commit: $BASE"
-fi
+arb_trusted_root || die "$ARB_ERR"
+arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+# The one read of the plan: every rule below and the record use this copy.
+cp "$PLAN" "$TMP/plan.md" || die "plan_file not readable: $PLAN"
+PLAN_SHA="$(arb_sha256 < "$TMP/plan.md")" || fail "cannot hash the plan"
+
+arb_sync || fail "$ARB_ERR"
+BASE_SHA="$(tg rev-parse --verify -q "$INIT_BASE^{commit}")" || die "the init base_sha is not a commit: $INIT_BASE"
 
 # fm_json <file>: the front matter as a JSON object, plus "_end" (the line of
 # the closing ---) and "_error" (none | missing | unterminated).
@@ -135,13 +163,14 @@ fm_json() {
       else . end)'
 }
 
-fm_json "$PLAN" > "$TMP/fm.json"
+fm_json "$TMP/plan.md" > "$TMP/fm.json"
 END_LINE="$(jq -r '._end' "$TMP/fm.json")"
 
 # Body lines (after the front matter) for tasks and the root-test mention.
-tail -n "+$((END_LINE + 1))" "$PLAN" > "$TMP/body"
+tail -n "+$((END_LINE + 1))" "$TMP/plan.md" > "$TMP/body"
 
 # Tasks and steps. T<tab>line<tab>title ; R / N <tab>task-line ; M<tab>line<tab>text
+# S<tab>text for each real step inside a task (where a root test may be named)
 # shellcheck disable=SC2016
 awk -v off="$END_LINE" '
   { ln = NR + off }
@@ -150,14 +179,14 @@ awk -v off="$END_LINE" '
   /^[ \t]*[-*] \[[^]]{0,4}\]/ {
     s = $0; sub(/^[ \t]*[-*] \[/, "", s); box = s; sub(/\].*$/, "", box); rest = substr(s, length(box) + 2)
     if (rest ~ /^\(/) next
-    if (box == " " || box == "x" || box == "X") { if (cur != "") print "R\t" cur }
+    if (box == " " || box == "x" || box == "X") { if (cur != "") { print "R\t" cur; print "S\t" $0 } }
     else if (box == "n/a") { if (cur != "") print "N\t" cur }
     else print "M\t" ln "\t" $0
   }
 ' "$TMP/body" > "$TMP/tasks.tsv"
 
 # Halting lines (whole file, front matter included).
-grep -nE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$PLAN" > "$TMP/halts.txt" || true
+grep -nE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$TMP/plan.md" > "$TMP/halts.txt" || true
 
 : > "$TMP/viol.ndjson"
 viol() { jq -nc --arg r "$1" --arg d "$2" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
@@ -192,7 +221,7 @@ list root_test > "$TMP/roots"
 if [ ! -s "$TMP/roots" ]; then
   viol 1 "no root_test: a slice must name a root test that drives the behaviour through a real entry point"
 fi
-grep -E '^[[:space:]]*[-*] \[( |x|X)\] ' "$TMP/body" > "$TMP/steps" || true
+sed -n 's/^S	//p' "$TMP/tasks.tsv" > "$TMP/steps"
 while IFS= read -r rt; do
   if ! printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
      printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
@@ -230,10 +259,10 @@ else
   # Classify what the scope MAY reach (prefixes expanded), plus the files
   # already under it on base.
   : > "$TMP/scope.files"
-  if [ -n "$BASE_SHA" ]; then
-    sed 's|^\./||' "$TMP/scope" | tr '\n' '\0' |
-      xargs -0 git -C "$WORK" -c core.quotepath=off ls-tree -r --name-only "$BASE_SHA" -- > "$TMP/scope.files" 2>/dev/null || true
-  fi
+  while IFS= read -r s; do
+    tg ls-tree -r --name-only "$BASE_SHA" -- "${s#./}" >> "$TMP/scope.files" 2>"$TMP/ls.err" ||
+      fail "cannot list $s on $BASE_SHA: $(head -n 1 "$TMP/ls.err")"
+  done < "$TMP/scope"
   jq -n --rawfile s "$TMP/scope" --rawfile f "$TMP/scope.files" \
     '{scope: ($s | split("\n") | map(select(. != ""))), files: ($f | split("\n") | map(select(. != "")))}' |
     sh "$HERE/risk.sh" > "$TMP/risk.json" || die "risk.sh failed on scope_paths"
@@ -266,16 +295,19 @@ done < "$TMP/deps"
 
 # defined_on_base <name> <qualifier>: a definition of name on BASE_SHA.
 defined_on_base() {
-  [ -n "$BASE_SHA" ] || return 1
   n="$1"; q="$2"
   go_re="^func (\\([^)]*\\) )?${n}[[(]|^type $n([[:space:][]|$)|^(var|const) $n([[:space:]]|=)|^[[:blank:]]$n([[:blank:]][^=:]*)?[[:blank:]]*="
   ts_re="^export[[:space:]]+(default[[:space:]]+)?(async[[:space:]]+)?(function|const|let|var|class|interface|type|enum)[[:space:]]+$n([^A-Za-z0-9_\$]|\$)"
-  {
-    git -C "$WORK" grep -l -E -e "$go_re" "$BASE_SHA" -- '*.go' ':(exclude)*_test.go' 2>/dev/null || true
-    if [ -z "$q" ]; then
-      git -C "$WORK" grep -l -E -e "$ts_re" "$BASE_SHA" -- '*.ts' '*.tsx' '*.js' '*.mjs' 2>/dev/null || true
-    fi
-  } | sed "s|^$BASE_SHA:||" > "$TMP/defs"
+  # git grep: 0 found, 1 none, anything else an error (fails the check).
+  _grc=0
+  tg grep -l -E -e "$go_re" "$BASE_SHA" -- '*.go' ':(exclude)*_test.go' > "$TMP/defs.raw" 2>"$TMP/grep.err" || _grc=$?
+  [ "$_grc" -le 1 ] || { echo "slice-check: git grep failed on $BASE_SHA: $(head -n 1 "$TMP/grep.err")" >&2; return 2; }
+  if [ -z "$q" ]; then
+    _grc=0
+    tg grep -l -E -e "$ts_re" "$BASE_SHA" -- '*.ts' '*.tsx' '*.js' '*.mjs' >> "$TMP/defs.raw" 2>"$TMP/grep.err" || _grc=$?
+    [ "$_grc" -le 1 ] || { echo "slice-check: git grep failed on $BASE_SHA: $(head -n 1 "$TMP/grep.err")" >&2; return 2; }
+  fi
+  sed "s|^$BASE_SHA:||" "$TMP/defs.raw" > "$TMP/defs"
   [ -s "$TMP/defs" ] || return 1
   [ -n "$q" ] || return 0
   while IFS= read -r p; do
@@ -308,13 +340,13 @@ while IFS= read -r c; do
       fi
     done < "$TMP/deps"
   fi
-  if [ -z "$via" ] && defined_on_base "$n" "$q"; then via=base; fi
   if [ -z "$via" ]; then
-    if [ -z "$BASE_SHA" ]; then
-      viol 3 "unresolved producer: $c is not produced by this slice or a depends_on slice, and no work_dir/base_sha was given to look it up on base"
-    else
-      viol 3 "unresolved producer: $c is not on base and no depends_on slice produces it"
-    fi
+    _rc=0; defined_on_base "$n" "$q" || _rc=$?
+    [ "$_rc" -le 1 ] || exit 1
+    [ "$_rc" -ne 0 ] || via=base
+  fi
+  if [ -z "$via" ]; then
+    viol 3 "unresolved producer: $c is not on base and no depends_on slice produces it"
   else
     jq -nc --arg n "$c" --arg v "$via" '{name:$n, via:$v}' >> "$TMP/resolved.ndjson"
   fi
@@ -334,9 +366,10 @@ else
   if ! printf '%s\n' "$n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || { [ -n "$q" ] && ! printf '%s\n' "$q" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
     viol 1 "entry_point is not an identifier or pkg.Identifier: $ENTRY"
   elif ! grep -qxF -- "$ENTRY" "$TMP/own" && ! grep -qxF -- "$n" "$TMP/own" &&
-       ! jq -e --arg c "$ENTRY" --arg n "$n" 'select(.produces | index($c) != null or index($n) != null)' "$TMP/others.ndjson" 2>/dev/null | grep -q . &&
-       ! defined_on_base "$n" "$q"; then
-    viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
+       ! jq -e --arg c "$ENTRY" --arg n "$n" 'select(.produces | index($c) != null or index($n) != null)' "$TMP/others.ndjson" 2>/dev/null | grep -q .; then
+    _rc=0; defined_on_base "$n" "$q" || _rc=$?
+    [ "$_rc" -le 1 ] || exit 1
+    [ "$_rc" -eq 0 ] || viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
   fi
 fi
 
@@ -362,8 +395,8 @@ jq -Rn '[inputs | capture("^(?<line>[0-9]+):(?<text>.*)$") | {line: (.line | ton
 jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile r "$TMP/resolved.ndjson" \
   --slurpfile tasks "$TMP/tasks.json" --slurpfile h "$TMP/halts.json" \
   --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" \
-  --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$PLAN")" \
-  --slurpfile risk "$TMP/risk.json" '
+  --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$TMP/plan.md")" \
+  --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" '
   def l($k): $fm[0][$k] // [] | if type == "array" then . else [.] end;
   { verdict: (if ($h[0] | length) > 0 then "halt" elif ($v | length) > 0 then "reject" else "pass" end),
     slice: $slice,
@@ -372,6 +405,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     entry_point: (if $entry == "" then null else $entry end),
     plan_file: $plan,
     plan_hash: $ph,
+    plan_sha256: $psha,
     r3_area_names: ($risk[0].r3_area_names // []),
     scope_paths: l("scope_paths"),
     tier: $tier,
@@ -380,4 +414,18 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     tasks: $tasks[0],
     consumes_resolved: $r,
     violations: $v,
-    halts: $h[0] }'
+    halts: $h[0] }' > "$TMP/out.json"
+
+# The record (trust.sh): the copy once, then this verdict beside it.
+PREC="$TR/evidence/$INIT_RUN/plan"
+mkdir -p "$PREC" || fail "cannot create $PREC"
+if [ -f "$PREC/$PLAN_SHA.md" ]; then
+  [ "$(arb_sha256 < "$PREC/$PLAN_SHA.md")" = "$PLAN_SHA" ] || fail "the recorded copy of $PLAN_SHA is corrupt"
+else
+  cp "$TMP/plan.md" "$PREC/$PLAN_SHA.md.tmp.$$" && mv -f "$PREC/$PLAN_SHA.md.tmp.$$" "$PREC/$PLAN_SHA.md" ||
+    fail "cannot record the plan copy"
+fi
+jq --arg run "$INIT_RUN" --arg b "$BASE_SHA" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '. + {run_id: $run, base_sha: $b, recorded_at: $at}' "$TMP/out.json" > "$PREC/$PLAN_SHA.json.tmp.$$" &&
+  mv -f "$PREC/$PLAN_SHA.json.tmp.$$" "$PREC/$PLAN_SHA.json" || fail "cannot record the verdict"
+cat "$TMP/out.json"

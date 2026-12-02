@@ -8,8 +8,11 @@
 # workflow variables.
 #
 # TRUSTED: script ARGUMENTS in the manifest (owner-authored), the output of
-# the init node (computed before any doer ran) and of the slice-check node,
-# both found by a key named in an argument, and files under the trusted root.
+# the init node (computed before any doer ran), found by a key named in an
+# argument, and files under the trusted root, which only script nodes write.
+# An approval is trusted only as a record a script wrote there: a slice
+# object on stdin merely NAMES a plan record (arb_load_plan), and a judge's
+# rulings count only once gates.sh --record-judge has written them.
 # The trusted root lies outside every workspace and is never mounted into a
 # gate container:
 #   ${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}
@@ -17,6 +20,11 @@
 #                                     are fetched into it from the work tree;
 #                                     only its own config is ever honoured.
 #     baselines/<sha>.json            Go test baselines (gates.sh)
+#     bin/                            redaction-check.sh and tamper-gate.sh,
+#                                     installed from main (install-lib.sh)
+#     evidence/<run_id>/plan/<sha256>.{md,json}
+#                                     each plan slice-check.sh read (one
+#                                     copy) and its verdict on that copy
 #     evidence/<run_id>/<sha>/        gate evidence (gates.sh), read by
 #                                     finalize-pr.sh
 #
@@ -139,4 +147,64 @@ arb_snapshot() {
       GIT_INDEX_FILE="$_sidx" tg checkout-index -f -q -z --stdin --prefix="$_dir/" || { rm -f "$_sidx"; return 1; }
   fi
   rm -f "$_sidx"
+}
+
+# arb_sha256: the SHA-256 (hex) of stdin.
+arb_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1
+  else echo "trust: no sha256sum or shasum" >&2; return 1
+  fi
+}
+
+# arb_load_plan <slice-json> <dir>: the APPROVED plan of this run. The slice
+# object (untrusted: any node could hold a look-alike) only names a record by
+# its plan_sha256; the record itself is what slice-check.sh wrote under
+#   <trusted root>/evidence/<run_id>/plan/<sha256>.md    the plan copy it read
+#   <trusted root>/evidence/<run_id>/plan/<sha256>.json  its verdict on it
+# It must be a pass, for this run and the init base, and the copy must still
+# hash to its name. Copies both into <dir>/plan.md and <dir>/plan.json and
+# sets PLAN_SHA. Returns 1 with ARB_ERR set otherwise.
+arb_load_plan() {
+  PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" then (.plan_sha256 // "") else "" end | tostring' 2>/dev/null || true)"
+  printf '%s\n' "$PLAN_SHA" | grep -qE '^[0-9a-f]{64}$' || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
+  _pr="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA"
+  [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }
+  cp "$_pr.md" "$2/plan.md" && cp "$_pr.json" "$2/plan.json" || { ARB_ERR="cannot read the plan record $PLAN_SHA"; return 1; }
+  [ "$(arb_sha256 < "$2/plan.md")" = "$PLAN_SHA" ] || { ARB_ERR="the recorded plan copy does not hash to $PLAN_SHA"; return 1; }
+  jq -e --arg h "$PLAN_SHA" --arg run "$INIT_RUN" --arg b "$INIT_BASE" \
+    '.verdict == "pass" and .plan_sha256 == $h and .run_id == $run and .base_sha == $b' "$2/plan.json" >/dev/null 2>&1 ||
+    { ARB_ERR="plan $PLAN_SHA was not approved (slice-check pass) for this run and base"; return 1; }
+  return 0
+}
+
+# arb_shared_gate <path|@target> <dir>: a private copy of the shared tamper
+# gate in <dir>/shared-gate.sh, from a TRUSTED place only:
+#   <path>    whose real path (symlinks resolved) is under the trusted root,
+#             for example <trusted root>/bin/tamper-gate.sh (install-lib.sh)
+#   @target   samples/_lib/tamper-gate.sh at the target branch's tip,
+#             fetched from repo_url into the trusted repo (needs TREPO)
+# The copy is what runs, so the file cannot change between check and use.
+arb_shared_gate() {
+  case "$1" in
+    @target)
+      arb_fetch_target || return 1
+      tg show "refs/arb/target:samples/_lib/tamper-gate.sh" > "$2/shared-gate.sh" 2>/dev/null ||
+        { ARB_ERR="$INIT_TARGET has no samples/_lib/tamper-gate.sh"; return 1; } ;;
+    /*)
+      [ -f "$1" ] && [ -r "$1" ] || { ARB_ERR="the shared gate is not readable: $1"; return 1; }
+      _sd="$(cd -P "$(dirname "$1")" 2>/dev/null && pwd -P)" || { ARB_ERR="cannot resolve the shared gate: $1"; return 1; }
+      _sf="$_sd/$(basename "$1")"
+      while [ -L "$_sf" ]; do
+        _sl="$(readlink "$_sf")"
+        case "$_sl" in /*) ;; *) _sl="$_sd/$_sl" ;; esac
+        _sd="$(cd -P "$(dirname "$_sl")" 2>/dev/null && pwd -P)" || { ARB_ERR="cannot resolve the shared gate: $1"; return 1; }
+        _sf="$_sd/$(basename "$_sl")"
+      done
+      _tr="$(cd -P "$TR" 2>/dev/null && pwd -P)" || { ARB_ERR="the trusted root does not exist: $TR"; return 1; }
+      case "$_sf" in "$_tr"/*) ;; *) ARB_ERR="the shared gate must resolve under the trusted root ($TR) or be @target: $1"; return 1 ;; esac
+      cp "$_sf" "$2/shared-gate.sh" || { ARB_ERR="cannot copy the shared gate"; return 1; } ;;
+    *) ARB_ERR="the shared gate must be an absolute path or @target: $1"; return 1 ;;
+  esac
+  return 0
 }
