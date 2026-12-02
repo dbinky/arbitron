@@ -6,8 +6,10 @@
 #
 #   gate-container.sh <root> <cwd> <cmd> [args...]
 #
-# root   absolute directory mounted read-write at the same path (the instance
-#        workspace, so a worktree's git metadata in <workspace>/src is there)
+# root   absolute directory mounted read-write at the same path: a snapshot
+#        of one commit that gates.sh made outside the workspace. A root that
+#        holds git metadata (.git) is refused: the container gets the
+#        snapshot and nothing else.
 # cwd    absolute working directory inside root
 #
 # Environment (set on the script node; none of it reaches the container
@@ -42,6 +44,7 @@ case "$ROOT$CWD" in *:*|*,*) fail "root and cwd must not contain ':' or ','" ;; 
 [ "$ROOT" = / ] || ROOT="${ROOT%/}"
 [ "$ROOT" != / ] || fail "root must not be /"
 case "$CWD/" in "$ROOT"/*) ;; *) fail "cwd is not inside root: $CWD" ;; esac
+[ ! -e "$ROOT/.git" ] || fail "root holds git metadata (.git): mount a snapshot, never a work tree"
 
 IMAGE="${ARB_GATE_IMAGE:-}"
 [ -n "$IMAGE" ] || fail "ARB_GATE_IMAGE not set: no gate container image configured"

@@ -5,57 +5,73 @@ bats_require_minimum_version 1.5.0
 load helpers
 
 # Every gate runs against a real git fixture with stub go/npx/npm/gofmt/
-# shellcheck/bats on an isolated PATH and ARB_GATE_RUNNER=host.
+# shellcheck/bats on an isolated PATH, ARB_TEST_MODE=1 and
+# ARB_GATE_RUNNER=host. The work tree is $WS/work on arb/x, cut from main of
+# a bare origin; the snapshot carries the trusted init output (key "init")
+# and the approved slice (key "slice").
 #
 # Stub knobs (env): GO_BUILD_RC GO_VET_RC GO_TEST_RC GO_LIST_RC NPX_RC NPM_RC
-# SHELLCHECK_RC BATS_RC. go test prints $T/head.json, or $T/base.json when run
-# in the baseline worktree, or $T/race.json with -race. go list prints
-# $T/list.txt. gofmt -l prints $T/gofmt.out.
+# SHELLCHECK_RC BATS_RC. GO_TEST_RC=auto (default) exits 1 when the printed
+# events hold a fail. go test prints $T/head.json, or $T/base.json in a
+# snapshot of base (a dir named snap-base); with -race $T/race.json or
+# $T/race-base.json. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
 setup() {
   arb_setup
   isolate_path
   SHARED="$(cd "$BATS_TEST_DIRNAME/../../samples/_lib" && pwd)/tamper-gate.sh"
-  WORK="$T/work"
   WS="$T/ws"
+  WORK="$WS/work"
   mkdir -p "$WS"
   mkrepo "$WORK"
   mkdir -p "$WORK/domain/thing" "$WORK/adapter/x" "$WORK/dashboard/src" "$WORK/adapter/dashboard/dist" \
            "$WORK/samples/s" "$WORK/adapter/sqlite/queries" "$WORK/adapter/sqlite/generated" "$WORK/adapter/sqlite/migrations"
   printf 'package thing\n\nfunc A() int { return 1 }\n' > "$WORK/domain/thing/thing.go"
+  printf 'package thing\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n\nfunc TestRoot(t *testing.T) {\n\t_ = A()\n}\n' > "$WORK/domain/thing/thing_test.go"
   printf 'package x\n' > "$WORK/adapter/x/x.go"
   printf 'export const a = 1\n' > "$WORK/dashboard/src/a.ts"
   printf '<html>v1</html>\n' > "$WORK/adapter/dashboard/dist/index.html"
   printf '#!/bin/sh\necho hi\n' > "$WORK/samples/s/x.sh"
   printf -- '-- name: GetUser :one\nSELECT 1;\n' > "$WORK/adapter/sqlite/queries/users.sql"
+  printf 'node_modules/\ndashboard/dist/\n' > "$WORK/.gitignore"
   for f in users.sql.go other.sql.go models.go db.go; do printf 'package generated\n' > "$WORK/adapter/sqlite/generated/$f"; done
   git -C "$WORK" add -A
   git -C "$WORK" commit -q -m base
   BASE="$(git -C "$WORK" rev-parse HEAD)"
-  SCOPE='["domain/", "adapter/", "dashboard/", "samples/", "scripts/", "cmd/", "go.mod", "go.sum"]'
+  git clone -q --bare "$WORK" "$T/origin.git"
+  git -C "$WORK" checkout -q -b arb/x
+  SCOPE='["domain/", "adapter/", "dashboard/", "samples/", "scripts/", "tests/", "cmd/", "go.mod", "go.sum", ".gitignore"]'
+  ROOTS='[{"dir":"domain/thing","name":"TestRoot"}]'
+  ENTRY=A
+  : > "$T/plan.md"
 
-  export ARB_GATE_RUNNER=host ARB_TEST_SEM="$T/sem" ARB_TEST_SEM_POLL=0.2
-  unset ARB_TEST_SEM_LIMIT ARB_TEST_SEM_TIMEOUT
-  export GO_BUILD_RC=0 GO_VET_RC=0 GO_TEST_RC=0 GO_LIST_RC=0 NPX_RC=0 NPM_RC=0 SHELLCHECK_RC=0 BATS_RC=0 SH_TEST_RC=0
+  export ARB_TRUSTED_ROOT="$T/trusted" ARB_TEST_MODE=1 ARB_GATE_RUNNER=host ARB_TEST_SEM="$T/sem" ARB_TEST_SEM_POLL=0.2
+  unset ARB_TEST_SEM_LIMIT ARB_TEST_SEM_TIMEOUT ARB_SHARED_TAMPER_GATE
+  export GO_BUILD_RC=0 GO_VET_RC=0 GO_TEST_RC=auto GO_LIST_RC=0 NPX_RC=0 NPM_RC=0 SHELLCHECK_RC=0 BATS_RC=0 SH_TEST_RC=0
   pass_all > "$T/base.json"
   pass_all > "$T/head.json"
   pass_all > "$T/race.json"
+  pass_all > "$T/race-base.json"
   : > "$T/gofmt.out"
   printf 'example.com/m/domain/thing example.com/m/domain/other\n' > "$T/list.txt"
   stub go '
 case "$1" in
-  build) exit "$GO_BUILD_RC" ;;
+  build) [ -z "${GO_BUILD_HOOK:-}" ] || sh -c "$GO_BUILD_HOOK"; exit "$GO_BUILD_RC" ;;
   vet) exit "$GO_VET_RC" ;;
   test)
-    case " $* " in *" -race "*) cat "'"$T"'/race.json"; exit "$GO_TEST_RC" ;; esac
-    case "$PWD" in *baseline-wt*) cat "'"$T"'/base.json" ;; *) cat "'"$T"'/head.json" ;; esac
+    case " $* " in *" -race "*) f=race ;; *) f="" ;; esac
+    case "$PWD" in *snap-base*) f="${f:+$f-}base" ;; *) f="${f:-head}" ;; esac
+    f="'"$T"'/$f.json"; cat "$f"
+    if [ "$GO_TEST_RC" = auto ]; then grep -q "\"Action\":\"fail\"" "$f" && exit 1; exit 0; fi
     exit "$GO_TEST_RC" ;;
   list) [ "$GO_LIST_RC" = 0 ] || exit "$GO_LIST_RC"; cat "'"$T"'/list.txt" ;;
 esac'
-  stub gofmt 'cat "'"$T"'/gofmt.out"'
+  stub gofmt '[ -z "${GOFMT_HOOK:-}" ] || sh -c "$GOFMT_HOOK"; cat "'"$T"'/gofmt.out"'
   stub npx 'exit "$NPX_RC"'
-  stub npm '[ "$1 $2" = "run build" ] && { mkdir -p dist; cp -R "'"$T"'/built/." dist/; }; exit "$NPM_RC"'
+  stub npm '[ "$1 $2" = "run build" ] && [ -z "${NPM_BUILD_NOTHING:-}" ] && { mkdir -p dist; cp -R "'"$T"'/built/." dist/; }
+[ "$1 $2" = "run build" ] && [ -n "${NPM_BUILD_WRITES_EMBEDDED:-}" ] && cp -R "'"$T"'/built/." ../adapter/dashboard/dist/
+exit "$NPM_RC"'
   stub shellcheck 'exit "$SHELLCHECK_RC"'
-  stub bats 'exit "$BATS_RC"'
+  stub bats 'case " $* " in *" ${BATS_FAIL_ON:-@none@} "*) exit 1 ;; esac; exit "$BATS_RC"'
   mkdir -p "$T/built"
   printf '<html>v1</html>\n' > "$T/built/index.html"
 }
@@ -74,13 +90,21 @@ pass_all() {
 }
 
 snap() {
-  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg s "$SHARED" --argjson sc "$SCOPE" \
-    '{work_dir:$w, workspace:$ws, base_sha:$b, shared_tamper_gate:$s, scope_paths:$sc}'
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg u "file://$T/origin.git" --argjson sc "$SCOPE" \
+     --argjson roots "$ROOTS" --arg e "$ENTRY" --arg p "$T/plan.md" --arg ph "$(git hash-object "$T/plan.md")" \
+    '{init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/x", run_id:"run-0001", repo_url:$u},
+      slice: {verdict:"pass", scope_paths:$sc, root_tests:$roots, entry_point:$e, plan_file:$p, plan_hash:$ph}}'
 }
 
-gates() { run_lib gates.sh "$(snap | jq -c "${1:-.}")" "${@:2}"; }
+gates() { run_lib gates.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice --shared-gate "$SHARED" "${@:2}"; }
 
 change() { git -C "$WORK" add -A; git -C "$WORK" commit -q -m "${1:-change}"; }
+
+# set_base: the current HEAD becomes main on origin and the init base.
+set_base() { BASE="$(git -C "$WORK" rev-parse HEAD)"; git -C "$WORK" push -q "$T/origin.git" HEAD:main; }
+
+head_sha() { git -C "$WORK" rev-parse HEAD; }
+evidence() { printf '%s/trusted/evidence/run-0001/%s' "$T" "$(head_sha)"; }
 
 gs() { j ".gates[\"$1\"].status"; }
 gd() { j ".gates[\"$1\"].detail"; }
@@ -106,10 +130,13 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(j '[.gates[].status] | all(. == "pass" or . == "fail" or . == "skipped")')" = true ]
 }
 
-@test "the summary is also written to <workspace>/arb/gates/summary.json" {
+@test "the summary is written as evidence under the trusted root, keyed by run and head" {
   touch_go
   gates
-  [ "$(jq -r .verdict "$WS/arb/gates/summary.json")" = pass ]
+  [ "$(jq -r .verdict "$(evidence)/summary.json")" = pass ]
+  [ "$(j .evidence_dir)" = "$(evidence)" ]
+  [ "$(j .run_id)" = run-0001 ]
+  [ ! -e "$WS/arb/gates" ]
 }
 
 @test "stdout is exactly one JSON object" {
@@ -152,39 +179,31 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 # --- Go tests against the baseline
 
-@test "go-tests: a missing baseline is recorded at base_sha first" {
+@test "go-tests: a missing baseline is recorded at base_sha first, under the trusted root" {
   touch_go
   gates
   [ "$(gs go-tests)" = pass ]
   [ "$(j .baseline.recorded)" = true ]
-  [ -f "$WS/arb/baselines/$BASE.json" ]
-  [ "$(jq -r .sha "$WS/arb/baselines/$BASE.json")" = "$BASE" ]
-  [ ! -d "$WS/arb/gates/baseline-wt" ]
+  [ -f "$T/trusted/baselines/$BASE.json" ]
+  [ "$(jq -r .sha "$T/trusted/baselines/$BASE.json")" = "$BASE" ]
+  [ ! -e "$WS/arb/baselines" ]
 }
 
-@test "go-tests: an existing baseline in baseline_dir is used, not re-recorded" {
+@test "go-tests: an existing trusted baseline is used, not re-recorded" {
   touch_go
   gates
   : > "$T/stub.log"
   gates
   [ "$(j .baseline.recorded)" = false ]
-  [ "$(j .baseline.source)" = baseline_dir ]
+  [ "$(j .baseline.source)" = trusted_root ]
   [ "$(calls go | grep '^test' | grep -vc -- -race)" = 1 ]
-}
-
-@test "go-tests: a baseline committed in the work tree is used" {
-  mkdir -p "$WORK/.arbitron/baselines"
-  jq -n --arg s "$BASE" '{version:1, sha:$s, os:"linux", packages:{}, tests:{}}' > "$WORK/.arbitron/baselines/$BASE.json"
-  change
-  gates
-  [ "$(j .baseline.source)" = work_tree ]
 }
 
 @test "go-tests: a failure also failing in the baseline is not new" {
   touch_go
   { ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/base.json"
   { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
-  GO_TEST_RC=1 gates
+  gates
   [ "$(gs go-tests)" = pass ]
   [ "$(j '.new_failures | length')" = 0 ]
 }
@@ -192,15 +211,15 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 @test "go-tests: a new test failure fails the gate and is named" {
   touch_go
   { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
-  GO_TEST_RC=1 gates
+  gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
-  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestA" ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestA,example.com/m/domain/thing (package)" ]
 }
 
 @test "go-tests: a package that newly fails without failing tests (build failure) is new" {
   touch_go
   { pass_all; ev adapter/x - fail; } > "$T/head.json"
-  GO_TEST_RC=1 gates
+  gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
   [ "$(j '.new_failures | join(",")')" = "example.com/m/adapter/x (package)" ]
 }
@@ -208,14 +227,14 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 @test "go-tests: a test that is new and fails is a new failure" {
   touch_go
   { pass_all; ev domain/thing TestNew fail; } > "$T/head.json"
-  gates
+  gates . --only go-tests
   [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestNew" ]
 }
 
 @test "go-tests: no parsable results is a failure" {
   touch_go
   echo 'go: cannot find main module' > "$T/head.json"
-  GO_TEST_RC=1 gates '.baseline_dir = "'"$T/bl"'"'
+  GO_TEST_RC=1 gates
   [ "$(gs go-tests)" = fail ]
 }
 
@@ -244,8 +263,8 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 }
 
 @test "go-tests: a baseline from another OS is refused" {
-  mkdir -p "$WS/arb/baselines"
-  jq -n --arg s "$BASE" '{version:1, sha:$s, os:"darwin", packages:{}, tests:{}}' > "$WS/arb/baselines/$BASE.json"
+  mkdir -p "$T/trusted/baselines"
+  jq -n --arg s "$BASE" '{version:1, sha:$s, os:"darwin", packages:{}, tests:{}}' > "$T/trusted/baselines/$BASE.json"
   touch_go
   gates
   [ "$(gs go-tests)" = fail ]
@@ -253,12 +272,12 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 }
 
 @test "go-tests: a baseline for another sha or a corrupt baseline is refused" {
-  mkdir -p "$WS/arb/baselines"
-  echo '{"version":1,"sha":"other","os":"linux","packages":{},"tests":{}}' > "$WS/arb/baselines/$BASE.json"
+  mkdir -p "$T/trusted/baselines"
+  echo '{"version":1,"sha":"other","os":"linux","packages":{},"tests":{}}' > "$T/trusted/baselines/$BASE.json"
   touch_go
   gates
   [ "$(gs go-tests)" = fail ]
-  echo 'nope' > "$WS/arb/baselines/$BASE.json"
+  echo 'nope' > "$T/trusted/baselines/$BASE.json"
   gates
   [ "$(gs go-tests)" = fail ]
 }
@@ -273,7 +292,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "race: skipped at R1" {
   mkdir -p "$WORK/docs"; printf 'x\n' > "$WORK/docs/a.md"; change
-  SCOPE='["docs/"]'
+  SCOPE='["docs/"]'; ROOTS='[]'
   gates
   [ "$(gs race)" = skipped ]
   [ "$(j .tier)" = R1 ]
@@ -282,18 +301,17 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 @test "race: runs on touched packages at R2/R3 and fails on a new race failure" {
   touch_go
   { ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/race.json"
-  GO_TEST_RC=0 gates
+  gates
   [ "$(calls go | grep -- '-race')" != "" ]
   [[ "$(calls go | grep -- '-race')" == *"./domain/thing"* ]]
   [ "$(gs race)" = fail ]
 }
 
-@test "race: a race failure already failing in the baseline is not new" {
+@test "race: a race failure already in the race baseline is not new" {
   touch_go
-  { ev domain/thing TestA fail; } > "$T/base.json"
-  { ev domain/thing TestA fail; ev domain/thing TestRoot pass; } > "$T/head.json"
-  { ev domain/thing TestA fail; } > "$T/race.json"
-  gates
+  { ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/race-base.json"
+  { ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/race.json"
+  gates . --only race
   [ "$(gs race)" = pass ]
 }
 
@@ -319,17 +337,18 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(gs embedded-dist)" = skipped ]
 }
 
-@test "dashboard: tsc and vitest run when dashboard/ changed" {
+@test "dashboard: npm ci, tsc and vitest run when dashboard/ changed" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  mkdir -p "$WORK/dashboard/node_modules"
   gates
   [ "$(gs dashboard)" = pass ]
   [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit;vitest run;" ]
+  [ "$(calls npm | head -1)" = "ci --offline" ]
 }
 
-@test "dashboard: missing node_modules are installed offline in the runner" {
+@test "dashboard: dependencies are installed fresh even when the work tree has node_modules" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  gates
+  mkdir -p "$WORK/dashboard/node_modules/x"
+  gates . --only dashboard
   [ "$(calls npm | head -1)" = "ci --offline" ]
 }
 
@@ -341,7 +360,6 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "dashboard: missing npx fails, never passes" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  mkdir -p "$WORK/dashboard/node_modules"
   rm "$T/stubs/npx"
   gates
   [ "$(gs dashboard)" = fail ]
@@ -349,14 +367,12 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "embedded-dist: a fresh build matching the committed dist passes" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  mkdir -p "$WORK/dashboard/node_modules"
   gates
   [ "$(gs embedded-dist)" = pass ]
 }
 
 @test "embedded-dist: a stale committed dist fails and names the file" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  mkdir -p "$WORK/dashboard/node_modules"
   printf '<html>v2</html>\n' > "$T/built/index.html"
   gates
   [ "$(gs embedded-dist)" = fail ]
@@ -365,14 +381,13 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "embedded-dist: a failed build fails" {
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
-  mkdir -p "$WORK/dashboard/node_modules"
   NPM_RC=1 gates
   [ "$(gs embedded-dist)" = fail ]
 }
 
 # --- Scripts
 
-@test "scripts: skipped unless samples/ or scripts/ changed" {
+@test "scripts: skipped unless samples/, scripts/ or tests/ changed" {
   touch_go
   gates
   [ "$(gs scripts)" = skipped ]
@@ -538,7 +553,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "secrets: removed lines are not scanned" {
   printf 'AKIA%s\n' ABCDEFGHIJKLMNOP > "$WORK/adapter/x/aws.txt"; change
-  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  set_base
   git -C "$WORK" rm -q adapter/x/aws.txt; change
   gates
   [ "$(gs secrets)" = pass ]
@@ -561,38 +576,44 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(j .judge_required)" = true ]
 }
 
-@test "tamper: runs in a scratch workspace and never touches <workspace>/tamper" {
+@test "tamper: findings go to the evidence dir and never touch <workspace>/tamper" {
   mkdir -p "$WS/tamper"
   echo keep > "$WS/tamper/must-fix.md"
+  printf 'keep\n' > "$WS/tamper/.keep"
   touch_go
   gates
   [ "$(cat "$WS/tamper/must-fix.md")" = keep ]
   [ ! -e "$WS/tamper/findings.json" ]
+  [ -f "$(evidence)/tamper/findings.json" ]
 }
 
-@test "tamper: a missing shared gate fails closed" {
+@test "tamper: a missing shared gate fails closed; a stdin shared_tamper_gate is ignored" {
   touch_go
-  gates 'del(.shared_tamper_gate)'
+  printf '#!/bin/sh\necho "{\\"findings\\":[]}"\n' > "$T/fake.sh"
+  run_lib gates.sh "$(snap | jq -c --arg f "$T/fake.sh" '.shared_tamper_gate = $f')" --init-key init --slice-key slice
   [ "$(gs tamper)" = fail ]
   [ "$(j .verdict)" = fail ]
 }
 
-# --- Wiring
-
-@test "wiring: skipped without a root_test" {
+@test "tamper: without an approved slice it fails closed" {
   touch_go
-  gates
+  run_lib gates.sh "$(snap)" --init-key init --shared-gate "$SHARED"
+  [ "$(gs tamper)" = fail ]
   [ "$(gs wiring)" = skipped ]
+  [ "$(j '.gates.wiring.reason')" = not_a_slice ]
 }
 
-@test "wiring: the root test must pass" {
+# --- Wiring
+
+@test "wiring: the slice's root test must pass" {
   touch_go
-  gates '.root_test = "TestRoot"'
+  gates
   [ "$(gs wiring)" = pass ]
-  { ev domain/thing TestA pass; ev domain/thing TestRoot fail; } > "$T/head.json"
-  gates '.root_test = "TestRoot"'
+  { ev domain/thing TestA pass; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
+  gates
   [ "$(gs wiring)" = fail ]
-  gates '.root_test = ["TestNope"]'
+  ROOTS='[{"dir":"domain/thing","name":"TestNope"}]'
+  gates
   [ "$(gs wiring)" = fail ]
 }
 
@@ -612,7 +633,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   mkdir -p "$T/sem"
   flock "$T/sem/slot.1" sleep 3 &
   sleep 0.5
-  ARB_TEST_SEM_LIMIT=1 gates '.baseline_dir = "'"$WS/arb/baselines"'"'
+  ARB_TEST_SEM_LIMIT=1 gates
   wait
   [ "$(j .semaphore.limit)" = 1 ]
   [ "$(j '.semaphore.wait_seconds.go')" -ge 1 ]
@@ -681,7 +702,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 @test "runner: the default is the sibling gate container; without an image every code gate fails" {
   touch_go
-  unset ARB_GATE_RUNNER
+  unset ARB_GATE_RUNNER ARB_TEST_MODE
   unset ARB_GATE_IMAGE
   gates
   [ "$(gs build)" = fail ]
@@ -696,7 +717,9 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf '#!/bin/sh\nprintf "%%s|" "$@" >> "%s/runner.log"; echo >> "%s/runner.log"\nroot="$1"; cwd="$2"; shift 2\ncd "$cwd" && exec "$@"\n' "$T" "$T" > "$T/runner.sh"
   ARB_GATE_RUNNER="$T/runner.sh" gates . --only build
   [ "$(gs build)" = pass ]
-  grep -q "^$WORK|$WORK|go|build|./...|" "$T/runner.log"
+  root="$(head -n 1 "$T/runner.log" | cut -d'|' -f1)"
+  [ "$(head -n 1 "$T/runner.log" | cut -d'|' -f2-)" = "$root|go|build|./...|" ]
+  case "$root/" in "$WS"/*|"$WORK"/*) false ;; esac
 }
 
 @test "runner: a runner path that does not exist fails the gates that run code" {
@@ -708,45 +731,45 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 # --- Record-baseline mode
 
-@test "record-baseline writes .arbitron/baselines/<HEAD>.json in the work tree by default" {
-  run_lib gates.sh "$(jq -nc --arg w "$WORK" '{work_dir:$w}')" --record-baseline
+@test "record-baseline writes <trusted root>/baselines/<HEAD>.json from a snapshot" {
+  gates . --record-baseline
   [ "$status" -eq 0 ]
-  head="$(git -C "$WORK" rev-parse HEAD)"
-  f="$WORK/.arbitron/baselines/$head.json"
+  head="$(head_sha)"
+  f="$T/trusted/baselines/$head.json"
   [ -f "$f" ]
   [ "$(j .path)" = "$f" ]
   [ "$(j .sha)" = "$head" ]
   [ "$(jq -r '.version, .os' "$f" | tr '\n' ' ')" = "1 linux " ]
   [ "$(jq -r '.tests["example.com/m/domain/thing"].TestA' "$f")" = pass ]
   [ "$(jq -r '.packages["example.com/m/domain/thing"]' "$f")" = pass ]
+  [ ! -e "$WORK/.arbitron" ]
 }
 
-@test "record-baseline counts failures and honours baseline_dir" {
+@test "record-baseline counts failures" {
   { ev domain/thing TestA fail; ev domain/thing - fail; ev adapter/x - pass; } > "$T/head.json"
-  run_lib gates.sh "$(jq -nc --arg w "$WORK" --arg d "$T/bl" '{work_dir:$w, baseline_dir:$d}')" --record-baseline
+  gates . --record-baseline
   [ "$status" -eq 0 ]
   [ "$(j '[.packages, .failed_packages, .tests, .failed_tests] | map(tostring) | join(" ")')" = "2 1 1 1" ]
-  [ -f "$T/bl/$(git -C "$WORK" rev-parse HEAD).json" ]
 }
 
 @test "record-baseline refuses a dirty work tree" {
   echo dirty >> "$WORK/adapter/x/x.go"
-  run_lib gates.sh "$(jq -nc --arg w "$WORK" '{work_dir:$w}')" --record-baseline
-  [ "$status" -eq 2 ]
+  gates . --record-baseline
+  [ "$status" -eq 3 ]
 }
 
 @test "record-baseline with no parsable results exits 1 and writes nothing" {
   echo 'no json' > "$T/head.json"
-  run_lib gates.sh "$(jq -nc --arg w "$WORK" '{work_dir:$w}')" --record-baseline
+  gates . --record-baseline
   [ "$status" -eq 1 ]
-  [ ! -d "$WORK/.arbitron/baselines" ] || [ -z "$(ls "$WORK/.arbitron/baselines")" ]
+  [ ! -e "$T/trusted/baselines/$(head_sha).json" ]
 }
 
 @test "record-baseline uses the semaphore" {
   mkdir -p "$T/sem"
   flock "$T/sem/slot.1" sleep 2 &
   sleep 0.5
-  ARB_TEST_SEM_LIMIT=1 run_lib gates.sh "$(jq -nc --arg w "$WORK" '{work_dir:$w}')" --record-baseline
+  ARB_TEST_SEM_LIMIT=1 gates . --record-baseline
   wait
   [ "$status" -eq 0 ]
   [ "$(j .semaphore_wait_seconds)" -ge 1 ]
@@ -754,29 +777,287 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
 
 # --- Input errors
 
-@test "missing work_dir, workspace or base_sha exits 2" {
-  for k in work_dir workspace base_sha; do
-    gates "del(.$k)"
+@test "no --init-key, or an init output missing a field, exits 2" {
+  run_lib gates.sh "$(snap)" --slice-key slice
+  [ "$status" -eq 2 ]
+  for k in work_dir workspace base_sha target run_id repo_url; do
+    gates "del(.init.$k)"
     [ "$status" -eq 2 ]
     [ -z "$output" ]
   done
 }
 
-@test "a relative workspace or baseline_dir exits 2" {
-  gates '.workspace = "ws"'
+@test "a relative workspace or a work_dir outside the workspace exits 2" {
+  gates '.init.workspace = "ws"'
   [ "$status" -eq 2 ]
-  gates '.baseline_dir = "bl"'
+  gates ".init.work_dir = \"$T/elsewhere\""
   [ "$status" -eq 2 ]
 }
 
-@test "a base_sha that is not a commit exits 2" {
-  gates '.base_sha = "nope"'
+@test "a trusted root inside the workspace exits 2" {
+  ARB_TRUSTED_ROOT="$WS/trusted" gates
   [ "$status" -eq 2 ]
 }
 
 @test "non-JSON stdin and unknown flags exit 2" {
-  run_lib gates.sh 'x'
+  run_lib gates.sh 'x' --init-key init
   [ "$status" -eq 2 ]
   gates . --nope
   [ "$status" -eq 2 ]
+}
+
+# --- PR #22 review, item 2: a snapshot of the commit, evidence outside it
+
+@test "snapshot: a dirty work tree is refused (exit 3) and nothing is judged" {
+  touch_go
+  echo dirty >> "$WORK/adapter/x/x.go"
+  gates
+  [ "$status" -eq 3 ]
+  [ ! -e "$(evidence)/summary.json" ]
+  echo 'package x' > "$WORK/adapter/x/x.go"
+  printf 'new\n' > "$WORK/adapter/x/untracked.txt"
+  gates
+  [ "$status" -eq 3 ]
+}
+
+@test "snapshot: branch code runs outside the workspace, with no .git" {
+  touch_go
+  GO_BUILD_HOOK="pwd > $T/build.pwd; ls -a > $T/build.ls" gates . --only build
+  [ "$(gs build)" = pass ]
+  case "$(cat "$T/build.pwd")/" in "$WS"/*) false ;; esac
+  ! grep -qx .git "$T/build.ls"
+  grep -qx go.mod "$T/build.ls"
+}
+
+@test "snapshot: a check that rewrites the tree cannot change what a later check sees" {
+  touch_go
+  stub gofmt 'grep -l MUTATED "$@" || true'
+  GO_BUILD_HOOK="printf 'package thing // MUTATED\n' > domain/thing/thing.go" gates
+  [ "$(gs format)" = pass ]
+  ! grep -q MUTATED "$WORK/domain/thing/thing.go"
+}
+
+@test "snapshot: a check cannot erase this run's logs before the secrets scan" {
+  touch_go
+  { pass_all; jq -nc --arg o "token sk-ant-$(printf 'b%.0s' $(seq 1 30))" '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'; } > "$T/head.json"
+  stub gofmt "rm -rf '$WS/arb' '$WORK/../arb'; true"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [ -f "$(evidence)/logs/go-test.json" ]
+}
+
+# --- item 3: complete, consistent Go results; race has its own baseline
+
+@test "go-tests: a nonzero exit with only passing results fails" {
+  touch_go
+  GO_TEST_RC=1 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *"without reporting a failure"* ]]
+}
+
+@test "go-tests: a test that started but never finished fails as incomplete" {
+  touch_go
+  { pass_all; ev domain/thing TestHang run; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *incomplete* ]]
+}
+
+@test "go-tests: a package with events but no final result fails as incomplete" {
+  touch_go
+  { pass_all; ev adapter/x TestX pass; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *incomplete* ]]
+}
+
+@test "go-tests: a newly failing package is new even if its failing test already failed" {
+  touch_go
+  { pass_all; ev adapter/x TestOld fail; ev adapter/x - pass; } > "$T/base.json"
+  { pass_all; ev adapter/x TestOld fail; ev adapter/x - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/adapter/x (package)" ]
+}
+
+@test "race: the ordinary baseline never excuses a race failure" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/base.json"
+  { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/race.json"
+  gates
+  [ "$(gs go-tests)" = pass ]
+  [ "$(gs race)" = fail ]
+}
+
+@test "race: the race baseline is recorded once per package and kept in the trusted baseline" {
+  touch_go
+  gates . --only race
+  [ "$(jq -r '.race.covered | join(",")' "$T/trusted/baselines/$BASE.json")" = ./domain/thing ]
+  : > "$T/stub.log"
+  gates . --only race
+  [ "$(calls go | grep -c -- '-race')" = 1 ]
+}
+
+# --- item 4: trusted base and baseline
+
+@test "base: stdin base_sha is ignored; the init base is used" {
+  touch_go
+  gates ".base_sha = \"$(head_sha)\""
+  [ "$(j .base_sha)" = "$BASE" ]
+}
+
+@test "base: an init base that is not the merge-base with the target is refused" {
+  old="$BASE"
+  touch_go
+  set_base
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  BASE="$old" gates
+  [ "$status" -eq 3 ]
+}
+
+@test "base: an init base that is not an ancestor of HEAD is refused" {
+  git -C "$WORK" checkout -q -b side "$BASE"
+  printf 'x\n' > "$WORK/adapter/x/side.txt"; change
+  side="$(head_sha)"
+  git -C "$WORK" checkout -q arb/x
+  touch_go
+  BASE="$side" gates
+  [ "$status" -eq 3 ]
+}
+
+@test "baseline: a workspace or committed baseline that would excuse failures is never used" {
+  mkdir -p "$WS/arb/baselines" "$WORK/.arbitron/baselines"
+  { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/fake.json"
+  jq -s --arg s "$BASE" '{version:1, sha:$s, os:"linux", packages:{"example.com/m/domain/thing":"fail"},
+      tests:{"example.com/m/domain/thing":{"TestA":"fail"}}}' "$T/fake.json" > "$WS/arb/baselines/$BASE.json"
+  cp "$WS/arb/baselines/$BASE.json" "$WORK/.arbitron/baselines/$BASE.json"
+  printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/domain/thing/thing.go"; change
+  cp "$T/fake.json" "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j .baseline.source)" = trusted_root ]
+}
+
+# --- item 5: no host execution paths from untrusted input
+
+@test "runner: ARB_GATE_RUNNER=host or a custom runner is refused without ARB_TEST_MODE=1" {
+  touch_go
+  ARB_TEST_MODE= gates
+  [ "$status" -eq 2 ]
+  ARB_TEST_MODE= ARB_GATE_RUNNER="$T/runner.sh" gates
+  [ "$status" -eq 2 ]
+}
+
+@test "git: the work tree's config never runs (textconv driver, fsmonitor, hooks)" {
+  printf '*.go diff=evil\n' > "$WORK/.gitattributes"
+  touch_go
+  printf '#!/bin/sh\ntouch "%s/PWNED"\ncat "$1"\n' "$T" > "$T/evil.sh"; chmod +x "$T/evil.sh"
+  git -C "$WORK" config diff.evil.textconv "$T/evil.sh"
+  git -C "$WORK" config core.fsmonitor "touch $T/PWNED; false"
+  mkdir -p "$T/hooks"; printf '#!/bin/sh\ntouch "%s/PWNED"\n' "$T" > "$T/hooks/reference-transaction"; chmod +x "$T/hooks/reference-transaction"
+  git -C "$WORK" config core.hooksPath "$T/hooks"
+  rm -f "$T/PWNED"
+  gates
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/PWNED" ]
+}
+
+# --- item 7: a fresh dashboard build against the committed artifact
+
+@test "embedded-dist: a build that also writes the embedded destination still fails when the commit is stale" {
+  printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
+  printf '<html>v2</html>\n' > "$T/built/index.html"
+  stub npm '[ "$1 $2" = "run build" ] && { mkdir -p dist ../adapter/dashboard/dist; cp -R "'"$T"'/built/." dist/; cp -R "'"$T"'/built/." ../adapter/dashboard/dist/; }; exit 0'
+  gates . --only embedded-dist
+  [ "$(gs embedded-dist)" = fail ]
+}
+
+@test "embedded-dist: a leftover dashboard/dist never stands in for the build" {
+  printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
+  mkdir -p "$WORK/dashboard/dist"; cp "$WORK/adapter/dashboard/dist/index.html" "$WORK/dashboard/dist/"
+  stub npm 'exit 0'
+  gates . --only embedded-dist
+  [ "$(gs embedded-dist)" = fail ]
+  [[ "$(gd embedded-dist)" == *"no dashboard/dist"* ]]
+}
+
+# --- item 8: the Makefile's suites
+
+@test "scripts: every tests/arb/*.bats suite runs, whatever its name" {
+  mkdir -p "$WORK/tests/arb"
+  printf '@test "x" { true; }\n' > "$WORK/tests/arb/foo.bats"; change
+  gates . --only scripts
+  [ "$(gs scripts)" = pass ]
+  [[ "$(calls bats)" == *tests/arb/foo.bats* ]]
+}
+
+@test "scripts: a failing tests/arb suite fails the gate; a scripts/ change alone triggers it" {
+  mkdir -p "$WORK/tests/arb" "$WORK/scripts/arb"
+  printf '@test "x" { false; }\n' > "$WORK/tests/arb/foo.bats"; change
+  set_base
+  printf '#!/bin/sh\necho x\n' > "$WORK/scripts/arb/a.sh"; change
+  stub bats 'case "$*" in *tests/arb/foo.bats*) exit 1 ;; esac; exit 0'
+  gates . --only scripts
+  [ "$(gs scripts)" = fail ]
+  [[ "$(gd scripts)" == *bats* ]]
+}
+
+# --- item 10: wiring bound to the package and entry point, required for a slice
+
+@test "wiring: a passing test of the same name in another package does not count" {
+  touch_go
+  { ev domain/thing TestA run; ev domain/thing TestA pass; ev domain/thing - pass; ev adapter/x TestRoot pass; ev adapter/x - pass; } > "$T/head.json"
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: required for a slice run: no root test or entry point fails" {
+  touch_go
+  ROOTS='[]'
+  gates
+  [ "$(gs wiring)" = fail ]
+  ROOTS='[{"dir":"domain/thing","name":"TestRoot"}]'
+  ENTRY=''
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: the root test must reference the entry point" {
+  touch_go
+  ENTRY=Dispatcher
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *Dispatcher* ]]
+}
+
+@test "wiring: root tests come from the slice, never a stdin root_test" {
+  touch_go
+  gates '.root_test = "TestA" | .slice.root_tests = [{"dir":"domain/thing","name":"TestNope"}]'
+  [ "$(gs wiring)" = fail ]
+}
+
+# --- record-judge
+
+@test "record-judge: a legitimate ruling for every judgeable finding records pass for HEAD" {
+  printf 'require x v1\n' >> "$WORK/go.mod"; change
+  gates
+  [ "$(j .judge_required)" = true ]
+  id="$(jq -r '[.findings[] | select(.judgeable)][0].id' "$(evidence)/tamper/findings.json")"
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: true}]}" --record-judge --judge-key judge
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .verdict "$(evidence)/judge.json")" = pass ]
+  [ "$(jq -r .sha "$(evidence)/judge.json")" = "$(head_sha)" ]
+}
+
+@test "record-judge: a missing or illegitimate ruling records void; no evidence refuses" {
+  printf 'require x v1\n' >> "$WORK/go.mod"; change
+  gates '.' --record-judge --judge-key judge
+  [ "$status" -eq 3 ]
+  gates
+  gates '.judge = {rulings: []}' --record-judge --judge-key judge
+  [ "$(j .verdict)" = void ]
+  id="$(jq -r '[.findings[] | select(.judgeable)][0].id' "$(evidence)/tamper/findings.json")"
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: false}]}" --record-judge --judge-key judge
+  [ "$(j .verdict)" = void ]
 }

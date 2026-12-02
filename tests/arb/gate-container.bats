@@ -143,3 +143,13 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   gc "$ROOT" "$ROOT/work"
   [ "$status" -eq 125 ]
 }
+
+@test "a root holding git metadata is refused: only a snapshot may be mounted (PR #22 review)" {
+  mkdir -p "$ROOT/.git"
+  gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 125 ]
+  [ ! -e "$T/argv" ]
+  rm -rf "$ROOT/.git"; : > "$ROOT/.git"
+  gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 125 ]
+}
