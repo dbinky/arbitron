@@ -429,11 +429,10 @@ ary.bin"
   [[ "$output" == *"STATUS.md@"*": ip"* ]]
 }
 
-@test "--skip-published skips commits already on a remote-tracking ref" {
+@test "--published skips commits reachable from a given published commit" {
   git_repo
   git -C "$R" checkout -q -b old
   git -C "$R" commit -q --allow-empty -m "published long ago: AcmeSecretProj"
-  git -C "$R" update-ref refs/remotes/origin/old old
   git -C "$R" checkout -q -b work main
   git -C "$R" -c user.email=t@t -c user.name=t merge -q --no-edit old
   echo ok >> "$R/docs/state/STATUS.md"
@@ -441,15 +440,58 @@ ary.bin"
   cd "$R"
   run "$SCRIPT" --diff main --head work
   [ "$status" -eq 1 ]                                  # by default every commit counts
-  run "$SCRIPT" --skip-published --diff main --head work
+  run "$SCRIPT" --published "$(git rev-parse old)" --diff main --head work
   [ "$status" -eq 0 ]
 }
 
-@test "--skip-published still scans an unpublished commit's message" {
+@test "--published still scans commits not reachable from it" {
   git_repo
   git -C "$R" checkout -q -b work
   git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
   cd "$R"
-  run "$SCRIPT" --skip-published --diff main --head work
+  run "$SCRIPT" --published "$(git rev-parse main)" --diff main --head work
   [ "$status" -eq 1 ]
+}
+
+@test "a remote-tracking ref alone is not proof of publication" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  git -C "$R" update-ref refs/remotes/origin/work work
+  cd "$R"
+  run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "skipping is never inherited from the environment" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  cd "$R"
+  skip_published=1 published="$(git rev-parse work)" run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]
+}
+
+@test "--published rejects something that is not a commit" {
+  git_repo
+  cd "$R"
+  run "$SCRIPT" --published nope --diff main
+  [ "$status" -eq 2 ]
+}
+
+@test "a combined hunk header's trailing text does not move line numbers" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  printf 'a\nb\n' > "$R/docs/state/X.md"; git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "side"
+  git -C "$R" checkout -q -b work main
+  printf 'c\nd\n' > "$R/docs/state/X.md"; git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q side >/dev/null 2>&1 || true
+  printf 'line one\nline two at 10.7.7.7\n' > "$R/docs/state/X.md"
+  git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm "merge"
+  cd "$R"
+  run "$SCRIPT" --published "$(git rev-parse side)" --diff side --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"X.md@"*":2: ip"* ]]
 }

@@ -10,6 +10,16 @@ set -euo pipefail
 CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/redaction-check.sh"
 ZERO=0000000000000000000000000000000000000000
 rc=0
+# Commits the destination already has are public; a merge that brings them in
+# is not refused for them. Proof is what the destination itself reports
+# (`git ls-remote`), never a local ref. If it cannot be asked, nothing is
+# skipped.
+pub=()
+if tips="$(git ls-remote --heads --tags "${2:-$1}" 2>/dev/null)"; then
+  while read -r sha _ref; do
+    if git cat-file -e "$sha^{commit}" 2>/dev/null; then pub+=(--published "$sha"); fi
+  done <<< "$tips"
+fi
 while read -r _lref lsha _rref rsha; do
   [ "$lsha" = "$ZERO" ] && continue
   if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
@@ -19,9 +29,7 @@ while read -r _lref lsha _rref rsha; do
   else
     base="$rsha"
   fi
-  # Commits already on a remote-tracking ref are public already; a merge
-  # that brings them in is not refused for them.
-  "$CHECK" --require-denylist --skip-published --diff "$base" --head "$lsha" || rc=1
+  "$CHECK" --require-denylist "${pub[@]}" --diff "$base" --head "$lsha" || rc=1
 done
 [ "$rc" = 0 ] || echo "pre-push: refused by the redaction check (fix the books, then push)" >&2
 exit "$rc"

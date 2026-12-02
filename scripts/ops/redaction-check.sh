@@ -22,10 +22,12 @@
 #                        then ~/.arbitron/redaction-denylist. The list never
 #                        lives in this repo: it is what the repo must not say.
 #   --require-denylist   exit 2 when no denylist is found (CI uses this)
-#   --skip-published     with --diff: skip commits already reachable from a
-#                        remote-tracking ref (refs/remotes/*), which are
-#                        public already. For the local pre-push hook only;
-#                        CI scans every commit.
+#   --published <sha>    with --diff, repeatable: skip commits reachable from
+#                        this commit, which the caller has verified is on
+#                        the public destination already (the pre-push hook
+#                        passes the branch tips `git ls-remote` reports). A
+#                        local ref is never taken as proof. CI passes none
+#                        and scans every commit.
 #
 # Categories: secret, webhook, ip, hostname, home-path, email, denylist,
 # binary. Findings print as <file>[@<commit>]:<line>: <category>, never with
@@ -60,11 +62,12 @@ usage() {
 
 denylist="" require=0 mode="" base="" head="HEAD" label=""
 files=() paths=()
+published=()   # never read from the environment
 while [ $# -gt 0 ]; do
   case "$1" in
     --denylist) denylist="${2:?}"; shift 2 ;;
     --require-denylist) require=1; shift ;;
-    --skip-published) skip_published=1; shift ;;
+    --published) [ -n "${2:-}" ] || usage; published+=("$2"); shift 2 ;;
     --diff) mode="diff"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
     --head) head="${2:-}"; [ -n "$head" ] || usage; shift 2 ;;
     --) shift; paths=("$@"); set -- ;;
@@ -159,7 +162,9 @@ merge_lines() {
     awk -v id="${fid_of[$p]}" -v c="$2" '
       /^@@@+ / {
         k = 0; while (substr($0, k + 1, 1) == "@") k++; np = k - 1
-        for (i = 2; i <= NF; i++) if (substr($i, 1, 1) == "+") { split(substr($i, 2), a, ","); n = a[1] + 0 }
+        # "@@@ -a,b -c,d +e,f @@@ text": the result range is field np + 2,
+        # just before the closing marker; trailing text is ignored.
+        split(substr($(np + 2), 2), a, ","); n = a[1] + 0
         inhunk = 1; next }
       /^diff / { inhunk = 0; next }
       inhunk == 1 {
@@ -193,11 +198,10 @@ case "$mode" in
     mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
     empty_tree="$(git hash-object -t tree /dev/null)"
     g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
-    if [ "${skip_published:-0}" = 1 ]; then
-      git rev-list --reverse "$mb..$head" --not --remotes > "$work/revs" || fail_git rev-list
-    else
-      git rev-list --reverse "$mb..$head" > "$work/revs" || fail_git rev-list
-    fi
+    for p in "${published[@]}"; do
+      git rev-parse -q --verify "$p^{commit}" >/dev/null || { echo "redaction-check: --published is not a known commit" >&2; exit 2; }
+    done
+    git rev-list --reverse "$mb..$head" ${published[@]+--not "${published[@]}"} > "$work/revs" || fail_git rev-list
     while read -r sha; do
       c="${sha:0:12}"
       parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"

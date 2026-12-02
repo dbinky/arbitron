@@ -75,13 +75,34 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   [ "$status" -ne 0 ]
 }
 
-@test "a merge bringing in already-published history is not refused for it" {
+@test "a merge bringing in history the destination already has is not refused for it" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
   git checkout -q -b old main
   git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, published long ago"
-  git update-ref refs/remotes/origin/old old
+  git push -q "$BATS_TEST_TMPDIR/pub.git" old
   git checkout -q books
   git -c user.email=t@t -c user.name=t merge -q --no-edit old
   echo fine >> docs/state/STATUS.md; commit ok
-  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
   [ "$status" -eq 0 ]
+}
+
+@test "a local tracking ref that the destination does not have is not proof of publication" {
+  git init -q --bare "$BATS_TEST_TMPDIR/pub.git"
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, never pushed"
+  git update-ref refs/remotes/pub/old old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/pub.git'"
+  [ "$status" -ne 0 ]
+}
+
+@test "an unreachable destination means nothing is skipped" {
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj"
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' pub '$BATS_TEST_TMPDIR/missing.git'"
+  [ "$status" -ne 0 ]
 }
