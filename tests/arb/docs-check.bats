@@ -172,6 +172,77 @@ x
   [ "$(j .reason_count)" = 60 ]
 }
 
+# --- review round 1
+
+@test "markdown shapes: nested labels and parenthesised destinations are parsed; blockquoted fences are code" {
+  commit_file "$WORK" 'docs/guide(v2).md' '# G'
+  commit_file "$WORK" docs/a.md '[x](guide(v2).md)
+> ```
+> [y](missing.md)
+> ```'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output"; return 1; }
+  commit_file "$WORK" docs/a.md '[outer [inner]](missing.md)'
+  dc
+  [ "$(rules)" = broken_link ]
+  [ "$(j '.reasons[0].detail')" = missing.md ]
+}
+
+@test "a line of 80000 brackets is scanned in linear time" {
+  printf '%*s\n' 80000 '' | tr ' ' '[' > "$WORK/docs/a.md"
+  printf '%*s\n' 80000 '' | tr ' ' '`' >> "$WORK/docs/a.md"
+  git -C "$WORK" commit -qam brackets
+  local t0 t1; t0="$(date +%s)"
+  dc
+  t1="$(date +%s)"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  [ $((t1 - t0)) -lt 10 ]
+}
+
+@test "non-ASCII paths: a link to an existing café.md passes; a broken one is reported in valid UTF-8" {
+  commit_file "$WORK" "docs/café.md" '# C'
+  commit_file "$WORK" docs/a.md '[c](café.md) [d](naïve.md)'
+  dc
+  [ "$(rules)" = broken_link ]
+  [ "$(j '.reasons | length')" = 1 ]
+  [ "$(j '.reasons[0].detail')" = "naïve.md" ]
+}
+
+@test "dangling: deleting the last file under a linked directory fails" {
+  commit_file "$WORK" docs/guide/x.md '# X'
+  git -C "$WORK" push -q origin arb/doc-x:main
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  commit_file "$WORK" docs/c.md 'See [g](guide/) and [b](b.md).'
+  git -C "$WORK" push -q origin arb/doc-x:main
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" rm -q docs/guide/x.md && git -C "$WORK" commit -qm rm
+  dc
+  [ "$(rules)" = dangling_link ]
+  [ "$(j '.reasons[0].detail')" = guide/ ]
+}
+
+@test "dangling: replacing a file with a directory of the same name still resolves" {
+  git -C "$WORK" rm -q docs/b.md && git -C "$WORK" commit -qm rm
+  commit_file "$WORK" docs/b.md/index.md '# B'
+  dc
+  [ "$(j .verdict)" = pass ] || { echo "$output"; return 1; }
+}
+
+@test "the whole verdict stays far below 1 MiB with thousands of long changed paths" {
+  local long; long="$(printf '%*s' 150 '' | tr ' ' 'n')"
+  mkdir -p "$WORK/pkg/$long"
+  for i in $(seq 1 3000); do printf 'x\n' > "$WORK/pkg/$long/f$i"; done
+  git -C "$WORK" add -A && git -C "$WORK" commit -qm many
+  dc
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = fail ]
+  [ "$(j .file_count)" = 3000 ]
+  [ "$(j .reason_count)" = 3000 ]
+  [ "$(j .truncated)" = true ]
+  [ "$(printf '%s' "$output" | wc -c)" -lt 262144 ]
+}
+
 # --- refusals and bad input
 
 @test "an uncommitted change is refused (exit 3), nothing judged" {
