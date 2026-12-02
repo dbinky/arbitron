@@ -31,12 +31,13 @@
 # status), instances-running.json (GET /instances?state=running body).
 set -u
 
+mkdir -p "$STUB_STATE"; printf '%s\n' "$*" >> "$STUB_STATE/argv.log"
 method=GET out="" data="" url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X|--request) method="$2"; shift 2 ;;
     -o|--output) out="$2"; shift 2 ;;
-    -w|--write-out|-H|--header|--max-time|-m|--connect-timeout) shift 2 ;;
+    -w|--write-out|-H|--header|--max-time|-m|--connect-timeout|--noproxy) shift 2 ;;
     -d|--data|--data-binary) data="$2"; shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;

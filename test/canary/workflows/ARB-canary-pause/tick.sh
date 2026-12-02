@@ -27,7 +27,7 @@ if [ "$gate" != "-" ]; then
   case "$api" in http://*|https://*) ;; *) echo "bad API base URL: $api" >&2; exit 2 ;; esac
   case "$wf" in ARB-canary-*) ;; *) echo "bad workflow name: $wf" >&2; exit 2 ;; esac
   case "$wf" in *[!A-Za-z0-9-]*) echo "bad workflow name: $wf" >&2; exit 2 ;; esac
-  if ! printf 'arrived\n' | curl -fsS -X PUT --max-time 15 --data-binary @- \
+  if ! printf 'arrived\n' | curl -q --noproxy '*' -fsS -X PUT --max-time 15 --data-binary @- \
       "$api/api/v1/workflows/$wf/files/arrived/$gate" >/dev/null; then
     echo "could not report arrival to $api" >&2
     exit 4

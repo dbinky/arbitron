@@ -108,7 +108,9 @@ echo release > "$TMP/release"
 # api METHOD PATH [BODYFILE [CONTENT_TYPE]]: body -> $RESP, status -> $CODE.
 CODE=000
 api() {
-  local args=(-sS -X "$1" -o "$RESP" -w '%{http_code}' --max-time 30)
+  # -q first: no curl config file; --noproxy: never through a proxy, so the
+  # server answering is the one at the URL.
+  local args=(-q --noproxy '*' -sS -X "$1" -o "$RESP" -w '%{http_code}' --max-time 30)
   if [ -n "${3:-}" ]; then
     args+=(-H "Content-Type: ${4:-application/json}" --data-binary "@$3")
   fi

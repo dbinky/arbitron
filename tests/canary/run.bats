@@ -845,3 +845,12 @@ spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edite
   [[ "$(scenario ARB-canary-restart detail)" == *"loopback"* ]]
   [ ! -e "$marker" ]
 }
+
+@test "every API request connects directly: no curl config file, no proxy" {
+  run "$RUNNER" --base-url http://127.0.0.1:9090 --only nodes --out "$BATS_TEST_TMPDIR/out.json"
+  [ -s "$STUB_STATE/argv.log" ]
+  while IFS= read -r line; do
+    [[ "$line" == "-q "* ]]
+    [[ "$line" == *"--noproxy *"* ]]
+  done < "$STUB_STATE/argv.log"
+}

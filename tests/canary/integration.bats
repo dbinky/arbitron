@@ -78,10 +78,10 @@ EOF
   chmod +x "$SCRATCH/start.sh" "$SCRATCH/restart.sh"
   "$SCRATCH/start.sh"
   for _ in $(seq 150); do
-    curl -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1 && break
+    curl -q --noproxy '*' -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1 && break
     sleep 0.2
   done
-  curl -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null
+  curl -q --noproxy '*' -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null
   # Before any workflow is uploaded: the recorded pid must be the process
   # listening on the scratch port, so nothing else answers the canary.
   [ -s "$PIDFILE" ]
