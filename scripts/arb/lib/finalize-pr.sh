@@ -3,9 +3,10 @@
 # and opens or updates its pull request against the target. Gates are never
 # waived, and their result is never taken from the caller.
 #
-#   finalize-pr.sh --init-key <key> [--draft] [--docs]
+#   finalize-pr.sh --init-key <key> [--draft] [--docs --head <approved sha>]
 #
-# --docs (ARB-docfix): instead of gates.sh's evidence, a docs-check.sh record
+# --docs (ARB-docfix): HEAD must be --head, the commit the judge approved
+# (refused otherwise). Instead of gates.sh's evidence, a docs-check.sh record
 # <trusted root>/evidence/<run_id>/<sha>/docs.json for exactly that sha, the
 # init base and this run, verdict pass; and every changed path, recomputed
 # here for every outgoing commit (a change made and reverted counts), under
@@ -85,16 +86,23 @@ ALL_GATES="build go-tests race dashboard embedded-dist scripts format layering s
 INIT_KEY=""
 DRAFT=false
 DOCS=false
+APPROVED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
     --draft) DRAFT=true ;;
     --docs) DOCS=true ;;
+    --head) [ $# -ge 2 ] || die "--head needs a commit id"; APPROVED="$2"; shift ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
 [ -n "$INIT_KEY" ] || die "--init-key not given"
+if [ "$DOCS" = true ]; then
+  printf '%s' "$APPROVED" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || die "--docs needs --head <the approved commit's full id>"
+else
+  [ -z "$APPROVED" ] || die "--head is only for --docs"
+fi
 
 IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
@@ -115,6 +123,8 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
+# --docs pushes only the commit the judge approved, whatever else passed.
+[ "$DOCS" = false ] || [ "$H" = "$APPROVED" ] || refuse "HEAD $H is not the approved commit $APPROVED"
 EV="$TR/evidence/$INIT_RUN/$H"
 # One generation of the evidence from the first check to the push.
 arb_evidence_lock || refuse "$ARB_ERR"

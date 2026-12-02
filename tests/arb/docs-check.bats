@@ -695,3 +695,27 @@ STUB
   run_lib docs-check.sh "$(snap)" --init-key init --bogus
   [ "$status" -eq 2 ]; [ -z "$output" ]
 }
+
+@test "a path outside scope that an outgoing commit touched and a later one reverted fails scope" {
+  commit_file "$WORK" cmd/x.go 'package x'
+  git -C "$WORK" rm -q cmd/x.go && git -C "$WORK" commit -qm revert
+  commit_file "$WORK" docs/a.md 'fine'
+  dc
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = fail ]
+  [ "$(rules)" = scope ]
+  [ "$(j '.reasons[0].file')" = cmd/x.go ]
+  j '.reasons[0].detail' | grep -q 'outgoing commit'
+}
+
+@test "an outgoing commit touching a path with a control character fails scope" {
+  commit_file "$WORK" "docs/a
+b.md" 'x'
+  git -C "$WORK" rm -q "docs/a
+b.md" && git -C "$WORK" commit -qm revert
+  commit_file "$WORK" docs/a.md 'fine'
+  dc
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = fail ]
+  [ "$(rules)" = scope ]
+}

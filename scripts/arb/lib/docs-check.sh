@@ -12,7 +12,9 @@
 #   uncommitted    the work tree differs from HEAD (judged before anything
 #                  else; nothing else is checked until it is clean).
 #   no_change      base..HEAD changes nothing.
-#   scope          a changed path outside docs/ or a top-level *.md file, or
+#   scope          a changed path, or a path any outgoing commit touches
+#                  (even if reverted since), outside docs/ or a top-level
+#                  *.md file, holding a control character, or
 #                  a .git* file anywhere (it could change how git writes
 #                  conflict markers, so only the base may set their width).
 #   format         a changed *.md file at HEAD: not valid UTF-8, no final
@@ -100,6 +102,10 @@ arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$ARB_HEAD" || refuse "$ARB_ERR"
 
 arb_names "$TMP/changed" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+# Every path any outgoing commit touches (merges against each parent): a
+# change made and reverted is still published, so it is judged for scope too.
+tg log -z --format= --name-only --no-renames -m "$INIT_BASE..$ARB_HEAD" -- > "$TMP/history.z" ||
+  fail "cannot list the outgoing commits' paths"
 tg ls-tree -r -z -l --full-tree "$INIT_BASE" > "$TMP/base.z" || fail "cannot list the tree at $INIT_BASE"
 tg ls-tree -r -z -l --full-tree "$ARB_HEAD" > "$TMP/head.z" || fail "cannot list the tree at $ARB_HEAD"
 
@@ -141,6 +147,7 @@ def dirs(t):
     return d
 
 changed = [l for l in open(f"{tmp}/changed", "rb").read().split(b"\n") if l]
+history = sorted({h for h in open(f"{tmp}/history.z", "rb").read().split(b"\0") if h})
 _w = open(f"{tmp}/widths.z", "rb").read().split(b"\0")
 width = {}
 for k in range(0, len(_w) - 2, 3):
@@ -338,11 +345,27 @@ def reason(rule, f, line, detail):
 
 if not changed:
     reason("no_change", b"", 0, b"base..HEAD changes nothing")
-for p in changed:
+def out_of_scope(p):
     if not (p.startswith(b"docs/") or (b"/" not in p and p.endswith(b".md"))):
-        reason("scope", p, 0, b"outside docs/ and top-level *.md")
-    elif p.split(b"/")[-1].startswith(b".git"):
-        reason("scope", p, 0, b"a .git* file (attributes, ignores, modules) is not documentation")
+        return b"outside docs/ and top-level *.md"
+    if p.split(b"/")[-1].startswith(b".git"):
+        return b"a .git* file (attributes, ignores, modules) is not documentation"
+    return None
+for p in changed:
+    why = out_of_scope(p)
+    if why:
+        reason("scope", p, 0, why)
+REWRITE = b"; it is published with the history even though HEAD no longer changes it: rewrite the branch so no outgoing commit touches it"
+changed_once = set(changed)
+for p in history:
+    if p in changed_once:
+        continue
+    if any(c < 0x20 or c == 0x7f for c in p):
+        reason("scope", p, 0, b"an outgoing commit touches a path holding a control character" + REWRITE)
+        continue
+    why = out_of_scope(p)
+    if why:
+        reason("scope", p, 0, b"touched by an outgoing commit, " + why + REWRITE)
 
 TIMEMSG = b"could not be checked in time"
 changed_set = set(changed)

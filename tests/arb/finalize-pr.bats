@@ -569,6 +569,8 @@ docs_head() {
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
   docs_ev
 }
+# finalize --docs for the commit the judge approved: the work tree's HEAD.
+findocs() { fin "${1:-.}" --docs --head "$(git -C "$WORK" rev-parse HEAD)" "${@:2}"; }
 docs_ev() {
   mkdir -p "$(EVROOT)"
   jq -n --arg h "$HEAD_SHA" --arg b "$BASE" '
@@ -585,7 +587,7 @@ docs_ev() {
   [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
   [ ! -e "$T/trusted/evidence/run-0001/plan" ]
   [ -z "$(find "$T/trusted/evidence" -name summary.json)" ]
-  fin . --docs
+  findocs .
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
   [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
   grep -q '^## Docs check' "$T/body.md"
@@ -601,7 +603,7 @@ docs_ev() {
   git -C "$WORK" rm -q -- "$nl"; git -C "$WORK" commit -qm rm-nl
   commit_file "$WORK" docs/guide.md '# Guide, again'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  fin . --docs
+  findocs .
   refused
 }
 
@@ -611,14 +613,14 @@ docs_ev() {
   git -C "$WORK" revert --no-edit HEAD >/dev/null
   commit_file "$WORK" docs/guide.md '# Guide, edited'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  fin . --docs
+  findocs .
   refused
 }
 
 @test "--docs: refuses without a docs-check record" {
   docs_head
   rm "$(EVROOT)/docs.json"
-  fin . --docs
+  findocs .
   refused
 }
 
@@ -628,7 +630,7 @@ docs_ev() {
   for f in '.verdict = "fail"' '.head_sha = "0000000000000000000000000000000000000000"' \
            '.base_sha = "0000000000000000000000000000000000000000"' '.run_id = "run-0002"'; do
     docs_ev "$f"
-    fin . --docs
+    findocs .
     [ "$status" -eq 3 ] || { echo "not refused ($status): $f"; return 1; }
     refused
   done
@@ -638,12 +640,12 @@ docs_ev() {
   docs_head
   commit_file "$WORK" a.txt two
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  fin . --docs
+  findocs .
   refused
   git -C "$WORK" reset -q --hard HEAD~1
   commit_file "$WORK" docs/.gitattributes '*.md -diff'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  fin . --docs
+  findocs .
   refused
 }
 
@@ -651,7 +653,7 @@ docs_ev() {
   docs_head
   commit_file "$WORK" docs/guide.md 'BLOCKME'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  fin . --docs
+  findocs .
   refused
 }
 
@@ -662,6 +664,32 @@ docs_ev() {
   git -C "$WORK" rm -q -- "$bad"; git -C "$WORK" commit -qm rm-bad
   commit_file "$WORK" docs/guide.md '# Guide, again'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
-  LC_ALL=C.UTF-8 LANG=C.UTF-8 fin . --docs
+  LC_ALL=C.UTF-8 LANG=C.UTF-8 findocs .
   refused
+}
+
+@test "--docs: --head is required, and must be a full commit id" {
+  docs_head
+  fin . --docs
+  [ "$status" -eq 2 ]
+  fin . --docs --head HEAD
+  [ "$status" -eq 2 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "--docs: refuses when HEAD is not the approved commit, even if HEAD has a passing record" {
+  docs_head
+  local approved="$HEAD_SHA"
+  commit_file "$WORK" docs/guide.md '# Guide, changed after approval'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  docs_ev
+  fin . --docs --head "$approved"
+  refused
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "--head without --docs is bad input" {
+  docs_head
+  fin . --head "$HEAD_SHA"
+  [ "$status" -eq 2 ]
 }
