@@ -537,7 +537,9 @@ as deletions, runs before the binary swap back (step 9), so the fence covers
 the whole window from snapshot to rollback. If the new build cannot run
 well enough to roll back under its fence, the script does not touch
 workflows or libraries at all: it restores the binary, leaves the change set
-in place, and reports it for the owner.
+in place, and stops before step 10 with the flag in place and everything
+paused. Production stays held until the owner resolves the change set; only
+then does the script continue at step 10.
 
 For every path: snapshot whether it exists and its content first; apply
 additions, modifications and deletions in order, logging each; verify by
