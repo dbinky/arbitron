@@ -85,23 +85,38 @@ EV="$TR/evidence/$INIT_RUN/$ARB_HEAD"
 arb_evidence_lock || fail "$ARB_ERR"
 rm -f "$EV/docs.json" || fail "cannot clear the earlier record for $ARB_HEAD"
 arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"
-if [ -s "$TMP/dirty" ]; then
-  # Uncommitted work is the doer's to fix: a failing verdict naming it (and
-  # recorded, so no earlier pass stands), not a refusal that ends the run.
+# early_fail <rule> <detail> <NUL-delimited paths> [ctl]: a failing verdict
+# for the doer to fix, recorded (so no earlier pass stands), then exit 0.
+# With ctl, only the paths holding a control character are named.
+early_fail() {
   mkdir -p "$EV" || fail "cannot create $EV"
-  LC_ALL=C sort -u "$TMP/dirty" | jq -Rnc --arg b "$INIT_BASE" --arg h "$ARB_HEAD" --arg run "$INIT_RUN" '
-    [inputs | select(length > 0) | .[0:300]] as $p
+  jq -Rsc --arg b "$INIT_BASE" --arg h "$ARB_HEAD" --arg run "$INIT_RUN" --arg rule "$1" --arg d "$2" --arg only "${4:-}" '
+    [split("\u0000")[] | select(length > 0)
+     | select($only != "ctl" or test("[\\u0001-\\u001f\\u007f]")) | .[0:300]] | unique as $p
     | {verdict: "fail", base_sha: $b, head_sha: $h, run_id: $run, files: [], file_count: 0,
-       reasons: [$p[0:50][] | {rule: "uncommitted", file: ., line: 0, detail: "not committed: commit it or remove it"}],
-       reason_count: ($p | length), truncated: (($p | length) > 50)}' > "$TMP/verdict" || fail "cannot write the verdict"
+       reasons: [$p[0:50][] | {rule: $rule, file: ., line: 0, detail: $d}],
+       reason_count: ($p | length), truncated: (($p | length) > 50)}' < "$3" > "$TMP/verdict" ||
+    fail "cannot write the verdict"
   cp "$TMP/verdict" "$EV/docs.json.tmp.$$" && mv -f "$EV/docs.json.tmp.$$" "$EV/docs.json" || fail "cannot record the verdict"
   cat "$TMP/verdict"
   exit 0
+}
+if [ -s "$TMP/dirty" ]; then
+  # Uncommitted work is the doer's to fix, not a refusal that ends the run.
+  tr '\n' '\000' < "$TMP/dirty" > "$TMP/dirty.z"
+  early_fail uncommitted "not committed: commit it or remove it" "$TMP/dirty.z"
 fi
 arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$ARB_HEAD" || refuse "$ARB_ERR"
 
-arb_names "$TMP/changed" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+_nrc=0
+arb_names "$TMP/changed" --no-renames "$INIT_BASE" "$ARB_HEAD" || _nrc=$?
+if [ "$_nrc" = 2 ]; then
+  # A name holding a control character is the doer's to fix (rename it and
+  # rewrite the commits that hold it), not an error that ends the run.
+  early_fail scope "a path holding a control character: rename it, and rewrite the branch so no outgoing commit holds the old name" "$TMP/changed.z" ctl
+fi
+[ "$_nrc" = 0 ] || fail "${ARB_ERR:-git diff failed}"
 # Every path any outgoing commit touches (merges against each parent): a
 # change made and reverted is still published, so it is judged for scope too.
 tg log -z --format= --name-only --no-renames -m "$INIT_BASE..$ARB_HEAD" -- > "$TMP/history.z" ||
@@ -346,7 +361,7 @@ def reason(rule, f, line, detail):
 if not changed:
     reason("no_change", b"", 0, b"base..HEAD changes nothing")
 def out_of_scope(p):
-    if not (p.startswith(b"docs/") or (b"/" not in p and p.endswith(b".md"))):
+    if not (p.startswith(b"docs/") and len(p) > 5 or (b"/" not in p and len(p) > 3 and p.endswith(b".md"))):
         return b"outside docs/ and top-level *.md"
     if p.split(b"/")[-1].startswith(b".git"):
         return b"a .git* file (attributes, ignores, modules) is not documentation"

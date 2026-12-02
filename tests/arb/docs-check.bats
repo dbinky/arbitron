@@ -719,3 +719,21 @@ b.md" && git -C "$WORK" commit -qm revert
   [ "$(j .verdict)" = fail ]
   [ "$(rules)" = scope ]
 }
+
+@test "a committed path holding a control character that survives at HEAD fails scope, recorded, not an error" {
+  commit_file "$WORK" "docs/a	b.md" 'x'
+  dc
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(j .verdict)" = fail ]
+  [ "$(rules)" = scope ]
+  j '.reasons[0].detail' | grep -q 'control character'
+  local h; h="$(git -C "$WORK" rev-parse HEAD)"
+  jq -e '.verdict == "fail"' "$T/trusted/evidence/run-0001/$h/docs.json"
+}
+
+@test "a top-level file named only .md is out of scope, as finalize-pr judges it" {
+  commit_file "$WORK" .md 'x'
+  dc
+  [ "$(j .verdict)" = fail ]
+  [ "$(rules)" = scope ]
+}
