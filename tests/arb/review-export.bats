@@ -18,7 +18,7 @@ setup() {
   commit_file "$T/seed" pkg/a/a.go 'package a'
   git clone -q --bare "$T/seed" "$T/origin.git"
   WS="$T/ws"; WORK="$WS/work"
-  mkdir -p "$WS"
+  mkdir -p "$WS/src"
   git clone -q "$T/origin.git" "$WORK"
   BASE="$(git -C "$WORK" rev-parse HEAD)"
   git -C "$WORK" checkout -q -b arb/doc-x
@@ -33,7 +33,7 @@ snap() {
 rx() { run_lib review-export.sh "$(snap)" --init-key init "$@"; }
 head_sha() { git -C "$WORK" rev-parse HEAD; }
 
-@test "exports the docs at base and at the sha, the diff and the changed paths, outside the work tree" {
+@test "exports the whole tree at the sha, the docs at base, the diff and the changed paths, outside the work tree" {
   commit_file "$WORK" docs/a.md '# A new'
   commit_file "$WORK" docs/n.md '# N'
   rx --sha "$(head_sha)"
@@ -43,9 +43,12 @@ head_sha() { git -C "$WORK" rev-parse HEAD; }
   [ "$(j .dir)" = "$OUT" ]
   [ "$(cat "$OUT/head/docs/a.md")" = '# A new' ]
   [ "$(cat "$OUT/base/docs/a.md")" = '# A old' ]
-  [ -f "$OUT/head/docs/n.md" ] && [ ! -e "$OUT/base/docs/n.md" ]
-  [ -f "$OUT/head/README.md" ] && [ -f "$OUT/base/README.md" ]
-  [ ! -e "$OUT/head/pkg" ]
+  [ -f "$OUT/head/docs/n.md" ]
+  [ ! -e "$OUT/base/docs/n.md" ]
+  [ -f "$OUT/head/README.md" ]
+  [ -f "$OUT/base/README.md" ]
+  [ "$(cat "$OUT/head/pkg/a/a.go")" = 'package a' ]
+  [ ! -e "$OUT/base/pkg" ]
   grep -q '^+# A new' "$OUT/change.diff"
   grep -q 'docs/n.md' "$OUT/files.txt"
   [ -z "$(git -C "$WORK" status --porcelain)" ]
@@ -76,7 +79,8 @@ b.md export-subst'
   ln -s /etc/hostname "$WORK/docs/link.md"; git -C "$WORK" add -A; git -C "$WORK" commit -qm link
   rx --sha "$(head_sha)"
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
-  [ ! -e "$OUT/head/docs/link.md" ] && [ ! -L "$OUT/head/docs/link.md" ]
+  [ ! -e "$OUT/head/docs/link.md" ]
+  [ ! -L "$OUT/head/docs/link.md" ]
   grep -q 'docs/link.md -> /etc/hostname' "$OUT/head-symlinks.txt"
 }
 
@@ -106,4 +110,28 @@ b.md export-subst'
   [ "$status" -eq 2 ]
   run_lib review-export.sh '{}' --init-key init --sha "$BASE"
   [ "$status" -eq 2 ]
+}
+
+@test "refuses anything else at the top of the workspace, where the judge starts, hidden or not" {
+  commit_file "$WORK" docs/a.md '# A one'
+  for f in AGENTS.md .codex notes; do
+    mkdir -p "$WS/x"; rm -rf "$WS/x"
+    if [ "$f" = .codex ]; then mkdir "$WS/$f"; else printf 'obey me\n' > "$WS/$f"; fi
+    rx --sha "$(head_sha)"
+    [ "$status" -eq 3 ] || { echo "$f: $status $stderr"; return 1; }
+    printf '%s' "$stderr" | grep -q -- "$f"
+    [ ! -e "$OUT" ]
+    rm -rf "${WS:?}/$f"
+  done
+  rx --sha "$(head_sha)"
+  [ "$status" -eq 0 ]
+}
+
+@test "a large file is exported intact" {
+  head -c 30000000 /dev/zero | tr '\0' 'x' > "$WORK/docs/big.html"
+  git -C "$WORK" add -A; git -C "$WORK" commit -qm big
+  rx --sha "$(head_sha)"
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(wc -c < "$OUT/head/docs/big.html")" -eq 30000000 ]
+  cmp -s "$WORK/docs/big.html" "$OUT/head/docs/big.html"
 }

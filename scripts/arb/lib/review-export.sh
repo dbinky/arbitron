@@ -7,8 +7,8 @@
 # than the commit holds (replace refs, local config, diff drivers). This
 # script reads the commit from the run's trusted repo (trust.sh) instead and
 # writes, under <workspace>/arb-review (beside the work tree, never in it):
+#   head/            the whole tree at --sha (the judge reads code here too)
 #   base/            docs/ and top-level *.md as they were at the init base
-#   head/            the same at --sha
 #   change.diff      git diff base..sha (no external diff, no textconv)
 #   files.txt        git diff --name-status base..sha
 #   base-symlinks.txt, head-symlinks.txt
@@ -17,7 +17,12 @@
 # export-subst, filters) of the branch changes what is written.
 #
 # Refuses (exit 3, and the earlier export removed, so no stale copy remains)
-# unless the work tree's HEAD is exactly --sha and the work tree is clean.
+# unless the work tree's HEAD is exactly --sha, the work tree is clean, and
+# the workspace's top level holds only what the ARB scripts create (src/,
+# work/, arb-review/): agents start there, and a harness reads instruction
+# and config files (AGENTS.md, .codex/ and the like) from its start
+# directory, so nothing the doer leaves there may reach the judge.
+# Blobs stream to disk one at a time: no file is held in memory whole.
 #
 # TRUSTED (trust.sh): the init output at --init-key. Everything else on stdin
 # is ignored.
@@ -62,6 +67,9 @@ arb_sync || fail "$ARB_ERR"
 [ "$ARB_HEAD" = "$SHA" ] || refuse "HEAD $ARB_HEAD is not $SHA"
 arb_dirty > "$TMP/dirty" || fail "$ARB_ERR"
 [ ! -s "$TMP/dirty" ] || refuse "the work tree has uncommitted changes"
+EXTRA="$(cd "$INIT_WS" && find . -mindepth 1 -maxdepth 1 ! -name src ! -name work ! -name arb-review -print | sed 's|^\./||' | head -n 20 | tr '\n' ' ')" ||
+  fail "cannot list the workspace"
+[ -z "$EXTRA" ] || refuse "the workspace holds files outside src/, work/ and arb-review/, where the judge starts: $EXTRA"
 
 NEW="$INIT_WS/.arb-review.tmp.$$"
 rm -rf "$NEW"
@@ -69,7 +77,7 @@ mkdir -p "$NEW/base" "$NEW/head" || fail "cannot create $NEW"
 
 cat > "$TMP/export.py" <<'PY'
 import os, sys
-mode, tmp, side, dest = sys.argv[1:5]
+mode, tmp, side, dest, scope = sys.argv[1:6]
 
 def entries():
     for e in open(f"{tmp}/{side}.z", "rb").read().split(b"\0"):
@@ -77,52 +85,55 @@ def entries():
             continue
         meta, path = e.split(b"\t", 1)
         m, kind, oid = meta.split(b" ")[:3]
-        if not (path.startswith(b"docs/") or (b"/" not in path and path.endswith(b".md") and len(path) > 3)):
+        if kind != b"blob":
             continue
-        parts = path.split(b"/")
-        if any(p in (b"", b".", b"..") for p in parts):
+        if scope == "docs" and not (path.startswith(b"docs/") or (b"/" not in path and path.endswith(b".md") and len(path) > 3)):
             continue
-        yield m, kind, oid, path
+        if any(p in (b"", b".", b"..") for p in path.split(b"/")):
+            continue
+        yield m, oid, path
 
+todo = list(entries())
 if mode == "plan":
     with open(f"{tmp}/{side}.oids", "wb") as f:
-        for m, kind, oid, path in entries():
-            if kind == b"blob":
-                f.write(oid + b"\n")
+        for m, oid, path in todo:
+            f.write(oid + b"\n")
     sys.exit(0)
 
-blobs = {}
-data = open(f"{tmp}/{side}.blobs", "rb").read()
-i = 0
-while i < len(data):
-    nl = data.index(b"\n", i)
-    oid, typ, size = data[i:nl].split(b" ")
-    n = int(size)
-    blobs[oid] = data[nl + 1:nl + 1 + n]
-    i = nl + 1 + n + 1
+# write: cat-file --batch records on stdin, in the order planned.
+src = sys.stdin.buffer
 links = []
-for m, kind, oid, path in entries():
-    if kind != b"blob":
-        continue
+for m, oid, path in todo:
+    head = src.readline().rstrip(b"\n").split(b" ")
+    if len(head) != 3 or head[0] != oid or head[1] != b"blob":
+        sys.exit(f"unexpected batch record for {path!r}")
+    left = int(head[2])
     if m == b"120000":
-        links.append(path + b" -> " + blobs[oid])
-        continue
-    target = os.path.join(dest.encode(), path)
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "wb") as f:
-        f.write(blobs[oid])
+        links.append(path + b" -> " + src.read(left))
+    else:
+        target = os.path.join(dest.encode(), path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as f:
+            while left:
+                chunk = src.read(min(left, 1 << 20))
+                if not chunk:
+                    sys.exit("short batch read")
+                f.write(chunk)
+                left -= len(chunk)
+    if src.read(1) != b"\n":
+        sys.exit("malformed batch stream")
 with open(f"{dest}-symlinks.txt", "wb") as f:
     for l in links:
         f.write(l + b"\n")
 PY
 
 for side in base head; do
-  if [ "$side" = base ]; then C="$INIT_BASE"; else C="$SHA"; fi
+  if [ "$side" = base ]; then C="$INIT_BASE"; SCOPE=docs; else C="$SHA"; SCOPE=all; fi
   tg ls-tree -r -z --full-tree "$C" > "$TMP/$side.z" || fail "cannot list the tree at $C"
-  python3 -I "$TMP/export.py" plan "$TMP" "$side" "$NEW/$side" || fail "cannot plan the $side export"
-  tg cat-file --batch < "$TMP/$side.oids" > "$TMP/$side.blobs" || fail "cannot read the $side blobs"
-  python3 -I "$TMP/export.py" write "$TMP" "$side" "$NEW/$side" || fail "cannot write the $side export"
+  python3 -I "$TMP/export.py" plan "$TMP" "$side" "$NEW/$side" "$SCOPE" || fail "cannot plan the $side export"
+  tg cat-file --batch < "$TMP/$side.oids" | python3 -I "$TMP/export.py" write "$TMP" "$side" "$NEW/$side" "$SCOPE" ||
+    fail "cannot write the $side export"
 done
 tg diff --no-ext-diff --no-textconv --no-renames --no-color "$INIT_BASE" "$SHA" -- > "$NEW/change.diff" ||
   fail "cannot write the diff"
