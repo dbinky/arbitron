@@ -14,9 +14,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Bookkeeping PRs (only the orchestrator's books) run no suites: the redaction
+  # check (books.yml, a required check) is their gate. A job skipped by `if:`
+  # still satisfies a required check, so `test` runs unless classify SUCCEEDED
+  # and said books-only: a classifier error runs the suite.
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      books_only: ${{ steps.c.outputs.books_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 0
+      - name: Classify the change
+        id: c
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          books_only=false
+          if [ "$EVENT" = "pull_request" ]; then
+            # The classifier comes from the base branch, so a PR cannot change
+            # the code that decides whether its own suite runs. A missing base
+            # copy or a git error fails this job, and then `test` runs.
+            git show "$BASE:scripts/ops/books-paths.sh" > "$RUNNER_TEMP/books-paths.sh"
+            kind="$(bash "$RUNNER_TEMP/books-paths.sh" "$BASE" HEAD)"
+            if [ "$kind" = "only" ]; then books_only=true; fi
+          fi
+          echo "books_only=$books_only" >> "$GITHUB_OUTPUT"
+
   test:
-    # Own pushes and PRs run on the WorkerBee runners; fork PRs stay on GitHub-hosted runners.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","workerbee"]') || 'ubuntu-latest' }}
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.books_only != 'true') }}
+    # Own pushes and PRs run on the self-hosted runners; fork PRs stay on GitHub-hosted runners.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","arb-ci"]') || 'ubuntu-latest' }}
     # test-render alone allows 90 minutes.
     timeout-minutes: 120
     steps:
@@ -48,7 +82,7 @@ jobs:
       # Ubuntu 24.04 runners restrict unprivileged user namespaces through
       # AppArmor, so Chrome falls back to an unconfigured SUID sandbox and
       # aborts. Lift the restriction instead of running without a sandbox.
-      # WorkerBee's WSL kernel has no AppArmor, so there is nothing to lift there.
+      # The self-hosted runners' kernel has no AppArmor, so there is nothing to lift there.
       - name: Allow Chrome's user-namespace sandbox
         if: runner.environment == 'github-hosted'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

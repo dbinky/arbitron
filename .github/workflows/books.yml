@@ -1,0 +1,66 @@
+name: books
+
+# The redaction check (design §11) on every pull request: the orchestrator's
+# books (docs/state, docs/decision-requests, docs/decisions), the changed file
+# names, every commit message, and the PR title and body.
+#
+# pull_request_target runs THIS file and the scanner from the base branch:
+# the PR cannot change the check that judges it, and the PR's commits are only
+# fetched as data, never checked out or executed. The token is read-only.
+# The scan runs locally before anything is pushed (scripts/ops/hooks/pre-push);
+# this job is the backstop.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: books-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  redaction:
+    # Own PRs run on the dedicated `arb-books` runner, the only runner that
+    # mounts the private denylist (read-only, at /etc/arbitron/redaction-denylist)
+    # and the only one that never runs PR-controlled code. A fork PR runs on a
+    # GitHub-hosted runner without the list, and then may not touch the books.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","arb-books"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the base branch (trusted scanner)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The title and body are read from the event file inside the step, never
+      # passed through `env:`, which the log would print.
+      - name: Redaction check
+        run: |
+          set -euo pipefail
+          num="$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")"
+          base="$(jq -r .pull_request.base.sha "$GITHUB_EVENT_PATH")"
+          own="$(jq -r '.pull_request.head.repo.full_name == .repository.full_name' "$GITHUB_EVENT_PATH")"
+          head_sha="$(jq -r .pull_request.head.sha "$GITHUB_EVENT_PATH")"
+          git fetch -q --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/pull/${num}/head:refs/arb/pr-head"
+          # Judge exactly the revision this event is about. If the PR moved
+          # since, fail: the newer push brings its own run.
+          if [ "$(git rev-parse refs/arb/pr-head)" != "$head_sha" ]; then
+            echo "the PR head moved since this event; its newer run decides" >&2; exit 1
+          fi
+          require=(--require-denylist)
+          if [ "$own" != "true" ]; then
+            kind="$(scripts/ops/books-paths.sh "$base" refs/arb/pr-head)"   # exits 2 on a git error
+            if [ "$kind" = "only" ] || [ "$kind" = "mixed" ]; then
+              echo "a fork PR may not change the orchestrator's books" >&2; exit 1
+            fi
+            require=()
+          fi
+          rc=0
+          scripts/ops/redaction-check.sh "${require[@]}" --diff "$base" --head refs/arb/pr-head || rc=1
+          jq -r '.pull_request.title, (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
+            | scripts/ops/redaction-check.sh "${require[@]}" --stdin pr-text || rc=1
+          exit "$rc"

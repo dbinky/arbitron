@@ -1,0 +1,268 @@
+{
+  "name": "ARB-smoke",
+  "description": "Proves one ARB profile end to end: a small exact task on a local scratch branch (never pushed), judged by a script. Bootstrap step 4 of the ARB workflow set.",
+  "author": "arbitron",
+  "defaultErrorBehavior": {
+    "type": "halt"
+  },
+  "inputs": [
+    {
+      "name": "profile",
+      "type": "string",
+      "description": "Which ARB profile: doer, design, judge-gpt, judge-opus, judge-deepseek, rescue",
+      "required": true
+    },
+    {
+      "name": "repo",
+      "type": "string",
+      "description": "owner/name to clone",
+      "default": "dbinky/arbitron",
+      "required": true
+    }
+  ],
+  "gitVariable": "init.branch",
+  "nodes": [
+    {
+      "id": "init",
+      "type": "script",
+      "entrypoint": true,
+      "label": "Clone on a scratch branch",
+      "config": {
+        "scriptFile": "scripts/init.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 300
+      },
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "route",
+      "type": "conditional",
+      "label": "Pick the profile",
+      "config": {
+        "conditions": [
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "doer",
+            "output": "doer"
+          },
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "design",
+            "output": "design"
+          },
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "judge-gpt",
+            "output": "judge-gpt"
+          },
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "judge-opus",
+            "output": "judge-opus"
+          },
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "judge-deepseek",
+            "output": "judge-deepseek"
+          },
+          {
+            "field": "profile",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "unknown"
+      },
+      "position": {
+        "x": 0,
+        "y": 140
+      }
+    },
+    {
+      "id": "run-doer",
+      "type": "agent_call",
+      "label": "Smoke ARB-LR-doer",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-LR-doer",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": -600.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "run-design",
+      "type": "agent_call",
+      "label": "Smoke ARB-design-opus",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-design-opus",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": -360.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "run-judge-gpt",
+      "type": "agent_call",
+      "label": "Smoke ARB-judge-gpt",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": -120.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "run-judge-opus",
+      "type": "agent_call",
+      "label": "Smoke ARB-judge-opus",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-judge-opus",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": 120.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "run-judge-deepseek",
+      "type": "agent_call",
+      "label": "Smoke ARB-judge-deepseek",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-judge-deepseek",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": 360.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "run-rescue",
+      "type": "agent_call",
+      "label": "Smoke ARB-rescue-sonnet",
+      "config": {
+        "templateFile": "smoke.md",
+        "model_profile": "ARB-rescue-sonnet",
+        "timeoutSeconds": 1800
+      },
+      "position": {
+        "x": 600.0,
+        "y": 280
+      }
+    },
+    {
+      "id": "unknown",
+      "type": "script",
+      "label": "Unknown profile",
+      "config": {
+        "scriptFile": "scripts/unknown.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 30
+      },
+      "position": {
+        "x": 720,
+        "y": 280
+      }
+    },
+    {
+      "id": "verify",
+      "type": "script",
+      "label": "Verify (the gate)",
+      "config": {
+        "scriptFile": "scripts/verify.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 120
+      },
+      "position": {
+        "x": 0,
+        "y": 420
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "init",
+      "target": "route"
+    },
+    {
+      "source": "route",
+      "target": "run-doer",
+      "output": "doer"
+    },
+    {
+      "source": "run-doer",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "run-design",
+      "output": "design"
+    },
+    {
+      "source": "run-design",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "run-judge-gpt",
+      "output": "judge-gpt"
+    },
+    {
+      "source": "run-judge-gpt",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "run-judge-opus",
+      "output": "judge-opus"
+    },
+    {
+      "source": "run-judge-opus",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "run-judge-deepseek",
+      "output": "judge-deepseek"
+    },
+    {
+      "source": "run-judge-deepseek",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "run-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "run-rescue",
+      "target": "verify"
+    },
+    {
+      "source": "route",
+      "target": "unknown",
+      "output": "unknown"
+    }
+  ]
+}
