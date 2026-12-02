@@ -10,7 +10,13 @@ setup() {
   export ARB_DEV_GH_REPO="acme/arbitron"
   STUB_DIR="$BATS_TEST_TMPDIR/stub"; mkdir -p "$STUB_DIR"
   export DOCKER_LOG="$BATS_TEST_TMPDIR/docker.log" GH_LOG="$BATS_TEST_TMPDIR/gh.log"
-  printf '#!/bin/bash\necho "$*" >> "$DOCKER_LOG"\nexit 0\n' > "$STUB_DIR/docker"
+  export DOCKER_FAIL="$BATS_TEST_TMPDIR/docker.fail"
+  cat > "$STUB_DIR/docker" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$DOCKER_LOG"
+case " $* " in *" up "*|*" restart "*) if [ -e "$DOCKER_FAIL" ]; then rm -f "$DOCKER_FAIL"; exit 1; fi ;; esac
+exit 0
+EOF
   chmod +x "$STUB_DIR/docker"
   export ARB_DEV_DOCKER="$STUB_DIR/docker"
   touch "$BATS_TEST_TMPDIR/health"
@@ -45,7 +51,37 @@ esac
 EOF
   chmod +x "$STUB_DIR/gh"
   export PATH="$STUB_DIR:$PATH"
+  # systemd-analyze verify sees only these fixture units, never the host's.
+  export SYSTEMD_UNIT_PATH="$BATS_TEST_TMPDIR/sdunits"; mkdir -p "$SYSTEMD_UNIT_PATH"
+  printf '[Unit]\nDescription=fixture\n[Service]\nExecStart=/bin/true\n' > "$SYSTEMD_UNIT_PATH/docker.service"
+  for t in sysinit basic shutdown timers network-online; do
+    printf '[Unit]\nDescription=fixture\n' > "$SYSTEMD_UNIT_PATH/$t.target"
+  done
   "$SCRIPT" init >/dev/null
+}
+
+active() { jq -r "$1" "$ARB_DEV_ROOT/builds/active.json"; }
+build_hash() { sha256sum "$ARB_DEV_ROOT/builds/$1/BUILD.json" | cut -d' ' -f1; }
+
+# stage_by_hand <source>: a build at main's commit that pull did not verify,
+# current and recorded active as if it had been deployed.
+stage_by_hand() {
+  local d="$ARB_DEV_ROOT/builds/$MAIN_SHA"; mkdir -p "$d"
+  printf '#!/bin/sh\necho old\n' > "$d/arbitron"; chmod +x "$d/arbitron"
+  jq -n --arg sha "$MAIN_SHA" --arg src "$1" '{sha: $sha, source: $src, run_id: 777, run_attempt: 2}' > "$d/BUILD.json"
+  ln -sfn "$MAIN_SHA" "$ARB_DEV_ROOT/builds/current"
+  jq -n --arg sha "$MAIN_SHA" --arg b "$(build_hash "$MAIN_SHA")" '{sha: $sha, build: $b}' > "$ARB_DEV_ROOT/builds/active.json"
+}
+
+timer_env() {
+  export ARB_DEV_SYSTEMD_DIR="${ARB_DEV_SYSTEMD_DIR:-$BATS_TEST_TMPDIR/units}" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
+  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
+  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl"
+  if command -v systemd-analyze >/dev/null; then
+    export SDV_LOG="$BATS_TEST_TMPDIR/sdv.log"
+    printf '#!/bin/bash\necho "$*" >> "$SDV_LOG"\nexec systemd-analyze "$@"\n' > "$STUB_DIR/sdwrap"; chmod +x "$STUB_DIR/sdwrap"
+    export ARB_DEV_SYSTEMD_ANALYZE="$STUB_DIR/sdwrap"
+  fi
 }
 
 # make_artifact <sha> [canary exit code] [canary body]: the files build.yml
@@ -119,8 +155,12 @@ refused() {
   [ "$(jq -r .artifact.id "$d/BUILD.json")" = 4242 ]
   [ "$(jq -r .artifact.digest "$d/BUILD.json")" = "sha256:$(sha256sum "$ART_ZIP" | cut -d' ' -f1)" ]
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$MAIN_SHA" ]
-  [ "$(readlink "$ARB_DEV_ROOT/builds/verified")" = "$MAIN_SHA" ]
+  [ "$(active .sha)" = "$MAIN_SHA" ]
+  [ "$(active .build)" = "$(build_hash "$MAIN_SHA")" ]
+  [ "$(active .artifact.id)" = 4242 ]
+  [ "$(active .artifact.digest)" = "sha256:$(sha256sum "$ART_ZIP" | cut -d' ' -f1)" ]
   [ "$(jq -r .pass "$d/canary.json")" = true ]
+  [ "$(jq -r .build "$d/canary.json")" = "$(build_hash "$MAIN_SHA")" ]
   [ ! -e "$d/canary-pending" ]
   [ "$(downloads)" -eq 1 ]
 }
@@ -247,26 +287,102 @@ refused() {
   run "$SCRIPT" pull
   [ "$status" -ne 0 ]
   [[ "$output" == *"healthy"* ]]
-  [ ! -e "$ARB_DEV_ROOT/builds/verified" ]
+  [ ! -e "$ARB_DEV_ROOT/builds/active.json" ]
   touch "$BATS_TEST_TMPDIR/health"
   run "$SCRIPT" pull
   [ "$status" -eq 0 ]
   [[ "$output" != *"up to date"* ]]
-  [ "$(readlink "$ARB_DEV_ROOT/builds/verified")" = "$MAIN_SHA" ]
+  [ "$(active .sha)" = "$MAIN_SHA" ]
   [ "$(jq -r .pass "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = true ]
   [ "$(downloads)" -eq 1 ]
 }
 
 @test "a local build staged at main's commit is replaced by the CI build" {
-  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"; mkdir -p "$d"
-  printf '#!/bin/sh\necho local\n' > "$d/arbitron"; chmod +x "$d/arbitron"
-  jq -n --arg sha "$MAIN_SHA" '{sha: $sha, source: "local:/somewhere"}' > "$d/BUILD.json"
-  ln -s "$MAIN_SHA" "$ARB_DEV_ROOT/builds/current"; ln -s "$MAIN_SHA" "$ARB_DEV_ROOT/builds/verified"
+  stage_by_hand "local:/somewhere"
   run "$SCRIPT" pull
   [ "$status" -eq 0 ]
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
   [ "$(jq -r .source "$d/BUILD.json")" = "ci:acme/arbitron:run/777/attempt/2" ]
   cmp -s "$d/arbitron" "$ART/arbitron"
+  [ "$(active .build)" = "$(build_hash "$MAIN_SHA")" ]
   [ "$(downloads)" -eq 1 ]
+}
+
+@test "a CI build cached before artifact binding is fetched again" {
+  for src in "ci:acme/arbitron:run/777" "ci:acme/arbitron:run/777/attempt/2"; do
+    rm -rf "$ARB_DEV_ROOT/builds"; mkdir -p "$ARB_DEV_ROOT/builds"; : > "$GH_LOG"
+    stage_by_hand "$src"
+    run "$SCRIPT" pull
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"up to date"* ]]
+    [ "$(downloads)" -eq 1 ]
+    [ "$(jq -r .artifact.id "$ARB_DEV_ROOT/builds/$MAIN_SHA/BUILD.json")" = 4242 ]
+  done
+}
+
+@test "replacing an active build at the same commit invalidates its activation first" {
+  stage_by_hand "local:/somewhere"
+  printf '%s\n%s\n' "$MAIN_SHA" "$(printf 'd%.0s' {1..40})" > "$MAIN_SEQ"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"moved"* ]]
+  [ ! -e "$ARB_DEV_ROOT/builds/active.json" ]
+}
+
+@test "a failed restart of the active build is retried by the next pull" {
+  "$SCRIPT" pull >/dev/null
+  touch "$DOCKER_FAIL"
+  run "$SCRIPT" deploy "$MAIN_SHA"
+  [ "$status" -ne 0 ]
+  [ ! -e "$ARB_DEV_ROOT/builds/active.json" ]
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"up to date"* ]]
+  [ "$(active .sha)" = "$MAIN_SHA" ]
+  [ "$(downloads)" -eq 1 ]
+}
+
+@test "canary refuses a build without a completed activation of those exact bytes" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  n1="$(ls "$d/canary" | wc -l)"
+  rm "$ARB_DEV_ROOT/builds/active.json"
+  run "$SCRIPT" canary
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"activation"* ]]
+  jq -n --arg sha "$MAIN_SHA" '{sha: $sha, build: "0000"}' > "$ARB_DEV_ROOT/builds/active.json"
+  run "$SCRIPT" canary
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"activation"* ]]
+  [ "$(ls "$d/canary" | wc -l)" -eq "$n1" ]
+}
+
+@test "maintenance on waits for the lock, then blocks stage and deploy" {
+  "$SCRIPT" pull >/dev/null
+  flock "$ARB_DEV_ROOT/.arbdev.lock" sleep 5 &
+  holder=$!
+  sleep 0.5
+  ARB_DEV_LOCK_WAIT=1 run "$SCRIPT" maintenance on
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  [ "$status" -ne 0 ]
+  [ ! -e "$ARB_DEV_ROOT/maintenance" ]
+  run "$SCRIPT" maintenance on
+  [ "$status" -eq 0 ]
+  [ -e "$ARB_DEV_ROOT/maintenance" ]
+  : > "$DOCKER_LOG"
+  run "$SCRIPT" deploy "$MAIN_SHA"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"maintenance"* ]]
+  run "$SCRIPT" stage "$MAIN_SHA"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"maintenance"* ]]
+  [ ! -s "$DOCKER_LOG" ]
+  run "$SCRIPT" deploy --force-maintenance "$MAIN_SHA"
+  [ "$status" -eq 0 ]
+  [ -s "$DOCKER_LOG" ]
+  run "$SCRIPT" maintenance off
+  [ "$status" -eq 0 ]
+  [ ! -e "$ARB_DEV_ROOT/maintenance" ]
 }
 
 @test "a canary interrupted after deploy runs on the next pull" {
@@ -340,10 +456,9 @@ refused() {
 }
 
 @test "install-timer writes ordered, quoted units and enables both timers" {
-  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units dir" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
+  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units dir"
   export ARB_DEV_BASE_URL="http://127.0.0.1:9191" ARB_DEV_HEALTH_URL="http://127.0.0.1:9191/api/v1/health"
-  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
-  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl"
+  timer_env
   run "$SCRIPT" install-timer
   [ "$status" -eq 0 ]
   u="$ARB_DEV_SYSTEMD_DIR"
@@ -363,13 +478,12 @@ refused() {
   grep -q "OnUnitActiveSec=" "$u/arbitron-dev-pull.timer"
   grep -q "OnCalendar=" "$u/arbitron-dev-canary.timer"
   grep -q "enable --now arbitron-dev-pull.timer arbitron-dev-canary.timer" "$SYSTEMCTL_LOG"
+  if [ -n "${SDV_LOG:-}" ]; then grep -q "^verify " "$SDV_LOG"; fi
 }
 
 @test "install-timer quotes systemd specials in paths and values" {
   export ARB_DEV_ROOT="$BATS_TEST_TMPDIR/r%oot x" ARB_DEV_BASE_URL='http://h/a"b\c'
-  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
-  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
-  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl"
+  timer_env
   run "$SCRIPT" install-timer
   [ "$status" -eq 0 ]
   f="$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
@@ -378,13 +492,31 @@ refused() {
   grep -qxF 'Environment="ARB_DEV_BASE_URL=http://h/a\"b\\c"' "$f"
 }
 
-@test "install-timer installs nothing when systemd-analyze rejects the units" {
-  export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units" SYSTEMCTL_LOG="$BATS_TEST_TMPDIR/systemctl.log"
-  printf '#!/bin/bash\necho "$*" >> "$SYSTEMCTL_LOG"\n' > "$STUB_DIR/systemctl"; chmod +x "$STUB_DIR/systemctl"
+@test "install-timer rejected by systemd-analyze keeps the installed tooling and units" {
+  timer_env
+  "$SCRIPT" install-timer >/dev/null
+  t0="$(readlink "$ARB_DEV_ROOT/tooling")"
+  echo "# installed" >> "$ARB_DEV_ROOT/tooling/arbdev.sh"
+  cp -R "$ARB_DEV_SYSTEMD_DIR" "$BATS_TEST_TMPDIR/units.before"
+  : > "$SYSTEMCTL_LOG"
   printf '#!/bin/bash\necho "bad unit" >&2\nexit 1\n' > "$STUB_DIR/sdverify"; chmod +x "$STUB_DIR/sdverify"
-  export ARB_DEV_SYSTEMCTL="$STUB_DIR/systemctl" ARB_DEV_SYSTEMD_ANALYZE="$STUB_DIR/sdverify"
+  export ARB_DEV_BASE_URL="http://changed:1" ARB_DEV_SYSTEMD_ANALYZE="$STUB_DIR/sdverify"
   run "$SCRIPT" install-timer
   [ "$status" -ne 0 ]
+  [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
+  tail -n1 "$ARB_DEV_ROOT/tooling/arbdev.sh" | grep -qx "# installed"
+  diff -r "$BATS_TEST_TMPDIR/units.before" "$ARB_DEV_SYSTEMD_DIR"
+  [ ! -s "$SYSTEMCTL_LOG" ]
+  [ "$(ls "$ARB_DEV_ROOT/tooling.d" | wc -l)" -eq 1 ]
+}
+
+@test "install-timer on a fresh host with a rejecting systemd-analyze installs nothing" {
+  timer_env
+  printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/sdverify"; chmod +x "$STUB_DIR/sdverify"
+  export ARB_DEV_SYSTEMD_ANALYZE="$STUB_DIR/sdverify"
+  run "$SCRIPT" install-timer
+  [ "$status" -ne 0 ]
+  [ ! -e "$ARB_DEV_ROOT/tooling" ]
   [ ! -e "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service" ]
   [ ! -e "$SYSTEMCTL_LOG" ]
 }
