@@ -60,6 +60,22 @@ func TestClassifyFamily(t *testing.T) {
 	}
 }
 
+func TestClassifyFamily_TrimsSurroundingWhitespace(t *testing.T) {
+	for _, model := range []string{"gpt-6.1-sol", "claude-opus-5-5", "glm-5.3"} {
+		for _, padding := range []string{" ", "\t", " \t "} {
+			padded := padding + model + padding
+			t.Run(padded, func(t *testing.T) {
+				bare := modelidentity.ClassifyFamily("openai", model)
+				if bare == modelidentity.FamilyUnresolved {
+					t.Fatalf("bare id %q unexpectedly classified as unresolved", model)
+				}
+				assert.Equal(t, bare, modelidentity.ClassifyFamily("openai", padded))
+				assert.NotEqual(t, modelidentity.FamilyUnresolved, modelidentity.ClassifyFamily("openai", padded))
+			})
+		}
+	}
+}
+
 func TestClassifyFamily_NeverReturnsGateway(t *testing.T) {
 	for _, m := range []string{"lunaroute", "lunaroute/x", "glm-5.3", "claude-sonnet-5-lr1"} {
 		assert.NotEqual(t, modelidentity.Family("lunaroute"), modelidentity.ClassifyFamily("lunaroute", m))
