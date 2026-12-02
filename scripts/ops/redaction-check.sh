@@ -8,6 +8,9 @@
 #       books) against its first parent, the names of the files it changes,
 #       and its message. Content added in one commit and removed in a later
 #       one is still caught: every commit is published. Binary changes fail.
+#       A merge commit is scanned only for what it adds against EVERY parent
+#       (its own resolution); what a parent brought in is scanned on the
+#       commits that made it.
 #   redaction-check.sh [opts] --files <file>...
 #       every line of each file, and the file names
 #   redaction-check.sh [opts] --stdin <label>
@@ -19,6 +22,10 @@
 #                        then ~/.arbitron/redaction-denylist. The list never
 #                        lives in this repo: it is what the repo must not say.
 #   --require-denylist   exit 2 when no denylist is found (CI uses this)
+#   --skip-published     with --diff: skip commits already reachable from a
+#                        remote-tracking ref (refs/remotes/*), which are
+#                        public already. For the local pre-push hook only;
+#                        CI scans every commit.
 #
 # Categories: secret, webhook, ip, hostname, home-path, email, denylist,
 # binary. Findings print as <file>[@<commit>]:<line>: <category>, never with
@@ -57,12 +64,13 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --denylist) denylist="${2:?}"; shift 2 ;;
     --require-denylist) require=1; shift ;;
+    --skip-published) skip_published=1; shift ;;
     --diff) mode="diff"; base="${2:-}"; [ -n "$base" ] || usage; shift 2 ;;
     --head) head="${2:-}"; [ -n "$head" ] || usage; shift 2 ;;
     --) shift; paths=("$@"); set -- ;;
     --files) mode="files"; shift; files=("$@"); set -- ;;
     --stdin) mode="stdin"; label="${2:-}"; [ -n "$label" ] || usage; shift 2 ;;
-    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "redaction-check: unknown argument: $1" >&2; usage ;;
   esac
 done
@@ -134,6 +142,36 @@ added_lines() {
       next }' "$3" >> "$rec"
 }
 
+# merge_lines <sha> <commit12>: the paths a merge changes against every
+# parent, and the lines it adds against every parent (combined diff, --cc:
+# a line is new only when every prefix column is "+").
+merge_lines() {
+  local p
+  git -c core.quotePath=false diff-tree -c --no-commit-id --name-only -z -r "$1" -- "${paths[@]}" > "$work/names" ||
+    fail_git diff-tree
+  while IFS= read -r -d '' p; do
+    fid "$p"
+    GIT_LITERAL_PATHSPECS=1 git -c core.quotePath=false diff-tree --cc -U0 --no-color --no-ext-diff --no-commit-id -r "$1" -- "$p" > "$work/diff" ||
+      fail_git diff-tree
+    if grep -q '^Binary files ' "$work/diff"; then
+      printf 'B\t%s\t%s\n' "${fid_of[$p]}" "$2" >> "$rec"; continue
+    fi
+    awk -v id="${fid_of[$p]}" -v c="$2" '
+      /^@@@+ / {
+        k = 0; while (substr($0, k + 1, 1) == "@") k++; np = k - 1
+        for (i = 2; i <= NF; i++) if (substr($i, 1, 1) == "+") { split(substr($i, 2), a, ","); n = a[1] + 0 }
+        inhunk = 1; next }
+      /^diff / { inhunk = 0; next }
+      inhunk == 1 {
+        pre = substr($0, 1, np)
+        if (index(pre, "-") > 0) next
+        if (pre == sprintf("%" np "s", "") ) { n++; next }
+        all = 1; for (i = 1; i <= np; i++) if (substr(pre, i, 1) != "+") all = 0
+        if (all) printf "L\t%s\t%s\t%d\t%s\n", id, c, n, substr($0, np + 1)
+        n++ }' "$work/diff" >> "$rec"
+  done < "$work/names"
+}
+
 case "$mode" in
   files)
     [ "${#files[@]}" -gt 0 ] || usage
@@ -155,12 +193,20 @@ case "$mode" in
     mb="$(git merge-base "$base" "$head")" || { echo "redaction-check: no merge base" >&2; exit 2; }
     empty_tree="$(git hash-object -t tree /dev/null)"
     g=(git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --diff-filter=d)
-    git rev-list --reverse "$mb..$head" > "$work/revs" || fail_git rev-list
+    if [ "${skip_published:-0}" = 1 ]; then
+      git rev-list --reverse "$mb..$head" --not --remotes > "$work/revs" || fail_git rev-list
+    else
+      git rev-list --reverse "$mb..$head" > "$work/revs" || fail_git rev-list
+    fi
     while read -r sha; do
       c="${sha:0:12}"
       parent="$(git rev-parse -q --verify "$sha^1" 2>/dev/null || echo "$empty_tree")"
       git log -1 --format=%B "$sha" > "$work/msg" || fail_git log
       awk -v f="commit:$c" '{ printf "M\t%s\t%d\t%s\n", f, NR, $0 }' "$work/msg" >> "$rec"
+      if git rev-parse -q --verify "$sha^2" >/dev/null 2>&1; then
+        merge_lines "$sha" "$c"
+        continue
+      fi
       # Changed paths, NUL-delimited so no name is quoted or split.
       "${g[@]}" --name-only -z "$parent" "$sha" -- "${paths[@]}" > "$work/names" || fail_git diff
       "${g[@]}" --numstat -z "$parent" "$sha" -- "${paths[@]}" > "$work/numstat" || fail_git diff

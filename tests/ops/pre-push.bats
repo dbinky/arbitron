@@ -74,3 +74,14 @@ commit() { git -c user.email=t@t -c user.name=t commit -qam "$1"; }
   run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
   [ "$status" -ne 0 ]
 }
+
+@test "a merge bringing in already-published history is not refused for it" {
+  git checkout -q -b old main
+  git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "AcmeSecretProj, published long ago"
+  git update-ref refs/remotes/origin/old old
+  git checkout -q books
+  git -c user.email=t@t -c user.name=t merge -q --no-edit old
+  echo fine >> docs/state/STATUS.md; commit ok
+  run bash -c "echo 'refs/heads/books $(git rev-parse HEAD) refs/heads/books $Z' | '$HOOK' origin url"
+  [ "$status" -eq 0 ]
+}

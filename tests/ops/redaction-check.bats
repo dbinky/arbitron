@@ -390,3 +390,66 @@ ary.bin"
   run "$SCRIPT" --files "$W/missing.md"
   [ "$status" -eq 2 ]
 }
+
+# --- merges and published history ---------------------------------------------
+
+@test "--diff scans a merge only for lines new against every parent" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  echo "side note 10.9.9.9" >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "side"
+  git -C "$R" update-ref refs/remotes/origin/side side      # already published
+  git -C "$R" checkout -q -b work main
+  echo "work clean" > "$R/docs/state/WORK.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q --no-edit side
+  cd "$R"
+  # The merge brings in side's (published) line; scanning from side's tip,
+  # only the merge itself and "work" are new, and neither adds a finding.
+  run "$SCRIPT" --diff side --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "--diff still flags a line a merge resolution adds itself" {
+  git_repo
+  git -C "$R" checkout -q -b side
+  echo "side" > "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "side"
+  git -C "$R" checkout -q -b work main
+  echo "work" > "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "work"
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q side >/dev/null 2>&1 || true
+  echo "resolved at 10.7.7.7" > "$R/docs/state/STATUS.md"
+  git -C "$R" add -A
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qm "merge side"
+  cd "$R"
+  run "$SCRIPT" --diff side --head work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"STATUS.md@"*": ip"* ]]
+}
+
+@test "--skip-published skips commits already on a remote-tracking ref" {
+  git_repo
+  git -C "$R" checkout -q -b old
+  git -C "$R" commit -q --allow-empty -m "published long ago: AcmeSecretProj"
+  git -C "$R" update-ref refs/remotes/origin/old old
+  git -C "$R" checkout -q -b work main
+  git -C "$R" -c user.email=t@t -c user.name=t merge -q --no-edit old
+  echo ok >> "$R/docs/state/STATUS.md"
+  git -C "$R" -c user.email=t@t -c user.name=t commit -qam "clean"
+  cd "$R"
+  run "$SCRIPT" --diff main --head work
+  [ "$status" -eq 1 ]                                  # by default every commit counts
+  run "$SCRIPT" --skip-published --diff main --head work
+  [ "$status" -eq 0 ]
+}
+
+@test "--skip-published still scans an unpublished commit's message" {
+  git_repo
+  git -C "$R" checkout -q -b work
+  git -C "$R" commit -q --allow-empty -m "new: AcmeSecretProj"
+  cd "$R"
+  run "$SCRIPT" --skip-published --diff main --head work
+  [ "$status" -eq 1 ]
+}

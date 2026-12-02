@@ -19,7 +19,9 @@ while read -r _lref lsha _rref rsha; do
   else
     base="$rsha"
   fi
-  "$CHECK" --require-denylist --diff "$base" --head "$lsha" || rc=1
+  # Commits already on a remote-tracking ref are public already; a merge
+  # that brings them in is not refused for them.
+  "$CHECK" --require-denylist --skip-published --diff "$base" --head "$lsha" || rc=1
 done
 [ "$rc" = 0 ] || echo "pre-push: refused by the redaction check (fix the books, then push)" >&2
 exit "$rc"
