@@ -362,6 +362,41 @@ NOTE: a non-blocking observation'
   [[ "$(j '[.violations[] | select(.rule == "format") | .detail] | join(";")')" == *"NUL"* ]]
 }
 
+@test "a long task heading with no step is a structured reject, not an argument-size crash" {
+  BODY="$(printf '## Task %s\n\nprose only\n' "$(head -c 200000 /dev/zero | tr '\000' 'h')")" write_plan "$GOOD_FM"
+  check
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ]
+  [ "$(j '[.violations[] | select(.rule == "4") | .detail | length] | max')" -le 500 ]
+}
+
+@test "a plan_file with a dot, dot-dot or empty component exits 2" {
+  write_plan "$GOOD_FM"
+  check ".plan_file = \"$T/./plan.md\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T//plan.md\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T/plans/../plan.md\""
+  [ "$status" -eq 2 ]
+}
+
+@test "the same bytes at a second path are rejected and leave the first record alone" {
+  write_plan "$GOOD_FM"
+  check
+  local h; h="$(j .plan_sha256)"
+  local rec="$T/trusted/evidence/run-0001/plan/$h.json"
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan.md" ]
+  cp "$T/plan.md" "$T/plan2.md"
+  check ".plan_file = \"$T/plan2.md\""
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[].detail] | join(";")')" == *"already recorded"* ]]
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan.md" ]
+  [ "$(jq -r .verdict "$rec")" = pass ]
+  # The first path itself still checks clean.
+  check
+  [ "$(j .verdict)" = pass ]
+}
+
 @test "missing or unreadable plan_file exits 2" {
   run_lib slice-check.sh '{}'
   [ "$status" -eq 2 ]

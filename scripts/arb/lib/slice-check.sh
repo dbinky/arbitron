@@ -108,6 +108,9 @@ case "$MAX_TASKS" in ''|*[!0-9]*) die "max_tasks must be a non-negative integer"
 
 [ -n "$PLAN" ] || die "plan_file not set"
 case "$PLAN" in /*) ;; *) die "plan_file must be absolute: $PLAN" ;; esac
+# Recorded verbatim and later matched against the work tree by plan-progress.sh:
+# one spelling per file, so no "." or ".." component and no empty one.
+case "$PLAN/" in */./*|*/../*|*//*) die "plan_file must be a normalised path: $PLAN" ;; esac
 [ -f "$PLAN" ] && [ -r "$PLAN" ] || die "plan_file not readable: $PLAN"
 if [ -n "$PLANS_DIR" ]; then
   case "$PLANS_DIR" in /*) ;; *) die "plans_dir must be absolute" ;; esac
@@ -191,13 +194,24 @@ awk -v off="$END_LINE" '
 grep -nE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$TMP/plan.md" > "$TMP/halts.txt" || true
 
 : > "$TMP/viol.ndjson"
-viol() { jq -nc --arg r "$1" --arg d "$2" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
+# A detail is cut to 500 bytes by the printf builtin before it becomes a jq
+# argument: a long heading must never exceed the argument size limit (E2BIG).
+viol() { _vd="$(printf '%.500s' "$2")"; jq -nc --arg r "$1" --arg d "$_vd" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
 
 # The byte policy plan-progress.sh enforces on every later read: a plan over
 # 2 MiB, or one holding a NUL, is never approved.
 [ "$(wc -c < "$TMP/plan.md")" -le 2097152 ] || viol format "the plan is over 2 MiB"
 [ "$(tr -d '\000' < "$TMP/plan.md" | wc -c)" -eq "$(wc -c < "$TMP/plan.md")" ] ||
   viol format "the plan holds a NUL byte"
+
+# A record is keyed by content: the same bytes approved at a second path in
+# this run would rebind the first slice's record to the second file.
+_prev="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA.json"
+CONFLICT=""
+if [ -f "$_prev" ] && ! jq -e --arg p "$PLAN" '.plan_file == $p' "$_prev" >/dev/null 2>&1; then
+  CONFLICT=1
+  viol format "the same plan bytes are already recorded in this run for another plan_file; make each slice plan distinct"
+fi
 
 ERR="$(jq -r '._error' "$TMP/fm.json")"
 case "$ERR" in
@@ -433,6 +447,8 @@ else
   cp "$TMP/plan.md" "$PREC/$PLAN_SHA.md.tmp.$$" && mv -f "$PREC/$PLAN_SHA.md.tmp.$$" "$PREC/$PLAN_SHA.md" ||
     fail "cannot record the plan copy"
 fi
+# A conflicting plan (above) leaves the other slice's record untouched.
+[ -z "$CONFLICT" ] || { cat "$TMP/out.json"; exit 0; }
 jq --arg run "$INIT_RUN" --arg b "$BASE_SHA" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '. + {run_id: $run, base_sha: $b, recorded_at: $at}' "$TMP/out.json" > "$PREC/$PLAN_SHA.json.tmp.$$" &&
   mv -f "$PREC/$PLAN_SHA.json.tmp.$$" "$PREC/$PLAN_SHA.json" || fail "cannot record the verdict"
