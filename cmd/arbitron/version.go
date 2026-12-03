@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -50,13 +51,22 @@ func currentVersionInfo() versionInfo {
 // the v-prefix normalization on both sides and tolerate a missing binary on a
 // fresh install — see the dist_naming.bats extraction-pattern tests.)
 func newVersionCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print the arbitron version, commit, and build date",
 		Long:  "Print the build metadata (version, git commit, build date) stamped into this binary.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			asJSON, err := cmd.Flags().GetBool("json")
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(currentVersionInfo())
+			}
 			fmt.Fprintln(cmd.OutOrStdout(), versionString())
 			return nil
 		},
 	}
+	cmd.Flags().Bool("json", false, "Print the build metadata as a single JSON object")
+	return cmd
 }

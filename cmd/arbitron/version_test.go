@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -160,4 +161,43 @@ func TestCurrentVersionInfo(t *testing.T) {
 		"commit":  "abc1234",
 		"date":    "2026-06-05T00:00:00Z",
 	}, decoded, "JSON encoding must carry exactly the version, commit and date keys")
+}
+
+// Root wiring: `version --json` through the real command tree prints one JSON
+// object carrying the ldflags-stamped build metadata followed by a newline,
+// while plain `version` keeps printing the human-readable line.
+func TestVersionJSON_Root(t *testing.T) {
+	origV, origC, origD := version, commit, date
+	t.Cleanup(func() { version, commit, date = origV, origC, origD })
+
+	version = "1.2.3"
+	commit = "abc1234"
+	date = "2026-06-05T00:00:00Z"
+
+	root := newRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs([]string{"version", "--json"})
+	require.NoError(t, root.Execute())
+
+	got := out.String()
+	require.True(t, strings.HasSuffix(got, "\n"), "version --json output must end with a newline")
+
+	dec := json.NewDecoder(strings.NewReader(got))
+	var info versionInfo
+	require.NoError(t, dec.Decode(&info), "version --json output must decode as one JSON object")
+	assert.Equal(t, version, info.Version, "JSON version must equal the stamped version var")
+	assert.Equal(t, commit, info.Commit, "JSON commit must equal the stamped commit var")
+	assert.Equal(t, date, info.Date, "JSON date must equal the stamped date var")
+
+	var extra json.RawMessage
+	assert.ErrorIs(t, dec.Decode(&extra), io.EOF, "version --json must print exactly one JSON object")
+
+	plainRoot := newRootCmd()
+	var plainOut bytes.Buffer
+	plainRoot.SetOut(&plainOut)
+	plainRoot.SetArgs([]string{"version"})
+	require.NoError(t, plainRoot.Execute())
+	assert.Equal(t, versionString()+"\n", plainOut.String(),
+		"plain version output must still be versionString() plus a newline")
 }
