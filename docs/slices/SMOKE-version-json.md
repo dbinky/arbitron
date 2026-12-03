@@ -3,7 +3,7 @@ slice: SMOKE-version-json
 title: arbitron version --json prints machine-readable build metadata
 root_test: cmd/arbitron:TestVersionJSON_Root
 entry_point: newRootCmd
-scope_paths: [cmd/arbitron/version.go, cmd/arbitron/version_test.go, docs/slices/SMOKE-version-json.md]
+scope_paths: [cmd/arbitron/, docs/slices/SMOKE-version-json.md]
 produces: [versionInfo, currentVersionInfo]
 consumes: [newRootCmd, newVersionCmd, versionString]
 depends_on: []
