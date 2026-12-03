@@ -239,9 +239,12 @@ if [ -n "$SINCE" ]; then
   read_plan_at "$SINCE" "$TMP/since.md"
   SINCE_OID="$OID"
   # Paths the pass changed besides the plan: ticking boxes alone is not work.
-  tg diff -z --name-only --no-renames "$SINCE" "$ARB_HEAD" -- > "$TMP/changed.z" ||
-    fail "cannot diff $SINCE..HEAD"
-  OTHER="$(tr '\000' '\n' < "$TMP/changed.z" | grep -cvxF -- "$REL" || true)"
+  # arb_names refuses a path holding a control character (a newline would
+  # otherwise count as two paths).
+  _nrc=0
+  arb_names "$TMP/changed" --no-renames "$SINCE" "$ARB_HEAD" -- || _nrc=$?
+  [ "$_nrc" -eq 0 ] || fail "$ARB_ERR"
+  OTHER="$(grep -cvxF -- "$REL" "$TMP/changed" || true)"
   analyze "$TMP/since.md" "$TMP/since.tsv"
   [ "$(head -c 1 "$TMP/since.tsv")" != E ] && same_end "$TMP/since.md" ||
     fail "the plan at --since $SINCE is not the approved plan"

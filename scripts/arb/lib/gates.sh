@@ -254,9 +254,13 @@ if [ "$MODE" = judge ]; then
      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg fs "$FSHA" --arg df "$DOER_FAM" --arg jf "$JUDGE_FAM" '
     def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
     ($F[0].findings // [] | map(select(.judgeable) | .id)) as $need
-    | ($r // []) as $rs
+    # Every ruling must be {id: string, legitimate: boolean}; anything else
+    # is a malformed reply (a fault of the judge), never read field by field.
+    | ($r != null and all($r[]; type == "object" and (.id | type) == "string"
+                                  and (.legitimate | type) == "boolean")) as $wellformed
+    | (if $wellformed then $r else [] end) as $rs
     | { sha: $h, recorded_at: $at,
-        verdict: (if $r != null and ($F[0].force_void | not)
+        verdict: (if $wellformed and ($F[0].force_void | not)
                      and ($df | fam) != "" and ($jf | fam) != "" and ($df | fam) != ($jf | fam)
                      and all($need[]; . as $id | any($rs[]; (.id == $id) and (.legitimate == true)))
                      and all($rs[]; . as $x | any($need[]; . == $x.id))
@@ -269,9 +273,9 @@ if [ "$MODE" = judge ]; then
     # rejected (a judgeable finding ruled illegitimate) and force_void are
     # faults of the pass.
     | . + {void_reason: (if .verdict == "pass" then null
-        elif ($df | fam) == "" or ($jf | fam) == "" or ($df | fam) == ($jf | fam) then "same_family"
         elif $F[0].force_void then "force_void"
-        elif $r == null or any($need[]; . as $id | all($rs[]; .id != $id))
+        elif ($df | fam) == "" or ($jf | fam) == "" or ($df | fam) == ($jf | fam) then "same_family"
+        elif ($wellformed | not) or any($need[]; . as $id | all($rs[]; .id != $id))
              or any($rs[]; . as $x | all($need[]; . != $x.id)) then "incomplete"
         else "rejected" end)}' > "$TMP/judge.json"
   cp "$TMP/judge.json" "$EV/judge.json.tmp.$$"

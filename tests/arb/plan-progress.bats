@@ -371,6 +371,14 @@ since() { run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice -
   [ "$(j .delta.other_files_changed)" = 1 ]
 }
 
+@test "delta: a changed path holding a newline is refused, never counted as two" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  commit_file "$WORK" "$(printf 'a\nb.txt')" x
+  since "$acc"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"control character"* ]]
+}
+
 @test "delta: ticking the second open step before the first is out of order" {
   local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
   tick "Make it pass"

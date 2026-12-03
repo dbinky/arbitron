@@ -587,6 +587,17 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [[ "$(gd tamper)" == *out_of_scope* ]]
 }
 
+@test "record-judge: a forced void is reported as force_void even from a same-family judge" {
+  SCOPE='["adapter/"]'
+  touch_go
+  gates
+  [ "$(gs tamper)" = fail ]
+  gates '.judge = {rulings: []}' --record-judge --judge-key judge --doer-family openai --judge-family openai
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = void ]
+  [ "$(j .void_reason)" = force_void ]
+}
+
 @test "tamper: judgeable findings pass the gate but require the judge" {
   printf 'require x v1\n' >> "$WORK/go.mod"; change
   gates
@@ -1091,6 +1102,12 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   gates ".judge = {rulings: [{id: \"$id\", legitimate: true}, {id: \"nope\", legitimate: true}]}" --record-judge --judge-key judge $FAM
   [ "$(j .void_reason)" = incomplete ]
   gates '.judge = {nothing: 1}' --record-judge --judge-key judge $FAM
+  [ "$(j .void_reason)" = incomplete ]
+  gates ".judge = {rulings: [{id: \"$id\"}]}" --record-judge --judge-key judge $FAM
+  [ "$(j .void_reason)" = incomplete ]
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: true}, 7]}" --record-judge --judge-key judge $FAM
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = void ]
   [ "$(j .void_reason)" = incomplete ]
   gates ".judge = {rulings: [{id: \"$id\", legitimate: true}]}" --record-judge --judge-key judge $FAM
   [ "$(j .verdict)" = pass ]
