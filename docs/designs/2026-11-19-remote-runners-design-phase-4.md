@@ -14,8 +14,10 @@ In scope:
 - Per-turn session checkpoints, export and import (the hybrid approach).
 - Codex reasoning stripping.
 - The transcript-rebuild fallback.
-- Automatic resend of an interrupted turn.
-- First-turn re-execution.
+- Automatic resend of an interrupted later turn.
+- First-turn stop-and-re-execute recovery.
+- Resource-keyed workspace attempts and transfers for resolution sessions.
+- Closing a resolution attempt without copying in a later result.
 - The durable turn lease that replaces the in-memory guard.
 - Interactive placement pinning and the session mover.
 - Drain integration.
@@ -32,7 +34,7 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
 | End and abandon | `conversation.go:EndSession` (:384), `AbandonSession` (:434) | Take the durable lease. |
 | Overlap guard | `conversation.go` `turnInProgress sync.Map` (:86, acquired :242) | Replaced by the durable turn lease. `ErrInteractiveTurnInProgress` semantics are kept. |
 | Conversation record | `instance.NodeExecution.LLMConversation` (`{sessionId, nonce, messages}`; keys in `conventions.go:21–23`), `instance.NodeExecutionRepository` | Gains the checkpoint reference, pinned runner, session generation and move history. Messages stay the source of truth. |
-| Group sessions | `instance.OpenSessionRecordUpdater` (`ports.go:98`), group staging dir in `HandleMessage`; resolution sessions started by `group_resolution.go:GroupResolutionBridge.StartResolution` | Group-resolution staging becomes a named checkpointed resource keyed by `GroupResolutionIdentity`; first-turn startup, later turns, End/Abandon and recovery share the lease and mover. P4 T11 supplies portable standalone Git staging, resource-keyed transfer and committed materialization before gather verification; P4 T13 wires it. |
+| Group sessions | `instance.OpenSessionRecordUpdater` (`ports.go:98`), group staging dir in `HandleMessage`; resolution sessions started by `group_resolution.go:GroupResolutionBridge.StartResolution` | Group-resolution staging becomes a named checkpointed resource keyed by `GroupResolutionIdentity`. The step's attempt claim, checkpoint storage and transfer token are keyed to that resource; the job key keeps the parent run. First-turn startup, later turns, End/Abandon and recovery share the lease, the one mover and the close rules. P4 T11 supplies the resolution registry, portable standalone Git staging, committed materialization before gather verification and the durable close; P3 T6–T9 make workspace attempts, transfers and runner copies resource-keyed, P3 T7 scopes the transfer tokens, P4 T12 carries the resource through the session protocol, and P4 T13 wires it. |
 | Interactive events | `interactive.token`, `interactive.message`, `interactive.ended`, `interactive.error`, `interactive.history` on the event bus | Remote output is re-emitted as `interactive.token`. A new turn-restarted event and a lossy-move notice are added. |
 | Claude session files | Harness `~/.claude/projects/<encoded-cwd>/<id>.jsonl` plus `<id>/` folder | Export source and import target on runners. |
 | Codex rollout | `adapter/codex/rollout.go:resolveCodexHome` (:43), `findRollout` (:73) | Export source; import writes a rollout that Codex re-indexes itself. |
@@ -54,6 +56,7 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
 ### 3.2 Session checkpoint store (port in `domain/engine`; server filesystem adapter)
 - **Job:** hold bundles keyed by (run, durable session/invocation identity, turn index), including the group-resolution attempt identity. Node ID alone can recur and must not alias a previous session. Only the bundle for the latest successful turn is kept per session (plus the one being written).
 - **Bundle bytes:** travel through the Phase 3 transfer endpoints, scoped to the exact parent job/session/resource and generation. P4 T12 OpenSessionBlobs fsyncs prepared bytes and records their immutable ref in the durable inbox before ACK; P4 T13 injects the persistent store into the real hub/transfer/export graph. An in-memory blob cannot back a terminal acknowledgment.
+- **Resource-keyed attempts:** when a step carries a resource (a resolution), its workspace attempt claim, workspace home and generation, checkpoint storage and transfer token use that resource identity and generation. Otherwise they use the run, as before. The job key always keeps the parent run.
 - **Reference:** recorded in dedicated session columns with invocation/pin/generation; accepted binding and transcript remain in conversation metadata.
 
 ### 3.3 Durable turn lease (port in `domain/engine`; SQLite adapter)
@@ -61,8 +64,9 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
   - Acquired by first-turn `InteractiveExecutor`/group-resolution startup, `HandleMessage`, `EndSession`, `AbandonSession` and the session mover.
   - Carries a session generation. A turn result, export or completion with a stale generation is discarded through the Phase 1 fence.
   - A concurrent submission is rejected with `ErrInteractiveTurnInProgress` (unchanged contract).
-  - Renew the lease while running; expiry alone cannot permit an overlapping turn on a still-running runner; occupied expired tokens require P4 T10 proof-gated adoption/reclamation. Recovery first adopts the matching remote job or fences the old owner and increments the session generation before a new dispatch. A mover called within a turn reuses that lease token rather than acquiring it recursively.
-  - Persist a **turn intent** before dispatch or acknowledging the submission: request ID, original rendered prompt/system prompt and nonce for first turns, or exact user message for later turns, resolved model constraints, prior checkpoint reference, session/job generations and operation ID. First turns, group-resolution startup, End/Abandon and moves all participate. The intent survives server restart even though the instance may be `waiting`, and is completed only with the turn commit. P4 T3 supplies the durable resend source, including immutable accepted route/tool constraints; P4 T10 owns restart consumption.
+  - Renew the lease while running; expiry alone cannot permit an overlapping turn on a still-running runner; occupied expired tokens require P4 T10 proof-gated adoption/reclamation. For a later turn, recovery first adopts the matching remote job or fences the old owner and increments the session generation before a new dispatch; a first turn is stopped and re-run under the rule below. A mover called within a turn reuses that lease token rather than acquiring it recursively.
+  - Persist a **turn intent** before dispatch or acknowledging the submission: request ID, original rendered prompt/system prompt and nonce for first turns, or exact user message for later turns, resolved model constraints, prior checkpoint reference, session/job generations and operation ID. First turns, group-resolution startup, End/Abandon and moves all participate. The intent survives server restart even though the instance may be `waiting`, and is completed with the turn commit, with one exception: a first-turn intent that can never resume (its run is gone, has moved on, or its resolution attempt is closed) is completed with a recorded outcome instead. P4 T3 supplies the durable resend source, including immutable accepted route/tool constraints; P4 T10 owns restart consumption.
+  - **First turns never move live.** On recovery the server proves the old first turn has stopped, releases its ownership, and re-runs the step with the same rendered prompt and nonce. Resolution first turns follow the same rule. A first-turn intent left open by a failed run is closed with a recorded outcome, so a retry is not blocked. Later turns keep the rule in §3.5: adopt a live turn, or stop it and resend the same message.
 
 ### 3.4 Interactive placement (extends Phase 1 decorators and Phase 3 placement)
 - **Job:** pin each session to its runner.
@@ -84,10 +88,11 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
   2. A turn-restarted event with exact invocation/request/turn and actual reserved generation tells useInteractiveSession to clear partial tokens.
   3. The mover runs and the **same user message is resent automatically**.
   4. Restore the last successful workspace and bundle on both runner types; never retain the interrupted turn's partial edits. Notify about context loss when applicable, not a different rollback policy for built-in runs.
-- **First turn:** exhaustion or loss in `InteractiveExecutor` re-runs the step on another runner with a fresh session. There is no bundle yet, so the step repeats as a whole.
+- **First turn:** exhaustion or loss in `InteractiveExecutor` re-runs the step on another runner with a fresh session. There is no bundle yet, so the step repeats as a whole. A server restart follows the same shape: the old first turn is never handed over live. The server proves it stopped, releases ownership, and re-runs the step with the same rendered prompt and nonce. A resolution first turn follows the same rule, including its resource identity.
 
 ### 3.6 Session checkpoint after each turn
 - **Job:** a turn counts as successful only after its bundle is exported and stored, and, for `interactive_agent`, after a new workspace checkpoint (Phase 3) is staged. Commit the workspace reference, session bundle reference, messages/session metadata, completed turn intent and result together under the job/resource/session fence. A crash between artifact upload and metadata commit retains the previous pair; orphan staged artifacts are reclaimed. A terminal sentinel also commits before ending/advancing the session. This applies to first turns and group-resolution turns, including their self-written `NodeExecution` records.
+- **Closing a resolution attempt:** once an attempt is closed, nothing more is copied in from it. The close is retried until it holds, including when the session already ended. A committed result discarded by the close is recorded as a visible event. A normal end closes the resolution's resource after its result is applied. Private resource copies are cleaned up after close.
 - This satisfies the spec's rule that successful turns preserve both workspace progress and recoverable context.
 
 ### 3.7 Token streaming
@@ -112,7 +117,7 @@ Out of scope: guaranteed preservation of hidden reasoning across accounts (spec 
 5. The same message is resent on B, and the turn completes as normal.
 6. Late output from A is fenced.
 
-**Runner lost between turns:** the loss event schedules the mover immediately; with no target, publish capacity wait even though the session is waiting for a human. Server startup scans pending turn intents and session moves in addition to running instances, adopts matching live remote turns, and automatically resends the durable message only after fencing an interrupted attempt.
+**Runner lost between turns:** the loss event schedules the mover immediately; with no target, publish capacity wait even though the session is waiting for a human. Server startup scans pending turn intents and session moves in addition to running instances. A later-turn intent adopts a matching live remote turn, or fences the interrupted attempt and resends the exact durable message. A first-turn intent never adopts a live turn: the server proves the old turn stopped, releases its ownership and re-runs the step with the same rendered prompt and nonce. An intent left open by a failed run is closed with a recorded outcome.
 
 ## 5. Data Provenance
 
@@ -128,9 +133,9 @@ Repository verification below records the pre-implementation baseline: **UNRESOL
 | Bundle bytes/ref/checksum and transfers | P4 T6 `checkpoint.SessionStore`, P4 T12 scoped session transfer/Hub.ExportSession | P4 T13 one store/blob/token graph; corrupt/missing transfer cannot commit |
 | Exact stream job/resource completion receipt | P3 StepWorkspace.BeginAttempt/FinishSuccess retained by dispatcher stream forwarder; P4 T12 remote prepared receipt | P4 T6 validates/reuses receipt; missing receipt prevents Done/commit; no inferred last-placement/Latest |
 | Atomic workspace+bundle+messages+intent/result | P4 T6 `sqlite.TurnCommitRepo.CommitTurn`, P3 prepared candidate catalog/resource lease | One DB transaction checks job/resource/turn lease and publishes matching refs; P4 T13 crash/fault sink tests |
-| Durable turn ownership/renewal/recovery proof | P4 T2 `TurnLeaseRepo`; P4 T10 `TurnRecoveryCoordinator` from real hub/adoption/stop/loss facts | P4 T13 exact coordinator deps; expiry alone cannot overlap; live restart adopts once before generic rerun |
+| Durable turn ownership/renewal/recovery proof | P4 T2 `TurnLeaseRepo`; P4 T10 `TurnRecoveryCoordinator` from real hub/adoption/stop/loss facts | P4 T13 exact coordinator deps; expiry alone cannot overlap; a later-turn restart adopts once, a first turn proves the old owner stopped and replays the same prompt and nonce before generic rerun |
 | Move triggers/target eligibility | P1 monitor/outcomes/registry, P2 Hub loss/admission, P3 drain, P4 T7 pinning and P4 T10 controller | P4 T13 listener and retry worker; idle source loss moves without user input; unavailableReason is distinct from logout |
-| Matching mutable workspace or group staging | P3 normal prepared checkpoints; P4 T11 `ResolutionResources`, `sqlite.ResolutionResourceRepo`, `git.WorkingArea.ExportResolution/ImportResolution` using P3 MaterializePortableGit | P4 T12 descriptors/transfers carry resource ownership; P4 T13 actual remote conflict resolution → committed materialization → gather sink |
+| Matching mutable workspace or group staging | P3 normal prepared checkpoints; P4 T11 `ResolutionResources`, `sqlite.ResolutionResourceRepo`, `git.WorkingArea.ExportResolution/ImportResolution` using P3 MaterializePortableGit | P4 T12 descriptors/transfers carry resource ownership; attempt claims, checkpoint storage and transfer tokens use the resource when present and the run otherwise; P4 T13 actual remote conflict resolution → committed materialization → gather sink |
 | Resumable move state and target pin/source | P4 T8 persisted move state machine and fenced `SessionMoveRepo.CommitMove` | P4 T13 worker restores interrupted move once; cannot strand bumped generation or leak slot |
 | Token/session/turn identity, restart and durable notices | P4 T9 first/later/group emitters; P4 T12 protocol/history; P5 T7 actual useInteractiveSession/InteractivePanel | P4 T13 plus P5 T8 root/browser test clears partial tokens, drops old generation and rehydrates loss notice |
 | Validated TTL/retention/retry limits | P4 T1 config defaults/validation | P4 T13 loader/root uses valid config; bounded worker pass yields pending intent rather than dropping accepted message |
@@ -151,7 +156,7 @@ Every producer above is a required implementation task, not a claim that code al
 ## 6. Integration seams
 - **`SessionPortability`:** the only place that knows harness session file layouts.
 - **Turn lease:** the only overlap guard. The fence rejects stale session writes.
-- **Mover:** reuses Phase 3 homes and pulls and Phase 1 placement; no parallel move path.
+- **Mover:** reuses Phase 3 homes and pulls and Phase 1 placement; no parallel move path. The same path carries a resource-keyed attempt when the step has a resource, and a run-keyed attempt otherwise.
 - **Events:** existing `interactive.*` events, so clients need no new transport.
 
 ## 7. Error handling
@@ -164,6 +169,7 @@ Every producer above is a required implementation task, not a claim that code al
 - **Version skew** between the bundle and the target harness refuses import and leads to the rebuild.
 - **Loss notices:** every transcript rebuild, Codex reasoning-stripping move, and Claude move with unverified cross-account context retention emits a persisted notice that tool details/reasoning may be lost. Successful native import alone does not prove full fidelity. Preserve all available recorded turns; never silently summarize/truncate to fit a target. An oversized rebuild is a visible restoration error.
 - **Claude sidecars:** identical workspace paths do not equal identical home/session-store paths. Absolute tool-result references must resolve on the target without editing signed message content. P4 T4 refuses incompatible paths; P4 T8/T9 visibly rebuild on import or first-resume refusal. A verified native mapping is an optional fidelity improvement.
+- **Closed resolution:** a closed attempt cannot import a result or touch the gather staging. A close that cannot take ownership is retried, including after the session ended. A committed result discarded by the close is a visible event, never a silent loss.
 
 ## 8. Testing — STRICT TDD (all five categories required)
 For every component and category below: write a failing test, run it to prove the intended failure, implement the minimum change, rerun to green, then refactor while green. Use fake clocks and fault injection at ownership/commit boundaries; do not substitute post-hoc tests for STRICT TDD.
@@ -181,11 +187,12 @@ For every component and category below: write a failing test, run it to prove th
   - A stale-generation result is dropped.
   - An export failure means the turn is not persisted.
 - **Edge-case:**
-  - First-turn exhaustion re-runs the step with a fresh session.
+  - First-turn exhaustion re-runs the step with a fresh session. A restarted first turn is stopped and re-run with the same prompt and nonce, never handed over live; a resolution first turn follows the same rule.
+  - A first-turn intent left open by a failed run is closed with a recorded outcome so a retry can proceed.
   - Codex reasoning is stripped, checked against fixture rollouts.
   - A Codex compaction item forces the fallback.
   - A group-staging session moves only under the allowed recovery/drain triggers, preserving the gather staging identity and checkpoint.
   - Built-in and remote interrupted turns both restore the prior committed workspace; context-loss notices remain visible where applicable.
   - An expired lease from a crashed holder is reclaimable.
 
-- **Durable-session regressions:** a server restart with a waiting instance and pending turn intent adopts a live remote turn or resends the exact message after fencing; first-turn recovery reuses the rendered prompt and nonce; lease renewal/expiry never overlaps turns; workspace/bundle/turn commit crashes preserve the prior matching pair; cordon/suspect/slot pressure never moves pins; idle loss triggers recovery without a new user message; group-resolution sessions recover/drain without touching parent/task directories; differing Claude home paths take a verified native path or visible fallback; successful Codex import after stripping still shows the loss notice.
+- **Durable-session regressions:** a server restart with a waiting instance and a pending later-turn intent adopts a live remote turn or resends the exact message after fencing; a restart with a pending first-turn intent stops and re-runs it with the same rendered prompt and nonce and never adopts it live; lease renewal/expiry never overlaps turns; workspace/bundle/turn commit crashes preserve the prior matching pair; cordon/suspect/slot pressure never moves pins; idle loss triggers recovery without a new user message; group-resolution sessions recover/drain without touching parent/task directories; a closed resolution never imports a later result and a discarded committed result is visible; differing Claude home paths take a verified native path or visible fallback; successful Codex import after stripping still shows the loss notice.

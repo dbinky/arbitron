@@ -93,6 +93,68 @@ pass edits the plans (docs only), then implement resumes.
   - symlinks kept as written;
   - `Store.Prune`.
 
+## Phase 4 recovery and resolution contract corrections
+
+The Phase 4 plans were corrected to match the answered Phase 4 gaps:
+
+- **First turns after a restart** are stopped and re-run, never adopted live. The
+  server proves the old first turn stopped (for a remote runner, its terminal
+  result after a cancel), releases its workspace claim and then its turn
+  lease, and re-runs the step with the same rendered prompt and nonce, with a
+  visible restart notice. A durable query on pending first-turn intents keeps
+  hub reconnects, generic crash recovery and pool recovery off those runs
+  from the first connection, whether or not the startup scan has run. A
+  first-turn intent that can never resume is closed with a recorded outcome.
+  Resolution first turns follow the same rule. Later turns keep the
+  adopt-or-stop-and-resend rule.
+- **Workspace attempts** for a step carrying a resource (a merge resolution) key
+  their claim, workspace home and generation, checkpoint storage and transfer
+  token to that resource; otherwise they key to the run as before. The job key
+  and ledger fences keep the parent run. The workspace dispatch and the runner
+  carry `RunID` (the parent run) and `StorageID` (the run or the resource);
+  `BaseRef` and the fence key name `StorageID`. Stream operations may use a
+  workspace when a resource descriptor is present. There is one move path.
+- **Closed resolutions.** Once a resolution attempt is closed, nothing more is
+  copied in from it. The close is retried until it holds, including when the
+  session already ended. A discarded committed result is recorded as a visible
+  event. A normal end closes the resource after its result is applied, and
+  private resource copies are cleaned up after close.
+
+Contracts §26 is the authoritative statement of these rules. The design, spec
+and ideas pages state them in prose. The checked steps of every plan are
+unchanged: they record what was built and verified, which is run-keyed
+workspace and recovery code. Live first-turn adoption was never built: it
+existed only as unchecked plan text (P4 T10 Cycles 4 and 6, for example
+`AdoptedTurns`), which is now marked superseded, and the engine has no
+`ResumeFirstTurn` yet. Each affected plan gains an unchecked,
+requirement-level section with named failing tests; the implementing run
+writes the code under TDD. This adds implementation work, in this order:
+migration 049 (P4 T1 Cycle 2b) and the registry producers (P4 T11 Cycle 8
+R0) first; then P4 T2/T3 and P3 T5–T9 (P3 T7 includes the move-import
+lookup P4 T8 needs); then P3 T10–T14 and P4 T8; then P4 T10–T12; P4 T13 last.
+
+
+| Plan | New unchecked section |
+|---|---|
+| P3 T5 | Resource-keyed promotion and replay |
+| P3 T6 | Resource-keyed workspace attempts |
+| P3 T7 | Resource-scoped transfers |
+| P3 T8 | Resource-keyed workspace dispatch |
+| P3 T9 | Terminal result after cancel (replaces the typed stopped acknowledgment); resource-keyed runner workspaces |
+| P3 T10 | Resource-keyed recovery and the first-turn barrier |
+| P3 T11 | Resource-keyed copy deletion |
+| P3 T12 | Resolution homes in drain, revocation and maintenance |
+| P3 T13 | Stop evidence is the terminal result |
+| P3 T14 | Resolution homes in runner detail |
+| P4 T1 | Cycle 2b, migration 049 |
+| P4 T2 | Cycle 2b follow-up, recovered-release marker |
+| P4 T3 | Closed-intent outcome follow-up |
+| P4 T8 | Cycle 4b, resource-keyed move and import ownership |
+| P4 T10 | First-turn recovery under DR-002 (governs Cycles 4–7) |
+| P4 T11 | Cycle 8, first-turn re-run, resource attempts, closed resolutions |
+| P4 T12 | Cycle 7, resource storage through the session protocol |
+| P4 T13 | Cycle 5, DR-002 wiring |
+
 ## Merge-time TODO
 
 `reviewer-codex-medium` and `security-astra-high` have `allowed_tools` with

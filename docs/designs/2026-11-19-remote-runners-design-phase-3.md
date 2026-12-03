@@ -44,6 +44,7 @@ Out of scope: interactive session moves (Phase 4; interactive steps stay pinned 
 - **Job:** record, per run, the runner that currently holds a working copy of the workspace (its **home**) and a home generation. With no home, only the committed server checkpoint exists. The built-in runner has a mutable working copy and a separate immutable committed checkpoint, like remote runners.
 - **Lifecycle:** each handoff bumps the generation and records a move entry (from, to, reason, bytes, time), which is the workspace's history of homes. Moves persist the exact target job/invocation/operation and from/to generation when an execution exists, so trace consumers never infer an edge by timestamps. It appends `workspace.moved` to the pool event log.
 - **Read surface:** the home history is exposed on the instance and trace reads (MCP `trace_get` and the HTTP instance endpoints), so Phase 5 can render it.
+- **Storage identity:** a step that carries a resource (a Phase 4 merge resolution) has its own home, home generation, checkpoints and resource claim, keyed to that resource; the job key, ledger fences and run status stay with the parent run. Every other step keys all of these to its run. The workspace sync below applies to both.
 - **Exactly one writer:** acquire a durable resource lease before executing, moving, restoring, gathering or deleting a workspace. A home row records location; a distinct token/generation/operation holder is required even for concurrent work on one runner. Claims do not expire into takeover during suspect/restart grace. Handoff fences the old writer before the target executes; job, workspace and session generations are checked together. A suspect runner is quarantined from new work but retains ownership until loss; no early handoff during the liveness grace.
 
 ### 3.2 Stay-versus-move placement (extends Phase 1 placement)
@@ -82,11 +83,11 @@ Out of scope: interactive session moves (Phase 4; interactive steps stay pinned 
 - **Runner side:** the Phase 2 job executor gains process and agent jobs. They use the same `ProcessRunner` and harness adapters linked into the binary. P3 T15 produces the matching installed-version/auth/capability inventory (including Codex agents), uses the same loaded local rules for advertisement and execution, and proves native CLI execution through both real roots. Only request constraints cross the wire; server capability policy is not substituted for local evidence.
 
 ### 3.5 Recovery (`domain/runner` with the engine)
-- **Adoption:** the dispatcher's durable invocation/operation/retry identity (Phase 1 §3.5) means that re-entering a step that already has a live job **adopts** it (waits for its result) instead of dispatching again. P3 T1/T5 persist retry position, failure and remaining delay atomically; startup uses that attempt rather than resetting the workflow retry loop to 1.
+- **Adoption:** the dispatcher's durable invocation/operation/retry identity (Phase 1 §3.5) means that re-entering a step that already has a live job **adopts** it (waits for its result) instead of dispatching again. A first interactive turn is the exception: Phase 4 session recovery owns it, stops it, releases its ownership and re-runs it, and it is never adopted live. A runner's reconnect restores its transport; it adopts only the jobs this rule allows. P3 T1/T5 persist retry position, failure and remaining delay atomically; startup uses that attempt rather than resetting the workflow retry loop to 1.
 - **Lost runner:** for each job on the runner, the dispatcher re-places the step with generation + 1, and the new home pulls the **server checkpoint**, which is clean as of the last completed step. Completed steps are preserved, and only the interrupted step repeats. This does not consume `retries`. With no eligible runner, the step waits · capacity.
 - **Server restart** (replaces `RecoverCrashedInstancesContext`'s blanket `SetFailed`):
   - Remote job leases are extended by a configurable restart grace.
-  - Every `running` run re-enters its current step through `StartInstance`, which leads to one of three outcomes:
+  - Every `running` run re-enters its current step through `StartInstance`, except a run whose pending first interactive turn Phase 4 session recovery has claimed; that claim is registered before this generic recovery starts. Re-entry leads to one of three outcomes:
     - **Remote job:** adopted when its runner reconnects within the grace. Otherwise the runner is lost and the step is re-placed.
     - **Built-in job:** if uncommitted, stop/fence any surviving subprocess, stop and confirm exit of the exact old process group through the supervisor, restore the last committed checkpoint and repeat the interrupted operation (D7). A cancel send alone does not authorize same-directory reuse; the runner local resource gate waits for exit before restore/new launch. Never repeat a committed operation just because engine continuation had not yet been persisted.
     - **No live job:** replay any committed result/continuation before creating an invocation; otherwise continue the uncommitted operation. `CurrentNodeID` alone cannot distinguish these cases.
@@ -127,7 +128,7 @@ Out of scope: interactive session moves (Phase 4; interactive steps stay pinned 
 **Server restart:**
 1. Leases are extended.
 2. Runs re-enter their current step.
-3. Each step is adopted when its runner's `hello` matches the ledger, or repeated (built-in, or a runner lost after the grace).
+3. Each step is adopted when its runner's `hello` matches the ledger, or repeated (built-in, or a runner lost after the grace). A pending first interactive turn is not part of this: Phase 4 session recovery claims it before step 2, stops it and re-runs it.
 
 ## 5. Data Provenance
 
