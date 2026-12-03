@@ -397,6 +397,29 @@ NOTE: a non-blocking observation'
   [ "$(j .verdict)" = pass ]
 }
 
+@test "a rejected plan reserves no path: the same bytes may pass at another" {
+  write_plan "$GOOD_FM"
+  check
+  local h; h="$(j .plan_sha256)"
+  local rec="$T/trusted/evidence/run-0001/plan/$h.json"
+  jq '.verdict = "reject"' "$rec" > "$rec.new" && mv "$rec.new" "$rec"
+  cp "$T/plan.md" "$T/plan2.md"
+  check ".plan_file = \"$T/plan2.md\""
+  [ "$(j .verdict)" = pass ]
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan2.md" ]
+}
+
+@test "a plan_file with a control character exits 2 before any shell use" {
+  write_plan "$GOOD_FM"
+  check ".plan_file = \"$T/plan.md\\n\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T/plan.md\\u0000\""
+  [ "$status" -eq 2 ]
+  cp "$T/plan.md" "$T/pl	an.md"
+  check ".plan_file = \"$T/pl\\tan.md\""
+  [ "$status" -eq 2 ]
+}
+
 @test "missing or unreadable plan_file exits 2" {
   run_lib slice-check.sh '{}'
   [ "$status" -eq 2 ]

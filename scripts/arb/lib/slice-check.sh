@@ -100,6 +100,10 @@ IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
 get() { printf '%s' "$IN" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
 
+# Validated as the JSON value first: shell extraction would strip a trailing
+# newline or drop a NUL, and plan-progress.sh refuses any control character.
+printf '%s' "$IN" | jq -e '(.plan_file // "") | type == "string" and (explode | all(. >= 32 and . != 127))' >/dev/null 2>&1 ||
+  die "plan_file must be a string without control characters"
 PLAN="$(get plan_file)"
 PLANS_DIR="$(get plans_dir)"
 MAX_TASKS="$(get max_tasks)"
@@ -208,7 +212,9 @@ viol() { _vd="$(printf '%.500s' "$2")"; jq -nc --arg r "$1" --arg d "$_vd" '{rul
 # this run would rebind the first slice's record to the second file.
 _prev="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA.json"
 CONFLICT=""
-if [ -f "$_prev" ] && ! jq -e --arg p "$PLAN" '.plan_file == $p' "$_prev" >/dev/null 2>&1; then
+# Only an approval reserves a path: a reject or halt at one path never
+# blocks the same bytes at another.
+if [ -f "$_prev" ] && jq -e --arg p "$PLAN" '.verdict == "pass" and .plan_file != $p' "$_prev" >/dev/null 2>&1; then
   CONFLICT=1
   viol format "the same plan bytes are already recorded in this run for another plan_file; make each slice plan distinct"
 fi
