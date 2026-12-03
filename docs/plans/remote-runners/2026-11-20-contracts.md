@@ -48,7 +48,7 @@ Spec: `docs/specs/2026-11-19-remote-runners-spec.md`. Designs:
 | 045 | `045_interactive_sessions` | P4 T1 | `turn_leases`, `turn_intents` (accepted binding and request ID; the terminal `outcome` column is added by 049), `session_moves`, resolution resources/materialization state; `node_executions` columns `session_checkpoint_ref`, `session_pin_runner`, `session_generation`, `session_invocation_id` |
 | 047 | `047_runner_job_absences` | P3 T10 Cycle 4a (decision D6, unstick 2026-11-25) | `runner_job_absences` (job_id, generation, runner_id, reported_at; PK job_id+generation); rebuilds `workspace_lease_supersessions` with `'reconnect_absent'` added to its `kind` CHECK (rows preserved; down drops only the new table) |
 | 048 | `048_transfer_session_direction` | P4 T12 Cycle 2 (unstick 2026-11-27) | rebuilds `transfer_sessions` with `'session'` added to its `direction` CHECK, keeping every 044 column and both indexes; down deletes `session` rows and restores the 044 CHECK. `validTransferScope` gains `case TransferSessionData` (job fence + exact live claim, no base, no bundle hash) |
-| 049 | `049_resource_identity` | P4 T1 (follow-up, §26) | forward migration for databases that already applied 045: `runner_jobs.resource_key` (`TEXT NOT NULL DEFAULT ''`; empty = the run claim `run:<run_id>`), `turn_intents.outcome` (`TEXT NOT NULL DEFAULT ''`), `resolution_resources.close_state` (`TEXT NOT NULL DEFAULT ''`, `''`/`'closing'`/`'closed'`), `resolution_resources.discarded_ref` (`TEXT NOT NULL DEFAULT ''`) and `resolution_resources.discard_reported` (`INTEGER NOT NULL DEFAULT 0`); down drops the five columns. 045 is never edited: an applied migration is never re-run |
+| 049 | `049_resource_identity` | P4 T1 Cycle 2b (§26) | forward migration for databases that already applied 045 and 044; 045 is never edited. Adds, each with a default so existing rows stay valid: `runner_jobs.resource_key` (TEXT, '' = `run:<run_id>`), `runner_copies.resource_key` (TEXT, '' = `run:<run_id>`), `turn_intents.outcome` (TEXT, ''), `turn_intents.recovered_generation` (INTEGER, 0), `resolution_resources.baseline_ref` (TEXT, ''), `resolution_resources.close_state` (TEXT, '' / 'closing' / 'closed'), `resolution_resources.discarded_ref` (TEXT, ''), `resolution_resources.discard_reported` (INTEGER, 0); down drops the eight columns |
 
 ## 2. Config (`domain/config/config.go`, loader keys in `adapter/config/loader.go`)
 
@@ -1026,8 +1026,10 @@ durable launch permits/guardian identities before child execution. P3 T13
 injects it into both subprocess harness command launch and local processes;
 P3 T10 recovery uses the same supervisor. Runner-side
 `adapter/runneragent/workspace/gate.go:ResourceGate` is shared by executor,
-restore/sync, cancel/fenced handling and janitor. A typed `stopped` acknowledgment
-is emitted only after the exact old process tree exits. A newer generation
+restore/sync, cancel/fenced handling and janitor. A cancelled job's terminal
+`result` is emitted only after the exact old process tree exits; it is the stop
+evidence (§26.3), and the typed `stopped` acknowledgment once planned here is
+superseded and not built. A newer generation
 cannot restore or launch on that local resource while stop is pending; stale
 delete cannot remove a newer copy. Stop failure keeps the gate closed.
 
@@ -1746,7 +1748,9 @@ Every workspace attempt has two identities:
   `RunID` of every transfer scope, status and events stay keyed to `R`;
 - the **storage identity** `S`: the resolution resource's ID when the step
   carries a resource descriptor of kind `resolution`, otherwise `R`. A
-  resolution's `S` never equals `R`.
+  resolution's `S` never equals `R`. A descriptor of the existing kind
+  `workspace` names the run's own workspace: its ID must be `R` and its key
+  `"run:<R>"`, so it behaves exactly like a step without a descriptor.
 
 Keyed by `S`: the resource claim `key(S)` (`"run:<R>"` when `S == R`,
 `"resolution:<S>"` otherwise), the workspace home row and its generation,
@@ -1783,8 +1787,8 @@ translated runner request on the runner) performs the descriptor check.
 (resolution turns are `AffinitySession`). Size and home lookups use `S`.
 
 **Transfer scopes.** Every job-scoped token carries `RunID = R` and the exact
-job fence; the issuer reads the job's persisted `resource_key` and requires
-`Resource.Key` to equal it, in both directions (a resolution job cannot use
+job fence. For `pull`, `push` and `session` tokens the issuer reads the job's
+persisted `resource_key` and requires `Resource.Key` to equal it, in both directions (a resolution job cannot use
 `"run:<R>"`, and a run job cannot use a resolution key), and
 `Active(Resource.Key)` to be the holder §26.2 names for that operation.
 
@@ -1792,8 +1796,8 @@ job fence; the issuer reads the job's persisted `resource_key` and requires
 |---|---|---|---|
 | `pull`, `push` | `key(S)` | non-zero, names `S` | staged and served under `S` |
 | `session` | `key(S)`, held as §26.2 says for the operation | empty | session bundle data; no base pin |
-| `bundle` | run scope, unchanged | empty | script bundles are never resource-scoped |
-| maintenance pull (no job fence) | `key(S)` held by the maintenance claim | names `S` | only P3 T12 drain/revoke paths; routed per §26.6 |
+| `bundle` | run scope, unchanged (the one exception to the `resource_key` rule) | empty | script bundles are never resource-scoped |
+| maintenance pull (no job fence) | `"run:<R>"` only | names `R` | never issued for a resolution home (§26.6) |
 
 `SessionJobDeps{Tokens; Blobs; Receipts PreparedWorkspaceReceipts; Claims
 ResourceLeaseStore; Resolutions ResolutionAdoptionState; TokenTTL}` is the
@@ -1809,6 +1813,7 @@ durable open/closed/replaced state (a missing state fails closed).
 | Restart recovery of an interrupted attempt (P3 T10) | server: `Supersede(old, proof, "recovery:<jobID>", builtin)` | after the old job is fenced and the proof holds | after restore, before re-entry |
 | Session move, including its import (P4 T8/T12) | server: `Claim(key(S), "session-move:<moveID>", builtin)`, recorded as the move's `NewResource` | move state `restoring` | by `CommitMove` in the commit transaction, or by the move's retry release |
 | First-turn recovery (P4 T10) | server: `Supersede(old, proof, "recovery:<intentID>", builtin)` | after the stop proof and the fence | before the step re-runs |
+| Applying a result to staging (P4 T11) | server: `Claim(key(S), "apply:<S>", builtin)` | before the open/current check | after `materialized_ref` is written |
 | Resolution close (P4 T11) | server: `Claim` or `Supersede(..., "close:<S>", builtin)` | `close_state = 'closing'` | after `close_state = 'closed'` |
 
 The move's reserved import job does not take a claim of its own: its session
@@ -1870,22 +1875,40 @@ durable state after a crash:
      recovered with the existing stale-holder proof (`StaleHolder`: holder
      boot ID differs from this boot and no `runner_jobs` row exists for the
      operation).
-2. **Fence** each job that still holds a slot.
-3. **Turn lease.** If the old lease is still held, recover it with the
-   proof-gated `RecoverTurnLease` (replay, holder `recovery:<intentID>`);
-   then release only the lease `PendingRecoveryRelease(intentID, key)`
-   returns, never a lease found by generation alone.
-4. **Workspace claim.** If `Active(key(S)).Job` is the old fence,
+   - a job still `queued` with no runner never started: it needs no stop
+     proof and no fence; the re-run reuses that row as it is.
+2. **Fence** each job that still holds a slot, and record the highest fenced
+   generation on the intent (`turn_intents.recovered_generation`, migration
+   049) in the same step.
+3. **Workspace claim first.** If `Active(key(S)).Job` is an old fence,
    `Supersede` it with the proven kind to holder `recovery:<intentID>`; if the
    holder is already `recovery:<intentID>`, continue; any other holder means
-   not ready. Then `Release` it.
-5. **Notice and re-run.** Publish `interactive.turn_restarted` for the run
-   (reason `server_restart`), then re-enter the node so `InteractiveExecutor`
-   reuses the pending intent's rendered prompt and nonce and takes fresh
-   claims (§26.2 step attempt); a resolution re-runs through P4 T11's bridge.
-   The run stays marked as under first-turn recovery until the re-run's job
-   is recorded in the ledger, so a later scan pass does not start a second
-   worker; a second pass that finds that job does nothing.
+   not ready. Then `Release` it. This comes before the lease step because
+   `RecoverTurnLease` refuses a replay while the old job's workspace claim is
+   still held.
+4. **Turn lease.** If the old lease is still held (expired or not), recover
+   it with the proof-gated `RecoverTurnLease` (replay, holder
+   `recovery:<intentID>`); then release only the lease
+   `PendingRecoveryRelease(intentID, key)` returns, whether or not it has
+   expired and whichever boot wrote it, never a lease found by generation
+   alone.
+5. **Re-run.** Re-enter the node so `InteractiveExecutor` reuses the pending
+   intent's rendered prompt and nonce and takes fresh claims (§26.2 step
+   attempt); a resolution re-runs through P4 T11's bridge. Right after the
+   re-run acquires its fresh turn lease and before it dispatches, it
+   publishes `interactive.turn_restarted` with reason `server_restart` and
+   that lease's generation (`PublishTurnRestarted` gains a reason argument).
+
+**Re-run identity.** `EnsureIntent` re-opens a failed or fenced job row of the
+same logical key by raising its generation. So a job of the intent's
+operation with generation greater than `recovered_generation` that is not
+failed or fenced is the re-run: a later pass, in this process or after
+another restart, that finds it does nothing for that intent, and the
+intent's ordinary later handling (commit, or a new first-turn recovery of
+that job) takes over. Until that job exists, the run is the coordinator's;
+the in-memory claim only stops two passes in one process from overlapping,
+and is dropped if the re-run fails before dispatch, so the next pass
+retries.
 
 **Startup barrier (durable).** Before any recovery path runs, the server
 knows which runs have a pending first-turn intent by querying `turn_intents`;
@@ -1908,7 +1931,23 @@ backoff, and the barrier stays in force because it is the durable query.
 
 A resolution's normal end applies its committed result to the parent staging
 area, records it as applied (`materialized_ref`), and then closes the
-resource. Columns: `state` (`open`/`closed`, the gate every reader checks),
+resource.
+
+**Baseline and results.** `PrepareResolution` records the initial checkpoint
+in `resolution_resources.baseline_ref`. A committed checkpoint of `S` is a
+turn result exactly when it differs from `baseline_ref`.
+
+**Applying a result to staging** (under the claim on `key(S)`, held by the
+applier as `apply:<S>`): check in SQL that the row is open and
+`materialized_ref` differs from the result (an attempt is replaced only after
+it is closed, so open means current); materialize the result into a
+sibling temporary directory and write the result ref into a marker file
+there; swap it into place with a rename (the old staging moves aside, then is
+removed); then set `materialized_ref` in SQL and release. A restart that
+finds staging's marker equal to the committed result but `materialized_ref`
+unset writes `materialized_ref`; one that finds a temporary or set-aside
+directory removes it and leaves staging as its marker says. The SQL rollback
+never has to undo a filesystem change. Columns: `state` (`open`/`closed`, the gate every reader checks),
 `close_state` (`''`/`closing`/`closed`, the close operation's progress),
 `discarded_ref`, `discard_reported`.
 
@@ -1923,12 +1962,14 @@ retryable error, and the startup and sweep scan retries every row in
 1. Take the claim (`Claim`, or `Supersede` with a proof when the holder is a
    fenced job or an earlier boot).
 2. In one transaction: set `state = 'closed'` and, if the latest committed
-   checkpoint of `S` is a turn result (not the initial baseline) and differs
-   from `materialized_ref`, set `discarded_ref` to it. Apply and replace take
-   the same row lock and re-check `state = 'open'` and the current attempt in
-   their own transaction, so apply, replace and close are serialised.
-3. Delete the server copy and send copy deletion for every runner copy of
-   `S`, authorised by `"resolution:<S>"` (§26.6).
+   checkpoint of `S` differs from `baseline_ref` and from
+   `materialized_ref`, set `discarded_ref` to it. Apply, replace and close
+   all hold the claim on `key(S)` while they act, so they are serialised;
+   each re-checks `state = 'open'` first.
+3. Delete the server copy, record a copy deletion for every runner copy of
+   `S` in the durable copy inventory under the held claim (§26.6; delivery
+   to an offline runner continues after close), and retire `S`'s home row so
+   drain and revocation no longer see it.
 4. Set `close_state = 'closed'` and release the claim.
 
 A row with `close_state = 'closing'` is resumed by the scan from the first
@@ -1954,25 +1995,49 @@ advance the merge index; a close error leaves those unchanged.
 
 ### 26.5 Session moves
 
-A session move claims `key(S)` as `session-move:<moveID>` when it restores, keeps that
-claim for the import, and releases it in `CommitMove` (§26.2). `ResumeMove`
-rebuilds `S` from `session_moves.resource_id` (empty means `R`), and the
-reserved import job's descriptor, parent and `resource_key` from the move row
-and the ledger, then resumes from the recorded state; a crash between
-restore, import and commit resumes at the recorded state with the same claim.
-A closed or replaced resolution is never imported or adopted.
+A session move claims `key(S)` as `session-move:<moveID>` when it restores,
+keeps that claim for the import, and releases it in `CommitMove` (§26.2), or
+in one of the mover's failure paths (`releaseForRetry`, a failed move, a gone
+target). Every release clears `NewResource` in the same durable write.
+
+**Workspace for the target.** The move does not push `S` to the target.
+Restore under the move claim rewrites the server copy of `S` to its
+committed checkpoint and marks the target's home of `S` dirty, exactly as a
+run move does today; the import job moves only the session bundle (a
+`session` token). The next turn on the target is an ordinary step attempt:
+it claims `key(S)` itself (after `CommitMove` released the move claim) and
+pulls `S` under its own job claim.
+
+**Earlier-boot move claims.** A move that resumes after a restart and finds
+its own `NewResource` held by a previous boot takes it over with
+`SupersedeServerRestart` to the same holder, records the new fence as
+`NewResource` before it issues any token, and requeues the import job: a
+token issued against the old fence no longer validates.
+
+`ResumeMove` rebuilds `S` from `session_moves.resource_id` (empty means `R`),
+the reserved import job's descriptor, parent and `resource_key` from the move
+row and the ledger, and resumes from the recorded state. A closed or
+replaced resolution is never imported or adopted.
 
 ### 26.6 Resolution homes outside the step path
 
-Copy deletion carries the claim key: `DeleteCopyPayload` and
-`runnerproto.DeleteCopy` gain `ResourceKey` (empty means `"run:<RunID>"`,
-for older frames), and the runner's copy store and janitor key copies by
-storage ID and refuse a delete whose key does not match the copy. A close
-already holds `close:<S>`, so its copy deletion uses that claim and never
-acquires one. Tombstones that are retried on reconnect keep their
-`ResourceKey`.
+Copy deletion carries the claim key: `runner_copies.resource_key`
+(migration 049, '' = `"run:<run_id>"`) records each copy's key when the
+inventory row is written, from the job's `resource_key`; `DeleteCopyPayload`
+and `runnerproto.DeleteCopy` gain `ResourceKey` (empty means
+`"run:<RunID>"`, for older frames), and the runner's copy store and janitor
+key copies by storage ID and refuse a delete whose key does not match the
+copy. A close already holds `close:<S>` and passes that exact fence to the
+copy keeper, which never acquires a claim for it; the keeper writes the
+owed deletion durably in the inventory before the close continues, so a
+runner that is offline receives it on reconnect, with its `ResourceKey`.
 
 Drain, revocation and maintenance pulls (P3 T12) enumerate homes. A home
-whose row belongs to a resolution is not moved by them: drain and revocation
-hand it to the session mover (P4 T8), which moves it under §26.5; maintenance
-pulls skip it. They never pass a resolution home to `runKey`.
+whose ID is a resolution resource (looked up in the registry) is not moved
+by them: drain hands it to the session mover with reason `drain`, and
+revocation with reason `runner_lost` (a revoked runner is treated as lost;
+the mover's eligibility and proof are those of a lost runner, with
+`SupersedeRevoked` as the proof kind), so no new move reason is added.
+Maintenance pulls skip it. A closed resolution's home row is retired by the
+close (§26.4), so it never keeps a runner draining. These paths never pass a
+resolution home to `runKey`.

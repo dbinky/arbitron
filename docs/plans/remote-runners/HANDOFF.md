@@ -98,16 +98,15 @@ pass edits the plans (docs only), then implement resumes.
 The Phase 4 plans were corrected to match the answered Phase 4 gaps:
 
 - **First turns after a restart** are stopped and re-run, never adopted live. The
-  server proves the old first turn stopped, releases its ownership (the turn
-  lease and the workspace claim the fenced job still holds), and re-runs the step
-  with the same rendered prompt and nonce. A release that fails keeps the intent
-  pending so the next pass retries; a retry releases only the exact recovered
-  lease marker, never a legitimate executor's lease at the next generation.
-  Pending first-turn runs are registered as claimed before recovery starts, so
-  generic crash recovery cannot touch them while recovery defers. Resolution
-  first turns follow the same rule. A first-turn intent left open by a failed
-  run is closed with an outcome recorded on the intent row, so a retry is not
-  blocked. Later turns keep the adopt-or-stop-and-resend rule.
+  server proves the old first turn stopped (for a remote runner, its terminal
+  result after a cancel), releases its workspace claim and then its turn
+  lease, and re-runs the step with the same rendered prompt and nonce, with a
+  visible restart notice. A durable query on pending first-turn intents keeps
+  hub reconnects, generic crash recovery and pool recovery off those runs
+  from the first connection, whether or not the startup scan has run. A
+  first-turn intent that can never resume is closed with a recorded outcome.
+  Resolution first turns follow the same rule. Later turns keep the
+  adopt-or-stop-and-resend rule.
 - **Workspace attempts** for a step carrying a resource (a merge resolution) key
   their claim, workspace home and generation, checkpoint storage and transfer
   token to that resource; otherwise they key to the run as before. The job key
@@ -129,7 +128,11 @@ existed only as unchecked plan text (P4 T10 Cycles 4 and 6, for example
 `AdoptedTurns`), which is now marked superseded, and the engine has no
 `ResumeFirstTurn` yet. Each affected plan gains an unchecked,
 requirement-level section with named failing tests; the implementing run
-writes the code under TDD. This adds implementation work:
+writes the code under TDD. This adds implementation work, in this order:
+migration 049 (P4 T1 Cycle 2b) and the registry producers (P4 T11 Cycle 8
+R0) first; then P4 T2/T3 and P3 T5–T9 (P3 T7 includes the move-import
+lookup P4 T8 needs); then P3 T10–T14 and P4 T8; then P4 T10–T12; P4 T13 last.
+
 
 | Plan | New unchecked section |
 |---|---|
@@ -141,6 +144,8 @@ writes the code under TDD. This adds implementation work:
 | P3 T10 | Resource-keyed recovery and the first-turn barrier |
 | P3 T11 | Resource-keyed copy deletion |
 | P3 T12 | Resolution homes in drain, revocation and maintenance |
+| P3 T13 | Stop evidence is the terminal result |
+| P3 T14 | Resolution homes in runner detail |
 | P4 T1 | Cycle 2b, migration 049 |
 | P4 T2 | Cycle 2b follow-up, recovered-release marker |
 | P4 T3 | Closed-intent outcome follow-up |
