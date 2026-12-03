@@ -47,12 +47,16 @@
 #   done_steps  how many steps are done, over all tasks (a pass that ticks
 #               nothing leaves it unchanged; null when edited)
 #   delta       with --since: {since, task, newly_done, newly_done_in_task,
-#               newly_done_elsewhere, reopened, in_order, plan_blob_changed,
-#               other_files_changed}; in_order: the task's newly ticked steps
+#               newly_done_elsewhere, reopened, in_order,
+#               box_edits_outside_task, plan_blob_changed,
+#               other_files_changed}; box_edits_outside_task: every box
+#               edit that is not open to done in the task ([x] to [X]
+#               anywhere included); in_order: the task's newly ticked steps
 #               are its first open steps at <since>, in order (no skipping
 #               ahead); plan_blob_changed: any byte of the plan changed (even
 #               [x] to [X]); other_files_changed: paths changed since <since>
-#               besides the plan. in_task, elsewhere and in_order are null
+#               besides the plan. in_task, elsewhere, in_order and
+#               box_edits_outside_task are null
 #               without --task; delta is null without --since or when edited
 #   complete    true when every step of every task is done
 #   detail      for edited: {line, approved, head, reason}: the first
@@ -150,7 +154,7 @@ read_plan_at "$ARB_HEAD" "$TMP/head.md" HEAD
 # One pass over both files, line by line. The approved copy decides which
 # lines are steps (front matter skipped, tasks as slice-check.sh reads them).
 # Output: E,line,approved,head,reason (split by \001) for the first
-# difference, or T<tab>line<tab>title and D/O<tab>task-line<tab>step-line rows.
+# difference, or T<tab>line<tab>title and D/O<tab>task-line<tab>step-line<tab>box rows.
 # analyze <blob> <rows>
 analyze() {
 # shellcheck disable=SC2016
@@ -195,9 +199,9 @@ awk '
       bb = box_of(b[i])
       if (bb == "\001" || (lead_of(a[i]) "") != (lead_of(b[i]) "") || (rest_of(a[i]) "") != (rest_of(b[i]) ""))
         edited(i, a[i], b[i], "only the box of a step may change")
-      if (ab == "n/a") { if (bb != "n/a") edited(i, a[i], b[i], "an approved n/a step stays n/a"); rows[++nr] = "D\t" cur "\t" i; continue }
-      if (bb == " ") rows[++nr] = "O\t" cur "\t" i
-      else if (bb == "x" || bb == "X") rows[++nr] = "D\t" cur "\t" i
+      if (ab == "n/a") { if (bb != "n/a") edited(i, a[i], b[i], "an approved n/a step stays n/a"); rows[++nr] = "D\t" cur "\t" i "\t" bb; continue }
+      if (bb == " ") rows[++nr] = "O\t" cur "\t" i "\t" bb
+      else if (bb == "x" || bb == "X") rows[++nr] = "D\t" cur "\t" i "\t" bb
       else if (bb == "n/a") edited(i, a[i], b[i], "a step cannot be skipped as n/a; tick it [x] when it does not apply")
       else edited(i, a[i], b[i], "not a step box")
     }
@@ -252,7 +256,7 @@ fi
 
 jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg task "$TASK" \
   --rawfile sincerows "$TMP/since.tsv" --arg hoid "$HEAD_OID" --arg soid "$SINCE_OID" --argjson other "$OTHER" '
-  def steps($r): [$r[] | select(.[0] == "D" or .[0] == "O") | {task: (.[1] | tonumber), line: (.[2] | tonumber), done: (.[0] == "D")}];
+  def steps($r): [$r[] | select(.[0] == "D" or .[0] == "O") | {task: (.[1] | tonumber), line: (.[2] | tonumber), done: (.[0] == "D"), box: .[3]}];
   [split("\n")[] | select(length > 0) | split("\t")] as $rows
   | [$rows[] | select(.[0] == "T")] as $ts
   | [range(0; $ts | length) as $i | $ts[$i] as $t
@@ -266,9 +270,9 @@ jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg t
      remaining: ($open | length),
      done_steps: ([$tasks[].done] | add // 0),
      delta: (if $since == "" then null else
-       ([$sincerows | split("\n")[] | select(length > 0) | split("\t")] | steps(.) | map({key: (.line | tostring), value: .done}) | from_entries) as $before
+       ([$sincerows | split("\n")[] | select(length > 0) | split("\t")] | steps(.) | map({key: (.line | tostring), value: .}) | from_entries) as $before
        | ([$tasks[] | {key: (.line | tostring), value: .index}] | from_entries) as $idx
-       | [steps($rows)[] | . + {was: $before[.line | tostring], index: $idx[.task | tostring]}] as $st
+       | [steps($rows)[] | . + {was: $before[.line | tostring].done, was_box: $before[.line | tostring].box, index: $idx[.task | tostring]}] as $st
        | {since: $since, task: (if $task == "" then null else ($task | tonumber) end),
           newly_done: ([$st[] | select(.done and (.was | not))] | length),
           newly_done_in_task: (if $task == "" then null else ([$st[] | select(.done and (.was | not) and .index == ($task | tonumber))] | length) end),
@@ -278,6 +282,9 @@ jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg t
             ([$st[] | select(.index == ($task | tonumber) and (.was | not))] | sort_by(.line)) as $open
             | ([$open[] | select(.done)] | length) as $k
             | ([$open[:$k][] | .done] | all) end),
+          box_edits_outside_task: (if $task == "" then null else
+            [$st[] | select(.box != .was_box)
+                   | select((.index == ($task | tonumber) and .was_box == " " and .done) | not)] | length end),
           plan_blob_changed: ($hoid != $soid),
           other_files_changed: $other}
        end),

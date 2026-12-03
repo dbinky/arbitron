@@ -386,6 +386,21 @@ since() { run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice -
   [ "$(j '.delta | "\(.newly_done_in_task) \(.in_order)"')" = "1 false" ]
 }
 
+@test "delta: box_edits_outside_task counts a case flip in another task, not the task's own ticks" {
+  tick "Write the failing test"
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  sed -i 's/^- \[ \] Wire the registry at the root$/- [x] Wire the registry at the root/' "$PLAN"
+  git -C "$WORK" commit -q -am other
+  since "$acc" 2
+  [ "$(j '.delta | "\(.newly_done_in_task) \(.box_edits_outside_task)"')" = "1 0" ]
+  sed -i 's/^- \[x\] Write the failing test$/- [X] Write the failing test/' "$PLAN"
+  git -C "$WORK" commit -q -am flip
+  since "$acc" 2
+  [ "$(j '.delta | "\(.newly_done_in_task) \(.reopened) \(.newly_done_elsewhere) \(.box_edits_outside_task)"')" = "1 0 0 1" ]
+  since "$acc"
+  [ "$(j .delta.box_edits_outside_task)" = null ]
+}
+
 @test "delta: [x] to [X] changes the plan blob but no count" {
   tick "Write the failing test"
   local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
