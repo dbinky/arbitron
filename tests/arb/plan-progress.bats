@@ -421,6 +421,12 @@ EOF
   [ "$status" -eq 1 ]
 }
 
+@test "a work_dir holding a percent sign is refused (file:// URLs are percent-decoded)" {
+  progress '.init.work_dir += "%2e"'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"holds a '%'"* ]]
+}
+
 @test "init output missing is refused" {
   progress 'del(.init)'
   [ "$status" -eq 1 ]

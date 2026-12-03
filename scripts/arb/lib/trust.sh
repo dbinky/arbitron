@@ -97,6 +97,9 @@ arb_load_init() {
   INIT_REPO="$(printf '%s' "$_io" | jq -r '.repo_url // "" | tostring')"
   case "$INIT_WORK" in /?*) ;; *) ARB_ERR="init work_dir is not an absolute path"; return 1 ;; esac
   case "$INIT_WS" in /?*) ;; *) ARB_ERR="init workspace is not an absolute path"; return 1 ;; esac
+  # arb_sync fetches file://$INIT_WORK (the pack protocol, never local-clone
+  # shortcuts); git percent-decodes that URL, so a "%" could name another repo.
+  case "$INIT_WORK$INIT_WS" in *%*) ARB_ERR="init work_dir or workspace holds a '%'"; return 1 ;; esac
   INIT_WS="${INIT_WS%/}"
   case "$INIT_WORK/" in "$INIT_WS"/?*) ;; *) ARB_ERR="init work_dir is not inside the workspace"; return 1 ;; esac
   printf '%s\n' "$INIT_BASE" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' || { ARB_ERR="init base_sha is not a full commit id"; return 1; }
