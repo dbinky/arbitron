@@ -243,12 +243,25 @@ in_scope() {
   return 1
 }
 
+# file_in_scope <file>: the tamper gate's own test for a changed file: under a
+# "dir/" entry by prefix, or equal to (or under) an entry without a slash.
+file_in_scope() {
+  while IFS= read -r s; do
+    s="${s#./}"
+    case "$s" in
+      */) case "$1" in "$s"?*) return 0 ;; esac ;;
+      *) [ "$1" = "$s" ] && return 0; case "$1" in "$s"/*) return 0 ;; esac ;;
+    esac
+  done < "$TMP/scope"
+  return 1
+}
+
 # A plan kept in the work tree is ticked there by the doers (plan-progress.sh),
 # so its own path must be in scope: otherwise every tick is an out-of-scope
 # change and the tamper gate voids the pass.
 case "$PLAN" in
   "$INIT_WORK"/?*)
-    if [ -s "$TMP/scope" ] && ! in_scope "${PLAN#"$INIT_WORK"/}"; then
+    if [ -s "$TMP/scope" ] && ! file_in_scope "${PLAN#"$INIT_WORK"/}"; then
       viol 2 "the plan is in the work tree but outside scope_paths; add ${PLAN#"$INIT_WORK"/} to scope_paths"
     fi ;;
 esac

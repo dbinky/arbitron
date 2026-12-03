@@ -432,6 +432,16 @@ NOTE: a non-blocking observation'
   cp "$T/plan.md" "$W/docs/slices/S02.md"
   check ".plan_file = \"$W/docs/slices/S02.md\""
   [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths; add"* ]]
+  # As the tamper gate matches: a directory entry covers it, a file-with-slash entry does not.
+  for sc in 'docs/slices/' 'docs' 'docs/slices/S02.md/'; do
+    write_plan "$(printf '%s\n' "$GOOD_FM" | sed "s|^scope_paths: \[\(.*\)\]\$|scope_paths: [\1, $sc]|")"
+    cp "$T/plan.md" "$W/docs/slices/S02.md"
+    check ".plan_file = \"$W/docs/slices/S02.md\""
+    case "$sc" in
+      */S02.md/) [[ "$(j '[.violations[].detail] | join(";")')" == *"outside scope_paths; add"* ]] ;;
+      *) [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths; add"* ]] ;;
+    esac
+  done
 }
 
 @test "missing or unreadable plan_file exits 2" {
