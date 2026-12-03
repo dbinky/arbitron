@@ -37,6 +37,8 @@
 #   tasks       [{index, title, line, done, total}]   (verdict ok only)
 #   next_task   {index, title} of the first task with an open step, or null
 #   remaining   how many tasks still have an open step
+#   done_steps  how many steps are done, over all tasks (a pass that ticks
+#               nothing leaves it unchanged; null when edited)
 #   complete    true when every step of every task is done
 #   detail      for edited: {line, approved, head, reason}: the first
 #               differing line (texts cut to 300 characters), or line null
@@ -176,7 +178,7 @@ edited_out() { # <line|null> <approved> <head> <reason>
   jq -n -c --arg head_sha "$ARB_HEAD" --arg rel "$REL" --argjson line "$1" \
     --arg a "$2" --arg b "$3" --arg why "$4" '
     {verdict: "edited", head_sha: $head_sha, plan_file: $rel,
-     tasks: [], next_task: null, remaining: null, complete: false,
+     tasks: [], next_task: null, remaining: null, done_steps: null, complete: false,
      detail: {line: $line, approved: $a, head: $b, reason: $why}}'
   exit 0
 }
@@ -202,5 +204,6 @@ jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" '
   | {verdict: "ok", head_sha: $head, plan_file: $rel, tasks: $tasks,
      next_task: (if ($open | length) > 0 then {index: $open[0].index, title: $open[0].title} else null end),
      remaining: ($open | length),
+     done_steps: ([$tasks[].done] | add // 0),
      complete: (($tasks | length) > 0 and ($open | length) == 0),
      detail: null}' "$TMP/rows.tsv"

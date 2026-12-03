@@ -80,6 +80,7 @@ tick() {
   [ "$(j .next_task.index)" = 1 ]
   [ "$(j .next_task.title)" = "Task 1: registry type" ]
   [ "$(j .remaining)" = 2 ]
+  [ "$(j .done_steps)" = 1 ]
   [ "$(j .complete)" = false ]
   [ "$(j .head_sha)" = "$(git -C "$WORK" rev-parse HEAD)" ]
 }
@@ -95,6 +96,7 @@ tick() {
   [ "$(j .verdict)" = ok ]
   [ "$(j .next_task)" = null ]
   [ "$(j .remaining)" = 0 ]
+  [ "$(j .done_steps)" = 4 ]
   [ "$(j .complete)" = true ]
 }
 
@@ -157,6 +159,7 @@ EOF
   [ "$(j .verdict)" = edited ]
   [ "$(j .complete)" = false ]
   [ "$(j .next_task)" = null ]
+  [ "$(j .done_steps)" = null ]
   [ "$(j .detail.approved)" = "- [ ] Make it pass" ]
   [ "$(j .detail.head)" = "- [x] Make it pass quickly" ]
   [ "$(j .detail.reason)" = "only the box of a step may change" ]
