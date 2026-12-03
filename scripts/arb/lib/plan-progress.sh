@@ -69,8 +69,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
     --slice-key) [ $# -ge 2 ] || die "--slice-key needs a key"; SLICE_KEY="$2"; shift ;;
-    --since) [ $# -ge 2 ] || die "--since needs a commit"; SINCE="$2"; shift ;;
-    --task) [ $# -ge 2 ] || die "--task needs a task index"; TASK="$2"; shift ;;
+    --since) [ $# -ge 2 ] && [ -n "$2" ] || die "--since needs a commit (an empty value is never read as omitted)"; SINCE="$2"; shift ;;
+    --task) [ $# -ge 2 ] && [ -n "$2" ] || die "--task needs a task index (an empty value is never read as omitted)"; TASK="$2"; shift ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -78,7 +78,9 @@ done
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 [ -n "$SLICE_KEY" ] || die "--slice-key not given"
 if [ -n "$SINCE" ]; then
-  printf '%s\n' "$SINCE" | grep -qxE '[0-9a-f]{40}([0-9a-f]{24})?' || die "--since must be a full commit id"
+  # A whole-value check: a line-oriented grep would pass one good line of many.
+  case "$SINCE" in *[!0-9a-f]*) die "--since must be a full commit id" ;; esac
+  [ "${#SINCE}" -eq 40 ] || [ "${#SINCE}" -eq 64 ] || die "--since must be a full commit id"
 fi
 case "$TASK" in '') ;; *[!0-9]*|0*) die "--task must be a task index (1, 2, ...)" ;; esac
 [ -z "$TASK" ] || [ -n "$SINCE" ] || die "--task needs --since"

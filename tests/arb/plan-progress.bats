@@ -361,6 +361,15 @@ since() { run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice -
   [[ "$stderr" == *"not the approved plan"* ]]
 }
 
+@test "empty --since or --task values are bad input, never read as omitted" {
+  run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --since ''
+  [ "$status" -eq 2 ]
+  run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --since "$(git -C "$WORK" rev-parse HEAD)" --task ''
+  [ "$status" -eq 2 ]
+  run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --since "$(printf 'x\n%s' "$(git -C "$WORK" rev-parse HEAD)")"
+  [ "$status" -eq 2 ]
+}
+
 @test "--since and --task are validated" {
   since nothex 1
   [ "$status" -eq 2 ]
