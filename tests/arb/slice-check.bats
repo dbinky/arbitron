@@ -346,6 +346,104 @@ NOTE: a non-blocking observation'
   [[ "$(rules)" == *format* ]]
 }
 
+@test "a plan over 2 MiB is never approved" {
+  write_plan "$GOOD_FM"
+  head -c 2097152 /dev/zero | tr '\000' 'a' >> "$T/plan.md"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "format") | .detail] | join(";")')" == *"over 2 MiB"* ]]
+}
+
+@test "a plan holding a NUL byte is never approved" {
+  write_plan "$GOOD_FM"
+  printf 'prose\000more\n' >> "$T/plan.md"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "format") | .detail] | join(";")')" == *"NUL"* ]]
+}
+
+@test "a long task heading with no step is a structured reject, not an argument-size crash" {
+  BODY="$(printf '## Task %s\n\nprose only\n' "$(head -c 200000 /dev/zero | tr '\000' 'h')")" write_plan "$GOOD_FM"
+  check
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ]
+  [ "$(j '[.violations[] | select(.rule == "4") | .detail | length] | max')" -le 500 ]
+}
+
+@test "a plan_file with a dot, dot-dot or empty component exits 2" {
+  write_plan "$GOOD_FM"
+  check ".plan_file = \"$T/./plan.md\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T//plan.md\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T/plans/../plan.md\""
+  [ "$status" -eq 2 ]
+}
+
+@test "the same bytes at a second path are rejected and leave the first record alone" {
+  write_plan "$GOOD_FM"
+  check
+  local h; h="$(j .plan_sha256)"
+  local rec="$T/trusted/evidence/run-0001/plan/$h.json"
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan.md" ]
+  cp "$T/plan.md" "$T/plan2.md"
+  check ".plan_file = \"$T/plan2.md\""
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[].detail] | join(";")')" == *"already recorded"* ]]
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan.md" ]
+  [ "$(jq -r .verdict "$rec")" = pass ]
+  # The first path itself still checks clean.
+  check
+  [ "$(j .verdict)" = pass ]
+}
+
+@test "a rejected plan reserves no path: the same bytes may pass at another" {
+  write_plan "$GOOD_FM"
+  check
+  local h; h="$(j .plan_sha256)"
+  local rec="$T/trusted/evidence/run-0001/plan/$h.json"
+  jq '.verdict = "reject"' "$rec" > "$rec.new" && mv "$rec.new" "$rec"
+  cp "$T/plan.md" "$T/plan2.md"
+  check ".plan_file = \"$T/plan2.md\""
+  [ "$(j .verdict)" = pass ]
+  [ "$(jq -r .plan_file "$rec")" = "$T/plan2.md" ]
+}
+
+@test "a plan_file with a control character exits 2 before any shell use" {
+  write_plan "$GOOD_FM"
+  check ".plan_file = \"$T/plan.md\\n\""
+  [ "$status" -eq 2 ]
+  check ".plan_file = \"$T/plan.md\\u0000\""
+  [ "$status" -eq 2 ]
+  cp "$T/plan.md" "$T/pl	an.md"
+  check ".plan_file = \"$T/pl\\tan.md\""
+  [ "$status" -eq 2 ]
+}
+
+@test "a plan in the work tree must be inside its own scope_paths" {
+  mkdir -p "$W/docs/slices"
+  write_plan "$GOOD_FM"
+  cp "$T/plan.md" "$W/docs/slices/S02.md"
+  check ".plan_file = \"$W/docs/slices/S02.md\""
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "2") | .detail] | join(";")')" == *"outside scope_paths"* ]]
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: \[\(.*\)\]$|scope_paths: [\1, docs/slices/S02.md]|')"
+  grep -q 'docs/slices/S02.md' "$T/plan.md"
+  cp "$T/plan.md" "$W/docs/slices/S02.md"
+  check ".plan_file = \"$W/docs/slices/S02.md\""
+  [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths; add"* ]]
+  # As the tamper gate matches: a directory entry covers it, a file-with-slash entry does not.
+  for sc in 'docs/slices/' 'docs' 'docs/slices/S02.md/'; do
+    write_plan "$(printf '%s\n' "$GOOD_FM" | sed "s|^scope_paths: \[\(.*\)\]\$|scope_paths: [\1, $sc]|")"
+    cp "$T/plan.md" "$W/docs/slices/S02.md"
+    check ".plan_file = \"$W/docs/slices/S02.md\""
+    case "$sc" in
+      */S02.md/) [[ "$(j '[.violations[].detail] | join(";")')" == *"outside scope_paths; add"* ]] ;;
+      *) [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths; add"* ]] ;;
+    esac
+  done
+}
+
 @test "missing or unreadable plan_file exits 2" {
   run_lib slice-check.sh '{}'
   [ "$status" -eq 2 ]

@@ -80,3 +80,16 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
 14. **Non-slice runs cannot pass.** The tamper gate needs an approved plan,
     and wiring is never skippable at finalize. This fails closed. An ARB flow
     without slices would need its own contract.
+
+15. **Slice-check is not built for hostile plans.** A front-matter value of
+    over about 128 KiB (a slice id, a dependency name) reaches a command
+    argument and aborts the check (E2BIG). It fails closed: the node errors and
+    nothing is approved. Plans are written by the designer or the owner, not by
+    a doer, and a doer's later edits to the plan are judged by `plan-progress.sh`
+    against the approved copy.
+16. **A plan record is keyed by content within one run.** Two concurrent checks
+    of the same bytes at two paths could both pass before either record is
+    written. A run's nodes execute one at a time and no ARB workflow uses
+    `parallel_group`, so this cannot happen today; a workflow that runs
+    slice-check in parallel must lock first.
+

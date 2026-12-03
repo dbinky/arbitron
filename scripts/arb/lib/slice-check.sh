@@ -63,7 +63,8 @@
 #     task ("- [ ]"/"- [x]" under a "## Task" heading; prose, headings and
 #     steps outside a task do not count); exactly one
 #     entry_point, produced by this slice or a dependency or defined on base.
-#   2 small: at most max_tasks tasks; scope_paths present; at most one R3
+#   2 small: at most max_tasks tasks; scope_paths present (and, for a plan
+#     kept in the work tree, covering the plan's own path); at most one R3
 #     area among everything the scope MAY reach (risk.sh scope mode: broad
 #     prefixes are expanded, and files already under them on base count).
 #   3 producers first: every consumed name is in produces, in the produces of
@@ -73,6 +74,8 @@
 #     a slice may not depend on itself.
 #   4 real steps: at least one task, every task has at least one "- [ ]" or
 #     "- [x]" step, and no malformed checkbox ("- [N/A]", "- [-]", ...).
+#   format: front matter present and closed, a slice id, at most 2 MiB, no
+#     NUL byte.
 #   5 gaps halt: a line that starts (after spaces and an optional "-"/"*"
 #     bullet) with "GAP:" or "DECISION:" halts this slice. "NOTE:" never does.
 # shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
@@ -98,6 +101,10 @@ IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
 get() { printf '%s' "$IN" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
 
+# Validated as the JSON value first: shell extraction would strip a trailing
+# newline or drop a NUL, and plan-progress.sh refuses any control character.
+printf '%s' "$IN" | jq -e '(.plan_file // "") | type == "string" and (explode | all(. >= 32 and . != 127))' >/dev/null 2>&1 ||
+  die "plan_file must be a string without control characters"
 PLAN="$(get plan_file)"
 PLANS_DIR="$(get plans_dir)"
 MAX_TASKS="$(get max_tasks)"
@@ -106,6 +113,9 @@ case "$MAX_TASKS" in ''|*[!0-9]*) die "max_tasks must be a non-negative integer"
 
 [ -n "$PLAN" ] || die "plan_file not set"
 case "$PLAN" in /*) ;; *) die "plan_file must be absolute: $PLAN" ;; esac
+# Recorded verbatim and later matched against the work tree by plan-progress.sh:
+# one spelling per file, so no "." or ".." component and no empty one.
+case "$PLAN/" in */./*|*/../*|*//*) die "plan_file must be a normalised path: $PLAN" ;; esac
 [ -f "$PLAN" ] && [ -r "$PLAN" ] || die "plan_file not readable: $PLAN"
 if [ -n "$PLANS_DIR" ]; then
   case "$PLANS_DIR" in /*) ;; *) die "plans_dir must be absolute" ;; esac
@@ -189,7 +199,26 @@ awk -v off="$END_LINE" '
 grep -nE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$TMP/plan.md" > "$TMP/halts.txt" || true
 
 : > "$TMP/viol.ndjson"
-viol() { jq -nc --arg r "$1" --arg d "$2" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
+# A detail is cut to 500 bytes by the printf builtin before it becomes a jq
+# argument: a long heading must never exceed the argument size limit (E2BIG).
+viol() { _vd="$(printf '%.500s' "$2")"; jq -nc --arg r "$1" --arg d "$_vd" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
+
+# The byte policy plan-progress.sh enforces on every later read: a plan over
+# 2 MiB, or one holding a NUL, is never approved.
+[ "$(wc -c < "$TMP/plan.md")" -le 2097152 ] || viol format "the plan is over 2 MiB"
+[ "$(tr -d '\000' < "$TMP/plan.md" | wc -c)" -eq "$(wc -c < "$TMP/plan.md")" ] ||
+  viol format "the plan holds a NUL byte"
+
+# A record is keyed by content: the same bytes approved at a second path in
+# this run would rebind the first slice's record to the second file.
+_prev="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA.json"
+CONFLICT=""
+# Only an approval reserves a path: a reject or halt at one path never
+# blocks the same bytes at another.
+if [ -f "$_prev" ] && jq -e --arg p "$PLAN" '.verdict == "pass" and .plan_file != $p' "$_prev" >/dev/null 2>&1; then
+  CONFLICT=1
+  viol format "the same plan bytes are already recorded in this run for another plan_file; make each slice plan distinct"
+fi
 
 ERR="$(jq -r '._error' "$TMP/fm.json")"
 case "$ERR" in
@@ -213,6 +242,29 @@ in_scope() {
   done < "$TMP/scope"
   return 1
 }
+
+# file_in_scope <file>: the tamper gate's own test for a changed file: under a
+# "dir/" entry by prefix, or equal to (or under) an entry without a slash.
+file_in_scope() {
+  while IFS= read -r s; do
+    s="${s#./}"
+    case "$s" in
+      */) case "$1" in "$s"?*) return 0 ;; esac ;;
+      *) [ "$1" = "$s" ] && return 0; case "$1" in "$s"/*) return 0 ;; esac ;;
+    esac
+  done < "$TMP/scope"
+  return 1
+}
+
+# A plan kept in the work tree is ticked there by the doers (plan-progress.sh),
+# so its own path must be in scope: otherwise every tick is an out-of-scope
+# change and the tamper gate voids the pass.
+case "$PLAN" in
+  "$INIT_WORK"/?*)
+    if [ -s "$TMP/scope" ] && ! file_in_scope "${PLAN#"$INIT_WORK"/}"; then
+      viol 2 "the plan is in the work tree but outside scope_paths; add ${PLAN#"$INIT_WORK"/} to scope_paths"
+    fi ;;
+esac
 
 # Rule 1: root tests, each <package dir>:<TestName>, named whole in a real
 # step (not prose, not a heading), its package inside scope_paths.
@@ -425,6 +477,8 @@ else
   cp "$TMP/plan.md" "$PREC/$PLAN_SHA.md.tmp.$$" && mv -f "$PREC/$PLAN_SHA.md.tmp.$$" "$PREC/$PLAN_SHA.md" ||
     fail "cannot record the plan copy"
 fi
+# A conflicting plan (above) leaves the other slice's record untouched.
+[ -z "$CONFLICT" ] || { cat "$TMP/out.json"; exit 0; }
 jq --arg run "$INIT_RUN" --arg b "$BASE_SHA" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '. + {run_id: $run, base_sha: $b, recorded_at: $at}' "$TMP/out.json" > "$PREC/$PLAN_SHA.json.tmp.$$" &&
   mv -f "$PREC/$PLAN_SHA.json.tmp.$$" "$PREC/$PLAN_SHA.json" || fail "cannot record the verdict"

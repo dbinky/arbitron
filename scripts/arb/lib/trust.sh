@@ -97,6 +97,9 @@ arb_load_init() {
   INIT_REPO="$(printf '%s' "$_io" | jq -r '.repo_url // "" | tostring')"
   case "$INIT_WORK" in /?*) ;; *) ARB_ERR="init work_dir is not an absolute path"; return 1 ;; esac
   case "$INIT_WS" in /?*) ;; *) ARB_ERR="init workspace is not an absolute path"; return 1 ;; esac
+  # arb_sync fetches file://$INIT_WORK (the pack protocol, never local-clone
+  # shortcuts); git percent-decodes that URL, so a "%" could name another repo.
+  case "$INIT_WORK$INIT_WS" in *%*) ARB_ERR="init work_dir or workspace holds a '%'"; return 1 ;; esac
   INIT_WS="${INIT_WS%/}"
   case "$INIT_WORK/" in "$INIT_WS"/?*) ;; *) ARB_ERR="init work_dir is not inside the workspace"; return 1 ;; esac
   printf '%s\n' "$INIT_BASE" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' || { ARB_ERR="init base_sha is not a full commit id"; return 1; }
@@ -201,8 +204,12 @@ arb_sha256() {
 # hash to its name. Copies both into <dir>/plan.md and <dir>/plan.json and
 # sets PLAN_SHA. Returns 1 with ARB_ERR set otherwise.
 arb_load_plan() {
-  PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" then (.plan_sha256 // "") else "" end | tostring' 2>/dev/null || true)"
-  printf '%s\n' "$PLAN_SHA" | grep -qE '^[0-9a-f]{64}$' || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
+  # Validated in jq, as the JSON value: shell extraction would strip a
+  # trailing newline and drop a NUL before any check saw them.
+  PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" and (.plan_sha256 | type) == "string"
+      and (.plan_sha256 | test("^[0-9a-f]{64}$") and (explode | length) == 64)
+    then .plan_sha256 else "" end' 2>/dev/null || true)"
+  [ "${#PLAN_SHA}" -eq 64 ] || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
   _pr="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA"
   [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }
   cp "$_pr.md" "$2/plan.md" && cp "$_pr.json" "$2/plan.json" || { ARB_ERR="cannot read the plan record $PLAN_SHA"; return 1; }
