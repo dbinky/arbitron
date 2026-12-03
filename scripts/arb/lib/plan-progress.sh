@@ -13,6 +13,13 @@
 # (the work tree's HEAD fetched into it), never from the work tree. Uncommitted
 # edits are not seen: a pass counts only once it is committed.
 #
+#   --since <commit> --task <index>   (optional) also report the step
+#   transitions from <commit>, an accepted earlier commit of this branch, to
+#   HEAD: the loop accepts a pass only when it newly ticked a step of its own
+#   task and ticked nothing elsewhere and reopened nothing (harden: none at
+#   all). <commit> must be an ancestor of HEAD and hold the approved plan;
+#   anything else is exit 1.
+#
 # stdin: the variable snapshot (one JSON object). Nothing else on it is read.
 #
 # RULE. The plan at HEAD must equal the approved copy byte for byte, except in
@@ -39,6 +46,9 @@
 #   remaining   how many tasks still have an open step
 #   done_steps  how many steps are done, over all tasks (a pass that ticks
 #               nothing leaves it unchanged; null when edited)
+#   delta       with --since: {since, task, newly_done, newly_done_in_task,
+#               newly_done_elsewhere, reopened} (in_task/elsewhere null
+#               without --task); null without --since or when edited
 #   complete    true when every step of every task is done
 #   detail      for edited: {line, approved, head, reason}: the first
 #               differing line (texts cut to 300 characters), or line null
@@ -54,17 +64,24 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
 . "$HERE/trust.sh"
 
-INIT_KEY="" SLICE_KEY=""
+INIT_KEY="" SLICE_KEY="" SINCE="" TASK=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
     --slice-key) [ $# -ge 2 ] || die "--slice-key needs a key"; SLICE_KEY="$2"; shift ;;
+    --since) [ $# -ge 2 ] || die "--since needs a commit"; SINCE="$2"; shift ;;
+    --task) [ $# -ge 2 ] || die "--task needs a task index"; TASK="$2"; shift ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 [ -n "$SLICE_KEY" ] || die "--slice-key not given"
+if [ -n "$SINCE" ]; then
+  printf '%s\n' "$SINCE" | grep -qxE '[0-9a-f]{40}([0-9a-f]{24})?' || die "--since must be a full commit id"
+fi
+case "$TASK" in '') ;; *[!0-9]*|0*) die "--task must be a task index (1, 2, ...)" ;; esac
+[ -z "$TASK" ] || [ -n "$SINCE" ] || die "--task needs --since"
 
 IN="$(tr '\000' '\001')"
 printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 ||
@@ -98,30 +115,37 @@ case "/$REL/" in */../*|*/./*|*//*) fail "the approved plan path is not normalis
 # or a submodule, size-checked before it is read.
 # Literal pathspecs: a recorded name such as ":x" or "*" names itself only.
 # Exactly one entry, whose path is the recorded path, or nothing is read.
-tg ls-tree -z --full-tree "$ARB_HEAD" -- "$REL" > "$TMP/entry.z" ||
-  fail "cannot read the tree at HEAD"
-ENTRY=""
-if [ -s "$TMP/entry.z" ]; then
-  [ "$(tr -cd '\000' < "$TMP/entry.z" | wc -c)" -eq 1 ] || fail "the plan path $REL names more than one entry at HEAD"
-  ENTRY="$(tr -d '\000' < "$TMP/entry.z")"
-  [ "${ENTRY#*	}" = "$REL" ] || fail "the tree entry at HEAD is not $REL"
-fi
-[ -n "$ENTRY" ] || fail "the plan $REL is missing at HEAD $ARB_HEAD"
-case "$ENTRY" in
-  "100644 blob "*|"100755 blob "*) ;;
-  *) fail "the plan $REL is not a regular file at HEAD" ;;
-esac
-OID="${ENTRY#* blob }"; OID="${OID%%	*}"
-SIZE="$(tg cat-file -s "$OID")" || fail "cannot read the plan at HEAD"
-[ "$SIZE" -le 2097152 ] || fail "the plan at HEAD is over 2 MiB"
-tg cat-file blob "$OID" > "$TMP/head.md" || fail "cannot read the plan at HEAD"
-[ "$(tr -d '\000' < "$TMP/head.md" | wc -c)" -eq "$SIZE" ] ||
-  fail "the plan at HEAD holds a NUL byte"
+# read_plan_at <commit> <out> [label]: the plan's blob at <commit> into <out>.
+read_plan_at() {
+  _at="${3:-$1}"
+  tg ls-tree -z --full-tree "$1" -- "$REL" > "$TMP/entry.z" ||
+    fail "cannot read the tree at $_at"
+  ENTRY=""
+  if [ -s "$TMP/entry.z" ]; then
+    [ "$(tr -cd '\000' < "$TMP/entry.z" | wc -c)" -eq 1 ] || fail "the plan path $REL names more than one entry at $_at"
+    ENTRY="$(tr -d '\000' < "$TMP/entry.z")"
+    [ "${ENTRY#*	}" = "$REL" ] || fail "the tree entry at $1 is not $REL"
+  fi
+  [ -n "$ENTRY" ] || fail "the plan $REL is missing at $_at"
+  case "$ENTRY" in
+    "100644 blob "*|"100755 blob "*) ;;
+    *) fail "the plan $REL is not a regular file at $_at" ;;
+  esac
+  OID="${ENTRY#* blob }"; OID="${OID%%	*}"
+  SIZE="$(tg cat-file -s "$OID")" || fail "cannot read the plan at $_at"
+  [ "$SIZE" -le 2097152 ] || fail "the plan at $1 is over 2 MiB"
+  tg cat-file blob "$OID" > "$2" || fail "cannot read the plan at $_at"
+  [ "$(tr -d '\000' < "$2" | wc -c)" -eq "$SIZE" ] ||
+    fail "the plan at $1 holds a NUL byte"
+}
+read_plan_at "$ARB_HEAD" "$TMP/head.md" HEAD
 
 # One pass over both files, line by line. The approved copy decides which
 # lines are steps (front matter skipped, tasks as slice-check.sh reads them).
 # Output: E,line,approved,head,reason (split by \001) for the first
-# difference, or T<tab>line<tab>title and D/O<tab>task-line rows.
+# difference, or T<tab>line<tab>title and D/O<tab>task-line<tab>step-line rows.
+# analyze <blob> <rows>
+analyze() {
 # shellcheck disable=SC2016
 awk '
   function box_of(l,   s, b) {
@@ -164,21 +188,27 @@ awk '
       bb = box_of(b[i])
       if (bb == "\001" || (lead_of(a[i]) "") != (lead_of(b[i]) "") || (rest_of(a[i]) "") != (rest_of(b[i]) ""))
         edited(i, a[i], b[i], "only the box of a step may change")
-      if (ab == "n/a") { if (bb != "n/a") edited(i, a[i], b[i], "an approved n/a step stays n/a"); rows[++nr] = "D\t" cur; continue }
-      if (bb == " ") rows[++nr] = "O\t" cur
-      else if (bb == "x" || bb == "X") rows[++nr] = "D\t" cur
+      if (ab == "n/a") { if (bb != "n/a") edited(i, a[i], b[i], "an approved n/a step stays n/a"); rows[++nr] = "D\t" cur "\t" i; continue }
+      if (bb == " ") rows[++nr] = "O\t" cur "\t" i
+      else if (bb == "x" || bb == "X") rows[++nr] = "D\t" cur "\t" i
       else if (bb == "n/a") edited(i, a[i], b[i], "a step cannot be skipped as n/a; tick it [x] when it does not apply")
       else edited(i, a[i], b[i], "not a step box")
     }
     for (k = 1; k <= nr; k++) print rows[k]
   }
-' "$TMP/plan.md" "$TMP/head.md" > "$TMP/rows.tsv"
+' "$TMP/plan.md" "$1" > "$2"
+}
+# same_end <blob>: the approved copy and <blob> end in the same byte.
+same_end() {
+  [ "$(tail -c 1 "$TMP/plan.md" | od -An -c | tr -d ' ')" = "$(tail -c 1 "$1" | od -An -c | tr -d ' ')" ]
+}
+analyze "$TMP/head.md" "$TMP/rows.tsv"
 
 edited_out() { # <line|null> <approved> <head> <reason>
   jq -n -c --arg head_sha "$ARB_HEAD" --arg rel "$REL" --argjson line "$1" \
     --arg a "$2" --arg b "$3" --arg why "$4" '
     {verdict: "edited", head_sha: $head_sha, plan_file: $rel,
-     tasks: [], next_task: null, remaining: null, done_steps: null, complete: false,
+     tasks: [], next_task: null, remaining: null, done_steps: null, delta: null, complete: false,
      detail: {line: $line, approved: $a, head: $b, reason: $why}}'
   exit 0
 }
@@ -188,11 +218,24 @@ if [ "$(head -c 1 "$TMP/rows.tsv")" = E ]; then
   edited_out "$L" "$A" "$B" "$W"
 fi
 # Every line matched, so only the end can differ: the final newline.
-if [ "$(tail -c 1 "$TMP/plan.md" | od -An -c | tr -d ' ')" != "$(tail -c 1 "$TMP/head.md" | od -An -c | tr -d ' ')" ]; then
-  edited_out null "" "" "the final newline changed"
+same_end "$TMP/head.md" || edited_out null "" "" "the final newline changed"
+
+# --since: the step transitions from an accepted commit to HEAD. The plan at
+# <since> must itself be the approved plan (it was accepted), and <since> an
+# ancestor of HEAD: a rewritten history is an error, never an empty delta.
+printf '' > "$TMP/since.tsv"
+if [ -n "$SINCE" ]; then
+  tg cat-file -e "$SINCE^{commit}" 2>/dev/null || fail "--since $SINCE is not a commit in the work tree's history"
+  tg merge-base --is-ancestor "$SINCE" "$ARB_HEAD" || fail "--since $SINCE is not an ancestor of HEAD $ARB_HEAD"
+  read_plan_at "$SINCE" "$TMP/since.md"
+  analyze "$TMP/since.md" "$TMP/since.tsv"
+  [ "$(head -c 1 "$TMP/since.tsv")" != E ] && same_end "$TMP/since.md" ||
+    fail "the plan at --since $SINCE is not the approved plan"
 fi
 
-jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" '
+jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg task "$TASK" \
+  --rawfile sincerows "$TMP/since.tsv" '
+  def steps($r): [$r[] | select(.[0] == "D" or .[0] == "O") | {task: (.[1] | tonumber), line: (.[2] | tonumber), done: (.[0] == "D")}];
   [split("\n")[] | select(length > 0) | split("\t")] as $rows
   | [$rows[] | select(.[0] == "T")] as $ts
   | [range(0; $ts | length) as $i | $ts[$i] as $t
@@ -205,5 +248,15 @@ jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" '
      next_task: (if ($open | length) > 0 then {index: $open[0].index, title: $open[0].title} else null end),
      remaining: ($open | length),
      done_steps: ([$tasks[].done] | add // 0),
+     delta: (if $since == "" then null else
+       ([$sincerows | split("\n")[] | select(length > 0) | split("\t")] | steps(.) | map({key: (.line | tostring), value: .done}) | from_entries) as $before
+       | ([$tasks[] | {key: (.line | tostring), value: .index}] | from_entries) as $idx
+       | [steps($rows)[] | . + {was: $before[.line | tostring], index: $idx[.task | tostring]}] as $st
+       | {since: $since, task: (if $task == "" then null else ($task | tonumber) end),
+          newly_done: ([$st[] | select(.done and (.was | not))] | length),
+          newly_done_in_task: (if $task == "" then null else ([$st[] | select(.done and (.was | not) and .index == ($task | tonumber))] | length) end),
+          newly_done_elsewhere: (if $task == "" then null else ([$st[] | select(.done and (.was | not) and .index != ($task | tonumber))] | length) end),
+          reopened: ([$st[] | select((.done | not) and .was)] | length)}
+       end),
      complete: (($tasks | length) > 0 and ($open | length) == 0),
      detail: null}' "$TMP/rows.tsv"

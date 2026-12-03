@@ -293,6 +293,83 @@ EOF
   [ "$(j .detail.reason)" = "only step boxes may change" ]
 }
 
+# --- --since / --task: step transitions from an accepted commit ----------
+
+since() { run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --since "$1" ${2:+--task "$2"}; }
+
+@test "a pass ticking a step of its own task: newly_done_in_task 1, nothing elsewhere" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  tick "Write the failing test"
+  since "$acc" 1
+  [ "$status" -eq 0 ]
+  [ "$(j '.delta | "\(.newly_done) \(.newly_done_in_task) \(.newly_done_elsewhere) \(.reopened)"')" = "1 1 0 0" ]
+  [ "$(j .delta.since)" = "$acc" ]
+  [ "$(j .delta.task)" = 1 ]
+}
+
+@test "ticking a later task's step counts elsewhere, not in the task" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  tick "Wire the registry at the root"
+  since "$acc" 1
+  [ "$(j '.delta | "\(.newly_done_in_task) \(.newly_done_elsewhere)"')" = "0 1" ]
+}
+
+@test "reopening a step is counted even when another is ticked" {
+  tick "Write the failing test"
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  sed -i 's/^- \[x\] Write the failing test$/- [ ] Write the failing test/; s/^- \[ \] Make it pass$/- [x] Make it pass/' "$PLAN"
+  git -C "$WORK" commit -q -am swap
+  since "$acc" 1
+  [ "$(j '.delta | "\(.newly_done_in_task) \(.reopened)"')" = "1 1" ]
+}
+
+@test "no change since the accepted commit: all zero (a harden pass must keep it so)" {
+  tick "Write the failing test"
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  commit_file "$WORK" other.txt x
+  since "$acc"
+  [ "$(j '.delta | "\(.newly_done) \(.reopened) \(.task) \(.newly_done_in_task)"')" = "0 0 null null" ]
+}
+
+@test "without --since there is no delta" {
+  progress
+  [ "$(j .delta)" = null ]
+}
+
+@test "--since that is not an ancestor of HEAD is exit 1" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -b side
+  commit_file "$WORK" side.txt s
+  local side; side="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -
+  tick "Write the failing test"
+  since "$side" 1
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not an ancestor"* ]]
+  since "$acc" 1
+  [ "$status" -eq 0 ]
+}
+
+@test "--since a commit whose plan is not the approved plan is exit 1" {
+  sed -i 's/^- \[ \] Make it pass$/- [ ] Make it pass now/' "$PLAN"
+  git -C "$WORK" commit -q -am reword
+  local bad; bad="$(git -C "$WORK" rev-parse HEAD)"
+  sed -i 's/^- \[ \] Make it pass now$/- [ ] Make it pass/' "$PLAN"
+  git -C "$WORK" commit -q -am restore
+  since "$bad" 1
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not the approved plan"* ]]
+}
+
+@test "--since and --task are validated" {
+  since nothex 1
+  [ "$status" -eq 2 ]
+  since "$(git -C "$WORK" rev-parse HEAD)" 0
+  [ "$status" -eq 2 ]
+  run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --task 1
+  [ "$status" -eq 2 ]
+}
+
 # --- error: trusted state missing or unsafe --------------------------------
 
 @test "no approved plan record: exit 1, nothing printed" {
