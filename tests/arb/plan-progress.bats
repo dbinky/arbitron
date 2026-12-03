@@ -1,0 +1,257 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+# A work repo whose plan lives at docs/slices/S01.md. The approved record is
+# written from the committed plan (approve_plan), with plan_file pointing at it.
+setup() {
+  arb_setup
+  WS="$T/ws"
+  WORK="$WS/work"
+  mkdir -p "$WS"
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  git init -q -b main "$WORK"
+  printf 'module example.com/m\n\ngo 1.25\n' > "$WORK/go.mod"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m base
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  PLAN="$WORK/docs/slices/S01.md"
+  mkdir -p "$(dirname "$PLAN")"
+  cat > "$PLAN" <<'EOF'
+---
+slice: S01-registry
+root_test: adapter/runner:TestRegistry_Root
+scope_paths: [adapter/runner/]
+produces: [RunnerRegistry]
+consumes: []
+---
+
+# Slice S01
+
+Intro prose with a stray box outside any task:
+- [ ] not a task step
+
+## Task 1: registry type
+
+- [ ] Write the failing test
+- [ ] Make it pass
+
+## Task 2: wire it
+
+- [ ] Wire the registry at the root
+- [n/a] Optional dashboard step
+
+### Notes
+
+- [ ] a box under a non-task heading does not count
+EOF
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m plan
+  PH="$(approve_plan "$PLAN" "$BASE" "$(jq -nc --arg p "$PLAN" '{plan_file:$p}')")"
+}
+
+snap() {
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg ph "${PH_OVERRIDE:-$PH}" \
+    '{init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/x", run_id:"run-0001",
+             repo_url:"file:///nonexistent.git"},
+      slice: {plan_sha256:$ph}}'
+}
+
+progress() { run_lib plan-progress.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice; }
+
+# tick <task-step-text>: mark the step whose text matches as done, and commit.
+tick() {
+  sed -i "s/^- \[ \] $1\$/- [x] $1/" "$PLAN"
+  git -C "$WORK" commit -q -am "tick $1"
+}
+
+# --- success ---------------------------------------------------------------
+
+@test "a fresh plan: the first task is next, nothing complete" {
+  progress
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = ok ]
+  [ "$(j .plan_file)" = docs/slices/S01.md ]
+  [ "$(j '.tasks | length')" = 2 ]
+  [ "$(j '.tasks[0] | "\(.index) \(.title) \(.done)/\(.total)"')" = "1 Task 1: registry type 0/2" ]
+  [ "$(j '.tasks[1] | "\(.done)/\(.total)"')" = "1/2" ]
+  [ "$(j .next_task.index)" = 1 ]
+  [ "$(j .next_task.title)" = "Task 1: registry type" ]
+  [ "$(j .remaining)" = 2 ]
+  [ "$(j .complete)" = false ]
+  [ "$(j .head_sha)" = "$(git -C "$WORK" rev-parse HEAD)" ]
+}
+
+@test "ticking task 1 moves next to task 2; ticking task 2 completes the plan" {
+  tick "Write the failing test"
+  tick "Make it pass"
+  progress
+  [ "$(j .next_task.index)" = 2 ]
+  [ "$(j .remaining)" = 1 ]
+  tick "Wire the registry at the root"
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j .next_task)" = null ]
+  [ "$(j .remaining)" = 0 ]
+  [ "$(j .complete)" = true ]
+}
+
+@test "[X] and [n/a] count as done" {
+  sed -i 's/^- \[ \] Write the failing test$/- [X] Write the failing test/; s/^- \[ \] Make it pass$/- [n\/a] Make it pass/' "$PLAN"
+  git -C "$WORK" commit -q -am tick
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j '.tasks[0].done')" = 2 ]
+  [ "$(j .next_task.index)" = 2 ]
+}
+
+# --- edge cases ------------------------------------------------------------
+
+@test "unticking a step is allowed and reopens its task" {
+  tick "Write the failing test"
+  tick "Make it pass"
+  sed -i 's/^- \[x\] Make it pass$/- [ ] Make it pass/' "$PLAN"
+  git -C "$WORK" commit -q -am untick
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j .next_task.index)" = 1 ]
+}
+
+@test "uncommitted ticks are not seen: only HEAD counts" {
+  sed -i 's/^- \[ \] Write the failing test$/- [x] Write the failing test/' "$PLAN"
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j '.tasks[0].done')" = 0 ]
+}
+
+@test "boxes outside a task and under a non-task heading are ignored" {
+  progress
+  [ "$(j '[.tasks[].total] | add')" = 4 ]
+}
+
+@test "an indented or star bullet step counts like slice-check counts it" {
+  cat >> "$PLAN" <<'EOF'
+
+## Task 3: more
+
+  * [ ] indented star step
+EOF
+  # The plan text changed, so it is approved again as the new record.
+  git -C "$WORK" commit -q -am more
+  PH="$(approve_plan "$PLAN" "$BASE" "$(jq -nc --arg p "$PLAN" '{plan_file:$p}')")"
+  progress
+  [ "$(j '.tasks[2].total')" = 1 ]
+  [ "$(j .remaining)" = 3 ]
+}
+
+# --- failure: the plan was edited beyond its boxes -------------------------
+
+@test "a reworded step is edited, with the first differing line" {
+  sed -i 's/^- \[ \] Make it pass$/- [x] Make it pass quickly/' "$PLAN"
+  git -C "$WORK" commit -q -am reword
+  progress
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .complete)" = false ]
+  [ "$(j .next_task)" = null ]
+  [ "$(j .detail.approved)" = "- [ ] Make it pass" ]
+  [ "$(j .detail.head)" = "- [ ] Make it pass quickly" ]
+  [ "$(j .detail.line)" = "$(grep -n 'Make it pass' "$PLAN" | cut -d: -f1)" ]
+}
+
+@test "a removed step is edited (a doer cannot finish a task by deleting it)" {
+  sed -i '/^- \[ \] Make it pass$/d' "$PLAN"
+  git -C "$WORK" commit -q -am drop
+  progress
+  [ "$(j .verdict)" = edited ]
+}
+
+@test "a removed whole task is edited" {
+  sed -i '/^## Task 2/,$d' "$PLAN"
+  git -C "$WORK" commit -q -am drop
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.head)" = "<end of file>" ]
+}
+
+@test "a changed front matter is edited" {
+  sed -i 's/^scope_paths: \[adapter\/runner\/\]$/scope_paths: [adapter\/]/' "$PLAN"
+  git -C "$WORK" commit -q -am scope
+  progress
+  [ "$(j .verdict)" = edited ]
+}
+
+@test "a box turned into something slice-check calls malformed is edited" {
+  sed -i 's/^- \[ \] Make it pass$/- [-] Make it pass/' "$PLAN"
+  git -C "$WORK" commit -q -am bad
+  progress
+  [ "$(j .verdict)" = edited ]
+}
+
+# --- error: trusted state missing or unsafe --------------------------------
+
+@test "no approved plan record: exit 1, nothing printed" {
+  PH_OVERRIDE=0000000000000000000000000000000000000000000000000000000000000000 progress
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"no slice-check record"* ]]
+}
+
+@test "a rejected plan record is not trusted" {
+  local r="$ARB_TRUSTED_ROOT/evidence/run-0001/plan/$PH.json"
+  jq '.verdict = "reject"' "$r" > "$r.new" && mv "$r.new" "$r"
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"was not approved"* ]]
+}
+
+@test "a plan outside the work tree is refused" {
+  local r="$ARB_TRUSTED_ROOT/evidence/run-0001/plan/$PH.json"
+  jq --arg p "$T/elsewhere.md" '.plan_file = $p' "$r" > "$r.new" && mv "$r.new" "$r"
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not inside the work tree"* ]]
+}
+
+@test "a plan missing at HEAD is refused" {
+  git -C "$WORK" rm -q "$PLAN"
+  git -C "$WORK" commit -q -m gone
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"missing at HEAD"* ]]
+}
+
+@test "the plan's work-tree copy is never read: a doctored file under HEAD's name does not count" {
+  # A committed tick, then the file is replaced in the work tree only.
+  tick "Write the failing test"
+  printf 'garbage\n' > "$PLAN"
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j '.tasks[0].done')" = 1 ]
+}
+
+@test "init output missing is refused" {
+  progress 'del(.init)'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no init output"* ]]
+}
+
+# --- bad input ---------------------------------------------------------------
+
+@test "flags are required and unknown flags are rejected" {
+  run --separate-stderr sh "$LIB/plan-progress.sh" --init-key init < /dev/null
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"--slice-key not given"* ]]
+  run --separate-stderr sh "$LIB/plan-progress.sh" --init-key init --slice-key slice --bogus < /dev/null
+  [ "$status" -eq 2 ]
+}
+
+@test "stdin that is not exactly one JSON object is bad input" {
+  run_lib plan-progress.sh '[1]' --init-key init --slice-key slice
+  [ "$status" -eq 2 ]
+  run_lib plan-progress.sh '{} {}' --init-key init --slice-key slice
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+}
