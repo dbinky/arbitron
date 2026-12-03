@@ -346,6 +346,22 @@ NOTE: a non-blocking observation'
   [[ "$(rules)" == *format* ]]
 }
 
+@test "a plan over 2 MiB is never approved" {
+  write_plan "$GOOD_FM"
+  head -c 2097152 /dev/zero | tr '\000' 'a' >> "$T/plan.md"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "format") | .detail] | join(";")')" == *"over 2 MiB"* ]]
+}
+
+@test "a plan holding a NUL byte is never approved" {
+  write_plan "$GOOD_FM"
+  printf 'prose\000more\n' >> "$T/plan.md"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "format") | .detail] | join(";")')" == *"NUL"* ]]
+}
+
 @test "missing or unreadable plan_file exits 2" {
   run_lib slice-check.sh '{}'
   [ "$status" -eq 2 ]

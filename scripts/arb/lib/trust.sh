@@ -201,11 +201,11 @@ arb_sha256() {
 # hash to its name. Copies both into <dir>/plan.md and <dir>/plan.json and
 # sets PLAN_SHA. Returns 1 with ARB_ERR set otherwise.
 arb_load_plan() {
-  PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" then (.plan_sha256 // "") else "" end | tostring' 2>/dev/null || true)"
-  # A whole-value match: grep would accept one good line of a multi-line value.
-  case "$PLAN_SHA" in
-    *[!0-9a-f]*|'') ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1 ;;
-  esac
+  # Validated in jq, as the JSON value: shell extraction would strip a
+  # trailing newline and drop a NUL before any check saw them.
+  PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" and (.plan_sha256 | type) == "string"
+      and (.plan_sha256 | test("^[0-9a-f]{64}$") and (explode | length) == 64)
+    then .plan_sha256 else "" end' 2>/dev/null || true)"
   [ "${#PLAN_SHA}" -eq 64 ] || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
   _pr="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA"
   [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }

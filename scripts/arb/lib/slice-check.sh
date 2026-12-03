@@ -73,6 +73,8 @@
 #     a slice may not depend on itself.
 #   4 real steps: at least one task, every task has at least one "- [ ]" or
 #     "- [x]" step, and no malformed checkbox ("- [N/A]", "- [-]", ...).
+#   format: front matter present and closed, a slice id, at most 2 MiB, no
+#     NUL byte.
 #   5 gaps halt: a line that starts (after spaces and an optional "-"/"*"
 #     bullet) with "GAP:" or "DECISION:" halts this slice. "NOTE:" never does.
 # shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
@@ -190,6 +192,12 @@ grep -nE '^[[:space:]]*([-*][[:space:]]+)?(GAP|DECISION):' "$TMP/plan.md" > "$TM
 
 : > "$TMP/viol.ndjson"
 viol() { jq -nc --arg r "$1" --arg d "$2" '{rule:$r, detail:$d}' >> "$TMP/viol.ndjson"; }
+
+# The byte policy plan-progress.sh enforces on every later read: a plan over
+# 2 MiB, or one holding a NUL, is never approved.
+[ "$(wc -c < "$TMP/plan.md")" -le 2097152 ] || viol format "the plan is over 2 MiB"
+[ "$(tr -d '\000' < "$TMP/plan.md" | wc -c)" -eq "$(wc -c < "$TMP/plan.md")" ] ||
+  viol format "the plan holds a NUL byte"
 
 ERR="$(jq -r '._error' "$TMP/fm.json")"
 case "$ERR" in

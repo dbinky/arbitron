@@ -74,6 +74,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 arb_load_plan "$(arb_getpath "$IN" "$SLICE_KEY")" "$TMP" || fail "$ARB_ERR"
 arb_sync || fail "$ARB_ERR"
+export GIT_LITERAL_PATHSPECS=1
 
 ABS="$(jq -c '.plan_file // ""' "$TMP/plan.json")"
 # Validated as JSON first: a control character (a newline jq -r would strip,
@@ -87,13 +88,22 @@ case "$ABS" in
 esac
 case "/$REL/" in */../*|*/./*|*//*) fail "the approved plan path is not normalised: $REL" ;; esac
 
-# The approved copy, under the same cap slice-check reads with.
+# The approved copy, under the cap slice-check.sh approves with (defence in
+# depth: a record written by an older slice-check may predate the cap).
 [ "$(wc -c < "$TMP/plan.md")" -le 2097152 ] || fail "the approved plan is over 2 MiB"
 
 # The entry at HEAD: a regular file (mode 100644 or 100755), never a symlink
 # or a submodule, size-checked before it is read.
-ENTRY="$(tg ls-tree -z "$ARB_HEAD" -- "$REL" | tr '\000' '\n' | head -n 1)" ||
+# Literal pathspecs: a recorded name such as ":x" or "*" names itself only.
+# Exactly one entry, whose path is the recorded path, or nothing is read.
+tg ls-tree -z --full-tree "$ARB_HEAD" -- "$REL" > "$TMP/entry.z" ||
   fail "cannot read the tree at HEAD"
+ENTRY=""
+if [ -s "$TMP/entry.z" ]; then
+  [ "$(tr -cd '\000' < "$TMP/entry.z" | wc -c)" -eq 1 ] || fail "the plan path $REL names more than one entry at HEAD"
+  ENTRY="$(tr -d '\000' < "$TMP/entry.z")"
+  [ "${ENTRY#*	}" = "$REL" ] || fail "the tree entry at HEAD is not $REL"
+fi
 [ -n "$ENTRY" ] || fail "the plan $REL is missing at HEAD $ARB_HEAD"
 case "$ENTRY" in
   "100644 blob "*|"100755 blob "*) ;;
@@ -108,7 +118,7 @@ tg cat-file blob "$OID" > "$TMP/head.md" || fail "cannot read the plan at HEAD"
 
 # One pass over both files, line by line. The approved copy decides which
 # lines are steps (front matter skipped, tasks as slice-check.sh reads them).
-# Output: E<tab>line<tab>approved<tab>head<tab>reason for the first
+# Output: E,line,approved,head,reason (split by \001) for the first
 # difference, or T<tab>line<tab>title and D/O<tab>task-line rows.
 # shellcheck disable=SC2016
 awk '
@@ -118,12 +128,16 @@ awk '
     if (substr(s, length(b) + 2) ~ /^\(/) return "\001"
     return b
   }
-  function rest_of(l,   s) { s = l; sub(/^[ \t]*[-*] \[[^]]{0,4}\]/, "", s); return s }
-  function lead_of(l,   s) { s = l; sub(/\[.*$/, "", s); return s }
-  function cut(x) { gsub(/\t/, " ", x); return substr(x, 1, 300) }
-  function edited(i, a, b, why) { printf "E\t%d\t%s\t%s\t%s\n", i, cut(a), cut(b), why; bad = 1; exit }
-  NR == FNR { a[NR] = $0; na = NR; next }
-  { b[FNR] = $0; nb = FNR }
+  function rest_of(l,   s) { s = l ""; sub(/^[ \t]*[-*] \[[^]]{0,4}\]/, "", s); return s }
+  function lead_of(l,   s) { s = l ""; sub(/\[.*$/, "", s); return s }
+  function cut(x) { x = x ""; gsub(/[\001\r]/, " ", x); return substr(x, 1, 300) }
+  # Fields split by \001 (never in a line: control characters are cut out):
+  # read with a non-blank IFS keeps empty fields, so a blank line stays a field.
+  function edited(i, a, b, why) { printf "E\001%d\001%s\001%s\001%s\n", i, cut(a), cut(b), why; bad = 1; exit }
+  # Lines are stored as strings ("" appended): awk compares two numeric-looking
+  # input lines as numbers, so "001" would equal "1".
+  NR == FNR { a[NR] = $0 ""; na = NR; next }
+  { b[FNR] = $0 ""; nb = FNR }
   END {
     if (bad) exit
     fm = 0; fmend = 0
@@ -144,9 +158,9 @@ awk '
           if (ab == " " || ab == "x" || ab == "X" || ab == "n/a") step = 1
         }
       }
-      if (!step) { if (a[i] != b[i]) edited(i, a[i], b[i], "only step boxes may change"); continue }
+      if (!step) { if ((a[i] "") != (b[i] "")) edited(i, a[i], b[i], "only step boxes may change"); continue }
       bb = box_of(b[i])
-      if (bb == "\001" || lead_of(a[i]) != lead_of(b[i]) || rest_of(a[i]) != rest_of(b[i]))
+      if (bb == "\001" || (lead_of(a[i]) "") != (lead_of(b[i]) "") || (rest_of(a[i]) "") != (rest_of(b[i]) ""))
         edited(i, a[i], b[i], "only the box of a step may change")
       if (ab == "n/a") { if (bb != "n/a") edited(i, a[i], b[i], "an approved n/a step stays n/a"); rows[++nr] = "D\t" cur; continue }
       if (bb == " ") rows[++nr] = "O\t" cur
@@ -166,8 +180,9 @@ edited_out() { # <line|null> <approved> <head> <reason>
      detail: {line: $line, approved: $a, head: $b, reason: $why}}'
   exit 0
 }
-if grep -q '^E' "$TMP/rows.tsv"; then
-  IFS='	' read -r _ L A B W < "$TMP/rows.tsv"
+if [ "$(head -c 1 "$TMP/rows.tsv")" = E ]; then
+  SEP="$(printf '\001')"
+  IFS="$SEP" read -r _ L A B W < "$TMP/rows.tsv"
   edited_out "$L" "$A" "$B" "$W"
 fi
 # Every line matched, so only the end can differ: the final newline.

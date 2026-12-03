@@ -261,6 +261,35 @@ EOF
   [ "$(j .detail.reason)" = "a line was added" ]
 }
 
+@test "a numeric-looking line compares as text: 001 -> 1 is edited" {
+  printf '\n001\n' >> "$PLAN"
+  git -C "$WORK" commit -q -am num
+  PH="$(approve_plan "$PLAN" "$BASE" "$(jq -nc --arg p "$PLAN" '{plan_file:$p}')")"
+  sed -i 's/^001$/1/' "$PLAN"
+  git -C "$WORK" commit -q -am num2
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.approved)" = 001 ]
+  [ "$(j .detail.head)" = 1 ]
+}
+
+@test "a blank line replaced by text, and text by a blank line: exact detail fields" {
+  sed -i '0,/^$/s//filled/' "$PLAN"
+  git -C "$WORK" commit -q -am fill
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.approved)" = "" ]
+  [ "$(j .detail.head)" = filled ]
+  [ "$(j .detail.reason)" = "only step boxes may change" ]
+  git -C "$WORK" reset -q --hard HEAD~1
+  sed -i 's/^# Slice S01$//' "$PLAN"
+  git -C "$WORK" commit -q -am blank
+  progress
+  [ "$(j .detail.approved)" = "# Slice S01" ]
+  [ "$(j .detail.head)" = "" ]
+  [ "$(j .detail.reason)" = "only step boxes may change" ]
+}
+
 # --- error: trusted state missing or unsafe --------------------------------
 
 @test "no approved plan record: exit 1, nothing printed" {
@@ -347,6 +376,49 @@ EOF
   progress ".slice.plan_sha256 = \"x\\n$PH\""
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"names no plan_sha256"* ]]
+}
+
+@test "the recorded path is literal: ':plan.md' never reads 'plan.md'" {
+  cp "$PLAN" "$WORK/:plan.md"
+  cp "$PLAN" "$WORK/plan.md"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m colon
+  PH="$(approve_plan "$WORK/:plan.md" "$BASE" "$(jq -nc --arg p "$WORK/:plan.md" '{plan_file:$p}')")"
+  # Ticks committed only to plan.md must not count.
+  sed -i 's/^- \[ \] \(Write the failing test\|Make it pass\|Wire the registry at the root\)$/- [x] \1/' "$WORK/plan.md"
+  git -C "$WORK" commit -q -am tick
+  progress
+  [ "$(j .verdict)" = ok ]
+  [ "$(j .complete)" = false ]
+  [ "$(j .plan_file)" = ":plan.md" ]
+  git -C "$WORK" rm -q -- "$WORK/:plan.md"
+  git -C "$WORK" commit -q -m gone
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"missing at HEAD"* ]]
+}
+
+@test "a glob-like recorded path names only itself" {
+  mkdir -p "$WORK/p"
+  cp "$PLAN" "$WORK/p/a.md"
+  cp "$PLAN" "$WORK/p/*.md"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m glob
+  PH="$(approve_plan "$WORK/p/*.md" "$BASE" "$(jq -nc --arg p "$WORK/p/*.md" '{plan_file:$p}')")"
+  progress
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = ok ]
+}
+
+@test "a plan_sha256 with a trailing newline or an escaped NUL is refused" {
+  progress ".slice.plan_sha256 = \"$PH\\n\""
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"names no plan_sha256"* ]]
+  progress ".slice.plan_sha256 = \"$PH\\u0000\""
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"names no plan_sha256"* ]]
+  progress ".slice.plan_sha256 = \"$(printf '%s' "$PH" | tr a-f A-F)\""
+  [ "$status" -eq 1 ]
 }
 
 @test "init output missing is refused" {
