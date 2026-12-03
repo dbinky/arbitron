@@ -63,7 +63,8 @@
 #     task ("- [ ]"/"- [x]" under a "## Task" heading; prose, headings and
 #     steps outside a task do not count); exactly one
 #     entry_point, produced by this slice or a dependency or defined on base.
-#   2 small: at most max_tasks tasks; scope_paths present; at most one R3
+#   2 small: at most max_tasks tasks; scope_paths present (and, for a plan
+#     kept in the work tree, covering the plan's own path); at most one R3
 #     area among everything the scope MAY reach (risk.sh scope mode: broad
 #     prefixes are expanded, and files already under them on base count).
 #   3 producers first: every consumed name is in produces, in the produces of
@@ -241,6 +242,16 @@ in_scope() {
   done < "$TMP/scope"
   return 1
 }
+
+# A plan kept in the work tree is ticked there by the doers (plan-progress.sh),
+# so its own path must be in scope: otherwise every tick is an out-of-scope
+# change and the tamper gate voids the pass.
+case "$PLAN" in
+  "$INIT_WORK"/?*)
+    if [ -s "$TMP/scope" ] && ! in_scope "${PLAN#"$INIT_WORK"/}"; then
+      viol 2 "the plan is in the work tree but outside scope_paths; add ${PLAN#"$INIT_WORK"/} to scope_paths"
+    fi ;;
+esac
 
 # Rule 1: root tests, each <package dir>:<TestName>, named whole in a real
 # step (not prose, not a heading), its package inside scope_paths.

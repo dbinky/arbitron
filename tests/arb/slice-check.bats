@@ -420,6 +420,20 @@ NOTE: a non-blocking observation'
   [ "$status" -eq 2 ]
 }
 
+@test "a plan in the work tree must be inside its own scope_paths" {
+  mkdir -p "$W/docs/slices"
+  write_plan "$GOOD_FM"
+  cp "$T/plan.md" "$W/docs/slices/S02.md"
+  check ".plan_file = \"$W/docs/slices/S02.md\""
+  [ "$(j .verdict)" = reject ]
+  [[ "$(j '[.violations[] | select(.rule == "2") | .detail] | join(";")')" == *"outside scope_paths"* ]]
+  write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^scope_paths: \[\(.*\)\]$|scope_paths: [\1, docs/slices/S02.md]|')"
+  grep -q 'docs/slices/S02.md' "$T/plan.md"
+  cp "$T/plan.md" "$W/docs/slices/S02.md"
+  check ".plan_file = \"$W/docs/slices/S02.md\""
+  [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths; add"* ]]
+}
+
 @test "missing or unreadable plan_file exits 2" {
   run_lib slice-check.sh '{}'
   [ "$status" -eq 2 ]
