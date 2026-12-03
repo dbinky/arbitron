@@ -1,6 +1,3 @@
 # In-flight ARB runs
 
-| Instance | Workflow | Branch | Purpose | Started | Last checked | State |
-|---|---|---|---|---|---|---|
-
-None. The six `ARB-smoke` runs of 2026-12-01 all completed (see the journal).
+None. Last cleared 2026-12-02: ARB-docfix cfae9704 and b8eb6d76 both ended `rounds_exhausted`; their work moved to a hand rework (see the journal).

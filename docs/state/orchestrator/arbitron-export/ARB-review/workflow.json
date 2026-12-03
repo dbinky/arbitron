@@ -1,7 +1,7 @@
 {
   "id": "b450b368-a475-4ff7-bb1b-74a89d6a9661",
   "name": "ARB-review",
-  "description": "PR review panel (ARB design §9): gates -\u003e panel from families other than the author's and every fixer's (R1/R2 one judge, R3 two; none eligible blocks) -\u003e tamper judged by the panel's first family -\u003e must-fix list -\u003e fixer (GLM; rescue Sonnet after two strikes; GAP:/DECISION: halts; pass cap) -\u003e gates -\u003e the panel verifies -\u003e push and update the PR.",
+  "description": "PR review panel (ARB design §9): gates -> panel from families other than the author's and every fixer's (families already on the branch come from the required branch_families input; a Claude rescue fixer follows DeepSeek passes, so both count; DeepSeek never judges DeepSeek; R3 needs two eligible families or blocks) (R1/R2 one judge, R3 two; none eligible blocks) -> tamper judged by the panel's first family -> must-fix list -> fixer (DeepSeek; rescue Sonnet after two strikes; GAP:/DECISION: halts; pass cap) -> gates -> the panel verifies -> push and update the PR.",
   "author": "arb-orchestrator",
   "defaultErrorBehavior": {},
   "inputs": [
@@ -22,7 +22,7 @@
     {
       "name": "slug",
       "type": "string",
-      "description": "the PR branch is arb/\u003cslug\u003e on origin",
+      "description": "the PR branch is arb/<slug> on origin",
       "required": true
     },
     {
@@ -75,6 +75,12 @@
       "description": "fixer passes (including strike retries) before the run stops",
       "default": 8,
       "required": false
+    },
+    {
+      "name": "branch_families",
+      "type": "string",
+      "description": "every family besides the author's with commits on the PR branch, from the books: none, deepseek, claude or deepseek+claude. Required: an omitted value is never read as none; anything else stops the run",
+      "required": true
     }
   ],
   "gitVariable": "init.branch",
@@ -87,7 +93,7 @@
         "interpreter": "/bin/sh",
         "timeoutSeconds": 600
       },
-      "label": "Check out the PR branch arb/\u003cslug\u003e",
+      "label": "Check out the PR branch arb/<slug>",
       "description": "",
       "errorBehavior": {},
       "entrypoint": true
@@ -136,6 +142,16 @@
             "variable": "outcome",
             "operation": "set",
             "value": "running"
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": ""
           }
         ]
       },
@@ -295,7 +311,7 @@
           {
             "variable": "panel_key",
             "operation": "set",
-            "value": "{{author_family}}-{{fixer_family}}"
+            "value": "{{author_family}}-{{fixer_seen_ds}}{{fixer_seen_cl}}"
           }
         ]
       },
@@ -311,14 +327,14 @@
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "glm-none",
+            "value": "glm-",
             "output": "glm-none"
           },
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "glm-glm",
-            "output": "glm-glm"
+            "value": "glm-deepseek",
+            "output": "glm-deepseek"
           },
           {
             "field": "panel_key",
@@ -329,14 +345,20 @@
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "claude-none",
+            "value": "glm-deepseekclaude",
+            "output": "glm-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "claude-",
             "output": "claude-none"
           },
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "claude-glm",
-            "output": "claude-glm"
+            "value": "claude-deepseek",
+            "output": "claude-deepseek"
           },
           {
             "field": "panel_key",
@@ -347,14 +369,20 @@
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "gpt-none",
+            "value": "claude-deepseekclaude",
+            "output": "claude-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "gpt-",
             "output": "gpt-none"
           },
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "gpt-glm",
-            "output": "gpt-glm"
+            "value": "gpt-deepseek",
+            "output": "gpt-deepseek"
           },
           {
             "field": "panel_key",
@@ -365,277 +393,37 @@
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "deepseek-none",
+            "value": "gpt-deepseekclaude",
+            "output": "gpt-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-",
             "output": "deepseek-none"
           },
           {
             "field": "panel_key",
             "operator": "eq",
-            "value": "deepseek-glm",
-            "output": "deepseek-glm"
+            "value": "deepseek-deepseek",
+            "output": "deepseek-deepseek"
           },
           {
             "field": "panel_key",
             "operator": "eq",
             "value": "deepseek-claude",
             "output": "deepseek-claude"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-deepseekclaude",
+            "output": "deepseek-both"
           }
         ],
         "defaultOutput": "unknown"
       },
       "label": "Panel: families other than author and fixer",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-glm-none",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "claude"
-          }
-        ]
-      },
-      "label": "Panel gpt + claude",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-glm-glm",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "claude"
-          }
-        ]
-      },
-      "label": "Panel gpt + claude",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-glm-claude",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel gpt + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-claude-none",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel gpt + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-claude-glm",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel gpt + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-claude-claude",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel gpt + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-gpt-none",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "claude"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel claude + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-gpt-glm",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "claude"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "deepseek"
-          }
-        ]
-      },
-      "label": "Panel claude + deepseek",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-gpt-claude",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "deepseek"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "none"
-          }
-        ]
-      },
-      "label": "Panel deepseek + none",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-deepseek-none",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "claude"
-          }
-        ]
-      },
-      "label": "Panel gpt + claude",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-deepseek-glm",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "claude"
-          }
-        ]
-      },
-      "label": "Panel gpt + claude",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
-      "id": "panel-deepseek-claude",
-      "type": "transform",
-      "config": {
-        "operations": [
-          {
-            "variable": "j1",
-            "operation": "set",
-            "value": "gpt"
-          },
-          {
-            "variable": "j2",
-            "operation": "set",
-            "value": "none"
-          }
-        ]
-      },
-      "label": "Panel gpt + none",
       "description": "",
       "errorBehavior": {}
     },
@@ -1605,28 +1393,33 @@
       "errorBehavior": {}
     },
     {
-      "id": "fixer-glm",
+      "id": "fixer-deepseek",
       "type": "transform",
       "config": {
         "operations": [
           {
             "variable": "fixer_family",
             "operation": "set",
-            "value": "glm"
+            "value": "deepseek"
           },
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "glm"
+            "value": "deepseek"
           },
           {
             "variable": "fix_passes",
             "operation": "increment",
             "value": 1
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
           }
         ]
       },
-      "label": "Fixer: GLM (pass counted)",
+      "label": "Fixer: DeepSeek (pass counted)",
       "description": "",
       "errorBehavior": {}
     },
@@ -1649,6 +1442,16 @@
             "variable": "fix_passes",
             "operation": "increment",
             "value": 1
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
           }
         ]
       },
@@ -1682,7 +1485,7 @@
         "model_profile": "ARB-LR-doer",
         "timeoutSeconds": 3600
       },
-      "label": "Fix the must-fix items (GLM)",
+      "label": "Fix the must-fix items (DeepSeek)",
       "description": "",
       "errorBehavior": {}
     },
@@ -1919,6 +1722,431 @@
       "label": "Retry, rescue or stop",
       "description": "",
       "errorBehavior": {}
+    },
+    {
+      "id": "seed-families",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "none",
+            "output": "none"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "deepseek",
+            "output": "ds"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "claude",
+            "output": "cl"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "deepseek+claude",
+            "output": "both"
+          }
+        ],
+        "defaultOutput": "unknown"
+      },
+      "label": "Other families already on the branch",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "seed-ds",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "DeepSeek commits already on the branch",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "seed-cl",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Claude commits already on the branch",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "seed-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "DeepSeek and Claude commits already on the branch",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-glm-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits no other family: gpt + claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-glm-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits DeepSeek: gpt + claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-glm-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits Claude only: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-glm-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-claude-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits no other family: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-claude-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits DeepSeek: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-claude-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits Claude only: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-claude-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-gpt-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits no other family: claude + deepseek",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-gpt-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits DeepSeek: claude (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-gpt-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits Claude only: deepseek (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-gpt-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "none"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits DeepSeek and Claude: none eligible",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-deepseek-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits no other family: gpt + claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-deepseek-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits DeepSeek: gpt + claude",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-deepseek-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits Claude only: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "panel-deepseek-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {}
     }
   ],
   "edges": [
@@ -1928,7 +2156,7 @@
     },
     {
       "source": "setup",
-      "target": "slice"
+      "target": "seed-families"
     },
     {
       "source": "slice",
@@ -1975,114 +2203,6 @@
     {
       "source": "panel-start",
       "target": "pick-panel"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-glm-none",
-      "output": "glm-none"
-    },
-    {
-      "source": "panel-glm-none",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-glm-glm",
-      "output": "glm-glm"
-    },
-    {
-      "source": "panel-glm-glm",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-glm-claude",
-      "output": "glm-claude"
-    },
-    {
-      "source": "panel-glm-claude",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-claude-none",
-      "output": "claude-none"
-    },
-    {
-      "source": "panel-claude-none",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-claude-glm",
-      "output": "claude-glm"
-    },
-    {
-      "source": "panel-claude-glm",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-claude-claude",
-      "output": "claude-claude"
-    },
-    {
-      "source": "panel-claude-claude",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-gpt-none",
-      "output": "gpt-none"
-    },
-    {
-      "source": "panel-gpt-none",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-gpt-glm",
-      "output": "gpt-glm"
-    },
-    {
-      "source": "panel-gpt-glm",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-gpt-claude",
-      "output": "gpt-claude"
-    },
-    {
-      "source": "panel-gpt-claude",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-deepseek-none",
-      "output": "deepseek-none"
-    },
-    {
-      "source": "panel-deepseek-none",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-deepseek-glm",
-      "output": "deepseek-glm"
-    },
-    {
-      "source": "panel-deepseek-glm",
-      "target": "panel-r3"
-    },
-    {
-      "source": "pick-panel",
-      "target": "panel-deepseek-claude",
-      "output": "deepseek-claude"
-    },
-    {
-      "source": "panel-deepseek-claude",
-      "target": "panel-r3"
     },
     {
       "source": "pick-panel",
@@ -2386,7 +2506,7 @@
     },
     {
       "source": "route-progress",
-      "target": "fixer-glm",
+      "target": "fixer-deepseek",
       "output": "default"
     },
     {
@@ -2395,7 +2515,7 @@
       "output": "rescue"
     },
     {
-      "source": "fixer-glm",
+      "source": "fixer-deepseek",
       "target": "cap-fixer"
     },
     {
@@ -2464,7 +2584,7 @@
     },
     {
       "source": "route-fail",
-      "target": "fixer-glm",
+      "target": "fixer-deepseek",
       "output": "retry"
     },
     {
@@ -2483,7 +2603,7 @@
     },
     {
       "source": "route-void",
-      "target": "fixer-glm",
+      "target": "fixer-deepseek",
       "output": "retry"
     },
     {
@@ -2495,271 +2615,552 @@
       "source": "route-void",
       "target": "end-stopped",
       "output": "stop"
+    },
+    {
+      "source": "seed-families",
+      "target": "slice",
+      "output": "none"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-ds",
+      "output": "ds"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-cl",
+      "output": "cl"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-both",
+      "output": "both"
+    },
+    {
+      "source": "seed-families",
+      "target": "end-unknown-family",
+      "output": "unknown"
+    },
+    {
+      "source": "seed-ds",
+      "target": "slice"
+    },
+    {
+      "source": "seed-cl",
+      "target": "slice"
+    },
+    {
+      "source": "seed-both",
+      "target": "slice"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-none",
+      "output": "glm-none"
+    },
+    {
+      "source": "panel-glm-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-deepseek",
+      "output": "glm-deepseek"
+    },
+    {
+      "source": "panel-glm-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-claude",
+      "output": "glm-claude"
+    },
+    {
+      "source": "panel-glm-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-both",
+      "output": "glm-both"
+    },
+    {
+      "source": "panel-glm-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-none",
+      "output": "claude-none"
+    },
+    {
+      "source": "panel-claude-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-deepseek",
+      "output": "claude-deepseek"
+    },
+    {
+      "source": "panel-claude-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-claude",
+      "output": "claude-claude"
+    },
+    {
+      "source": "panel-claude-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-both",
+      "output": "claude-both"
+    },
+    {
+      "source": "panel-claude-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-none",
+      "output": "gpt-none"
+    },
+    {
+      "source": "panel-gpt-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-deepseek",
+      "output": "gpt-deepseek"
+    },
+    {
+      "source": "panel-gpt-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-claude",
+      "output": "gpt-claude"
+    },
+    {
+      "source": "panel-gpt-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-both",
+      "output": "gpt-both"
+    },
+    {
+      "source": "panel-gpt-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-none",
+      "output": "deepseek-none"
+    },
+    {
+      "source": "panel-deepseek-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-deepseek",
+      "output": "deepseek-deepseek"
+    },
+    {
+      "source": "panel-deepseek-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-claude",
+      "output": "deepseek-claude"
+    },
+    {
+      "source": "panel-deepseek-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-both",
+      "output": "deepseek-both"
+    },
+    {
+      "source": "panel-deepseek-both",
+      "target": "panel-r3"
     }
   ],
   "presentation": {
-    "revision": "01a236fd-2cf0-796c-a278-4a3909f041d8",
-    "savedAt": "2026-12-02T13:41:31.504618208Z",
+    "revision": "01a23851-d08e-78ad-962e-69b90e9ae23d",
+    "savedAt": "2026-12-02T19:53:35.630568959Z",
     "reason": "update",
     "scope": "private",
     "ownerId": "00000000-0000-0000-0000-000000000001",
     "name": "ARB-review",
     "retained": {
       "source": "layout",
-      "fromRevision": "01a236e3-b590-763e-8712-f5f01ba805e4",
+      "fromRevision": "01a236fd-2cf0-796c-a278-4a3909f041d8",
       "fromGeneration": 1,
       "positions": {
+        "cap-fixer": {
+          "x": 454.17,
+          "y": 10357
+        },
+        "cap-fixer-rescue": {
+          "x": 1199.96,
+          "y": 10357
+        },
         "end-approved": {
-          "x": 1922.79,
-          "y": 5361
+          "x": 2384.19,
+          "y": 9445
         },
         "end-gates-failed": {
-          "x": 1041.02,
-          "y": 7083
+          "x": 564.5,
+          "y": 1398
+        },
+        "end-halt": {
+          "x": 785.57,
+          "y": 11301
         },
         "end-judge-invalid": {
-          "x": 1674.42,
-          "y": 3509
+          "x": 1901.98,
+          "y": 7719
         },
         "end-no-panel": {
-          "x": 2290.79,
-          "y": 2233
+          "x": 1630.15,
+          "y": 6369
+        },
+        "end-pass-cap": {
+          "x": 785.57,
+          "y": 10717
         },
         "end-rejected": {
-          "x": 103,
-          "y": 2233
+          "x": 839.09,
+          "y": 696
         },
         "end-rounds": {
-          "x": 1597.79,
-          "y": 5361
+          "x": 1401.43,
+          "y": 9735
         },
         "end-stopped": {
-          "x": 387.02,
-          "y": 9103
+          "x": 868.1700000000001,
+          "y": 6831
+        },
+        "end-tamper-void": {
+          "x": 1442.59,
+          "y": 5876
+        },
+        "end-unknown-family": {
+          "x": 3234.5,
+          "y": 2196
+        },
+        "fb-fail": {
+          "x": 889.5,
+          "y": 1398
         },
         "finalize": {
-          "x": 1806.79,
-          "y": 5043
+          "x": 2384.19,
+          "y": 9253
         },
         "first-gates": {
-          "x": 908.39,
-          "y": 6737
+          "x": 994.84,
+          "y": 1080
+        },
+        "first-void": {
+          "x": 1487.09,
+          "y": 5530
         },
         "fixer": {
-          "x": 1261.29,
-          "y": 6105
+          "x": 443.17,
+          "y": 10717
         },
         "fixer-claude": {
-          "x": 991.78,
-          "y": 9103
-        },
-        "fixer-glm": {
-          "x": 1282.29,
-          "y": 5913
+          "x": 1164.46,
+          "y": 10249
         },
         "fixer-rescue": {
-          "x": 947.28,
-          "y": 9211
+          "x": 1158.46,
+          "y": 10717
         },
         "gates": {
-          "x": 795.64,
-          "y": 6353
+          "x": 1130.09,
+          "y": 696
         },
         "gates-ok": {
-          "x": 795.64,
-          "y": 6461
+          "x": 1130.09,
+          "y": 804
+        },
+        "halt-fixer": {
+          "x": 412.67,
+          "y": 10843
+        },
+        "halt-fixer-rescue": {
+          "x": 1158.46,
+          "y": 10843
         },
         "init": {
-          "x": 184.25,
-          "y": 131
+          "x": 959.34,
+          "y": 40
+        },
+        "is-halt-fixer": {
+          "x": 457.17,
+          "y": 10969
+        },
+        "is-halt-fixer-rescue": {
+          "x": 1202.96,
+          "y": 10969
         },
         "is-r3": {
-          "x": 1512.17,
-          "y": 4435
+          "x": 2202.07,
+          "y": 8645
         },
         "judge-needed": {
-          "x": 672.39,
-          "y": 6737
+          "x": 1731.8400000000001,
+          "y": 3486
+        },
+        "judge-ok-claude": {
+          "x": 1572.3400000000001,
+          "y": 4754
+        },
+        "judge-ok-deepseek": {
+          "x": 1875.3400000000001,
+          "y": 4754
+        },
+        "judge-ok-gpt": {
+          "x": 1289.84,
+          "y": 4754
         },
         "mark-fail": {
-          "x": 725.02,
-          "y": 7083
+          "x": 152.5,
+          "y": 2196
         },
         "mark-progress": {
-          "x": 1321.29,
-          "y": 5487
+          "x": 841.23,
+          "y": 9735
         },
         "mark-void": {
-          "x": 533.39,
-          "y": 8537
+          "x": 780.8000000000001,
+          "y": 5876
         },
         "mf-slot1": {
-          "x": 1320.42,
-          "y": 3911
+          "x": 2076.32,
+          "y": 8121
         },
         "mf-slot2": {
-          "x": 1556.42,
-          "y": 3911
+          "x": 2312.32,
+          "y": 8121
         },
         "next-slot": {
-          "x": 1581.92,
-          "y": 4173
+          "x": 2285.82,
+          "y": 8383
         },
         "panel-claude-claude": {
-          "x": 1700.18,
-          "y": 887
-        },
-        "panel-claude-glm": {
-          "x": 1464.18,
-          "y": 887
+          "x": 1568.5,
+          "y": 2196
         },
         "panel-claude-none": {
-          "x": 1228.18,
-          "y": 887
+          "x": 1096.5,
+          "y": 2196
         },
         "panel-deepseek-claude": {
-          "x": 3123.1800000000003,
-          "y": 887
-        },
-        "panel-deepseek-glm": {
-          "x": 2887.18,
-          "y": 887
+          "x": 2998.5,
+          "y": 2196
         },
         "panel-deepseek-none": {
-          "x": 2651.18,
-          "y": 887
+          "x": 2526.5,
+          "y": 2196
         },
         "panel-end": {
-          "x": 1669.79,
-          "y": 4739
+          "x": 2370.69,
+          "y": 8949
+        },
+        "panel-full": {
+          "x": 1613.3400000000001,
+          "y": 3196
         },
         "panel-glm-claude": {
-          "x": 992.1800000000001,
-          "y": 887
-        },
-        "panel-glm-glm": {
-          "x": 756.1800000000001,
-          "y": 887
+          "x": 860.5,
+          "y": 2196
         },
         "panel-glm-none": {
-          "x": 520.1800000000001,
-          "y": 887
+          "x": 388.5,
+          "y": 2196
         },
         "panel-gpt-claude": {
-          "x": 2415.18,
-          "y": 887
-        },
-        "panel-gpt-glm": {
-          "x": 2179.18,
-          "y": 887
+          "x": 2290.5,
+          "y": 2196
         },
         "panel-gpt-none": {
-          "x": 1936.18,
-          "y": 887
+          "x": 1804.5,
+          "y": 2196
+        },
+        "panel-r3": {
+          "x": 1626.3400000000001,
+          "y": 2850
+        },
+        "panel-start": {
+          "x": 1230.84,
+          "y": 1080
         },
         "pick-panel": {
-          "x": 1310.91,
-          "y": 131
+          "x": 1125.5,
+          "y": 1398
         },
         "plan-ok": {
-          "x": 219.75,
-          "y": 1761
+          "x": 994.84,
+          "y": 364
         },
         "read-claude": {
-          "x": 1568.92,
-          "y": 2569
+          "x": 2188.48,
+          "y": 6831
         },
         "read-deepseek": {
-          "x": 1804.92,
-          "y": 2569
+          "x": 2424.48,
+          "y": 6831
         },
         "read-gpt": {
-          "x": 1332.92,
-          "y": 2569
+          "x": 1952.48,
+          "y": 6831
+        },
+        "read-tamper-claude": {
+          "x": 1553,
+          "y": 4370
+        },
+        "read-tamper-deepseek": {
+          "x": 1834,
+          "y": 4370
+        },
+        "read-tamper-gpt": {
+          "x": 1294,
+          "y": 4370
+        },
+        "record-claude": {
+          "x": 1543.8400000000001,
+          "y": 4646
+        },
+        "record-deepseek": {
+          "x": 1836.8400000000001,
+          "y": 4646
+        },
+        "record-gpt": {
+          "x": 1271.84,
+          "y": 4646
         },
         "review-claude": {
-          "x": 1573.79,
-          "y": 2233
+          "x": 2191.15,
+          "y": 6369
         },
         "review-deepseek": {
-          "x": 1809.79,
-          "y": 2233
+          "x": 2427.15,
+          "y": 6369
         },
         "review-gpt": {
-          "x": 1337.79,
-          "y": 2233
+          "x": 1955.15,
+          "y": 6369
         },
         "round-start": {
-          "x": 769.39,
-          "y": 8537
+          "x": 1974.0900000000001,
+          "y": 5240
         },
         "rounds-left": {
-          "x": 1548.79,
-          "y": 5043
+          "x": 1451.68,
+          "y": 9445
         },
         "route-fail": {
-          "x": 789.64,
-          "y": 7433
+          "x": 117,
+          "y": 2850
         },
         "route-judge": {
-          "x": 1696.89,
-          "y": 1761
+          "x": 2090.84,
+          "y": 5876
         },
         "route-progress": {
-          "x": 1355.79,
-          "y": 5595
+          "x": 875.73,
+          "y": 9861
         },
         "route-void": {
-          "x": 497.89,
-          "y": 8715
+          "x": 727.5500000000001,
+          "y": 6369
         },
         "setup": {
-          "x": 223.25,
-          "y": 887
+          "x": 978.84,
+          "y": 148
         },
         "slice": {
-          "x": 192.25,
-          "y": 1541
+          "x": 967.34,
+          "y": 256
         },
         "slot-changes": {
-          "x": 1438.42,
-          "y": 3509
+          "x": 2226.98,
+          "y": 7719
         },
         "slot-family": {
-          "x": 1755.39,
-          "y": 1541
+          "x": 2124.59,
+          "y": 5530
         },
         "slot-verdict": {
-          "x": 1638.42,
-          "y": 3205
+          "x": 2136.65,
+          "y": 7415
         },
         "slot-which": {
-          "x": 1438.42,
-          "y": 3635
+          "x": 2231.98,
+          "y": 7845
         },
         "slot2-family": {
-          "x": 1433.79,
-          "y": 4739
+          "x": 2080.69,
+          "y": 8949
         },
         "take-claude": {
-          "x": 1556.42,
-          "y": 2887
+          "x": 2181.32,
+          "y": 7139
         },
         "take-deepseek": {
-          "x": 1802.42,
-          "y": 2887
+          "x": 2427.32,
+          "y": 7139
         },
         "take-gpt": {
-          "x": 1320.42,
-          "y": 2887
+          "x": 1945.32,
+          "y": 7139
         },
         "take-must-fix": {
-          "x": 1360.79,
-          "y": 5361
+          "x": 1467.43,
+          "y": 9253
+        },
+        "tamper-claude": {
+          "x": 1596,
+          "y": 4094
+        },
+        "tamper-deepseek": {
+          "x": 1832,
+          "y": 4094
+        },
+        "tamper-gpt": {
+          "x": 1360,
+          "y": 4094
         },
         "tamper-route": {
-          "x": 489.02,
-          "y": 7083
+          "x": 1596.67,
+          "y": 3748
+        },
+        "void-note-claude": {
+          "x": 1482.09,
+          "y": 5240
+        },
+        "void-note-deepseek": {
+          "x": 1728.0900000000001,
+          "y": 5240
+        },
+        "void-note-gpt": {
+          "x": 1236.09,
+          "y": 5240
         }
       }
     }

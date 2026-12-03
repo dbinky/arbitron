@@ -1,7 +1,7 @@
 {
   "id": "d45d6542-2377-4e3b-8feb-10ebc72e416e",
   "name": "ARB-fix",
-  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -\u003e fix (GLM doer; rescue Sonnet after two strikes) -\u003e tamper and all gates, test files frozen (repro-check kept) -\u003e cross-family review (GPT; on R3 DeepSeek too, both before routing) -\u003e PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
+  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -> fix (DeepSeek doer; rescue Sonnet after two strikes) -> tamper and all gates, test files frozen (repro-check kept) -> cross-family review (GPT; on R3 a second judge too, both before routing: Sonnet medium, since DeepSeek never judges DeepSeek; a Claude rescue or a resumed branch leaves no eligible second family, so R3 stops as blocked_no_panel) -> PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
   "author": "arb-orchestrator",
   "defaultErrorBehavior": {},
   "inputs": [
@@ -22,7 +22,7 @@
     {
       "name": "slug",
       "type": "string",
-      "description": "work branch label: arb/\u003cslug\u003e",
+      "description": "work branch label: arb/<slug>",
       "required": true
     },
     {
@@ -94,7 +94,7 @@
         "interpreter": "/bin/sh",
         "timeoutSeconds": 600
       },
-      "label": "Clone and cut arb/\u003cslug\u003e",
+      "label": "Clone and cut arb/<slug>",
       "description": "",
       "errorBehavior": {},
       "entrypoint": true
@@ -107,7 +107,7 @@
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "glm"
+            "value": "deepseek"
           },
           {
             "variable": "review_round",
@@ -143,6 +143,11 @@
             "variable": "void_sig",
             "operation": "set",
             "value": ""
+          },
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "no"
           }
         ]
       },
@@ -697,18 +702,6 @@
       "errorBehavior": {}
     },
     {
-      "id": "review2",
-      "type": "agent_call",
-      "config": {
-        "templateFile": "review.md",
-        "model_profile": "ARB-judge-deepseek",
-        "timeoutSeconds": 2700
-      },
-      "label": "Second review, R3 (DeepSeek)",
-      "description": "",
-      "errorBehavior": {}
-    },
-    {
       "id": "read-review2",
       "type": "script",
       "config": {
@@ -716,7 +709,7 @@
         "interpreter": "/bin/sh",
         "args": [
           "--from",
-          "review2",
+          "{{judge2_node}}",
           "--kind",
           "review"
         ],
@@ -937,11 +930,11 @@
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "glm"
+            "value": "deepseek"
           }
         ]
       },
-      "label": "Count the pass; doer family glm",
+      "label": "Count the pass; doer family deepseek",
       "description": "",
       "errorBehavior": {}
     },
@@ -1011,6 +1004,11 @@
             "variable": "doer_family",
             "operation": "set",
             "value": "claude"
+          },
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "yes"
           }
         ]
       },
@@ -1083,11 +1081,11 @@
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "glm"
+            "value": "deepseek"
           }
         ]
       },
-      "label": "Count the pass; doer family glm",
+      "label": "Count the pass; doer family deepseek",
       "description": "",
       "errorBehavior": {}
     },
@@ -1157,6 +1155,11 @@
             "variable": "doer_family",
             "operation": "set",
             "value": "claude"
+          },
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "yes"
           }
         ]
       },
@@ -1417,11 +1420,166 @@
           {
             "variable": "must_fix",
             "operation": "set",
-            "value": "Judge 1 (GPT): {{read-review.must_fix}}\nJudge 2 (DeepSeek): {{read-review2.must_fix}}"
+            "value": "Judge 1 (GPT): {{read-review.must_fix}}\nJudge 2 ({{judge2_name}}): {{read-review2.must_fix}}"
           }
         ]
       },
       "label": "Must-fix from both reviews",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "review2-sonnet",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-sonnet",
+        "timeoutSeconds": 2700
+      },
+      "label": "Second judge (Sonnet medium: the doer was DeepSeek)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "pick-judge2",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "rescued",
+            "operator": "eq",
+            "value": "yes",
+            "output": "none"
+          }
+        ],
+        "defaultOutput": "sonnet"
+      },
+      "label": "Second judge: a family other than the doer's",
+      "description": "DeepSeek never judges DeepSeek, so Sonnet medium stands in. Once the Claude rescue has made any pass, the branch holds both DeepSeek and Claude work: no second family is eligible, and the run stops.",
+      "errorBehavior": {}
+    },
+    {
+      "id": "j2-sonnet",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "judge2_node",
+            "operation": "set",
+            "value": "review2-sonnet"
+          },
+          {
+            "variable": "judge2_name",
+            "operation": "set",
+            "value": "Sonnet"
+          }
+        ]
+      },
+      "label": "Judge 2 is Sonnet",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-no-judge2",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "blocked_no_panel"
+          }
+        ]
+      },
+      "label": "Outcome: no eligible second judge (a Claude rescue follows DeepSeek passes; GPT is the only family left)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "elig-tier",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "R3? (needs a second judge)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "elig-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "rescued",
+            "operator": "eq",
+            "value": "yes",
+            "output": "block"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "label": "R3 after a Claude rescue: no eligible second judge, stop before any judge runs",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "hist-resumed",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "init.resumed",
+            "operator": "eq",
+            "value": true,
+            "output": "old"
+          }
+        ],
+        "defaultOutput": "new"
+      },
+      "label": "Branch already on origin (resumed)?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "hist-reused",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "init.reused_worktree",
+            "operator": "eq",
+            "value": true,
+            "output": "old"
+          }
+        ],
+        "defaultOutput": "new"
+      },
+      "label": "Worktree reused from an earlier run?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "hist-unknown",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "yes"
+          }
+        ]
+      },
+      "label": "Earlier commits by unknown doers: treat as rescued (R3 blocks; GPT still judges R1/R2)",
       "description": "",
       "errorBehavior": {}
     }
@@ -1433,7 +1591,7 @@
     },
     {
       "source": "setup",
-      "target": "slice"
+      "target": "hist-resumed"
     },
     {
       "source": "slice",
@@ -1526,7 +1684,7 @@
     },
     {
       "source": "gates-ok",
-      "target": "judge-needed",
+      "target": "elig-tier",
       "output": "pass"
     },
     {
@@ -1630,10 +1788,6 @@
     {
       "source": "review",
       "target": "read-review"
-    },
-    {
-      "source": "review2",
-      "target": "read-review2"
     },
     {
       "source": "rounds-left",
@@ -1808,7 +1962,7 @@
     },
     {
       "source": "is-r3",
-      "target": "review2",
+      "target": "pick-judge2",
       "output": "r3"
     },
     {
@@ -1862,207 +2016,377 @@
     {
       "source": "take-must-fix-both",
       "target": "rounds-left"
+    },
+    {
+      "source": "pick-judge2",
+      "target": "j2-sonnet",
+      "output": "sonnet"
+    },
+    {
+      "source": "j2-sonnet",
+      "target": "review2-sonnet"
+    },
+    {
+      "source": "review2-sonnet",
+      "target": "read-review2"
+    },
+    {
+      "source": "pick-judge2",
+      "target": "end-no-judge2",
+      "output": "none"
+    },
+    {
+      "source": "elig-tier",
+      "target": "judge-needed",
+      "output": "ok"
+    },
+    {
+      "source": "elig-tier",
+      "target": "elig-rescue",
+      "output": "r3"
+    },
+    {
+      "source": "elig-rescue",
+      "target": "end-no-judge2",
+      "output": "block"
+    },
+    {
+      "source": "elig-rescue",
+      "target": "judge-needed",
+      "output": "ok"
+    },
+    {
+      "source": "hist-resumed",
+      "target": "hist-unknown",
+      "output": "old"
+    },
+    {
+      "source": "hist-resumed",
+      "target": "hist-reused",
+      "output": "new"
+    },
+    {
+      "source": "hist-reused",
+      "target": "hist-unknown",
+      "output": "old"
+    },
+    {
+      "source": "hist-reused",
+      "target": "slice",
+      "output": "new"
+    },
+    {
+      "source": "hist-unknown",
+      "target": "slice"
     }
   ],
   "presentation": {
-    "revision": "01a236fb-9537-7710-b108-c15aa400c0bd",
-    "savedAt": "2026-12-02T13:39:47.127463429Z",
+    "revision": "01a2384f-f988-7ad3-b739-9a92279e2910",
+    "savedAt": "2026-12-02T19:51:35.048710583Z",
     "reason": "update",
     "scope": "private",
     "ownerId": "00000000-0000-0000-0000-000000000001",
     "name": "ARB-fix",
     "retained": {
       "source": "layout",
-      "fromRevision": "01a236e3-b5ed-73e6-8deb-8ed7c76be352",
+      "fromRevision": "01a23847-2c75-76ba-a563-3d94b0c2402c",
       "fromGeneration": 1,
       "positions": {
+        "both-verdict": {
+          "x": 392.36,
+          "y": 12222
+        },
+        "cap-fix": {
+          "x": 1398.3,
+          "y": 2862
+        },
+        "cap-fix-rescue": {
+          "x": 648.03,
+          "y": 14132
+        },
+        "cap-repro": {
+          "x": 1790.46,
+          "y": 908
+        },
+        "cap-repro-rescue": {
+          "x": 1734.38,
+          "y": 3938
+        },
+        "end-halt": {
+          "x": 1509,
+          "y": 15568
+        },
+        "end-pass-cap": {
+          "x": 1598.44,
+          "y": 14698
+        },
         "end-pr": {
-          "x": 267,
-          "y": 13538
+          "x": 621.83,
+          "y": 13018
         },
         "end-promote": {
-          "x": 1220,
-          "y": 12956
+          "x": 1188.3600000000001,
+          "y": 12222
         },
         "end-rejected": {
-          "x": 1520.81,
-          "y": 932
+          "x": 1482.96,
+          "y": 800
         },
         "end-review-invalid": {
-          "x": 1504,
-          "y": 12956
+          "x": 783.36,
+          "y": 12222
         },
         "end-rounds": {
-          "x": 790.33,
-          "y": 14030
+          "x": 475,
+          "y": 13402
         },
         "end-stopped": {
-          "x": 1377.4,
-          "y": 8578
+          "x": 1166.28,
+          "y": 9346
+        },
+        "fb-changed": {
+          "x": 1247.32,
+          "y": 5668
+        },
+        "fb-fail": {
+          "x": 1033.82,
+          "y": 6156
+        },
+        "fb-repro": {
+          "x": 1704.8,
+          "y": 2754
         },
         "finalize": {
-          "x": 245,
-          "y": 12956
+          "x": 621.83,
+          "y": 12702
         },
         "fix": {
-          "x": 1319.31,
-          "y": 2392
+          "x": 1311.8,
+          "y": 3298
         },
         "fix-rescue": {
-          "x": 997.08,
-          "y": 14820
+          "x": 671.53,
+          "y": 14698
         },
         "gates": {
-          "x": 1408.06,
-          "y": 2918
+          "x": 1222.38,
+          "y": 4530
         },
         "gates-ok": {
-          "x": 1095.22,
-          "y": 4294
+          "x": 983.32,
+          "y": 5668
         },
         "gates-red": {
-          "x": 1195.81,
-          "y": 1362
+          "x": 1577.55,
+          "y": 1928
+        },
+        "halt-fix": {
+          "x": 1242.38,
+          "y": 3812
+        },
+        "halt-fix-rescue": {
+          "x": 630.53,
+          "y": 14928
+        },
+        "halt-repro": {
+          "x": 1671.71,
+          "y": 1392
+        },
+        "halt-repro-rescue": {
+          "x": 1903.5,
+          "y": 4924
         },
         "init": {
-          "x": 1389.31,
+          "x": 1658.96,
           "y": 40
         },
+        "is-halt-fix": {
+          "x": 1276.88,
+          "y": 3938
+        },
+        "is-halt-fix-rescue": {
+          "x": 665.03,
+          "y": 15054
+        },
+        "is-halt-repro": {
+          "x": 1706.21,
+          "y": 1518
+        },
+        "is-halt-repro-rescue": {
+          "x": 1938,
+          "y": 5050
+        },
         "is-kept": {
-          "x": 1356.56,
-          "y": 3764
+          "x": 1165.21,
+          "y": 5050
         },
         "is-r3": {
-          "x": 718.7,
-          "y": 9614
+          "x": 613.92,
+          "y": 9782
         },
         "is-red": {
-          "x": 1194.31,
-          "y": 1596
+          "x": 1600.05,
+          "y": 2162
+        },
+        "j2-sonnet": {
+          "x": 855.5,
+          "y": 10698
         },
         "judge-needed": {
-          "x": 875.6,
-          "y": 4938
+          "x": 754.82,
+          "y": 6156
         },
         "judge-ok": {
-          "x": 939.39,
-          "y": 6688
+          "x": 703.76,
+          "y": 7772
         },
         "kept-check": {
-          "x": 1363.56,
-          "y": 3448
+          "x": 1148.21,
+          "y": 4924
         },
         "mark-changed": {
-          "x": 1487.22,
-          "y": 4294
+          "x": 1269.82,
+          "y": 6156
         },
         "mark-fail": {
-          "x": 1202.6000000000001,
-          "y": 4938
+          "x": 987.9300000000001,
+          "y": 6696
         },
         "mark-progress": {
-          "x": 484.33,
-          "y": 14030
+          "x": 169,
+          "y": 13402
         },
         "mark-repro": {
-          "x": 1083.31,
-          "y": 2392
+          "x": 1712.3,
+          "y": 2862
         },
         "mark-void": {
-          "x": 912.6700000000001,
-          "y": 7256
+          "x": 797.64,
+          "y": 8316
+        },
+        "one-verdict": {
+          "x": 389.75,
+          "y": 10166
+        },
+        "pick-judge2": {
+          "x": 700.75,
+          "y": 10166
         },
         "plan-ok": {
-          "x": 1342.81,
+          "x": 1636.46,
           "y": 364
         },
+        "pre-fix": {
+          "x": 1381.8,
+          "y": 2754
+        },
+        "pre-fix-rescue": {
+          "x": 641.03,
+          "y": 14024
+        },
+        "pre-repro": {
+          "x": 1773.96,
+          "y": 800
+        },
+        "pre-repro-rescue": {
+          "x": 1727.38,
+          "y": 3812
+        },
         "read-review": {
-          "x": 1052.4,
-          "y": 8578
+          "x": 431.7,
+          "y": 8658
         },
         "read-review2": {
-          "x": 762.5600000000001,
-          "y": 11008
+          "x": 668.86,
+          "y": 11478
         },
         "read-tamper": {
-          "x": 936.39,
-          "y": 6454
+          "x": 676.76,
+          "y": 7262
         },
         "record-judge": {
-          "x": 974.89,
-          "y": 6580
+          "x": 715.26,
+          "y": 7664
         },
         "red-check": {
-          "x": 1240.31,
-          "y": 1488
+          "x": 1622.05,
+          "y": 2054
         },
         "repro": {
-          "x": 1195.81,
-          "y": 932
+          "x": 1671.71,
+          "y": 1266
         },
         "repro-rescue": {
-          "x": 989.0600000000001,
-          "y": 3448
+          "x": 1934.63,
+          "y": 4530
         },
         "review": {
-          "x": 1208.3700000000001,
-          "y": 7706
+          "x": 543.64,
+          "y": 8316
         },
         "review-start": {
-          "x": 1148.67,
-          "y": 7256
+          "x": 543.64,
+          "y": 8208
         },
         "review-verdict": {
-          "x": 933.72,
-          "y": 8932
+          "x": 691.45,
+          "y": 9346
         },
-        "review2": {
-          "x": 768.5600000000001,
-          "y": 10654
+        "review2-sonnet": {
+          "x": 831.36,
+          "y": 11118
         },
         "review2-verdict": {
-          "x": 461.45,
-          "y": 11476
+          "x": 637.86,
+          "y": 11604
         },
         "rounds-left": {
-          "x": 613.83,
-          "y": 13538
+          "x": 271.33,
+          "y": 13018
         },
         "route-fix-changed": {
-          "x": 1518.6000000000001,
-          "y": 4938
+          "x": 1223.93,
+          "y": 6696
         },
         "route-fix-fail": {
-          "x": 1105.72,
-          "y": 5772
+          "x": 1001.76,
+          "y": 7262
         },
         "route-fix-void": {
-          "x": 773.37,
-          "y": 7706
+          "x": 756.7,
+          "y": 8658
         },
         "route-progress": {
-          "x": 465.83,
-          "y": 14138
+          "x": 174.5,
+          "y": 13510
         },
         "route-repro": {
-          "x": 973.0600000000001,
-          "y": 2918
+          "x": 1627.8,
+          "y": 3298
         },
         "setup": {
-          "x": 1358.31,
+          "x": 1627.96,
           "y": 148
         },
         "slice": {
-          "x": 1369.81,
+          "x": 1639.46,
           "y": 256
         },
         "take-must-fix": {
-          "x": 1027.7,
-          "y": 9614
+          "x": 299.5,
+          "y": 10698
+        },
+        "take-must-fix-both": {
+          "x": 365.83,
+          "y": 12702
         },
         "tamper-judge": {
-          "x": 789.72,
-          "y": 5772
+          "x": 751.9300000000001,
+          "y": 6696
+        },
+        "void-note": {
+          "x": 779.64,
+          "y": 8208
         }
       }
     }
