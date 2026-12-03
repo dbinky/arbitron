@@ -202,7 +202,11 @@ arb_sha256() {
 # sets PLAN_SHA. Returns 1 with ARB_ERR set otherwise.
 arb_load_plan() {
   PLAN_SHA="$(printf '%s' "$1" | jq -r 'if type == "object" then (.plan_sha256 // "") else "" end | tostring' 2>/dev/null || true)"
-  printf '%s\n' "$PLAN_SHA" | grep -qE '^[0-9a-f]{64}$' || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
+  # A whole-value match: grep would accept one good line of a multi-line value.
+  case "$PLAN_SHA" in
+    *[!0-9a-f]*|'') ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1 ;;
+  esac
+  [ "${#PLAN_SHA}" -eq 64 ] || { ARB_ERR="the slice names no plan_sha256 (an approved slice-check record)"; return 1; }
   _pr="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA"
   [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }
   cp "$_pr.md" "$2/plan.md" && cp "$_pr.json" "$2/plan.json" || { ARB_ERR="cannot read the plan record $PLAN_SHA"; return 1; }

@@ -98,12 +98,13 @@ tick() {
   [ "$(j .complete)" = true ]
 }
 
-@test "[X] and [n/a] count as done" {
-  sed -i 's/^- \[ \] Write the failing test$/- [X] Write the failing test/; s/^- \[ \] Make it pass$/- [n\/a] Make it pass/' "$PLAN"
+@test "[X] counts as done, and an approved [n/a] step counts as done" {
+  sed -i 's/^- \[ \] Write the failing test$/- [X] Write the failing test/; s/^- \[ \] Make it pass$/- [x] Make it pass/' "$PLAN"
   git -C "$WORK" commit -q -am tick
   progress
   [ "$(j .verdict)" = ok ]
   [ "$(j '.tasks[0].done')" = 2 ]
+  [ "$(j '.tasks[1].done')" = 1 ]
   [ "$(j .next_task.index)" = 2 ]
 }
 
@@ -157,7 +158,8 @@ EOF
   [ "$(j .complete)" = false ]
   [ "$(j .next_task)" = null ]
   [ "$(j .detail.approved)" = "- [ ] Make it pass" ]
-  [ "$(j .detail.head)" = "- [ ] Make it pass quickly" ]
+  [ "$(j .detail.head)" = "- [x] Make it pass quickly" ]
+  [ "$(j .detail.reason)" = "only the box of a step may change" ]
   [ "$(j .detail.line)" = "$(grep -n 'Make it pass' "$PLAN" | cut -d: -f1)" ]
 }
 
@@ -188,6 +190,75 @@ EOF
   git -C "$WORK" commit -q -am bad
   progress
   [ "$(j .verdict)" = edited ]
+}
+
+@test "an open step cannot be skipped as n/a (skipping every step never completes a slice)" {
+  sed -i 's/^- \[ \] \(Write the failing test\|Make it pass\|Wire the registry at the root\)$/- [n\/a] \1/' "$PLAN"
+  git -C "$WORK" commit -q -am skip
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .complete)" = false ]
+  [[ "$(j .detail.reason)" == *"cannot be skipped"* ]]
+}
+
+@test "an approved n/a step stays n/a" {
+  sed -i 's/^- \[n\/a\] Optional dashboard step$/- [ ] Optional dashboard step/' "$PLAN"
+  git -C "$WORK" commit -q -am reopen
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.reason)" = "an approved n/a step stays n/a" ]
+}
+
+@test "a box outside a task is not a step: ticking it is edited" {
+  sed -i 's/^- \[ \] not a task step$/- [x] not a task step/' "$PLAN"
+  git -C "$WORK" commit -q -am prose
+  progress
+  [ "$(j .verdict)" = edited ]
+  sed -i 's/^- \[x\] not a task step$/- [ ] not a task step/; s/^- \[ \] a box under a non-task heading does not count$/- [x] a box under a non-task heading does not count/' "$PLAN"
+  git -C "$WORK" commit -q -am notes
+  progress
+  [ "$(j .verdict)" = edited ]
+}
+
+@test "a task-shaped line inside the front matter is neither a task nor a step" {
+  cat > "$PLAN" <<'EOF'
+---
+slice: S01-registry
+## Task 0: hidden
+- [ ] hidden step
+---
+
+## Task 1: real
+
+- [ ] real step
+EOF
+  git -C "$WORK" commit -q -am fm
+  PH="$(approve_plan "$PLAN" "$BASE" "$(jq -nc --arg p "$PLAN" '{plan_file:$p}')")"
+  progress
+  [ "$(j '.tasks | length')" = 1 ]
+  [ "$(j '.tasks[0].title')" = "Task 1: real" ]
+  sed -i 's/^- \[ \] hidden step$/- [x] hidden step/' "$PLAN"
+  git -C "$WORK" commit -q -am tickfm
+  progress
+  [ "$(j .verdict)" = edited ]
+}
+
+@test "a dropped final newline is edited" {
+  printf '%s' "$(cat "$PLAN")" > "$PLAN"
+  git -C "$WORK" commit -q -am nonl
+  progress
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.line)" = null ]
+  [ "$(j .detail.reason)" = "the final newline changed" ]
+}
+
+@test "an added line is edited" {
+  printf -- '- [x] an extra step\n' >> "$PLAN"
+  git -C "$WORK" commit -q -am add
+  progress
+  [ "$(j .verdict)" = edited ]
+  [ "$(j .detail.reason)" = "a line was added" ]
 }
 
 # --- error: trusted state missing or unsafe --------------------------------
@@ -230,6 +301,52 @@ EOF
   progress
   [ "$(j .verdict)" = ok ]
   [ "$(j '.tasks[0].done')" = 1 ]
+}
+
+@test "a plan that is a symlink at HEAD is refused" {
+  local d; d="$(cat "$PLAN")"
+  git -C "$WORK" rm -q "$PLAN"
+  printf '%s\n' "$d" > "$WORK/real.md"
+  mkdir -p "$(dirname "$PLAN")"
+  ln -s ../../real.md "$PLAN"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m link
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not a regular file"* ]]
+}
+
+@test "a plan holding a NUL byte at HEAD is refused" {
+  printf 'x\000y\n' >> "$PLAN"
+  git -C "$WORK" commit -q -am nul
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"NUL"* ]]
+}
+
+@test "a recorded plan path with a control character is refused" {
+  local r="$ARB_TRUSTED_ROOT/evidence/run-0001/plan/$PH.json"
+  jq '.plan_file += "\n"' "$r" > "$r.new" && mv "$r.new" "$r"
+  progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not a plain string"* ]]
+}
+
+@test "an approved copy over 2 MiB is refused" {
+  local d="$ARB_TRUSTED_ROOT/evidence/run-0001/plan"
+  head -c 2097153 /dev/zero | tr '\000' 'a' > "$T/big.md"
+  local h; h="$(sha256_of "$T/big.md")"
+  cp "$T/big.md" "$d/$h.md"
+  jq --arg h "$h" '.plan_sha256 = $h' "$d/$PH.json" > "$d/$h.json"
+  PH_OVERRIDE="$h" progress
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"over 2 MiB"* ]]
+}
+
+@test "a multi-line plan_sha256 holding one valid line is refused" {
+  progress ".slice.plan_sha256 = \"x\\n$PH\""
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"names no plan_sha256"* ]]
 }
 
 @test "init output missing is refused" {
