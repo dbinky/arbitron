@@ -17,9 +17,9 @@ ARB-slice smoke test on a scratch branch; never merged.
 
 ## Task 1: Build metadata as a value
 
-- [ ] Add `TestCurrentVersionInfo` in `cmd/arbitron/version_test.go`: `currentVersionInfo()` returns a `versionInfo` whose `Version`, `Commit` and `Date` equal the package vars `version`, `commit` and `date`, and whose JSON encoding has exactly the keys `version`, `commit` and `date`; see it fail to compile.
-- [ ] Add `type versionInfo struct` with JSON tags `version`, `commit`, `date` and `func currentVersionInfo() versionInfo` in `cmd/arbitron/version.go`; make the test pass. `versionString()` is unchanged.
-- [ ] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
+- [x] Add `TestCurrentVersionInfo` in `cmd/arbitron/version_test.go`: `currentVersionInfo()` returns a `versionInfo` whose `Version`, `Commit` and `Date` equal the package vars `version`, `commit` and `date`, and whose JSON encoding has exactly the keys `version`, `commit` and `date`; see it fail to compile.
+- [x] Add `type versionInfo struct` with JSON tags `version`, `commit`, `date` and `func currentVersionInfo() versionInfo` in `cmd/arbitron/version.go`; make the test pass. `versionString()` is unchanged.
+- [x] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
 
 ## Task 2: The --json flag through the root command
 

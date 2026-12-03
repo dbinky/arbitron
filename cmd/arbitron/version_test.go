@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -132,3 +133,31 @@ func TestVersionString_WithStampedValues(t *testing.T) {
 
 // Compile-time guard: newVersionCmd returns a *cobra.Command.
 var _ = func() *cobra.Command { return newVersionCmd() }
+
+// Build metadata as a value: currentVersionInfo() must report the same
+// ldflags-stamped values as versionString(), and encode to JSON with exactly
+// the keys `version`, `commit` and `date`.
+func TestCurrentVersionInfo(t *testing.T) {
+	origV, origC, origD := version, commit, date
+	t.Cleanup(func() { version, commit, date = origV, origC, origD })
+
+	version = "1.2.3"
+	commit = "abc1234"
+	date = "2026-06-05T00:00:00Z"
+
+	info := currentVersionInfo()
+	assert.Equal(t, version, info.Version, "Version must track the stamped version var")
+	assert.Equal(t, commit, info.Commit, "Commit must track the stamped commit var")
+	assert.Equal(t, date, info.Date, "Date must track the stamped date var")
+
+	raw, err := json.Marshal(info)
+	require.NoError(t, err)
+
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	assert.Equal(t, map[string]string{
+		"version": "1.2.3",
+		"commit":  "abc1234",
+		"date":    "2026-06-05T00:00:00Z",
+	}, decoded, "JSON encoding must carry exactly the version, commit and date keys")
+}
