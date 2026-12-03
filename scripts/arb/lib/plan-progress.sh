@@ -47,8 +47,13 @@
 #   done_steps  how many steps are done, over all tasks (a pass that ticks
 #               nothing leaves it unchanged; null when edited)
 #   delta       with --since: {since, task, newly_done, newly_done_in_task,
-#               newly_done_elsewhere, reopened} (in_task/elsewhere null
-#               without --task); null without --since or when edited
+#               newly_done_elsewhere, reopened, in_order, plan_blob_changed,
+#               other_files_changed}; in_order: the task's newly ticked steps
+#               are its first open steps at <since>, in order (no skipping
+#               ahead); plan_blob_changed: any byte of the plan changed (even
+#               [x] to [X]); other_files_changed: paths changed since <since>
+#               besides the plan. in_task, elsewhere and in_order are null
+#               without --task; delta is null without --since or when edited
 #   complete    true when every step of every task is done
 #   detail      for edited: {line, approved, head, reason}: the first
 #               differing line (texts cut to 300 characters), or line null
@@ -226,17 +231,24 @@ same_end "$TMP/head.md" || edited_out null "" "" "the final newline changed"
 # <since> must itself be the approved plan (it was accepted), and <since> an
 # ancestor of HEAD: a rewritten history is an error, never an empty delta.
 printf '' > "$TMP/since.tsv"
+HEAD_OID="" SINCE_OID="" OTHER=0
 if [ -n "$SINCE" ]; then
   tg cat-file -e "$SINCE^{commit}" 2>/dev/null || fail "--since $SINCE is not a commit in the work tree's history"
   tg merge-base --is-ancestor "$SINCE" "$ARB_HEAD" || fail "--since $SINCE is not an ancestor of HEAD $ARB_HEAD"
+  HEAD_OID="$OID"
   read_plan_at "$SINCE" "$TMP/since.md"
+  SINCE_OID="$OID"
+  # Paths the pass changed besides the plan: ticking boxes alone is not work.
+  tg diff -z --name-only --no-renames "$SINCE" "$ARB_HEAD" -- > "$TMP/changed.z" ||
+    fail "cannot diff $SINCE..HEAD"
+  OTHER="$(tr '\000' '\n' < "$TMP/changed.z" | grep -cvxF -- "$REL" || true)"
   analyze "$TMP/since.md" "$TMP/since.tsv"
   [ "$(head -c 1 "$TMP/since.tsv")" != E ] && same_end "$TMP/since.md" ||
     fail "the plan at --since $SINCE is not the approved plan"
 fi
 
 jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg task "$TASK" \
-  --rawfile sincerows "$TMP/since.tsv" '
+  --rawfile sincerows "$TMP/since.tsv" --arg hoid "$HEAD_OID" --arg soid "$SINCE_OID" --argjson other "$OTHER" '
   def steps($r): [$r[] | select(.[0] == "D" or .[0] == "O") | {task: (.[1] | tonumber), line: (.[2] | tonumber), done: (.[0] == "D")}];
   [split("\n")[] | select(length > 0) | split("\t")] as $rows
   | [$rows[] | select(.[0] == "T")] as $ts
@@ -258,7 +270,13 @@ jq -R -s -c --arg head "$ARB_HEAD" --arg rel "$REL" --arg since "$SINCE" --arg t
           newly_done: ([$st[] | select(.done and (.was | not))] | length),
           newly_done_in_task: (if $task == "" then null else ([$st[] | select(.done and (.was | not) and .index == ($task | tonumber))] | length) end),
           newly_done_elsewhere: (if $task == "" then null else ([$st[] | select(.done and (.was | not) and .index != ($task | tonumber))] | length) end),
-          reopened: ([$st[] | select((.done | not) and .was)] | length)}
+          reopened: ([$st[] | select((.done | not) and .was)] | length),
+          in_order: (if $task == "" then null else
+            ([$st[] | select(.index == ($task | tonumber) and (.was | not))] | sort_by(.line)) as $open
+            | ([$open[] | select(.done)] | length) as $k
+            | ([$open[:$k][] | .done] | all) end),
+          plan_blob_changed: ($hoid != $soid),
+          other_files_changed: $other}
        end),
      complete: (($tasks | length) > 0 and ($open | length) == 0),
      detail: null}' "$TMP/rows.tsv"

@@ -361,6 +361,32 @@ since() { run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice -
   [[ "$stderr" == *"not the approved plan"* ]]
 }
 
+@test "delta: in order, plan blob and other files" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  tick "Write the failing test"
+  since "$acc" 1
+  [ "$(j '.delta | "\(.in_order) \(.plan_blob_changed) \(.other_files_changed)"')" = "true true 0" ]
+  commit_file "$WORK" code.go 'package m'
+  since "$acc" 1
+  [ "$(j .delta.other_files_changed)" = 1 ]
+}
+
+@test "delta: ticking the second open step before the first is out of order" {
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  tick "Make it pass"
+  since "$acc" 1
+  [ "$(j '.delta | "\(.newly_done_in_task) \(.in_order)"')" = "1 false" ]
+}
+
+@test "delta: [x] to [X] changes the plan blob but no count" {
+  tick "Write the failing test"
+  local acc; acc="$(git -C "$WORK" rev-parse HEAD)"
+  sed -i 's/^- \[x\] Write the failing test$/- [X] Write the failing test/' "$PLAN"
+  git -C "$WORK" commit -q -am case
+  since "$acc"
+  [ "$(j '.delta | "\(.newly_done) \(.reopened) \(.plan_blob_changed) \(.in_order)"')" = "0 0 true null" ]
+}
+
 @test "empty --since or --task values are bad input, never read as omitted" {
   run_lib plan-progress.sh "$(snap)" --init-key init --slice-key slice --since ''
   [ "$status" -eq 2 ]

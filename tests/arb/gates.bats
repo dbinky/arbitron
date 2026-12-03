@@ -1083,9 +1083,18 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   gates
   gates '.judge = {rulings: []}' --record-judge --judge-key judge $FAM
   [ "$(j .verdict)" = void ]
+  [ "$(j .void_reason)" = incomplete ]
   id="$(jq -r '[.findings[] | select(.judgeable)][0].id' "$(evidence)/tamper/findings.json")"
   gates ".judge = {rulings: [{id: \"$id\", legitimate: false}]}" --record-judge --judge-key judge $FAM
   [ "$(j .verdict)" = void ]
+  [ "$(j .void_reason)" = rejected ]
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: true}, {id: \"nope\", legitimate: true}]}" --record-judge --judge-key judge $FAM
+  [ "$(j .void_reason)" = incomplete ]
+  gates '.judge = {nothing: 1}' --record-judge --judge-key judge $FAM
+  [ "$(j .void_reason)" = incomplete ]
+  gates ".judge = {rulings: [{id: \"$id\", legitimate: true}]}" --record-judge --judge-key judge $FAM
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .void_reason)" = null ]
 }
 
 # --- PR #22 review round 2
@@ -1308,6 +1317,7 @@ esac'
   gates ".judge = {rulings: [{id: \"$id\", legitimate: true}]}" --record-judge --judge-key judge --doer-family OpenAI --judge-family " openai "
   [ "$status" -eq 0 ]
   [ "$(jq -r .verdict "$(evidence)/judge.json")" = void ]
+  [ "$(jq -r .void_reason "$(evidence)/judge.json")" = same_family ]
 }
 
 @test "a changed path with a control character fails the gates, never a skipped check" {

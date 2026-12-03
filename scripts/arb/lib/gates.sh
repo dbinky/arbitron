@@ -134,7 +134,9 @@
 # legitimate}]}) from the node output --judge-key names, checks them against
 # the evidence's tamper/findings.json for the HEAD commit, and writes
 # evidence/<run_id>/<head>/judge.json {sha, verdict: pass|void, judgeable,
-# rulings, findings_sha256, doer_family, judge_family}. pass needs a
+# rulings, findings_sha256, doer_family, judge_family, void_reason}.
+# void_reason (null on pass) is same_family | force_void | incomplete |
+# rejected: same_family and incomplete are faults of the judge. pass needs a
 # legitimate ruling for every judgeable finding and no forced void. The two
 # families are manifest arguments (required); finalize-pr.sh refuses a judge
 # of the doer's own family. stdout: that object. Exit 3 when there is no
@@ -257,9 +259,21 @@ if [ "$MODE" = judge ]; then
         verdict: (if $r != null and ($F[0].force_void | not)
                      and ($df | fam) != "" and ($jf | fam) != "" and ($df | fam) != ($jf | fam)
                      and all($need[]; . as $id | any($rs[]; (.id == $id) and (.legitimate == true)))
+                     and all($rs[]; . as $x | any($need[]; . == $x.id))
                   then "pass" else "void" end),
         judgeable: $need, rulings: $rs, findings_sha256: $fs,
-        doer_family: $df, judge_family: $jf }' > "$TMP/judge.json"
+        doer_family: $df, judge_family: $jf }
+    # Why a void, so a workflow can tell a fault of the judge from one of
+    # the doer: same_family and incomplete (no rulings, a judgeable finding
+    # unruled, or a ruling for no judgeable finding) are the judge faults;
+    # rejected (a judgeable finding ruled illegitimate) and force_void are
+    # faults of the pass.
+    | . + {void_reason: (if .verdict == "pass" then null
+        elif ($df | fam) == "" or ($jf | fam) == "" or ($df | fam) == ($jf | fam) then "same_family"
+        elif $F[0].force_void then "force_void"
+        elif $r == null or any($need[]; . as $id | all($rs[]; .id != $id))
+             or any($rs[]; . as $x | all($need[]; . != $x.id)) then "incomplete"
+        else "rejected" end)}' > "$TMP/judge.json"
   cp "$TMP/judge.json" "$EV/judge.json.tmp.$$"
   mv -f "$EV/judge.json.tmp.$$" "$EV/judge.json"
   cat "$TMP/judge.json"
