@@ -345,3 +345,40 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [[ "$output" == *"would write api-url http://127.0.0.1:8080/api/v1"* ]]
   [ ! -e "$T/trusted/api-url" ]
 }
+
+@test "the default is the main BRANCH: a tag named main never selects the tools" {
+  git -C "$SRC" tag main other
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
+  grep -q main-scanner "$T/trusted/bin/redaction-check.sh"
+}
+
+@test "replace refs never substitute a tool's content" {
+  real="$(git -C "$SRC" rev-parse refs/heads/main:scripts/ops/docs-paths.sh)"
+  fake="$(git -C "$SRC" rev-parse other:scripts/ops/docs-paths.sh)"
+  git -C "$SRC" replace "$real" "$fake"
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
+}
+
+@test "MCP requests never read a curlrc or follow redirects; an api-url install also uses no proxy and http only" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  while IFS= read -r a; do
+    [[ "$a" == "-q "* ]]
+    [[ "$a" == *"--noproxy * "* ]]
+    [[ "$a" == *"--proto =http "* ]]
+    [[ "$a" == *"--max-redirs 0 "* ]]
+  done < "$T/curl.argv"
+  : > "$T/curl.argv"
+  inst --base-url https://arb.example --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  while IFS= read -r a; do
+    [[ "$a" == "-q "* ]]
+    [[ "$a" == *"--proto =http,https "* ]]
+    [[ "$a" == *"--max-redirs 0 "* ]]
+    [[ "$a" != *"--noproxy * "* ]]
+  done < "$T/curl.argv"
+}

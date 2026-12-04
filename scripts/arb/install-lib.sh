@@ -7,7 +7,7 @@
 #
 # FIRST it installs the tools the ARB scripts trust into the trusted root
 # (${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin, outside every workspace),
-# each taken from <ref> (default main) of the source repo (default: the repo
+# each taken from <ref> (default refs/heads/main; replace refs never apply) of the source repo (default: the repo
 # this script is in), never from the checked-out files:
 #   bin/redaction-check.sh   scripts/ops/redaction-check.sh (finalize-pr.sh)
 #   bin/tamper-gate.sh       samples/_lib/tamper-gate.sh (tamper-gate.sh's
@@ -48,7 +48,7 @@ BASE_URL=""
 DRY=false
 LIB_DIR="$(cd "$(dirname "$0")" && pwd)/lib"
 SRC_REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-FROM_REF=main
+FROM_REF=refs/heads/main
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-url) [ $# -ge 2 ] || die "--base-url needs a URL"; BASE_URL="$2"; shift ;;
@@ -97,7 +97,7 @@ API_URL=""
 if arb_loopback_api "$ARG_URL/api/v1"; then
   API_URL="$ARG_URL/api/v1"
 fi
-srcgit() { git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+srcgit() { GIT_NO_REPLACE_OBJECTS=1 git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 # The ref is resolved to one commit, once: every tool comes from that commit,
 # and each must be a regular file there (a directory or link is refused).
 SRC_COMMIT="$(srcgit rev-parse --verify -q "$FROM_REF^{commit}")" || fail "$FROM_REF is not a commit in $SRC_REPO"
@@ -142,12 +142,17 @@ umask 077
 
 SESSION=""
 # post <body-file>: POST to the MCP endpoint; sets CODE, writes $TMP/resp.
+# curl never reads a curlrc (-q) or follows a redirect. For an install that
+# records api-url, it also uses no proxy and http only, so the uploads reach
+# the very loopback server whose address is recorded.
+NOPROXY=""; PROTO="=http,https"
+if [ -n "$API_URL" ]; then NOPROXY="*"; PROTO="=http"; fi
 post() {
   if [ -n "$SESSION" ]; then
-    CODE="$(curl -s --max-time 60 -X POST -H "@$TMP/headers" -H "Mcp-Session-Id: $SESSION" \
+    CODE="$(curl -q -s --noproxy "$NOPROXY" --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" -H "Mcp-Session-Id: $SESSION" \
       -D "$TMP/resp.headers" -o "$TMP/resp" -w '%{http_code}' --data-binary "@$1" "$URL")" || CODE=000
   else
-    CODE="$(curl -s --max-time 60 -X POST -H "@$TMP/headers" \
+    CODE="$(curl -q -s --noproxy "$NOPROXY" --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" \
       -D "$TMP/resp.headers" -o "$TMP/resp" -w '%{http_code}' --data-binary "@$1" "$URL")" || CODE=000
   fi
 }
