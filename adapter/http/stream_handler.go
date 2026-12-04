@@ -257,18 +257,13 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 	}
 
 	if handlerErr != nil {
-		// Map domain errors to generic client-safe messages. Internal details
-		// (DB errors, state machine internals) are logged server-side only.
-		var clientMsg string
+		// Use the same client-safe mapping as stored turn failures. Log only
+		// identifiers and stable codes, never credential-bearing error chains.
+		code, clientMsg := engine.ClassifyTurnFailure(handlerErr)
 		switch {
-		case errors.Is(handlerErr, instance.ErrNotFound):
-			clientMsg = "Session not found"
-		case errors.Is(handlerErr, instance.ErrNotInteractiveWait):
-			clientMsg = "No active interactive session"
 		case errors.Is(handlerErr, engine.ErrNotResolutionSession):
 			clientMsg = "Only a gather conflict-resolution session can be abandoned."
-		case errors.Is(handlerErr, instance.ErrInteractiveTurnInProgress):
-			clientMsg = "A turn is already in progress; wait for the current response before sending again."
+		case code == "CONFLICT":
 			// Not a server fault — a benign double-send/retry. Log at Warn (never
 			// slog.Error, so it doesn't page on-call) with instanceID + caller for
 			// abuse/retry-storm visibility.
@@ -277,9 +272,8 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 				caller = id.UserID.String()
 			}
 			slog.Warn("interactive turn-in-progress rejected", "instanceID", instanceID, "type", msg.Type, "caller", caller)
-		default:
-			clientMsg = "An error occurred processing your request"
-			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "error", handlerErr)
+		case code != "NOT_FOUND" && code != "NOT_INTERACTIVE_WAIT":
+			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "code", code)
 		}
 
 		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, source)

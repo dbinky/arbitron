@@ -288,10 +288,31 @@ const defaultClientMessage = "An error occurred processing your request"
 
 func TestAcceptMessage_ReturnsPendingReceiptThenCompletedResult(t *testing.T) {
 	f := newTurnFixture(t, true, true)
-	f.llm.streamCallFn = cannedStream([]string{"Sure", ", I can help."}, 10, 20)
-
-	turn, err := f.svc.AcceptMessage(convoCtx(), f.instanceID, "Help me")
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	f.llm.streamCallFn = blockingStream(entered, release, "Sure, I can help.")
+	type acceptance struct {
+		turn instance.InteractiveTurn
+		err  error
+	}
+	receipt := make(chan acceptance, 1)
+	go func() {
+		turn, err := f.svc.AcceptMessage(convoCtx(), f.instanceID, "Help me")
+		receipt <- acceptance{turn, err}
+	}()
+	var turn instance.InteractiveTurn
+	select {
+	case accepted := <-receipt:
+		require.NoError(t, accepted.err)
+		turn = accepted.turn
+	case <-time.After(5 * time.Second):
+		t.Fatal("acceptance waited for the blocked provider")
+	}
+	<-entered
+	pending, err := f.store.Get(convoCtx(), f.instanceID, turn.ID)
 	require.NoError(t, err)
+	assert.Equal(t, instance.TurnPending, pending.Status, "receipt is durable while the provider is still blocked")
+	assert.Nil(t, pending.Reply)
+	assert.Empty(t, f.bus.statusesAt("assistant"))
 	assert.NotEqual(t, uuid.Nil, turn.ID)
 	assert.Equal(t, f.instanceID, turn.InstanceID)
 	assert.Equal(t, "interact", turn.NodeID)
@@ -300,6 +321,7 @@ func TestAcceptMessage_ReturnsPendingReceiptThenCompletedResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, exec.ID, turn.NodeExecutionID, "acceptance captures the exact session record")
 
+	close(release)
 	done := f.waitStatus(turn.ID, instance.TurnCompleted)
 	require.NotNil(t, done.Reply)
 	assert.Equal(t, "Sure, I can help.", *done.Reply)

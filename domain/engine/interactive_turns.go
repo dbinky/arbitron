@@ -31,8 +31,10 @@ type InteractiveHistory struct {
 }
 
 var (
+	// ErrTurnServiceNotStarted rejects detached sends without live server wiring.
 	ErrTurnServiceNotStarted = errors.New("interactive turns are not available until the server has started")
-	ErrEmptyMessage          = errors.New("interactive message content is empty")
+	// ErrEmptyMessage rejects empty or whitespace-only message content.
+	ErrEmptyMessage = errors.New("interactive message content is empty")
 )
 
 const (
@@ -43,13 +45,18 @@ const (
 	turnCodeUpstream           = "UPSTREAM_ERROR"
 	turnCodeInterrupted        = "TURN_INTERRUPTED"
 	turnCodeInternal           = "INTERNAL_ERROR"
-	turnMsgNotFound            = "Session not found"
-	turnMsgNotWaiting          = "No active interactive session"
-	turnMsgInProgress          = "A turn is already in progress; wait for the current response before sending again."
-	turnMsgDefault             = "An error occurred processing your request"
-	// Outcome writes survive request/shutdown cancellation but remain bounded.
-	turnStoreTimeout = 10 * time.Second
 )
+
+// Messages preserve the websocket's existing wire text.
+const (
+	turnMsgNotFound   = "Session not found"
+	turnMsgNotWaiting = "No active interactive session"
+	turnMsgInProgress = "A turn is already in progress; wait for the current response before sending again."
+	turnMsgDefault    = "An error occurred processing your request"
+)
+
+// Outcome writes survive request/shutdown cancellation but remain bounded.
+const turnStoreTimeout = 10 * time.Second
 
 var _ InteractiveTurnService = (*conversationHandler)(nil)
 
@@ -277,7 +284,14 @@ func (h *conversationHandler) viewableInstance(ctx context.Context, instanceID u
 }
 
 func recordAcceptedTurn(ctx context.Context, store instance.InteractiveTurnRepository, instanceID uuid.UUID, target turnTarget) (instance.InteractiveTurn, error) {
-	turn := instance.InteractiveTurn{ID: uuid.New(), InstanceID: instanceID, NodeID: target.nodeID, NodeExecutionID: target.nodeExec.ID, Status: instance.TurnPending, CreatedAt: time.Now().UTC().Truncate(time.Second)}
+	turn := instance.InteractiveTurn{
+		ID:              uuid.New(),
+		InstanceID:      instanceID,
+		NodeID:          target.nodeID,
+		NodeExecutionID: target.nodeExec.ID,
+		Status:          instance.TurnPending,
+		CreatedAt:       time.Now().UTC().Truncate(time.Second),
+	}
 	if err := store.Create(ctx, &turn); err != nil {
 		return instance.InteractiveTurn{}, fmt.Errorf("conversation: record accepted turn: %w", err)
 	}
@@ -317,7 +331,11 @@ func interruptedCause(ctx context.Context, err error) error {
 func completeTurn(ctx context.Context, store instance.InteractiveTurnRepository, turn instance.InteractiveTurn, out turnOutcome) (instance.InteractiveTurn, error) {
 	reply := out.reply
 	now := time.Now().UTC().Truncate(time.Second)
-	turn.Status, turn.Reply, turn.SessionCompleted, turn.Output, turn.CompletedAt = instance.TurnCompleted, &reply, out.sessionCompleted, out.output, &now
+	turn.Status = instance.TurnCompleted
+	turn.Reply = &reply
+	turn.SessionCompleted = out.sessionCompleted
+	turn.Output = out.output
+	turn.CompletedAt = &now
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnStoreTimeout)
 	defer cancel()
 	if err := store.Complete(storeCtx, &turn); err != nil {
@@ -331,7 +349,10 @@ func completeTurn(ctx context.Context, store instance.InteractiveTurnRepository,
 func (h *conversationHandler) failTurn(ctx context.Context, store instance.InteractiveTurnRepository, turn instance.InteractiveTurn, target turnTarget, cause error, publish bool) (instance.InteractiveTurn, error) {
 	code, message := ClassifyTurnFailure(cause)
 	now := time.Now().UTC().Truncate(time.Second)
-	turn.Status, turn.ErrorCode, turn.ErrorMessage, turn.CompletedAt = instance.TurnFailed, code, message, &now
+	turn.Status = instance.TurnFailed
+	turn.ErrorCode = code
+	turn.ErrorMessage = message
+	turn.CompletedAt = &now
 	if code == turnCodeInternal || code == turnCodeUpstream {
 		slog.Error("interactive turn failed", "instanceID", turn.InstanceID, "turnID", turn.ID, "code", code)
 	}
@@ -341,7 +362,11 @@ func (h *conversationHandler) failTurn(ctx context.Context, store instance.Inter
 		return instance.InteractiveTurn{}, fmt.Errorf("conversation: record failed turn: %w", err)
 	}
 	if publish {
-		conversationEvents(h.eventBus, target.nodeExec.LLMConversation, target.nodeID).Publish(turn.InstanceID, Event{Type: EventTypeInteractiveError, Timestamp: time.Now(), Data: map[string]any{"message": message, "code": code, "turnId": turn.ID.String()}})
+		conversationEvents(h.eventBus, target.nodeExec.LLMConversation, target.nodeID).Publish(turn.InstanceID, Event{
+			Type:      EventTypeInteractiveError,
+			Timestamp: time.Now(),
+			Data:      map[string]any{"message": message, "code": code, "turnId": turn.ID.String()},
+		})
 	}
 	return turn, nil
 }
