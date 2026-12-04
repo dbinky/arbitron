@@ -1,0 +1,12 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows/arb-golden/files"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    "prompts/hello.md"
+  ]
+}

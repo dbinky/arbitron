@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows/arb-golden/files/prompts/nope.md"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "file not found: prompts/nope.md"
+  }
+}

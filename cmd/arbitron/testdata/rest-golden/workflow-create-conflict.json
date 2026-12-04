@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/workflows",
+    "body": "{\"name\":\"arb-golden-new\",\"description\":\"again\",\"inputs\":[],\"nodes\":[{\"id\":\"n1\",\"type\":\"transform\",\"entrypoint\":true,\"config\":{}}],\"edges\":[]}"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "workflow already exists: arb-golden-new"
+  }
+}

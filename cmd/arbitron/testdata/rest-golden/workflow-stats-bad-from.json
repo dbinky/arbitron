@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows/arb-golden/stats?from=yesterday"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "invalid from parameter: parsing time \"yesterday\" as \"<time>07:00\": cannot parse \"yesterday\" as \"2006\""
+  }
+}

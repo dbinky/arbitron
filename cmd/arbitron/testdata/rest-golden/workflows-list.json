@@ -1,0 +1,18 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "author": "",
+      "description": "REST characterization fixture",
+      "name": "arb-golden",
+      "nodeCount": 2,
+      "scope": "private"
+    }
+  ]
+}
