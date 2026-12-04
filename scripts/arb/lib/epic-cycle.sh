@@ -27,13 +27,24 @@
 #        spawning instance, by their exact `slug` input;
 #      - running slices, from their child's own row and variables;
 #      - approved slices and the plans PR, when GitHub shows them merged.
-#    A read error from GitHub or the engine ends the cycle having changed
-#    nothing but the error count: wait, and after 6 such cycles in a row,
-#    stuck unreachable.
-# 3. At most one mutation: the plans PR's merge, else one eligible approved
-#    slice's merge, else one start. Each external action is preceded by a
-#    committed intent (merging, launching) and a maintenance check.
+#    A read error from GitHub or the engine ends the cycle: what this cycle
+#    has not yet committed is dropped, the error count rises, and the result
+#    is wait (after 6 such cycles in a row, stuck unreachable). Any other
+#    result resets the count.
+# 3. At most one mutation: closing one superseded plans PR, else the plans
+#    PR's merge, else one eligible approved slice's merge, else one start.
+#    Each external action is preceded by a committed intent (merging,
+#    launching) and a maintenance check.
 # 4. The result: done (every slice merged), start, wait, or stuck.
+#
+# LAUNCHES. A start is recorded as `launching` with launch.reserved false
+# BEFORE its admission reservation, and launch.reserved turns true, durably,
+# before `start` is returned. So reserved=false proves no start was ever
+# returned for that attempt: the same instance resumes it (admission's
+# `already` then means its own earlier reservation of that attempt's unique
+# token). Once reserved, a launch intent with no child is never relaunched
+# automatically (the design): it is reported (blocker no_child) and moved only
+# by an orchestrator request, which uses the next attempt.
 #
 # TRUSTED: the arguments, the init output (repo_url, epic branch = target,
 # run_id, workspace), records under the trusted root (state, approvals,
@@ -42,10 +53,23 @@
 # inputs, never model text), and GitHub's API. The spawning instance is this
 # instance's own id: the last element of init.workspace, under
 # workspaces/instances/, a UUID.
+#
+# RESIDUAL: GitHub's merge endpoint pins the head, not the base. The PR's
+# base is checked in the read just before the merge, and a merge GitHub
+# later shows on another base is foreign_merge; a retarget in between is
+# not prevented here (branch protection on every other base is).
 
 # --- output and failure helpers -----------------------------------------------------
 # out <action> <reason>: prints the result from the working state and exits 0.
+# Every result but unreachable (and the no-write maintenance and busy ones)
+# resets the read-error count first.
 out() {
+  if [ -z "${_OUTING:-}" ] && [ -f "$TMP/st0.json" ]; then
+    case "$2" in
+      unreachable|maintenance|epic_busy) ;;
+      *) _OUTING=1; st '.unreachable = 0'; save ;;
+    esac
+  fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
      slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)}))}
@@ -94,7 +118,8 @@ GEN="$(jq -r .generation "$TMP/st.json")"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "the approval plans/g$GEN.json is missing"
 arb_strict_json "$TMP/g.json" || fail "the approval plans/g$GEN.json is malformed"
 jq -e --argjson g "$GEN" --arg e "$EPIC" --arg b "$EBR" '.generation == $g and .epic == $e and .epic_branch == $b
-       and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"' "$TMP/g.json" >/dev/null 2>&1 ||
+       and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
+       and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")' "$TMP/g.json" >/dev/null 2>&1 ||
   fail "the approval plans/g$GEN.json does not belong to this epic and branch"
 PCOMMIT="$(jq -r .commit "$TMP/g.json")"
 cp "$TMP/st.json" "$TMP/st0.json"
@@ -118,8 +143,8 @@ save() {
   cp "$TMP/st.json" "$TMP/st0.json"
 }
 
-# unreachable <what>: a transient read error. Nothing else this cycle is kept;
-# the count moves on (and resets on the next clean cycle).
+# unreachable <what>: a transient read error. What this cycle has not
+# committed is dropped; the count rises.
 unreachable() {
   echo "epic-dispatch: read error: $1" >&2
   cp "$TMP/st0.json" "$TMP/st.json"
@@ -147,15 +172,29 @@ UUID_ERE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA_ERE='[0-9a-f]{40}'
 isv() { printf '%s' "$1" | grep -qxE "$2"; }
 
-# The epic branch tip, read once: every ancestry and plan check this cycle
-# uses this one commit.
-ghr "$TMP/tip.json" "repos/$REPO/git/ref/heads/$EBR" || fail "the epic branch $EBR does not exist"
-TIP="$(jq -r 'if .object.type == "commit" then .object.sha else "" end' "$TMP/tip.json")"
-isv "$TIP" "$SHA_ERE" || unreachable "the epic branch tip"
+# read_tip: the epic branch tip. The branch is protected (no force push), so
+# a later read only moves forward: an ancestor of an earlier tip stays one.
+read_tip() {
+  _rc=0; ghr "$TMP/tip.json" "repos/$REPO/git/ref/heads/$EBR" || _rc=$?
+  [ "$_rc" -eq 0 ] || fail "the epic branch $EBR does not exist"
+  TIP="$(jq -r 'if .object.type == "commit" then .object.sha else "" end' "$TMP/tip.json")"
+  isv "$TIP" "$SHA_ERE" || unreachable "the epic branch tip"
+}
+read_tip
+TIP_FRESH=""
 
-# on_branch <sha>: 0 when <sha> is an ancestor of (or equal to) the tip.
+# on_branch <sha>: 0 when <sha> is an ancestor of (or equal to) the tip. A
+# miss re-reads the tip once per cycle: a merge seen merged may postdate the
+# first tip read.
 on_branch() {
-  ghr "$TMP/cmp.json" "repos/$REPO/compare/$1...$TIP" || return 1
+  _ob "$1" && return 0
+  [ -z "$TIP_FRESH" ] || return 1
+  TIP_FRESH=1; read_tip
+  _ob "$1"
+}
+_ob() {
+  _rc=0; ghr "$TMP/cmp.json" "repos/$REPO/compare/$1...$TIP" || _rc=$?
+  [ "$_rc" -eq 0 ] || return 1
   jq -e '.status == "ahead" or .status == "identical"' "$TMP/cmp.json" >/dev/null
 }
 
@@ -167,12 +206,20 @@ pr_view() {
          and (.head.ref | type) == "string" and (.state | type) == "string"' "$2" >/dev/null 2>&1 ||
     unreachable "pull $1 (unexpected shape)"
 }
+# pr_is <pr json> <head sha> <head ref> <open|merged>: the PR is this repo's
+# head ref at that head, on the epic branch, open or merged.
+pr_is() {
+  jq -e --arg b "$EBR" --arg h "$2" --arg r "$REPO" --arg hb "$3" --arg w "$4" '.base.ref == $b and .head.sha == $h
+        and .head.repo.full_name == $r and .base.repo.full_name == $r and .head.ref == $hb
+        and (if $w == "open" then .state == "open" and .merged_at == null else .merged_at != null end)' "$1" >/dev/null 2>&1
+}
 
 # --- 2a. requests ------------------------------------------------------------------
 # requests/<id>.json, written by the orchestrator: {action: retry, slice,
 # expect: {attempt, status}} or {action: adopt, slice, child, expect}. An id
 # already in consumed is never applied again; a request whose expect no longer
-# matches is consumed as stale; replan is left for the run's route step.
+# matches is consumed as stale; replan is left for the run's route step. A
+# retried contract slice goes back to `contract`, never to ordinary work.
 if [ -d "$ER/requests" ]; then
   for _f in "$ER/requests"/*.json; do
     [ -f "$_f" ] && [ ! -L "$_f" ] || continue
@@ -198,8 +245,9 @@ if [ -d "$ER/requests" ]; then
     if [ "$_v" != apply ]; then st --arg i "$_id" --arg r "$_v" '.consumed += [{id: $i, result: $r}]'; continue; fi
     _sl="$(jq -r .slice "$TMP/req.json")"
     if [ "$_act" = retry ]; then
-      st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" '
-        .slices[$s] |= (.status = "pending" | .child = null | .pr = null | .head = null | .outcome = null
+      _back="$(jq -r --arg s "$_sl" 'if any(.slices[]; .id == $s and .contract == true) then "contract" else "pending" end' "$TMP/g.json")"
+      st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
+        .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
                         | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
                         | .changed_at = $n)
         | .consumed += [{id: $i, result: "applied"}]'
@@ -211,27 +259,33 @@ if [ -d "$ER/requests" ]; then
   done
 fi
 
-# --- 2b. the plans PR -------------------------------------------------------------
-PBR="arb/$EPIC-plans-g$GEN"
-# Earlier generations' plans PRs are closed, retried every cycle until GitHub
-# shows each closed or merged (it follows from the committed generation).
-_k=1
-while [ "$_k" -lt "$GEN" ]; do
-  ghr "$TMP/old.json" "repos/$REPO/pulls?head=${REPO%%/*}:arb/$EPIC-plans-g$_k&state=open&per_page=100" ||
-    unreachable "generation $_k plans PRs"
-  for _o in $(jq -r --arg b "arb/$EPIC-plans-g$_k" '.[] | select(.head.ref == $b and .state == "open") | .number' "$TMP/old.json"); do
-    isv "$_o" '[1-9][0-9]{0,8}' || continue
-    [ ! -e "$MAINT" ] || out wait maintenance
-    (cd "$TMP" && gh api -X PATCH "repos/$REPO/pulls/$_o" -f state=closed) >/dev/null 2>&1 ||
-      echo "epic-dispatch: could not close the generation $_k plans PR #$_o; retried next cycle" >&2
-  done
-  _k=$((_k + 1))
-done
 # set_slice <id> <status> <blocker or ""> [extra jq assignments]
 set_slice() {
   st --arg s "$1" --arg t "$2" --arg b "$3" --arg n "$NOW" \
     ".slices[\$s] |= (.status = \$t | .blocker = (if \$b == \"\" then null else \$b end) | .changed_at = \$n ${4:-})"
 }
+
+# --- 2b. the plans PR -------------------------------------------------------------
+PBR="arb/$EPIC-plans-g$GEN"
+# An earlier generation's open plans PR (this repo, on the epic branch) is
+# closed, one per cycle and as the cycle's only mutation.
+_k=1
+while [ "$_k" -lt "$GEN" ]; do
+  ghr "$TMP/old.json" "repos/$REPO/pulls?head=${REPO%%/*}:arb/$EPIC-plans-g$_k&state=open&per_page=100" ||
+    unreachable "generation $_k plans PRs"
+  _o="$(jq -r --arg b "arb/$EPIC-plans-g$_k" --arg e "$EBR" --arg r "$REPO" '
+    if type == "array" then [.[] | select(.head.ref == $b and .state == "open" and .base.ref == $e
+                                          and .head.repo.full_name == $r) | .number][0] // "" else "" end' "$TMP/old.json")"
+  if isv "$_o" '[1-9][0-9]{0,8}'; then
+    [ ! -e "$MAINT" ] || out wait maintenance
+    if (cd "$TMP" && gh api -X PATCH "repos/$REPO/pulls/$_o" -f state=closed) >/dev/null 2>&1; then
+      out wait superseded_plans_closed
+    fi
+    echo "epic-dispatch: could not close the generation $_k plans PR #$_o; retried next cycle" >&2
+    break
+  fi
+  _k=$((_k + 1))
+done
 
 if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
@@ -239,13 +293,10 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   _n="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | if length == 1 then .[0].number else "" end' "$TMP/plist.json")"
   _cnt="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | length' "$TMP/plist.json")"
   if [ "$_cnt" -gt 1 ]; then st '.plans.status = "changed"'; save; out stuck plans_pr_changed; fi
-  if [ -z "$_n" ]; then
-    # Not published yet: the publish stage comes first.
-    save; out stuck plans_pr_missing
-  fi
+  # Not published yet: the publish stage comes first.
+  [ -n "$_n" ] || out stuck plans_pr_missing
   pr_view "$_n" "$TMP/ppr.json" || unreachable "the plans PR"
-  if jq -e --arg b "$EBR" --arg c "$PCOMMIT" --arg r "$REPO" '.base.ref == $b and .head.sha == $c
-        and .head.repo.full_name == $r and (.merged_at != null or .state == "open")' "$TMP/ppr.json" >/dev/null; then
+  if pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" open || pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" merged; then
     st --argjson n "$_n" --arg c "$PCOMMIT" --arg now "$NOW" \
       '.plans = ((.plans // {}) | .number = $n | .head = $c | .authorised_at = (.authorised_at // $now) | .status = (.status // "open"))'
   else
@@ -255,8 +306,8 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
     isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
     if on_branch "$_mc"; then
-      _own="$(jq -r '.plans.merging // "" | tostring' "$TMP/st.json")"
-      st --arg m "$_mc" --argjson o "$([ "$_own" = "" ] && echo true || echo false)" \
+      _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.head == $h then "false" else "true" end' "$TMP/st.json")"
+      st --arg m "$_mc" --argjson o "$_own" \
         '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
     else
       st '.plans.status = "changed"'; save; out stuck plans_pr_changed
@@ -264,42 +315,39 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   fi
 fi
 
-# --- 2c/2d. slices ------------------------------------------------------------------
-# slice_field <id> <jq expr>
+# --- 2c. launching and running slices -------------------------------------------------
+# sf <id> <jq expr>: a field of a slice's state.
 sf() { jq -r --arg s "$1" ".slices[\$s] | $2" "$TMP/st.json"; }
 IDS="$(jq -r '.slices[].id' "$TMP/g.json")"
-RELAUNCH=""
+RESUME=""
 for _s in $IDS; do
-  _status="$(sf "$_s" '.status // ""')"
-  case "$_status" in
-    launching)
-      _slug="$(sf "$_s" '.launch.slug // ""')"; _sp="$(sf "$_s" '.launch.spawner // ""')"
-      isv "$_sp" "$UUID_ERE" || fail "slice $_s: launching with no recorded spawning instance"
-      eng "/instances?parent=$_sp&limit=500&includeDismissed=true" "$TMP/kids.json" || unreachable "children of $_sp"
-      jq -e --arg p "$_sp" 'type == "array" and length < 500 and ([.[].id] | length == (unique | length))
-            and all(.[]; type == "object" and (.id | type) == "string" and (.workflowName | type) == "string"
-                         and .parentInstanceId == $p)' "$TMP/kids.json" >/dev/null 2>&1 || unreachable "children of $_sp"
-      _found=""; _nf=0
-      for _c in $(jq -r '.[] | select(.workflowName == "ARB-slice") | .id' "$TMP/kids.json"); do
-        isv "$_c" "$UUID_ERE" || unreachable "a child id"
-        eng "/instances/$_c/variables" "$TMP/kv.json" || unreachable "child $_c variables"
-        _ks="$(jq -r 'if type == "object" and (.slug | type) == "string" then .slug else "" end' "$TMP/kv.json")"
-        if [ "$_ks" = "$_slug" ]; then _found="$_c"; _nf=$((_nf + 1)); fi
-      done
-      if [ "$_nf" -eq 0 ] && [ "$_sp" = "$SELF" ] && [ -z "$RELAUNCH" ]; then
-        # This instance recorded the intent and has no such child: the start
-        # was never acted on (stopped by maintenance, or the spawn failed).
-        # Its recorded start goes out again; a spawner other than this
-        # instance needs an orchestrator request instead.
-        RELAUNCH="$_s"
-      elif [ "$_nf" -eq 1 ]; then
-        set_slice "$_s" running "" "| .child = \"$_found\""
-      elif [ "$_nf" -gt 1 ]; then
-        set_slice "$_s" blocked ambiguous_child
-      fi ;;
-  esac
-  _status="$(sf "$_s" '.status // ""')"
-  if [ "$_status" = running ]; then
+  if [ "$(sf "$_s" '.status // ""')" = launching ]; then
+    _slug="$(sf "$_s" '.launch.slug // ""')"; _sp="$(sf "$_s" '.launch.spawner // ""')"
+    isv "$_sp" "$UUID_ERE" || fail "slice $_s: launching with no recorded spawning instance"
+    eng "/instances?parent=$_sp&limit=500&includeDismissed=true" "$TMP/kids.json" || unreachable "children of $_sp"
+    jq -e --arg p "$_sp" 'type == "array" and length < 500 and ([.[].id] | length == (unique | length))
+          and all(.[]; type == "object" and (.id | type) == "string" and (.workflowName | type) == "string"
+                       and .parentInstanceId == $p)' "$TMP/kids.json" >/dev/null 2>&1 || unreachable "children of $_sp"
+    _found=""; _nf=0
+    for _c in $(jq -r '.[] | select(.workflowName == "ARB-slice") | .id' "$TMP/kids.json"); do
+      isv "$_c" "$UUID_ERE" || unreachable "a child id"
+      eng "/instances/$_c/variables" "$TMP/kv.json" || unreachable "child $_c variables"
+      _ks="$(jq -r 'if type == "object" and (.slug | type) == "string" then .slug else "" end' "$TMP/kv.json")"
+      if [ "$_ks" = "$_slug" ]; then _found="$_c"; _nf=$((_nf + 1)); fi
+    done
+    if [ "$_nf" -eq 1 ]; then
+      set_slice "$_s" running "" "| .child = \"$_found\""
+    elif [ "$_nf" -gt 1 ]; then
+      set_slice "$_s" blocked ambiguous_child
+    elif [ "$(sf "$_s" '.launch.reserved')" = false ]; then
+      # No start was ever returned for this attempt (see LAUNCHES).
+      if [ "$_sp" = "$SELF" ]; then [ -n "$RESUME" ] || RESUME="$_s"
+      else set_slice "$_s" blocked reservation_orphaned; fi
+    else
+      st --arg s "$_s" '.slices[$s].blocker = "no_child"'
+    fi
+  fi
+  if [ "$(sf "$_s" '.status // ""')" = running ]; then
     _c="$(sf "$_s" '.child // ""')"
     isv "$_c" "$UUID_ERE" || fail "slice $_s: running with no child id"
     eng "/instances/$_c" "$TMP/ci.json" || { set_slice "$_s" blocked child_missing; continue; }
@@ -307,21 +355,26 @@ for _s in $IDS; do
     jq -e --arg c "$_c" 'type == "object" and .id == $c and .workflowName == "ARB-slice"
           and (.state | IN("queued", "running", "waiting", "paused", "completed", "failed", "cancelled"))' "$TMP/ci.json" >/dev/null 2>&1 ||
       unreachable "child $_c (unexpected row)"
-    jq -e --arg s "$(sf "$_s" '.launch.slug // .slug // ""')" 'type == "object" and .slug == $s' "$TMP/cv.json" >/dev/null 2>&1 ||
+    jq -e --arg s "$(sf "$_s" '.launch.slug // ""')" 'type == "object" and .slug == $s' "$TMP/cv.json" >/dev/null 2>&1 ||
       { set_slice "$_s" blocked child_mismatch; continue; }
     _st="$(jq -r .state "$TMP/ci.json")"
     _oc="$(jq -r 'if (.outcome | type) == "string" then .outcome else "" end' "$TMP/cv.json")"
-    case "$_st:$_oc" in
-      completed:approved)
-        _rv="$(jq -r 'if (.review.childInstanceId | type) == "string" then .review.childInstanceId else "" end' "$TMP/cv.json")"
-        isv "$_rv" "$UUID_ERE" || { set_slice "$_s" failed no_review "| .outcome = \"approved\""; continue; }
-        set_slice "$_s" approved "" "| .outcome = \"approved\" | .review = \"$_rv\"" ;;
-      *:halted|*:plan_halted) set_slice "$_s" halted "$_oc" "| .outcome = \"$_oc\"" ;;
-      queued:*|running:*|waiting:*|paused:*) ;;
-      cancelled:*) set_slice "$_s" failed cancelled "| .outcome = \"cancelled\"" ;;
-      failed:|failed:running) set_slice "$_s" failed engine_failed "| .outcome = \"engine_failed\"" ;;
-      *) isv "$_oc" '[a-z_]{1,40}' || _oc=unknown_outcome
-         set_slice "$_s" failed "$_oc" "| .outcome = \"$_oc\"" ;;
+    # The engine's state first: an active child is left alone whatever its
+    # outcome variable says, and a cancelled one is failed.
+    case "$_st" in
+      queued|running|waiting|paused) ;;
+      cancelled) set_slice "$_s" failed cancelled "| .outcome = \"cancelled\"" ;;
+      *)
+        case "$_st:$_oc" in
+          completed:approved)
+            _rv="$(jq -r 'if (.review.childInstanceId | type) == "string" then .review.childInstanceId else "" end' "$TMP/cv.json")"
+            if isv "$_rv" "$UUID_ERE"; then set_slice "$_s" approved "" "| .outcome = \"approved\" | .review = \"$_rv\""
+            else set_slice "$_s" failed no_review "| .outcome = \"approved\""; fi ;;
+          completed:halted|completed:plan_halted) set_slice "$_s" halted "$_oc" "| .outcome = \"$_oc\"" ;;
+          *:|*:running|failed:*) set_slice "$_s" failed engine_failed "| .outcome = \"engine_failed\"" ;;
+          *) isv "$_oc" '[a-z_]{1,40}' || _oc=unknown_outcome
+             set_slice "$_s" failed "$_oc" "| .outcome = \"$_oc\"" ;;
+        esac ;;
     esac
   fi
 done
@@ -330,55 +383,60 @@ done
 # checks <pr json> <head> <authorised_at>: sets CHK (eligible | wait | failed)
 # and CHK_IDS (the accepted check-run ids, JSON). Every required check is
 # taken from the latest attempt of its own workflow run, by the github-actions
-# app: test and font-portability from layout.yml on pull_request for this
-# head and branch; redaction from books.yml on pull_request_target, bound by
-# exactly one arb-redaction notice naming this PR and head. A skipped test
-# counts only when the trusted docs-paths.sh classifies the diff docs-only.
+# app, and that run must name this PR on the epic branch: test and
+# font-portability from layout.yml on pull_request for this head and branch;
+# redaction from books.yml on pull_request_target, bound by exactly one
+# arb-redaction notice naming this PR and head. A skipped test counts only
+# when the trusted docs-paths.sh classifies the diff docs-only. A failure
+# outranks a pending check.
 checks() {
   _pr="$(jq -r .number "$1")"; _hb="$(jq -r .head.ref "$1")"; _h="$2"; _since="$3"
   ghr "$TMP/cr.json" "repos/$REPO/commits/$_h/check-runs?per_page=100&filter=latest" || unreachable "check runs"
   jq -e '(.check_runs | type) == "array" and (.check_runs | length) < 100' "$TMP/cr.json" >/dev/null 2>&1 || unreachable "check runs (shape)"
-  CHK=eligible; CHK_IDS='{}'
+  _F=""; _P=""; CHK_IDS='{}'
   for _name in test font-portability redaction; do
     _id="$(jq -r --arg n "$_name" '[.check_runs[] | select(.name == $n and .app.slug == "github-actions")]
              | if length == 1 then (.[0].id | tostring) elif length == 0 then "" else "many" end' "$TMP/cr.json")"
     case "$_id" in
-      '') CHK=pending; continue ;;
-      many) CHK=failed; echo "epic-dispatch: $_name: more than one latest check run" >&2; continue ;;
+      '') _P=1; continue ;;
+      many) _F=1; echo "epic-dispatch: $_name: more than one latest check run" >&2; continue ;;
     esac
     jq -c --arg n "$_name" '.check_runs[] | select(.name == $n and .app.slug == "github-actions")' "$TMP/cr.json" > "$TMP/run1.json"
     _suite="$(jq -r '.check_suite.id' "$TMP/run1.json")"
     ghr "$TMP/wr.json" "repos/$REPO/actions/runs?check_suite_id=$_suite&per_page=10" || unreachable "workflow run of $_name"
-    jq -e '(.workflow_runs | length) == 1' "$TMP/wr.json" >/dev/null 2>&1 || { CHK=pending; continue; }
+    jq -e '(.workflow_runs | length) == 1' "$TMP/wr.json" >/dev/null 2>&1 || { _P=1; continue; }
     jq -c '.workflow_runs[0]' "$TMP/wr.json" > "$TMP/wr1.json"
     if [ "$_name" = redaction ]; then _want='.path == ".github/workflows/books.yml" and .event == "pull_request_target"'
     else _want='.path == ".github/workflows/layout.yml" and .event == "pull_request" and .head_sha == $h and .head_branch == $b'; fi
-    jq -e --arg h "$_h" --arg b "$_hb" "$_want" "$TMP/wr1.json" >/dev/null 2>&1 ||
-      { CHK=failed; echo "epic-dispatch: $_name: not from the expected workflow and event" >&2; continue; }
+    jq -e --arg h "$_h" --arg b "$_hb" --argjson p "$_pr" --arg e "$EBR" "($_want)
+          and ([.pull_requests[]? | select(.number == \$p and .base.ref == \$e)] | length == 1)" "$TMP/wr1.json" >/dev/null 2>&1 ||
+      { _F=1; echo "epic-dispatch: $_name: not from the expected workflow, event and PR" >&2; continue; }
     _rid="$(jq -r .id "$TMP/wr1.json")"; _att="$(jq -r .run_attempt "$TMP/wr1.json")"
     ghr "$TMP/jobs.json" "repos/$REPO/actions/runs/$_rid/attempts/$_att/jobs?per_page=100" || unreachable "jobs of $_name"
     jq -e --arg n "$_name" --arg i "$_id" '[.jobs[] | select(.name == $n)] | length == 1 and (.[0].check_run_url | endswith("/" + $i))' \
-      "$TMP/jobs.json" >/dev/null 2>&1 || { CHK=pending; continue; }
+      "$TMP/jobs.json" >/dev/null 2>&1 || { _P=1; continue; }
     _con="$(jq -r 'if .status == "completed" then (.conclusion // "") else "pending" end' "$TMP/run1.json")"
     case "$_con" in
       success) ;;
       skipped)
-        if [ "$_name" != test ] || ! docs_only "$_pr" "$_h"; then CHK=failed; continue; fi ;;
-      pending) CHK=pending; continue ;;
-      *) CHK=failed; continue ;;
+        if [ "$_name" != test ] || ! docs_only "$_pr" "$_h"; then _F=1; continue; fi ;;
+      pending) _P=1; continue ;;
+      *) _F=1; continue ;;
     esac
     if [ "$_name" = redaction ]; then
       ghr "$TMP/ann.json" "repos/$REPO/check-runs/$_id/annotations?per_page=100" || unreachable "redaction annotations"
-      jq -e --arg m "pr=$_pr head=$_h" '[.[] | select(.title == "arb-redaction")]
-            | length == 1 and .[0].annotation_level == "notice" and .[0].message == $m' "$TMP/ann.json" >/dev/null 2>&1 ||
-        { CHK=failed; echo "epic-dispatch: redaction: no single arb-redaction notice for this PR and head" >&2; continue; }
+      # A full page may hide more: never read as complete.
+      jq -e --arg m "pr=$_pr head=$_h" 'type == "array" and length < 100 and ([.[] | select(.title == "arb-redaction")]
+            | length == 1 and .[0].annotation_level == "notice" and .[0].message == $m)' "$TMP/ann.json" >/dev/null 2>&1 ||
+        { _F=1; echo "epic-dispatch: redaction: no single arb-redaction notice for this PR and head" >&2; continue; }
     fi
     CHK_IDS="$(printf '%s' "$CHK_IDS" | jq -c --arg n "$_name" --arg i "$_id" '.[$n] = ($i | tonumber)')"
   done
-  if [ "$CHK" = pending ]; then
+  if [ -n "$_F" ]; then CHK="failed"
+  elif [ -n "$_P" ]; then
     _t="$(jq -rn --arg t "$_since" '$t | fromdateiso8601')" || fail "a malformed authorised time"
     if [ $((NOWS - _t)) -ge 5400 ]; then CHK="failed"; else CHK="wait"; fi
-  fi
+  else CHK="eligible"; fi
 }
 
 # docs_only <pr> <head>: the trusted docs-paths.sh, run in the epic's trusted
@@ -394,12 +452,19 @@ docs_only() {
         refs/arb/check/base refs/arb/check/head 2>/dev/null)" = only ]
 }
 
-# receipt <slice>: 0 when the slice's final ARB-review recorded one SHA for
-# finalize, the last gates and plan-keep, its gate summary under the trusted
-# root passes for that SHA, and a required judge ruled pass with a family
-# other than the doers'. Sets RHEAD, RPR.
+# receipt <slice>: 0 when the slice's child is still the completed, approved
+# ARB-slice of its attempt with this review, the final ARB-review recorded one
+# SHA for finalize, the last gates and plan-keep, its gate summary under the
+# trusted root passes for that SHA, and a required judge ruled pass with a
+# family other than the doer's. Sets RHEAD, RPR.
 receipt() {
   _c="$(sf "$1" .child)"; _r="$(sf "$1" .review)"
+  isv "$_c" "$UUID_ERE" && isv "$_r" "$UUID_ERE" || return 1
+  eng "/instances/$_c" "$TMP/rc.json" || return 1
+  eng "/instances/$_c/variables" "$TMP/rcv.json" || return 1
+  jq -e --arg c "$_c" '.id == $c and .workflowName == "ARB-slice" and .state == "completed"' "$TMP/rc.json" >/dev/null 2>&1 || return 1
+  jq -e --arg s "$(sf "$1" '.launch.slug // ""')" --arg r "$_r" '.slug == $s and .outcome == "approved"
+        and .review.childInstanceId == $r' "$TMP/rcv.json" >/dev/null 2>&1 || return 1
   eng "/instances?parent=$_c&limit=500&includeDismissed=true" "$TMP/rk.json" || return 1
   jq -e --arg r "$_r" --arg p "$_c" 'type == "array" and length < 500
         and any(.[]; .id == $r and .workflowName == "ARB-review" and .parentInstanceId == $p)' "$TMP/rk.json" >/dev/null 2>&1 || return 1
@@ -420,6 +485,7 @@ receipt() {
         and (.judge_required | type) == "boolean"' "$_ev/summary.json" >/dev/null 2>&1 || return 1
   if [ "$(jq -r .judge_required "$_ev/summary.json")" = true ]; then
     [ -f "$_ev/judge.json" ] && [ ! -L "$_ev/judge.json" ] && arb_strict_json "$_ev/judge.json" || return 1
+    [ -f "$_ev/tamper/findings.json" ] && [ ! -L "$_ev/tamper/findings.json" ] || return 1
     _fs="$(sha256sum < "$_ev/tamper/findings.json" | cut -d' ' -f1)" || return 1
     jq -e --arg h "$RHEAD" --arg fs "$_fs" '
       def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
@@ -430,12 +496,18 @@ receipt() {
   return 0
 }
 
-# merge_pr <kind: plans|slice> <slice or ""> <pr> <head>: the merge through
-# the API with sha pinned, after a committed merging intent and a final
-# maintenance check. Sets MERGED (the merge commit) or the slice's status.
+# merge_pr <kind: plans|slice> <slice or ""> <pr> <head> <head ref>: the merge
+# through the API with sha pinned, after a committed merging intent, a fresh
+# read of the PR's identity and a final maintenance check. 0 with MERGED (the
+# merge commit); otherwise the outcome is recorded (or the cycle ends).
 merge_pr() {
-  if [ "$1" = plans ]; then st --arg h "$4" --arg n "$NOW" '.plans.merging = {at: $n, head: $h}'
-  else st --arg s "$2" --arg h "$4" --arg n "$NOW" '.slices[$s].merging = {at: $n, head: $h}'; fi
+  pr_view "$3" "$TMP/pre.json" || unreachable "PR $3 before its merge"
+  if ! pr_is "$TMP/pre.json" "$4" "$5" open; then
+    if [ "$1" = plans ]; then st '.plans.status = "changed"'; save; out stuck plans_pr_changed; fi
+    set_slice "$2" blocked pr_changed; save; return 1
+  fi
+  if [ "$1" = plans ]; then st --arg h "$4" --arg n "$NOW" --argjson p "$3" '.plans.merging = {at: $n, head: $h, pr: $p}'
+  else st --arg s "$2" --arg h "$4" --arg n "$NOW" --argjson p "$3" '.slices[$s].merging = {at: $n, head: $h, pr: $p}'; fi
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   if (cd "$TMP" && gh api -X PUT "repos/$REPO/pulls/$3/merge" -f sha="$4" -f merge_method=merge) > "$TMP/m.json" 2> "$TMP/m.err" &&
@@ -444,21 +516,28 @@ merge_pr() {
     return 0
   fi
   MERGED=""
-  # Refused or lost: GitHub's own record of the PR decides, next cycle or now.
+  # Refused or lost: GitHub's fresh record of the PR decides.
   pr_view "$3" "$TMP/after.json" || unreachable "PR $3 after a merge attempt"
-  if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then return 1; fi
+  # Merged after all: the intent stays, and the next cycle reconciles it.
+  if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then out wait merge_reconcile; fi
+  if ! pr_is "$TMP/after.json" "$4" "$5" open; then
+    if [ "$1" = plans ]; then st '.plans.status = "changed" | .plans.merging = null'; save; out stuck plans_pr_changed; fi
+    set_slice "$2" blocked pr_changed "| .merging = null"; save; return 1
+  fi
   if jq -e '.mergeable_state == "behind"' "$TMP/after.json" >/dev/null; then
     if [ "$1" = plans ]; then st '.plans.merging = null'; save; out stuck plans_needs_sync; fi
     set_slice "$2" needs_sync behind "| .merging = null"; save; return 1
   fi
-  if grep -q 'HTTP 409' "$TMP/m.err"; then
-    if [ "$1" = plans ]; then st '.plans.status = "changed" | .plans.merging = null'; save; out stuck plans_pr_changed; fi
-    set_slice "$2" blocked pr_changed "| .merging = null"; save; return 1
+  if grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err"; then
+    # A definite refusal of an unchanged PR: nothing was merged, the intent
+    # goes, and the refusal counts as a read error.
+    if [ "$1" = plans ]; then st '.plans.merging = null'; else st --arg s "$2" '.slices[$s].merging = null'; fi
+    save
   fi
   unreachable "the merge of PR $3"
 }
 
-# --- 2d. approved slices whose PR GitHub shows merged; their authorisation ---------
+# --- 2d. approved slices: their authorisation, and merges GitHub shows ------------
 for _s in $IDS; do
   [ "$(sf "$_s" '.status')" = approved ] || continue
   if [ "$(sf "$_s" '.head // ""')" = "" ]; then
@@ -468,24 +547,21 @@ for _s in $IDS; do
       set_slice "$_s" blocked no_receipt; continue
     fi
   fi
-  _pr="$(sf "$_s" .pr)"; _h="$(sf "$_s" .head)"
-  pr_view "$_pr" "$TMP/spr.json" || { set_slice "$_s" blocked pr_changed; continue; }
-  _slug="$(sf "$_s" '.launch.slug')"
+  _pr="$(sf "$_s" .pr)"; _h="$(sf "$_s" .head)"; _hb="arb/$(sf "$_s" '.launch.slug')"
+  _rc=0; pr_view "$_pr" "$TMP/spr.json" || _rc=$?
+  [ "$_rc" -eq 0 ] || { set_slice "$_s" blocked pr_changed; continue; }
   if jq -e '.merged_at != null' "$TMP/spr.json" >/dev/null; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
-    if [ "$(jq -r .head.sha "$TMP/spr.json")" = "$_h" ] && isv "$_mc" "$SHA_ERE" && on_branch "$_mc"; then
-      _own=true; [ "$(sf "$_s" '.merging // "" | tostring')" = "" ] || _own=false
+    if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && on_branch "$_mc"; then
+      _own="$(jq -r --arg s "$_s" --arg h "$_h" 'if .slices[$s].merging.head == $h then "false" else "true" end' "$TMP/st.json")"
       set_slice "$_s" merged "" "| .merge_commit = \"$_mc\" | .merging = null | .owner_merge = $_own"
     else
       set_slice "$_s" blocked foreign_merge
     fi
     continue
   fi
-  jq -e --arg b "$EBR" --arg h "$_h" --arg r "$REPO" --arg hb "arb/$_slug" '.state == "open" and .base.ref == $b
-        and .head.sha == $h and .head.repo.full_name == $r and .head.ref == $hb' "$TMP/spr.json" >/dev/null ||
-    set_slice "$_s" blocked pr_changed
+  pr_is "$TMP/spr.json" "$_h" "$_hb" open || set_slice "$_s" blocked pr_changed
 done
-st '.unreachable = 0'
 save
 
 # --- 3. one mutation ------------------------------------------------------------------
@@ -496,13 +572,14 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
     wait) out wait plans_checks ;;
     failed) st '.plans.status = "ci_failed"'; save; out stuck plans_ci_failed ;;
   esac
-  # The receipt: the approval pins this commit, and the diff is plans only.
+  # The receipt: the approval pins this commit, and its diff (a rename's
+  # source included) stays inside the epic's slice directory.
   ghr "$TMP/pd.json" "repos/$REPO/compare/$TIP...$PCOMMIT" || unreachable "the plans diff"
   jq -e --arg d "docs/slices/$EPIC/" '(.files | type) == "array" and (.files | length) < 300 and (.files | length) > 0
-        and all(.files[]; .filename | startswith($d))' "$TMP/pd.json" >/dev/null 2>&1 ||
+        and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/pd.json" >/dev/null 2>&1 ||
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
   st --argjson c "$CHK_IDS" '.plans.checks = $c'
-  if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT"; then
+  if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
     save
   fi
@@ -512,15 +589,16 @@ fi
 # Otherwise one eligible approved slice.
 for _s in $IDS; do
   [ "$(sf "$_s" '.status')" = approved ] || continue
-  pr_view "$(sf "$_s" .pr)" "$TMP/spr.json" || unreachable "slice $_s PR"
-  checks "$TMP/spr.json" "$(sf "$_s" .head)" "$(sf "$_s" .authorised_at)"
+  _pr="$(sf "$_s" .pr)"; _h="$(sf "$_s" .head)"; _hb="arb/$(sf "$_s" '.launch.slug')"
+  pr_view "$_pr" "$TMP/spr.json" || unreachable "slice $_s PR"
+  checks "$TMP/spr.json" "$_h" "$(sf "$_s" .authorised_at)"
   case "$CHK" in
     wait) continue ;;
     failed) set_slice "$_s" ci_failed checks; continue ;;
   esac
-  receipt "$_s" && [ "$RHEAD" = "$(sf "$_s" .head)" ] || { set_slice "$_s" blocked no_receipt; continue; }
+  receipt "$_s" && [ "$RHEAD" = "$_h" ] && [ "$RPR" = "$_pr" ] || { set_slice "$_s" blocked no_receipt; continue; }
   st --arg s "$_s" --argjson c "$CHK_IDS" '.slices[$s].checks = $c'
-  if merge_pr slice "$_s" "$(sf "$_s" .pr)" "$(sf "$_s" .head)"; then
+  if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
   save
@@ -528,18 +606,69 @@ for _s in $IDS; do
 done
 save
 
-# Otherwise one start: a recorded start this instance never acted on first.
-if [ -n "$RELAUNCH" ]; then
-  jq -e --arg s "$RELAUNCH" '.slices[$s].launch.inputs | type == "object"' "$TMP/st.json" >/dev/null ||
-    fail "slice $RELAUNCH: a launch intent without its inputs"
-  jq -c --arg s "$RELAUNCH" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||
-    fail "cannot build the start"
+# plan_blob <path>: the bytes of <path> at the tip into $TMP/planbytes, only
+# when the tree entry is a regular file (never a symlink or submodule). 1
+# when it is not one.
+plan_blob() {
+  ghr "$TMP/tc.json" "repos/$REPO/git/commits/$TIP" || return 1
+  _tree="$(jq -r '.tree.sha // ""' "$TMP/tc.json")"
+  isv "$_tree" "$SHA_ERE" || unreachable "the tip's tree"
+  _rest="$1"
+  while :; do
+    _comp="${_rest%%/*}"
+    ghr "$TMP/tt.json" "repos/$REPO/git/trees/$_tree" || return 1
+    jq -e '.truncated == false and (.tree | type) == "array"' "$TMP/tt.json" >/dev/null 2>&1 || unreachable "a tree"
+    if [ "$_comp" = "$_rest" ]; then
+      _sha="$(jq -r --arg c "$_comp" '[.tree[] | select(.path == $c and .type == "blob" and (.mode == "100644" or .mode == "100755"))]
+                | if length == 1 then .[0].sha else "" end' "$TMP/tt.json")"
+      isv "$_sha" "$SHA_ERE" || return 1
+      ghr "$TMP/blob.json" "repos/$REPO/git/blobs/$_sha" || return 1
+      jq -e '.encoding == "base64" and (.content | type) == "string"' "$TMP/blob.json" >/dev/null 2>&1 || unreachable "a blob"
+      jq -r .content "$TMP/blob.json" | tr -d '\n' | base64 -d > "$TMP/planbytes" 2>/dev/null || unreachable "a blob (encoding)"
+      return 0
+    fi
+    _tree="$(jq -r --arg c "$_comp" '[.tree[] | select(.path == $c and .type == "tree")] | if length == 1 then .[0].sha else "" end' "$TMP/tt.json")"
+    isv "$_tree" "$SHA_ERE" || return 1
+    _rest="${_rest#*/}"
+  done
+}
+
+# reserve_and_start <slice>: the slice's launch intent is committed with
+# reserved false; its token is reserved and, when admitted, reserved turns
+# true durably and the recorded start is returned. Refused for capacity: the
+# intent is withdrawn and CAPACITY set.
+reserve_and_start() {
+  _tok="$(sf "$1" .launch.token)"
+  _rc=0
+  ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \
+    --token "$_tok" --parent "$SELF" --with-review --limit "$MAXF" > "$TMP/adm.json" 2> "$TMP/adm.err" || _rc=$?
+  case "$_rc" in
+    0) ;;
+    2) cat "$TMP/adm.err" >&2; fail "admission refused the reservation as bad input" ;;
+    *) cat "$TMP/adm.err" >&2; unreachable "the admission record" ;;
+  esac
+  if jq -e '.admitted == true or .already == true' "$TMP/adm.json" >/dev/null; then
+    st --arg s "$1" '.slices[$s].launch.reserved = true'
+    save
+    [ ! -e "$MAINT" ] || out wait maintenance
+    jq -c --arg s "$1" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||
+      fail "cannot build the start"
+    out start "$1"
+  fi
+  st --arg s "$1" --arg n "$NOW" '.slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
+                                                  | .launch = null | .blocker = null | .changed_at = $n)'
   save
-  [ ! -e "$MAINT" ] || out wait maintenance
-  out start "$RELAUNCH"
-fi
+  CAPACITY=true
+}
+
+# Otherwise one start: first a launch this instance recorded but never
+# reserved, then the first ready slice. Contract slices are never started
+# here, and while one is unmerged nothing starts.
 CAPACITY=false
-if ! jq -e 'any(.slices[]; .status == "contract")' "$TMP/st.json" >/dev/null; then
+if [ -n "$RESUME" ]; then reserve_and_start "$RESUME"; fi
+CONTRACT_OPEN="$(jq -r --slurpfile st "$TMP/st.json" '[.slices[] | select(.contract == true)
+                   | select($st[0].slices[.id].status != "merged")] | length' "$TMP/g.json")"
+if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ]; then
   for _s in $IDS; do
     [ "$(sf "$_s" '.status')" = pending ] || continue
     _deps_ok=true; _anc="$(jq -r .plans.merge_commit "$TMP/st.json")"
@@ -554,11 +683,14 @@ if ! jq -e 'any(.slices[]; .status == "contract")' "$TMP/st.json" >/dev/null; th
     [ "$_deps_ok" = true ] || { set_slice "$_s" blocked deps_not_on_branch; continue; }
     _file="$(jq -r --arg s "$_s" '.slices[] | select(.id == $s) | .file' "$TMP/g.json")"
     _psha="$(jq -r --arg s "$_s" '.slices[] | select(.id == $s) | .plan_sha256' "$TMP/g.json")"
-    ghr "$TMP/plan.json" "repos/$REPO/contents/$_file?ref=$TIP" || { set_slice "$_s" blocked plan_changed; continue; }
-    _got="$(jq -r 'if .type == "file" and .encoding == "base64" then .content else "" end' "$TMP/plan.json" | tr -d '\n' | base64 -d 2>/dev/null | sha256sum | cut -d' ' -f1)"
-    [ "$_got" = "$_psha" ] || { set_slice "$_s" blocked plan_changed; continue; }
+    plan_blob "$_file" || { set_slice "$_s" blocked plan_changed; continue; }
+    [ "$(sha256sum < "$TMP/planbytes" | cut -d' ' -f1)" = "$_psha" ] || { set_slice "$_s" blocked plan_changed; continue; }
+    # The title: the plan's first "# " heading, printable, at most 120 bytes;
+    # the slice id when it has none.
+    _title="$(LC_ALL=C sed -n 's/^# //p' "$TMP/planbytes" | head -n 1 | LC_ALL=C tr -cd '[:print:]' | cut -c1-120)"
+    [ -n "$_title" ] || _title="$_s"
     # The next attempt whose branch does not exist yet.
-    _pre="$(sf "$_s" .attempt_prefix)"; _n="$(sf "$_s" .attempt)"
+    _pre="$(sf "$_s" .attempt_prefix)"; _prev="$(sf "$_s" .attempt)"; _n="$_prev"
     while :; do
       _n=$((_n + 1))
       [ "$_n" -le 99 ] || { set_slice "$_s" blocked attempts_exhausted; continue 2; }
@@ -566,32 +698,21 @@ if ! jq -e 'any(.slices[]; .status == "contract")' "$TMP/st.json" >/dev/null; th
       [ "$_rc" -eq 4 ] && break
     done
     _slug="$_pre$_n"; _tok="slice:$_slug"
-    _rc=0
-    ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \
-      --token "$_tok" --parent "$SELF" --with-review --limit "$MAXF" > "$TMP/adm.json" 2> "$TMP/adm.err" || _rc=$?
-    case "$_rc" in
-      0) ;;
-      2) cat "$TMP/adm.err" >&2; fail "admission refused the reservation as bad input" ;;
-      *) cat "$TMP/adm.err" >&2; unreachable "the admission record" ;;
-    esac
-    # A reservation already held for this exact token and no launch intent:
-    # this dispatcher reserved it and stopped before recording the intent (the
-    # start was never returned, so nothing was spawned).
-    jq -e '.admitted == true or .already == true' "$TMP/adm.json" >/dev/null || { CAPACITY=true; break; }
-    _title="$(jq -rn --arg e "$EPIC" --arg s "$_s" '"\($e): \($s)"')"
-    st --arg s "$_s" --arg p "$_pre" --argjson n "$_n" '.slices[$s].attempt = $n | .attempts[$p] = ([.attempts[$p] // 0, $n] | max)'
-    jq -n --arg s "$_s" --arg slug "$_slug" --arg f "$_file" --arg d "docs/slices/$EPIC" --arg t "$_title" \
+    jq -n --arg s "$_s" --arg slug "$_slug" --arg f "$_file" --arg d "docs/slices/$EPIC" --arg t "$EPIC: $_title" \
       --arg e "$EPIC" --arg run "$INIT_RUN" --arg tok "$_tok" --arg psha "$_psha" --arg anc "$_anc" '
-      {slice: $s, inputs: {slug: $slug, plan_path: $f, plans_dir_path: $d, branch_families: "none",
-        pr_title: $t, pr_body: "Slice \($s) of epic \($e), dispatched by ARB-epic run \($run).",
-        arb_launch: $tok, expect_plan_sha256: $psha, expect_ancestors: $anc, expect_fresh: "true"}}' \
-      > "$TMP/start.json" || fail "cannot build the start"
-    st --arg s "$_s" --slurpfile i "$TMP/start.json" --arg sp "$SELF" --arg n "$NOW" '
-      .slices[$s] |= (.status = "launching" | .blocker = null | .changed_at = $n
-                      | .launch = {slug: $i[0].inputs.slug, token: $i[0].inputs.arb_launch, spawner: $sp, at: $n, inputs: $i[0].inputs})'
+      {slug: $slug, plan_path: $f, plans_dir_path: $d, branch_families: "none",
+       pr_title: $t, pr_body: "Slice \($s) of epic \($e), dispatched by ARB-epic run \($run).",
+       arb_launch: $tok, expect_plan_sha256: $psha, expect_ancestors: $anc, expect_fresh: "true"}' \
+      > "$TMP/inputs.json" || fail "cannot build the start"
+    st --arg s "$_s" --slurpfile i "$TMP/inputs.json" --arg sp "$SELF" --arg n "$NOW" --arg p "$_pre" \
+       --argjson k "$_n" --argjson pv "$_prev" '
+      .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
+                      | .launch = {slug: $i[0].slug, token: $i[0].arb_launch, spawner: $sp, at: $n,
+                                   reserved: false, prev_attempt: $pv, inputs: $i[0]})
+      | .attempts[$p] = ([.attempts[$p] // 0, $k] | max)'
     save
-    [ ! -e "$MAINT" ] || out wait maintenance
-    out start "$_s"
+    reserve_and_start "$_s"
+    break
   done
 fi
 
@@ -600,4 +721,5 @@ save
 jq -e 'all(.slices[]; .status == "merged")' "$TMP/st.json" >/dev/null && out "done" all_merged
 jq -e 'any(.slices[]; .status | IN("launching", "running", "approved"))' "$TMP/st.json" >/dev/null && out wait in_flight
 [ "$CAPACITY" = false ] || out wait capacity
+[ "$CONTRACT_OPEN" -eq 0 ] || out stuck contract_pending
 out stuck no_progress
