@@ -56,7 +56,7 @@ One entry per command. Each entry declares:
 
 - the noun path and verb (nouns in kebab-case, mapped one-to-one from MCP tool names, e.g. `workflow_group_upsert` → `arb workflow group upsert`);
 - the **parity row** it implements, by MCP tool name, or a **marker**: `composite` (hand-written, still tied to a parity row) or `cli-only` (no parity row: `version`, `commands`; in phase 4 also `instance watch`, `system watch` and `workflow check-refs`);
-- its arguments: logical MCP argument name/type/requiredness/description, CLI input source (positional identifier, named flag, file, stdin or environment), and independent REST destination (escaped path parameter, query parameter, or JSON body field). An identifier may be both positional and a path parameter; these are not alternative locations. Token identifiers remain subject to DEP-TOKEN-POLICY;
+- its arguments: logical MCP argument name/type/requiredness/description, CLI input source (positional identifier, named flag, file, stdin or environment), and independent REST destination (escaped path parameter, query parameter, or JSON body field). An identifier may be both positional and a path parameter; these are not alternative locations. Token tools have no command (owner decision DEP-TOKEN-POLICY: permanent spec-non-goal CLI exclusion);
 - for create and trigger commands, the response field that `--quiet` prints.
 
 HTTP method/path bindings are **not** duplicated in the entry. They come from the parity row, including the acceptance/result-read bindings used by interactive send.
@@ -173,17 +173,17 @@ argv → Cobra tree (generated from command table)
 | Connection and other secret values | Operator file/stdin/environment/document per §3.5; existing sinks `domain/provider/connection_service.go:ConnectionService.Create`, `UpdatePatch`; `domain/settings/service.go:Service.Update`; `domain/config/settings.go:SettingsStore.SetTeams` |
 | Explicit list pages | **PLANNED PRODUCER DEP-PAGING:** phase 2 task 2 owns every retained list window (including trace/history/interventions, audit, connection models, group list and per-scope @lib lists); phase 3 tasks 5–8 validate limit >= 1 / offset >= 0 and bind those exact logical arguments. Omitted windows retain the full legacy defaults; forwarding ignored query strings is not support |
 | Interactive history | **PLANNED PRODUCERS DEP-INTERACTIVE:** phase 2 tasks 10–12 provide persistent turns, service-authorized history and lifetime/root wiring; current implementation is `adapter/mcp/tools_interactive.go:interactiveGetHistoryHandler` |
-| Token-tool scope and output | **HUMAN-ONLY UNRESOLVED DEPENDENCY DEP-TOKEN-POLICY:** phase 1 §5; owner resolution required before claiming complete command coverage or secret-output compliance |
+| Token-tool scope and output | **RESOLVED OWNER DECISION DEP-TOKEN-POLICY (2026-12-04, option A):** no `arb token` command, ever; the three token rows carry `CLIExclusion: "spec non-goal: token management"` and are the only rows allowed to lack a command (phase 3 task 11). The CLI never prints a token |
 | Real-router CLI fixtures | `cmd/arbitron/started_domain_test.go:initStartedDomain`; `cmd/arbitron/main.go:domainStack.httpDeps`; phase 3 task 6 produces the in-process driver used by command-family tests; task 10 tests cmd/arb against that real router |
 
 Named producer tasks close the planning provenance chain, not implementation or release verification. Execute upstream tasks before consumers; human-only owner decisions remain unresolved. Generic requests and composites share RunContext.Handshake; composites initialize the client lazily after local validation, while help/discovery read no server config.
 
-**HUMAN-ONLY UNRESOLVED DEPENDENCY DEP-SECRET-OUTPUT (legacy REST):** phase 3 task 8 records the remaining exact producer: GET/PUT `/api/v1/system/settings` returns stored `catalogUrl` verbatim, including possible query credentials. Phase 2 tasks 3/5 cover new connection/catalog projections; they do not authorize changing this retained legacy payload. The owner must resolve the legacy output contract before secret-safe REST/MCP/CLI completion can be claimed.
+**RESOLVED OWNER DECISION DEP-SECRET-OUTPUT (2026-12-04, option A):** GET/PUT `/api/v1/system/settings` return `catalogUrl` redacted by `apimap.SystemSettings` (phase 2 task 3), so `arb system settings get|update` print the server's redacted value; phase 3 task 8 asserts a catalog query token never reaches stdout or stderr.
 
 ### Deferred to plans
 
 - `cmd/arb` wiring: environment, streams, terminal detection, exit.
-- Command-table entries for every discovered retained row (currently 80, with interactive send deferred to phase 4), verified dynamically; DEP-TOKEN-POLICY is an owner gate, not permission to omit rows silently.
+- Command-table entries for every discovered retained row (currently 80, with interactive send deferred to phase 4), verified dynamically; the only rows without a command are the three token rows under the permanent DEP-TOKEN-POLICY CLI exclusion, pinned explicitly, never omitted silently.
 - Promoting a YAML parser to a direct dependency for the config file, if the one chosen is currently indirect.
 - `--table` column choices per command. These are not a contract.
 - Exact `arb commands --json` field names, pinned by a golden test.
