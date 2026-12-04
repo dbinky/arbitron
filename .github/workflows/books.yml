@@ -41,8 +41,10 @@ jobs:
       #
       # On success the job leaves one machine-readable annotation on its check
       # run: a notice titled arb-redaction whose message is
-      # `pr=<n> head=<sha> text=<sha256>`, where text is the SHA-256 of the PR
-      # title, a NUL byte, and the body ("" when none), exactly as scanned.
+      # `pr=<n> head=<sha> text=<sha256>`. text binds the title and body
+      # exactly as scanned: the SHA-256 of the two lines "<sha256 of the
+      # title>" and "<sha256 of the body ("" when none)>", so no pair of texts
+      # can share an encoding.
       # ARB-epic's dispatcher reads it through the check-run annotations API
       # to bind this run to the PR head and the PR text it judged, and
       # compares text with its own last read of the PR before it merges
@@ -83,8 +85,9 @@ jobs:
           scripts/ops/redaction-check.sh "${require[@]}" --diff "$base" --head refs/arb/pr-head || rc=1
           jq -r '.pull_request.title, (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
             | scripts/ops/redaction-check.sh "${require[@]}" --stdin pr-text || rc=1
-          text="$(jq -j '(.pull_request.title // ""), "\u0000", (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
-            | sha256sum | cut -d' ' -f1)"
+          th="$(jq -j '.pull_request.title // ""' "$GITHUB_EVENT_PATH" | sha256sum | cut -d' ' -f1)"
+          bh="$(jq -j '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | sha256sum | cut -d' ' -f1)"
+          text="$(printf '%s\n%s\n' "$th" "$bh" | sha256sum | cut -d' ' -f1)"
           [ "${#text}" -eq 64 ]
           printf '\n::%s::\n' "$stop"
           if [ "$rc" -eq 0 ]; then
