@@ -12,7 +12,7 @@ import (
 )
 
 // classifyPhase2 holds the phase-2 sentinel rows. Classify consults it first;
-// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 6.
+// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 7.
 // workflow.ErrInvalidName and workflow.ErrArchived are deliberately absent: the
 // pre-existing REST mapping for them (phase 1) must not change.
 func classifyPhase2(err error) (Classification, bool) {
@@ -97,6 +97,17 @@ func classifyPhase2(err error) (Classification, bool) {
 		return notFound, true
 	case errors.Is(err, workflow.ErrGroupUpsertInvalid):
 		return badRequest, true
+
+	// Phase 2 task 7: @lib routing and availability. Existing library path,
+	// file-not-found and lifecycle rows stay in classTable, preserving its
+	// legacy multi-error precedence.
+	case errors.Is(err, workflow.ErrReservedLibraryName):
+		return notFound, true
+	case errors.Is(err, workflow.ErrScopeOnlyForLibrary),
+		errors.Is(err, workflow.ErrInvalidLibraryScope):
+		return badRequest, true
+	case errors.Is(err, workflow.ErrLibraryUnavailable):
+		return unavailable, true
 	}
 	return Classification{}, false
 }
