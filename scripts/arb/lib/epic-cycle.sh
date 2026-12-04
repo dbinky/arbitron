@@ -346,13 +346,17 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   if jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
     isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
+    # A merge the dispatcher's own PUT confirmed must be that merge.
+    _cf="$(jq -r '.plans.merging.merged // ""' "$TMP/st.json")"
+    if [ -n "$_cf" ] && [ "$_cf" != "$_mc" ]; then foreign_plans "$_mc"; fi
     if on_branch "$_mc"; then
       # The same landing check as an answered merge.
       plans_scoped "$_mc" || foreign_plans "$_mc"
       text_seen "$TMP/ppr.json" .plans
       # Owner merge: no intent, or one never sent (true); a sent one whose
       # answer was lost cannot tell the two actors apart (null).
-      _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
+      _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.merged != null then "false"
+                 elif .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
       st --arg m "$_mc" --argjson o "$_own" \
         '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
     else
@@ -548,7 +552,7 @@ checks() {
 # docs_only <pr> <head>: the trusted docs-paths.sh, run in the epic's trusted
 # repo on the PR head and the tip, says "only".
 docs_only() {
-  [ -x "$TR/bin/docs-paths.sh" ] || return 1
+  [ -x "$TR/bin/docs-paths.sh" ] || unreachable "the trusted docs-only classifier (not installed)"
   [ ! -e "$MAINT" ] || out wait maintenance
   _er() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -C "$ER/repo" \
             -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always "$@"; }
@@ -643,13 +647,14 @@ merge_pr() {
      jq -e '.merged == true and (.sha | type) == "string"' "$TMP/m.json" >/dev/null 2>&1; then
     MERGED="$(jq -r .sha "$TMP/m.json")"
     isv "$MERGED" "$SHA_ERE" || unreachable "the merge answer"
+    # GitHub's answer, kept before anything else is read: later cycles
+    # reconcile it and never send again.
+    st --arg x "$MERGED" "$_m.merged = \$x"; save
     # Merged where? GitHub's record, and the epic branch, decide. A record
     # that does not show the merge yet is inconclusive: the answer is kept
     # and the next cycle reconciles.
     pr_view "$3" "$TMP/done.json" || unreachable "PR $3 after its merge"
-    if jq -e '.merged_at == null' "$TMP/done.json" >/dev/null; then
-      st --arg x "$MERGED" "$_m.merged = \$x"; save; out wait merge_reconcile
-    fi
+    if jq -e '.merged_at == null' "$TMP/done.json" >/dev/null; then out wait merge_reconcile; fi
     if pr_is "$TMP/done.json" "$4" "$5" merged && [ "$(jq -r .merge_commit_sha "$TMP/done.json")" = "$MERGED" ] &&
        on_branch "$MERGED"; then
       # Detected, not prevented (see RESIDUAL): text edited after the last
@@ -672,19 +677,22 @@ merge_pr() {
     if [ "$1" = plans ]; then st '.plans.status = "changed" | .plans.merging = null'; out stuck plans_pr_changed; fi
     set_slice "$2" blocked pr_changed "| .merging = null"; return 1
   fi
+  # An earlier send for this PR and head (sent, its answer lost) is restored
+  # as it was; otherwise the intent goes.
+  if printf '%s' "$_prior" | jq -e --arg h "$4" --argjson p "$3" '.head == $h and .pr == $p and .sent == true' >/dev/null 2>&1; then
+    _keep="$_prior"
+  else
+    _keep=null
+  fi
   if jq -e '.mergeable_state == "behind"' "$TMP/after.json" >/dev/null; then
-    if [ "$1" = plans ]; then st '.plans.merging = null'; out stuck plans_needs_sync; fi
-    set_slice "$2" needs_sync behind "| .merging = null"; return 1
+    if [ "$1" = plans ]; then st --argjson o "$_keep" '.plans.merging = $o'; out stuck plans_needs_sync; fi
+    set_slice "$2" needs_sync behind "| .merging = $_keep"; return 1
   fi
   if grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err"; then
     # A definite refusal of an unchanged, still open PR: this send merged
     # nothing. An earlier send's intent is restored as it was; otherwise the
     # intent goes. The refusal counts as a read error.
-    if printf '%s' "$_prior" | jq -e --arg h "$4" --argjson p "$3" '.head == $h and .pr == $p and .sent == true' >/dev/null 2>&1; then
-      st --argjson o "$_prior" "$_m = \$o"
-    else
-      st "$_m = null"
-    fi
+    st --argjson o "$_keep" "$_m = \$o"
     save
   fi
   unreachable "the merge of PR $3"
@@ -705,9 +713,12 @@ for _s in $IDS; do
   [ "$_rc" -eq 0 ] || { set_slice "$_s" blocked pr_changed; continue; }
   if jq -e '.merged_at != null' "$TMP/spr.json" >/dev/null; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
-    if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && on_branch "$_mc"; then
+    _cf="$(sf "$_s" '.merging.merged // ""')"
+    if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && { [ -z "$_cf" ] || [ "$_cf" = "$_mc" ]; } &&
+       on_branch "$_mc"; then
       text_seen "$TMP/spr.json" ".slices[\"$_s\"]"
-      _own="$(jq -r --arg s "$_s" --arg h "$_h" 'if .slices[$s].merging.head == $h and .slices[$s].merging.sent == true then "null" else "true" end' "$TMP/st.json")"
+      _own="$(jq -r --arg s "$_s" --arg h "$_h" 'if .slices[$s].merging.merged != null then "false"
+                 elif .slices[$s].merging.head == $h and .slices[$s].merging.sent == true then "null" else "true" end' "$TMP/st.json")"
       set_slice "$_s" merged "" "| .merge_commit = \"$_mc\" | .merging = null | .owner_merge = $_own"
     else
       set_slice "$_s" blocked foreign_merge
@@ -720,6 +731,13 @@ done
 # --- 3. one mutation ------------------------------------------------------------------
 # The plans PR first, until merged.
 if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
+  # GitHub confirmed a merge its PR record does not show yet: wait, never
+  # send again; six cycles without it is stuck.
+  if [ "$(jq -r '.plans.merging.merged // ""' "$TMP/st.json")" != "" ]; then
+    st '.plans.merging.waits = ((.plans.merging.waits // 0) + 1)'
+    [ "$(jq -r .plans.merging.waits "$TMP/st.json")" -lt 6 ] || out stuck plans_merge_unconfirmed
+    out wait merge_reconcile
+  fi
   checks "$TMP/ppr.json" "$PCOMMIT" "$(jq -r .plans.authorised_at "$TMP/st.json")"
   case "$CHK" in
     wait) out wait plans_checks ;;
@@ -744,6 +762,11 @@ fi
 # Otherwise one eligible approved slice.
 for _s in $IDS; do
   [ "$(sf "$_s" '.status')" = approved ] || continue
+  if [ "$(sf "$_s" '.merging.merged // ""')" != "" ]; then
+    st --arg s "$_s" '.slices[$s].merging.waits = ((.slices[$s].merging.waits // 0) + 1)'
+    [ "$(sf "$_s" .merging.waits)" -lt 6 ] || { set_slice "$_s" blocked merge_unconfirmed; continue; }
+    out wait merge_reconcile
+  fi
   _pr="$(sf "$_s" .pr)"; _h="$(sf "$_s" .head)"; _hb="arb/$(sf "$_s" '.launch.slug')"
   pr_view "$_pr" "$TMP/spr.json" || unreachable "slice $_s PR"
   checks "$TMP/spr.json" "$_h" "$(sf "$_s" .authorised_at)"

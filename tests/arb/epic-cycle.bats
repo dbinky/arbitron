@@ -263,11 +263,12 @@ plans_merged() {
   done
 }
 
-@test "the plans PR's skipped test needs the trusted docs-only classification" {
+@test "a skipped test with no trusted classifier installed is a read error: nothing merged, status unchanged" {
   plans_pr
   green 70 "$PCOMMIT" arb/ep-plans-g1 skipped
   cyc
-  [ "$(j .reason)" = plans_ci_failed ]
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '[(.plans.status // "none"), .unreachable] | map(tostring) | join(" ")')" = "none 1" ]
   ! grep -q '^PUT' "$T/gh.log" || false
 }
 
@@ -1552,4 +1553,90 @@ S
   cyc
   grep -q '^GET repos/o/r/git/ref/heads/epic/a%23b$' "$T/gh.log"
   [ "$status" -eq 0 ]
+}
+
+@test "a confirmed merge GitHub does not show yet: never sent again, stuck after six cycles" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
+  cyc
+  [ "$(j .reason)" = merge_reconcile ]
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  cyc
+  [ "$(j .reason)" = plans_merge_unconfirmed ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
+}
+
+@test "a confirmed merge whose PR then reports another merge commit is foreign" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
+  cyc
+  plans_pr merged 9999999999999999999999999999999999999999; anc 9999999999999999999999999999999999999999
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+}
+
+@test "a confirmed merge whose follow-up read fails keeps the answer, and reconciles as the dispatcher's" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
+  cat > "$T/gh/PUT_repos_o_r_pulls_70_merge.after" <<S
+#!/bin/sh
+rm -f "$T/gh/GET_repos_o_r_pulls_70.json"; echo "gh: Server Error (HTTP 502)" > "$T/gh/GET_repos_o_r_pulls_70.err"
+S
+  chmod +x "$T/gh/PUT_repos_o_r_pulls_70_merge.after"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj .plans.merging.merged)" = "$PMERGE" ]
+  rm -f "$T/gh/GET_repos_o_r_pulls_70.err" "$T/gh/PUT_repos_o_r_pulls_70_merge.after"
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged false" ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
+}
+
+@test "a refused retry answered behind keeps the earlier sent intent; the earlier merge is found later" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Method Not Allowed (HTTP 405)"
+  jq '.mergeable_state = "behind"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  cyc
+  [ "$(j .reason)" = plans_needs_sync ]
+  [ "$(sj '.plans.merging | [.sent, .at] | map(tostring) | join(" ")')" = "true 2026-12-04T09:00:00Z" ]
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+}
+
+@test "a slice whose confirmed merge GitHub never shows is blocked after six cycles, never sent again" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  cyc
+  [ "$(j .reason)" = merge_reconcile ]
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked merge_unconfirmed" ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
+}
+
+@test "a slice whose confirmed merge is then reported as another merge commit is foreign" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  cyc
+  pr 81 "$HEADF" arb/ep-s01-a1 merged 9999999999999999999999999999999999999999; anc 9999999999999999999999999999999999999999
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked foreign_merge" ]
+}
+
+@test "a slice's refused retry answered behind keeps the earlier sent intent" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghe PUT "repos/o/r/pulls/81/merge" "gh: Method Not Allowed (HTTP 405)"
+  jq '.mergeable_state = "behind"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_81.json"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .merging.sent, .merging.at] | map(tostring) | join(" ")')" = "needs_sync true 2026-12-04T09:00:00Z" ]
 }
