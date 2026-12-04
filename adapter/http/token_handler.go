@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -25,41 +26,9 @@ func NewTokenHandler(svc *identity.TokenService) *TokenHandler {
 	return &TokenHandler{svc: svc}
 }
 
-// tokenView is the read DTO. SECURITY: it carries NO token_hash and NO
-// plaintext — read surfaces never expose the secret material.
-type tokenView struct {
-	ID         string  `json:"id"`
-	Label      string  `json:"label"`
-	Prefix     string  `json:"prefix"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at,omitempty"`
-}
-
-func toTokenView(t identity.Token) tokenView {
-	v := tokenView{
-		ID:        t.ID.String(),
-		Label:     t.Label,
-		Prefix:    t.Prefix,
-		CreatedAt: t.CreatedAt.Format(APITimeFormat),
-	}
-	if t.LastUsedAt != nil {
-		s := t.LastUsedAt.Format(APITimeFormat)
-		v.LastUsedAt = &s
-	}
-	return v
-}
-
 // createTokenRequest is the create body.
 type createTokenRequest struct {
 	Label string `json:"label"`
-}
-
-// createTokenResponse is the ONLY response that carries the plaintext, returned
-// once at creation. This is the sole opportunity for the caller to copy it; the
-// plaintext is never recoverable afterwards.
-type createTokenResponse struct {
-	Token     tokenView `json:"token"`
-	Plaintext string    `json:"plaintext"` // arb_..., shown ONCE
 }
 
 // Create handles POST /tokens.
@@ -77,10 +46,8 @@ func (h *TokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusCreated, createTokenResponse{
-		Token:     toTokenView(*tok),
-		Plaintext: plaintext,
-	})
+	// The ONLY response carrying the plaintext, returned once at creation.
+	WriteJSON(w, http.StatusCreated, apimap.TokenCreated(*tok, plaintext))
 }
 
 // List handles GET /tokens.
@@ -90,11 +57,7 @@ func (h *TokenHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeTokenError(w, err)
 		return
 	}
-	views := make([]tokenView, 0, len(toks))
-	for _, t := range toks {
-		views = append(views, toTokenView(t))
-	}
-	WriteJSON(w, http.StatusOK, views)
+	WriteJSON(w, http.StatusOK, apimap.Tokens(toks))
 }
 
 // Revoke handles DELETE /tokens/{id}.

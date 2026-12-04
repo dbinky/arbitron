@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/httprate"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/config"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
@@ -542,7 +543,7 @@ func (h *SystemHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		writeSystemSettingsError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, values)
+	WriteJSON(w, http.StatusOK, apimap.SystemSettings(values))
 }
 
 func (h *SystemHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -594,7 +595,7 @@ func (h *SystemHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeSystemSettingsError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, values)
+	WriteJSON(w, http.StatusOK, apimap.SystemSettings(values))
 }
 
 // GetConfig handles GET /system/config using the shared redacted allow-list.
@@ -622,7 +623,7 @@ func (h *SystemHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	if h.backendHealth != nil {
 		resp.Backends = h.backendHealth.Backends(r.Context())
 	}
-	WriteJSON(w, http.StatusOK, resp)
+	WriteJSON(w, http.StatusOK, apimap.SystemConfig(resp))
 }
 
 // updateQueueConfigRequest is the JSON body for updating queue config.
@@ -683,10 +684,7 @@ func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request
 		}()
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"globalCap":  newGlobalCap,
-		"perUserCap": newPerUserCap,
-	})
+	WriteJSON(w, http.StatusOK, apimap.QueueConfig(newGlobalCap, newPerUserCap))
 }
 
 // updateTeamsConfigRequest is the JSON body for updating Teams notification
@@ -722,8 +720,5 @@ func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request
 	// writer, the MCP writer, and the notifier's live read all share one mutex.
 	result := h.settings.SetTeams(req.WebhookURL, req.Enabled)
 
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"enabled":    result.Enabled,
-		"webhookUrl": config.RedactWebhookURL(result.WebhookURL),
-	})
+	WriteJSON(w, http.StatusOK, apimap.TeamsConfig(result.Enabled, result.WebhookURL))
 }

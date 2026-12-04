@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
@@ -118,7 +119,7 @@ func (h *ScheduleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, s.WireMap())
+	WriteJSON(w, http.StatusCreated, apimap.Schedule(&s))
 }
 
 // List handles GET /schedules. An optional ?workflowName= query narrows the
@@ -134,11 +135,7 @@ func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	out := make([]map[string]any, 0, len(schedules))
-	for _, s := range schedules {
-		out = append(out, s.WireMap())
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"schedules": out})
+	WriteJSON(w, http.StatusOK, apimap.ScheduleList(schedules))
 }
 
 // Get handles GET /schedules/{id}.
@@ -152,7 +149,7 @@ func (h *ScheduleHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Update handles PUT /schedules/{id}.
@@ -177,7 +174,7 @@ func (h *ScheduleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Enable handles POST /schedules/{id}/enable.
@@ -200,7 +197,7 @@ func (h *ScheduleHandler) setEnabled(w http.ResponseWriter, r *http.Request, ena
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Delete handles DELETE /schedules/{id}.
@@ -239,14 +236,11 @@ func (h *ScheduleHandler) RunNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !res.Fired {
-		WriteJSON(w, http.StatusOK, map[string]any{"fired": false})
+		WriteJSON(w, http.StatusOK, apimap.ScheduleRunResult(res))
 		return
 	}
 	// Point the caller at the created instance (HTTP-transport detail; the MCP
 	// surface has no equivalent). The path mirrors the instances route group.
 	w.Header().Set("Location", "/api/v1/instances/"+res.InstanceID.String())
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"instanceId": res.InstanceID.String(),
-		"fired":      true,
-	})
+	WriteJSON(w, http.StatusAccepted, apimap.ScheduleRunResult(res))
 }

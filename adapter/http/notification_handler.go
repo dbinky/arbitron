@@ -9,6 +9,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/notification"
@@ -29,23 +31,6 @@ func NewNotificationHandler(repo notification.Repository) *NotificationHandler {
 // broadcast WS events for cross-tab synchronisation.
 func (h *NotificationHandler) SetEventBus(bus engine.EventBus) {
 	h.eventBus = bus
-}
-
-// notificationResponse is the JSON representation of a notification.
-type notificationResponse struct {
-	ID           string `json:"id"`
-	InstanceID   string `json:"instanceId"`
-	WorkflowName string `json:"workflowName"`
-	Type         string `json:"type"`
-	Read         bool   `json:"read"`
-	Dismissed    bool   `json:"dismissed"`
-	CreatedAt    string `json:"createdAt"`
-}
-
-// notificationListResponse wraps a page of notifications with a hasMore sentinel.
-type notificationListResponse struct {
-	Items   []notificationResponse `json:"items"`
-	HasMore bool                   `json:"hasMore"`
 }
 
 // notifOwnerID returns the owner restriction for the calling identity:
@@ -113,20 +98,7 @@ func (h *NotificationHandler) List(w http.ResponseWriter, r *http.Request) {
 		notifications = notifications[:userLimit]
 	}
 
-	items := make([]notificationResponse, len(notifications))
-	for i, n := range notifications {
-		items[i] = notificationResponse{
-			ID:           n.ID.String(),
-			InstanceID:   n.InstanceID.String(),
-			WorkflowName: n.WorkflowName,
-			Type:         string(n.Type),
-			Read:         n.Read,
-			Dismissed:    n.Dismissed,
-			CreatedAt:    n.CreatedAt.Format(APITimeFormatMillis),
-		}
-	}
-
-	WriteJSON(w, http.StatusOK, notificationListResponse{Items: items, HasMore: hasMore})
+	WriteJSON(w, http.StatusOK, apimap.NotificationList(notifications, hasMore))
 }
 
 // UnreadCount handles GET /api/v1/notifications/unread-count.
@@ -136,7 +108,7 @@ func (h *NotificationHandler) UnreadCount(w http.ResponseWriter, r *http.Request
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to count unread notifications")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]int{"count": count})
+	WriteJSON(w, http.StatusOK, apidto.UnreadCount{Count: count})
 }
 
 // MarkRead handles POST /api/v1/notifications/mark-read.
@@ -151,7 +123,7 @@ func (h *NotificationHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
 			Timestamp: time.Now(),
 		})
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
 
 // Dismiss handles POST /api/v1/notifications/{id}/dismiss.
@@ -178,5 +150,5 @@ func (h *NotificationHandler) Dismiss(w http.ResponseWriter, r *http.Request) {
 			Data:      map[string]any{"id": idStr},
 		})
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "dismissed"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "dismissed"})
 }

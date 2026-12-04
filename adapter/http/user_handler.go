@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -25,18 +27,6 @@ func NewUserHandler(svc *instance.UserService) *UserHandler {
 	return &UserHandler{svc: svc}
 }
 
-// userView is the read DTO. It exposes only id/username/role — never subject or
-// email (no IdP identifiers leak through the admin list).
-type userView struct {
-	ID       string `json:"id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
-}
-
-func toUserView(u instance.User) userView {
-	return userView{ID: u.ID.String(), Username: u.Username, Role: string(u.Role)}
-}
-
 // List handles GET /users (admin-only via the service).
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	users, err := h.svc.List(r.Context())
@@ -44,11 +34,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, err)
 		return
 	}
-	views := make([]userView, 0, len(users))
-	for _, u := range users {
-		views = append(views, toUserView(u))
-	}
-	WriteJSON(w, http.StatusOK, views)
+	WriteJSON(w, http.StatusOK, apimap.Users(users))
 }
 
 type setRoleRequest struct {
@@ -72,7 +58,7 @@ func (h *UserHandler) SetRole(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
 
 // writeUserError maps role-management sentinels to status codes. The demotion

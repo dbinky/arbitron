@@ -14,6 +14,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -162,10 +164,17 @@ func (h *WorkflowHandler) List(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list workflows")
 		return
 	}
-	if summaries == nil {
-		summaries = []workflow.WorkflowSummary{}
+	WriteJSON(w, http.StatusOK, apimap.WorkflowSummaries(summaries))
+}
+
+// writeWorkflowDefinition writes the domain manifest through the shared projection.
+func writeWorkflowDefinition(w http.ResponseWriter, status int, wf *workflow.Workflow) {
+	def, err := apimap.WorkflowDefinition(wf)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode workflow")
+		return
 	}
-	WriteJSON(w, http.StatusOK, summaries)
+	WriteJSON(w, status, def)
 }
 
 // Get handles GET /workflows/{name} and returns the full workflow definition.
@@ -187,7 +196,7 @@ func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load workflow")
 		return
 	}
-	WriteJSON(w, http.StatusOK, wf)
+	writeWorkflowDefinition(w, http.StatusOK, wf)
 }
 
 // GroupLayout handles GET /workflows/{name}/group-layout using the same
@@ -257,15 +266,7 @@ func (h *WorkflowHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	// Use the same caller-scoped group and spawn checks as MCP validation.
 	opts := h.wfSvc.GroupValidateOptions(r.Context())
 	errs := workflow.Validate(wf, checker, h.profileChecker, h.connChecker, opts...)
-	valid := !hasHardValidationError(errs)
-	if errs == nil {
-		errs = []workflow.ValidationError{}
-	}
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"valid":  valid,
-		"errors": errs,
-	})
+	WriteJSON(w, http.StatusOK, apimap.ValidationResult(!hasHardValidationError(errs), errs))
 }
 
 // hasHardValidationError reports whether any finding gates validity;
@@ -286,16 +287,7 @@ func writeGroupValidationError(w http.ResponseWriter, err error) bool {
 	if !errors.As(err, &gve) {
 		return false
 	}
-	errs := gve.Errors
-	if errs == nil {
-		errs = []workflow.ValidationError{}
-	}
-	WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
-		"error":  gve.Error(),
-		"code":   "GROUP_VALIDATION_FAILED",
-		"valid":  false,
-		"errors": errs,
-	})
+	WriteJSON(w, http.StatusUnprocessableEntity, apimap.GroupValidationFailure(gve))
 	return true
 }
 
@@ -357,10 +349,7 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		state = "running"
 	}
 
-	WriteJSON(w, status, map[string]any{
-		"instanceId": id.String(),
-		"state":      state,
-	})
+	WriteJSON(w, status, apidto.TriggerResult{InstanceID: id.String(), State: state})
 }
 
 // publishRequest is the JSON body for publishing a private workflow.
@@ -428,7 +417,7 @@ func (h *WorkflowHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "published", "name": req.PublishedName})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "published", Name: req.PublishedName})
 }
 
 // SetVisibility handles PUT /workflows/{name}/visibility and changes an existing
@@ -461,7 +450,7 @@ func (h *WorkflowHandler) SetVisibility(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "visibility_updated", "name": name})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "visibility_updated", Name: name})
 }
 
 // Copy handles POST /workflows/{name}/copy and copies a shared workflow into
@@ -501,7 +490,7 @@ func (h *WorkflowHandler) Copy(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "copied", "name": req.NewName})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "copied", Name: req.NewName})
 }
 
 // Stats handles GET /workflows/{name}/stats and returns execution statistics.
@@ -555,7 +544,7 @@ func (h *WorkflowHandler) Stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, stats)
+	WriteJSON(w, http.StatusOK, apimap.WorkflowStats(stats))
 }
 
 // Create handles POST /workflows and creates a new workflow definition.
@@ -585,7 +574,7 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create workflow")
 		return
 	}
-	WriteJSON(w, http.StatusCreated, wf)
+	writeWorkflowDefinition(w, http.StatusCreated, &wf)
 }
 
 // Update handles PUT /workflows/{name} and updates an existing workflow definition.
@@ -616,7 +605,7 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update workflow")
 		return
 	}
-	WriteJSON(w, http.StatusOK, wf)
+	writeWorkflowDefinition(w, http.StatusOK, &wf)
 }
 
 // Delete handles DELETE /workflows/{name} and removes a workflow definition.
@@ -746,7 +735,7 @@ func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write file")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "written"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "written"})
 }
 
 // DeleteFile handles DELETE /workflows/{name}/files/* and removes a file.
