@@ -46,7 +46,7 @@ here only after they merge to `main` and join the trusted set.
 |---|---|
 | `repo_url` | must be an admitted repository (the trusted root's allowlist: this repository) |
 | `ref`, `commit` | the branch, and the full SHA pinned on it; the run checks the commit is on the ref |
-| `caller` | `ARB-workflow` or `epic-final`: selects the trusted policy below |
+| (none for the caller) | the caller is not an input. The init script reads the parent instance's workflow name from the engine through `trust.sh`'s trusted reads: `ARB-workflow`, or `ARB-epic` for the epic's final PR. Anything else is `bad_input`. The caller selects the trusted policy below |
 
 Image, caches and limits are operator settings on the script node, not
 inputs. The node sets the dev tools image, the read-only Go and npm cache
@@ -67,13 +67,19 @@ Until they are answered, it installs each question's "if no answer" default:
 - `restart`: not run, an authorized skip with the reason "the orphan
   defect (decision 0003)";
 - `llm`: not run, an authorized skip with the reason "offline (open
-  question 1)".
+  question 1)". When the policy requires `llm`, it also names the profile
+  alias that `--with-llm` takes.
+
+The assurance a pass gives follows open question 3. Until it is answered,
+the evidence states the recommended reading: a regression check through
+the REST interface.
 
 ## What is trusted
 
 | Piece | Source |
 |---|---|
 | The runner (`test/canary/run.sh`), the supervisor, the scenario workflows | `main`, installed by `install-lib.sh` as one pinned tree, `<trusted root>/canary/<main sha>/`, from a verified `main` commit; the evidence records that revision |
+| The host scripts: init, input selection, artifact collection, gate invocation, report check and verdict writer | `main`, installed by `install-lib.sh` into the trusted root from the resolved, verified commit. They are never taken from the private `@lib/arb` upload, which reads a working directory. That path is a named change |
 | The binary, its embedded dashboard, and the candidate's `samples/` tree | the candidate (untrusted) |
 
 So a branch cannot change the canaries it is judged by.
@@ -100,8 +106,10 @@ So a branch cannot change the canaries it is judged by.
    host-owned directory, and then deletes the scratch copy.
 
    **Samples.** The host extracts the candidate's `samples/` tree from the
-   pinned commit in the trusted repository (`git archive`), never from the
-   build's copy. Only regular files and directories are accepted, every
+   pinned commit in the trusted repository, blob by blob (`git ls-tree -r`
+   and `git cat-file`). It does not use `git archive`, which honours
+   candidate `export-ignore` and `export-subst` attributes. It never copies
+   from the build's copy. Only regular files and directories are accepted, every
    path must stay inside the tree, and the total size is bounded. A link
    or any other entry type fails the run `bad_input`. Both handoffs stay
    apart from the trusted tools and the evidence.
@@ -112,7 +120,18 @@ So a branch cannot change the canaries it is judged by.
      supervisor:
      - **The supervisor** is a trusted binary from the pinned tree (mounted
        read-only). It is the container's first process, running as user S,
-       and it reaps orphans, so it lives across any server kill. It keeps
+       and it reaps orphans, so it lives across any server kill. The
+       existing gate invocation, which adds its own init process, drops
+       every capability and runs the image's unprivileged default user,
+       cannot host it. `gate-container.sh` gets a runtime mode for this:
+       - no inserted init; the supervisor is the entry point;
+       - the container starts with only `SETUID`, `SETGID`, `KILL` and
+         `SYS_PTRACE`, under a user namespace and `no-new-privileges`;
+       - the supervisor keeps those as ambient capabilities while it runs
+         as S, and gives the server none.
+
+       The runtime smoke test proves that S can start, signal and inspect
+       C under these restrictions. It keeps
        only the capabilities it needs:
        - switching to user C;
        - signalling C's processes;
@@ -169,13 +188,22 @@ So a branch cannot change the canaries it is judged by.
      that no remaining bundled workflow names it as a spawn target or
      includes from it.
 
-   The scratch server was seeded fresh from the candidate `samples/` tree,
-   so its effective library is exactly the candidate's, deletions included.
+   The scratch server was seeded fresh from the candidate `samples/` tree.
+   Its boot log treats seeding errors as warnings and carries on, so after
+   boot the host checks completeness, through the REST API, before any
+   validation. Every bundled workflow and every shared-library file in the
+   extracted tree must be present, with the same content hash, and nothing
+   else. A difference fails the run `seed_incomplete`. Only then is the
+   effective library exactly the candidate's, deletions included.
    `workflow_validate` must report every workflow in the set valid. The
    complete result is recorded, including an empty set; a missing result
    is a failure.
-4a. **Scripts gate** (`ARB-workflow` only). `gates.sh` runs on the same
-   pinned commit, in gate containers, before any canary scenario.
+4a. **Scripts gate** (`ARB-workflow` only). `gates.sh` judges the clean
+   work tree HEAD named by a trusted init record, so the init script makes
+   a fresh checkout of exactly the pinned commit inside the workspace, and
+   writes that record as `init.sh` would. `trust.sh` checks the checkout's
+   HEAD against the pinned commit, as for any gate run. The gate summary
+   for that commit must pass, and it is part of the verdict.
 5. **Canary.** The runner runs the scenarios the policy selects, with the
    flags the policy selects. The restart scenario, when required, is driven
    through the supervisor.
@@ -189,7 +217,8 @@ So a branch cannot change the canaries it is judged by.
    - the summary's `pass` agrees with the runner's exit status.
 
    Anything missing or unauthorized fails closed. The host then writes the
-   evidence, `evidence/<run_id>/canary/<commit>.json`, outside every
+   evidence, `evidence/<run_id>/canary/<commit>.json`, with every restart
+   attestation the supervisor issued, outside every
    candidate mount. It holds:
    - the summary;
    - the policy applied;
@@ -207,8 +236,11 @@ removes every container and the network, and the run ends `timeout`.
   - mandatory limits, including disk;
   - a deadline that tears everything down;
   - the run network and the three-identity runtime;
-- `run.sh`: `--supervisor`, and an install-and-validate step for named
-  workflows;
+- `run.sh`:
+  - `--supervisor`;
+  - an install-and-validate step for named workflows;
+  - for each scenario the policy disables, a `skipped` row whose detail is
+    the policy's reason, so no expected row is ever missing;
 - `install-lib.sh`: the pinned canary tree and `canary-policy.json`;
 - the scratch-server seeding: a samples path from the validated artifacts.
 
