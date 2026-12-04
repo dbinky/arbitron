@@ -7,6 +7,7 @@ import (
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -78,7 +79,7 @@ func libToolError(op, p string, err error) *gomcp.CallToolResult {
 	return gomcp.NewToolResultError("failed to " + op + " library file")
 }
 
-func libraryListHandler(ctx context.Context, srv *Server, rawScope string) (*gomcp.CallToolResult, error) {
+func libraryListHandler(ctx context.Context, srv *Server, rawScope string, window apimap.Window) (*gomcp.CallToolResult, error) {
 	if _, _, err := parseLibScope(ctx, rawScope); err != nil {
 		return gomcp.NewToolResultError(err.Error()), nil
 	}
@@ -86,6 +87,8 @@ func libraryListHandler(ctx context.Context, srv *Server, rawScope string) (*gom
 	if err != nil {
 		return libToolError("list", "", err), nil
 	}
+	listing.Private = apimap.ApplyWindow(listing.Private, window)
+	listing.Shared = apimap.ApplyWindow(listing.Shared, window)
 	if listing.Private == nil {
 		listing.Private = []string{}
 	}

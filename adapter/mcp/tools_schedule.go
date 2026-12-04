@@ -9,6 +9,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
@@ -40,6 +41,8 @@ func RegisterScheduleTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("schedule_list",
 			gomcp.WithDescription("List your schedules (admins see all)"),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		scheduleListHandler(srv),
 	)
@@ -166,10 +169,15 @@ func scheduleCreateHandler(srv *Server) server.ToolHandlerFunc {
 
 func scheduleListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
+		}
 		schedules, err := srv.deps.ScheduleService.List(ctx)
 		if err != nil {
 			return scheduleResultError(err), nil
 		}
+		schedules = apimap.ApplyWindow(schedules, window)
 		out := make([]map[string]any, 0, len(schedules))
 		for _, s := range schedules {
 			out = append(out, s.WireMap())

@@ -55,6 +55,8 @@ func RegisterSystemTools(srv *Server) {
 		gomcp.NewTool("notification_list",
 			gomcp.WithDescription("List notifications with optional dismissed filter"),
 			gomcp.WithBoolean("dismissed", gomcp.Description("Filter by dismissed state")),
+			gomcp.WithNumber("limit", gomcp.Description("Optional page size: an integer >= 1 (values above 100 are capped at 100). Omit for the default page of 20.")),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		notificationListHandler(srv),
 	)
@@ -328,7 +330,15 @@ func notificationListHandler(srv *Server) server.ToolHandlerFunc {
 		}
 		args := request.GetArguments()
 
+		window, refused := windowFromArgs(args)
+		if refused != nil {
+			return refused, nil
+		}
 		filters := notification.ListFilters{OwnerID: mcpNotifOwnerID(ctx)}
+		if window.Limit != nil {
+			filters.Limit = min(*window.Limit, 100)
+		}
+		filters.Offset = window.Offset
 		if dismissed, ok := args["dismissed"]; ok {
 			if b, ok := dismissed.(bool); ok {
 				filters.Dismissed = &b

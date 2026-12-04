@@ -8,6 +8,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/provider"
 )
@@ -135,6 +136,8 @@ func RegisterProfileTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("profile_list",
 			gomcp.WithDescription("List all model profiles. Readable by any authenticated user."),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		profileListHandler(srv),
 	)
@@ -478,14 +481,19 @@ func profileGetHandler(srv *Server) server.ToolHandlerFunc {
 }
 
 func profileListHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, _ gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.ProfileAdmin == nil {
 			return gomcp.NewToolResultError("profile service not available"), nil
+		}
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
 		list, err := srv.deps.ProfileAdmin.List(ctx)
 		if err != nil {
 			return profileErrorResult(err), nil
 		}
+		list = apimap.ApplyWindow(list, window)
 		metas := make([]profileMeta, 0, len(list))
 		for _, p := range list {
 			metas = append(metas, profileMetaOf(p))
