@@ -125,6 +125,10 @@ func (h *ScheduleHandler) Create(w http.ResponseWriter, r *http.Request) {
 // applied by the service from the request identity; the workflow filter only
 // shrinks that already-scoped set, so it is safe to take from the query.
 func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	opts := schedule.ListOptions{
 		WorkflowName: r.URL.Query().Get("workflowName"),
 	}
@@ -133,7 +137,7 @@ func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.ScheduleList(schedules))
+	WriteJSON(w, http.StatusOK, apimap.ScheduleList(apimap.ApplyWindow(schedules, win)))
 }
 
 // Get handles GET /schedules/{id}.

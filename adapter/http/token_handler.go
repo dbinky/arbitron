@@ -51,12 +51,16 @@ func (h *TokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // List handles GET /tokens.
 func (h *TokenHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	toks, err := h.svc.List(r.Context())
 	if err != nil {
 		writeTokenError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.Tokens(toks))
+	WriteJSON(w, http.StatusOK, apimap.Tokens(apimap.ApplyWindow(toks, win)))
 }
 
 // Revoke handles DELETE /tokens/{id}.

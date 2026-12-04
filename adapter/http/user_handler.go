@@ -28,12 +28,16 @@ func NewUserHandler(svc *instance.UserService) *UserHandler {
 
 // List handles GET /users (admin-only via the service).
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	users, err := h.svc.List(r.Context())
 	if err != nil {
 		writeUserError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.Users(users))
+	WriteJSON(w, http.StatusOK, apimap.Users(apimap.ApplyWindow(users, win)))
 }
 
 type setRoleRequest struct {

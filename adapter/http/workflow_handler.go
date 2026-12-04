@@ -160,12 +160,16 @@ func safeWorkflowName(name string) bool {
 
 // List handles GET /workflows and returns a JSON array of workflow summaries.
 func (h *WorkflowHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	summaries, err := h.wfSvc.List(r.Context())
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list workflows")
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.WorkflowSummaries(summaries))
+	WriteJSON(w, http.StatusOK, apimap.WorkflowSummaries(apimap.ApplyWindow(summaries, win)))
 }
 
 // writeWorkflowDefinition writes the domain manifest through the shared projection.
@@ -647,6 +651,10 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	files, err := h.wfSvc.ListFiles(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrInvalidName) {
@@ -656,6 +664,7 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list files")
 		return
 	}
+	files = apimap.ApplyWindow(files, win)
 	if files == nil {
 		files = []string{}
 	}
