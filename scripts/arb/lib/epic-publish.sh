@@ -113,7 +113,10 @@ trap 'exit 1' HUP INT TERM
 
 ER="$TR/epics/$EPIC"
 EREPO="$ER/repo"
-[ -d "$ER" ] || stop no_approval "the epic has no state"
+# Absent means no state yet; anything else that is not a directory (a file,
+# a dangling symlink) is a broken trusted root, never "no approval".
+if [ ! -e "$ER" ] && [ ! -L "$ER" ]; then stop no_approval "the epic has no state"; fi
+[ -d "$ER" ] && [ ! -L "$ER" ] || fail "the epic's state path is not a directory"
 maint
 # command: a failed redirection on exec must not end the shell before fail.
 command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
@@ -131,7 +134,8 @@ en() {
 }
 
 # --- what is approved ------------------------------------------------------------
-[ -f "$ER/state.json" ] || stop no_approval "the epic has no state.json"
+if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then stop no_approval "the epic has no state.json"; fi
+[ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
 cp "$ER/state.json" "$TMP/state.json" 2>/dev/null || fail "cannot read state.json"
 jq -se 'length == 1 and (.[0] | type == "object" and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
        and (.approval == null or .approval == "plans/g\(.generation).json"))' "$TMP/state.json" >/dev/null 2>&1 ||

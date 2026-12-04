@@ -250,15 +250,19 @@ exec "%s" "$@"
   mkdir -p "$T/wrap"
   cat > "$T/wrap/git" <<W
 #!/bin/sh
-case "\$*" in *" ls-remote "*)
+case "\$*" in *" ls-remote "*refs/heads/arb/ep-plans-g1*)
   n=\$(cat "$T/n" 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > "$T/n"
-  [ "\$n" != 2 ] || "$(command -v git)" -C "$T/origin.git" update-ref refs/heads/arb/ep-plans-g1 $BASE ;;
+  if [ "\$n" = 2 ]; then
+    "$(command -v git)" -C "$T/origin.git" rev-parse --verify -q refs/heads/arb/ep-plans-g1 > "$T/seen"
+    "$(command -v git)" -C "$T/origin.git" update-ref refs/heads/arb/ep-plans-g1 $BASE
+  fi ;;
 esac
 exec "$(command -v git)" "\$@"
 W
   chmod +x "$T/wrap/git"
   PATH="$T/wrap:$PATH" publish
   stopped branch_conflict
+  [ "$(cat "$T/seen")" = "$HEAD_SHA" ]
   ! calls gh | grep -q 'pr create'
 }
 
@@ -323,15 +327,19 @@ subtree_commit() {
   mkdir -p "$T/wrap" "$HOME/.arbitron"
   cat > "$T/wrap/git" <<W
 #!/bin/sh
-case "\$*" in *" ls-remote "*)
+case "\$*" in *" ls-remote "*refs/heads/arb/ep-plans-g1*)
   n=\$(cat "$T/n" 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > "$T/n"
-  [ "\$n" != 2 ] || : > "$HOME/.arbitron/maintenance" ;;
+  if [ "\$n" = 2 ]; then
+    "$(command -v git)" -C "$T/origin.git" rev-parse --verify -q refs/heads/arb/ep-plans-g1 > "$T/seen"
+    : > "$HOME/.arbitron/maintenance"
+  fi ;;
 esac
 exec "$(command -v git)" "\$@"
 W
   chmod +x "$T/wrap/git"
   PATH="$T/wrap:$PATH" publish
   [ "$status" -eq 3 ]
+  [ "$(cat "$T/seen")" = "$HEAD_SHA" ]
   ! calls gh | grep -q 'pr create'
 }
 
@@ -463,6 +471,33 @@ W
   approved
   mv "$ER/state.lock" "$T/lk" 2>/dev/null || true
   mkdir "$ER/state.lock"
+  : > "$T/stub.log"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -z "$(calls gh)" ]
+}
+
+@test "a state.json that is a directory or a dangling symlink is a failure, not no_approval" {
+  approved
+  rm "$ER/state.json"
+  mkdir "$ER/state.json"
+  : > "$T/stub.log"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -z "$(calls gh)" ]
+  rmdir "$ER/state.json"
+  ln -s "$T/nowhere" "$ER/state.json"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "an epic state path that is not a directory is a failure, not no_approval" {
+  rm -rf "$ER"
+  mkdir -p "$(dirname "$ER")"
+  : > "$ER"
   : > "$T/stub.log"
   publish
   [ "$status" -eq 1 ]
@@ -716,11 +751,12 @@ W
 @test "maintenance appearing before the push defers with nothing pushed" {
   approved
   mkdir -p "$T/wrap" "$HOME/.arbitron"
-  printf '#!/bin/sh\ncase "$*" in *" ls-remote "*) : > "%s" ;; esac\nexec "%s" "$@"\n' \
-    "$HOME/.arbitron/maintenance" "$(command -v git)" > "$T/wrap/git"
+  printf '#!/bin/sh\ncase "$*" in *" ls-remote "*refs/heads/arb/ep-plans-g1*) : > "%s"; : > "%s" ;; esac\nexec "%s" "$@"\n' \
+    "$T/reached" "$HOME/.arbitron/maintenance" "$(command -v git)" > "$T/wrap/git"
   chmod +x "$T/wrap/git"
   PATH="$T/wrap:$PATH" publish
   [ "$status" -eq 3 ]
+  [ -e "$T/reached" ]
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
 
