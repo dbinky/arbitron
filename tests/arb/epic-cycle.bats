@@ -141,6 +141,13 @@ plans_pr() {
     "$(jq -nc --arg h "$PCOMMIT" '[{number: 70, head: {ref: "arb/ep-plans-g1", sha: $h}}]')"
   ghj GET "repos/o/r/compare/$TIP...$PCOMMIT" '{"merge_base_commit": {"sha": "4444444444444444444444444444444444444444"}, "files": [{"filename": "docs/slices/ep/S01.md"}, {"filename": "docs/slices/ep/S02.md"}]}'
   ghj GET "repos/o/r/commits/$PCOMMIT/check-runs?per_page=100&filter=latest" '{"check_runs": []}'
+  [ "${1:-open}" != merged ] || scoped "$2" "${3:-}"
+}
+# scoped <merge> [files json]: the merge commit, first parent the tip, and
+# what it changed against it (default: the slice plans).
+scoped() {
+  ghj GET "repos/o/r/git/commits/$1" "$(jq -nc --arg t "$TIP" '{parents: [{sha: $t}]}')"
+  ghj GET "repos/o/r/compare/$TIP...$1" "$(jq -nc --argjson f "${2:-[\"docs/slices/ep/S01.md\",\"docs/slices/ep/S02.md\"]}" '{files: [$f[] | {filename: .}]}')"
 }
 # anc <sha> [status]: compare <sha>...TIP.
 anc() { ghj GET "repos/o/r/compare/$1...$TIP" "$(jq -nc --arg s "${2:-ahead}" '{status: $s}')"; }
@@ -174,10 +181,7 @@ green() {
 merge_ok() {
   ghj PUT "repos/o/r/pulls/$1/merge" "$(jq -nc --arg s "$2" '{merged: true, sha: $s}')"
   anc "$2"
-  # The merge commit, first parent the tip, and what it changed against it
-  # (MERGE_FILES, default the slice plans).
-  ghj GET "repos/o/r/git/commits/$2" "$(jq -nc --arg t "$TIP" '{parents: [{sha: $t}]}')"
-  ghj GET "repos/o/r/compare/$TIP...$2" "$(jq -nc --argjson f "${MERGE_FILES:-[\"docs/slices/ep/S01.md\",\"docs/slices/ep/S02.md\"]}" '{files: [$f[] | {filename: .}]}')"
+  scoped "$2" "${MERGE_FILES:-}"
   cat > "$T/gh/PUT_repos_o_r_pulls_$1_merge.after" <<S
 #!/bin/sh
 f="$T/gh/GET_repos_o_r_pulls_$1.json"
@@ -785,6 +789,8 @@ S
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"
   anc "$SMERGE" behind
   ghj GET "repos/o/r/compare/$SMERGE...$NEWTIP" '{"status": "ahead"}'
+  ghj GET "repos/o/r/compare/$PMERGE...$NEWTIP" '{"status": "ahead"}'
+  ghj GET "repos/o/r/git/commits/$NEWTIP" '{"tree": {"sha": "a000000000000000000000000000000000000000"}}'
   # The second read of the tip sees the merge.
   cat > "$T/ghhook" <<S
 #!/bin/sh
@@ -1052,6 +1058,8 @@ S
   ghj GET "repos/o/r/compare/$PMERGE...$T2" '{"status": "ahead"}'
   ghj GET "repos/o/r/compare/$SMERGE...$T2" '{"status": "behind"}'
   ghj GET "repos/o/r/compare/$SMERGE...$T3" '{"status": "ahead"}'
+  ghj GET "repos/o/r/compare/$PMERGE...$T3" '{"status": "ahead"}'
+  ghj GET "repos/o/r/git/commits/$T3" '{"tree": {"sha": "a000000000000000000000000000000000000000"}}'
   cat > "$T/ghhook" <<S
 #!/bin/sh
 k=repos_o_r_git_ref_heads_epic_x
@@ -1302,4 +1310,85 @@ S
   [ "$(j .reason)" = maintenance ]
   [ "$(j .slices.S01.status)" = launching ]
   [ "$(sj .slices.S01.status)" = launching ]
+}
+
+@test "a layout run listing this PR and another is not accepted" {
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj GET "repos/o/r/actions/runs?check_suite_id=51&per_page=10" "$(jq -nc --arg h "$PCOMMIT" --arg b "$EBR" '
+    {workflow_runs: [{id: 7001, path: ".github/workflows/layout.yml", event: "pull_request", head_sha: $h, head_branch: "arb/ep-plans-g1",
+                      run_attempt: 1, pull_requests: [{number: 70, base: {ref: $b}}, {number: 71, base: {ref: $b}}]}]}')"
+  cyc
+  [ "$(j .reason)" = plans_ci_failed ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a plans merge found after a lost answer gets the same landing check: out of scope is stuck" {
+  approval; plans_pr merged "$PMERGE" '["docs/slices/ep/S01.md", "cmd/x.go"]'; anc "$PMERGE"
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+  [ "$(sj '.plans | [.status, .blocker] | join(" ")')" = "changed foreign_merge" ]
+}
+
+@test "a recorded foreign plans merge stays stuck on the next cycle" {
+  approval; plans_pr merged "$PMERGE" '["docs/slices/ep/S01.md", "cmd/x.go"]'; anc "$PMERGE"
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+  scoped "$PMERGE"
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+  [ "$(sj .plans.status)" = changed ]
+}
+
+@test "a merge found after a lost answer whose PR text changed since the check is recorded" {
+  approval; plans_pr merged "$PMERGE"; anc "$PMERGE"
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cyc
+  [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
+}
+
+@test "the sent intent keeps the redaction-bound text" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Server Error (HTTP 502)"
+  cyc
+  [ "$(sj '.plans.merging.text | length')" = 64 ]
+}
+
+@test "a comparison answering 404 is a read error, never proof a merge is off the branch" {
+  approval; plans_pr merged "$PMERGE"
+  rm -f "$T/gh/GET_repos_o_r_compare_${PMERGE}...${TIP}.json"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.blocker // "none"')" = none ]
+}
+
+@test "a request file unreadable this cycle is left unconsumed" {
+  plans_merged
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 0, "status": "pending"}}' > "$ER/requests/r1.json"
+  chmod 000 "$ER/requests/r1.json"
+  cyc
+  chmod 600 "$ER/requests/r1.json"
+  [ "$(sj '[.consumed[] | select(.id == "r1")] | length')" = 0 ]
+}
+
+@test "a comparison answering with an unknown status is a read error" {
+  approval; plans_pr merged "$PMERGE"; anc "$PMERGE" "weird"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.blocker // "none"')" = none ]
+}
+
+@test "a slice merge found after a lost answer whose PR text changed since the check is recorded" {
+  approved
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  jq --arg h "$HEADF" '.slices.S01 |= (.status = "approved" | .head = $h | .pr = 81 | .authorised_at = "2026-12-04T10:00:00Z"
+       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
 }

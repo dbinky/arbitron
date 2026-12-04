@@ -216,10 +216,41 @@ on_branch() {
   TIP_READS=$((TIP_READS + 1)); read_tip
   _ob "$1"
 }
+# Only a valid comparison decides: a 404 or an answer of another shape is a
+# read error, never proof that <sha> is off the branch.
 _ob() {
-  _rc=0; ghr "$TMP/cmp.json" "repos/$REPO/compare/$1...$TIP" || _rc=$?
-  [ "$_rc" -eq 0 ] || return 1
-  jq -e '.status == "ahead" or .status == "identical"' "$TMP/cmp.json" >/dev/null
+  ghr "$TMP/cmp.json" "repos/$REPO/compare/$1...$TIP" || unreachable "comparing $1 with the tip"
+  _cs="$(jq -r 'if type == "object" then (.status // "") else "" end' "$TMP/cmp.json")"
+  case "$_cs" in
+    ahead|identical) return 0 ;;
+    behind|diverged) return 1 ;;
+    *) unreachable "comparing $1 with the tip (unexpected answer)" ;;
+  esac
+}
+
+# plans_scoped <merge sha>: 0 when the merge changed only the epic's slice
+# directory (names and previous names) against its first parent, the tip it
+# landed on.
+plans_scoped() {
+  ghr "$TMP/mc.json" "repos/$REPO/git/commits/$1" || unreachable "the plans merge commit"
+  _p0="$(jq -r '.parents[0].sha // ""' "$TMP/mc.json")"
+  isv "$_p0" "$SHA_ERE" || unreachable "the plans merge commit's parent"
+  ghr "$TMP/md.json" "repos/$REPO/compare/$_p0...$1" || unreachable "the plans merge diff"
+  jq -e '(.files | type) == "array"' "$TMP/md.json" >/dev/null 2>&1 || unreachable "the plans merge diff (shape)"
+  jq -e --arg d "docs/slices/$EPIC/" '(.files | length) < 300
+        and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/md.json" >/dev/null 2>&1
+}
+# foreign_plans <merge sha>: a plans merge that landed out of scope, or off
+# the branch; the blocker is durable and only a new generation clears it.
+foreign_plans() {
+  st --arg m "$1" '.plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m | .plans.merging = null'
+  save; out stuck plans_foreign_merge
+}
+# text_seen <pr json> <record path>: a merged PR whose text no longer hashes
+# to the redaction-bound text kept with the sent intent is recorded.
+text_seen() {
+  _bt="$(jq -r "$2.merging.text // \"\"" "$TMP/st.json")"
+  [ -z "$_bt" ] || [ "$(pr_text "$1")" = "$_bt" ] || st "$2.text_changed = true"
 }
 
 # pr_view <n> <out>: the PR's own record (pulls API), or 4.
@@ -280,6 +311,9 @@ while [ "$_k" -lt "$GEN" ]; do
   _k=$((_k + 1))
 done
 
+# A foreign plans merge stays stuck until a new generation (which starts a
+# fresh plans record).
+if [ "$(jq -r '.plans.blocker // ""' "$TMP/st.json")" = foreign_merge ]; then out stuck plans_foreign_merge; fi
 if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
   jq -e 'type == "array" and length < 100' "$TMP/plist.json" >/dev/null || unreachable "the plans PR list (shape)"
@@ -299,13 +333,16 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
     isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
     if on_branch "$_mc"; then
+      # The same landing check as an answered merge.
+      plans_scoped "$_mc" || foreign_plans "$_mc"
+      text_seen "$TMP/ppr.json" .plans
       # Owner merge: no intent, or one never sent (true); a sent one whose
       # answer was lost cannot tell the two actors apart (null).
       _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
       st --arg m "$_mc" --argjson o "$_own" \
         '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
     else
-      st '.plans.status = "changed"'; save; out stuck plans_pr_changed
+      foreign_plans "$_mc"
     fi
   fi
 fi
@@ -392,7 +429,9 @@ if [ -d "$ER/requests" ]; then
     _id="${_f##*/}"; _id="${_id%.json}"
     isv "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' "$TMP/st.json" >/dev/null && continue
-    cp "$_f" "$TMP/req.json" 2>/dev/null && arb_strict_json "$TMP/req.json" || { st --arg i "$_id" '.consumed += [{id: $i, result: "invalid"}]'; continue; }
+    # Unreadable now: left unconsumed for the next cycle.
+    cp "$_f" "$TMP/req.json" 2>/dev/null || { echo "epic-dispatch: request $_id unreadable; retried next cycle" >&2; continue; }
+    arb_strict_json "$TMP/req.json" || { st --arg i "$_id" '.consumed += [{id: $i, result: "invalid"}]'; continue; }
     _act="$(jq -r 'if type == "object" then (.action // "") else "" end' "$TMP/req.json")"
     case "$_act" in
       replan) continue ;;
@@ -458,7 +497,8 @@ checks() {
     if [ "$_name" = redaction ]; then _want='.path == ".github/workflows/books.yml" and .event == "pull_request_target"'
     else _want='.path == ".github/workflows/layout.yml" and .event == "pull_request" and .head_sha == $h and .head_branch == $b'; fi
     jq -e --arg h "$_h" --arg b "$_hb" --argjson p "$_pr" --arg e "$EBR" "($_want)
-          and ([.pull_requests[]? | select(.number == \$p and .base.ref == \$e)] | length == 1)" "$TMP/wr1.json" >/dev/null 2>&1 ||
+          and (.pull_requests | type) == \"array\" and (.pull_requests | length) == 1
+          and .pull_requests[0].number == \$p and .pull_requests[0].base.ref == \$e" "$TMP/wr1.json" >/dev/null 2>&1 ||
       { _F=1; echo "epic-dispatch: $_name: not from the expected workflow, event and PR" >&2; continue; }
     _rid="$(jq -r .id "$TMP/wr1.json")"; _att="$(jq -r .run_attempt "$TMP/wr1.json")"
     ghr "$TMP/jobs.json" "repos/$REPO/actions/runs/$_rid/attempts/$_att/jobs?per_page=100" || unreachable "jobs of $_name"
@@ -498,7 +538,7 @@ docs_only() {
   [ ! -e "$MAINT" ] || out wait maintenance
   _er() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -C "$ER/repo" \
             -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always "$@"; }
-  _er fetch -q --no-tags --no-auto-maintenance "$INIT_REPO" "+refs/pull/$1/head:refs/arb/check/head" \
+  _er fetch -q --no-tags --no-auto-maintenance --no-write-fetch-head "$INIT_REPO" "+refs/pull/$1/head:refs/arb/check/head" \
     "+refs/heads/$EBR:refs/arb/check/base" >/dev/null 2>&1 || unreachable "fetching PR $1 for the docs-only check"
   [ "$(_er rev-parse refs/arb/check/head)" = "$2" ] || return 1
   [ "$(cd "$ER/repo" && GIT_DIR=. GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$TR/bin/docs-paths.sh" \
@@ -564,8 +604,8 @@ merge_pr() {
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
   # A send that may have landed (same PR and head, sent) stays marked sent
   # until GitHub's record resolves it.
-  st --arg h "$4" --arg n "$NOW" --argjson p "$3" "$_m = (if ($_m.head == \$h and $_m.pr == \$p and $_m.sent == true)
-                                                          then $_m else {at: \$n, head: \$h, pr: \$p, sent: false} end)"
+  st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = (if ($_m.head == \$h and $_m.pr == \$p and $_m.sent == true)
+                                                          then $_m else {at: \$n, head: \$h, pr: \$p, sent: false, text: \$t} end)"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
@@ -585,19 +625,11 @@ merge_pr() {
       # Detected, not prevented (see RESIDUAL): text edited after the last
       # read is recorded; a plans merge must have changed only the slice
       # directory against the tip it landed on.
-      [ "$(pr_text "$TMP/done.json")" = "$CHK_TEXT" ] || st "${_m%.merging}.text_changed = true"
-      if [ "$1" = plans ]; then
-        ghr "$TMP/mc.json" "repos/$REPO/git/commits/$MERGED" || unreachable "the plans merge commit"
-        _p0="$(jq -r '.parents[0].sha // ""' "$TMP/mc.json")"
-        isv "$_p0" "$SHA_ERE" || unreachable "the plans merge commit's parent"
-        ghr "$TMP/md.json" "repos/$REPO/compare/$_p0...$MERGED" || unreachable "the plans merge diff"
-        jq -e --arg d "docs/slices/$EPIC/" '(.files | type) == "array" and (.files | length) < 300
-              and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/md.json" >/dev/null 2>&1 ||
-          { st '.plans.status = "changed"'"| .plans.merge_commit = \"$MERGED\" | $_m = null"; save; out stuck plans_foreign_merge; }
-      fi
+      text_seen "$TMP/done.json" "${_m%.merging}"
+      if [ "$1" = plans ]; then plans_scoped "$MERGED" || foreign_plans "$MERGED"; fi
       return 0
     fi
-    if [ "$1" = plans ]; then st '.plans.status = "changed"'"| $_m = null"; save; out stuck plans_foreign_merge; fi
+    if [ "$1" = plans ]; then foreign_plans "$MERGED"; fi
     set_slice "$2" blocked foreign_merge "| .merging = null"; save; return 1
   fi
   MERGED=""
@@ -638,6 +670,7 @@ for _s in $IDS; do
   if jq -e '.merged_at != null' "$TMP/spr.json" >/dev/null; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
     if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && on_branch "$_mc"; then
+      text_seen "$TMP/spr.json" ".slices[\"$_s\"]"
       _own="$(jq -r --arg s "$_s" --arg h "$_h" 'if .slices[$s].merging.head == $h and .slices[$s].merging.sent == true then "null" else "true" end' "$TMP/st.json")"
       set_slice "$_s" merged "" "| .merge_commit = \"$_mc\" | .merging = null | .owner_merge = $_own"
     else
