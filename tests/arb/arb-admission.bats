@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
 done
 k="$(printf '%s' "${url#http://127.0.0.1:8080/api/v1}" | tr '/?=&' '____')"
 printf '%s\n' "$k" >> "$STUB_T/srv.log"
+[ -x "$STUB_T/onget" ] && "$STUB_T/onget" "$k"
 if grep -qx "$k" "$STUB_T/srv/FAIL" 2>/dev/null; then : > "$out"; printf 500; exit 0; fi
 if [ -e "$STUB_T/srv/$k.json" ]; then cp "$STUB_T/srv/$k.json" "$out"; printf 200; else : > "$out"; printf 404; fi
 S
@@ -224,7 +225,10 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
            '{"version":1,"reservations":[{"token":"u/review","workflow":"ARB-review","parent":null,"parent_token":"t","parent_run":null,"run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1}],"spent":[]}' \
            '{"version":1,"reservations":[{"token":"t/review/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t/review","parent_run":null,"run":null}],"spent":[]}' \
            '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":"22222222-2222-4222-8222-222222222222"},{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"33333333-3333-4333-8333-333333333333","run":null}],"spent":[]}' \
-           '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"33333333-3333-4333-8333-333333333333","run":null}],"spent":[{"token":"t","run":"22222222-2222-4222-8222-222222222222","gen":1}]}'; do
+           '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"33333333-3333-4333-8333-333333333333","run":null}],"spent":[{"token":"t","run":"22222222-2222-4222-8222-222222222222","gen":1}]}' \
+           '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":null,"run":null}],"spent":[]}' \
+           '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":null},{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":null,"run":"22222222-2222-4222-8222-222222222222"}],"spent":[]}' \
+           '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":null},{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"22222222-2222-4222-8222-222222222222","run":"22222222-2222-4222-8222-222222222222"}],"spent":[]}'; do
     printf '%s' "$c" > "$REC"
     reserve_slice ep/s1/a1
     [ "$status" -eq 1 ]
@@ -863,4 +867,85 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   adm --reserve --workflow ARB-fix --token h-1 --limit 6
   [ "$status" -eq 1 ]
   [ ! -e "$ARB_TRUSTED_ROOT/arb-admission.json" ]
+}
+
+@test "the root is made durable under the lock, whoever created it, until it is marked" {
+  export ARB_TRUSTED_ROOT="$T/pre made/trusted root"
+  mkdir -p "$ARB_TRUSTED_ROOT"   # created by another caller that never synced
+  printf '#!/bin/sh\ncase "$*" in "%s") exit 1 ;; esac\nprintf "%%s\\n" "$*" >> "%s/sync.log"\nexec "%s" "$@"\n' "$T/pre made" "$T" "$SYNC" > "$T/stubs/sync"
+  chmod +x "$T/stubs/sync"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$status" -eq 1 ]
+  [ ! -e "$ARB_TRUSTED_ROOT/.arb-root-durable" ]
+  [ ! -e "$ARB_TRUSTED_ROOT/arb-admission.json" ]
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sync.log"\nexec "%s" "$@"\n' "$T" "$SYNC" > "$T/stubs/sync"
+  : > "$T/sync.log"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$(j .admitted)" = true ]
+  grep -qx "$T/pre made" "$T/sync.log"
+  grep -qx "$T" "$T/sync.log"
+  grep -qx "$ARB_TRUSTED_ROOT" "$T/sync.log"
+  [ -f "$ARB_TRUSTED_ROOT/.arb-root-durable" ]
+  : > "$T/sync.log"
+  adm --reserve --workflow ARB-fix --token h-2 --limit 6
+  ! grep -qx "$T/pre made" "$T/sync.log"
+}
+
+@test "a list naming one id twice is unusable" {
+  adm --reserve --workflow ARB-fix --token hand-1 --limit 6
+  H=33333333-3333-4333-8333-333333333333
+  jq -nc --arg h "$H" '[{id:$h, workflowName:"ARB-fix", state:"completed"},
+                        {id:$h, workflowName:"ARB-fix", state:"completed", parentInstanceId:"99999999-9999-4999-8999-999999999999"}]' \
+    > "$T/srv/_instances_workflowName_ARB-fix_limit_500_includeDismissed_true.json"
+  vars "$H" hand-1; inst "$H" ARB-fix completed 2099-01-01T00:00:01Z
+  adm --sweep
+  [ "$(j '.released | length')" = 0 ]
+  [ "$(j '.held[0].reason')" = read_error ]
+}
+
+@test "a reservation is stamped after the admission reads, not before" {
+  clock 2026-12-04T10:00:00Z
+  printf '#!/bin/sh\ncase "$1" in _instances_state_paused*) echo 2026-12-04T10:07:00Z > "%s/now" ;; esac\n' "$T" > "$T/onget"
+  chmod +x "$T/onget"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$(j .admitted)" = true ]
+  [ "$(jq -r '.reservations[0].written_at' "$REC")" = 2026-12-04T10:07:00Z ]
+}
+
+@test "failing sweep bookkeeping fails before saving; a failing result after a save is reported as uncertain" {
+  reserve_slice ep/s1/a1
+  C=22222222-2222-4222-8222-222222222222
+  children "$P" "$C"; vars "$C" ep/s1/a1
+  inst "$C" ARB-slice completed 2099-01-01T00:00:01Z
+  cp "$REC" "$T/before"
+  REALJQ="$(readlink -f "$T/bin/jq")"
+  for prog in '.reservations[] | select(.run == null and .token != $s) | .token' \
+              '.[$t] = $r' \
+              '. + [{token: $t, run: $r, state: $s}]'; do
+    printf '%s' "$prog" > "$T/badprog"
+    printf '#!/bin/sh\nfor a; do [ "$a" = "$(cat "%s/badprog")" ] && exit 3; done\nexec %s "$@"\n' "$T" "$REALJQ" > "$T/stubs/jq"
+    chmod +x "$T/stubs/jq"
+    adm --sweep
+    [ "$status" -eq 1 ]
+    rm "$T/stubs/jq"
+    cmp "$REC" "$T/before"
+  done
+  printf '%s' 'admitted: true, already: false' > "$T/badprog"
+  printf '#!/bin/sh\nfor a; do case "$a" in *"$(cat "%s/badprog")"*) exit 3 ;; esac; done\nexec %s "$@"\n' "$T" "$REALJQ" > "$T/stubs/jq"
+  chmod +x "$T/stubs/jq"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  rm "$T/stubs/jq"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *uncertain* ]]
+  jq -e 'any(.reservations[]; .token == "h-1")' "$REC"
+}
+
+@test "a restore before any sweep bound the slice gives its held review the parent run at once" {
+  reserve_slice ep/s1/a1
+  C=22222222-2222-4222-8222-222222222222
+  children "$P" "$C"; vars "$C" ep/s1/a1
+  inst "$C" ARB-slice failed 2026-12-04T10:00:00Z
+  adm --restore --workflow ARB-slice --token ep/s1/a1 --run "$C" --with-review --limit 6
+  [ "$(j .restored)" = true ]
+  [ "$(jq -r '.reservations[] | select(.token == "ep/s1/a1/review") | .parent_run' "$REC")" = "$C" ]
 }

@@ -157,12 +157,7 @@ case "$MODE" in
 esac
 
 arb_trusted_root || die "$ARB_ERR"
-# A root this call creates is made durable (each new directory's entry
-# synced in its parent) before anything is acknowledged.
-_d="$TR"; _new=""
-while [ ! -e "$_d" ] && [ ! -L "$_d" ]; do _new="$_d $_new"; _d="$(dirname -- "$_d")"; done
 mkdir -p "$TR" || fail "cannot create the trusted root"
-for _d in $_new; do sync "$(dirname -- "$_d")" || fail "cannot make the new trusted root durable"; done
 REC="$TR/arb-admission.json"
 TMP="$(mktemp -d "$TR/.arb-admission.XXXXXX")" || fail "cannot create a staging directory"
 trap 'rm -rf "$TMP"' EXIT
@@ -171,10 +166,31 @@ trap 'exit 1' HUP INT TERM
 command exec 8>>"$TR/arb-admission.lock" || fail "cannot open the admission lock"
 flock -w "${ARB_ADMISSION_LOCK_WAIT:-30}" 8 || fail "the admission lock is held"
 
+# The root's own directory entries must be durable before anything is
+# acknowledged, whoever created them: under the lock, until a marker says it
+# was done, every ancestor of the root is synced, then the marker is written
+# and synced. A failure leaves no marker, so the next call does it again.
+if [ ! -f "$TR/.arb-root-durable" ] || [ -L "$TR/.arb-root-durable" ]; then
+  _d="$TR"
+  while :; do
+    _p="$(dirname "$_d")" || fail "cannot make the trusted root durable"
+    sync "$_p" || fail "cannot make the trusted root durable"
+    [ "$_p" != "$_d" ] || break
+    _d="$_p"
+  done
+  rm -f "$TR/.arb-root-durable" && : > "$TR/.arb-root-durable" && sync "$TR/.arb-root-durable" && sync "$TR" ||
+    fail "cannot make the trusted root durable"
+fi
+
 # stamp: NOW_TS, the current time, canonical, or returns 1.
 stamp() {
-  NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)" && whole "$NOW_TS" '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+  NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)" && whole "$NOW_TS" '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' &&
+    [ "$(jq -rn --arg n "$NOW_TS" '$n | (try (fromdateiso8601 | todate) catch "") == $n')" = true ]
 }
+# result <jq -nc args...>: prints the outcome. After a save, a failure here
+# means the change is committed but unreported: the caller must treat it as
+# uncertain and look with --sweep.
+result() { jq -nc "$@" || fail "uncertain: the record may be committed, but the result could not be printed; run --sweep"; }
 # jget <var> <jq args...>: the jq -r result into <var>; a jq failure fails the
 # command. jtest <jq args...>: 0 for true, 1 for false, anything else fails.
 jget() { _jv="$1"; shift; _jo="$(jq -r "$@")" || fail "cannot read the record"; eval "$_jv=\$_jo"; }
@@ -210,7 +226,11 @@ def record: type == "object" and (keys == ["reservations", "spent", "version"]) 
   and ([.spent[].token] | length == (unique | length))
   and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null))
   and (([.reservations[], .spent[] | select(.run != null) | {key: .token, value: .run}] | from_entries) as $runs
-       | all(.reservations[]; .parent_run == null or (($runs[.parent_token] // .parent_run) == .parent_run)));
+       | all(.reservations[]; .parent_run == null or (($runs[.parent_token] // .parent_run) == .parent_run))
+         and all(.reservations[] | select(.run != null and .parent_token != null);
+                 .parent_run != null and $runs[.parent_token] == .parent_run))
+  and ([.reservations[].token, .spent[].token] as $all
+       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null));
 '
 if [ -e "$REC" ] || [ -L "$REC" ]; then
   [ -f "$REC" ] && [ ! -L "$REC" ] || fail "arb-admission.json is not a regular file"
@@ -261,7 +281,8 @@ inst_ok() {
 discover() {
   DISC=""; DISC_REASON=""
   get "$1" "$TMP/list.json" || { DISC_REASON=read_error; return; }
-  if ! jq -e "$JQDEFS"' type == "array" and all(.[]; type == "object" and (.id | type) == "string"
+  if ! jq -e "$JQDEFS"' type == "array" and ([.[].id] | length == (unique | length))
+                and all(.[]; type == "object" and (.id | type) == "string"
                 and (.workflowName | type) == "string" and (.workflowName != $w or (.id | uuid))
                 and (.workflowName != $w or $p == "" or .parentInstanceId == $p)
                 and ((has("parentInstanceId") | not) or (.parentInstanceId | uuid)))' \
@@ -293,7 +314,10 @@ discover() {
 
 # reason <token> <reason>: why a reservation is still held, for the report.
 echo '{}' > "$TMP/reasons.json"
-reason() { jq --arg t "$1" --arg r "$2" '.[$t] = $r' "$TMP/reasons.json" > "$TMP/rs" && mv "$TMP/rs" "$TMP/reasons.json"; }
+reason() {
+  jq --arg t "$1" --arg r "$2" '.[$t] = $r' "$TMP/reasons.json" > "$TMP/rs" && mv "$TMP/rs" "$TMP/reasons.json" ||
+    fail "cannot record a reason"
+}
 
 # propagate: each review whose parent reservation is bound gets its parent_run.
 propagate() {
@@ -332,7 +356,7 @@ SKIP=""   # --restore: its own token is never bound or released by the sweep
 # bind: every unbound reservation whose scope is known.
 bind() {
   echo '{}' > "$TMP/reasons.json"
-  jq -r --arg s "$SKIP" '.reservations[] | select(.run == null and .token != $s) | .token' "$TMP/r.json" > "$TMP/unbound"
+  jq -r --arg s "$SKIP" '.reservations[] | select(.run == null and .token != $s) | .token' "$TMP/r.json" > "$TMP/unbound" || fail "cannot read the record"
   while IFS= read -r _tok; do
     scope "$_tok"
     [ "$SC_KIND" != unbound ] || { reason "$_tok" parent_unbound; continue; }
@@ -349,7 +373,7 @@ sweep() {
   # Twice: a review becomes bindable once its parent run is bound.
   propagate; bind; propagate; bind; propagate
   # Release: every bound reservation, by its run's own row.
-  jq -r --arg s "$SKIP" '.reservations[] | select(.run != null and .token != $s) | .token' "$TMP/r.json" > "$TMP/bound"
+  jq -r --arg s "$SKIP" '.reservations[] | select(.run != null and .token != $s) | .token' "$TMP/r.json" > "$TMP/bound" || fail "cannot read the record"
   while IFS= read -r _tok; do
     _r=""; _wf=""; _run=""
     jget _r -c --arg t "$_tok" '.reservations[] | select(.token == $t)' "$TMP/r.json"
@@ -370,7 +394,7 @@ sweep() {
     case "$_v" in
       release)
         _st="$(jq -r .state "$TMP/inst.json")"
-        RELEASED="$(printf '%s' "$RELEASED" | jq -c --arg t "$_tok" --arg r "$_run" --arg s "$_st" '. + [{token: $t, run: $r, state: $s}]')"
+        RELEASED="$(printf '%s' "$RELEASED" | jq -c --arg t "$_tok" --arg r "$_run" --arg s "$_st" '. + [{token: $t, run: $r, state: $s}]')" || fail "cannot record a release"
         upd --arg t "$_tok" --arg r "$_run" '(.reservations[] | select(.token == $t) | .gen) as $g
                                              | .reservations |= map(select(.token != $t)) | .spent += [{token: $t, run: $r, gen: $g}]' ;;
       clear)
@@ -408,7 +432,7 @@ case "$MODE" in
     upd --arg t "$TOKEN" '(.reservations[] | select(.token == $t)) as $x
                           | .reservations |= map(select(.token != $t)) | .spent += [{token: $t, run: $x.run, gen: $x.gen}]'
     save
-    jq -nc --argjson r "$_r" '{released: $r}'
+    result --argjson r "$_r" '{released: $r}'
     exit 0 ;;
 
   sweep)
@@ -419,7 +443,7 @@ case "$MODE" in
       [.reservations[] | {token, workflow, run, gen, reason: ($rs[0][.token] // "not_terminal"),
                           age_s: ($now - (.written_at | fromdateiso8601))}] as $held
       | {released: $rel, held: $held, stale: [$held[] | select(.age_s > 3600)], errors: $e}' "$TMP/r.json" ||
-      fail "cannot report"
+      fail "uncertain: the record may be committed, but the report could not be printed; run --sweep again"
     exit 0 ;;
 
   restore)
@@ -433,7 +457,7 @@ case "$MODE" in
     # whatever the run's state now (the retry may already be running).
     if jtest --arg t "$TOKEN" --arg r "$RUN" 'any(.reservations[]; .token == $t and .run == $r and .retry_pending != null)' \
          "$TMP/r.json"; then
-      jq -nc --arg t "$TOKEN" '{restored: false, already: true, admitted: false, tokens: [$t]}'
+      result --arg t "$TOKEN" '{restored: false, already: true, admitted: false, tokens: [$t]}'
       exit 0
     fi
     # Only a failed run is retried: an active one could still release its
@@ -475,7 +499,7 @@ case "$MODE" in
     COUNT="$LIVE"; [ "$SERVER" -gt "$COUNT" ] && COUNT="$SERVER"
     if [ $((COUNT + _net)) -gt "$LIM" ]; then
       [ "$CHANGED" = false ] || save
-      jq -nc --argjson c "$COUNT" --argjson l "$LIM" '{restored: false, already: false, admitted: false, count: $c, limit: $l, tokens: []}'
+      result --argjson c "$COUNT" --argjson l "$LIM" '{restored: false, already: false, admitted: false, count: $c, limit: $l, tokens: []}'
       exit 0
     fi
     stamp || fail "cannot read the clock"; _n="$NOW_TS"
@@ -500,19 +524,20 @@ case "$MODE" in
          | .reservations += [{token: $t, workflow: "ARB-review", parent: null, parent_token: $p, parent_run: $r,
                               run: null, written_at: $n, retry_pending: null, gen: ($g + 1)}]'
     fi
+    propagate
     save
-    jq -nc --argjson c "$COUNT" --argjson l "$LIM" --arg t "$TOKEN" --arg rt "$_rt" --argjson rv "$_addrev" \
+    result --argjson c "$COUNT" --argjson l "$LIM" --arg t "$TOKEN" --arg rt "$_rt" --argjson rv "$_addrev" \
       '{restored: true, already: false, admitted: true, count: $c, limit: $l, tokens: ([$t] + (if $rv then [$rt] else [] end))}'
     exit 0 ;;
 esac
 
 # --- reserve -----------------------------------------------------------------------
-stamp || fail "cannot read the clock"; _n="$NOW_TS"
-NEW="$(jq -nc --arg t "$TOKEN" --arg w "$WF" --arg p "$PARENT" --arg n "$_n" --argjson rv "$REVIEW" '
+# written_at is stamped just before the reservations are staged (below).
+NEW="$(jq -nc --arg t "$TOKEN" --arg w "$WF" --arg p "$PARENT" --argjson rv "$REVIEW" '
   [{token: $t, workflow: $w, parent: (if $p == "" then null else $p end), parent_token: null,
-    parent_run: null, run: null, written_at: $n, retry_pending: null, gen: 1}]
+    parent_run: null, run: null, written_at: null, retry_pending: null, gen: 1}]
   + (if $rv then [{token: ($t + "/review"), workflow: "ARB-review", parent: null, parent_token: $t,
-                   parent_run: null, run: null, written_at: $n, retry_pending: null, gen: 1}] else [] end)')" ||
+                   parent_run: null, run: null, written_at: null, retry_pending: null, gen: 1}] else [] end)')" ||
   fail "cannot build the reservations"
 # A replay, classified before any sweep: all held alike is a non-launchable
 # acknowledgement; any other use of a held or spent token is bad input.
@@ -524,7 +549,8 @@ _cls="$(jq -r --argjson new "$NEW" '
 case "$_cls" in
   new) ;;
   same)
-    jq -nc --argjson c "$(jq '.reservations | length' "$TMP/r.json")" --argjson l "$LIM" --argjson new "$NEW" \
+    _held="$(jq '.reservations | length' "$TMP/r.json")" && whole "$_held" '[0-9]{1,4}' || fail "cannot count the record"
+    result --argjson c "$_held" --argjson l "$LIM" --argjson new "$NEW" \
       '{admitted: false, already: true, count: $c, limit: $l, tokens: [$new[].token]}'
     exit 0 ;;
   *) die "token $TOKEN is already used (held for another run, or spent)" ;;
@@ -536,11 +562,12 @@ count_server
 COUNT="$LIVE"; [ "$SERVER" -gt "$COUNT" ] && COUNT="$SERVER"
 _nn="$(printf '%s' "$NEW" | jq 'length')" && whole "$_nn" '[12]' || fail "cannot count the new reservations"
 if [ $((COUNT + _nn)) -le "$LIM" ]; then
-  upd --argjson new "$NEW" '.reservations += $new'
+  stamp || fail "cannot read the clock"
+  upd --argjson new "$NEW" --arg n "$NOW_TS" '.reservations += ($new | map(.written_at = $n))'
   save
-  jq -nc --argjson c "$COUNT" --argjson l "$LIM" --argjson new "$NEW" '{admitted: true, already: false, count: $c, limit: $l, tokens: [$new[].token]}'
+  result --argjson c "$COUNT" --argjson l "$LIM" --argjson new "$NEW" '{admitted: true, already: false, count: $c, limit: $l, tokens: [$new[].token]}'
 else
   [ "$CHANGED" = false ] || save
-  jq -nc --argjson c "$COUNT" --argjson l "$LIM" '{admitted: false, already: false, count: $c, limit: $l, tokens: []}'
+  result --argjson c "$COUNT" --argjson l "$LIM" '{admitted: false, already: false, count: $c, limit: $l, tokens: []}'
 fi
 exit 0
