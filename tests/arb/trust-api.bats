@@ -115,7 +115,7 @@ route() { printf '%s' "$2" > "$T/routes/$1.body"; printf '%s' "$3" > "$T/routes/
 
 @test "arb_api_get returns 1 for a 200 body that is not exactly one strict JSON value" {
   printf 'old' > "$O"
-  for v in 'not json' '{} {}' '' '+1' '01' 'NaN' '[Infinity]' '{"a":1} x' '"\uD800"'; do
+  for v in 'not json' '{} {}' '' '+1' '01' 'NaN' '[Infinity]' '{"a":1} x' '"\uD800"' '{"a":1,"a":2}' '[{"s":"x","s":"y"}]'; do
     route _instances_x "$v" 200
     api 'arb_api_get /instances/x "$O"'
     [ "$status" -eq 1 ]

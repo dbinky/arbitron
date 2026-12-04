@@ -20,6 +20,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `plan-strict.pl` | the strict plan reader `epic-plans.sh` runs before slice-check: lossless front matter, bounded work, fences and checkboxes held exactly |
 | `epic-dispatch.sh` | ARB-epic's dispatcher, the only writer of an epic's `state.json`; `--approve` pins a checked, critic-approved commit as the next plans generation |
 | `epic-publish.sh` | ARB-epic's Stage 4: `--plans` publishes the approved plans commit from the epic's trusted repo to `arb/<epic>-plans-g<n>` and opens or adopts the PR into the epic branch |
+| `arb-admission.sh` | the shared admission record for every `ARB-*` run: `--reserve` (capacity `min(6, limit)`, a slice start also reserves its review), `--sweep` (the one automatic release rule, and the hourly watch's report), `--restore` and `--release` for the orchestrator |
 | `trust.sh` | the trust boundary, sourced by the others |
 
 ## Trust model

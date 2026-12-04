@@ -108,14 +108,32 @@ arb_loopback_api() {
   [ "$_ap" -ge 1 ] && [ "$_ap" -le 65535 ]
 }
 
+# arb_strict_json <file>: 0 when the file is exactly one strict JSON value:
+# UTF-8, no NaN/Infinity, no non-standard numbers, no trailing data and no
+# duplicate key in any object (python3).
+arb_strict_json() {
+  python3 -I -c '
+import json, sys
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+with open(sys.argv[1], "rb") as f: b = f.read()
+json.loads(b.decode("utf-8"), parse_constant=bad, object_pairs_hook=pairs)
+' "$1" 2>/dev/null
+}
+
 # arb_api_get <path> <out>: GET <api-url><path> and, only on success, move the
 # reply to <out> (callers keep <out> in trusted storage). The endpoint is
 # re-read from the trusted record on every call; an inherited ARB_API plays no
 # part. The path starts with one /, holds only [A-Za-z0-9/._?=&-] and no ..
 # segment (else 2, nothing sent). curl runs with -q first (no curlrc), no
 # proxy, http only, no redirects, timeouts. Returns 0 on a 200 whose body is
-# exactly one strict JSON value (python3: no NaN, +1, 01, trailing data; and
-# jq must read it), 4 on
+# exactly one strict JSON value (arb_strict_json: no NaN, +1, 01, trailing
+# data or duplicate keys; and jq must read it), 4 on
 # a 404, 1 on anything else; <out> is untouched unless it returns 0.
 arb_api_get() {
   case "$1" in
@@ -133,12 +151,7 @@ arb_api_get() {
     404) rm -f "$_ab"; return 4 ;;
     *) rm -f "$_ab"; ARB_ERR="the server answered HTTP $_ac"; return 1 ;;
   esac
-  python3 -I -c '
-import json, sys
-def bad(x): raise ValueError(x)
-with open(sys.argv[1], "rb") as f: b = f.read()
-json.loads(b.decode("utf-8"), parse_constant=bad)
-' "$_ab" 2>/dev/null || { rm -f "$_ab"; ARB_ERR="the server's reply is not one strict JSON value"; return 1; }
+  arb_strict_json "$_ab" || { rm -f "$_ab"; ARB_ERR="the server's reply is not one strict JSON value"; return 1; }
   # And jq, which every caller parses it with, must read it too (it rejects
   # what Python lets through, such as a lone surrogate escape).
   jq -se 'length == 1' "$_ab" >/dev/null 2>&1 || { rm -f "$_ab"; ARB_ERR="the server's reply is not one strict JSON value"; return 1; }
