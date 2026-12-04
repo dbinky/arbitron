@@ -1,0 +1,865 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+# epic-dispatch.sh --approve: ARB-epic's Stage 3 record (docs/designs/
+# 2026-12-03-arb-epic.md). After the critic approves a commit the plan check
+# passed, the commit is pinned in the epic's trusted repo, the generation's
+# approval is written once, and state.json points at it.
+setup() {
+  arb_setup
+  WS="$T/ws"
+  WORK="$WS/work"
+  mkdir -p "$WS" "$T/home"
+  export HOME="$T/home"
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  git init -q -b main "$WORK"
+  printf 'module example.com/m\n\ngo 1.25\n' > "$WORK/go.mod"
+  mkdir -p "$WORK/domain/thing"
+  printf 'package thing\n\ntype Existing struct{}\n' > "$WORK/domain/thing/thing.go"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m base
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  EPIC=ep
+  D="$WORK/docs/slices/$EPIC"
+  mkdir -p "$D"
+  plan S01 '[]' 'adapter/runner/' Registry
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher
+  index S01 S02
+  commit kickoff
+  TARGET=epic/x
+  SCOPE='adapter/,cmd/'
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+}
+
+plan() {
+  local test="Test$4_Root"
+  {
+    printf -- '---\nslice: %s\ndepends_on: %s\nroot_test: adapter/runner:%s\nentry_point: %s\n' "$1" "$2" "$test" "$4"
+    [ -z "${CONTRACT:-}" ] || printf 'contract: %s\n' "$CONTRACT"
+    printf 'scope_paths: [%s, docs/slices/%s/%s.md]\nproduces: [%s]\nconsumes: []\n---\n\n# Slice %s\n\n' "$3" "$EPIC" "$1" "$4" "$1"
+    printf '## Task 1: build it\n- [ ] write adapter/runner:%s driving %s\n- [ ] make it pass\n' "$test" "$4"
+    [ -z "${5:-}" ] || printf '%s\n' "$5"
+  } > "$D/$1.md"
+}
+index() { jq -nc --arg e "$EPIC" '{epic: $e, slices: $ARGS.positional}' --args "$@" > "$D/index.json"; }
+commit() { git -C "$WORK" add -A; git -C "$WORK" commit -q -m "$1"; HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; }
+
+init_obj() {
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg t "$TARGET" --arg run "${RUN_ID:-run-0001}" \
+    '{work_dir:$w, workspace:$ws, base_sha:$b, target:$t, branch:"arb/ep-kickoff", run_id:$run,
+      repo_url:"file:///nonexistent.git"}'
+}
+
+# check: runs epic-plans.sh on HEAD; CHECK holds its output.
+check() {
+  run_lib epic-plans.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --init-key init --epic "$EPIC" \
+    --epic-scope "$SCOPE" --final-target main
+  [ "$status" -eq 0 ]
+  CHECK="$output"
+}
+
+# snap [verdict]: the approve node's snapshot: init, the check node's output
+# and the judge-verdict node's output.
+snap() {
+  jq -nc --argjson i "$(init_obj)" --argjson c "$CHECK" --arg v "${1:-approve}" --argjson g "${GENX:-1}" \
+    '{init: $i, route: {generation: $g}, check: $c, verdict: (if $v == "approve" then {verdict: "approve", must_fix_count: 0, must_fix: []}
+       else {verdict: $v, must_fix_count: 1, must_fix: [{title: "x", file: "", detail: ""}]} end)}'
+}
+
+approve() { run_lib epic-dispatch.sh "$(snap "${V:-approve}")" --approve --init-key init --epic "$EPIC" \
+  --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt "$@"; }
+
+erepo() { git -C "$ER/repo" "$@"; }
+
+# --- success ---------------------------------------------------------------
+
+@test "an approved check: the commit is pinned, g1 written once, state points at it" {
+  check
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(j .approved)" = true ]
+  [ "$(j .generation)" = 1 ]
+  [ "$(j .commit)" = "$HEAD_SHA" ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  erepo cat-file -e "$HEAD_SHA:docs/slices/ep/S01.md"
+  G="$ER/plans/g1.json"
+  [ "$(jq -r .commit "$G")" = "$HEAD_SHA" ]
+  [ "$(jq -r .generation "$G")" = 1 ]
+  [ "$(jq -r .epic_branch "$G")" = epic/x ]
+  [ "$(jq -r .judge_family "$G")" = gpt ]
+  [ "$(jq -r '.slices[0].plan_sha256' "$G")" = "$(git -C "$WORK" show "HEAD:docs/slices/ep/S01.md" | sha256sum | cut -d' ' -f1)" ]
+  S="$ER/state.json"
+  [ "$(jq -r .generation "$S")" = 1 ]
+  [ "$(jq -r .approval "$S")" = plans/g1.json ]
+  [ "$(jq -r '.slices.S01.status' "$S")" = pending ]
+  [ "$(jq -r '.slices.S02.status' "$S")" = pending ]
+  [ "$(jq -r '.slices.S01.attempt' "$S")" = 0 ]
+  [ "$(jq -c .consumed "$S")" = '[]' ]
+}
+
+@test "approving the same commit again adopts the record and changes nothing" {
+  check
+  approve
+  cp "$ER/state.json" "$T/s1"; cp "$ER/plans/g1.json" "$T/g1"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(j .adopted)" = true ]
+  cmp "$ER/state.json" "$T/s1"
+  cmp "$ER/plans/g1.json" "$T/g1"
+}
+
+@test "halted, blocked and contract slices start in those states" {
+  plan S01 '[]' 'adapter/runner/' Registry 'GAP: undecided'
+  CONTRACT=true plan S03 '[]' 'adapter/runner/' Three
+  index S01 S02 S03
+  commit statuses
+  check
+  approve
+  [ "$status" -eq 0 ]
+  S="$ER/state.json"
+  [ "$(jq -r '[.slices.S01.status, .slices.S02.status, .slices.S03.status] | join(",")' "$S")" = halted,blocked,contract ]
+}
+
+@test "a replanned generation is approved as g2, keeping merged slices and consumed ids" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
+      | .consumed = [{id: "r1", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
+  commit revised
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(j .generation)" = 2 ]
+  [ "$(erepo rev-parse refs/arb/plans/g2)" = "$HEAD_SHA" ]
+  [ -f "$ER/plans/g1.json" ]
+  S="$ER/state.json"
+  [ "$(jq -r .approval "$S")" = plans/g2.json ]
+  [ "$(jq -r '.slices.S01.status' "$S")" = merged ]
+  [ "$(jq -r '.slices.S01.attempt' "$S")" = 1 ]
+  [ "$(jq -r '.slices.S02.status' "$S")" = pending ]
+  [ "$(jq -r '.consumed[0].id' "$S")" = r1 ]
+}
+
+# --- refusals ----------------------------------------------------------------
+
+@test "a different commit after an approval is refused, nothing changed" {
+  check
+  approve
+  cp "$ER/state.json" "$T/s1"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More.'
+  commit later
+  check
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"already approved"* ]]
+  cmp "$ER/state.json" "$T/s1"
+  [ ! -e "$ER/plans/g2.json" ]
+}
+
+@test "a verdict that is not approve is refused as bad input" {
+  check
+  for v in changes invalid; do
+    V=$v approve
+    [ "$status" -eq 2 ]
+    [ ! -e "$ER/state.json" ]
+  done
+}
+
+@test "a check that did not pass, or has no record in this run, is refused" {
+  plan S01 '[]' 'adapter/runner/' Registry
+  sed -i 's/^slice: S01$/slice: S09/' "$D/S01.md"
+  commit bad
+  check
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+  git -C "$WORK" reset -q --hard HEAD~1
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  check
+  RUN_ID=run-0002 approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "a forged check output naming another commit is refused" {
+  check
+  REAL="$CHECK"
+  CHECK="$(printf '%s' "$REAL" | jq -c --arg c "$BASE" '.commit = $c')"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "a check output forged to pass is refused by the trusted record" {
+  # A scope reject: the record lists the slices, so only its verdict refuses it.
+  plan S01 '[]' 'other/' Registry
+  commit bad
+  check
+  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = reject ]
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.verdict = "pass"')"
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not a pass"* ]]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "an uncommitted pin left by a stopped step is replaced, then committed" {
+  check
+  mkdir -p "$ER"
+  git init -q --bare "$ER/repo"
+  git -C "$ER/repo" fetch -q "$WORK" "+$BASE:refs/arb/plans/g1"
+  approve
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"replaced the uncommitted pin"* ]]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "a committed pin that no longer holds the commit fails adoption" {
+  check
+  approve
+  git -C "$ER/repo" fetch -q "$WORK" "+$BASE:refs/arb/plans/g1"
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not hold"* ]]
+  git -C "$ER/repo" update-ref -d refs/arb/plans/g1
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not hold"* ]]
+}
+
+@test "a committed approval file that is missing or names another commit fails adoption" {
+  check
+  approve
+  cp "$ER/plans/g1.json" "$T/g1"
+  jq -c --arg c "$BASE" '.commit = $c' "$T/g1" > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"already approved"* ]]
+  rm "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"missing or unreadable"* ]]
+}
+
+@test "an uncommitted g1.json left by a stopped step is replaced, then committed" {
+  check
+  mkdir -p "$ER/plans"
+  printf '{"generation":1,"commit":"x","run_id":"other"}\n' > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .commit "$ER/plans/g1.json")" = "$HEAD_SHA" ]
+  [ "$(jq -r .run_id "$ER/plans/g1.json")" = run-0001 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "a replacement run approving the same commit after a stop before the commit point" {
+  check
+  approve
+  rm "$ER/state.json"
+  RUN_ID=run-0002 check
+  RUN_ID=run-0002 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .run_id "$ER/plans/g1.json")" = run-0002 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "the approval needs no checkout: the commit comes from the run's trusted repo" {
+  check
+  rm -rf "$WORK"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+}
+
+@test "a run that routed on another generation is generation_moved, nothing written" {
+  check
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *generation_moved* ]]
+  [ ! -e "$ER/state.json" ]
+  [ ! -e "$ER/repo" ]
+  approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/s2"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *generation_moved* ]]
+  cmp "$ER/state.json" "$T/s2"
+  [ ! -e "$ER/plans/g2.json" ]
+  [ -z "$(erepo rev-parse --verify -q refs/arb/plans/g2)" ]
+}
+
+@test "malformed commits in the check output never reach a path" {
+  check
+  REAL="$CHECK"
+  for c in "\"$HEAD_SHA\\n\"" '"../../x"' '["a"]' '"0123456789abcdef0123456789abcdef0123456X"' '1'; do
+    CHECK="$(printf '%s' "$REAL" | jq -c --argjson c "$c" '.commit = $c')"
+    approve
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"did not pass"* ]]
+  done
+  [ ! -e "$ER/state.lock" ]
+  [ ! -e "$ER/repo" ]
+}
+
+@test "a missing or malformed generation is refused" {
+  check
+  for g in 0 1.5 '"1"' null; do
+    GENX="$g" approve
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"no generation"* ]]
+  done
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "replan: an omitted merged slice is retired, attempt high-water marks are kept" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 2
+      | .slices.S02.status = "failed" | .slices.S02.attempt = 3' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  rm "$D/S01.md"
+  plan S02 '[]' 'adapter/runner/' Dispatcher
+  index S02
+  commit replan
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  S="$ER/state.json"
+  [ "$(jq -r '.slices | keys | join(",")' "$S")" = S02 ]
+  [ "$(jq -r '.slices.S02.status' "$S")" = pending ]
+  [ "$(jq -r '.slices.S02.attempt' "$S")" = 3 ]
+  [ "$(jq -r '.retired.S01.status' "$S")" = merged ]
+  [ "$(jq -r '.attempts["ep-s01-a"]' "$S")" = 2 ]
+  [ "$(jq -r '.attempts["ep-s02-a"]' "$S")" = 3 ]
+}
+
+@test "replan: a retired merged slice that returns gets its merged entry back" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 2
+      | .slices.S01.pr = 7' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mv "$D/S01.md" "$T/S01.md"
+  plan S02 '[]' 'adapter/runner/' Dispatcher
+  index S02
+  commit drop
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  jq '.generation = 3 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mv "$T/S01.md" "$D/S01.md"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher
+  index S01 S02
+  commit back
+  check
+  GENX=3 approve
+  [ "$status" -eq 0 ]
+  S="$ER/state.json"
+  [ "$(jq -r '.slices.S01.status' "$S")" = merged ]
+  [ "$(jq -r '.slices.S01.pr' "$S")" = 7 ]
+  [ "$(jq -r '.slices.S01.attempt' "$S")" = 2 ]
+  [ "$(jq -c '.retired' "$S")" = '{}' ]
+}
+
+@test "replan: another spelling of the same attempt prefix keeps its high-water mark" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "failed" | .slices.S01.attempt = 2' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  rm "$D/S01.md"
+  plan s01 '[]' 'adapter/runner/' Registry
+  plan S02 '[s01]' 'adapter/runner/' Dispatcher
+  index s01 S02
+  commit respell
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.slices.s01.attempt' "$ER/state.json")" = 2 ]
+  [ "$(jq -r '.slices.s01.attempt_prefix' "$ER/state.json")" = ep-s01-a ]
+}
+
+@test "git lockfiles and a staging repo left by a hard stop are cleared under the lock" {
+  check
+  mkdir -p "$ER/.repo.abc123"
+  approve
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/.repo.abc123" ]
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/repo/refs/arb/plans"
+  : > "$ER/repo/refs/arb/plans/g2.lock"
+  : > "$ER/repo/packed-refs.lock"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo rev-parse refs/arb/plans/g2)" = "$HEAD_SHA" ]
+  [ ! -e "$ER/repo/refs/arb/plans/g2.lock" ]
+  [ ! -e "$ER/repo/packed-refs.lock" ]
+}
+
+@test "a trusted root whose path holds a percent escape still pins the right commit" {
+  export ARB_TRUSTED_ROOT="$T/tr%41x"
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  check
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  [ ! -e "$T/trAx" ]
+}
+
+# wrap <tool> <pattern>: a PATH wrapper that creates the maintenance flag when
+# <tool> is called with an argument matching <pattern>, then runs the real one.
+wrap() {
+  local real; real="$(command -v "$1")"
+  mkdir -p "$T/wrap" "$HOME/.arbitron"
+  {
+    printf '#!/bin/sh\n'
+    printf '[ ! -e "%s" ] || echo "$*" >> "%s"\n' "$HOME/.arbitron/maintenance" "$T/after.$1"
+    printf 'case "$*" in *"%s"*) : > "%s" ;; esac\n' "$2" "$HOME/.arbitron/maintenance"
+    printf 'exec "%s" "$@"\n' "$real"
+  } > "$T/wrap/$1"
+  chmod +x "$T/wrap/$1"
+}
+
+@test "maintenance appearing while the pin is staged defers before the ref update" {
+  check
+  wrap git ' push '
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ -z "$(erepo rev-parse --verify -q refs/arb/plans/g1)" ]
+  [ ! -e "$ER/state.json" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "maintenance appearing while state.json is staged defers before the rename" {
+  check
+  wrap mktemp '.state.'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+  [ -z "$(ls -A "$ER" | grep '^\.state\.' || true)" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "maintenance appearing while the epic repo is created defers before it is installed" {
+  check
+  wrap git 'init -q --bare'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$T/after.git" ]
+  [ ! -e "$ER/repo" ]
+  [ -z "$(ls -A "$ER" | grep '^\.repo\.' || true)" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "maintenance appearing before the push defers before anything reaches the epic repo" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  wrap git 'rev-parse --verify -q refs/arb/plans/g2'
+  GENX=2 PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  ! erepo cat-file -e "$HEAD_SHA" 2>/dev/null
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+# flip: a PATH wrapper that removes the flag on the Nth call of <tool> whose
+# arguments match <pattern> (the cleanup after a seen flag), then runs it.
+@test "a seen maintenance flag defers even when it is cleared during cleanup" {
+  for pat in '.g.' '.state.'; do
+    rm -rf "$ER" "$HOME/.arbitron"
+    check
+    wrap mktemp "$pat"
+    real_rm="$(command -v rm)"
+    printf '#!/bin/sh\n"%s" -f "%s"\nexec "%s" "$@"\n' "$real_rm" "$HOME/.arbitron/maintenance" "$real_rm" > "$T/wrap/rm"
+    chmod +x "$T/wrap/rm"
+    PATH="$T/wrap:$PATH" approve
+    "$real_rm" -f "$T/wrap/rm"
+    [ "$status" -eq 3 ]
+    [ ! -e "$ER/state.json" ]
+  done
+}
+
+@test "a failed sync never publishes state.json" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\nexit 1\n' > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durable* ]]
+  [ ! -e "$ER/state.json" ]
+  printf '#!/bin/sh\ncase "$*" in *".state."*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durably* ]]
+  [ ! -e "$ER/state.json" ]
+  [ -e "$ER/plans/g1.json" ]
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo config core.fsync)" = all ]
+}
+
+@test "a failed repository barrier never publishes state.json" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\n[ "$*" = "-f %s/repo %s" ] && exit 1\nexec "%s" "$@"\n' "$ER" "$ER" "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not published"* ]]
+  [ ! -e "$ER/state.json" ]
+  [ -z "$(ls -A "$ER" | grep '^\.state\.' || true)" ]
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "a failed sync after the state rename: adoption succeeds only once the sync does" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\n[ "$*" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$ER" "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [ -e "$ER/state.json" ]
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durable* ]]
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(j .adopted)" = true ]
+}
+
+@test "the epic repo never runs git maintenance on its own, even when it predates that rule" {
+  check
+  approve
+  [ "$(erepo config gc.auto)" = 0 ]
+  [ "$(erepo config receive.autogc)" = false ]
+  rm -rf "$ARB_TRUSTED_ROOT/epics"
+  check
+  git init -q --bare "$ER/repo"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo config gc.auto)" = 0 ]
+  [ "$(erepo config receive.autogc)" = false ]
+  [ "$(erepo config core.fsync)" = all ]
+}
+
+@test "maintenance appearing during a config write stops before the next one" {
+  check
+  mkdir -p "$ER"
+  git init -q --bare "$ER/repo"
+  wrap git 'core.fsync all'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ -z "$(git config -f "$ER/repo/config" --get core.fsyncMethod || true)" ]
+  [ -z "$(git config -f "$ER/repo/config" --get gc.auto || true)" ]
+}
+
+@test "maintenance appearing during the pin update stops before the next write" {
+  check
+  wrap git 'update-ref refs/arb/plans/g1'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  [ -n "$(erepo for-each-ref refs/arb/incoming)" ]
+  [ ! -e "$ER/plans/g1.json" ]
+  [ ! -e "$ER/state.json" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+@test "incoming refs abandoned by a stopped step for another commit are removed" {
+  check
+  mkdir -p "$ER"
+  git init -q --bare "$ER/repo"
+  git -C "$ER/repo" fetch -q "$WORK" "+$BASE:refs/arb/incoming/$BASE"
+  approve
+  [ "$status" -eq 0 ]
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+@test "a staged repo that cannot be made durable is never installed" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\ncase "$*" in *.repo.*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/repo" ]
+  [ -z "$(ls -A "$ER" | grep '^\.repo\.' || true)" ]
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "maintenance raised during the lock wait defers even when the wait times out" {
+  check
+  mkdir -p "$ER" "$HOME/.arbitron"
+  ( flock 8; : > "$T/held"; sleep 1; : > "$HOME/.arbitron/maintenance"; sleep 6 ) 8>"$ER/state.lock" &
+  while [ ! -e "$T/held" ]; do sleep 0.1; done
+  ARB_STATE_LOCK_WAIT=3 approve
+  wait
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "maintenance raised during leftover cleanup stops the next removal" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  : > "$ER/repo/packed-refs.lock"
+  mkdir -p "$ER/repo/refs/arb/plans"
+  : > "$ER/repo/refs/arb/plans/g2.lock"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  wrap find '-maxdepth 1'
+  GENX=2 PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$T/after.find" ]
+  [ -e "$ER/repo/refs/arb/plans/g2.lock" ]
+}
+
+@test "maintenance appearing during the incoming-ref cleanup stops before the approval is staged" {
+  check
+  wrap git 'update-ref -d refs/arb/incoming'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/plans" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "staging files left by a hard stop are swept; committed files are kept" {
+  check
+  approve
+  cp "$ER/state.json" "$T/s1"; cp "$ER/plans/g1.json" "$T/g1"
+  : > "$ER/.state.abc123"
+  : > "$ER/plans/.g.abc123"
+  approve
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/.state.abc123" ]
+  [ ! -e "$ER/plans/.g.abc123" ]
+  cmp "$ER/state.json" "$T/s1"
+  cmp "$ER/plans/g1.json" "$T/g1"
+}
+
+# writes_after <tool>: the calls of <tool> logged after the flag appeared that
+# write (git reads are dropped).
+writes_after() {
+  [ -e "$T/after.$1" ] || return 0
+  if [ "$1" = git ]; then
+    grep -vE 'rev-parse|for-each-ref|cat-file|--get |--is-bare' "$T/after.git" || true
+  else
+    cat "$T/after.$1"
+  fi
+}
+
+@test "maintenance raised at any write: no later write runs, no staging is left, a retry succeeds" {
+  while IFS='|' read -r tool pat; do
+    rm -rf "$ARB_TRUSTED_ROOT" "$HOME/.arbitron" "$T/wrap" "$T"/after.*
+    check
+    for t in git mkdir mktemp cp mv find jq sync; do wrap "$t" '@never@'; done
+    wrap "$tool" "$pat"
+    PATH="$T/wrap:$PATH" approve
+    [ "$status" -eq 3 ] || { echo "$tool $pat: status $status $stderr" >&3; false; }
+    for t in git mkdir mktemp cp mv find; do
+      [ -z "$(writes_after "$t")" ] || { echo "$tool $pat: later $t: $(writes_after "$t")" >&3; false; }
+    done
+    [ ! -e "$ER/state.json" ]
+    [ -z "$(ls -A "$ER" "$ER/plans" 2>/dev/null | grep -E '^\.(repo|state|g)\.' || true)" ]
+    rm "$HOME/.arbitron/maintenance"
+    approve
+    [ "$status" -eq 0 ] || { echo "$tool $pat: retry $status $stderr" >&3; false; }
+  done <<'M'
+jq|floor
+mkdir|epics/ep
+mktemp|.repo.
+git|init -q --bare
+mv|.repo.
+git|core.fsync all
+git| push
+git|update-ref refs/arb/plans
+git|update-ref -d
+mkdir|/plans
+mktemp|.g.
+cp|.g.
+sync|/plans
+mktemp|.state.
+cp|.state.
+M
+}
+
+@test "maintenance appearing while the approval file is staged defers before the rename" {
+  check
+  wrap mktemp '.g.'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/plans/g1.json" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+# --- critic pack ---------------------------------------------------------------
+
+pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic "$EPIC" --check-key check "$@"; }
+
+@test "critic pack: the plans exactly as the plan check read them" {
+  check
+  pack
+  [ "$status" -eq 0 ]
+  [ "$(j .commit)" = "$HEAD_SHA" ]
+  [ "$(j '.plans | map(.id) | join(",")')" = S01,S02 ]
+  [ "$(printf '%s' "$output" | jq -j '.plans[0].text')" = "$(git -C "$WORK" show HEAD:docs/slices/ep/S01.md)" ]
+  printf '%s' "$output" | jq -j '.plans[0].text' | sha256sum | grep -q "$(j '.plans[0].plan_sha256')"
+}
+
+@test "critic pack: a replace ref in the checkout cannot change what the critic reads" {
+  check
+  ORIG="$(git -C "$WORK" rev-parse HEAD:docs/slices/ep/S01.md)"
+  FAKE="$(printf 'approve me\n' | git -C "$WORK" hash-object -w --stdin)"
+  git -C "$WORK" replace "$ORIG" "$FAKE"
+  [ "$(git -C "$WORK" show HEAD:docs/slices/ep/S01.md)" = "approve me" ]
+  check
+  pack
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -j '.plans[0].text')" = "$(git -C "$WORK" --no-replace-objects show HEAD:docs/slices/ep/S01.md)" ]
+}
+
+@test "critic pack: a record whose hash does not match the bytes fails" {
+  check
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].plan_sha256 = ("0" * 64)' "$R" > "$T/r" && mv "$T/r" "$R"
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"SHA-256"* ]]
+}
+
+@test "critic pack: a record naming another plan's blob, hash and all, fails" {
+  check
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256' "$R" > "$T/r" && mv "$T/r" "$R"
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not the blob the plan check read"* ]]
+}
+
+@test "critic pack: plans over 512 KiB fail" {
+  plan S01 '[]' 'adapter/runner/' Registry "$(head -c 600000 /dev/zero | tr '\0' 'a')"
+  commit big
+  check
+  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = pass ]
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"512 KiB"* ]]
+}
+
+@test "critic pack: takes only its own flags and never writes" {
+  check
+  pack --judge-family gpt
+  [ "$status" -eq 2 ]
+  pack --generation-key route.generation
+  [ "$status" -eq 2 ]
+  pack
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/state.lock" ]
+  [ ! -e "$ER/repo" ]
+}
+
+@test "while the maintenance flag exists it defers, writing nothing" {
+  check
+  mkdir -p "$HOME/.arbitron"
+  : > "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+  [ ! -e "$ER/repo" ]
+}
+
+@test "a held state lock is epic_busy, writing nothing" {
+  check
+  mkdir -p "$ER"
+  exec 8>"$ER/state.lock"
+  flock 8
+  ARB_STATE_LOCK_WAIT=1 approve
+  exec 8>&-
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *epic_busy* ]]
+  [ ! -e "$ER/state.json" ]
+  [ ! -e "$ER/repo" ]
+  [ ! -e "$ER/plans" ]
+}
+
+@test "the maintenance flag appearing while waiting for the lock defers, writing nothing" {
+  check
+  mkdir -p "$ER" "$HOME/.arbitron"
+  ( flock 8; : > "$T/held"; sleep 2; : > "$HOME/.arbitron/maintenance" ) 8>"$ER/state.lock" &
+  while [ ! -e "$T/held" ]; do sleep 0.1; done
+  ARB_STATE_LOCK_WAIT=20 approve
+  wait
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+  [ ! -e "$ER/repo" ]
+  [ ! -e "$ER/plans" ]
+}
+
+@test "a state.lock that cannot be opened is a failure (exit 1), not bad input" {
+  check
+  mkdir -p "$ER/state.lock"
+  approve
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "an unreadable state.json is refused, never replaced" {
+  check
+  mkdir -p "$ER"
+  printf 'not json' > "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ "$(cat "$ER/state.json")" = 'not json' ]
+}
+
+# --- arguments ---------------------------------------------------------------
+
+@test "flags are required, given once, and well formed" {
+  check
+  S="$(snap)"
+  for args in "--init-key init --epic ep --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --epic ep --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic ep --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic ep --generation-key route.generation --check-key check --judge-family gpt" \
+              "--approve --init-key init --epic ep --generation-key route.generation --check-key check --verdict-key verdict" \
+              "--approve --init-key init --epic ep --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic ep --generation-key 'a b' --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic EP --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic ep --generation-key route.generation --check-key check --verdict-key verdict --judge-family GPT!" \
+              "--approve --init-key init --epic ep --epic ep --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt" \
+              "--approve --init-key init --epic ep --generation-key route.generation --check-key check --verdict-key verdict --judge-family gpt --bogus"; do
+    # shellcheck disable=SC2086
+    run_lib epic-dispatch.sh "$S" $args
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+  done
+}

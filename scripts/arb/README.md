@@ -18,6 +18,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `arb-start-check.sh` | ARB-slice's start binding: fresh branch, required merges on the base, the plan the epic approved |
 | `epic-plans.sh` | ARB-epic's plan check: index against plans, slice-check on each, epic rules (deps DAG, scope, attempt slugs), halts |
 | `plan-strict.pl` | the strict plan reader `epic-plans.sh` runs before slice-check: lossless front matter, bounded work, fences and checkboxes held exactly |
+| `epic-dispatch.sh` | ARB-epic's dispatcher, the only writer of an epic's `state.json`; `--approve` pins a checked, critic-approved commit as the next plans generation |
 | `trust.sh` | the trust boundary, sourced by the others |
 
 ## Trust model
