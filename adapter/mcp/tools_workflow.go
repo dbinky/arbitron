@@ -27,7 +27,11 @@ func workflowSvc(srv *Server) *workflow.Service {
 	if srv.deps.WorkflowSvc != nil {
 		return srv.deps.WorkflowSvc
 	}
-	return workflow.NewWorkflowService(srv.deps.Workflows, nil)
+	svc := workflow.NewWorkflowService(srv.deps.Workflows, nil)
+	if srv.deps.Instances != nil {
+		svc.SetStatsReader(srv.deps.Instances)
+	}
+	return svc
 }
 
 // ownerBoundChecker adapts a scope-aware engine.FileReader to the owner-blind

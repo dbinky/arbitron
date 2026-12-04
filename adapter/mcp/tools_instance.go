@@ -10,6 +10,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/arbitron/arbitron/domain/engine"
+	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 )
 
@@ -161,6 +162,7 @@ func instanceListHandler(srv *Server) server.ToolHandlerFunc {
 		if enriched == nil {
 			enriched = []instance.EnrichedInstanceSummary{}
 		}
+		redactSubmitterIdentities(ctx, enriched)
 		// The result stays a BARE ARRAY: the REST endpoint returns one, and a
 		// parity test pins the two surfaces to the same shape. Truncation is
 		// expressible because the limit is now documented and caller-set — a full
@@ -184,7 +186,25 @@ func instanceGetHandler(srv *Server) server.ToolHandlerFunc {
 		if inst == nil {
 			return gomcp.NewToolResultError("instance not found"), nil
 		}
-		return MarshalResult(inst)
+		// The webhook secret's hash has no reader: never return it. (The webhook
+		// token stays: it is the wait endpoint's URL, shown to every viewer of
+		// the run, as REST does through webhookUrl.)
+		out := *inst
+		out.WebhookSecretHash = nil
+		return MarshalResult(out)
+	}
+}
+
+// redactSubmitterIdentities blanks each row's submitter account identity (an
+// email: PII) unless the caller owns that run or is an admin, matching the REST
+// list. The display name stays. No identity on the context reveals nothing.
+func redactSubmitterIdentities(ctx context.Context, rows []instance.EnrichedInstanceSummary) {
+	viewer, ok := identity.FromContext(ctx)
+	for i := range rows {
+		if ok && (viewer.IsAdmin() || viewer.UserID == rows[i].OwnerID) {
+			continue
+		}
+		rows[i].Submitter.AccountIdentity = ""
 	}
 }
 

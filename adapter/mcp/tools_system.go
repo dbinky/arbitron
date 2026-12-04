@@ -14,6 +14,7 @@ import (
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/settings"
+	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
 )
 
@@ -34,7 +35,7 @@ func RegisterSystemTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("system_update_queue_config",
-			gomcp.WithDescription("Update queue configuration caps"),
+			gomcp.WithDescription("Update queue configuration caps (admin only)"),
 			gomcp.WithString("globalCap", gomcp.Required(), gomcp.Description("Global concurrency cap (0 = unlimited)")),
 			gomcp.WithString("perUserCap", gomcp.Required(), gomcp.Description("Per-user concurrency cap (0 = unlimited)")),
 		),
@@ -43,7 +44,7 @@ func RegisterSystemTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("system_update_teams_config",
-			gomcp.WithDescription("Update the global Teams notification webhook URL and enable toggle"),
+			gomcp.WithDescription("Update the global Teams notification webhook URL and enable toggle (admin only)"),
 			gomcp.WithString("webhookUrl", gomcp.Description("Teams Workflows webhook URL (omit to leave unchanged; empty string clears it)")),
 			gomcp.WithBoolean("enabled", gomcp.Description("Enable/disable Teams forwarding (omit to leave unchanged)")),
 		),
@@ -89,6 +90,21 @@ func RegisterSystemTools(srv *Server) {
 		),
 		workflowStatsHandler(srv),
 	)
+}
+
+// requireAdmin refuses a server-wide write from anyone but an admin, returning
+// the error result to send, or nil when the caller may proceed. The queue caps
+// and the Teams alert webhook have no domain service to hold the check, so the
+// tool is the boundary (as the REST handlers are).
+func requireAdmin(ctx context.Context) *gomcp.CallToolResult {
+	id, ok := identity.FromContext(ctx)
+	if !ok {
+		return systemSettingsError(identity.ErrUnauthenticated)
+	}
+	if !id.IsAdmin() {
+		return systemSettingsError(identity.ErrForbidden)
+	}
+	return nil
 }
 
 func systemSettingsError(err error) *gomcp.CallToolResult {
@@ -179,6 +195,9 @@ func systemConfigHandler(srv *Server) server.ToolHandlerFunc {
 
 func systemUpdateQueueConfigHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		if refused := requireAdmin(ctx); refused != nil {
+			return refused, nil
+		}
 		if srv.deps.QueueManager == nil {
 			return gomcp.NewToolResultError("queue manager not available"), nil
 		}
@@ -234,7 +253,10 @@ func systemUpdateQueueConfigHandler(srv *Server) server.ToolHandlerFunc {
 }
 
 func systemUpdateTeamsConfigHandler(srv *Server) server.ToolHandlerFunc {
-	return func(_ context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		if refused := requireAdmin(ctx); refused != nil {
+			return refused, nil
+		}
 		if srv.deps.Settings == nil {
 			return gomcp.NewToolResultError("settings not available"), nil
 		}
@@ -374,7 +396,10 @@ func workflowStatsHandler(srv *Server) server.ToolHandlerFunc {
 			return gomcp.NewToolResultError("name is required"), nil
 		}
 
-		from := time.Time{}
+		// Default window: the last 30 days, matching the REST endpoint. The
+		// service rejects a window wider than its maximum.
+		now := time.Now().UTC()
+		from := now.AddDate(0, 0, -30)
 		if fromStr, _ := args["from"].(string); fromStr != "" {
 			parsed, err := time.Parse(time.RFC3339, fromStr)
 			if err != nil {
@@ -383,7 +408,7 @@ func workflowStatsHandler(srv *Server) server.ToolHandlerFunc {
 			from = parsed
 		}
 
-		to := time.Now()
+		to := now
 		if toStr, _ := args["to"].(string); toStr != "" {
 			parsed, err := time.Parse(time.RFC3339, toStr)
 			if err != nil {
@@ -392,9 +417,18 @@ func workflowStatsHandler(srv *Server) server.ToolHandlerFunc {
 			to = parsed
 		}
 
-		stats, err := srv.deps.Instances.Stats(ctx, name, from, to)
+		// Through the workflow Service, the authorization boundary: a name the
+		// caller cannot see is "not found" and never reaches the stats reader.
+		stats, err := workflowSvc(srv).Stats(ctx, name, from, to)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get stats: %s", err)), nil
+			switch {
+			case errors.Is(err, workflow.ErrNotFound):
+				return gomcp.NewToolResultError("workflow not found: " + name), nil
+			case errors.Is(err, workflow.ErrInvalidStatsRange):
+				return gomcp.NewToolResultError(err.Error()), nil
+			default:
+				return gomcp.NewToolResultError(fmt.Sprintf("failed to get stats: %s", err)), nil
+			}
 		}
 		return MarshalResult(stats)
 	}
