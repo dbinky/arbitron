@@ -583,7 +583,7 @@ W
     : > "$T/stub.log"
     publish
     stopped plans_pr_changed
-    ! calls gh | grep -q 'pr create'
+    ! calls gh | grep -q 'pr create' || false
   done
 }
 
@@ -754,7 +754,7 @@ W
   PATH="$T/wrap:$PATH" publish
   [ "$status" -eq 3 ]
   [ "$(origin_ref arb/ep-plans-g1)" = "$HEAD_SHA" ]
-  ! calls gh | grep -q 'pr create'
+  ! calls gh | grep -q 'pr create' || false
   rm "$HOME/.arbitron/maintenance"
   publish
   [ "$status" -eq 0 ]

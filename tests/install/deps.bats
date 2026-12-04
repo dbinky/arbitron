@@ -174,7 +174,7 @@ _mock() { install_mock recording-fake "$@"; }
   [ "$status" -eq 0 ]
   # The fetched installer URL must carry the pinned ref, not HEAD.
   echo "$output" | grep -qF "Homebrew/install/${ARBITRON_BREW_INSTALL_REF}/install.sh"
-  ! grep -qE 'Homebrew/install/HEAD/install\.sh' "$MOCK_LOG"
+  ! grep -qE 'Homebrew/install/HEAD/install\.sh' "$MOCK_LOG" || false
   grep -qF "Homebrew/install/${ARBITRON_BREW_INSTALL_REF}/install.sh" "$MOCK_LOG"
 }
 

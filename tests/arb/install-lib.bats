@@ -122,7 +122,7 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   ARBITRON_TOKEN=tok-secret-value inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 0 ]
   [ "$(reqs 'map(.auth) | unique | join(",")')" = "Bearer tok-secret-value" ]
-  ! grep -q tok-secret-value "$T/curl.argv"
+  ! grep -q tok-secret-value "$T/curl.argv" || false
   [[ "$output$stderr" != *tok-secret-value* ]]
 }
 
