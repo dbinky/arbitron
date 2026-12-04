@@ -43,7 +43,7 @@ jobs:
           out="$RUNNER_TEMP/artifact"; mkdir -p "$out"
           date="$(git show -s --format=%cI HEAD)"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-            -ldflags "-s -w -buildid= -X main.version=main-${GITHUB_SHA:0:12} -X main.commit=$GITHUB_SHA -X main.date=$date" \
+            -ldflags "-s -w -buildid= -X github.com/arbitron/arbitron/adapter/buildinfo.Version=main-${GITHUB_SHA:0:12} -X github.com/arbitron/arbitron/adapter/buildinfo.Commit=$GITHUB_SHA -X github.com/arbitron/arbitron/adapter/buildinfo.Date=$date" \
             -o "$out/arbitron" ./cmd/arbitron
           git archive --format=tar --mtime="$date" HEAD:samples -- ':(exclude)*_test.go' | gzip -n -9 > "$out/samples.tar.gz"
           test -x test/canary/run.sh || { echo "test/canary/run.sh is missing" >&2; exit 1; }

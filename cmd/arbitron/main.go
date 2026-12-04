@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/arbitron/arbitron/adapter/backendhealth"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"github.com/arbitron/arbitron/adapter/claudecli"
 	"github.com/arbitron/arbitron/adapter/codex"
 	configadapter "github.com/arbitron/arbitron/adapter/config"
@@ -192,7 +193,7 @@ func newRootCmd() *cobra.Command {
 		Use:     "arbitron",
 		Short:   "Arbitron workflow orchestration engine",
 		Long:    "Arbitron is a Go-based workflow orchestration engine with hexagonal architecture.",
-		Version: version,
+		Version: buildinfo.Version,
 	}
 
 	// Make `--version`/`-v` print the same rich line as the `version` subcommand
@@ -1664,8 +1665,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	// 15. Create the MCP server (mounted at /mcp on the HTTP router) and
 	// the full API router with embedded dashboard.
-	mcpSrv := adaptmcp.NewServerWithDeps("arbitron", "0.1.0", ds.mcpDeps())
-	adaptmcp.RegisterAllTools(mcpSrv)
+	mcpSrv := newMCPServer(ds)
 
 	routerDeps := ds.httpDeps()
 	routerDeps.DashboardHandler = dashboard.Handler()
@@ -1785,8 +1785,7 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	}
 	defer ds.Close(context.Background())
 
-	mcpSrv := adaptmcp.NewServerWithDeps("arbitron", "0.1.0", ds.mcpDeps())
-	adaptmcp.RegisterAllTools(mcpSrv)
+	mcpSrv := newMCPServer(ds)
 
 	stdioCtx, err := ds.stdioContext(ctx)
 	if err != nil {
@@ -1794,6 +1793,16 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	}
 	ds.logger.Info("MCP stdio server starting")
 	return mcpSrv.ServeStdio(stdioCtx)
+}
+
+// newMCPServer is the ONE construction site of the production MCP server: the
+// HTTP-mounted server in runServe and the stdio server in runMCP both use it, so
+// both report the build-info version in the MCP initialize handshake and both
+// register the same tool set.
+func newMCPServer(ds *domainStack) *adaptmcp.Server {
+	srv := adaptmcp.NewServerWithDeps("arbitron", buildinfo.Version, ds.mcpDeps())
+	adaptmcp.RegisterAllTools(srv)
+	return srv
 }
 
 // startMCPStack is the stdio MCP initialization: the stack is built, the

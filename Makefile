@@ -14,9 +14,10 @@ DATE    ?= $(shell git show -s --format=%cI HEAD 2>/dev/null)
 DIST_PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
 # Reproducible build flags: -trimpath strips local paths; -buildid= zeroes the
-# build id; -s -w drop symbol/debug tables; -X stamps the version vars consumed
-# by `arbitron version`.
-DIST_LDFLAGS = -s -w -buildid= -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# build id; -s -w drop symbol/debug tables; -X stamps the shared build-info
+# package read by `arbitron version`, the MCP initialize handshake and `arb`.
+BUILDINFO_PKG := github.com/arbitron/arbitron/adapter/buildinfo
+DIST_LDFLAGS = -s -w -buildid= -X $(BUILDINFO_PKG).Version=$(VERSION) -X $(BUILDINFO_PKG).Commit=$(COMMIT) -X $(BUILDINFO_PKG).Date=$(DATE)
 
 # Install dashboard packages once per lockfile change. A real file target (not a
 # phony step) so `make -j` runs npm ci exactly once, before every Node consumer,
