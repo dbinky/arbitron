@@ -268,7 +268,7 @@ func TestSystemUpdateQueueConfig(t *testing.T) {
 			},
 		}
 		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, mgr, &stubNotificationRepo{}, &stubInstanceRepo{})
-		result := callTool(t, srv, "system_update_queue_config", map[string]any{
+		result := callToolAdmin(t, srv, "system_update_queue_config", map[string]any{
 			"globalCap":  "20",
 			"perUserCap": "5",
 		})
@@ -281,7 +281,7 @@ func TestSystemUpdateQueueConfig(t *testing.T) {
 
 	t.Run("invalid globalCap returns error", func(t *testing.T) {
 		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-		result := callTool(t, srv, "system_update_queue_config", map[string]any{
+		result := callToolAdmin(t, srv, "system_update_queue_config", map[string]any{
 			"globalCap":  "abc",
 			"perUserCap": "5",
 		})
@@ -293,7 +293,7 @@ func TestSystemUpdateQueueConfig(t *testing.T) {
 
 	t.Run("invalid perUserCap returns error", func(t *testing.T) {
 		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-		result := callTool(t, srv, "system_update_queue_config", map[string]any{
+		result := callToolAdmin(t, srv, "system_update_queue_config", map[string]any{
 			"globalCap":  "10",
 			"perUserCap": "xyz",
 		})
@@ -310,7 +310,7 @@ func TestSystemUpdateQueueConfig(t *testing.T) {
 			},
 		}
 		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, mgr, &stubNotificationRepo{}, &stubInstanceRepo{})
-		result := callTool(t, srv, "system_update_queue_config", map[string]any{
+		result := callToolAdmin(t, srv, "system_update_queue_config", map[string]any{
 			"globalCap":  "10",
 			"perUserCap": "2",
 		})
@@ -490,7 +490,7 @@ func TestWorkflowStats(t *testing.T) {
 				}, nil
 			},
 		}
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, instRepo)
+		srv := newStatsServer(t, map[string]bool{"my-wf": true, "wf": true}, instRepo)
 		result := callTool(t, srv, "workflow_stats", map[string]any{"name": "my-wf"})
 
 		assert.False(t, result.IsError)
@@ -508,7 +508,7 @@ func TestWorkflowStats(t *testing.T) {
 				return &instance.WorkflowStats{}, nil
 			},
 		}
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, instRepo)
+		srv := newStatsServer(t, map[string]bool{"my-wf": true, "wf": true}, instRepo)
 
 		fromStr := "2025-01-01T00:00:00Z"
 		toStr := "2025-06-01T00:00:00Z"
@@ -526,7 +526,7 @@ func TestWorkflowStats(t *testing.T) {
 	})
 
 	t.Run("missing name returns error", func(t *testing.T) {
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
+		srv := newStatsServer(t, map[string]bool{"wf": true}, &stubInstanceRepoWithStats{})
 		result := callTool(t, srv, "workflow_stats", map[string]any{})
 
 		assert.True(t, result.IsError)
@@ -535,7 +535,7 @@ func TestWorkflowStats(t *testing.T) {
 	})
 
 	t.Run("invalid from time returns error", func(t *testing.T) {
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
+		srv := newStatsServer(t, map[string]bool{"wf": true}, &stubInstanceRepoWithStats{})
 		result := callTool(t, srv, "workflow_stats", map[string]any{
 			"name": "wf",
 			"from": "not-a-time",
@@ -547,7 +547,7 @@ func TestWorkflowStats(t *testing.T) {
 	})
 
 	t.Run("invalid to time returns error", func(t *testing.T) {
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
+		srv := newStatsServer(t, map[string]bool{"wf": true}, &stubInstanceRepoWithStats{})
 		result := callTool(t, srv, "workflow_stats", map[string]any{
 			"name": "wf",
 			"to":   "not-a-time",
@@ -564,7 +564,7 @@ func TestWorkflowStats(t *testing.T) {
 				return nil, errors.New("stats error")
 			},
 		}
-		srv := newSystemServer(&config.Config{}, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, instRepo)
+		srv := newStatsServer(t, map[string]bool{"my-wf": true, "wf": true}, instRepo)
 		result := callTool(t, srv, "workflow_stats", map[string]any{"name": "wf"})
 
 		assert.True(t, result.IsError)
@@ -609,7 +609,7 @@ func TestSystemUpdateTeamsConfig_Success(t *testing.T) {
 	cfg := &config.Config{}
 	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-	result := callTool(t, srv, "system_update_teams_config", map[string]any{
+	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{
 		"webhookUrl": "https://example.com/hook",
 		"enabled":    true,
 	})
@@ -631,7 +631,7 @@ func TestSystemUpdateTeamsConfig_PartialPreservesURL(t *testing.T) {
 	}
 	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-	result := callTool(t, srv, "system_update_teams_config", map[string]any{"enabled": false})
+	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{"enabled": false})
 
 	assert.False(t, result.IsError)
 	assert.Equal(t, "https://kept.example.com/hook", cfg.Notifications.Teams.WebhookURL)
@@ -647,7 +647,7 @@ func TestSystemUpdateTeamsConfig_InvalidURL(t *testing.T) {
 	}
 	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-	result := callTool(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": "ftp://nope"})
+	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": "ftp://nope"})
 
 	assert.True(t, result.IsError)
 	assert.Equal(t, "https://old.example.com/hook", cfg.Notifications.Teams.WebhookURL)
@@ -669,7 +669,7 @@ func TestSystemUpdateTeamsConfig_RejectsSSRFTargets(t *testing.T) {
 		}
 		srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-		result := callTool(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": raw})
+		result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": raw})
 
 		assert.True(t, result.IsError, "expected %q to be rejected", raw)
 		assert.Equal(t, "https://old.example.com/hook", cfg.Notifications.Teams.WebhookURL, "config must be unchanged for %q", raw)
@@ -685,7 +685,7 @@ func TestSystemUpdateTeamsConfig_WebhookURLNotString(t *testing.T) {
 	}
 	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-	result := callTool(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": 123})
+	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{"webhookUrl": 123})
 
 	assert.True(t, result.IsError)
 	assert.Contains(t, extractText(t, result), "webhookUrl must be a string")
@@ -730,7 +730,7 @@ func TestSystemUpdateTeamsConfig_EnabledNotBool(t *testing.T) {
 	}
 	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
 
-	result := callTool(t, srv, "system_update_teams_config", map[string]any{"enabled": "yes"})
+	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{"enabled": "yes"})
 
 	assert.True(t, result.IsError)
 	assert.Contains(t, extractText(t, result), "enabled must be a boolean")

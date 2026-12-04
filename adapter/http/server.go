@@ -502,6 +502,23 @@ type SystemHandler struct {
 	backendHealth BackendHealthChecker
 }
 
+// requireAdmin refuses a server-wide write from anyone but an admin: 401 with
+// no identity, 403 for a non-admin. It reports whether the caller may proceed.
+// The queue caps and the Teams alert webhook have no domain service to hold
+// the check, so the handler is the boundary (as for system settings).
+func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	id, ok := identity.FromContext(r.Context())
+	if !ok {
+		writeSystemSettingsError(w, identity.ErrUnauthenticated)
+		return false
+	}
+	if !id.IsAdmin() {
+		writeSystemSettingsError(w, identity.ErrForbidden)
+		return false
+	}
+	return true
+}
+
 func writeSystemSettingsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
@@ -616,6 +633,9 @@ type updateQueueConfigRequest struct {
 
 // UpdateQueueConfig handles PUT /system/config/queue.
 func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req updateQueueConfigRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -681,6 +701,9 @@ type updateTeamsConfigRequest struct {
 // config.ValidateTeamsWebhookURL (absolute https + non-private host);
 // otherwise the request is rejected and config is left unchanged.
 func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req updateTeamsConfigRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

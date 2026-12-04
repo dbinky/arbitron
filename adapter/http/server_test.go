@@ -583,7 +583,7 @@ func TestRouter_UpdateQueueConfig_UpdatesBothCaps(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"globalCap":30,"perUserCap":10}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -609,7 +609,7 @@ func TestRouter_UpdateQueueConfig_CapRaised_TriggersEvaluate(t *testing.T) {
 
 	// Raise cap from 20 → 30.
 	body := `{"globalCap":30}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -629,7 +629,7 @@ func TestRouter_UpdateQueueConfig_NegativeCap_400(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"globalCap":-1}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -642,7 +642,7 @@ func TestRouter_UpdateQueueConfig_InvalidBody_400(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{not json`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -723,7 +723,7 @@ func TestRouter_UpdateQueueConfig_OnlyPerUserCap_PartialUpdate(t *testing.T) {
 
 	// Update only perUserCap — globalCap should stay at 20.
 	body := `{"perUserCap":15}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -749,7 +749,7 @@ func TestRouter_UpdateQueueConfig_CapLowered_NoEvaluate(t *testing.T) {
 
 	// Lower cap from 30 → 10 — should NOT trigger Evaluate.
 	body := `{"globalCap":10}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(body)).WithContext(adminContext())
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -924,7 +924,7 @@ func TestRouter_GetConfig_ReflectsUpdatedQueueCaps(t *testing.T) {
 
 	// Update both caps.
 	putBody := `{"globalCap":50,"perUserCap":15}`
-	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(putBody))
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/queue", strings.NewReader(putBody)).WithContext(adminContext())
 	putReq.Header.Set("Content-Type", "application/json")
 	putW := httptest.NewRecorder()
 	router.ServeHTTP(putW, putReq)
@@ -990,7 +990,7 @@ func TestRouter_UpdateTeamsConfig_Success(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"webhookUrl":"https://example.com/hook","enabled":true}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -1007,7 +1007,7 @@ func TestRouter_UpdateTeamsConfig_PartialPreservesURL(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"enabled":false}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -1023,7 +1023,7 @@ func TestRouter_UpdateTeamsConfig_InvalidURL(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"webhookUrl":"ftp://nope"}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -1046,7 +1046,7 @@ func TestRouter_UpdateTeamsConfig_RejectsSSRFTargets(t *testing.T) {
 		router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 		body := `{"webhookUrl":"` + raw + `"}`
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -1060,7 +1060,7 @@ func TestRouter_UpdateTeamsConfig_MalformedJSON(t *testing.T) {
 	wfRepo, instRepo, nodeExecRepo, snapRepo, svc, fileReader, bus, cfg, qm, qr := newRouterTestDeps()
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(`{not json`))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(`{not json`)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -1134,7 +1134,7 @@ func TestRouter_UpdateTeamsConfig_OversizeBody(t *testing.T) {
 
 	// A valid-JSON body whose webhookUrl value pushes the payload past 1 MiB.
 	body := `{"webhookUrl":"https://example.com/` + strings.Repeat("a", (1<<20)+16) + `"}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -1149,7 +1149,7 @@ func TestRouter_UpdateTeamsConfig_ClearURL(t *testing.T) {
 	router := adapthttp.NewRouter(svc, wfRepo, instRepo, nodeExecRepo, snapRepo, fileReader, bus, cfg, qm, qr, nil, nil, nil, nil)
 
 	body := `{"webhookUrl":""}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/system/config/teams", strings.NewReader(body)).WithContext(adminContext())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
