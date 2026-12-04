@@ -8,13 +8,17 @@ import (
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // classifyPhase2 holds the phase-2 sentinel rows. Classify consults it first;
-// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 5.
+// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 6.
+// workflow.ErrInvalidName and workflow.ErrArchived are deliberately absent: the
+// pre-existing REST mapping for them (phase 1) must not change.
 func classifyPhase2(err error) (Classification, bool) {
 	var (
 		badRequest  = Classification{Status: http.StatusBadRequest, Code: "BAD_REQUEST"}
+		forbidden   = Classification{Status: http.StatusForbidden, Code: "FORBIDDEN"}
 		notFound    = Classification{Status: http.StatusNotFound, Code: "NOT_FOUND"}
 		conflict    = Classification{Status: http.StatusConflict, Code: "CONFLICT"}
 		unavailable = Classification{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE"}
@@ -32,7 +36,7 @@ func classifyPhase2(err error) (Classification, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return Classification{Status: http.StatusUnauthorized, Code: "UNAUTHENTICATED"}, true
 	case errors.Is(err, identity.ErrForbidden):
-		return Classification{Status: http.StatusForbidden, Code: "FORBIDDEN"}, true
+		return forbidden, true
 	case errors.Is(err, provider.ErrConnectionNotFound):
 		return notFound, true
 	case errors.Is(err, provider.ErrConnectionExists),
@@ -86,6 +90,13 @@ func classifyPhase2(err error) (Classification, bool) {
 		return badRequest, true
 	case errors.Is(err, modelidentity.ErrConflict):
 		return conflict, true
+
+	// Phase 2 task 6: new group sentinels. Lifecycle sentinels already live
+	// in classTable; leave them there to preserve legacy multi-error precedence.
+	case errors.Is(err, workflow.ErrGroupNotFound):
+		return notFound, true
+	case errors.Is(err, workflow.ErrGroupUpsertInvalid):
+		return badRequest, true
 	}
 	return Classification{}, false
 }
