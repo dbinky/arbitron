@@ -631,6 +631,23 @@ approved() {
   [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .merging.sent] | map(tostring) | join(" ")')" = "approved none true" ]
 }
 
+@test "owner then auto: every owner_merge blocker clears when the dispatcher sends any merge" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  # A second slice held in an earlier owner cycle.
+  sset() { jq "$1" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"; }
+  sset '.slices.S02.blocker = "owner_merge"'
+  MERGES=auto
+  merge_ok 81 "$SMERGE"
+  cyc
+  [ "$(j .reason)" = slice_merging ]
+  [ "$(sj '[.slices.S01.status, (.slices.S02.blocker // "none")] | join(" ")')" = "merged none" ]
+  [ "$(j '.slices.S02.blocker')" = null ]
+}
+
 @test "owner merges: a slice still waiting for checks has no owner_merge blocker" {
   MERGES=owner
   approved

@@ -875,6 +875,10 @@ fi
 if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME=""; fi
 
 # --- 3. one mutation ------------------------------------------------------------------
+# In auto mode the dispatcher sends merges itself: every owner_merge blocker
+# from an earlier owner-mode cycle goes before any intent is saved, so the
+# owner is never asked to merge a PR the dispatcher has taken over.
+[ "$MERGES" = owner ] || st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
 # The plans PR first, until merged.
 if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
   # A sent merge is never sent again (MERGES); reconciliation settles it.
@@ -926,9 +930,6 @@ for _s in $IDS; do
     owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
     st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
   fi
-  # The dispatcher sends: an owner_merge blocker from an earlier owner-mode
-  # cycle goes with the intent, so the owner is never asked to merge it too.
-  st --arg s "$_s" '.slices[$s].blocker |= (if . == "owner_merge" then null else . end)'
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
