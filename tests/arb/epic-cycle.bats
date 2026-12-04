@@ -285,6 +285,18 @@ plans_merged() {
   [ "$(j .reason)" = plans_owner_merge ]; [ "$(sj .plans.status)" = open ]
 }
 
+@test "owner merges: a plans PR green after a rerun but behind is plans_needs_sync and no longer ci_failed" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(sj .plans.status)" = ci_failed ]
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_needs_sync ]; [ "$(sj .plans.status)" = open ]
+}
+
 @test "owner merges: a failed check still stops the plans PR" {
   MERGES=owner
   plans_pr
@@ -605,6 +617,18 @@ approved() {
   cyc
   [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
   [ "$(j '.slices.S01.blocker')" = null ]
+}
+
+@test "owner then auto: the owner_merge blocker clears before the dispatcher's own send, even when its answer is lost" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  MERGES=auto
+  ghe PUT "repos/o/r/pulls/81/merge" "gh: connection reset"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .merging.sent] | map(tostring) | join(" ")')" = "approved none true" ]
 }
 
 @test "owner merges: a slice still waiting for checks has no owner_merge blocker" {

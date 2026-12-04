@@ -893,11 +893,12 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
         and (.files | type) == "array" and (.files | length) < 300 and (.files | length) > 0
         and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/pd.json" >/dev/null 2>&1 ||
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
-  st --argjson c "$CHK_IDS" '.plans.checks = $c'
+  # Checks accepted for the approved commit: a CI rerun's earlier ci_failed
+  # no longer holds, whatever follows (a merge, behind, or the owner).
+  st --argjson c "$CHK_IDS" '.plans.checks = $c | .plans.status = "open"'
   if [ "$MERGES" != auto ]; then
     owner_ready plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"
-    # Handed to the owner: a CI rerun's earlier ci_failed no longer holds.
-    st '.plans.status = "open"'; out wait plans_owner_merge
+    out wait plans_owner_merge
   fi
   if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
@@ -925,6 +926,9 @@ for _s in $IDS; do
     owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
     st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
   fi
+  # The dispatcher sends: an owner_merge blocker from an earlier owner-mode
+  # cycle goes with the intent, so the owner is never asked to merge it too.
+  st --arg s "$_s" '.slices[$s].blocker |= (if . == "owner_merge" then null else . end)'
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
