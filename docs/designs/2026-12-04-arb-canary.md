@@ -21,7 +21,7 @@ scratch server from that build. It runs the trusted canary set against that
 server, stops it, and reports. The commit may be untrusted (an unmerged
 branch), so the build and the server run only in gate containers (DR-001).
 For `ARB-workflow` it also validates the changed bundled workflows on the
-same server (stage 5).
+same server, before the canary scenarios (stage 4).
 
 **What a pass proves.** A pass shows the build behaved correctly through
 its REST interface in the tested scenarios. It is a regression check on
@@ -46,13 +46,18 @@ here only after they merge to `main` and join the trusted set.
 |---|---|
 | `repo_url` | must be an admitted repository (the trusted root's allowlist: this repository) |
 | `ref`, `commit` | the branch, and the full SHA pinned on it; the run checks the commit is on the ref |
-| `validate_workflows` | for `ARB-workflow`: the bundled workflow names whose candidate definitions must validate (empty otherwise) |
-| `restart` | `required` (default) or `skip`; see open question 2 |
+| `caller` | `ARB-workflow` or `epic-final`: selects the trusted policy below |
 
 Image, caches and limits are operator settings on the script node, not
 inputs. The node sets the dev tools image, the read-only Go and npm cache
 roots (build stage only), the memory, CPU and process limits, and the
 deadline.
+
+**The policy** is trusted, not an input: `<trusted root>/canary-policy.json`,
+installed from `main`. For each caller it lists two things: the required
+scenarios, and any authorized skip with its reason. Until open question 2 is
+answered, `restart` is an authorized skip, with the reason "the orphan
+defect (decision 0003)".
 
 ## What is trusted
 
@@ -68,66 +73,102 @@ So a branch cannot change the canaries it is judged by.
 1. **Init** (script). Clone the admitted repository and confirm `commit` is
    on `ref`. Snapshot the commit outside the workspace (no `.git`), as
    `gates.sh` does.
-2. **Build** (gate container). Build the server binary, with the dashboard
-   embedded, from the snapshot. The usual gate rules apply: no network and
-   read-only caches. A build failure ends the run `build_failed`. The
-   container may write only to an artifact directory. The host validates
-   that directory before anything else uses it: only the expected files
-   (the binary, plus the candidate `samples/` tree, copied from the
-   snapshot by the host), all regular files, and no links followed or
-   kept.
-3. **Server container** (candidate). It runs as an unprivileged user, and
-   gets nothing else:
-   - the validated artifacts, read-only;
-   - a fresh scratch home with its own database, workspace root, master key
-     and local auth mode, seeded from the candidate `samples/` tree, with no
-     CLI logins;
-   - no build caches, no host home, no credentials, no engine socket, no
-     host networking, and no route out.
+2. **Build** (gate container). The container builds from a disposable,
+   writable copy of the snapshot. That scratch copy covers dashboard
+   dependencies, generated assets and the Go cache, and is deleted
+   afterwards. The binary is the only thing handed off: the host copies it
+   from a fixed path in the scratch copy, as a regular file within a size
+   bound. The usual gate rules apply: no network, read-only caches, and
+   bounded disk for the scratch copy, the artifact and the logs. The
+   deadline and teardown cover this container too. A build failure ends the
+   run `build_failed`.
 
-   A trusted **supervisor** from the pinned tree is its entry process. It
-   starts the server on a loopback-reachable port of a private network that
-   only this run's two containers share. On a restart request it kills and
-   reaps the server process only, leaving its child scripts alive (the
-   server-only crash the scenario tests). It then starts a new server on the
-   same port, database and callback URL. It reports the old and new process
-   ids, and the proof that the old one was reaped, on a channel only the
-   runner reads.
-4. **Runner container** (trusted). It runs the pinned runner, under a
-   different user from the server, in its own process and file namespaces,
-   so the candidate can neither signal it nor write its state. It runs the
-   trusted set against the server, with the restart scenario driven
-   through the supervisor's channel. Its results go to a host directory the
-   server container never mounts.
+   The host extracts the candidate's `samples/` tree from the pinned commit
+   in the trusted repository (`git archive`), never from the build's
+   writable copy.
+3. **The run's network and identities.** Each run has its own internal
+   network, with no gateway, no route to the host's services or other runs,
+   and no external egress. Three identities take part:
+   - **Server container** (candidate, unprivileged user C, all capabilities
+     dropped, no new privileges). It gets only the validated binary and
+     samples (read-only) and a fresh scratch home: its own database,
+     workspace root, master key and local auth mode, seeded from the
+     candidate `samples/` tree, with no CLI logins, no caches, no host home,
+     no credentials and no engine socket. The server listens on the
+     private network address, which is the runner's base URL. Its own
+     scripts call back through a server-local loopback URL, which the
+     runner passes as `--callback-url`.
+   - **Supervisor** (trusted, from the pinned tree, user S). It runs in the
+     server container's process namespace as a separate container, so it
+     shares no file system with the server. It holds only the capability to
+     signal user C's processes and to read their process table entries. It
+     starts the server and checks that a server process owns the tested
+     listening socket, by the socket's inode in that process's descriptors.
+     On a restart request it kills and reaps the server process only,
+     leaving its child scripts alive (the server-only crash the scenario
+     tests). It then starts a new server on the same address, database and
+     callback URL, and checks the listener owner again. It writes one
+     attestation per restart, with the old and new process ids and the
+     listener evidence before and after, to a control socket in a
+     directory only user S can open. That directory is shared with the
+     runner container and never mounted into the server container, so the
+     candidate can neither forge an attestation nor stop the supervisor.
+   - **Runner container** (trusted, the pinned runner, user S, its own
+     process and file namespaces). It reaches the server only through its
+     API on the private network, and the supervisor only through the
+     control socket. Its results go to a host directory no candidate
+     container mounts.
 
-   The runner needs one change for this: a `--supervisor` mode that accepts
-   the supervisor's attested process ids in place of its own `ss` and
-   `kill -0` checks, because those cannot see across containers.
-5. **Validate** (`ARB-workflow` only, runner container). For each name in
-   `validate_workflows`, the runner installs the candidate's definition and
-   its `@lib` references into the scratch server. `workflow_validate` must
-   report it valid. The result is part of the verdict.
-6. **Report** (host script). The host checks the summary:
+   The runner's restart scenario needs one change: `--supervisor <socket>`.
+   It is an explicit opt-in that only a dedicated scratch server may use.
+   It replaces the loopback-URL guard and the runner's own `ss` and
+   `kill -0` checks with the supervisor's attestations. The runtime image
+   provides the tools the supervisor uses (`ss`, `procps`).
+4. **Validate** (`ARB-workflow` only, before any canary scenario, as the
+   parent design orders it). A trusted script computes the set to validate
+   from the candidate diff:
+   - every changed bundled workflow;
+   - for each changed or deleted shared-library path, every bundled
+     workflow that references it.
+
+   The scratch server was seeded fresh from the candidate `samples/` tree,
+   so its effective library is exactly the candidate's, deletions included.
+   `workflow_validate` must report every workflow in the set valid. The
+   complete result is recorded, including an empty set. A missing result
+   is a failure. The scripts gate (`gates.sh`) has already run on the
+   candidate in `ARB-workflow` before this run starts.
+5. **Canary.** The runner runs the trusted set against the server, with the
+   restart scenario driven through the supervisor.
+6. **Report** (host script). The host checks the report against the
+   caller's policy:
    - exactly the expected scenario names, each with a valid status;
+   - every required scenario passed;
+   - a skip is accepted only where the policy authorizes it, and its reason
+     is recorded;
    - the summary's `pass` agrees with the runner's exit status.
 
-   It then writes the evidence, `evidence/<run_id>/canary/<commit>.json`,
-   outside every candidate mount. The evidence holds the summary, the
-   pinned `main` revision of the trusted tree, the commit, and the
-   validation results. The outcome is `pass` only when every required
-   scenario passed and every validation passed.
+   Anything missing or unauthorized fails closed. The host then writes the
+   evidence, `evidence/<run_id>/canary/<commit>.json`, outside every
+   candidate mount. It holds:
+   - the summary;
+   - the policy applied;
+   - the pinned `main` revision of the trusted tree;
+   - the commit;
+   - the validation results.
 
-Both containers have mandatory memory, CPU and process limits. The deadline
-covers the whole run: on timeout or cancellation the host kills and removes
-both containers and the network, and the run ends `timeout`.
+Every container has mandatory memory, CPU, process and disk limits. The
+deadline covers the whole run: on timeout or cancellation the host kills and
+removes every container and the network, and the run ends `timeout`.
 
 **Changes this needs in existing pieces:**
-- `gate-container.sh`: an artifact output directory with host validation,
-  mandatory limits, a deadline that tears the container down, and a
-  two-container mode on a private network;
+- `gate-container.sh`:
+  - a disposable build copy with a single bounded artifact;
+  - mandatory limits, including disk;
+  - a deadline that tears everything down;
+  - the run network and the three-identity runtime;
 - `run.sh`: `--supervisor`, and an install-and-validate step for named
   workflows;
-- `install-lib.sh`: the pinned canary tree;
+- `install-lib.sh`: the pinned canary tree and `canary-policy.json`;
 - the scratch-server seeding: a samples path from the validated artifacts.
 
 ## Outcomes
@@ -153,9 +194,8 @@ has no network.
 ## Smoke test
 
 Three runs:
-- current `main`: `pass` (with `restart` required only once the orphan
-  defect below is fixed; until then the smoke runs with `restart = skip`
-  and says so);
+- current `main`: `pass`, with `restart` as the policy's authorized skip
+  until the orphan defect below is fixed, recorded in the evidence;
 - a scratch commit that breaks the loop node's back-edge: `fail`, with the
   loop scenario named;
 - a scratch commit that deletes a trusted scenario from its own tree: the
@@ -174,9 +214,9 @@ would hide the defect.
    real call is tested only on dev, where it is opt-in and not yet enabled.
    The alternative is to build that proxy now.
 2. **The restart scenario and the orphan defect.** Recommendation: fix the
-   defect first (an `ARB-fix` run), and require `restart` in every
-   ARB-canary after that. Until the fix, runs use `restart = skip` and the
-   evidence says so. The alternative is to require it now, which fails
+   defect first (an `ARB-fix` run), then remove the authorized skip from
+   the policy so `restart` is required for every caller. Until the fix, the
+   skip is authorized and recorded. The alternative is to require it now, which fails
    every candidate until the fix lands.
 3. **The assurance a pass gives.** Recommendation: a regression check
    through the REST interface, as stated under Scope, because the code is
