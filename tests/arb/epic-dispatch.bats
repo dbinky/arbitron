@@ -822,6 +822,15 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   [ ! -e "$ER/plans" ]
 }
 
+@test "a state.lock that cannot be opened is a failure (exit 1), not bad input" {
+  check
+  mkdir -p "$ER/state.lock"
+  approve
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ ! -e "$ER/state.json" ]
+}
+
 @test "an unreadable state.json is refused, never replaced" {
   check
   mkdir -p "$ER"

@@ -214,7 +214,8 @@ EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
 
 w mkdir -p "$ER" || fail "cannot create $ER"
 maint
-exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
+# command: a failed redirection on exec must not end the shell before fail.
+command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
   maint
   fail "epic_busy: the state lock is held"
