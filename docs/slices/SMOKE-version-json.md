@@ -17,12 +17,12 @@ ARB-slice smoke test on a scratch branch; never merged.
 
 ## Task 1: Build metadata as a value
 
-- [ ] Add `TestCurrentVersionInfo` in `cmd/arbitron/version_test.go`: `currentVersionInfo()` returns a `versionInfo` whose `Version`, `Commit` and `Date` equal the package vars `version`, `commit` and `date`, and whose JSON encoding has exactly the keys `version`, `commit` and `date`; see it fail to compile.
-- [ ] Add `type versionInfo struct` with JSON tags `version`, `commit`, `date` and `func currentVersionInfo() versionInfo` in `cmd/arbitron/version.go`; make the test pass. `versionString()` is unchanged.
-- [ ] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
+- [x] Add `TestCurrentVersionInfo` in `cmd/arbitron/version_test.go`: `currentVersionInfo()` returns a `versionInfo` whose `Version`, `Commit` and `Date` equal the package vars `version`, `commit` and `date`, and whose JSON encoding has exactly the keys `version`, `commit` and `date`; see it fail to compile.
+- [x] Add `type versionInfo struct` with JSON tags `version`, `commit`, `date` and `func currentVersionInfo() versionInfo` in `cmd/arbitron/version.go`; make the test pass. `versionString()` is unchanged.
+- [x] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
 
 ## Task 2: The --json flag through the root command
 
-- [ ] Add the root test `cmd/arbitron:TestVersionJSON_Root` in `cmd/arbitron/version_test.go`: build the real command tree with `newRootCmd()`, capture its output, execute `version --json`, and assert the output is one JSON object whose `version`, `commit` and `date` equal the package vars and that it ends with a newline; also execute plain `version` and assert the output still equals `versionString()` plus a newline. See it fail (unknown flag).
-- [ ] Add a `--json` bool flag to `newVersionCmd()` that writes `currentVersionInfo()` as JSON to the command's output stream; make the root test and every existing version test pass.
-- [ ] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
+- [x] Add the root test `cmd/arbitron:TestVersionJSON_Root` in `cmd/arbitron/version_test.go`: build the real command tree with `newRootCmd()`, capture its output, execute `version --json`, and assert the output is one JSON object whose `version`, `commit` and `date` equal the package vars and that it ends with a newline; also execute plain `version` and assert the output still equals `versionString()` plus a newline. See it fail (unknown flag).
+- [x] Add a `--json` bool flag to `newVersionCmd()` that writes `currentVersionInfo()` as JSON to the command's output stream; make the root test and every existing version test pass.
+- [x] Run `go test ./cmd/arbitron/ -run 'Version'` and `gofmt -l cmd/arbitron`.
