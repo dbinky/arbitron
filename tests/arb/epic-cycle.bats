@@ -379,6 +379,8 @@ plans_merged() {
   [ "$(j .start.slice)" = S01 ]
   [ "$(j '.start.inputs | [.slug, .arb_launch, .expect_fresh, .expect_ancestors, .plan_path] | join(" ")')" = \
     "ep-s01-a1 slice:ep-s01-a1 true $PMERGE docs/slices/ep/S01.md" ]
+  # The start check takes the plan's hash and its path together.
+  [ "$(j '.start.inputs | [.expect_plan_path, (.expect_plan_sha256 | length)] | map(tostring) | join(" ")')" = "docs/slices/ep/S01.md 64" ]
   [ "$(j .start.inputs.expect_plan_sha256)" = "$H1" ]
   [ "$(j .start.inputs.pr_title)" = "ep: Runner registry" ]
   [ "$(sj '.slices.S01 | [.status, .attempt, .launch.slug, .launch.spawner, .launch.reserved] | map(tostring) | join(" ")')" = "launching 1 ep-s01-a1 $SELF true" ]
@@ -646,6 +648,22 @@ approved() {
   [ "$(j .reason)" = slice_merging ]
   [ "$(sj '[.slices.S01.status, (.slices.S02.blocker // "none")] | join(" ")')" = "merged none" ]
   [ "$(j '.slices.S02.blocker')" = null ]
+}
+
+@test "owner merges: a read error drops every owner_merge hint, from the result and the saved state" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  # The head moved, and the read that would show it fails.
+  pr 81 5555555555555555555555555555555555555555 arb/ep-s01-a1 open
+  ghrm GET "repos/o/r/pulls/81"; ghe GET "repos/o/r/pulls/81" "gh: Bad Gateway (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .unreachable] | map(tostring) | join(" ")')" = "approved none null" ]
+  [ "$(sj .unreachable)" = 1 ]
 }
 
 @test "owner merges: a slice still waiting for checks has no owner_merge blocker" {

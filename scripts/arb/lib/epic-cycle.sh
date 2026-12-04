@@ -11,7 +11,8 @@
 #   {action: start | wait | done | stuck, reason, slices: {<id>: {status,
 #    attempt, blocker}}, start: {slice, inputs} (only with start)}
 # start.inputs are the ARB-slice inputs only the dispatcher knows (slug,
-# plan_path, plans_dir_path, pr_title, pr_body, arb_launch, expect_*); the
+# plan_path, plans_dir_path, pr_title, pr_body, arb_launch, expect_*: the
+# plan hash and its path, ancestors, fresh); the
 # spawn node maps repo_url, target, gomodcache and npmcache from the epic's
 # own inputs. Exit 0 with any action; 2 bad input; 1 a local failure (a
 # reason on stderr; the state is unchanged or committed, never half written).
@@ -50,7 +51,8 @@
 # 400 children starts nothing (decision 0011): stuck spawner_full, any intent
 # kept, for a successor instance to adopt.
 #
-# OWNER MERGES (--merges owner, decision 0009). Until doers cannot edit pull
+# OWNER MERGES (--merges owner, decision 0009). The owner_merge blocker is a hint,
+# re-derived each cycle: a read error drops it (unreachable). Until doers cannot edit pull
 # requests, the dispatcher sends no merge. A plans PR that would be merged is
 # reported (wait plans_owner_merge); a slice that would be merged stays
 # approved with blocker owner_merge and does not hold up other slices. No
@@ -189,7 +191,10 @@ unreachable() {
   echo "epic-dispatch: read error: $1" >&2
   # Checked: this may run where errexit is suppressed (inside an if).
   { cp "$TMP/st0.json" "$TMP/st.rb" && mv -f "$TMP/st.rb" "$TMP/st.json"; } || fail "cannot restore the committed state"
-  st '.unreachable = ((.unreachable // 0) + 1)'
+  # The one exception to "nothing but the count": owner_merge is a hint
+  # re-derived by every cycle whose reads succeed, so a cycle that could not
+  # finish them never leaves the owner told to merge (--merges owner).
+  st '.unreachable = ((.unreachable // 0) + 1) | .slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
   save
   [ "$(jq -r .unreachable "$TMP/st.json")" -lt 6 ] || out stuck unreachable
   out wait unreachable
@@ -1084,7 +1089,7 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; th
       --arg e "$EPIC" --arg run "$INIT_RUN" --arg tok "$_tok" --arg psha "$EL_PSHA" --arg anc "$EL_ANC" '
       {slug: $slug, plan_path: $f, plans_dir_path: $d, branch_families: "none",
        pr_title: $t, pr_body: "Slice \($s) of epic \($e), dispatched by ARB-epic run \($run).",
-       arb_launch: $tok, expect_plan_sha256: $psha, expect_ancestors: $anc, expect_fresh: "true"}' \
+       arb_launch: $tok, expect_plan_sha256: $psha, expect_plan_path: $f, expect_ancestors: $anc, expect_fresh: "true"}' \
       > "$TMP/inputs.json" || fail "cannot build the start"
     st --arg s "$_s" --slurpfile i "$TMP/inputs.json" --arg sp "$SELF" --arg n "$NOW" --arg p "$_pre" \
        --argjson k "$_n" --argjson pv "$_prev" '
