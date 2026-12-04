@@ -108,7 +108,10 @@ out() {
   if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
-     slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)}))}
+     slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)})
+              # A maintenance result shows only what is committed, never an
+              # owner_merge hint this cycle could not re-derive.
+              | if $r == "maintenance" then map_values(if .blocker == "owner_merge" then .blocker = null else . end) else . end)}
     + (if $a == "start" then {start: $s[0]} else {} end)' -n || fail "cannot print the result"
   exit 0
 }

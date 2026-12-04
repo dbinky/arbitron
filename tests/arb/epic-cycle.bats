@@ -683,6 +683,28 @@ approved() {
   [ "$(sj .unreachable)" = 1 ]
 }
 
+@test "owner merges: a maintenance result never shows an owner_merge hint, and writes nothing" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  # The head moved; maintenance starts before the cycle can save that.
+  pr 81 5555555555555555555555555555555555555555 arb/ep-s01-a1 open
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/sync" <<S
+#!/bin/sh
+: > "$HOME/.arbitron/maintenance"
+exec $SYNC "\$@"
+S
+  chmod +x "$T/stubs/sync"
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  cmp "$T/before" "$ER/state.json"
+}
+
 @test "owner merges: a slice still waiting for checks has no owner_merge blocker" {
   MERGES=owner
   approved
