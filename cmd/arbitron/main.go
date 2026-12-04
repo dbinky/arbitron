@@ -47,6 +47,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -281,6 +282,7 @@ type domainStack struct {
 	eng                 *engine.Engine
 	workflowRepo        workflow.Repository
 	workflowSvc         *workflow.Service
+	workflowRead        *layout.WorkflowReadService
 	auditSvc            *audit.Service
 	publishedRepo       *adaptsqlite.PublishedWorkflowRepo
 	instanceRepo        instance.InstanceRepository
@@ -479,6 +481,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		Service:             ds.eng,
 		Workflows:           ds.workflowRepo,
 		WorkflowSvc:         ds.workflowSvc,
+		WorkflowRead:        ds.workflowRead,
 		Instances:           ds.instanceRepo,
 		NodeExecs:           ds.nodeExecRepo,
 		Snapshots:           ds.snapshotRepo,
@@ -1615,6 +1618,11 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		awaitInitialDiscovery: defaultAwaitInitialDiscovery,
 		subtreeEvents:         subtreeEvents,
 	}
+	var workflowLayouts layout.WorkflowLayoutReader
+	if q := ds.layoutQuery(); q != nil {
+		workflowLayouts = q
+	}
+	ds.workflowRead = layout.NewWorkflowReadService(ds.workflowSvc, workflowLayouts)
 	skipSeed := func(alias string, cause error) {
 		logger.Warn("skipped config profile", "alias", alias, "error", cause)
 	}

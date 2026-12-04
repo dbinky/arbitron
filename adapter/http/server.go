@@ -22,6 +22,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/settings"
@@ -65,9 +66,11 @@ type RouterDeps struct {
 	// for the workflow CRUD/list/load handlers. Optional: when nil, a default
 	// service over Workflows (no publisher lookup) is constructed by the handler.
 	WorkflowSvc *workflow.Service
-	Instances   instance.InstanceRepository
-	NodeExecs   instance.NodeExecutionRepository
-	Snapshots   instance.VariableSnapshotRepository
+	// WorkflowRead supplies the canonical manifest plus retained arrangement.
+	WorkflowRead *layout.WorkflowReadService
+	Instances    instance.InstanceRepository
+	NodeExecs    instance.NodeExecutionRepository
+	Snapshots    instance.VariableSnapshotRepository
 	// Dismissals is the per-user instance dismissal repository. When non-nil
 	// (together with DismissalUsers), the dismiss/restore/dismiss-all routes are
 	// registered and GET /instances becomes per-user-aware.
@@ -233,6 +236,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 
 	wfHandler := NewWorkflowHandler(d.Workflows, d.Service, d.FileReader, d.Instances, d.ProfileChecker)
 	wfHandler.SetWorkflowService(d.WorkflowSvc)
+	wfHandler.SetWorkflowRead(d.WorkflowRead)
 	// Lifecycle, audit and group routes share the publisher-aware workflow service.
 	wfAdmin := NewWorkflowAdminHandler(wfHandler.wfSvc, d.AuditSvc)
 	if d.ConnChecker != nil {

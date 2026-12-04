@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -402,7 +403,9 @@ func cloneWorkflow(wf *Workflow) (*Workflow, error) {
 		return nil, fmt.Errorf("copying workflow %q: %w", wf.Name, err)
 	}
 	var out Workflow
-	if err := json.Unmarshal(b, &out); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	if err := decoder.Decode(&out); err != nil {
 		return nil, fmt.Errorf("copying workflow %q: %w", wf.Name, err)
 	}
 	return &out, nil

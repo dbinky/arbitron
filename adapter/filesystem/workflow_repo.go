@@ -2,6 +2,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,8 +137,14 @@ func (r *WorkflowRepo) load(_ context.Context, scope workflow.Scope, name string
 	}
 
 	var wf workflow.Workflow
-	if err := json.Unmarshal(data, &wf); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&wf); err != nil {
 		return nil, fmt.Errorf("parsing workflow %q: %w", name, err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("parsing workflow %q: trailing manifest data", name)
 	}
 
 	return &wf, nil

@@ -18,6 +18,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -87,6 +88,7 @@ type workflowStatsReader interface {
 type WorkflowHandler struct {
 	repo           workflow.Repository
 	wfSvc          *workflow.Service
+	workflowRead   *layout.WorkflowReadService
 	service        TriggerService
 	fileReader     engine.FileReader
 	stats          workflowStatsReader
@@ -139,6 +141,11 @@ func (h *WorkflowHandler) SetWorkflowService(svc *workflow.Service) {
 	}
 }
 
+// SetWorkflowRead installs the shared authorized canonical workflow reader.
+func (h *WorkflowHandler) SetWorkflowRead(svc *layout.WorkflowReadService) {
+	h.workflowRead = svc
+}
+
 // triggerRequest is the JSON body for triggering a workflow.
 type triggerRequest struct {
 	Variables map[string]any `json:"variables"`
@@ -181,8 +188,22 @@ func writeWorkflowDefinition(w http.ResponseWriter, status int, wf *workflow.Wor
 	WriteJSON(w, status, def)
 }
 
+// writeWorkflowRead writes the canonical projection without changing the legacy writer.
+func writeWorkflowRead(w http.ResponseWriter, wf *workflow.Workflow, view layout.View) {
+	out, err := apimap.WorkflowRead(wf, view)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode workflow")
+		return
+	}
+	WriteJSON(w, http.StatusOK, out)
+}
+
 // Get handles GET /workflows/{name} and returns the full workflow definition.
 func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -197,8 +218,15 @@ func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var wf *workflow.Workflow
+	var view layout.View
 	var err error
-	if scope != nil {
+	if jsonResult {
+		if h.workflowRead == nil {
+			WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "workflow read service unavailable")
+			return
+		}
+		wf, view, err = h.workflowRead.Read(r.Context(), name, scope)
+	} else if scope != nil {
 		wf, err = h.wfSvc.LoadExact(r.Context(), *scope, name)
 	} else {
 		wf, err = h.wfSvc.Load(r.Context(), name)
@@ -212,6 +240,10 @@ func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load workflow")
+		return
+	}
+	if jsonResult {
+		writeWorkflowRead(w, wf, view)
 		return
 	}
 	writeWorkflowDefinition(w, http.StatusOK, wf)
