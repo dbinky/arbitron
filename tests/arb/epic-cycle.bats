@@ -1616,3 +1616,86 @@ sent_plans() {
   [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = stale ]
   [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
 }
+
+@test "maintenance set while a successful merge is in flight: the answer is still recorded, never sent again" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/gh/PUT_repos_o_r_pulls_70_merge.after" <<S
+#!/bin/sh
+: > "$HOME/.arbitron/maintenance"
+S
+  chmod +x "$T/gh/PUT_repos_o_r_pulls_70_merge.after"
+  cyc
+  [ "$(sj .plans.merging.merged)" = "$PMERGE" ]
+  rm "$HOME/.arbitron/maintenance" "$T/gh/PUT_repos_o_r_pulls_70_merge.after"
+  for i in 1 2 3 4 5 6; do cyc; done
+  [ "$(j .reason)" = plans_merge_unconfirmed ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
+}
+
+# lost_then <jq edit>: the plans merge is sent and unanswered; the PR record
+# then shows the edit (applied as the send goes out).
+lost_then() {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Server Error (HTTP 502)"
+  jq "$1" "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p.after"
+  printf 'case "$2" in *pulls_70_merge) cp "%s" "%s" ;; esac\n' "$T/p.after" "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/ghhook"
+  chmod +x "$T/ghhook"
+  cyc
+  rm -f "$T/ghhook"
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.merging.sent')" = true ]
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+}
+
+@test "an unanswered send then a behind PR keeps the intent; the later merge is reconciled" {
+  lost_then '.mergeable_state = "behind"'
+}
+
+@test "an unanswered send then a changed PR head keeps the intent; the later merge is reconciled" {
+  lost_then '.head.sha = "5555555555555555555555555555555555555555"'
+}
+
+@test "a retry for a slice whose confirmed merge GitHub does not show yet waits, then is stale once it shows" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  for i in 1 2 3 4 5 6 7; do cyc; done
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked merge_unconfirmed" ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "r1")] | length')" = 0 ]
+  [ "$(sj .slices.S01.status)" = blocked ]
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cyc
+  [ "$(sj .slices.S01.status)" = merged ]
+  cyc
+  [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = stale ]
+}
+
+@test "a sent plans merge is resolved by its recorded PR number whatever discovery returns" {
+  sent_plans
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100" '[]'
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100" '[{"number": 71, "head": {"ref": "arb/ep-plans-g1"}}, {"number": 72, "head": {"ref": "arb/ep-plans-g1"}}]'
+  cyc
+  [ "$(sj '.plans | [.status, .number] | map(tostring) | join(" ")')" = "merged 70" ]
+}
+
+@test "a read error between open observations restarts the settlement count" {
+  sent_plans; merge_ok 70 "$PMERGE"
+  for i in 1 2 3 4 5; do cyc; done
+  [ "$(sj .plans.merging.waits)" = 5 ]
+  ghe GET "repos/o/r/pulls/70" "gh: Server Error (HTTP 502)"; ghrm GET "repos/o/r/pulls/70"
+  cp "$T/gh/GET_repos_o_r_pulls_70.json" "$T/keep" 2>/dev/null || true
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  rm -f "$T/gh/GET_repos_o_r_pulls_70.err"; plans_pr
+  cyc
+  [ "$(sj .plans.merging.waits)" = 1 ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}

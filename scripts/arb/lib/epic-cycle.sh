@@ -52,10 +52,14 @@
 # sent intent is never sent again. GitHub's record resolves it: merged (the
 # confirmed SHA, when the answer came, must match; owner_merge false when the
 # answer came, null when it was lost, true with no sent intent), or a definite
-# refusal with the PR shown open (the intent goes). An unanswered send whose
-# PR stays open for six consecutive cycles is settled as not merged (GitHub
-# merges synchronously) and a fresh send may follow; an answered one GitHub
-# never shows is stuck (plans) or blocked merge_unconfirmed (a slice). A
+# (4xx) refusal (the intent goes). Any other outcome keeps the sent intent,
+# whatever the PR then shows. GitHub's confirmed answer is recorded even under
+# maintenance (a record, not an action). An unanswered send whose PR, resolved
+# by its recorded number, is seen open for six consecutive cycles (a read
+# error restarts the count) is settled as not merged (GitHub merges
+# synchronously) and a fresh send may follow; an answered one GitHub never
+# shows is stuck (plans) or blocked merge_unconfirmed (a slice, for the
+# owner). Requests for a slice wait while its sent merge is unresolved. A
 # slice waiting on its merge does not hold up others. (DR-004 Q4.)
 #
 # TRUSTED: the arguments, the init output (repo_url, epic branch = target,
@@ -149,13 +153,17 @@ NOWS="$(date -u +%s)" || fail "cannot read the clock"
 
 # save: replaces state.json atomically and durably with the working state
 # (a no-op when unchanged), after a maintenance check.
+# save [record]: with `record`, the save records the answer to an action
+# already taken (GitHub's confirmed merge) and goes ahead under maintenance:
+# the flag stops actions, not the record of one that already happened.
 save() {
   cmp -s "$TMP/st.json" "$TMP/st0.json" && return 0
-  [ ! -e "$MAINT" ] || out wait maintenance
+  _rec="${1:-}"
+  [ -n "$_rec" ] || [ ! -e "$MAINT" ] || out wait maintenance
   STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
   cp "$TMP/st.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
   # The flag may have appeared while the stage was written: nothing replaced.
-  if [ -e "$MAINT" ]; then rm -f "$STAGE"; STAGE=""; out wait maintenance; fi
+  if [ -z "$_rec" ] && [ -e "$MAINT" ]; then rm -f "$STAGE"; STAGE=""; out wait maintenance; fi
   mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
   STAGE=""
   sync "$ER" || fail "state.json was replaced but is not known durable"
@@ -267,7 +275,13 @@ foreign_plans() {
 # fresh send may follow); 2 when GitHub answered merged but six cycles later
 # still does not show it.
 sent_wait() {
-  st "$1.merging.waits = (($1.merging.waits // 0) + 1)"
+  # Consecutive: a previous cycle that ended in a read error (the committed
+  # count is non-zero) could not see the PR, so the streak starts again.
+  if [ "$(jq -r '.unreachable // 0' "$TMP/st0.json")" -gt 0 ]; then
+    st "$1.merging.waits = 1"
+  else
+    st "$1.merging.waits = (($1.merging.waits // 0) + 1)"
+  fi
   [ "$(jq -r "$1.merging.waits" "$TMP/st.json")" -ge 6 ] || return 0
   [ "$(jq -r "$1.merging.merged // \"\"" "$TMP/st.json")" = "" ] || return 2
   st "$1.merging = null"; return 1
@@ -344,11 +358,16 @@ if [ "$(jq -r '.plans.blocker // ""' "$TMP/st.json")" = foreign_merge ]; then ou
 if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
   jq -e 'type == "array" and length < 100' "$TMP/plist.json" >/dev/null || unreachable "the plans PR list (shape)"
-  _n="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | if length == 1 then .[0].number else "" end' "$TMP/plist.json")"
-  _cnt="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | length' "$TMP/plist.json")"
-  if [ "$_cnt" -gt 1 ]; then st '.plans.status = "changed"'; save; out stuck plans_pr_changed; fi
-  # Not published yet: the publish stage comes first.
-  [ -n "$_n" ] || out stuck plans_pr_missing
+  # A sent merge is resolved through the PR it was sent to, by number, before
+  # (and whatever) discovery finds.
+  _n="$(jq -r 'if .plans.merging.sent == true then (.plans.merging.pr | tostring) else "" end' "$TMP/st.json")"
+  if [ -z "$_n" ]; then
+    _n="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | if length == 1 then .[0].number else "" end' "$TMP/plist.json")"
+    _cnt="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | length' "$TMP/plist.json")"
+    if [ "$_cnt" -gt 1 ]; then st '.plans.status = "changed"'; save; out stuck plans_pr_changed; fi
+    # Not published yet: the publish stage comes first.
+    [ -n "$_n" ] || out stuck plans_pr_missing
+  fi
   pr_view "$_n" "$TMP/ppr.json" || unreachable "the plans PR"
   # Merged as something other than the approved commit on the epic branch:
   # a foreign landing, recorded durably.
@@ -611,7 +630,7 @@ merge_pr() {
     isv "$MERGED" "$SHA_ERE" || unreachable "the merge answer"
     # GitHub's answer, kept before anything else is read: later cycles
     # reconcile it and never send again.
-    st --arg x "$MERGED" "$_m.merged = \$x"; save
+    st --arg x "$MERGED" "$_m.merged = \$x"; save record
     # Merged where? GitHub's record, and the epic branch, decide. A record
     # that does not show the merge yet is inconclusive: the answer is kept
     # and the next cycle reconciles.
@@ -631,7 +650,10 @@ merge_pr() {
     set_slice "$2" blocked foreign_merge "| .merging = null"; save; return 1
   fi
   MERGED=""
-  # Refused or lost: GitHub's fresh record of the PR decides.
+  # No definite refusal (no answer, or a server error): the sent intent
+  # stays whatever the PR now shows, and reconciliation resolves it.
+  grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err" || unreachable "the merge of PR $3 (no answer)"
+  # Refused: GitHub's fresh record of the PR decides what follows.
   pr_view "$3" "$TMP/after.json" || unreachable "PR $3 after a merge attempt"
   # Merged after all: the intent stays, and the next cycle reconciles it.
   if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then out wait merge_reconcile; fi
@@ -645,15 +667,11 @@ merge_pr() {
     if [ "$1" = plans ]; then st '.plans.merging = null'; out stuck plans_needs_sync; fi
     set_slice "$2" needs_sync behind "| .merging = null"; return 1
   fi
-  if grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err"; then
-    # A definite refusal of an unchanged, still open PR: the send merged
-    # nothing, the intent goes, and the refusal counts as a read error.
-    st "$_m = null"
-    save
-  fi
-  # No answer: the sent intent stays, and later cycles resolve it from
-  # GitHub's record (see sent_wait).
-  unreachable "the merge of PR $3"
+  # A definite refusal of an unchanged, still open PR: the send merged
+  # nothing, the intent goes, and the refusal counts as a read error.
+  st "$_m = null"
+  save
+  unreachable "the merge of PR $3 (refused)"
 }
 
 # --- 2d. approved slices: their authorisation, and merges GitHub shows ------------
@@ -705,6 +723,10 @@ if [ -d "$ER/requests" ]; then
     _id="${_f##*/}"; _id="${_id%.json}"
     isv "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' "$TMP/st.json" >/dev/null && continue
+    # A request for a slice with a sent, unresolved merge waits (unconsumed)
+    # until GitHub's record settles it; it may then be stale.
+    _rsl="$(jq -r 'if type == "object" and (.slice | type) == "string" then .slice else "" end' "$_f" 2>/dev/null || true)"
+    if [ -n "$_rsl" ] && jq -e --arg s "$_rsl" '.slices[$s].merging.sent == true' "$TMP/st.json" >/dev/null 2>&1; then continue; fi
     # Unreadable now: left unconsumed for the next cycle.
     cp "$_f" "$TMP/req.json" 2>/dev/null || { echo "epic-dispatch: request $_id unreadable; retried next cycle" >&2; continue; }
     arb_strict_json "$TMP/req.json" || { st --arg i "$_id" '.consumed += [{id: $i, result: "invalid"}]'; continue; }
