@@ -455,6 +455,19 @@ W
   [ -z "$(calls gh)" ]
 }
 
+@test "a remote named repo_url with another pushurl refuses before any network operation" {
+  approved
+  git clone -q --bare "$T/origin.git" "$T/other.git"
+  printf '[remote "%s"]\n\turl = %s\n\tpushurl = file://%s/other.git\n' "$ORIGIN" "$ORIGIN" "$T" > "$T/gc"
+  : > "$T/stub.log"
+  GIT_CONFIG_GLOBAL="$T/gc" publish
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"remote is configured"* ]]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  [ -z "$(git -C "$T/other.git" rev-parse --verify -q refs/heads/arb/ep-plans-g1 || true)" ]
+  [ -z "$(calls gh)" ]
+}
+
 @test "a strict object check that cannot run is a failure, not plans_scope" {
   approved
   mkdir -p "$T/wrap"

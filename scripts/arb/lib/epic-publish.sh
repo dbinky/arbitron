@@ -166,6 +166,11 @@ _url="$(en ls-remote --get-url "$INIT_REPO")" || fail "cannot resolve repo_url"
 [ "$_url" = "$INIT_REPO" ] || fail "a url.*.insteadOf rewrite applies to repo_url; git would reach another repository"
 _pio="$(en config --get-regexp '^url\..*\.pushinsteadof$')" || [ $? -eq 1 ] || fail "cannot read the git config"
 [ -z "$_pio" ] || fail "a url.*.pushInsteadOf rewrite is configured; the push target could differ from repo_url"
+# Git also reads repo_url as a remote NAME when one is configured under it
+# (remote.<repo_url>.url/pushurl), which would bypass both checks above.
+_rk="$(en config --name-only --get-regexp '^remote\.')" || [ $? -eq 1 ] || fail "cannot read the git config"
+printf '%s\n' "$_rk" | awk -v p="remote.$INIT_REPO." 'index($0, p) == 1 {f=1} END {exit !f}' &&
+  fail "a git remote is configured under the name repo_url; git would not use repo_url literally"
 # Leftover git lockfiles: every writer of the epic's repo holds the state
 # lock, so one found now is a hard stop's (epic-dispatch.sh relies on the same).
 maint
