@@ -102,6 +102,9 @@ type Service struct {
 	// library backs the @lib methods (library_service.go). nil reports
 	// ErrLibraryUnavailable.
 	library LibraryStore
+
+	// scopedFiles reads one file from exactly one workflow scope.
+	scopedFiles ScopedFileReader
 }
 
 // MutationGate is the narrow view of provider.ExecutionGate this service needs;
