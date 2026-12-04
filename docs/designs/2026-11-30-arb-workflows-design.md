@@ -299,7 +299,7 @@ Rules:
 | `ARB-slice` | One vertical slice | Design (interactive Opus; orchestrator answers) → plan + critic + slice-check → implement one task per pass (LR, tamper-gated, two strikes to rescue) → harden (R2/R3) → refine (by tier) → `ARB-review` |
 | `ARB-epic` | A whole design or spec | Kickoff (interactive Opus) cuts slices with `depends_on` → slice-check + critic → contract slices first → dispatcher triggers `ARB-slice` per ready slice → evidence pack → final canary |
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |
-| `ARB-sync` | Keep a reviewed branch current with its PR's actual target (`main`, or the epic branch for a slice) | Merge commit, GLM resolver, path check, gates, push, `ARB-review` of the merge. If the target advances again before merge, the new merge candidate gets fresh gates and review |
+| `ARB-sync` | Keep a reviewed branch current with its PR's actual target (`main`, or the epic branch for a slice) | Merge commit, DeepSeek resolver (doers moved to DeepSeek 2026-12-02; see the [ARB-sync note](2026-12-04-arb-sync.md)), path check, gates, push, `ARB-review` of the merge. If the target advances again before merge, the new merge candidate gets fresh gates and review |
 | `ARB-canary` | Test a built binary | Build → start a scratch server (temp port, temp DB, temp workspace root, its own master key, samples seeded) → run the canary set → stop → report. Never touches prod |
 | `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Reaches dev on merge, prod only on promotion (§9b) |
 
