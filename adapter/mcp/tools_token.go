@@ -118,7 +118,7 @@ func tokenListHandler(srv *Server) server.ToolHandlerFunc {
 		if err != nil {
 			return tokenErrorResult(err), nil
 		}
-		toks = apimap.ApplyWindow(toks, window)
+		toks = apimap.WindowTokens(toks, window)
 		metas := make([]tokenMeta, 0, len(toks))
 		for _, t := range toks {
 			metas = append(metas, tokenMetaOf(t))

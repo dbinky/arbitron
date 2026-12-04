@@ -84,6 +84,12 @@ func (h *NotificationHandler) List(w http.ResponseWriter, r *http.Request) {
 		filters.Offset = o
 	}
 
+	window := apimap.Window{Offset: filters.Offset}
+	if r.URL.Query().Get("limit") != "" {
+		window.Limit = &userLimit
+	}
+	filters.StableOrder = window.Explicit()
+
 	// Request one extra item to determine whether another page exists.
 	filters.Limit = userLimit + 1
 

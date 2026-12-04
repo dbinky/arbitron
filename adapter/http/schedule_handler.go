@@ -137,7 +137,7 @@ func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.ScheduleList(apimap.ApplyWindow(schedules, win)))
+	WriteJSON(w, http.StatusOK, apimap.ScheduleList(apimap.WindowSchedules(schedules, win)))
 }
 
 // Get handles GET /schedules/{id}.

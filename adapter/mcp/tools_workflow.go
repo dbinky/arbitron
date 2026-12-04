@@ -922,7 +922,7 @@ func workflowAuditHandler(srv *Server) server.ToolHandlerFunc {
 		if err != nil {
 			return gomcp.NewToolResultError(fmt.Sprintf("failed to query audit trail: %s", err)), nil
 		}
-		events = apimap.ApplyWindow(events, window)
+		events = apimap.WindowAuditEvents(events, window)
 		if events == nil {
 			events = []audit.Event{}
 		}

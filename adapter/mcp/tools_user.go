@@ -80,7 +80,7 @@ func userListHandler(srv *Server) server.ToolHandlerFunc {
 		if err != nil {
 			return userErrorResult(err), nil
 		}
-		users = apimap.ApplyWindow(users, window)
+		users = apimap.WindowUsers(users, window)
 		metas := make([]userMeta, 0, len(users))
 		for _, u := range users {
 			metas = append(metas, userMetaOf(u))

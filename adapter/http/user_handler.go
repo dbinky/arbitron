@@ -37,7 +37,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.Users(apimap.ApplyWindow(users, win)))
+	WriteJSON(w, http.StatusOK, apimap.Users(apimap.WindowUsers(users, win)))
 }
 
 type setRoleRequest struct {

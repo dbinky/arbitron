@@ -177,7 +177,7 @@ func scheduleListHandler(srv *Server) server.ToolHandlerFunc {
 		if err != nil {
 			return scheduleResultError(err), nil
 		}
-		schedules = apimap.ApplyWindow(schedules, window)
+		schedules = apimap.WindowSchedules(schedules, window)
 		out := make([]map[string]any, 0, len(schedules))
 		for _, s := range schedules {
 			out = append(out, s.WireMap())

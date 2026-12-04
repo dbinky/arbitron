@@ -339,6 +339,7 @@ func notificationListHandler(srv *Server) server.ToolHandlerFunc {
 			filters.Limit = min(*window.Limit, 100)
 		}
 		filters.Offset = window.Offset
+		filters.StableOrder = window.Explicit()
 		if dismissed, ok := args["dismissed"]; ok {
 			if b, ok := dismissed.(bool); ok {
 				filters.Dismissed = &b

@@ -1,6 +1,8 @@
 package instance
 
 import (
+	"time"
+
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/google/uuid"
 )
@@ -13,9 +15,10 @@ import (
 // back to subject), so the demotion floor can match a bootstrap-by-email admin
 // using only the persisted User.
 type User struct {
-	ID       uuid.UUID
-	Subject  *string `json:"-"` // nullable: IdP-stable sub; never serialized to client responses
-	Email    *string `json:"-"` // nullable: IdP email; never serialized to client responses
-	Username string
-	Role     identity.Role
+	ID        uuid.UUID
+	Subject   *string `json:"-"` // nullable: IdP-stable sub; never serialized to client responses
+	Email     *string `json:"-"` // nullable: IdP email; never serialized to client responses
+	Username  string
+	Role      identity.Role
+	CreatedAt time.Time `json:"-"`
 }

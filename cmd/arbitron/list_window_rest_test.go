@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,8 +28,10 @@ func seedListWindowFixtures(t *testing.T, ds *domainStack, workspaceDir string) 
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(workspaceDir, "users", groupOtherUser.String(), "hidden-child", "own.md"), []byte("private\n"), 0o600))
 	require.NoError(t, ds.userRepo.Create(context.Background(), &instance.User{ID: apiRegularUser, Username: "regular", Role: identity.RoleUser}))
-	for _, label := range []string{"window-a", "window-b"} {
-		_, _, err := ds.tokenSvc.Mint(admin, label)
+	for i, label := range []string{"window-a", "window-b"} {
+		_, tok, err := ds.tokenSvc.Mint(admin, label)
+		require.NoError(t, err)
+		_, err = ds.db.Exec(`UPDATE api_tokens SET created_at = ? WHERE id = ?`, fmt.Sprintf("2020-01-02T03:04:0%dZ", i), tok.ID.String())
 		require.NoError(t, err)
 	}
 	for _, cron := range []string{"0 9 * * *", "0 10 * * *"} {

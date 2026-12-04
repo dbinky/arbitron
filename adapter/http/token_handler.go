@@ -60,7 +60,7 @@ func (h *TokenHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeTokenError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, apimap.Tokens(apimap.ApplyWindow(toks, win)))
+	WriteJSON(w, http.StatusOK, apimap.Tokens(apimap.WindowTokens(toks, win)))
 }
 
 // Revoke handles DELETE /tokens/{id}.

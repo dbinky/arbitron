@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -16,8 +17,10 @@ import (
 
 	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/schedule"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -89,7 +92,7 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
-			full := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, tc.args), tc.field)
+			full := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, map[string]any{"limit": 100})), tc.field)
 			require.GreaterOrEqual(t, len(full), tc.min)
 
 			got := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, map[string]any{"limit": 1, "offset": 1})), tc.field)
@@ -188,7 +191,12 @@ func TestListWindowMCP_LibWindowAndNodeIDGuard(t *testing.T) {
 	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan", "offset": 1})
 	require.True(t, res.IsError)
 	assert.Equal(t, "limit and offset apply only when nodeId is omitted", mcpText(t, res))
-	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan"})
+	for _, args := range []map[string]any{{"limit": 1}, {"offset": 0}} {
+		res = callMCPTool(t, srv, admin, "workflow_group_get", withArgs(map[string]any{"name": "legacy-orphan", "nodeId": "fan"}, args))
+		require.True(t, res.IsError)
+		assert.Equal(t, "limit and offset apply only when nodeId is omitted", mcpText(t, res))
+	}
+	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan", "limit": nil, "offset": nil})
 	assert.False(t, res.IsError, mcpText(t, res))
 }
 
@@ -225,6 +233,65 @@ func TestListWindow_RESTAndMCPAgreeOnWorkflowWindow(t *testing.T) {
 	mcpNames := itemNames(t, mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "workflow_list", map[string]any{"limit": 1, "offset": 1}), ""))
 	require.Len(t, restNames, 1)
 	assert.Equal(t, restNames, mcpNames)
+}
+
+func TestListWindow_EqualTimestampPagesAcrossTransports(t *testing.T) {
+	ds, _ := bootGroupAuthoringStack(t)
+	admin := adminCtxForLocalUser(t, ds)
+	at := "2020-01-02T03:04:05Z"
+	ids := []string{"00000000-0000-0000-0000-0000000000d1", "00000000-0000-0000-0000-0000000000d2", "00000000-0000-0000-0000-0000000000d3"}
+	for i := 2; i >= 0; i-- {
+		id := uuid.MustParse(ids[i])
+		require.NoError(t, ds.userRepo.Create(context.Background(), &instance.User{ID: id, Username: ids[i], Role: identity.RoleUser}))
+		_, tok, err := ds.tokenSvc.Mint(admin, ids[i])
+		require.NoError(t, err)
+		_, err = ds.db.Exec(`UPDATE api_tokens SET id = ?, created_at = ? WHERE id = ?`, ids[i], at, tok.ID.String())
+		require.NoError(t, err)
+		s, err := ds.scheduleSvc.Create(admin, schedule.CreateInput{WorkflowName: "legacy-orphan", CronExpr: "0 9 * * *", Timezone: "UTC"})
+		require.NoError(t, err)
+		_, err = ds.db.Exec(`UPDATE schedules SET id = ?, created_at = ? WHERE id = ?`, ids[i], at, s.ID.String())
+		require.NoError(t, err)
+		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{ID: id, Type: notification.TypeScheduleSkipped, CreatedAt: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC), UpdatedAt: time.Now()}))
+	}
+	_, err := ds.db.Exec(`UPDATE users SET created_at = ?`, at)
+	require.NoError(t, err)
+	srv := newMCPServer(ds)
+	h := apiRouterLocal(t, ds)
+	for _, tc := range []struct {
+		tool, path, field string
+		want              []string
+	}{
+		{"user_list", "/api/v1/users", "", []string{localDefaultUser.String(), ids[0], ids[1], ids[2]}},
+		{"token_list", "/api/v1/tokens", "", ids},
+		{"schedule_list", "/api/v1/schedules", "schedules", ids},
+		{"notification_list", "/api/v1/notifications", "items", ids},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			for offset := 0; offset < 2; offset++ {
+				res := apiCall(t, h, http.MethodGet, tc.path+"?limit=1&offset="+fmt.Sprint(offset), nil)
+				require.Equal(t, 200, res.Code, res.Body.String())
+				ritems := jsonItems(t, res.Body.Bytes(), tc.field)
+				field := tc.field
+				if tc.tool == "notification_list" {
+					field = ""
+				}
+				mitems := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, map[string]any{"limit": 1, "offset": offset}), field)
+				for _, items := range [][]json.RawMessage{ritems, mitems} {
+					require.Len(t, items, 1)
+					var v struct{ ID string }
+					require.NoError(t, json.Unmarshal(items[0], &v))
+					assert.Equal(t, tc.want[offset], v.ID)
+				}
+				if tc.tool == "notification_list" {
+					var page struct {
+						HasMore bool `json:"hasMore"`
+					}
+					require.NoError(t, json.Unmarshal(res.Body.Bytes(), &page))
+					assert.True(t, page.HasMore)
+				}
+			}
+		})
+	}
 }
 
 // Phase 2 aligns explicit windows; phase 5 adopts the canonical REST envelope.
