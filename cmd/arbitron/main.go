@@ -276,6 +276,8 @@ type domainStack struct {
 	layout              *layoutStack
 	cfg                 *config.Config
 	settings            *config.SettingsStore
+	systemAdmin         *settingsdomain.SystemAdmin
+	instanceListQuery   *engine.InstanceListQuery
 	logger              *slog.Logger
 	logCloser           io.Closer
 	db                  *sql.DB
@@ -508,6 +510,8 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		DashboardStats:      ds.dashboardSvc,
 		ScheduleHandler:     adapthttp.NewScheduleHandler(ds.scheduleSvc),
 		BackendHealth:       ds.backendHealth,
+		SystemAdmin:         ds.systemAdmin,
+		InstanceList:        ds.instanceListQuery,
 		// /health version handshake (arb CLI phase 2).
 		Version: buildinfo.Version,
 		// Share the admin-gated connection services with MCP.
@@ -1219,6 +1223,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// 12a-2. Create the per-user dismissal repo and wire it to the engine so
 	// Retry resurfaces dismissed items on their new outcome.
 	dismissalRepo := adaptsqlite.NewDismissalRepo(db)
+	instanceListQuery := engine.NewInstanceListQuery(eng, dismissalRepo, userRepo)
 	eng.SetDismissals(dismissalRepo)
 	eng.SetPinCacheRelease(pinLookup.Release)
 
@@ -1229,6 +1234,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// Teams settings, shared across the HTTP adapter, the MCP adapter, and the
 	// Teams notifier so all three route reads/writes through one mutex.
 	settings := config.NewSettingsStore(&cfg.Notifications.Teams)
+	systemAdmin := settingsdomain.NewSystemAdmin(settings, queueMgr, config.NewQueueCapsStore(cfg))
 	systemSettings := settingsdomain.NewService(adaptsqlite.NewSettingsRepo(db))
 	identityPolicy := modelidentity.NewPolicyService(adaptsqlite.NewModelIdentityPolicyRepo(db))
 	executionGate := provider.NewExecutionGate()
@@ -1566,6 +1572,8 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		IdentityPolicy:        identityPolicy,
 		catalogStore:          catalogStore,
 		settings:              settings,
+		systemAdmin:           systemAdmin,
+		instanceListQuery:     instanceListQuery,
 		logger:                logger,
 		logCloser:             logCloser,
 		db:                    db,

@@ -3,11 +3,10 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -150,6 +149,10 @@ type RouterDeps struct {
 	// SubtreeEvents enables ?subtree=1 only when GraphState is also set.
 	// Otherwise subtree requests return 501; per-instance mode is unchanged.
 	SubtreeEvents SubtreeSubscriber
+	// SystemAdmin owns queue/Teams authorization and mutations. Nil builds a legacy fallback.
+	SystemAdmin *settings.SystemAdmin
+	// InstanceList owns the dismissal-aware list. Nil uses the handler's legacy seams.
+	InstanceList *engine.InstanceListQuery
 	// Version is the server build version reported by GET /api/v1/health
 	// (buildinfo.Version in production). Empty is reported verbatim so a
 	// missing composition-root wiring is visible.
@@ -244,6 +247,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 	}
 	instHandler := NewInstanceHandler(d.Instances, d.NodeExecs, d.Snapshots, d.Service)
 	instHandler.SetLayouts(d.Layouts)
+	instHandler.SetInstanceList(d.InstanceList)
 	layoutHandler := NewLayoutHandler(d.Layouts)
 	if d.GraphState != nil {
 		instHandler.SetGraphState(d.GraphState)
@@ -268,11 +272,20 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		streamHandler.SetSubtreeStreaming(d.SubtreeEvents, d.GraphState, 0)
 	}
 	sysStreamHandler := NewSystemStreamHandler(d.EventBus, d.Instances)
-	settings := d.Settings
-	if settings == nil {
-		settings = config.NewSettingsStore(&d.Config.Notifications.Teams)
+	settingsStore := d.Settings
+	if settingsStore == nil {
+		settingsStore = config.NewSettingsStore(&d.Config.Notifications.Teams)
 	}
-	sysHandler := &SystemHandler{config: d.Config, settings: settings, systemSettings: d.SystemSettings, queueManager: d.QueueManager, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth}
+	systemAdmin := d.SystemAdmin
+	if systemAdmin == nil {
+		// Legacy/test fallback over the same config and settings.
+		var queue settings.QueueConfigurator
+		if d.QueueManager != nil {
+			queue = d.QueueManager
+		}
+		systemAdmin = settings.NewSystemAdmin(settingsStore, queue, config.NewQueueCapsStore(d.Config))
+	}
+	sysHandler := &SystemHandler{config: d.Config, settings: settingsStore, systemSettings: d.SystemSettings, admin: systemAdmin, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth}
 
 	var interactiveHandler *InteractiveHandler
 	if d.ConversationHandler != nil {
@@ -567,13 +580,12 @@ type BackendHealthChecker interface {
 	Backends(ctx context.Context) []config.RedactedBackend
 }
 
-// SystemHandler handles system configuration endpoints.
+// SystemHandler handles transport parsing; SystemAdmin owns queue/Teams authorization and updates.
 type SystemHandler struct {
-	mu             sync.Mutex // guards the runtime-mutable Queue caps on config
 	config         *config.Config
 	settings       *config.SettingsStore // synchronized owner of Teams settings
 	systemSettings *settings.Service
-	queueManager   QueueManagerPort
+	admin          *settings.SystemAdmin
 	queueRepo      instance.QueueRepository
 	// backendHealth is the shared, TTL-cached backend-health component injected
 	// from the composition root. When nil, the handler omits the backends list
@@ -581,21 +593,16 @@ type SystemHandler struct {
 	backendHealth BackendHealthChecker
 }
 
-// requireAdmin refuses a server-wide write from anyone but an admin: 401 with
-// no identity, 403 for a non-admin. It reports whether the caller may proceed.
-// The queue caps and the Teams alert webhook have no domain service to hold
-// the check, so the handler is the boundary (as for system settings).
-func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	id, ok := identity.FromContext(r.Context())
-	if !ok {
-		writeSystemSettingsError(w, identity.ErrUnauthenticated)
-		return false
+// writeSystemAdminError preserves the system routes' dependency error responses.
+func writeSystemAdminError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, settings.ErrQueueUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "queue manager not available")
+	case errors.Is(err, settings.ErrTeamsUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "teams settings not available")
+	default:
+		writeSystemSettingsError(w, err)
 	}
-	if !id.IsAdmin() {
-		writeSystemSettingsError(w, identity.ErrForbidden)
-		return false
-	}
-	return true
 }
 
 func writeSystemSettingsError(w http.ResponseWriter, err error) {
@@ -689,9 +696,8 @@ func (h *SystemHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	teams := h.settings.GetTeams()
-	h.mu.Lock()
-	resp := config.Redact(h.config, teams)
-	h.mu.Unlock()
+	var resp config.RedactedConfig
+	h.admin.ReadConfigLocked(func() { resp = config.Redact(h.config, teams) })
 
 	resp.Queue.RunningCount = running
 	resp.Queue.QueuedCount = queued
@@ -713,9 +719,10 @@ type updateQueueConfigRequest struct {
 	PerUserCap *int `json:"perUserCap"`
 }
 
-// UpdateQueueConfig handles PUT /system/config/queue.
+// UpdateQueueConfig parses a partial update; the shared service authorizes and applies it.
 func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
+	if err := h.admin.Authorize(r.Context()); err != nil {
+		writeSystemSettingsError(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -734,38 +741,12 @@ func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	h.mu.Lock()
-	oldGlobalCap := h.config.Queue.GlobalCap
-	oldPerUserCap := h.config.Queue.PerUserCap
-
-	newGlobalCap := oldGlobalCap
-	newPerUserCap := oldPerUserCap
-	if req.GlobalCap != nil {
-		newGlobalCap = *req.GlobalCap
+	res, err := h.admin.PatchQueueConfig(r.Context(), req.GlobalCap, req.PerUserCap)
+	if err != nil {
+		writeSystemAdminError(w, err)
+		return
 	}
-	if req.PerUserCap != nil {
-		newPerUserCap = *req.PerUserCap
-	}
-	h.config.Queue.GlobalCap = newGlobalCap
-	h.config.Queue.PerUserCap = newPerUserCap
-	h.mu.Unlock()
-
-	h.queueManager.UpdateConfig(newGlobalCap, newPerUserCap)
-
-	// If cap was raised, trigger queue evaluation.
-	capRaised := (newGlobalCap == 0 && oldGlobalCap > 0) ||
-		(newGlobalCap > oldGlobalCap) ||
-		(newPerUserCap == 0 && oldPerUserCap > 0) ||
-		(newPerUserCap > oldPerUserCap)
-	if capRaised {
-		go func() {
-			if err := h.queueManager.Evaluate(context.Background()); err != nil {
-				slog.Error("queue config update: evaluation failed", "error", err)
-			}
-		}()
-	}
-
-	WriteJSON(w, http.StatusOK, apimap.QueueConfig(newGlobalCap, newPerUserCap))
+	WriteJSON(w, http.StatusOK, apimap.QueueConfig(res))
 }
 
 // updateTeamsConfigRequest is the JSON body for updating Teams notification
@@ -780,7 +761,8 @@ type updateTeamsConfigRequest struct {
 // config.ValidateTeamsWebhookURL (absolute https + non-private host);
 // otherwise the request is rejected and config is left unchanged.
 func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
+	if err := h.admin.Authorize(r.Context()); err != nil {
+		writeSystemSettingsError(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -797,9 +779,10 @@ func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Route the partial update through the synchronized store so the HTTP
-	// writer, the MCP writer, and the notifier's live read all share one mutex.
-	result := h.settings.SetTeams(req.WebhookURL, req.Enabled)
-
-	WriteJSON(w, http.StatusOK, apimap.TeamsConfig(result.Enabled, result.WebhookURL))
+	result, err := h.admin.UpdateTeamsConfig(r.Context(), settings.TeamsUpdate{WebhookURL: req.WebhookURL, Enabled: req.Enabled})
+	if err != nil {
+		writeSystemAdminError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, apimap.TeamsConfig(result))
 }

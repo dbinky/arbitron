@@ -8,11 +8,12 @@ import (
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/settings"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // classifyPhase2 holds the phase-2 sentinel rows. Classify consults it first;
-// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 7.
+// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 9.
 // workflow.ErrInvalidName and workflow.ErrArchived are deliberately absent: the
 // pre-existing REST mapping for them (phase 1) must not change.
 func classifyPhase2(err error) (Classification, bool) {
@@ -108,6 +109,11 @@ func classifyPhase2(err error) (Classification, bool) {
 		return badRequest, true
 	case errors.Is(err, workflow.ErrLibraryUnavailable):
 		return unavailable, true
+
+	// Phase 2 task 9: shared system administration.
+	case errors.Is(err, settings.ErrQueueUnavailable), errors.Is(err, settings.ErrTeamsUnavailable):
+		return unavailable, true
+		// settings.ErrInvalid already lives in classTable; keep its legacy precedence.
 	}
 	return Classification{}, false
 }

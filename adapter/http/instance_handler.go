@@ -46,14 +46,15 @@ type GraphStateService interface {
 
 // InstanceHandler handles REST API requests for instance operations.
 type InstanceHandler struct {
-	instances   instance.InstanceRepository
-	nodeExecs   instance.NodeExecutionRepository
-	snapshots   instance.VariableSnapshotRepository
-	service     InstanceService
-	dismissals  instance.DismissalRepository
-	currentUser CurrentUserResolver
-	layouts     LayoutQueryService
-	graphState  GraphStateService
+	instances    instance.InstanceRepository
+	nodeExecs    instance.NodeExecutionRepository
+	snapshots    instance.VariableSnapshotRepository
+	service      InstanceService
+	dismissals   instance.DismissalRepository
+	currentUser  CurrentUserResolver
+	layouts      LayoutQueryService
+	graphState   GraphStateService
+	instanceList *engine.InstanceListQuery
 }
 
 // NewInstanceHandler creates a new InstanceHandler with its dependencies.
@@ -94,6 +95,11 @@ func (h *InstanceHandler) SetLayouts(l LayoutQueryService) {
 // SetGraphState wires the aggregate read model before serving requests.
 func (h *InstanceHandler) SetGraphState(gs GraphStateService) {
 	h.graphState = gs
+}
+
+// SetInstanceList wires the shared dismissal-aware list query.
+func (h *InstanceHandler) SetInstanceList(q *engine.InstanceListQuery) {
+	h.instanceList = q
 }
 
 // retryRequest is the optional JSON body for retrying an instance.
@@ -138,8 +144,7 @@ const (
 	// two endpoints provably act on the same set: "Dismiss All dismisses exactly
 	// what is listed." A client may request a smaller limit on List, but the
 	// default window — and the set DismissAll dismisses — is this constant.
-	sharedWindowLimit = 500
-	maxListLimit      = sharedWindowLimit
+	sharedWindowLimit = engine.InstanceListWindowLimit
 	maxRetryBodyBytes = 1 << 20 // 1 MiB
 )
 
@@ -156,7 +161,7 @@ func baseWindowFilters(state *instance.State, since *time.Time) instance.ListFil
 	}
 }
 
-// List handles GET /instances with optional query params for filtering.
+// List parses narrowing filters and projects the shared dismissal-aware query.
 func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 	var state *instance.State
 	if s := r.URL.Query().Get("state"); s != "" {
@@ -170,18 +175,12 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Start from the shared category base window so List and DismissAll agree on
-	// the limit/category; then layer List-only concerns (workflowName, paging,
-	// client limit override).
-	filters := baseWindowFilters(state, since)
+	filters := engine.InstanceListRequest{State: state, Since: since}
 	if wn := r.URL.Query().Get("workflowName"); wn != "" {
 		filters.WorkflowName = &wn
 	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
-			if parsed > maxListLimit {
-				parsed = maxListLimit
-			}
 			filters.Limit = parsed
 		}
 	}
@@ -219,16 +218,6 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	enriched, err := h.service.ListEnriched(r.Context(), filters)
-	if err != nil {
-		if errors.Is(err, instance.ErrNotFound) {
-			WriteJSON(w, http.StatusOK, apidto.InstanceList{})
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list instances")
-		return
-	}
-
 	includeDismissed := false
 	if v := r.URL.Query().Get("includeDismissed"); v != "" {
 		if parsed, perr := strconv.ParseBool(v); perr == nil {
@@ -236,29 +225,32 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The dismissal seam is always non-nil (Null Object when disabled), so no
-	// nil-guard here: a disabled feature resolves the zero user and subtracts an
-	// empty dismissed set, leaving the list unchanged.
-	user, uerr := h.currentUser.CurrentUser(r)
-	if uerr != nil {
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve user")
-		return
+	filters.IncludeDismissed = includeDismissed
+	query := h.instanceList
+	if query == nil {
+		query = engine.NewInstanceListQueryFor(h.service, h.dismissals, func(context.Context) (uuid.UUID, error) {
+			return h.currentUser.CurrentUser(r)
+		})
 	}
-	dismissedIDs, err := h.dismissals.DismissedIDs(r.Context(), user)
+	page, err := query.List(r.Context(), filters)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load dismissals")
+		switch {
+		case errors.Is(err, instance.ErrNotFound):
+			WriteJSON(w, http.StatusOK, apidto.InstanceList{})
+		case errors.Is(err, engine.ErrInstanceListActingUser):
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve user")
+		case errors.Is(err, engine.ErrInstanceListDismissals):
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load dismissals")
+		default:
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list instances")
+		}
 		return
 	}
 
-	// The submitter's account identity (email) is PII: apimap.EnrichedListItem
-	// reveals it only to the run owner or an admin (apimap.RevealIdentity).
-	out := make(apidto.InstanceList, 0, len(enriched))
-	for _, e := range enriched {
-		isDismissed := dismissedIDs[e.ID]
-		if isDismissed && !includeDismissed {
-			continue
-		}
-		out = append(out, apimap.EnrichedListItem(r.Context(), e, isDismissed))
+	// Identity PII is revealed only to the owner or an admin by the mapper.
+	out := make(apidto.InstanceList, 0, len(page.Items))
+	for _, entry := range page.Items {
+		out = append(out, apimap.EnrichedListItem(r.Context(), entry.Summary, entry.Dismissed))
 	}
 	WriteJSON(w, http.StatusOK, out)
 }

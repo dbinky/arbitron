@@ -48,12 +48,12 @@ func SystemConfig(c config.RedactedConfig) apidto.SystemConfig {
 	return out
 }
 
-// TeamsConfig always redacts the webhook URL.
-func TeamsConfig(enabled bool, rawWebhookURL string) apidto.TeamsConfig {
-	return apidto.TeamsConfig{Enabled: enabled, WebhookURL: TeamsWebhookURL(rawWebhookURL)}
+// TeamsConfig projects the shared settings, always redacting the webhook URL.
+func TeamsConfig(t config.TeamsSettings) apidto.TeamsConfig {
+	return apidto.TeamsConfig{Enabled: t.Enabled, WebhookURL: TeamsWebhookURL(t.WebhookURL)}
 }
 
 // QueueConfig builds the queue cap update response.
-func QueueConfig(globalCap, perUserCap int) apidto.QueueConfig {
-	return apidto.QueueConfig{GlobalCap: globalCap, PerUserCap: perUserCap}
+func QueueConfig(r settings.QueueConfigResult) apidto.QueueConfig {
+	return apidto.QueueConfig{GlobalCap: r.GlobalCap, PerUserCap: r.PerUserCap}
 }

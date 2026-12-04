@@ -36,7 +36,7 @@ func TestTeamsWebhookURL_AlwaysRedacted(t *testing.T) {
 	assert.Equal(t, config.RedactWebhookURL(raw), TeamsWebhookURL(raw))
 	assert.NotContains(t, TeamsWebhookURL(raw), "SYNTHETIC-PW")
 	assert.Equal(t, "", TeamsWebhookURL(""))
-	assert.Equal(t, `{"enabled":true,"webhookUrl":"`+config.RedactedSecret+`"}`, mustJSON(t, TeamsConfig(true, raw)))
+	assert.Equal(t, `{"enabled":true,"webhookUrl":"`+config.RedactedSecret+`"}`, mustJSON(t, TeamsConfig(config.TeamsSettings{Enabled: true, WebhookURL: raw})))
 }
 
 // DEP-SECRET-OUTPUT: redact only the public projection, preserving plain URLs.
@@ -53,5 +53,5 @@ func TestRedactedMarkersAgree(t *testing.T) {
 }
 
 func TestQueueConfig_LegacyBytes(t *testing.T) {
-	assert.Equal(t, mustJSON(t, map[string]any{"globalCap": 4, "perUserCap": 2}), mustJSON(t, QueueConfig(4, 2)))
+	assert.Equal(t, mustJSON(t, map[string]any{"globalCap": 4, "perUserCap": 2}), mustJSON(t, QueueConfig(settings.QueueConfigResult{GlobalCap: 4, PerUserCap: 2})))
 }
