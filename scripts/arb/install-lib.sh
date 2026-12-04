@@ -149,10 +149,10 @@ NOPROXY=""; PROTO="=http,https"
 if [ -n "$API_URL" ]; then NOPROXY="*"; PROTO="=http"; fi
 post() {
   if [ -n "$SESSION" ]; then
-    CODE="$(curl -q -s --noproxy "$NOPROXY" --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" -H "Mcp-Session-Id: $SESSION" \
+    CODE="$(curl -q -s ${NOPROXY:+--noproxy} ${NOPROXY:+"$NOPROXY"} --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" -H "Mcp-Session-Id: $SESSION" \
       -D "$TMP/resp.headers" -o "$TMP/resp" -w '%{http_code}' --data-binary "@$1" "$URL")" || CODE=000
   else
-    CODE="$(curl -q -s --noproxy "$NOPROXY" --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" \
+    CODE="$(curl -q -s ${NOPROXY:+--noproxy} ${NOPROXY:+"$NOPROXY"} --proto "$PROTO" --max-redirs 0 --max-time 60 -X POST -H "@$TMP/headers" \
       -D "$TMP/resp.headers" -o "$TMP/resp" -w '%{http_code}' --data-binary "@$1" "$URL")" || CODE=000
   fi
 }

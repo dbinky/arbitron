@@ -379,6 +379,6 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
     [[ "$a" == "-q "* ]]
     [[ "$a" == *"--proto =http,https "* ]]
     [[ "$a" == *"--max-redirs 0 "* ]]
-    [[ "$a" != *"--noproxy * "* ]]
+    [[ "$a" != *"--noproxy"* ]]
   done < "$T/curl.argv"
 }
