@@ -114,16 +114,26 @@ fail() { echo "arb-admission: $*" >&2; exit 1; }
 . "$(cd "$(dirname "$0")" && pwd)/trust.sh"
 
 MODE=""; WF=""; TOKEN=""; LIMIT=""; PARENT=""; REVIEW=false; RUN=""; GEN=""
+SEEN=" "
+# optval <option> <count left> <value>: each value option at most once, and
+# never empty.
+optval() {
+  case "$SEEN" in *" $1 "*) die "$1 given twice" ;; esac
+  SEEN="$SEEN$1 "
+  [ "$2" -ge 2 ] || die "$1 needs a value"
+  [ -n "$3" ] || die "$1 must not be empty"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --reserve|--sweep|--restore|--release) [ -z "$MODE" ] || die "one mode only"; MODE="${1#--}" ;;
-    --workflow) [ $# -ge 2 ] || die "--workflow needs a value"; WF="$2"; shift ;;
-    --token) [ $# -ge 2 ] || die "--token needs a value"; TOKEN="$2"; shift ;;
-    --limit) [ $# -ge 2 ] || die "--limit needs a value"; LIMIT="$2"; shift ;;
-    --parent) [ $# -ge 2 ] || die "--parent needs a value"; PARENT="$2"; shift ;;
-    --run) [ $# -ge 2 ] || die "--run needs a value"; RUN="$2"; shift ;;
-    --gen) [ $# -ge 2 ] || die "--gen needs a value"; GEN="$2"; shift ;;
-    --with-review) REVIEW=true ;;
+    --workflow) optval "$1" $# "${2-}"; WF="$2"; shift ;;
+    --token) optval "$1" $# "${2-}"; TOKEN="$2"; shift ;;
+    --limit) optval "$1" $# "${2-}"; LIMIT="$2"; shift ;;
+    --parent) optval "$1" $# "${2-}"; PARENT="$2"; shift ;;
+    --run) optval "$1" $# "${2-}"; RUN="$2"; shift ;;
+    --gen) optval "$1" $# "${2-}"; GEN="$2"; shift ;;
+    --with-review) case "$SEEN" in *" --with-review "*) die "--with-review given twice" ;; esac
+                   SEEN="$SEEN--with-review "; REVIEW=true ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -178,8 +188,15 @@ if [ ! -f "$TR/.arb-root-durable" ] || [ -L "$TR/.arb-root-durable" ]; then
     [ "$_p" != "$_d" ] || break
     _d="$_p"
   done
-  rm -f "$TR/.arb-root-durable" && : > "$TR/.arb-root-durable" && sync "$TR/.arb-root-durable" && sync "$TR" ||
+  # The marker is staged and synced, then published; if publishing or the
+  # root's sync fails, it is removed, so the next call starts over.
+  rm -f "$TR/.arb-root-durable" "$TR/.arb-root-durable.new" &&
+    : > "$TR/.arb-root-durable.new" && sync "$TR/.arb-root-durable.new" ||
     fail "cannot make the trusted root durable"
+  if ! { mv -fT "$TR/.arb-root-durable.new" "$TR/.arb-root-durable" && sync "$TR"; }; then
+    rm -f "$TR/.arb-root-durable" "$TR/.arb-root-durable.new"
+    fail "cannot make the trusted root durable"
+  fi
 fi
 
 # stamp: NOW_TS, the current time, canonical, or returns 1.
@@ -226,11 +243,14 @@ def record: type == "object" and (keys == ["reservations", "spent", "version"]) 
   and ([.spent[].token] | length == (unique | length))
   and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null))
   and (([.reservations[], .spent[] | select(.run != null) | {key: .token, value: .run}] | from_entries) as $runs
-       | all(.reservations[]; .parent_run == null or (($runs[.parent_token] // .parent_run) == .parent_run))
+       | all(.reservations[]; .parent_run == null or ($runs[.parent_token] == .parent_run))
          and all(.reservations[] | select(.run != null and .parent_token != null);
                  .parent_run != null and $runs[.parent_token] == .parent_run))
   and ([.reservations[].token, .spent[].token] as $all
-       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null));
+       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null)
+         and all(.spent[] | select(.token | endswith("/review"));
+                 (.token | rtrimstr("/review")) as $b
+                 | ($b | endswith("/review") | not) and ($all | index([$b])) != null));
 '
 if [ -e "$REC" ] || [ -L "$REC" ]; then
   [ -f "$REC" ] && [ ! -L "$REC" ] || fail "arb-admission.json is not a regular file"
@@ -437,8 +457,8 @@ case "$MODE" in
 
   sweep)
     sweep
-    [ "$CHANGED" = false ] || save
     _now="$(date -u +%s)" && whole "$_now" '[0-9]{1,12}' || fail "cannot read the clock"
+    [ "$CHANGED" = false ] || save
     jq -c --argjson rel "$RELEASED" --argjson e "$ERRORS" --argjson now "$_now" --slurpfile rs "$TMP/reasons.json" '
       [.reservations[] | {token, workflow, run, gen, reason: ($rs[0][.token] // "not_terminal"),
                           age_s: ($now - (.written_at | fromdateiso8601))}] as $held
