@@ -2250,30 +2250,36 @@ func TestValidateEndpoint_LibRefResolvesThroughFileReader(t *testing.T) {
 	assert.Contains(t, codes(validate(t, t.TempDir())), "MISSING_FILE")
 }
 
-// REST file routes never learn about @lib: the reserved names are plain
-// not-found workflows there, and nothing is created on disk.
-func TestRESTFiles_ReservedNamesUnchanged(t *testing.T) {
+// REST file routes refuse reserved spellings but route exact @lib to the
+// library. With no library store configured that branch returns 503; neither
+// refusals nor unavailable-library requests create files on disk.
+func TestRESTFiles_ReservedNamesRefusedOrRouted(t *testing.T) {
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
 	h := adapthttp.NewWorkflowHandler(repo, &mockWorkflowService{}, filesystem.NewFileReader(root), nil)
 
+	want := map[string]int{"nonexistent": http.StatusNotFound, "_lib": http.StatusNotFound, "@lib": http.StatusServiceUnavailable}
 	for _, name := range []string{"nonexistent", "_lib", "@lib"} {
 		req := withChiURLParam(httptest.NewRequest(http.MethodGet, "/workflows/"+name+"/files", nil), "name", name)
 		w := httptest.NewRecorder()
 		h.ListFiles(w, req)
-		assert.Equal(t, http.StatusNotFound, w.Code, "list %s", name)
+		assert.Equal(t, want[name], w.Code, "list %s", name)
 
 		req = withChiURLParam(httptest.NewRequest(http.MethodPut, "/workflows/"+name+"/files/x", strings.NewReader("data")), "name", name)
 		chi.RouteContext(req.Context()).URLParams.Add("*", "x")
 		w = httptest.NewRecorder()
 		h.WriteFile(w, req)
-		assert.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, w.Code, "write %s", name)
+		if name == "nonexistent" {
+			assert.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, w.Code, "write %s", name)
+		} else {
+			assert.Equal(t, want[name], w.Code, "write %s", name)
+		}
 
 		req = withChiURLParam(httptest.NewRequest(http.MethodDelete, "/workflows/"+name+"/files/x", nil), "name", name)
 		chi.RouteContext(req.Context()).URLParams.Add("*", "x")
 		w = httptest.NewRecorder()
 		h.DeleteFile(w, req)
-		assert.Equal(t, http.StatusNotFound, w.Code, "delete %s", name)
+		assert.Equal(t, want[name], w.Code, "delete %s", name)
 	}
 
 	var created []string
@@ -2286,18 +2292,20 @@ func TestRESTFiles_ReservedNamesUnchanged(t *testing.T) {
 	assert.Empty(t, created, "no file created by the reserved-name writes")
 }
 
-func TestRESTReadFile_ReservedNamesAreNotFound(t *testing.T) {
+func TestRESTReadFile_ReservedNamesRefusedOrRouted(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "shared", "_lib"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "shared", "_lib", "x.md"), []byte("lib"), 0o644))
 	h := adapthttp.NewWorkflowHandler(filesystem.NewWorkflowRepo(root), &mockWorkflowService{}, filesystem.NewFileReader(root), nil)
 
-	for _, name := range []string{"_lib", "@lib"} {
+	// Exact @lib reaches the unconfigured library (503); _lib is refused.
+	for name, status := range map[string]int{"_lib": http.StatusNotFound, "@lib": http.StatusServiceUnavailable} {
 		req := withChiURLParam(httptest.NewRequest(http.MethodGet, "/workflows/"+name+"/files/x.md", nil), "name", name)
 		chi.RouteContext(req.Context()).URLParams.Add("*", "x.md")
 		w := httptest.NewRecorder()
 		h.ReadFile(w, req)
-		assert.Equal(t, http.StatusNotFound, w.Code, "read %s", name)
+		assert.Equal(t, status, w.Code, "read %s", name)
+		assert.NotEqual(t, "lib", w.Body.String(), "the library bytes are not served")
 	}
 }
 

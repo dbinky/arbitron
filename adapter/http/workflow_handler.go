@@ -645,6 +645,14 @@ func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // ListFiles handles GET /workflows/{name}/files and returns the list of files
 // in a workflow directory.
 func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryListFiles(w, r)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -673,6 +681,14 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 
 // ReadFile handles GET /workflows/{name}/files/* and returns the raw file contents.
 func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryReadFile(w, r)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -708,6 +724,14 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 
 // WriteFile handles PUT /workflows/{name}/files/* and writes content to a file.
 func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryWriteFile(w, r)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -750,6 +774,14 @@ func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
 
 // DeleteFile handles DELETE /workflows/{name}/files/* and removes a file.
 func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryDeleteFile(w, r)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
