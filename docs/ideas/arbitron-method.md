@@ -110,6 +110,8 @@ Shipped from this repo so it is versioned with the server (skills never name MCP
 
 ### 4.4 The CLI
 
+> **Superseded by [`arbitron-cli.md`](arbitron-cli.md)** (2026-12-03), which is now the source of truth: the binary is `arb`, it uses REST only, REST is brought to parity with MCP, and version 1 targets local mode only. The text below is the original direction.
+
 A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` server binary, that can do everything the MCP server does:
 
 - **Talks to the REST API only**, with a user token. Never the database, so authorization stays in the service layer. REST gaps found along the way are filled in the services, not worked around.
