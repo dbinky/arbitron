@@ -155,7 +155,8 @@ save() {
 # committed is dropped; the count rises.
 unreachable() {
   echo "epic-dispatch: read error: $1" >&2
-  cp "$TMP/st0.json" "$TMP/st.json"
+  # Checked: this may run where errexit is suppressed (inside an if).
+  { cp "$TMP/st0.json" "$TMP/st.rb" && mv -f "$TMP/st.rb" "$TMP/st.json"; } || fail "cannot restore the committed state"
   st '.unreachable = ((.unreachable // 0) + 1)'
   save
   [ "$(jq -r .unreachable "$TMP/st.json")" -lt 6 ] || out stuck unreachable
@@ -246,11 +247,14 @@ foreign_plans() {
   st --arg m "$1" '.plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m | .plans.merging = null'
   save; out stuck plans_foreign_merge
 }
-# text_seen <pr json> <record path>: a merged PR whose text no longer hashes
-# to the redaction-bound text kept with the sent intent is recorded.
+# text_seen <pr json> <record path>: a merged PR whose text hashes to none of
+# the redaction-bound texts kept with the sent intent is recorded.
+# Each send records the text its check authorised; a merge whose text
+# matches any of them landed authorised text.
 text_seen() {
-  _bt="$(jq -r "$2.merging.text // \"\"" "$TMP/st.json")"
-  [ -z "$_bt" ] || [ "$(pr_text "$1")" = "$_bt" ] || st "$2.text_changed = true"
+  jq -e "$2.merging.texts | type == \"array\" and length > 0" "$TMP/st.json" >/dev/null 2>&1 || return 0
+  jq -e --arg x "$(pr_text "$1")" "$2.merging.texts | index(\$x) != null" "$TMP/st.json" >/dev/null 2>&1 ||
+    st "$2.text_changed = true"
 }
 
 # pr_view <n> <out>: the PR's own record (pulls API), or 4.
@@ -323,6 +327,13 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   # Not published yet: the publish stage comes first.
   [ -n "$_n" ] || out stuck plans_pr_missing
   pr_view "$_n" "$TMP/ppr.json" || unreachable "the plans PR"
+  # Merged as something other than the approved commit on the epic branch:
+  # a foreign landing, recorded durably.
+  if jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null && ! pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" merged; then
+    _fm="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
+    isv "$_fm" "$SHA_ERE" || unreachable "the plans PR merge commit"
+    foreign_plans "$_fm"
+  fi
   if pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" open || pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" merged; then
     st --argjson n "$_n" --arg c "$PCOMMIT" --arg now "$NOW" \
       '.plans = ((.plans // {}) | .number = $n | .head = $c | .authorised_at = (.authorised_at // $now) | .status = (.status // "open"))'
@@ -540,9 +551,17 @@ docs_only() {
             -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always "$@"; }
   _er fetch -q --no-tags --no-auto-maintenance --no-write-fetch-head "$INIT_REPO" "+refs/pull/$1/head:refs/arb/check/head" \
     "+refs/heads/$EBR:refs/arb/check/base" >/dev/null 2>&1 || unreachable "fetching PR $1 for the docs-only check"
-  [ "$(_er rev-parse refs/arb/check/head)" = "$2" ] || return 1
-  [ "$(cd "$ER/repo" && GIT_DIR=. GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$TR/bin/docs-paths.sh" \
-        refs/arb/check/base refs/arb/check/head 2>/dev/null)" = only ]
+  # A head that moved is the PR changing, which the next cycle's identity
+  # check routes; a classifier that cannot answer is a read error. Only an
+  # answer other than "only" fails the check.
+  [ "$(_er rev-parse refs/arb/check/head)" = "$2" ] || unreachable "PR $1 moved during the docs-only check"
+  _cls=0; _cv="$(cd "$ER/repo" && GIT_DIR=. GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$TR/bin/docs-paths.sh" \
+        refs/arb/check/base refs/arb/check/head 2>/dev/null)" || _cls=$?
+  case "$_cls:$_cv" in
+    0:only) return 0 ;;
+    0:mixed|0:none|0:empty) return 1 ;;
+    *) unreachable "the docs-only classifier for PR $1" ;;
+  esac
 }
 
 # receipt <slice>: 0 when the slice's child is still the completed, approved
@@ -605,7 +624,7 @@ merge_pr() {
   # A send that may have landed (same PR and head, sent) stays marked sent
   # until GitHub's record resolves it.
   st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = (if ($_m.head == \$h and $_m.pr == \$p and $_m.sent == true)
-                                                          then $_m else {at: \$n, head: \$h, pr: \$p, sent: false, text: \$t} end)"
+                                                          then ($_m | .texts = ((.texts // []) + [\$t] | unique)) else {at: \$n, head: \$h, pr: \$p, sent: false, texts: [\$t]} end)"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
@@ -784,6 +803,8 @@ eligible() {
 # instance and bound to no run (a bound one means a run exists: blocked).
 # Refused for capacity: the intent is withdrawn and CAPACITY set.
 reserve_and_start() {
+  # Nothing touches the shared admission record under maintenance.
+  [ ! -e "$MAINT" ] || out wait maintenance
   _tok="$(sf "$1" .launch.token)"
   _rc=0
   ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \

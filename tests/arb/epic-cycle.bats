@@ -1345,7 +1345,7 @@ S
 @test "a merge found after a lost answer whose PR text changed since the check is recorded" {
   approval; plans_pr merged "$PMERGE"; anc "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"}}' \
+       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, texts: ["0000000000000000000000000000000000000000000000000000000000000000"]}}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
@@ -1355,7 +1355,7 @@ S
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   ghe PUT "repos/o/r/pulls/70/merge" "gh: Server Error (HTTP 502)"
   cyc
-  [ "$(sj '.plans.merging.text | length')" = 64 ]
+  [ "$(sj '.plans.merging.texts | map(length) | join(",")')" = 64 ]
 }
 
 @test "a comparison answering 404 is a read error, never proof a merge is off the branch" {
@@ -1387,8 +1387,99 @@ S
   approved
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   jq --arg h "$HEADF" '.slices.S01 |= (.status = "approved" | .head = $h | .pr = 81 | .authorised_at = "2026-12-04T10:00:00Z"
-       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"})' \
+       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, texts: ["0000000000000000000000000000000000000000000000000000000000000000"]})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.slices.S01 | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
+}
+
+@test "a same-head retry after an accepted text edit: each send's text counts, the merge is not flagged" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  # An earlier send (lost answer) was authorised by other text.
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  merge_ok 70 "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, (.text_changed // false), .owner_merge] | map(tostring) | join(" ")')" = "merged false false" ]
+}
+
+@test "maintenance set during a resumed launch's branch lookup: the admission record is untouched" {
+  plans_merged; launching
+  jq '.slices.S01.launch.reserved = false' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/ghhook" <<S
+#!/bin/sh
+case "\$2" in *git_ref_heads_arb_ep-s01-a1*) : > "$HOME/.arbitron/maintenance" ;; esac
+exit 0
+S
+  chmod +x "$T/ghhook"
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ ! -e "$TR/arb-admission.json" ] || [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+}
+
+@test "a plans PR already merged from another head: a durable foreign merge" {
+  approval
+  pr 70 5555555555555555555555555555555555555555 arb/ep-plans-g1 merged "$PMERGE"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100" '[{"number": 70, "head": {"ref": "arb/ep-plans-g1"}}]'
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+  [ "$(sj '.plans | [.blocker, .merge_commit] | join(" ")')" = "foreign_merge $PMERGE" ]
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+}
+
+@test "a docs-only classifier that cannot answer is a read error, not a failed check" {
+  docs_repo only
+  printf '#!/bin/sh\nexit 2\n' > "$TR/bin/docs-paths.sh"
+  green 70 "$PCOMMIT" arb/ep-plans-g1 skipped
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.status')" != ci_failed ]
+}
+
+@test "a PR head that moved during the docs-only fetch is a read error, not a failed check" {
+  docs_repo only
+  green 70 "$PCOMMIT" arb/ep-plans-g1 skipped
+  # A force-push: the fetched head is no longer the authorised one.
+  echo c >> "$T/src/docs/a.md"
+  git -C "$T/src" -c user.name=t -c user.email=t@t commit -qam moved
+  git -C "$T/src" update-ref refs/pull/70/head HEAD
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.status')" != ci_failed ]
+}
+
+@test "a check from an older workflow attempt is not accepted for the current one" {
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  # The run is now on attempt 2, whose test job is a different check run.
+  ghj GET "repos/o/r/actions/runs?check_suite_id=51&per_page=10" "$(jq -nc --arg h "$PCOMMIT" --arg b "$EBR" '
+    {workflow_runs: [{id: 7001, path: ".github/workflows/layout.yml", event: "pull_request", head_sha: $h, head_branch: "arb/ep-plans-g1",
+                      run_attempt: 2, pull_requests: [{number: 70, base: {ref: $b}}]}]}')"
+  ghj GET "repos/o/r/actions/runs/7001/attempts/2/jobs?per_page=100" '{"jobs": [{"name": "test", "check_run_url": "https://api.github.com/repos/o/r/check-runs/911"}, {"name": "font-portability", "check_run_url": "https://api.github.com/repos/o/r/check-runs/902"}]}'
+  merge_ok 70 "$PMERGE"
+  cyc
+  [ "$(j .reason)" = plans_checks ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a rollback that cannot restore the committed state fails the cycle and saves nothing" {
+  approval; plans_pr merged "$PMERGE"
+  cp "$ER/state.json" "$T/before.json"
+  # A read error raised inside a conditional: `if on_branch` on the merge.
+  ghe GET "repos/o/r/compare/$PMERGE...$TIP" "gh: Server Error (HTTP 502)"
+  real="$(readlink -f "$T/bin/mv")"
+  cat > "$T/stubs/mv" <<S
+#!/bin/sh
+for a in "\$@"; do case "\$a" in */st.rb) exit 1 ;; esac; done
+exec $real "\$@"
+S
+  chmod +x "$T/stubs/mv"
+  cyc
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"cannot restore the committed state"* ]]
+  cmp "$T/before.json" "$ER/state.json"
 }
