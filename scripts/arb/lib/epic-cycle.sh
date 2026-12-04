@@ -54,12 +54,15 @@
 # answer came, null when it was lost, true with no sent intent), or a definite
 # (4xx) refusal (the intent goes). Any other outcome keeps the sent intent,
 # whatever the PR then shows. GitHub's confirmed answer is recorded even under
-# maintenance (a record, not an action). An unanswered send whose PR, resolved
-# by its recorded number, is seen open for six consecutive cycles (a read
-# error restarts the count) is settled as not merged (GitHub merges
-# synchronously) and a fresh send may follow; an answered one GitHub never
-# shows is stuck (plans) or blocked merge_unconfirmed (a slice, for the
-# owner). Requests for a slice wait while its sent merge is unresolved. A
+# maintenance (a record, not an action). Sent intents are settled first,
+# through the PR's recorded number (plans: before the superseded sweep). An
+# unanswered send whose PR is seen explicitly open and unmerged for six
+# consecutive cycles (a read error, a closed PR or a 404 breaks the streak) is
+# settled as not merged (GitHub merges synchronously) and a fresh send may
+# follow; six consecutive closed or missing reads leave it unresolved, and an
+# answered one GitHub never shows unconfirmed: stuck (plans) or blocked
+# merge_unresolved / merge_unconfirmed (a slice), for the owner, the intent
+# kept. A refusal clears the intent only when the PR is then shown open. Requests for a slice wait while its sent merge is unresolved. A
 # slice waiting on its merge does not hold up others. (DR-004 Q4.)
 #
 # TRUSTED: the arguments, the init output (repo_url, epic branch = target,
@@ -274,7 +277,17 @@ foreign_plans() {
 # consecutive cycles open after an unanswered send: the intent goes and a
 # fresh send may follow); 2 when GitHub answered merged but six cycles later
 # still does not show it.
+# Only an explicitly open, unmerged record (<open> = open) extends the open
+# streak `waits`; a closed or missing one breaks it and extends `nonopen`,
+# and six of those in a row return 3 (unresolved: for the owner, the intent
+# kept).
 sent_wait() {
+  if [ "$2" != open ]; then
+    st "$1.merging.waits = 0 | $1.merging.nonopen = (($1.merging.nonopen // 0) + 1)"
+    [ "$(jq -r "$1.merging.nonopen" "$TMP/st.json")" -ge 6 ] && return 3
+    return 0
+  fi
+  st "$1.merging.nonopen = 0"
   # Consecutive: a previous cycle that ended in a read error (the committed
   # count is non-zero) could not see the PR, so the streak starts again.
   if [ "$(jq -r '.unreachable // 0' "$TMP/st0.json")" -gt 0 ]; then
@@ -286,6 +299,15 @@ sent_wait() {
   [ "$(jq -r "$1.merging.merged // \"\"" "$TMP/st.json")" = "" ] || return 2
   st "$1.merging = null"; return 1
 }
+# foreign_slice <slice> <merge commit GitHub shows, or "">: blocked
+# foreign_merge; the evidence (that commit, and the SHA a send was answered
+# with) moves to `.foreign` before the intent is cleared.
+foreign_slice() {
+  st --arg s "$1" --arg m "$2" '.slices[$s].foreign = {merge_commit: (if $m == "" then null else $m end), answered: .slices[$s].merging.merged}'
+  set_slice "$1" blocked foreign_merge "| .merging = null"
+}
+# pr_open <pr json>: GitHub shows it open and unmerged.
+pr_open() { jq -e '.state == "open" and .merged_at == null' "$1" >/dev/null 2>&1; }
 
 # text_seen <pr json> <record path>: a merged PR whose text no longer hashes
 # to the redaction-bound text of the (one) send is recorded.
@@ -326,12 +348,37 @@ set_slice() {
 
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
+# This generation's sent plans merge is settled first, through the PR it was
+# sent to (by number), before the superseded-generation sweep and with no
+# discovery: a merged record goes on below (PLANS_SENT_N); anything else is
+# one observation toward settlement (MERGES).
+PLANS_SENT_N=""
+if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ] && jq -e '.plans.merging.sent == true' "$TMP/st.json" >/dev/null; then
+  _n="$(jq -r '.plans.merging.pr | tostring' "$TMP/st.json")"
+  _rc=0; pr_view "$_n" "$TMP/ppr.json" || _rc=$?
+  if [ "$_rc" -eq 0 ] && jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then
+    PLANS_SENT_N="$_n"
+  else
+    _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/ppr.json" || _ob=open
+    _rc=0; sent_wait .plans "$_ob" || _rc=$?
+    case "$_rc" in
+      0) out wait merge_reconcile ;;
+      2) out stuck plans_merge_unconfirmed ;;
+      3) out stuck plans_merge_unresolved ;;
+    esac
+  fi
+fi
 # An earlier generation's open plans PR (this repo, on the epic branch) is
-# closed, one per cycle and as the cycle's only mutation.
+# closed, one per cycle and as the cycle's only mutation. Not in a cycle that
+# is settling this generation's sent plans merge (that comes first), and best
+# effort: an unreadable list is retried next cycle.
 _k=1
+[ -z "$PLANS_SENT_N" ] || _k="$GEN"
 while [ "$_k" -lt "$GEN" ]; do
-  ghr "$TMP/old.json" "repos/$REPO/pulls?head=${REPO%%/*}:arb/$EPIC-plans-g$_k&state=open&per_page=100" ||
-    unreachable "generation $_k plans PRs"
+  if ! (cd "$TMP" && gh api "repos/$REPO/pulls?head=${REPO%%/*}:arb/$EPIC-plans-g$_k&state=open&per_page=100") > "$TMP/old.json" 2>/dev/null; then
+    echo "epic-dispatch: generation $_k plans PRs unreadable; the sweep is retried next cycle" >&2
+    _k=$((_k + 1)); continue
+  fi
   _old="$(jq -r --arg b "arb/$EPIC-plans-g$_k" --arg e "$EBR" --arg r "$REPO" '
     if type == "array" then [.[] | select(.head.ref == $b and .state == "open" and .base.ref == $e
                                           and .head.repo.full_name == $r) | .number][0] // "" else "" end' "$TMP/old.json")"
@@ -356,21 +403,7 @@ done
 # fresh plans record).
 if [ "$(jq -r '.plans.blocker // ""' "$TMP/st.json")" = foreign_merge ]; then out stuck plans_foreign_merge; fi
 if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
-  # A sent merge is settled first, through the PR it was sent to (by number),
-  # with no discovery: merged goes on below; anything else (open, edited,
-  # closed, missing) is one observation toward settlement (MERGES).
-  _n="$(jq -r 'if .plans.merging.sent == true then (.plans.merging.pr | tostring) else "" end' "$TMP/st.json")"
-  if [ -n "$_n" ]; then
-    _rc=0; pr_view "$_n" "$TMP/ppr.json" || _rc=$?
-    if [ "$_rc" -ne 0 ] || ! jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then
-      _rc=0; sent_wait .plans || _rc=$?
-      case "$_rc" in
-        0) out wait merge_reconcile ;;
-        2) out stuck plans_merge_unconfirmed ;;
-      esac
-      _n=""
-    fi
-  fi
+  _n="$PLANS_SENT_N"
   if [ -z "$_n" ]; then
     ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
     jq -e 'type == "array" and length < 100' "$TMP/plist.json" >/dev/null || unreachable "the plans PR list (shape)"
@@ -659,7 +692,7 @@ merge_pr() {
       return 0
     fi
     if [ "$1" = plans ]; then foreign_plans "$MERGED"; fi
-    set_slice "$2" blocked foreign_merge "| .merging = null"; save; return 1
+    foreign_slice "$2" "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")"; save; return 1
   fi
   MERGED=""
   # No definite refusal (no answer, or a server error): the sent intent
@@ -669,6 +702,8 @@ merge_pr() {
   pr_view "$3" "$TMP/after.json" || unreachable "PR $3 after a merge attempt"
   # Merged after all: the intent stays, and the next cycle reconciles it.
   if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then out wait merge_reconcile; fi
+  # Not explicitly open (closed): the intent stays for reconciliation.
+  pr_open "$TMP/after.json" || unreachable "the merge of PR $3 (refused, PR not open)"
   if ! pr_is "$TMP/after.json" "$4" "$5" open; then
     if [ "$1" = plans ]; then st '.plans.status = "changed" | .plans.merging = null'; out stuck plans_pr_changed; fi
     set_slice "$2" blocked pr_changed "| .merging = null"; return 1
@@ -704,13 +739,16 @@ for _s in $IDS; do
       _own="$(sf "$_s" 'if .merging.merged != null then "false" else "null" end')"
       set_slice "$_s" merged "" "| .merge_commit = \"$_mc\" | .merging = null | .owner_merge = $_own"
     else
-      st --arg s "$_s" --arg m "$_mc" '.slices[$s].foreign = {merge_commit: $m, answered: .slices[$s].merging.merged}'
-      set_slice "$_s" blocked foreign_merge "| .merging = null"
+      foreign_slice "$_s" "$_mc"
     fi
     continue
   fi
-  _rc=0; sent_wait ".slices[\"$_s\"]" || _rc=$?
-  [ "$_rc" -ne 2 ] || set_slice "$_s" blocked merge_unconfirmed
+  _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/spr.json" || _ob=open
+  _rc=0; sent_wait ".slices[\"$_s\"]" "$_ob" || _rc=$?
+  case "$_rc" in
+    2) set_slice "$_s" blocked merge_unconfirmed ;;
+    3) set_slice "$_s" blocked merge_unresolved ;;
+  esac
 done
 
 # --- 2e. approved slices: their authorisation, and merges GitHub shows ------------

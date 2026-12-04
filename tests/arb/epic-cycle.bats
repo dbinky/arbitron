@@ -1752,3 +1752,112 @@ lost_then() {
   cyc
   [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = applied ]
 }
+
+@test "missing-PR reads break the open streak: five 404s then an open read does not settle" {
+  sent_plans; merge_ok 70 "$PMERGE"
+  mv "$T/gh/GET_repos_o_r_pulls_70.json" "$T/pr70"
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  mv "$T/pr70" "$T/gh/GET_repos_o_r_pulls_70.json"
+  cyc
+  [ "$(j .reason)" = merge_reconcile ]
+  [ "$(sj '.plans.merging | [.waits, .nonopen, .sent] | map(tostring) | join(" ")')" = "1 0 true" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "six closed reads of a sent plans merge leave it unresolved for the owner, the intent kept" {
+  sent_plans
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  cyc
+  [ "$(j .reason)" = plans_merge_unresolved ]
+  [ "$(sj .plans.merging.sent)" = true ]
+}
+
+@test "a slice's sent merge: 404s break the open streak; six of them block it unresolved, the intent kept" {
+  approved; cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mv "$T/gh/GET_repos_o_r_pulls_81.json" "$T/pr81"
+  for i in 1 2 3 4 5; do cyc; done
+  mv "$T/pr81" "$T/gh/GET_repos_o_r_pulls_81.json"
+  cyc
+  [ "$(sj '.slices.S01.merging | [.waits, .sent] | map(tostring) | join(" ")')" = "1 true" ]
+  mv "$T/gh/GET_repos_o_r_pulls_81.json" "$T/pr81"
+  for i in 1 2 3 4 5 6; do cyc; done
+  [ "$(sj '.slices.S01 | [.status, .blocker, .merging.sent] | map(tostring) | join(" ")')" = "blocked merge_unresolved true" ]
+}
+
+@test "generation two: the current sent plans merge settles before the superseded sweep, whose list fails" {
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  pr 70 "$PCOMMIT" arb/ep-plans-g2 merged "$PMERGE"; anc "$PMERGE"; scoped "$PMERGE"
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghe GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "gh: Server Error (HTTP 502)"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+}
+
+@test "a refusal followed by a closed PR keeps the sent intent; a waiting retry is deferred" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghe PUT "repos/o/r/pulls/81/merge" "gh: Method Not Allowed (HTTP 405)"
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p.after"
+  printf 'case "$2" in *pulls_81_merge) cp "%s" "%s" ;; esac\n' "$T/p.after" "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/ghhook"
+  chmod +x "$T/ghhook"
+  cyc
+  rm -f "$T/ghhook"
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj .slices.S01.merging.sent)" = true ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "approved"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "r1")] | length')" = 0 ]
+}
+
+@test "an immediately seen foreign slice merge keeps its evidence through a later retry" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  # GitHub's record then shows another merge commit.
+  cat > "$T/gh/PUT_repos_o_r_pulls_81_merge.after" <<S
+#!/bin/sh
+jq '.state = "closed" | .merged_at = "2026-12-04T11:00:00Z" | .merge_commit_sha = "9999999999999999999999999999999999999999"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/pt" && mv "$T/pt" "$T/gh/GET_repos_o_r_pulls_81.json"
+S
+  chmod +x "$T/gh/PUT_repos_o_r_pulls_81_merge.after"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker, .foreign.merge_commit, .foreign.answered] | join(" ")')" = \
+    "blocked foreign_merge 9999999999999999999999999999999999999999 $SMERGE" ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = applied ]
+  [ "$(sj '.slices.S01.foreign.merge_commit')" = 9999999999999999999999999999999999999999 ]
+}
+
+@test "generation two: settling the sent plans merge comes before closing an open earlier-generation PR" {
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  pr 70 "$PCOMMIT" arb/ep-plans-g2 merged "$PMERGE"; anc "$PMERGE"; scoped "$PMERGE"
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 60, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  pr 60 5555555555555555555555555555555555555555 arb/ep-plans-g1 open
+  cyc
+  [ "$(sj .plans.status)" = merged ]
+  ! grep -q '^PATCH' "$T/gh.log" || false
+}
+
+@test "an unreadable earlier-generation list does not hold up the current generation" {
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  pr 70 "$PCOMMIT" arb/ep-plans-g2 open
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g2&state=all&per_page=100" '[{"number": 70, "head": {"ref": "arb/ep-plans-g2"}}]'
+  ghj GET "repos/o/r/compare/$TIP...$PCOMMIT" '{"merge_base_commit": {"sha": "4444444444444444444444444444444444444444"}, "files": [{"filename": "docs/slices/ep/S01.md"}]}'
+  ghj GET "repos/o/r/commits/$PCOMMIT/check-runs?per_page=100&filter=latest" '{"check_runs": []}'
+  ghe GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "gh: Server Error (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = plans_checks ]
+  [ "$(sj .plans.number)" = 70 ]
+}
