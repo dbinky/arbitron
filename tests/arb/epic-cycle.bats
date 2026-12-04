@@ -608,6 +608,23 @@ approved() {
   ! grep -q '^PUT' "$T/gh.log" || false
 }
 
+@test "owner merges: a conflicted PR is never handed to the owner: slice needs_sync conflict, plans stuck" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.mergeable_state = "dirty" | .mergeable = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "needs_sync conflict" ]
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "dirty" | .mergeable = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_conflict ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
 @test "owner merges: a held slice whose checks go pending again loses its owner_merge blocker" {
   MERGES=owner
   approved
