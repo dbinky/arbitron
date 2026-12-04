@@ -241,7 +241,7 @@ eng_kids() {
 }
 UUID_ERE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA_ERE='[0-9a-f]{40}'
-isv() { printf '%s' "$1" | grep -qxE "$2"; }
+isv() { arb_isx "$1" "$2"; }
 
 # read_tip: the epic branch tip. The branch is protected (no force push), so
 # a later read only moves forward: an ancestor of an earlier tip stays one.
@@ -417,6 +417,8 @@ while [ "$_k" -lt "$GEN" ]; do
           and .head.ref == $b and .base.ref == $e and .head.repo.full_name == $r' "$TMP/old1.json" >/dev/null 2>&1 ||
       unreachable "plans PR $_old changed while being closed"
     [ ! -e "$MAINT" ] || out wait maintenance
+    # A replan for this generation waits: no close is sent (step 3 stops).
+    if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
     # Closing is idempotent: a lost answer is simply retried next cycle. Any
     # attempt is the cycle's one mutation.
     # A refused or unanswered close counts as a read error (bounded: stuck

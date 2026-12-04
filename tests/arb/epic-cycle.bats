@@ -2283,3 +2283,27 @@ S
   cyc
   [ "$(j .reason)" != replan_pending ]
 }
+
+
+@test "a replan pending: no superseded-plans close is sent either" {
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/70" '{}'
+  pr 70 "$PCOMMIT" arb/ep-plans-g1 open
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g2&state=all&per_page=100" '[]'
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 2}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j .reason)" = replan_pending ]
+  ! grep -q '^PATCH' "$T/gh.log" || false
+}
+
+@test "a request whose file name holds a newline never stops the cycle" {
+  approved
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  cyc
+  [ "$(j .reason)" != replan_pending ]
+}

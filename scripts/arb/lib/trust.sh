@@ -340,6 +340,14 @@ arb_shared_gate() {
   return 0
 }
 
+# arb_isx <value> <ERE>: the WHOLE value matches (grep -x alone accepts any
+# one matching line of a multi-line value).
+arb_isx() {
+  case "$1" in *"
+"*) return 1 ;; esac
+  printf '%s' "$1" | grep -qxE "$2"
+}
+
 # arb_replan_pending <epic dir> <generation> <state file>: true when a replan
 # request for that (approved) generation waits unconsumed in <epic
 # dir>/requests: a regular file with a valid id, strict JSON, {action:
@@ -350,7 +358,7 @@ arb_replan_pending() {
   for _rp_f in "$1/requests"/*.json; do
     [ -f "$_rp_f" ] && [ ! -L "$_rp_f" ] || continue
     _rp_id="${_rp_f##*/}"; _rp_id="${_rp_id%.json}"
-    printf '%s' "$_rp_id" | grep -qxE '[a-z0-9][a-z0-9-]{0,63}' || continue
+    arb_isx "$_rp_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_rp_id" 'any(.consumed[]?; (.id // .) == $i)' "$3" >/dev/null 2>&1 && continue
     arb_strict_json "$_rp_f" || continue
     jq -e --arg g "$2" 'type == "object" and .action == "replan" and (.expect | type) == "object"

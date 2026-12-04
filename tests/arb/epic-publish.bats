@@ -853,3 +853,12 @@ W
   publish
   [ "$(j .published)" = true ]
 }
+
+
+@test "a replan request whose file name holds a newline does not stop publication" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  publish
+  [ "$(j .published)" = true ]
+}

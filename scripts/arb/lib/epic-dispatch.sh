@@ -230,7 +230,9 @@ if [ "$MODE" = route ]; then
     arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
     jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" '
       if .generation == $g and .epic == $e and .epic_branch == $b
-         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
+         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+         and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+         and (.slices | type) == "array" and (.slices | length) > 0
          and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")
       then .commit else error("bad") end' "$_ap" 2>/dev/null ||
       fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
@@ -251,7 +253,7 @@ if [ "$MODE" = route ]; then
     for _f in "$ER/requests"/*.json; do
       [ -f "$_f" ] && [ ! -L "$_f" ] || continue
       _id="${_f##*/}"; _id="${_id%.json}"
-      printf '%s' "$_id" | grep -qxE '[a-z0-9][a-z0-9-]{0,63}' || continue
+      arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' >/dev/null && continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
@@ -348,6 +350,11 @@ load_record() {
   jq -e --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" \
     '.verdict == "pass" and .epic == $e and .commit == $c and .run_id == $r and (.slices | type) == "array" and (.slices | length) > 0' \
     "$TMP/rec.json" >/dev/null 2>&1 || fail "the plan-check record for $COMMIT is not a pass of this epic and run"
+  # The record must say what the check node said: a record changed after the
+  # check (by anything that can write the trusted root) is refused.
+  arb_getpath "$IN" "$CHECK_KEY" > "$TMP/chk.json" 2>/dev/null || fail "cannot read the check at $CHECK_KEY"
+  jq -e --slurpfile c "$TMP/chk.json" '.slices == $c[0].slices and .violations == $c[0].violations' "$TMP/rec.json" >/dev/null 2>&1 ||
+    fail "the plan-check record for $COMMIT differs from the check node's output"
   [ -d "$TREPO/.git" ] || fail "the run's trusted repo is missing"
   GIT_NO_REPLACE_OBJECTS=1 tg cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
     fail "the checked commit $COMMIT is not in the run's trusted repo"
@@ -491,7 +498,7 @@ drop_incoming
 w mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
 if [ -L "$GFILE" ] || { [ -e "$GFILE" ] && [ ! -f "$GFILE" ]; }; then fail "plans/g$GEN.json is not a regular file"; fi
-if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
+if ! { arb_strict_json "$GFILE" && jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; }; then
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
   maint
   STAGE="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"

@@ -749,6 +749,8 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   check
   R="$ER/checks/run-0001/$HEAD_SHA.json"
   jq '.slices[0].plan_sha256 = ("0" * 64)' "$R" > "$T/r" && mv "$T/r" "$R"
+  # The check node's output says the same: only the bytes can catch it.
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.slices[0].plan_sha256 = ("0" * 64)')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"SHA-256"* ]]
@@ -758,6 +760,8 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   check
   R="$ER/checks/run-0001/$HEAD_SHA.json"
   jq '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256' "$R" > "$T/r" && mv "$T/r" "$R"
+  # The check node's output says the same: only the bytes can catch it.
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"not the blob the plan check read"* ]]
@@ -909,7 +913,8 @@ route_state() {
 }
 good_approval() {
   jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b,
-    commit: "1111111111111111111111111111111111111111", slices: [{id: "S01", contract: false}]}'
+    commit: "1111111111111111111111111111111111111111", base_sha: "2222222222222222222222222222222222222222",
+    slices: [{id: "S01", contract: false}]}'
 }
 
 @test "route: a complete committed approval routes approved" {
@@ -1190,4 +1195,51 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   route
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.generation, (.consumed | length), .consumed[-1].id]' "$ER/state.json")" = '[4,9001,"h1"]' ]
+}
+
+
+@test "route: an approval publication would refuse (no base_sha, no slices) fails, before a replan can change state" {
+  for ap in "$(good_approval 3 | jq -c 'del(.base_sha)')" "$(good_approval 3 | jq -c '.slices = []')" "$(good_approval 3 | jq -c '.base_sha = "x"')"; do
+    rm -rf "$ER"; route_state 3 "$ap"
+    replan k1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ]
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "approve: a leftover approval holding the expected object twice is replaced, and route accepts the result" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"
+  rm "$ER/state.json"
+  { cat "$T/g1"; cat "$T/g1"; } > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 0 ]
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+}
+
+@test "approve and critic-pack: a plan-check record that differs from the check node's output fails" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].status = "halted"' "$f" > "$T/r" && mv "$T/r" "$f"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+  run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic "$EPIC" --check-key check
+  [ "$status" -eq 1 ]
+}
+
+@test "route: a request file whose name holds a newline is never read as a valid id" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$ER/requests"
+  printf '{"action": "replan", "expect": {"generation": 3}}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
 }
