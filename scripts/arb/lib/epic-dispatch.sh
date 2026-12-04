@@ -80,9 +80,17 @@
 # staging and exits 3, whatever the flag does next.
 # DURABILITY: the epic's repo writes objects and refs with core.fsync=all;
 # the approval file and its directory are synced after the rename, and the
-# staged state.json is synced before its rename and the directory after it.
-# A failed sync stops the step before state.json is published, so state.json
-# never points at an approval, pin or object a host crash could lose.
+# staged state.json is synced. Then a filesystem barrier (sync -f, syncfs)
+# over the epic's repo and directory covers the pin, the pushed objects, the
+# approval and every new directory entry. A failed sync stops the step before
+# state.json is published, so state.json never points at an approval, pin or
+# object a host crash could lose. The directory is synced again after the
+# rename; when that fails, state.json is visible but not known durable, so
+# adoption repeats the barrier and the directory sync and reports success
+# only once both succeed.
+# GIT MAINTENANCE: the epic's repo has gc.auto=0 and receive.autogc=false, so
+# no detached git process ever writes it outside the lock; that is what makes
+# a lockfile found under the lock crash debris.
 #
 # stdout: {approved: true, adopted, generation, commit, approval}.
 # Exit 0 approved; 2 bad input (nothing printed); 3 deferred for
@@ -237,6 +245,7 @@ if [ -e "$STATE" ]; then
     _pin="$(er rev-parse --verify -q "refs/arb/plans/g$GEN" 2>/dev/null)" || _pin=""
     [ "$_pin" = "$COMMIT" ] || fail "the pin refs/arb/plans/g$GEN does not hold $COMMIT"
     er cat-file -e "$COMMIT^{commit}" 2>/dev/null || fail "the pinned commit $COMMIT is missing from the epic's trusted repo"
+    sync -f "$EREPO" "$ER" && sync "$ER" || fail "cannot confirm the approval is durable"
     jq -nc --argjson g "$GEN" --arg c "$COMMIT" \
       '{approved: true, adopted: true, generation: $g, commit: $c, approval: "plans/g\($g).json"}'
     exit 0
@@ -254,14 +263,24 @@ jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks
 
 if [ ! -d "$EREPO" ]; then
   _rs="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 ||
+  { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 &&
+    git config -f "$_rs/config" core.fsync all && git config -f "$_rs/config" core.fsyncMethod fsync &&
+    git config -f "$_rs/config" gc.auto 0 && git config -f "$_rs/config" receive.autogc false; } ||
     { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
   [ ! -e "$MAINT" ] || { rm -rf "$_rs"; defer; }
   mv -T "$_rs" "$EREPO" || { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
 fi
 er rev-parse --is-bare-repository >/dev/null 2>&1 || fail "the epic's trusted repo is unreadable"
-# The receiving side of the push below reads the repo's own config.
-er config core.fsync all && er config core.fsyncMethod fsync || fail "cannot configure the epic's trusted repo"
+# The receiving side of the push below reads the repo's own config; a repo
+# that predates these settings gets them, one write per maintenance check.
+for _kv in core.fsync=all core.fsyncMethod=fsync gc.auto=0 receive.autogc=false; do
+  # The file itself: er's own -c settings would mask a missing entry.
+  if [ "$(GIT_CONFIG_NOSYSTEM=1 git config -f "$EREPO/config" --get "${_kv%%=*}" 2>/dev/null)" != "${_kv#*=}" ]; then
+    maint
+    GIT_CONFIG_NOSYSTEM=1 git config -f "$EREPO/config" "${_kv%%=*}" "${_kv#*=}" ||
+      fail "cannot configure the epic's trusted repo"
+  fi
+done
 PIN="refs/arb/plans/g$GEN"
 _have="$(er rev-parse --verify -q "$PIN" 2>/dev/null)" || _have=""
 if [ "$_have" != "$COMMIT" ]; then
@@ -273,11 +292,13 @@ if [ "$_have" != "$COMMIT" ]; then
   maint
   # Compare-and-swap: create, or replace exactly the leftover seen above.
   er update-ref "$PIN" "$COMMIT" "${_have:-}" || fail "cannot set the pin $PIN"
+  maint
   er update-ref -d "refs/arb/incoming/$COMMIT" || true
   [ -z "$_have" ] || echo "epic-dispatch: replaced the uncommitted pin $PIN ($_have)" >&2
 fi
 
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
+maint
 mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
 if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
@@ -312,6 +333,7 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
 _st="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
 cp "$TMP/state.json" "$_st" && sync "$_st" || { rm -f "$_st"; fail "cannot write state.json durably"; }
+sync -f "$EREPO" "$ER" || { rm -f "$_st"; fail "cannot make the pin and approval durable; state.json is not published"; }
 [ ! -e "$MAINT" ] || { rm -f "$_st"; defer; }
 mv -f "$_st" "$STATE" || { rm -f "$_st"; fail "cannot write state.json"; }
 sync "$ER" || fail "cannot make state.json durable"

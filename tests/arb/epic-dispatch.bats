@@ -472,7 +472,7 @@ exec "%s" "$@"
   plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
   commit later
   check
-  wrap git 'core.fsyncMethod fsync'
+  wrap git 'rev-parse --verify -q refs/arb/plans/g2'
   GENX=2 PATH="$T/wrap:$PATH" approve
   [ "$status" -eq 3 ]
   ! erepo cat-file -e "$HEAD_SHA" 2>/dev/null
@@ -514,6 +514,85 @@ exec "%s" "$@"
   approve
   [ "$status" -eq 0 ]
   [ "$(erepo config core.fsync)" = all ]
+}
+
+@test "a failed repository barrier never publishes state.json" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\n[ "$1" = -f ] && exit 1\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not published"* ]]
+  [ ! -e "$ER/state.json" ]
+  [ -z "$(ls -A "$ER" | grep '^\.state\.' || true)" ]
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "a failed sync after the state rename: adoption succeeds only once the sync does" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\n[ "$*" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$ER" "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [ -e "$ER/state.json" ]
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durable* ]]
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(j .adopted)" = true ]
+}
+
+@test "the epic repo never runs git maintenance on its own, even when it predates that rule" {
+  check
+  approve
+  [ "$(erepo config gc.auto)" = 0 ]
+  [ "$(erepo config receive.autogc)" = false ]
+  rm -rf "$ARB_TRUSTED_ROOT/epics"
+  check
+  git init -q --bare "$ER/repo"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo config gc.auto)" = 0 ]
+  [ "$(erepo config receive.autogc)" = false ]
+  [ "$(erepo config core.fsync)" = all ]
+}
+
+@test "maintenance appearing during a config write stops before the next one" {
+  check
+  mkdir -p "$ER"
+  git init -q --bare "$ER/repo"
+  wrap git 'core.fsync all'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ -z "$(git config -f "$ER/repo/config" --get core.fsyncMethod || true)" ]
+  [ -z "$(git config -f "$ER/repo/config" --get gc.auto || true)" ]
+}
+
+@test "maintenance appearing during the pin update stops before the next write" {
+  check
+  wrap git 'update-ref refs/arb/plans/g1'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  [ -n "$(erepo for-each-ref refs/arb/incoming)" ]
+  [ ! -e "$ER/plans/g1.json" ]
+  [ ! -e "$ER/state.json" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "maintenance appearing during the incoming-ref cleanup stops before the approval is staged" {
+  check
+  wrap git 'update-ref -d refs/arb/incoming'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/plans" ]
+  [ ! -e "$ER/state.json" ]
 }
 
 @test "maintenance appearing while the approval file is staged defers before the rename" {
