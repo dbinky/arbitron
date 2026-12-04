@@ -74,11 +74,14 @@ EOF
   mkdir -p "$SRC/scripts/ops" "$SRC/samples/_lib"
   printf '#!/bin/bash\necho main-scanner\n' > "$SRC/scripts/ops/redaction-check.sh"
   printf '#!/bin/sh\necho main-gate\n' > "$SRC/samples/_lib/tamper-gate.sh"
+  printf '#!/bin/bash\necho main-docs-paths\n' > "$SRC/scripts/ops/docs-paths.sh"
   git -C "$SRC" add -A
   git -C "$SRC" commit -q -m tools
   git -C "$SRC" checkout -q -b other
   printf '#!/bin/bash\nexit 0\n' > "$SRC/scripts/ops/redaction-check.sh"
+  printf '#!/bin/bash\necho other-docs-paths\n' > "$SRC/scripts/ops/docs-paths.sh"
   git -C "$SRC" commit -qam neutered
+  printf '#!/bin/bash\necho worktree-docs-paths\n' > "$SRC/scripts/ops/docs-paths.sh"
 }
 
 inst() { run --separate-stderr sh "$SCRIPT" --source-repo "$SRC" "$@"; }
@@ -253,4 +256,140 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"would install redaction-check.sh"* ]]
   [ ! -e "$T/trusted/bin" ]
+}
+
+# --- ARB-epic: the docs-only classifier and the server's own API address
+
+@test "installs the docs-only classifier from the ref, never the work tree" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
+  [ -x "$T/trusted/bin/docs-paths.sh" ]
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref other
+  grep -q other-docs-paths "$T/trusted/bin/docs-paths.sh"
+}
+
+@test "a ref missing only the classifier fails before any request or trusted write" {
+  git -C "$SRC" checkout -q -f -b noclass main
+  git -C "$SRC" rm -q scripts/ops/docs-paths.sh
+  git -C "$SRC" commit -qm noclass
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref noclass
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin" ]
+  [ ! -e "$T/trusted/api-url" ]
+}
+
+@test "a ref with a directory at a tool path fails before any request or trusted write" {
+  git -C "$SRC" checkout -q -f -b dirclass main
+  git -C "$SRC" rm -q scripts/ops/docs-paths.sh
+  mkdir -p "$SRC/scripts/ops/docs-paths.sh"
+  printf 'x\n' > "$SRC/scripts/ops/docs-paths.sh/f"
+  git -C "$SRC" add -A
+  git -C "$SRC" commit -qm dirclass
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref dirclass
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not a regular file"* ]]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin" ]
+}
+
+@test "a directory at an install destination fails, never installs inside it" {
+  mkdir -p "$T/trusted/bin/docs-paths.sh"
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ -z "$(ls -A "$T/trusted/bin/docs-paths.sh")" ]
+  rmdir "$T/trusted/bin/docs-paths.sh"
+  mkdir -p "$T/trusted/api-url"
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ -z "$(ls -A "$T/trusted/api-url")" ]
+}
+
+@test "a failed install leaves the recorded api-url as it was" {
+  mkdir -p "$T/trusted"
+  printf 'http://127.0.0.1:8080/api/v1\n' > "$T/trusted/api-url"
+  INIT_CODE=500 inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
+  TOOL_ERROR_PATH=arb/preamble.md inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
+}
+
+@test "a loopback base URL is recorded as the trusted root's api-url" {
+  inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:9090/api/v1" ]
+  [ "$(wc -l < "$T/trusted/api-url")" -eq 1 ]
+  [[ "$output" == *"api-url"* ]]
+  inst --base-url 'http://[::1]:8080' --lib-dir "$L"
+  [ "$(cat "$T/trusted/api-url")" = "http://[::1]:8080/api/v1" ]
+}
+
+@test "a non-loopback base URL leaves api-url as it was" {
+  mkdir -p "$T/trusted"
+  printf 'http://127.0.0.1:8080/api/v1\n' > "$T/trusted/api-url"
+  for u in https://127.0.0.1:8080 http://arb.example:8080 http://127.0.0.1:8080/sub http://127.0.0.1 http://127.0.0.2:8080 \
+           http://127.0.0.1:9090/ http://localhost:9090 http://127.0.0.1:0 http://127.0.0.1:65536 "$(printf 'http://x.example:1\nhttp://127.0.0.1:9090')"; do
+    inst --base-url "$u" --lib-dir "$L"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
+    [[ "$output" == *"api-url not written"* ]]
+  done
+}
+
+@test "--dry-run names the api-url it would write and writes none" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"would write api-url http://127.0.0.1:8080/api/v1"* ]]
+  [ ! -e "$T/trusted/api-url" ]
+}
+
+@test "the default is the main BRANCH: a tag named main never selects the tools" {
+  git -C "$SRC" tag main other
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
+  grep -q main-scanner "$T/trusted/bin/redaction-check.sh"
+}
+
+@test "replace refs never substitute a tool's content" {
+  real="$(git -C "$SRC" rev-parse refs/heads/main:scripts/ops/docs-paths.sh)"
+  fake="$(git -C "$SRC" rev-parse other:scripts/ops/docs-paths.sh)"
+  git -C "$SRC" replace "$real" "$fake"
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
+}
+
+@test "MCP requests never read a curlrc or follow redirects; an api-url install also uses no proxy and http only" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  while IFS= read -r a; do
+    [[ "$a" == "-q "* ]]
+    [[ "$a" == *"--noproxy * "* ]]
+    [[ "$a" == *"--proto =http "* ]]
+    [[ "$a" == *"--max-redirs 0 "* ]]
+  done < "$T/curl.argv"
+  : > "$T/curl.argv"
+  inst --base-url https://arb.example --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  while IFS= read -r a; do
+    [[ "$a" == "-q "* ]]
+    [[ "$a" == *"--proto =http,https "* ]]
+    [[ "$a" == *"--max-redirs 0 "* ]]
+    [[ "$a" != *"--noproxy"* ]]
+  done < "$T/curl.argv"
+}
+
+@test "with no main branch, a tag named refs/heads/main never stands in for it" {
+  git -C "$SRC" checkout -q -f other
+  git -C "$SRC" tag refs/heads/main other
+  git -C "$SRC" branch -q -D main
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin" ]
+  [ ! -e "$T/trusted/api-url" ]
 }

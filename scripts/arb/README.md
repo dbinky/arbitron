@@ -39,7 +39,12 @@ The header of `lib/trust.sh` has the full statement. In short:
 - **Trusted tools come from main.** `finalize-pr.sh` runs only
   `<trusted root>/bin/redaction-check.sh`, and `tamper-gate.sh` defaults to
   `<trusted root>/bin/tamper-gate.sh`. `install-lib.sh` copies both from
-  `main`. A missing scanner refuses the push.
+  `main`, with `docs-paths.sh`, the docs-only classifier CI uses. A missing
+  scanner refuses the push.
+- **The server's own API.** `install-lib.sh` records `<base-url>/api/v1` as
+  `<trusted root>/api-url` when the base URL is loopback. Scripts that read
+  the engine (`trust.sh` `arb_api_url`, `arb_api_get`) use only that address.
+  The server runs in local auth mode, so no token is involved.
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
 
