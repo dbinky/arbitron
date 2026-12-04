@@ -354,6 +354,53 @@ func TestInteractiveTurnRepo_DeleteFinishedBeforeRetainsExactCutoff(t *testing.T
 	}
 }
 
+func TestInteractiveTurnRepo_ClosedDatabaseReturnsError(t *testing.T) {
+	repo, db := newTurnRepo(t)
+	ctx := context.Background()
+	inst := seedInstance(t, db, localUserID(t), "waiting")
+	at := secondNow()
+	turn := pendingTurn(inst, at)
+	require.NoError(t, repo.Create(ctx, turn))
+	got, err := repo.Get(ctx, inst, turn.ID)
+	require.NoError(t, err)
+	require.Equal(t, turn, got, "prove this independently opened database works before closing it")
+	require.NoError(t, db.DB.Close())
+
+	checkError := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, instance.ErrTurnNotFound, "storage unavailable is not a missing turn")
+		assert.Contains(t, err.Error(), "database is closed")
+	}
+	t.Run("Create", func(t *testing.T) {
+		checkError(t, repo.Create(ctx, pendingTurn(inst, at)))
+	})
+	t.Run("Get", func(t *testing.T) {
+		got, err := repo.Get(ctx, inst, turn.ID)
+		checkError(t, err)
+		assert.Nil(t, got, "no fabricated turn result on database failure")
+	})
+	t.Run("Complete", func(t *testing.T) {
+		reply := "reply"
+		turn.Reply, turn.CompletedAt = &reply, &at
+		turn.Output = map[string]any{"summary": "done"}
+		checkError(t, repo.Complete(ctx, turn))
+	})
+	t.Run("Fail", func(t *testing.T) {
+		checkError(t, repo.Fail(ctx, turn.ID, "UPSTREAM_ERROR", "failed", at))
+	})
+	t.Run("FailPending", func(t *testing.T) {
+		n, err := repo.FailPending(ctx, "TURN_INTERRUPTED", "interrupted", at)
+		checkError(t, err)
+		assert.Zero(t, n, "no claimed recovery writes on database failure")
+	})
+	t.Run("DeleteFinishedBefore", func(t *testing.T) {
+		n, err := repo.DeleteFinishedBefore(ctx, at)
+		checkError(t, err)
+		assert.Zero(t, n, "no claimed retention deletes on database failure")
+	})
+}
+
 func TestInteractiveTurnRepo_CascadesWithInstance(t *testing.T) {
 	repo, db := newTurnRepo(t)
 	ctx := context.Background()
