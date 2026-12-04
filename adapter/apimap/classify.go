@@ -95,6 +95,9 @@ var classTable = []classRule{
 // Classify maps a domain error to its transport status and REST error code.
 // Unknown errors (and nil) map to 500 INTERNAL_ERROR.
 func Classify(err error) Classification {
+	if c, ok := classifyPhase2(err); ok {
+		return c
+	}
 	if err == nil {
 		return internalError
 	}
