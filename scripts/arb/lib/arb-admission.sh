@@ -202,7 +202,7 @@ fi
 # stamp: NOW_TS, the current time, canonical, or returns 1.
 stamp() {
   NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)" && whole "$NOW_TS" '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' &&
-    [ "$(jq -rn --arg n "$NOW_TS" '$n | (try (fromdateiso8601 | todate) catch "") == $n')" = true ]
+    _cal="$(jq -rn --arg n "$NOW_TS" '$n | (try (fromdateiso8601 | todate) catch "") == $n')" && [ "$_cal" = true ]
 }
 # result <jq -nc args...>: prints the outcome. After a save, a failure here
 # means the change is committed but unreported: the caller must treat it as
@@ -246,6 +246,10 @@ def record: type == "object" and (keys == ["reservations", "spent", "version"]) 
        | all(.reservations[]; .parent_run == null or ($runs[.parent_token] == .parent_run))
          and all(.reservations[] | select(.run != null and .parent_token != null);
                  .parent_run != null and $runs[.parent_token] == .parent_run))
+  and ([.reservations[].run, .spent[].run | select(. != null)] | length == (unique | length))
+  and ([.reservations[], .spent[] | select(.run != null) | .token] as $bound
+       | all(.spent[] | select((.token | endswith("/review")) and .run != null);
+             (.token | rtrimstr("/review")) as $b | ($bound | index([$b])) != null))
   and ([.reservations[].token, .spent[].token] as $all
        | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null)
          and all(.spent[] | select(.token | endswith("/review"));
@@ -405,15 +409,16 @@ sweep() {
     # release | clear | hold:<reason>, from the run's row and the reservation.
     _v="$(jq -r --argjson r "$_r" '
       (.updatedAt | fromdateiso8601) as $u
+      | .state as $s
       | if $r.retry_pending != null then
           (if (.state | IN("queued", "running", "waiting")) and $u > ($r.retry_pending | fromdateiso8601)
            then "clear" else "hold:retry_pending" end)
         elif (.state | IN("completed", "failed", "cancelled")) then
-          (if $u > ($r.written_at | fromdateiso8601) then "release" else "hold:terminal_before_write" end)
-        else "hold:not_terminal" end' "$TMP/inst.json")" || { reason "$_tok" read_error; continue; }
+          (if $u > ($r.written_at | fromdateiso8601) then "release:" + $s else "hold:terminal_before_write" end)
+        else "hold:not_terminal" end' "$TMP/inst.json")" || { ERRORS=$((ERRORS + 1)); reason "$_tok" read_error; continue; }
     case "$_v" in
-      release)
-        _st="$(jq -r .state "$TMP/inst.json")"
+      release:completed|release:failed|release:cancelled)
+        _st="${_v#release:}"
         RELEASED="$(printf '%s' "$RELEASED" | jq -c --arg t "$_tok" --arg r "$_run" --arg s "$_st" '. + [{token: $t, run: $r, state: $s}]')" || fail "cannot record a release"
         upd --arg t "$_tok" --arg r "$_run" '(.reservations[] | select(.token == $t) | .gen) as $g
                                              | .reservations |= map(select(.token != $t)) | .spent += [{token: $t, run: $r, gen: $g}]' ;;
@@ -423,8 +428,8 @@ sweep() {
         upd --arg t "$_tok" --arg n "$_n" \
           '(.reservations[] | select(.token == $t)) |= (.retry_pending = null | .written_at = ([.written_at, $n] | max) | .gen += 1)'
         reason "$_tok" not_terminal ;;
-      hold:*) reason "$_tok" "${_v#hold:}" ;;
-      *) reason "$_tok" read_error ;;
+      hold:retry_pending|hold:terminal_before_write|hold:not_terminal) reason "$_tok" "${_v#hold:}" ;;
+      *) ERRORS=$((ERRORS + 1)); reason "$_tok" read_error ;;
     esac
   done < "$TMP/bound"
 }

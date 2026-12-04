@@ -232,7 +232,9 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
            '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":null},{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"22222222-2222-4222-8222-222222222222","run":null}],"spent":[]}' \
            '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"22222222-2222-4222-8222-222222222222","run":null}],"spent":[{"token":"t","run":null,"gen":1}]}' \
            '{"version":1,"reservations":[],"spent":[{"token":"t/review","run":"22222222-2222-4222-8222-222222222222","gen":1}]}' \
-           '{"version":1,"reservations":[],"spent":[{"token":"t","run":null,"gen":1},{"token":"t/review","run":null,"gen":1},{"token":"t/review/review","run":null,"gen":1}]}'; do
+           '{"version":1,"reservations":[],"spent":[{"token":"t","run":null,"gen":1},{"token":"t/review","run":null,"gen":1},{"token":"t/review/review","run":null,"gen":1}]}' \
+           '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":null}],"spent":[{"token":"t/review","run":"22222222-2222-4222-8222-222222222222","gen":1}]}' \
+           '{"version":1,"reservations":[],"spent":[{"token":"t","run":null,"gen":1},{"token":"t/review","run":"22222222-2222-4222-8222-222222222222","gen":1}]}'; do
     printf '%s' "$c" > "$REC"
     reserve_slice ep/s1/a1
     [ "$status" -eq 1 ]
@@ -1012,4 +1014,45 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
     [ "$status" -eq 2 ]
   done
   [ ! -e "$REC" ]
+}
+
+@test "two tokens bound to one run are malformed; nothing is released" {
+  C=22222222-2222-4222-8222-222222222222
+  printf '{"version":1,"reservations":[{"token":"a","workflow":"ARB-fix","parent":null,"parent_token":null,"parent_run":null,"run":"%s","written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1},{"token":"b","workflow":"ARB-fix","parent":null,"parent_token":null,"parent_run":null,"run":"%s","written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1}],"spent":[]}' "$C" "$C" > "$REC"
+  inst "$C" ARB-fix completed 2099-01-01T00:00:00Z
+  cp "$REC" "$T/before"
+  adm --sweep
+  [ "$status" -eq 1 ]
+  cmp "$REC" "$T/before"
+}
+
+@test "a calendar check that fails while printing true stamps nothing" {
+  REALJQ="$(readlink -f "$T/bin/jq")"
+  printf '%s' '$n | (try (fromdateiso8601 | todate) catch "") == $n' > "$T/badprog"
+  printf '#!/bin/sh\nfor a; do [ "$a" = "$(cat "%s/badprog")" ] && { echo true; exit 3; }; done\nexec %s "$@"\n' "$T" "$REALJQ" > "$T/stubs/jq"
+  chmod +x "$T/stubs/jq"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$status" -eq 1 ]
+  [ ! -e "$REC" ]
+}
+
+@test "a release decision that fails or is unknown releases nothing and is counted" {
+  reserve_slice ep/s1/a1
+  C=22222222-2222-4222-8222-222222222222
+  children "$P" "$C"; vars "$C" ep/s1/a1
+  inst "$C" ARB-slice completed 2099-01-01T00:00:01Z
+  echo '[]' > "$T/srv/_instances_parent_${C}_limit_500_includeDismissed_true.json"
+  REALJQ="$(readlink -f "$T/bin/jq")"
+  for fault in 'echo release:completed; exit 3' 'echo release:bogus; exit 0' 'echo hold:bogus; exit 0'; do
+    printf '#!/bin/sh\nfor a; do case "$a" in *"release:"*) { %s; } ;; esac; done\nexec %s "$@"\n' "$fault" "$REALJQ" > "$T/stubs/jq"
+    chmod +x "$T/stubs/jq"
+    adm --sweep
+    rm "$T/stubs/jq"
+    [ "$status" -eq 0 ]
+    [ "$(j '.released | length')" = 0 ]
+    [ "$(j '.held | map(select(.token == "ep/s1/a1")) | .[0].reason')" = read_error ]
+    [ "$(j .errors)" = 1 ]
+  done
+  adm --sweep
+  [ "$(j '.released[0] | [.token, .state] | join(" ")')" = "ep/s1/a1 completed" ]
 }
