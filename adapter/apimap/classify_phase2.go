@@ -5,17 +5,27 @@ import (
 	"net/http"
 
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/provider"
 )
 
-// classifyPhase2 holds sentinel rows for phase-2 routes. Classify consults it
-// first; every row agrees with existing REST behaviour. Later phase-2 tasks
-// add rows to this switch.
+// classifyPhase2 holds the phase-2 sentinel rows. Classify consults it first;
+// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 4.
 func classifyPhase2(err error) (Classification, bool) {
-	var lunaFailure *provider.LunaRouteFailure
+	var (
+		badRequest  = Classification{Status: http.StatusBadRequest, Code: "BAD_REQUEST"}
+		notFound    = Classification{Status: http.StatusNotFound, Code: "NOT_FOUND"}
+		conflict    = Classification{Status: http.StatusConflict, Code: "CONFLICT"}
+		unavailable = Classification{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE"}
+		lunaFailure *provider.LunaRouteFailure
+		lunaRefusal *provider.LunaRouteRefusal
+	)
 	switch {
+	// Phase 2 task 2: list windows.
 	case errors.Is(err, ErrInvalidWindow):
-		return Classification{Status: http.StatusBadRequest, Code: "BAD_REQUEST"}, true
+		return badRequest, true
+
+	// Phase 2 task 3: identity and connections.
 	case errors.As(err, &lunaFailure):
 		return Classification{Status: http.StatusBadGateway, Code: "UPSTREAM_ERROR"}, true
 	case errors.Is(err, identity.ErrUnauthenticated):
@@ -23,12 +33,12 @@ func classifyPhase2(err error) (Classification, bool) {
 	case errors.Is(err, identity.ErrForbidden):
 		return Classification{Status: http.StatusForbidden, Code: "FORBIDDEN"}, true
 	case errors.Is(err, provider.ErrConnectionNotFound):
-		return Classification{Status: http.StatusNotFound, Code: "NOT_FOUND"}, true
+		return notFound, true
 	case errors.Is(err, provider.ErrConnectionExists),
 		errors.Is(err, provider.ErrConnectionInUse),
 		errors.Is(err, provider.ErrConnectionChangedConcurrently),
 		errors.Is(err, provider.ErrLunaRouteStoredCredential):
-		return Classification{Status: http.StatusConflict, Code: "CONFLICT"}, true
+		return conflict, true
 	case errors.Is(err, provider.ErrAzureAPIVersionRequired),
 		errors.Is(err, provider.ErrBedrockCredentialsRequired),
 		errors.Is(err, provider.ErrBedrockInvalidRegion),
@@ -37,10 +47,35 @@ func classifyPhase2(err error) (Classification, bool) {
 		errors.Is(err, provider.ErrLunaRouteDestinationKeyRequired),
 		errors.Is(err, provider.ErrLunaRouteEndpoint),
 		errors.Is(err, provider.ErrInvalidBaseURL):
-		return Classification{Status: http.StatusBadRequest, Code: "BAD_REQUEST"}, true
+		return badRequest, true
 	case errors.Is(err, provider.ErrMasterKeyMissing),
 		errors.Is(err, provider.ErrSelectionPortsMissing):
-		return Classification{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE"}, true
+		return unavailable, true
+
+	// Phase 2 task 4: profiles and capabilities.
+	case errors.As(err, &lunaRefusal):
+		return badRequest, true
+	case errors.Is(err, provider.ErrProfileNotFound),
+		errors.Is(err, provider.ErrUnknownProfile):
+		return notFound, true
+	case errors.Is(err, provider.ErrProfileExists),
+		errors.Is(err, provider.ErrAdvanceConflict),
+		errors.Is(err, provider.ErrExecutionRevisionStale),
+		errors.Is(err, provider.ErrNoEligibleCandidate),
+		errors.Is(err, modelcatalog.ErrRefreshBusy):
+		return conflict, true
+	case errors.Is(err, provider.ErrAxisNotApplicable),
+		errors.Is(err, provider.ErrUnknownBackend),
+		errors.Is(err, provider.ErrInvalidSelection),
+		errors.Is(err, provider.ErrSpecificVersionUnavailable),
+		errors.Is(err, provider.ErrInvalidEffort),
+		errors.Is(err, provider.ErrInvalidContextWindow):
+		return badRequest, true
+	case errors.Is(err, provider.ErrExecutionRevisionUnavailable),
+		errors.Is(err, modelcatalog.ErrInventoryIncomplete),
+		errors.Is(err, provider.ErrProfileMutationUnavailable),
+		errors.Is(err, provider.ErrReadOnlyStore):
+		return unavailable, true
 	}
 	return Classification{}, false
 }
