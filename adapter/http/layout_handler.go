@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/layout"
@@ -89,7 +90,7 @@ func (h *LayoutHandler) RetryWorkflowLayout(w http.ResponseWriter, r *http.Reque
 		writeLayoutError(w, err, "workflow not found: "+name)
 		return
 	}
-	WriteJSON(w, http.StatusAccepted, ack)
+	WriteJSON(w, http.StatusAccepted, apimap.LayoutRetryAck(ack))
 }
 
 // GetInstanceLayout handles GET /instances/{id}/layout.
@@ -129,7 +130,7 @@ func (h *LayoutHandler) RetryInstanceLayout(w http.ResponseWriter, r *http.Reque
 		writeLayoutError(w, err, "instance not found: "+id.String())
 		return
 	}
-	WriteJSON(w, http.StatusAccepted, ack)
+	WriteJSON(w, http.StatusAccepted, apimap.LayoutRetryAck(ack))
 }
 
 // decodeLayoutRetry parses the retry body, writing a 400 and returning false

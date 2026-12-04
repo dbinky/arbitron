@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"nhooyr.io/websocket"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -330,7 +331,7 @@ func (h *StreamHandler) interactiveHistoryEvent(ctx context.Context, inst *insta
 	nodeID := *inst.CurrentNodeID
 
 	// A group wait is interactive only when its record is an open resolution.
-	interactive := isInteractiveNode(inst.WorkflowSnapshot, nodeID)
+	interactive := apimap.IsInteractiveNode(inst.WorkflowSnapshot, nodeID)
 	if !interactive && !isGroupNode(inst.WorkflowSnapshot, nodeID) {
 		return engine.Event{}, false
 	}
