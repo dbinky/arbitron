@@ -1699,3 +1699,56 @@ lost_then() {
   [ "$(sj .plans.merging.waits)" = 1 ]
   ! grep -q '^PUT' "$T/gh.log" || false
 }
+
+@test "a sent plans merge is settled from its PR without any listing call, even when listing fails" {
+  sent_plans
+  ghe GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100" "gh: Server Error (HTTP 502)"
+  ghrm GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100"
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  ghrm GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=all&per_page=100"
+  : > "$T/gh.log"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+  ! grep -q 'pulls?head=' "$T/gh.log" || false
+}
+
+@test "an unanswered plans send whose PR stays open but edited settles after six cycles, then is changed" {
+  sent_plans
+  jq '.head.sha = "5555555555555555555555555555555555555555"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  cyc
+  [ "$(j .reason)" = plans_pr_changed ]
+  [ "$(sj '.plans.merging // "none"')" = none ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a slice's sent merge with its PR missing, then shown merged, settles; a waiting retry is then stale" {
+  approved; cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "approved"}}' > "$ER/requests/r1.json"
+  ghrm GET "repos/o/r/pulls/81"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "r1")] | length')" = 0 ]
+  [ "$(sj '.slices.S01.merging.sent')" = true ]
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+  [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = stale ]
+}
+
+@test "a slice's sent merge settled foreign clears the intent and keeps the evidence; a retry then applies" {
+  approved; cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  cyc
+  pr 81 "$HEADF" arb/ep-s01-a1 merged 9999999999999999999999999999999999999999; anc 9999999999999999999999999999999999999999
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none"), .foreign.merge_commit, .foreign.answered] | map(tostring) | join(" ")')" = \
+    "blocked foreign_merge none 9999999999999999999999999999999999999999 $SMERGE" ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = applied ]
+}

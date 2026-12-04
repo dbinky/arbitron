@@ -356,19 +356,31 @@ done
 # fresh plans record).
 if [ "$(jq -r '.plans.blocker // ""' "$TMP/st.json")" = foreign_merge ]; then out stuck plans_foreign_merge; fi
 if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
-  ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
-  jq -e 'type == "array" and length < 100' "$TMP/plist.json" >/dev/null || unreachable "the plans PR list (shape)"
-  # A sent merge is resolved through the PR it was sent to, by number, before
-  # (and whatever) discovery finds.
+  # A sent merge is settled first, through the PR it was sent to (by number),
+  # with no discovery: merged goes on below; anything else (open, edited,
+  # closed, missing) is one observation toward settlement (MERGES).
   _n="$(jq -r 'if .plans.merging.sent == true then (.plans.merging.pr | tostring) else "" end' "$TMP/st.json")"
+  if [ -n "$_n" ]; then
+    _rc=0; pr_view "$_n" "$TMP/ppr.json" || _rc=$?
+    if [ "$_rc" -ne 0 ] || ! jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then
+      _rc=0; sent_wait .plans || _rc=$?
+      case "$_rc" in
+        0) out wait merge_reconcile ;;
+        2) out stuck plans_merge_unconfirmed ;;
+      esac
+      _n=""
+    fi
+  fi
   if [ -z "$_n" ]; then
+    ghr "$TMP/plist.json" "repos/$REPO/pulls?head=${REPO%%/*}:$PBR&state=all&per_page=100" || unreachable "the plans PR list"
+    jq -e 'type == "array" and length < 100' "$TMP/plist.json" >/dev/null || unreachable "the plans PR list (shape)"
     _n="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | if length == 1 then .[0].number else "" end' "$TMP/plist.json")"
     _cnt="$(jq -r --arg b "$PBR" '[.[] | select(.head.ref == $b)] | length' "$TMP/plist.json")"
     if [ "$_cnt" -gt 1 ]; then st '.plans.status = "changed"'; save; out stuck plans_pr_changed; fi
     # Not published yet: the publish stage comes first.
     [ -n "$_n" ] || out stuck plans_pr_missing
+    pr_view "$_n" "$TMP/ppr.json" || unreachable "the plans PR"
   fi
-  pr_view "$_n" "$TMP/ppr.json" || unreachable "the plans PR"
   # Merged as something other than the approved commit on the epic branch:
   # a foreign landing, recorded durably.
   if jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null && ! pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" merged; then
@@ -674,11 +686,38 @@ merge_pr() {
   unreachable "the merge of PR $3 (refused)"
 }
 
-# --- 2d. approved slices: their authorisation, and merges GitHub shows ------------
+# --- 2d. sent slice merges, settled from the PR they were sent to -----------------
+# Whatever the slice's status: merged (checked) settles it merged or foreign;
+# anything else (open, edited, closed, missing) is one observation toward
+# settlement (MERGES). A settled foreign merge keeps its evidence in
+# `.foreign`, outside the intent.
 for _s in $IDS; do
-  # Approved slices, and those blocked on a merge GitHub answered but has not
-  # shown: a later record of it still settles them.
-  [ "$(sf "$_s" '.status')" = approved ] || [ "$(sf "$_s" '.status + ":" + (.blocker // "")')" = blocked:merge_unconfirmed ] || continue
+  [ "$(sf "$_s" '.merging.sent // false')" = true ] || continue
+  _pr="$(sf "$_s" .merging.pr)"; _h="$(sf "$_s" .merging.head)"; _hb="arb/$(sf "$_s" '.launch.slug')"
+  _rc=0; pr_view "$_pr" "$TMP/spr.json" || _rc=$?
+  if [ "$_rc" -eq 0 ] && jq -e '.merged_at != null' "$TMP/spr.json" >/dev/null; then
+    _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
+    _cf="$(sf "$_s" '.merging.merged // ""')"
+    if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && { [ -z "$_cf" ] || [ "$_cf" = "$_mc" ]; } &&
+       on_branch "$_mc"; then
+      text_seen "$TMP/spr.json" ".slices[\"$_s\"]"
+      _own="$(sf "$_s" 'if .merging.merged != null then "false" else "null" end')"
+      set_slice "$_s" merged "" "| .merge_commit = \"$_mc\" | .merging = null | .owner_merge = $_own"
+    else
+      st --arg s "$_s" --arg m "$_mc" '.slices[$s].foreign = {merge_commit: $m, answered: .slices[$s].merging.merged}'
+      set_slice "$_s" blocked foreign_merge "| .merging = null"
+    fi
+    continue
+  fi
+  _rc=0; sent_wait ".slices[\"$_s\"]" || _rc=$?
+  [ "$_rc" -ne 2 ] || set_slice "$_s" blocked merge_unconfirmed
+done
+
+# --- 2e. approved slices: their authorisation, and merges GitHub shows ------------
+for _s in $IDS; do
+  [ "$(sf "$_s" '.status')" = approved ] || continue
+  # A sent merge is settled above, never here.
+  [ "$(sf "$_s" '.merging.sent // false')" != true ] || continue
   if [ "$(sf "$_s" '.head // ""')" = "" ]; then
     if receipt "$_s"; then
       set_slice "$_s" approved "" "| .head = \"$RHEAD\" | .pr = $RPR | .authorised_at = \"$NOW\""
@@ -768,14 +807,8 @@ if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME
 # --- 3. one mutation ------------------------------------------------------------------
 # The plans PR first, until merged.
 if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
-  # A sent merge GitHub does not show yet: never sent again (MERGES).
-  if jq -e '.plans.merging.sent == true' "$TMP/st.json" >/dev/null; then
-    _rc=0; sent_wait .plans || _rc=$?
-    case "$_rc" in
-      0) out wait merge_reconcile ;;
-      2) out stuck plans_merge_unconfirmed ;;
-    esac
-  fi
+  # A sent merge is never sent again (MERGES); reconciliation settles it.
+  if jq -e '.plans.merging.sent == true' "$TMP/st.json" >/dev/null; then out wait merge_reconcile; fi
   checks "$TMP/ppr.json" "$PCOMMIT" "$(jq -r .plans.authorised_at "$TMP/st.json")"
   case "$CHK" in
     wait) out wait plans_checks ;;
@@ -800,15 +833,9 @@ fi
 # Otherwise one eligible approved slice.
 for _s in $IDS; do
   [ "$(sf "$_s" '.status')" = approved ] || continue
-  # A sent merge GitHub does not show yet: never sent again (MERGES), and
-  # it does not hold up other slices' merges or starts.
-  if [ "$(sf "$_s" '.merging.sent // false')" = true ]; then
-    _rc=0; sent_wait ".slices[\"$_s\"]" || _rc=$?
-    case "$_rc" in
-      0) continue ;;
-      2) set_slice "$_s" blocked merge_unconfirmed; continue ;;
-    esac
-  fi
+  # A sent merge is never sent again (MERGES), and it does not hold up
+  # other slices' merges or starts.
+  [ "$(sf "$_s" '.merging.sent // false')" != true ] || continue
   _pr="$(sf "$_s" .pr)"; _h="$(sf "$_s" .head)"; _hb="arb/$(sf "$_s" '.launch.slug')"
   pr_view "$_pr" "$TMP/spr.json" || unreachable "slice $_s PR"
   checks "$TMP/spr.json" "$_h" "$(sf "$_s" .authorised_at)"
