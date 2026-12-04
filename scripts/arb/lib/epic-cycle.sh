@@ -72,8 +72,10 @@ out() {
       *) _OUTING=1; st '.unreachable = 0'; save ;;
     esac
   fi
-  # Nothing is started while the flag is set, whatever was saved first.
+  # Nothing is started while the flag is set, whatever was saved first; a
+  # maintenance result shows only what is committed.
   if [ "$1" = start ] && [ -e "$MAINT" ]; then set -- wait maintenance; fi
+  if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
      slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)}))}
@@ -141,6 +143,8 @@ save() {
   [ ! -e "$MAINT" ] || out wait maintenance
   STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
   cp "$TMP/st.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
+  # The flag may have appeared while the stage was written: nothing replaced.
+  if [ -e "$MAINT" ]; then rm -f "$STAGE"; STAGE=""; out wait maintenance; fi
   mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
   STAGE=""
   sync "$ER" || fail "state.json was replaced but is not known durable"
@@ -267,8 +271,10 @@ while [ "$_k" -lt "$GEN" ]; do
     [ ! -e "$MAINT" ] || out wait maintenance
     # Closing is idempotent: a lost answer is simply retried next cycle. Any
     # attempt is the cycle's one mutation.
+    # A refused or unanswered close counts as a read error (bounded: stuck
+    # unreachable after 6).
     (cd "$TMP" && gh api -X PATCH "repos/$REPO/pulls/$_old" -f state=closed) >/dev/null 2>&1 ||
-      echo "epic-dispatch: could not close the generation $_k plans PR #$_old; retried next cycle" >&2
+      unreachable "closing the generation $_k plans PR #$_old"
     out wait superseded_plans_closed
   fi
   _k=$((_k + 1))
@@ -371,7 +377,9 @@ done
 
 # --- 2d. requests (after the children are reconciled) ------------------------------------------------------------------
 # requests/<id>.json, written by the orchestrator: {action: retry, slice,
-# expect: {attempt, status}} or {action: adopt, slice, child, expect}. An id
+# expect: {attempt, status}} or {action: adopt, slice, child, expect}; adopt
+# re-reads the engine-failed child the orchestrator retried itself, so its
+# child must be the slice's recorded one. An id
 # already in consumed is never applied again; a request whose expect no longer
 # matches is consumed as stale; replan is left for the run's route step. A
 # retried contract slice goes back to `contract`, never to ordinary work.
@@ -398,7 +406,7 @@ if [ -d "$ER/requests" ]; then
       elif .action == "adopt" and ((.child | type) != "string" or (.child | test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z") | not)) then "invalid"
       elif ($st[0].slices[.slice] | .attempt != $r.expect.attempt or .status != $r.expect.status) then "stale"
       elif .action == "retry" and (.expect.status | IN("failed", "blocked", "ci_failed", "needs_sync", "launching") | not) then "invalid"
-      elif .action == "adopt" and (.expect.status | IN("failed", "launching") | not) then "invalid"
+      elif .action == "adopt" and (.expect.status != "failed" or .child != $st[0].slices[.slice].child) then "invalid"
       else "apply" end' "$TMP/req.json")" || fail "cannot read request $_id"
     if [ "$_v" != apply ]; then st --arg i "$_id" --arg r "$_v" '.consumed += [{id: $i, result: $r}]'; continue; fi
     _sl="$(jq -r .slice "$TMP/req.json")"
@@ -554,7 +562,10 @@ merge_pr() {
   # The intent, then (after a maintenance check) its `sent` mark: an intent
   # never sent is no proof the dispatcher merged.
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
-  st --arg h "$4" --arg n "$NOW" --argjson p "$3" "$_m = {at: \$n, head: \$h, pr: \$p, sent: false}"
+  # A send that may have landed (same PR and head, sent) stays marked sent
+  # until GitHub's record resolves it.
+  st --arg h "$4" --arg n "$NOW" --argjson p "$3" "$_m = (if ($_m.head == \$h and $_m.pr == \$p and $_m.sent == true)
+                                                          then $_m else {at: \$n, head: \$h, pr: \$p, sent: false} end)"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
@@ -571,6 +582,19 @@ merge_pr() {
     pr_view "$3" "$TMP/done.json" || unreachable "PR $3 after its merge"
     if pr_is "$TMP/done.json" "$4" "$5" merged && [ "$(jq -r .merge_commit_sha "$TMP/done.json")" = "$MERGED" ] &&
        on_branch "$MERGED"; then
+      # Detected, not prevented (see RESIDUAL): text edited after the last
+      # read is recorded; a plans merge must have changed only the slice
+      # directory against the tip it landed on.
+      [ "$(pr_text "$TMP/done.json")" = "$CHK_TEXT" ] || st "${_m%.merging}.text_changed = true"
+      if [ "$1" = plans ]; then
+        ghr "$TMP/mc.json" "repos/$REPO/git/commits/$MERGED" || unreachable "the plans merge commit"
+        _p0="$(jq -r '.parents[0].sha // ""' "$TMP/mc.json")"
+        isv "$_p0" "$SHA_ERE" || unreachable "the plans merge commit's parent"
+        ghr "$TMP/md.json" "repos/$REPO/compare/$_p0...$MERGED" || unreachable "the plans merge diff"
+        jq -e --arg d "docs/slices/$EPIC/" '(.files | type) == "array" and (.files | length) < 300
+              and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/md.json" >/dev/null 2>&1 ||
+          { st '.plans.status = "changed"'"| .plans.merge_commit = \"$MERGED\" | $_m = null"; save; out stuck plans_foreign_merge; }
+      fi
       return 0
     fi
     if [ "$1" = plans ]; then st '.plans.status = "changed"'"| $_m = null"; save; out stuck plans_foreign_merge; fi
@@ -670,19 +694,22 @@ done
 # when the tree entry is a regular file (never a symlink or submodule). 1
 # when it is not one.
 plan_blob() {
-  ghr "$TMP/tc.json" "repos/$REPO/git/commits/$TIP" || return 1
+  # Objects the tip references must be readable: a miss is a read error. Only
+  # a tree that lacks the path (or holds no regular file there) is a changed
+  # plan.
+  ghr "$TMP/tc.json" "repos/$REPO/git/commits/$TIP" || unreachable "the tip commit"
   _tree="$(jq -r '.tree.sha // ""' "$TMP/tc.json")"
   isv "$_tree" "$SHA_ERE" || unreachable "the tip's tree"
   _rest="$1"
   while :; do
     _comp="${_rest%%/*}"
-    ghr "$TMP/tt.json" "repos/$REPO/git/trees/$_tree" || return 1
+    ghr "$TMP/tt.json" "repos/$REPO/git/trees/$_tree" || unreachable "a tree of the tip"
     jq -e '.truncated == false and (.tree | type) == "array"' "$TMP/tt.json" >/dev/null 2>&1 || unreachable "a tree"
     if [ "$_comp" = "$_rest" ]; then
       _sha="$(jq -r --arg c "$_comp" '[.tree[] | select(.path == $c and .type == "blob" and (.mode == "100644" or .mode == "100755"))]
                 | if length == 1 then .[0].sha else "" end' "$TMP/tt.json")"
       isv "$_sha" "$SHA_ERE" || return 1
-      ghr "$TMP/blob.json" "repos/$REPO/git/blobs/$_sha" || return 1
+      ghr "$TMP/blob.json" "repos/$REPO/git/blobs/$_sha" || unreachable "the plan blob"
       jq -e '.encoding == "base64" and (.content | type) == "string"' "$TMP/blob.json" >/dev/null 2>&1 || unreachable "a blob"
       jq -r .content "$TMP/blob.json" | tr -d '\n' | base64 -d > "$TMP/planbytes" 2>/dev/null || unreachable "a blob (encoding)"
       return 0
@@ -730,7 +757,12 @@ reserve_and_start() {
     --token "$_tok" --parent "$SELF" --with-review --limit "$MAXF" > "$TMP/adm.json" 2> "$TMP/adm.err" || _rc=$?
   case "$_rc" in
     0) ;;
-    2) cat "$TMP/adm.err" >&2; fail "admission refused the reservation as bad input" ;;
+    # A conflict with what the record holds for this token (held for another
+    # parent, spent, partly released): the orchestrator decides; a retry
+    # moves to the next attempt and token.
+    2) cat "$TMP/adm.err" >&2
+       grep -q 'is already used' "$TMP/adm.err" || fail "admission refused the reservation as bad input"
+       set_slice "$1" blocked reservation_conflict; return 0 ;;
     *) cat "$TMP/adm.err" >&2; unreachable "the admission record" ;;
   esac
   if jq -e '.already == true' "$TMP/adm.json" >/dev/null 2>&1; then
@@ -759,6 +791,10 @@ reserve_and_start() {
 # then the first ready slice. Contract slices are never started here, and
 # while one is unmerged nothing starts.
 CAPACITY=false
+# A fresh tip for the start: the plan bytes and ancestry checked are those of
+# the branch now, not of the cycle's first read.
+[ "$TIP_READS" -lt 8 ] || unreachable "the epic branch tip keeps moving"
+TIP_READS=$((TIP_READS + 1)); read_tip
 CONTRACT_OPEN="$(jq -r --slurpfile st "$TMP/st.json" '[.slices[] | select(.contract == true)
                    | select($st[0].slices[.id].status != "merged")] | length' "$TMP/g.json")"
 if [ "$CONTRACT_OPEN" -eq 0 ] && [ -n "$RESUME" ]; then
