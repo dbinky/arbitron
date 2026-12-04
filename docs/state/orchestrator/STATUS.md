@@ -1,6 +1,6 @@
 # ARB orchestrator status
 
-Updated 2026-12-03. Overwritten on every bookkeeping pass.
+Updated 2026-12-04. Overwritten on every bookkeeping pass.
 
 ## Epics
 
@@ -18,7 +18,7 @@ Updated 2026-12-03. Overwritten on every bookkeeping pass.
 | `@lib/arb` | Merged (#22, #32, #35, #40, #48); installed on prod (private library) |
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
-| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested (ARB-slice smoke: approved end to end, scratch PR #50); ARB-epic, ARB-sync, ARB-contract, ARB-canary and ARB-workflow not started |
+| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested (ARB-slice smoke: approved end to end, scratch PR #50). ARB-epic: design note (#52); scripts merged: start check (#55), plan check (#56), approval record (#57), plans publish (#58), trusted engine reads (#59); admission record in review as #60; dispatcher cycle mode and the workflow itself next. ARB-sync, ARB-contract, ARB-canary and ARB-workflow not started |
 | Server maintenance hold, `promote-prod.sh`, dev dry run | Not started |
 
 ## In flight
@@ -37,6 +37,6 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 
 ## Next 3 actions
 
-1. Build and smoke-test ARB-epic, which drives ARB-slice per slice.
+1. Merge the admission record (#60); build `epic-dispatch.sh`'s cycle mode and the ARB-epic workflow; smoke-test it with two slices.
 2. Build and smoke-test ARB-sync, ARB-contract, ARB-canary and ARB-workflow.
 3. Write `promote-prod.sh` with bats tests and dry-run it against dev.
