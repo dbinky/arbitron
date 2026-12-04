@@ -1483,3 +1483,73 @@ S
   [[ "$stderr" == *"cannot restore the committed state"* ]]
   cmp "$T/before.json" "$ER/state.json"
 }
+
+@test "a retry stopped after its first save adds no text to the sent ones" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/sync" <<S
+#!/bin/sh
+echo x >> "$T/syncs"; [ "\$(wc -l < "$T/syncs")" -lt 2 ] || : > "$HOME/.arbitron/maintenance"
+S
+  chmod +x "$T/stubs/sync"
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(sj '.plans.merging.texts | join(",")')" = 1111111111111111111111111111111111111111111111111111111111111111 ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a confirmed retry whose merged text matches only an earlier send's is flagged" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  # The earlier send's text is what the PR shows after the merge.
+  old="$(jq -c '.title = "older"' "$T/gh/GET_repos_o_r_pulls_70.json")"
+  oth="$(printf '%s' "$old" | jq -j '.title' | sha256sum | cut -d' ' -f1)"
+  obh="$(printf '%s' "$old" | jq -j '.body // ""' | sha256sum | cut -d' ' -f1)"
+  otx="$(printf '%s\n%s\n' "$oth" "$obh" | sha256sum | cut -d' ' -f1)"
+  jq --arg h "$PCOMMIT" --arg o "$otx" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: [$o]}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  merge_ok 70 "$PMERGE"
+  cat >> "$T/gh/PUT_repos_o_r_pulls_70_merge.after" <<S
+jq '.title = "older"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/pt" && mv "$T/pt" "$T/gh/GET_repos_o_r_pulls_70.json"
+S
+  cyc
+  [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
+}
+
+@test "a successful merge answer with the PR record still open waits; the next cycle reconciles it" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
+  cyc
+  [ "$(j .reason)" = merge_reconcile ]
+  [ "$(sj '.plans | [.status, .merging.merged, (.blocker // "none")] | join(" ")')" = "open $PMERGE none" ]
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .merge_commit] | join(" ")')" = "merged $PMERGE" ]
+}
+
+@test "a refused retry keeps the earlier sent intent" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Method Not Allowed (HTTP 405)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.merging | [.sent, .at, (.texts | join(","))] | map(tostring) | join(" ")')" = \
+    "true 2026-12-04T09:00:00Z 1111111111111111111111111111111111111111111111111111111111111111" ]
+}
+
+@test "an epic branch with a URL-significant character is read by its encoded name" {
+  EBR='epic/a#b'
+  for f in "$ER/state.json" "$ER/plans/g1.json"; do
+    jq --arg b "$EBR" 'if has("epic_branch") then .epic_branch = $b else . end' "$f" > "$T/x" && mv "$T/x" "$f"
+  done
+  ghj GET "repos/o/r/git/ref/heads/epic/a%23b" "$(jq -nc --arg s "$TIP" '{object: {type: "commit", sha: $s}}')"
+  plans_pr
+  cyc
+  grep -q '^GET repos/o/r/git/ref/heads/epic/a%23b$' "$T/gh.log"
+  [ "$status" -eq 0 ]
+}

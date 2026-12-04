@@ -199,8 +199,11 @@ isv() { printf '%s' "$1" | grep -qxE "$2"; }
 
 # read_tip: the epic branch tip. The branch is protected (no force push), so
 # a later read only moves forward: an ancestor of an earlier tip stays one.
+# The branch as a URL path: each segment percent-encoded (the name itself is
+# kept for identity checks and refspecs).
+EBR_PATH="$(jq -rn --arg b "$EBR" '$b | split("/") | map(@uri) | join("/")')" || fail "cannot encode the epic branch"
 read_tip() {
-  _rc=0; ghr "$TMP/tip.json" "repos/$REPO/git/ref/heads/$EBR" || _rc=$?
+  _rc=0; ghr "$TMP/tip.json" "repos/$REPO/git/ref/heads/$EBR_PATH" || _rc=$?
   [ "$_rc" -eq 0 ] || fail "the epic branch $EBR does not exist"
   TIP="$(jq -r 'if .object.type == "commit" then .object.sha else "" end' "$TMP/tip.json")"
   isv "$TIP" "$SHA_ERE" || unreachable "the epic branch tip"
@@ -622,12 +625,15 @@ merge_pr() {
   # never sent is no proof the dispatcher merged.
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
   # A send that may have landed (same PR and head, sent) stays marked sent
-  # until GitHub's record resolves it.
+  # until GitHub's record resolves it. `texts` holds the authorised text of
+  # every send that reached the send point; this attempt's text is `pending`
+  # until it does.
+  _prior="$(jq -c "$_m // null" "$TMP/st.json")"
   st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = (if ($_m.head == \$h and $_m.pr == \$p and $_m.sent == true)
-                                                          then ($_m | .texts = ((.texts // []) + [\$t] | unique)) else {at: \$n, head: \$h, pr: \$p, sent: false, texts: [\$t]} end)"
+                                                          then ($_m | .pending = \$t) else {at: \$n, head: \$h, pr: \$p, sent: false, texts: [], pending: \$t} end)"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
-  st "$_m.sent = true"
+  st "$_m |= (.sent = true | .texts = ((.texts // []) + [.pending] | unique) | del(.pending))"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   # The merge commit's text is fixed here, never GitHub's default from the
@@ -637,14 +643,20 @@ merge_pr() {
      jq -e '.merged == true and (.sha | type) == "string"' "$TMP/m.json" >/dev/null 2>&1; then
     MERGED="$(jq -r .sha "$TMP/m.json")"
     isv "$MERGED" "$SHA_ERE" || unreachable "the merge answer"
-    # Merged where? GitHub's record, and the epic branch, decide.
+    # Merged where? GitHub's record, and the epic branch, decide. A record
+    # that does not show the merge yet is inconclusive: the answer is kept
+    # and the next cycle reconciles.
     pr_view "$3" "$TMP/done.json" || unreachable "PR $3 after its merge"
+    if jq -e '.merged_at == null' "$TMP/done.json" >/dev/null; then
+      st --arg x "$MERGED" "$_m.merged = \$x"; save; out wait merge_reconcile
+    fi
     if pr_is "$TMP/done.json" "$4" "$5" merged && [ "$(jq -r .merge_commit_sha "$TMP/done.json")" = "$MERGED" ] &&
        on_branch "$MERGED"; then
       # Detected, not prevented (see RESIDUAL): text edited after the last
       # read is recorded; a plans merge must have changed only the slice
       # directory against the tip it landed on.
-      text_seen "$TMP/done.json" "${_m%.merging}"
+      # This send's own authorised text, not any earlier send's.
+      [ "$(pr_text "$TMP/done.json")" = "$CHK_TEXT" ] || st "${_m%.merging}.text_changed = true"
       if [ "$1" = plans ]; then plans_scoped "$MERGED" || foreign_plans "$MERGED"; fi
       return 0
     fi
@@ -665,9 +677,14 @@ merge_pr() {
     set_slice "$2" needs_sync behind "| .merging = null"; return 1
   fi
   if grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err"; then
-    # A definite refusal of an unchanged PR: nothing was merged, the intent
-    # goes, and the refusal counts as a read error.
-    st "$_m = null"
+    # A definite refusal of an unchanged, still open PR: this send merged
+    # nothing. An earlier send's intent is restored as it was; otherwise the
+    # intent goes. The refusal counts as a read error.
+    if printf '%s' "$_prior" | jq -e --arg h "$4" --argjson p "$3" '.head == $h and .pr == $p and .sent == true' >/dev/null 2>&1; then
+      st --argjson o "$_prior" "$_m = \$o"
+    else
+      st "$_m = null"
+    fi
     save
   fi
   unreachable "the merge of PR $3"
