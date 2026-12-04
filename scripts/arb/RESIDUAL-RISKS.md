@@ -87,6 +87,31 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     nothing is approved. Plans are written by the designer or the owner, not by
     a doer, and a doer's later edits to the plan are judged by `plan-progress.sh`
     against the approved copy.
+    The parser's other known gaps:
+    - a tab inside a value truncates it;
+    - a repeated key overwrites the earlier one;
+    - a list-valued slice id is read as its first item;
+    - an entry point produced by any sibling plan in `plans_dir` is accepted,
+      declared dependency or not;
+    - a task or a root-test mention inside a fenced code block (or an HTML
+      comment) counts, and a heading line inside a fence ends a task;
+    - an entry point or consumed name with an empty qualifier (`.Name`) is
+      read as `Name`;
+    - an uppercase `[X]` counts as a step, and a marker longer than four
+      characters is not seen at all;
+    - a scope entry `risk.sh` cannot read (`.`, `..`) makes the check fail
+      rather than reject.
+
+    Under `ARB-epic`, where the plans come from the kickoff agent,
+    `epic-plans.sh` closes these before slice-check runs. `plan-strict.pl`
+    refuses any plan the parser would read lossily, and any plan that would
+    cost it unbounded work. It also refuses any task, step or heading inside
+    a fence, any HTML comment, any checkbox that is not exact, and any name
+    that is not `Identifier` or `pkg.Identifier`. `epic-plans.sh` bounds the
+    epic's total lookup work and gives each slice-check only the slice's own
+    dependencies as `plans_dir`. Outside `ARB-epic` (a single `ARB-slice`
+    plan, written by the designer or the owner) the gaps remain.
+    Hardening the parser itself is a slice-check change of its own.
 16. **A plan record is keyed by content within one run.** Two concurrent checks
     of the same bytes at two paths could both pass before either record is
     written. A run's nodes execute one at a time and no ARB workflow uses
