@@ -54,10 +54,20 @@ roots (build stage only), the memory, CPU and process limits, and the
 deadline.
 
 **The policy** is trusted, not an input: `<trusted root>/canary-policy.json`,
-installed from `main`. For each caller it lists two things: the required
-scenarios, and any authorized skip with its reason. Until open question 2 is
-answered, `restart` is an authorized skip, with the reason "the orphan
-defect (decision 0003)".
+installed from `main`. Each run is bound to one policy revision, recorded
+in the evidence. For each caller the policy gives three things:
+- the scenarios to run, and therefore the runner's flags (`--supervisor`
+  only when `restart` is required, `--with-llm` only when `llm` is
+  required);
+- the expected result for every scenario;
+- each authorized skip and its reason.
+
+The installed policy follows the owner's answers to open questions 1 and 2.
+Until they are answered, it installs each question's "if no answer" default:
+- `restart`: not run, an authorized skip with the reason "the orphan
+  defect (decision 0003)";
+- `llm`: not run, an authorized skip with the reason "offline (open
+  question 1)".
 
 ## What is trusted
 
@@ -83,66 +93,97 @@ So a branch cannot change the canaries it is judged by.
    deadline and teardown cover this container too. A build failure ends the
    run `build_failed`.
 
-   The host extracts the candidate's `samples/` tree from the pinned commit
-   in the trusted repository (`git archive`), never from the build's
-   writable copy.
+   **Collection.** The build container is stopped before collection. The
+   host opens the binary's fixed path component by component without
+   following links, so it never resolves outside the scratch copy. It
+   requires a regular file within the size bound, copies it into a
+   host-owned directory, and then deletes the scratch copy.
+
+   **Samples.** The host extracts the candidate's `samples/` tree from the
+   pinned commit in the trusted repository (`git archive`), never from the
+   build's copy. Only regular files and directories are accepted, every
+   path must stay inside the tree, and the total size is bounded. A link
+   or any other entry type fails the run `bad_input`. Both handoffs stay
+   apart from the trusted tools and the evidence.
 3. **The run's network and identities.** Each run has its own internal
    network, with no gateway, no route to the host's services or other runs,
-   and no external egress. Three identities take part:
-   - **Server container** (candidate, unprivileged user C, all capabilities
-     dropped, no new privileges). It gets only the validated binary and
-     samples (read-only) and a fresh scratch home: its own database,
-     workspace root, master key and local auth mode, seeded from the
-     candidate `samples/` tree, with no CLI logins, no caches, no host home,
-     no credentials and no engine socket. The server listens on the
-     private network address, which is the runner's base URL. Its own
-     scripts call back through a server-local loopback URL, which the
-     runner passes as `--callback-url`.
-   - **Supervisor** (trusted, from the pinned tree, user S). It runs in the
-     server container's process namespace as a separate container, so it
-     shares no file system with the server. It holds only the capability to
-     signal user C's processes and to read their process table entries. It
-     starts the server and checks that a server process owns the tested
-     listening socket, by the socket's inode in that process's descriptors.
-     On a restart request it kills and reaps the server process only,
-     leaving its child scripts alive (the server-only crash the scenario
-     tests). It then starts a new server on the same address, database and
-     callback URL, and checks the listener owner again. It writes one
-     attestation per restart, with the old and new process ids and the
-     listener evidence before and after, to a control socket in a
-     directory only user S can open. That directory is shared with the
-     runner container and never mounted into the server container, so the
-     candidate can neither forge an attestation nor stop the supervisor.
-   - **Runner container** (trusted, the pinned runner, user S, its own
-     process and file namespaces). It reaches the server only through its
-     API on the private network, and the supervisor only through the
-     control socket. Its results go to a host directory no candidate
-     container mounts.
+   and no external egress. Two containers take part:
+   - **The server container** holds the candidate under a trusted
+     supervisor:
+     - **The supervisor** is a trusted binary from the pinned tree (mounted
+       read-only). It is the container's first process, running as user S,
+       and it reaps orphans, so it lives across any server kill. It keeps
+       only the capabilities it needs:
+       - switching to user C;
+       - signalling C's processes;
+       - reading C's descriptors, to verify which process owns a socket.
+     - **The server** runs as user C. The supervisor starts every server
+       generation through `setpriv` as C, with an empty capability set and
+       no new privileges, in the container's own mount, network and
+       resource limits. The server never runs as S.
+     - **Listening.** The server listens on the container's wildcard
+       address, which the network restrictions above make safe. The runner
+       uses the private-network address as its base URL. The server's own
+       scripts use the loopback callback URL. Both must answer after a
+       restart too.
+     - **Restart.** On a restart request, the supervisor first checks,
+       from inside the server's network namespace, that the current server
+       process owns the listening socket (the socket's inode in that
+       process's descriptors). It then kills that process only and reaps
+       it. Its child scripts are reparented to the supervisor and left
+       running: the server-only crash the scenario tests. It starts the
+       next generation on the same address, database and callback URL, and
+       checks the listener owner again.
+     - **Attestation.** It writes one attestation per restart, with the old
+       and new process ids and the listener evidence, to a control socket
+       in a directory owned by S with mode 0700. User C cannot open that
+       directory, and the supervisor's files are read-only, so the
+       candidate can neither forge an attestation nor stop the supervisor.
+     - **Scratch home.** The validated binary and samples are mounted
+       read-only. The scratch home is fresh: its own database, workspace
+       root, master key and local auth mode, seeded from the candidate
+       `samples/`, with no CLI logins. There are no caches, no host home,
+       no credentials and no engine socket.
+   - **The runner container** is trusted. It runs the pinned runner as user
+     S, in its own process and file namespaces. It reaches the server only
+     through the API on the private network, and the supervisor only
+     through the control directory, shared from a host volume that is
+     mounted into the server container only at the supervisor's 0700 path.
+     Its results go to a host directory no candidate process can reach.
 
    The runner's restart scenario needs one change: `--supervisor <socket>`.
    It is an explicit opt-in that only a dedicated scratch server may use.
    It replaces the loopback-URL guard and the runner's own `ss` and
    `kill -0` checks with the supervisor's attestations. The runtime image
-   provides the tools the supervisor uses (`ss`, `procps`).
-4. **Validate** (`ARB-workflow` only, before any canary scenario, as the
-   parent design orders it). A trusted script computes the set to validate
-   from the candidate diff:
-   - every changed bundled workflow;
-   - for each changed or deleted shared-library path, every bundled
-     workflow that references it.
+   provides the supervisor's tools (`setpriv`, `ss`, `procps`).
+4. **Validate** (`ARB-workflow` only). The parent design's order is
+   validation, then the scripts gate, then the canary, all for the pinned
+   commit the PR will carry, and this run does all three in that order. A
+   trusted script computes the set to validate from the diff between the
+   merge-base of the commit with `main` and the commit:
+   - every changed or added bundled workflow;
+   - every bundled workflow that reaches a changed or deleted
+     shared-library path, directly or through transitive includes and
+     `@lib` references;
+   - for a deleted workflow, nothing to validate. Instead, the check is
+     that no remaining bundled workflow names it as a spawn target or
+     includes from it.
 
    The scratch server was seeded fresh from the candidate `samples/` tree,
    so its effective library is exactly the candidate's, deletions included.
    `workflow_validate` must report every workflow in the set valid. The
-   complete result is recorded, including an empty set. A missing result
-   is a failure. The scripts gate (`gates.sh`) has already run on the
-   candidate in `ARB-workflow` before this run starts.
-5. **Canary.** The runner runs the trusted set against the server, with the
-   restart scenario driven through the supervisor.
+   complete result is recorded, including an empty set; a missing result
+   is a failure.
+4a. **Scripts gate** (`ARB-workflow` only). `gates.sh` runs on the same
+   pinned commit, in gate containers, before any canary scenario.
+5. **Canary.** The runner runs the scenarios the policy selects, with the
+   flags the policy selects. The restart scenario, when required, is driven
+   through the supervisor.
 6. **Report** (host script). The host checks the report against the
    caller's policy:
    - exactly the expected scenario names, each with a valid status;
    - every required scenario passed;
+   - every scenario has the result the policy expects;
    - a skip is accepted only where the policy authorizes it, and its reason
      is recorded;
    - the summary's `pass` agrees with the runner's exit status.
