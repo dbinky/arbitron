@@ -2,9 +2,19 @@
 # epic-dispatch.sh: ARB-epic's dispatcher, the only writer of an epic's
 # state.json (docs/designs/2026-12-03-arb-epic.md, "State").
 #
+#   epic-dispatch.sh --critic-pack --init-key <key> --epic <slug> --check-key <key>
 #   epic-dispatch.sh --approve --init-key <key> --epic <slug> \
 #                    --generation-key <key> --check-key <key> \
 #                    --verdict-key <key> --judge-family <f>
+#
+# --critic-pack (before Stage 3): the critic's input. The plans exactly as
+# the plan check read them: each plan's blob is read from the run's trusted
+# repo (replacement objects off; a checkout's refs/replace, grafts and
+# alternates are never consulted there), checked against the record's blob
+# id and SHA-256 and against <commit>:<file>, and printed as
+# {commit, plans: [{id, file, plan_sha256, text}]}. The critic's prompt embeds
+# this output; it never reads plans from the checkout, where the same commit
+# id could show other bytes. Over 512 KiB is a failure (exit 1). Read-only.
 #
 # --approve (Stage 3): records the critic's approval of a commit the plan
 # check passed, as the epic's open plans generation g<n>:
@@ -36,9 +46,12 @@
 #
 # REPLAN CARRY-OVER. Consumed request ids are kept. A slice merged under an
 # earlier generation keeps its entry when the new plans list it again, and
-# moves to `retired` when they do not, so no merge is ever forgotten. The
-# attempt high-water mark of every slice id ever seen is kept in `attempts`,
-# and a slice's entry starts at that mark, so an attempt slug is never reused.
+# moves to `retired` when they do not; a retired id the plans list again gets
+# its merged entry back (and leaves `retired`), so no merge is ever forgotten
+# or redone. `attempts` keeps the attempt high-water mark of every attempt
+# prefix ever used (the plan check's normalised "<epic>-<id>-a", so S01 and
+# s01 share one), and a slice's entry starts at its prefix's mark, so an
+# attempt slug is never reused.
 #
 # TRUSTED (trust.sh): the arguments; the init output at --init-key; the
 # outputs of script nodes and of judge-verdict.sh at the keys the arguments
@@ -53,10 +66,15 @@
 #
 # LOCK: flock on <trusted root>/epics/<epic>/state.lock, taken before any
 # write, waiting ARB_STATE_LOCK_WAIT seconds (default 30); a lock still held
-# is epic_busy (exit 1).
+# is epic_busy (exit 1). Every writer of the epic's trusted repo holds it, so
+# a git lockfile found there under the lock was left by a hard stop and is
+# removed; the repo is created in a staging directory and renamed into place,
+# so a stop during creation leaves only a staging directory, removed too.
 # MAINTENANCE: while ~/.arbitron/maintenance exists nothing is written
 # (exit 3, routed to a timer and back). It is checked before the lock, after
-# the lock wait, and before each of the three writes.
+# the lock wait, and immediately before each publishing step (the pin's ref
+# update, the approval file's rename, state.json's rename), after its
+# staging is complete. A stop there leaves only uncommitted leftovers.
 #
 # stdout: {approved: true, adopted, generation, commit, approval}.
 # Exit 0 approved; 2 bad input (nothing printed); 3 deferred for
@@ -77,6 +95,7 @@ once() { [ -z "$1" ] || die "$2 given twice"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --approve) once "$MODE" "$1"; MODE=approve ;;
+    --critic-pack) once "$MODE" "$1"; MODE=pack ;;
     --init-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_IK" "$1"; INIT_KEY="$2"; HAVE_IK=1; shift ;;
     --epic) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_E" "$1"; EPIC="$2"; HAVE_E=1; shift ;;
     --generation-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_G" "$1"; GEN_KEY="$2"; HAVE_G=1; shift ;;
@@ -87,15 +106,19 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ "$MODE" = approve ] || die "a mode is required: --approve"
+[ -n "$MODE" ] || die "a mode is required: --approve or --critic-pack"
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 [ -n "$HAVE_E" ] || die "--epic not given"
-[ -n "$GEN_KEY" ] || die "--generation-key not given"
 [ -n "$CHECK_KEY" ] || die "--check-key not given"
-[ -n "$VERDICT_KEY" ] || die "--verdict-key not given"
-[ -n "$HAVE_F" ] || die "--judge-family not given"
 case "$EPIC" in ''|*[!a-z0-9-]*) die "--epic must be [a-z0-9-]{1,30}" ;; esac
 [ "${#EPIC}" -le 30 ] || die "--epic must be [a-z0-9-]{1,30}"
+if [ "$MODE" = pack ]; then
+  [ -z "$HAVE_G$HAVE_V$HAVE_F" ] || die "--critic-pack takes only --init-key, --epic and --check-key"
+  GEN_KEY=x VERDICT_KEY=x FAMILY=x
+fi
+[ -n "$GEN_KEY" ] || die "--generation-key not given"
+[ -n "$VERDICT_KEY" ] || die "--verdict-key not given"
+[ -n "$HAVE_F$FAMILY" ] || die "--judge-family not given"
 case "$FAMILY" in ''|*[!a-z0-9-]*) die "--judge-family must be [a-z0-9-]{1,30}" ;; esac
 [ "${#FAMILY}" -le 30 ] || die "--judge-family must be [a-z0-9-]{1,30}"
 for _k in "$INIT_KEY" "$GEN_KEY" "$CHECK_KEY" "$VERDICT_KEY"; do
@@ -107,7 +130,7 @@ printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/nul
   die "stdin is not exactly one JSON object"
 
 # The critic's verdict: judge-verdict.sh's output, exactly an approval.
-arb_getpath "$IN" "$VERDICT_KEY" | jq -e '.verdict == "approve" and .must_fix == []' >/dev/null 2>&1 ||
+[ "$MODE" = pack ] || arb_getpath "$IN" "$VERDICT_KEY" | jq -e '.verdict == "approve" and .must_fix == []' >/dev/null 2>&1 ||
   die "the verdict at $VERDICT_KEY is not an approval"
 
 MAINT="${HOME:-}/.arbitron/maintenance"
@@ -122,32 +145,68 @@ COMMIT="$(arb_getpath "$IN" "$CHECK_KEY" |
   jq -r 'if type == "object" and .verdict == "pass" and (.commit | type) == "string"
            and (.commit | test("^[0-9a-f]{40}$")) then .commit else "" end' 2>/dev/null)" || COMMIT=""
 [ -n "$COMMIT" ] || fail "the check at $CHECK_KEY did not pass"
-EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
-  jq -r 'if type == "number" and . >= 1 and . == floor and . < 1000000 then tostring else "" end' 2>/dev/null)" || EXPECT=""
-[ -n "$EXPECT" ] || fail "no generation at $GEN_KEY"
+ER="$TR/epics/$EPIC"
+TREPO="$TR/repos/$INIT_RUN"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
-ER="$TR/epics/$EPIC"
+# load_record: one private copy of the check record, validated, then used.
+load_record() {
+  cp "$ER/checks/$INIT_RUN/$COMMIT.json" "$TMP/rec.json" 2>/dev/null ||
+    fail "no plan-check record for $COMMIT in this run"
+  jq -e --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" \
+    '.verdict == "pass" and .epic == $e and .commit == $c and .run_id == $r and (.slices | type) == "array" and (.slices | length) > 0' \
+    "$TMP/rec.json" >/dev/null 2>&1 || fail "the plan-check record for $COMMIT is not a pass of this epic and run"
+  [ -d "$TREPO/.git" ] || fail "the run's trusted repo is missing"
+  GIT_NO_REPLACE_OBJECTS=1 tg cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
+    fail "the checked commit $COMMIT is not in the run's trusted repo"
+}
+
+if [ "$MODE" = pack ]; then
+  load_record
+  : > "$TMP/pack.jsonl"
+  jq -c '.slices[] | {id, file, plan_sha256, plan_hash}' "$TMP/rec.json" > "$TMP/rows.jsonl" || fail "cannot read the record"
+  while IFS= read -r _row; do
+    _file="$(printf '%s' "$_row" | jq -r .file)"
+    _blob="$(printf '%s' "$_row" | jq -r .plan_hash)"
+    _at="$(GIT_NO_REPLACE_OBJECTS=1 tg rev-parse --verify -q "$COMMIT:$_file" 2>/dev/null)" || _at=""
+    [ -n "$_at" ] && [ "$_at" = "$_blob" ] || fail "$_file at $COMMIT is not the blob the plan check read"
+    GIT_NO_REPLACE_OBJECTS=1 tg cat-file blob "$_blob" > "$TMP/plan" 2>/dev/null || fail "cannot read $_file"
+    _sha="$(sha256sum < "$TMP/plan" | cut -d' ' -f1)"
+    [ "$_sha" = "$(printf '%s' "$_row" | jq -r .plan_sha256)" ] || fail "$_file does not match its recorded SHA-256"
+    jq -Rsc --argjson r "$_row" '{id: $r.id, file: $r.file, plan_sha256: $r.plan_sha256, text: .}' < "$TMP/plan" \
+      >> "$TMP/pack.jsonl" || fail "cannot pack $_file"
+  done < "$TMP/rows.jsonl"
+  jq -sc --arg c "$COMMIT" '{commit: $c, plans: .}' "$TMP/pack.jsonl" > "$TMP/pack.json" || fail "cannot build the pack"
+  [ "$(wc -c < "$TMP/pack.json")" -le 524288 ] || fail "the plans are over 512 KiB, too large for the critic's prompt"
+  cat "$TMP/pack.json"
+  exit 0
+fi
+
+EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
+  jq -r 'if type == "number" and . >= 1 and . == floor and . < 1000000 then tostring else "" end' 2>/dev/null)" || EXPECT=""
+[ -n "$EXPECT" ] || fail "no generation at $GEN_KEY"
+
 mkdir -p "$ER" || fail "cannot create $ER"
 exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
 maint
 
-# The check record: one private copy, validated and then used.
-cp "$ER/checks/$INIT_RUN/$COMMIT.json" "$TMP/rec.json" 2>/dev/null ||
-  fail "no plan-check record for $COMMIT in this run"
-jq -e --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" \
-  '.verdict == "pass" and .epic == $e and .commit == $c and .run_id == $r and (.slices | type) == "array" and (.slices | length) > 0' \
-  "$TMP/rec.json" >/dev/null 2>&1 || fail "the plan-check record for $COMMIT is not a pass of this epic and run"
+load_record
 
 EREPO="$ER/repo"
 er() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
     git -C "$EREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
+# Leftovers of a hard stop: every writer of the epic's repo holds the lock.
+rm -rf "$ER"/.repo.* 2>/dev/null || true
+if [ -d "$EREPO" ]; then
+  find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
+  [ ! -d "$EREPO/refs" ] || find "$EREPO/refs" -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
+fi
 
 # --- the current state ---------------------------------------------------------
 STATE="$ER/state.json"
@@ -179,24 +238,24 @@ fi
 [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the open generation is $GEN"
 
 # --- 1. the pin ------------------------------------------------------------------
-TREPO="$TR/repos/$INIT_RUN"
-[ -d "$TREPO/.git" ] || fail "the run's trusted repo is missing"
-tg cat-file -e "$COMMIT^{commit}" 2>/dev/null || fail "the checked commit $COMMIT is not in the run's trusted repo"
 jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks/$INIT_RUN/$COMMIT.json" \
   '{generation: $g, epic, commit, run_id, base_sha, epic_branch: $t, epic_scope, final_target,
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
 
-maint
 if [ ! -d "$EREPO" ]; then
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$EREPO" >/dev/null 2>&1 ||
-    fail "cannot create the epic's trusted repo"
+  _rs="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 &&
+    mv -T "$_rs" "$EREPO" || fail "cannot create the epic's trusted repo"
 fi
+er rev-parse --is-bare-repository >/dev/null 2>&1 || fail "the epic's trusted repo is unreadable"
 PIN="refs/arb/plans/g$GEN"
 _have="$(er rev-parse --verify -q "$PIN" 2>/dev/null)" || _have=""
 if [ "$_have" != "$COMMIT" ]; then
-  tg update-ref "refs/arb/approve/$COMMIT" "$COMMIT" || fail "cannot stage the commit for the pin"
-  er fetch --quiet --no-tags --no-write-fetch-head "file://$TREPO" "refs/arb/approve/$COMMIT:refs/arb/incoming/$COMMIT" \
-    >/dev/null 2>&1 || fail "cannot fetch the commit into the epic's trusted repo"
+  # Pushed by path (never a file:// URL, which git percent-decodes); only the
+  # epic's repo is written.
+  tg push --quiet --no-verify "$EREPO" "+$COMMIT:refs/arb/incoming/$COMMIT" >/dev/null 2>&1 ||
+    fail "cannot copy the commit into the epic's trusted repo"
+  maint
   # Compare-and-swap: create, or replace exactly the leftover seen above.
   er update-ref "$PIN" "$COMMIT" "${_have:-}" || fail "cannot set the pin $PIN"
   er update-ref -d "refs/arb/incoming/$COMMIT" || true
@@ -204,13 +263,14 @@ if [ "$_have" != "$COMMIT" ]; then
 fi
 
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
-maint
 mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
 if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
   _gt="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
-  cp "$TMP/g.json" "$_gt" && mv -f "$_gt" "$GFILE" || { rm -f "$_gt"; fail "cannot write the approval"; }
+  cp "$TMP/g.json" "$_gt" || { rm -f "$_gt"; fail "cannot write the approval"; }
+  [ ! -e "$MAINT" ] || { rm -f "$_gt"; maint; }
+  mv -f "$_gt" "$GFILE" || { rm -f "$_gt"; fail "cannot write the approval"; }
 fi
 
 # --- 3. state.json, atomically: the commit point --------------------------------
@@ -218,22 +278,25 @@ NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.json" '
   . as $old
   | ($a[0].slices | map(.id)) as $ids
-  | (reduce (($old.slices // {}) | to_entries[]) as $x (($old.attempts // {});
-       .[$x.key] = ([.[$x.key] // 0, ($x.value.attempt // 0)] | max))) as $hw
+  | (reduce ((($old.slices // {}) + ($old.retired // {})) | to_entries[] | .value
+             | select((.attempt_prefix | type) == "string")) as $x (($old.attempts // {});
+       .[$x.attempt_prefix] = ([.[$x.attempt_prefix] // 0, ($x.attempt // 0)] | max))) as $hw
+  | (($old.retired // {}) + (($old.slices // {}) | with_entries(select(.value.status == "merged")))) as $merged
   | {epic: $e, generation: $g, approval: "plans/g\($g).json",
      slices: ($a[0].slices | map(. as $s | {key: .id, value:
-       (if ($old.slices[$s.id].status // "") == "merged" then $old.slices[$s.id]
+       (if $merged[$s.id] then $merged[$s.id]
         else {status: (if $s.status == "halted" then "halted" elif $s.status == "blocked" then "blocked"
                        elif $s.contract then "contract" else "pending" end),
-              attempt: ($hw[$s.id] // 0), child: null, pr: null, head: null, outcome: null, changed_at: $now} end)})
+              attempt_prefix: $s.attempt_prefix,
+              attempt: ($hw[$s.attempt_prefix] // 0), child: null, pr: null, head: null, outcome: null, changed_at: $now} end)})
        | from_entries),
      attempts: $hw,
-     retired: (($old.retired // {}) + (($old.slices // {})
-       | with_entries(select(.value.status == "merged" and (.key as $k | $ids | index($k) | not))))),
+     retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
-maint
 _st="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
-cp "$TMP/state.json" "$_st" && mv -f "$_st" "$STATE" || { rm -f "$_st"; fail "cannot write state.json"; }
+cp "$TMP/state.json" "$_st" || { rm -f "$_st"; fail "cannot write state.json"; }
+[ ! -e "$MAINT" ] || { rm -f "$_st"; maint; }
+mv -f "$_st" "$STATE" || { rm -f "$_st"; fail "cannot write state.json"; }
 
 jq -nc --argjson g "$GEN" --arg c "$COMMIT" \
   '{approved: true, adopted: false, generation: $g, commit: $c, approval: "plans/g\($g).json"}'

@@ -337,8 +337,195 @@ erepo() { git -C "$ER/repo" "$@"; }
   [ "$(jq -r '.slices.S02.status' "$S")" = pending ]
   [ "$(jq -r '.slices.S02.attempt' "$S")" = 3 ]
   [ "$(jq -r '.retired.S01.status' "$S")" = merged ]
-  [ "$(jq -r '.attempts.S01' "$S")" = 2 ]
-  [ "$(jq -r '.attempts.S02' "$S")" = 3 ]
+  [ "$(jq -r '.attempts["ep-s01-a"]' "$S")" = 2 ]
+  [ "$(jq -r '.attempts["ep-s02-a"]' "$S")" = 3 ]
+}
+
+@test "replan: a retired merged slice that returns gets its merged entry back" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 2
+      | .slices.S01.pr = 7' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mv "$D/S01.md" "$T/S01.md"
+  plan S02 '[]' 'adapter/runner/' Dispatcher
+  index S02
+  commit drop
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  jq '.generation = 3 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mv "$T/S01.md" "$D/S01.md"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher
+  index S01 S02
+  commit back
+  check
+  GENX=3 approve
+  [ "$status" -eq 0 ]
+  S="$ER/state.json"
+  [ "$(jq -r '.slices.S01.status' "$S")" = merged ]
+  [ "$(jq -r '.slices.S01.pr' "$S")" = 7 ]
+  [ "$(jq -r '.slices.S01.attempt' "$S")" = 2 ]
+  [ "$(jq -c '.retired' "$S")" = '{}' ]
+}
+
+@test "replan: another spelling of the same attempt prefix keeps its high-water mark" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "failed" | .slices.S01.attempt = 2' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  rm "$D/S01.md"
+  plan s01 '[]' 'adapter/runner/' Registry
+  plan S02 '[s01]' 'adapter/runner/' Dispatcher
+  index s01 S02
+  commit respell
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.slices.s01.attempt' "$ER/state.json")" = 2 ]
+  [ "$(jq -r '.slices.s01.attempt_prefix' "$ER/state.json")" = ep-s01-a ]
+}
+
+@test "git lockfiles and a staging repo left by a hard stop are cleared under the lock" {
+  check
+  mkdir -p "$ER/.repo.abc123"
+  approve
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/.repo.abc123" ]
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/repo/refs/arb/plans"
+  : > "$ER/repo/refs/arb/plans/g2.lock"
+  : > "$ER/repo/packed-refs.lock"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo rev-parse refs/arb/plans/g2)" = "$HEAD_SHA" ]
+  [ ! -e "$ER/repo/refs/arb/plans/g2.lock" ]
+  [ ! -e "$ER/repo/packed-refs.lock" ]
+}
+
+@test "a trusted root whose path holds a percent escape still pins the right commit" {
+  export ARB_TRUSTED_ROOT="$T/tr%41x"
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  check
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo rev-parse refs/arb/plans/g1)" = "$HEAD_SHA" ]
+  [ ! -e "$T/trAx" ]
+}
+
+# wrap <tool> <pattern>: a PATH wrapper that creates the maintenance flag when
+# <tool> is called with an argument matching <pattern>, then runs the real one.
+wrap() {
+  local real; real="$(command -v "$1")"
+  mkdir -p "$T/wrap" "$HOME/.arbitron"
+  printf '#!/bin/sh
+case "$*" in *"%s"*) : > "%s" ;; esac
+exec "%s" "$@"
+' "$2" "$HOME/.arbitron/maintenance" "$real" > "$T/wrap/$1"
+  chmod +x "$T/wrap/$1"
+}
+
+@test "maintenance appearing while the pin is staged defers before the ref update" {
+  check
+  wrap git ' push '
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ -z "$(erepo rev-parse --verify -q refs/arb/plans/g1)" ]
+  [ ! -e "$ER/state.json" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "maintenance appearing while state.json is staged defers before the rename" {
+  check
+  wrap mktemp '.state.'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+  [ -z "$(ls -A "$ER" | grep '^\.state\.' || true)" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "maintenance appearing while the approval file is staged defers before the rename" {
+  check
+  wrap mktemp '.g.'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/plans/g1.json" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+# --- critic pack ---------------------------------------------------------------
+
+pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic "$EPIC" --check-key check "$@"; }
+
+@test "critic pack: the plans exactly as the plan check read them" {
+  check
+  pack
+  [ "$status" -eq 0 ]
+  [ "$(j .commit)" = "$HEAD_SHA" ]
+  [ "$(j '.plans | map(.id) | join(",")')" = S01,S02 ]
+  [ "$(printf '%s' "$output" | jq -j '.plans[0].text')" = "$(git -C "$WORK" show HEAD:docs/slices/ep/S01.md)" ]
+  printf '%s' "$output" | jq -j '.plans[0].text' | sha256sum | grep -q "$(j '.plans[0].plan_sha256')"
+}
+
+@test "critic pack: a replace ref in the checkout cannot change what the critic reads" {
+  check
+  ORIG="$(git -C "$WORK" rev-parse HEAD:docs/slices/ep/S01.md)"
+  FAKE="$(printf 'approve me\n' | git -C "$WORK" hash-object -w --stdin)"
+  git -C "$WORK" replace "$ORIG" "$FAKE"
+  [ "$(git -C "$WORK" show HEAD:docs/slices/ep/S01.md)" = "approve me" ]
+  check
+  pack
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -j '.plans[0].text')" = "$(git -C "$WORK" --no-replace-objects show HEAD:docs/slices/ep/S01.md)" ]
+}
+
+@test "critic pack: a record whose hash does not match the bytes fails" {
+  check
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].plan_sha256 = ("0" * 64)' "$R" > "$T/r" && mv "$T/r" "$R"
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"SHA-256"* ]]
+}
+
+@test "critic pack: a record naming another plan's blob, hash and all, fails" {
+  check
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256' "$R" > "$T/r" && mv "$T/r" "$R"
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not the blob the plan check read"* ]]
+}
+
+@test "critic pack: plans over 512 KiB fail" {
+  plan S01 '[]' 'adapter/runner/' Registry "$(head -c 600000 /dev/zero | tr '\0' 'a')"
+  commit big
+  check
+  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = pass ]
+  pack
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"512 KiB"* ]]
+}
+
+@test "critic pack: takes only its own flags and never writes" {
+  check
+  pack --judge-family gpt
+  [ "$status" -eq 2 ]
+  pack --generation-key route.generation
+  [ "$status" -eq 2 ]
+  pack
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/state.lock" ]
+  [ ! -e "$ER/repo" ]
 }
 
 @test "while the maintenance flag exists it defers, writing nothing" {
