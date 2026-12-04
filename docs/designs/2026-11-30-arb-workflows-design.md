@@ -332,6 +332,19 @@ gate and the gate containers bound what a doer's output can do after the
 doer has finished. The dev server runs only builds of `main` (reviewed and
 merged), so it may hold logins.
 
+**Doers cannot reach their judges** (DR-003). A doer's processes end with
+its step: each agent step runs in its own cgroup, which the engine kills and
+waits to empty before the next step starts
+([0013](../decisions/0013-agent-processes-end-with-their-step.md); Linux
+only, process-group kill on macOS). A judge starts in a directory a script
+prepared, with the change beside it and no instruction files above it, and
+reads a trusted export of the change
+([0014](../decisions/0014-judges-start-in-a-prepared-directory.md)). Both
+are engine changes, built through ARB runs. Until they land, the residual
+DR-003 described stays recorded: a script checks the judge's start
+directory once, and the judge reads a trusted copy where its workflow
+already exports one.
+
 **Review lenses** (`ARB-review`): hexagonal layering; authorization in the
 service layer (handlers and MCP tools never bypass services); credential
 safety; engine semantics (loops, resume, spawn and interactive rules from
