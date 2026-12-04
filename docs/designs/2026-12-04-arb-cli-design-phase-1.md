@@ -10,7 +10,7 @@ These cross-phase decisions follow the spec and the repository checks recorded b
 
 | Decision | Outcome |
 |---|---|
-| Phase order | Five phases, built **in order on one branch, delivered through two sequential PRs**. Phases 1–4 are purely additive for existing clients: each leaves the branch green and deployable on its own. Every breaking MCP change lives in phase 5, and every phase-5 commit comes after every phase 1–4 commit, so the branch can be merged in two steps (see phase 5, "Split point and gate"). |
+| Phase order | Five phases, built **in order on one branch, delivered through two sequential PRs**. Phases 1–4 preserve existing clients except the owner-approved pre-split repairs `DEP-SECRET-OUTPUT`, `DEP-TRIGGER-PRIORITY`, and `DEP-NOTIF-NO-IDENTITY` recorded in the plan README; each leaves the branch green and deployable on its own. Apart from those approved repairs, every breaking MCP response change lives in phase 5, and every phase-5 commit comes after every phase 1–4 commit, so the branch can be merged in two steps (see phase 5, "Split point and gate"). |
 | Shared shapes | Response types are split from mapping code. A types-only package (`adapter/apidto`) is imported by the server and by `arb`. A mapping package (`adapter/apimap`) is server-only. |
 | CLI output | Canonical parity routes return JSON. `arb` preserves that JSON value: re-indented (not decoded and re-encoded) on a terminal and compacted without changing values when redirected. Legacy raw-file and no-content REST routes remain available; phase 2 supplies additive JSON routes where needed. It decodes typed fields only where it needs them. |
 | Errors | "Same answers" covers successful results. Failures carry the same stable REST error code on both surfaces; message text may differ. One shared classifier maps domain errors to an HTTP status and a code. |
@@ -30,7 +30,7 @@ These cross-phase decisions follow the spec and the repository checks recorded b
 | `adapter/apiparity` | Active operation registry and embedded compatibility rules, including the persistent historical removed-tool list. | Standard library only. Nothing under `domain/` or `adapter/`. | Phase 2 |
 | `adapter/restclient` | HTTP and websocket client for the REST API. | `adapter/apidto`, `net/http`, `nhooyr.io/websocket` | Phase 3 |
 | `adapter/arbcli` | Command table, generic runner, composite commands, output, exit codes, server selection. | `apidto`, `apiparity`, `restclient`, `buildinfo`, Cobra, a YAML parser | Phase 3 |
-| `cmd/arb` | Composition root only. | `adapter/arbcli`, `adapter/buildinfo` | Phase 3 |
+| `cmd/arb` | Composition root only. | `adapter/arbcli`, `adapter/buildinfo`, existing `github.com/mattn/go-isatty` for terminal detection | Phase 3 |
 
 One import-boundary test enforces this table. Phase 1 adds the test with the rows for `apidto` and `buildinfo`, and later phases add rows as their packages arrive. Tests that need the real server stack live in the `cmd/arbitron` test package, next to `initStartedDomain`, `domainStack.httpDeps()` and `domainStack.mcpDeps()`.
 
@@ -38,13 +38,13 @@ One import-boundary test enforces this table. Phase 1 adds the test with the row
 
 | Spec outcome/contract | Owning phases and evidence |
 |---|---|
-| All retained capabilities, including both layout retries; equivalent answers and access restrictions | Phases 1–2 define canonical operations and fixtures; phase 3 maps every retained row; phase 4 completes interactive send; phase 5 requires full MCP equality, with no retained-tool exemptions |
+| All retained capabilities, including both layout retries; equivalent answers and access restrictions | Phases 1–2 define canonical operations and fixtures; phase 3 maps every retained row except the three owner-approved token-management CLI exclusions; phase 4 completes interactive send; phase 5 requires full MCP↔REST equality with no retained-tool exemptions |
 | Clean-shell authoring, library content, runs, interactive participation, traces/variables, lifecycle and administration | Phase 4 real-binary local-mode acceptance test consumes phases 1–3; fixtures cover valid lifecycle states and both layout retries |
 | Discovery, positional identifiers, safe file/stdin/environment inputs, typed overrides, RFC 3339, explicit list windows | Phase 2 pagination; phase 3 command/discovery table and input tests; phase 5 updates MCP input mappings |
 | JSON/table/quiet output, machine-readable errors, exit codes 0–8, versions and server selection | Phase 3 scripting/TLS/compatibility tests; phase 4 timeout, reconnection, terminal-run and interrupt tests |
 | Samples, loaded workflows/library repairs, operational scripts, installation and agent instructions | Phase 4 distribution/script/doc checks; phase 5 behavior-preserving repairs and before/after evidence for each operator server |
 | Dashboard preservation and scope limits | Existing REST behavior is characterized in phase 1 and preserved; each phase runs the dashboard gate. Only local mode is supported/tested; environment-token presentation is a convenience. No login/credential storage, Windows/TUI, automatic startup, cache, telemetry or update checks are introduced |
-| Owner decisions and absent producers | Data Provenance sections retain explicit unresolved labels. Token policy, unclear permissions, behavior-changing repairs and dashboard product choices block their affected gates until resolved; planning may not claim them complete |
+| Owner decisions and absent producers | Data Provenance sections name producer tasks and recorded owner decisions. Token policy and the recorded pre-split repairs are resolved in the shared plan README; any newly found unclear permissions, behavior-changing repair or dashboard product choice blocks its affected gate until resolved |
 
 ## 1. Purpose and scope
 
@@ -97,7 +97,7 @@ The hexagonal layering stays as it is: domain defines ports, adapters satisfy th
   - the submitter-identity rule (reveal only to the owner or an admin);
   - never returning a webhook secret hash;
   - redacted Teams notification webhook URLs (`domain/config/teams.go:RedactWebhookURL`). Instance inbound-webhook URLs are a separate existing field (`adapter/http/instance_handler.go:toInstanceResponse`); preserve its current authorized projection rather than silently applying the Teams redactor.
-- **Error classifier:** a domain error (sentinels from `domain/instance`, `domain/identity`, `domain/provider`, `domain/workflow`, `domain/engine` and others) maps to an HTTP status and a REST error code string. Unknown errors map to 500 `INTERNAL_ERROR`. Existing REST mapper functions delegate to it rather than duplicating its rules. Where a handler today maps an error to a status or code that differs from the classifier, the handler's current behaviour wins: either the classifier adopts it, or the handler keeps a documented local override. REST's wire behaviour does not change in this phase.
+- **Error classifier:** a domain error (sentinels from `domain/instance`, `domain/identity`, `domain/provider`, `domain/workflow`, `domain/engine` and others) maps to an HTTP status and a REST error code string. Unknown errors map to 500 `INTERNAL_ERROR`. The existing `WriteError` sink logs status and stable code only for 5xx failures, excluding arbitrary service/provider detail; phase 1 task 5 supplies a response-and-log regression test without changing public response bytes. Existing REST mapper functions delegate to it rather than duplicating its rules. Where a handler today maps an error to a status or code that differs from the classifier, the handler's current behaviour wins: either the classifier adopts it, or the handler keeps a documented local override. REST's wire behaviour does not change in this phase.
 - Consumers: `adapter/http` now; `adapter/mcp` in phase 5.
 
 ### 3.3 REST handlers adopt the shared types
@@ -160,7 +160,7 @@ Dependency labels are shared across the phase set. A planning dependency is clos
 
 - A complete inventory of `adapter/http` handlers on parity-relevant routes that write domain values directly, and an `apidto` type for each.
 - `apidto` type names and fields, which must reproduce the current JSON exactly.
-- The golden-capture harness. It records current REST JSON for representative fixtures of every parity-relevant route **before** any type moves.
+- The golden-capture harness. It records current REST JSON for representative fixtures of every parity-relevant route **before** any type moves. Normalize transport metadata only: successful variables bodies and raw file content bypass normalization, and authored manifest/config/output/conversation subtrees and prose fields retain caller values, including UUID/date/revision-looking content; server-issued presentation revisions/timestamps normalize while retained positions remain exact.
 - Editing the `-X` targets in `Makefile` and `.github/workflows/build.yml`, plus any installer or release test that greps for `main.version`.
 - Wiring the build-info version into both `NewServerWithDeps` call sites in `cmd/arbitron/main.go`.
 - Whether any handler-specific error code (for example `LAST_ADMIN` or `INVALID_SETTINGS`) is better kept as a documented local override than folded into the classifier.
