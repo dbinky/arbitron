@@ -113,19 +113,36 @@ type restProbes struct {
 	noProbe bool
 }
 
-func (p restProbes) ProbeFor(provider.ResolvedBinding) (provider.ConnectionProbe, error) {
-	if p.noProbe {
+func (p restProbes) ProbeFor(b provider.ResolvedBinding) (provider.ConnectionProbe, error) {
+	if b.ConnectionRef == "" || b.BaseURL == "" || b.RevealKey == nil {
+		return nil, errors.New("missing connection binding")
+	}
+	if p.noProbe && b.Provider == "mystery-provider" {
 		return nil, provider.ErrNoProbeForProvider
 	}
-	return restProbe{models: p.models, err: p.err}, nil
+	if b.Provider != "openrouter" {
+		return nil, errors.New("unexpected probe provider")
+	}
+	return restProbe{models: p.models, err: p.err, binding: b}, nil
 }
 
 type restProbe struct {
-	models []string
-	err    error
+	models  []string
+	err     error
+	binding provider.ResolvedBinding
 }
 
-func (p restProbe) Probe(context.Context, provider.ResolvedBinding) (provider.ProbeResult, error) {
+func (p restProbe) Probe(ctx context.Context, b provider.ResolvedBinding) (provider.ProbeResult, error) {
+	if b.ConnectionRef != p.binding.ConnectionRef || b.Provider != p.binding.Provider || b.BaseURL != p.binding.BaseURL || b.RevealKey == nil {
+		return provider.ProbeResult{}, errors.New("probe binding changed")
+	}
+	key, err := b.RevealKey(ctx)
+	if err != nil {
+		return provider.ProbeResult{}, err
+	}
+	if key != connTestKey {
+		return provider.ProbeResult{}, errors.New("unexpected probe credential")
+	}
 	if p.err != nil {
 		return provider.ProbeResult{}, p.err
 	}

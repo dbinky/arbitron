@@ -143,7 +143,7 @@ it('SettingsModelAnnouncements edits, preserves and clears the separate model we
   await waitFor(() => expect(api.system.updateSettings).toHaveBeenLastCalledWith({ catalogUrl: 'https://catalog.test/custom.json' }))
   await userEvent.type(webhook, 'https://teams.example.test/hooks/replacement')
   await userEvent.click(card.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(api.system.updateSettings).toHaveBeenLastCalledWith({ catalogUrl: 'https://catalog.test/custom.json', teamsWebhookUrl: 'https://teams.example.test/hooks/replacement' }))
+  await waitFor(() => expect(api.system.updateSettings).toHaveBeenLastCalledWith({ teamsWebhookUrl: 'https://teams.example.test/hooks/replacement' }))
   await waitFor(() => expect(webhook).toHaveValue(''))
   await userEvent.click(card.getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(api.system.getSettings).toHaveBeenCalledTimes(2))
@@ -152,6 +152,22 @@ it('SettingsModelAnnouncements edits, preserves and clears the separate model we
   await waitFor(() => expect(api.system.updateSettings).toHaveBeenLastCalledWith({ teamsWebhookUrl: '' }))
   expect(await card.findByText('Not configured')).toBeInTheDocument()
   expect(api.system.updateTeamsConfig).not.toHaveBeenCalled()
+})
+
+it('SettingsModelAnnouncements saves only the webhook when the loaded catalog URL is redacted', async () => {
+  const catalogUrl = 'https://catalog.test/m.json?token=REDACTED'
+  vi.mocked(api.system.getConfig).mockResolvedValue(baseConfig as never)
+  vi.mocked(api.system.getSettings).mockResolvedValue({ catalogUrl, teamsWebhookUrl: '', teamsConfigured: false })
+  vi.mocked(api.system.updateSettings).mockResolvedValue({ catalogUrl, teamsWebhookUrl: '**REDACTED**', teamsConfigured: true })
+  render(<Settings />)
+  const card = within((await screen.findByText('Model Announcements')).parentElement!)
+  await waitFor(() => expect(card.getByLabelText('Catalog URL')).toHaveValue(catalogUrl))
+  await userEvent.type(card.getByLabelText('Replacement webhook URL'), 'https://teams.example.test/hooks/replacement')
+  await userEvent.click(card.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.system.updateSettings).toHaveBeenCalledExactlyOnceWith({ teamsWebhookUrl: 'https://teams.example.test/hooks/replacement' }))
+  expect(await card.findByText('Configured')).toBeInTheDocument()
+  expect(card.getByLabelText('Catalog URL')).toHaveValue(catalogUrl)
+  expect(card.getByLabelText('Replacement webhook URL')).toHaveValue('')
 })
 
 it('SettingsModelAnnouncements surfaces load and save faults without echoing secrets', async () => {

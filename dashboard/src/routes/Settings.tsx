@@ -104,7 +104,7 @@ function ModelAnnouncementSettings() {
             className={styles.saveButton}
             disabled={busy || !modelSettings}
             onClick={() => void save({
-              catalogUrl,
+              ...(catalogUrl !== modelSettings?.catalogUrl ? { catalogUrl } : {}),
               ...(webhook.trim() ? { teamsWebhookUrl: webhook.trim() } : {}),
             })}
           >

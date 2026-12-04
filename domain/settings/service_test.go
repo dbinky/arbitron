@@ -114,6 +114,31 @@ func TestSettingsServiceReadAndWriteFaults(t *testing.T) {
 	assert.Equal(t, settings.PublicValues{}, public)
 }
 
+// Refused public placeholders must never overwrite the stored catalog secret.
+func TestSystemSettings_RedactedCatalogPlaceholderIsInvalid(t *testing.T) {
+	svc, _ := settingsService(t)
+	stored := "https://catalog.example.invalid/m.json?token=sk-test-SYNTHETIC-0001"
+	_, err := svc.Update(adminContext(), settings.Patch{CatalogURL: &stored})
+	require.NoError(t, err)
+	for _, raw := range []string{
+		"https://catalog.example.invalid/m.json?token=REDACTED",
+		"https://catalog.example.invalid/m.json#key=REDACTED",
+		"https://catalog.example.invalid/m.json#REDACTED",
+		"https://catalog.example.invalid/m.json?token=%52EDACTED",
+		"https://catalog.example.invalid/m.json#key=%52EDACTED",
+	} {
+		_, err := svc.Update(adminContext(), settings.Patch{CatalogURL: &raw})
+		require.ErrorIs(t, err, settings.ErrInvalid, raw)
+		require.Contains(t, err.Error(), "must not contain a redacted value")
+		after, readErr := svc.ReadInternal(adminContext())
+		require.NoError(t, readErr)
+		require.Equal(t, stored, after.CatalogURL, "refused marker must not overwrite the source URL")
+	}
+	ok := "https://catalog.example.invalid/m.json?token=sk-test-SYNTHETIC-0001"
+	_, err = svc.Update(adminContext(), settings.Patch{CatalogURL: &ok})
+	require.NoError(t, err)
+}
+
 func TestSettingsRejectsNilStore(t *testing.T) {
 	t.Run("nil interface", func(t *testing.T) {
 		require.Panics(t, func() { settings.NewService(nil) })

@@ -48,7 +48,7 @@ func TestConnectionMapper_RedactsURLsAndCopiesMetadata(t *testing.T) {
 
 func TestConnectionMapper_EmptyExtrasAreOmitted(t *testing.T) {
 	for _, extras := range []map[string]string{nil, {}} {
-		b, err := json.Marshal(apimap.Connection(provider.Connection{Name: "c", Provider: "openrouter", BaseURL: "https://api.example.invalid"}))
+		b, err := json.Marshal(apimap.Connection(provider.Connection{Name: "c", Provider: "openrouter", BaseURL: "https://api.example.invalid", Extras: extras}))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"name":"c","provider":"openrouter","baseUrl":"https://api.example.invalid"}`, string(b))
 		assert.Nil(t, apimap.Connection(provider.Connection{Extras: extras}).Extras)

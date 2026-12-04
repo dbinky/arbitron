@@ -507,6 +507,9 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		BackendHealth:       ds.backendHealth,
 		// /health version handshake (arb CLI phase 2).
 		Version: buildinfo.Version,
+		// Share the admin-gated connection services with MCP.
+		Connections:    ds.connSvc,
+		ModelDiscovery: ds.modelDiscovery,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {

@@ -11,10 +11,10 @@ func TeamsWebhookURL(raw string) string {
 	return config.RedactWebhookURL(raw)
 }
 
-// SystemSettings projects the already-redacted public settings values.
+// SystemSettings projects public settings, redacting catalog URL credentials.
 func SystemSettings(v settings.PublicValues) apidto.SystemSettings {
 	return apidto.SystemSettings{
-		CatalogURL:      v.CatalogURL,
+		CatalogURL:      RedactURLCredentials(v.CatalogURL),
 		TeamsWebhookURL: v.TeamsWebhookURL,
 		TeamsConfigured: v.TeamsConfigured,
 	}

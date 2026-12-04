@@ -39,6 +39,19 @@ func TestTeamsWebhookURL_AlwaysRedacted(t *testing.T) {
 	assert.Equal(t, `{"enabled":true,"webhookUrl":"`+config.RedactedSecret+`"}`, mustJSON(t, TeamsConfig(true, raw)))
 }
 
+// DEP-SECRET-OUTPUT: redact only the public projection, preserving plain URLs.
+func TestSystemSettingsMapper_RedactsCatalogCredentials(t *testing.T) {
+	got := SystemSettings(settings.PublicValues{CatalogURL: "https://catalog.example.invalid/m.json?token=sk-test-SYNTHETIC-0001"})
+	assert.Equal(t, "https://catalog.example.invalid/m.json?token=REDACTED", got.CatalogURL)
+	plain := "https://models.dev/api.json"
+	assert.Equal(t, plain, SystemSettings(settings.PublicValues{CatalogURL: plain}).CatalogURL)
+	assert.Equal(t, "", SystemSettings(settings.PublicValues{}).CatalogURL)
+}
+
+func TestRedactedMarkersAgree(t *testing.T) {
+	assert.Equal(t, RedactedURLValue, settings.RedactedURLMarker)
+}
+
 func TestQueueConfig_LegacyBytes(t *testing.T) {
 	assert.Equal(t, mustJSON(t, map[string]any{"globalCap": 4, "perUserCap": 2}), mustJSON(t, QueueConfig(4, 2)))
 }
