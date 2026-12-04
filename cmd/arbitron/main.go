@@ -511,6 +511,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		Connections:    ds.connSvc,
 		ModelDiscovery: ds.modelDiscovery,
 		Profiles:       ds.profileSvc,
+		IdentityPolicy: ds.IdentityPolicy,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {
@@ -522,6 +523,10 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 	}
 	if ds.subtreeEvents != nil {
 		deps.SubtreeEvents = ds.subtreeEvents
+	}
+	// Reuse MCP's single refresh coordinator; never assign a typed-nil interface.
+	if ds.modelRefresh != nil {
+		deps.ModelCatalog = ds.modelRefresh.admin
 	}
 	return deps
 }

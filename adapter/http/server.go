@@ -21,6 +21,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/settings"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -156,6 +157,11 @@ type RouterDeps struct {
 	// Profiles enables profile and provider-capabilities routes.
 	// Read/write authorization lives in the shared profile service.
 	Profiles *provider.ProfileService
+	// ModelCatalog enables GET /model-catalog and POST /model-catalog/refresh.
+	// It is the same refresh coordinator admin face used by MCP. Nil omits routes.
+	ModelCatalog ModelCatalogAdmin
+	// IdentityPolicy enables GET/PUT /model-identity-policy (admin-only in the service).
+	IdentityPolicy *modelidentity.PolicyService
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -433,6 +439,18 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 				r.Delete("/{alias}", ph.Delete)
 			})
 			r.Get("/providers/capabilities", ph.Capabilities)
+		}
+
+		// Admin model catalog and identity policy use the same services as MCP.
+		if d.ModelCatalog != nil {
+			mh := NewModelCatalogHandler(d.ModelCatalog)
+			r.Get("/model-catalog", mh.List)
+			r.Post("/model-catalog/refresh", mh.Refresh)
+		}
+		if d.IdentityPolicy != nil {
+			ih := NewIdentityPolicyHandler(d.IdentityPolicy)
+			r.Get("/model-identity-policy", ih.Get)
+			r.Put("/model-identity-policy", ih.Update)
 		}
 
 		// Connection authorization lives in the shared services.

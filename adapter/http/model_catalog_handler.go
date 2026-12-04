@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
@@ -47,9 +46,6 @@ func (h *ModelCatalogHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	out := apimap.CatalogView(view)
 	out.Entries = apimap.ApplyWindow(out.Entries, win)
-	if out.Entries == nil {
-		out.Entries = []apidto.CatalogEntry{}
-	}
 	WriteJSON(w, http.StatusOK, out)
 }
 

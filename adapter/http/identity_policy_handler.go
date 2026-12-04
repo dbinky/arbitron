@@ -63,18 +63,13 @@ func (h *IdentityPolicyHandler) Update(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, apimap.IdentityPolicy(p))
 }
 
-// parsePolicyRevision mirrors adapter/mcp/tools_model_identity_policy.go:parseRevision.
+// parsePolicyRevision keeps the JSON integer exact for the store's revision check.
 func parsePolicyRevision(raw json.RawMessage) (int64, error) {
-	invalid := errors.New("expectedRevision must be a positive integer")
-	var v any
-	if raw == nil || json.Unmarshal(raw, &v) != nil {
-		return 0, invalid
+	var revision int64
+	if json.Unmarshal(raw, &revision) != nil || revision < 1 {
+		return 0, errors.New("expectedRevision must be a positive integer")
 	}
-	f, ok := v.(float64)
-	if !ok || f != math.Trunc(f) || f < 1 || f >= math.MaxInt64 {
-		return 0, invalid
-	}
-	return int64(f), nil
+	return revision, nil
 }
 
 // parsePolicyRulesBody mirrors adapter/mcp/tools_model_identity_policy.go:parsePolicyRules

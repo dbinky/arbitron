@@ -19,14 +19,16 @@ import (
 
 // restPolicyStore is a modelidentity.PolicyStore that honours expected revisions.
 type restPolicyStore struct {
-	mu       sync.Mutex
-	policy   modelidentity.IdentityPolicy
-	replaces int
+	mu        sync.Mutex
+	policy    modelidentity.IdentityPolicy
+	replaces  int
+	snapshots int
 }
 
 func (s *restPolicyStore) Snapshot(context.Context) (modelidentity.IdentityPolicy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.snapshots++
 	return s.policy, nil
 }
 
@@ -98,6 +100,8 @@ func TestIdentityPolicyHandler_RegularUserForbidden(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Equal(t, "FORBIDDEN", restErrCode(t, rec))
 	assert.Equal(t, int64(1), store.revision())
+	assert.Zero(t, store.snapshots, "authorization precedes every store read")
+	assert.Zero(t, store.replaces)
 	assert.Zero(t, gate.calls)
 }
 
@@ -123,6 +127,22 @@ func TestIdentityPolicyHandler_UpdateStaleRevisionConflicts(t *testing.T) {
 	assert.Zero(t, store.replaces)
 }
 
+func TestIdentityPolicyHandler_UpdatePreservesIntegerRevision(t *testing.T) {
+	store, _, svc := policyFixture(true)
+	store.policy.Revision = 9007199254740993 // First integer not representable by float64.
+	h := restAs(policyMux(svc), restAdmin)
+	rec := restDo(t, h, http.MethodPut, "/model-identity-policy",
+		[]byte(`{"expectedRevision":9007199254740993,"rules":[`+restOpusRuleJSON+`]}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, int64(9007199254740994), store.revision())
+	assert.Equal(t, store.revision(), restJSON[apidto.IdentityPolicy](t, rec).Revision)
+
+	rec = restDo(t, h, http.MethodPut, "/model-identity-policy",
+		[]byte(`{"expectedRevision":9223372036854775807,"rules":[`+restOpusRuleJSON+`]}`))
+	assert.Equal(t, http.StatusConflict, rec.Code, "a positive int64 is valid input, but stale")
+	assert.Equal(t, int64(9007199254740994), store.revision())
+}
+
 func TestIdentityPolicyHandler_UpdateRejectsMalformedBodies(t *testing.T) {
 	cases := []struct {
 		name string
@@ -133,6 +153,8 @@ func TestIdentityPolicyHandler_UpdateRejectsMalformedBodies(t *testing.T) {
 		{"zero revision", `{"expectedRevision":0,"rules":[]}`, "expectedRevision must be a positive integer"},
 		{"string revision", `{"expectedRevision":"1","rules":[]}`, "expectedRevision must be a positive integer"},
 		{"fractional revision", `{"expectedRevision":1.5,"rules":[]}`, "expectedRevision must be a positive integer"},
+		{"fraction rounded by float64", `{"expectedRevision":1.00000000000000001,"rules":[` + restOpusRuleJSON + `]}`, "expectedRevision must be a positive integer"},
+		{"revision overflow", `{"expectedRevision":9223372036854775808,"rules":[]}`, "expectedRevision must be a positive integer"},
 		{"missing rules", `{"expectedRevision":1}`, "rules must be an array"},
 		{"rules object", `{"expectedRevision":1,"rules":{}}`, "rules must be an array"},
 		{"rule not object", `{"expectedRevision":1,"rules":[1]}`, "rules[0] must be an object"},
@@ -184,6 +206,8 @@ func TestCatalogAndPolicyServices_AuthorizationAtService(t *testing.T) {
 	assert.ErrorIs(t, err, identity.ErrForbidden)
 	_, err = catalog.List(context.Background())
 	assert.ErrorIs(t, err, identity.ErrUnauthenticated)
+	_, err = catalog.RefreshNow(context.Background())
+	assert.ErrorIs(t, err, identity.ErrUnauthenticated)
 
 	store, gate, svc := policyFixture(true)
 	_, err = svc.Get(regular)
@@ -192,5 +216,9 @@ func TestCatalogAndPolicyServices_AuthorizationAtService(t *testing.T) {
 	assert.ErrorIs(t, err, identity.ErrForbidden)
 	_, err = svc.Get(context.Background())
 	assert.ErrorIs(t, err, identity.ErrUnauthenticated)
+	_, err = svc.Update(context.Background(), 1, store.policy.Rules)
+	assert.ErrorIs(t, err, identity.ErrUnauthenticated)
+	assert.Zero(t, store.snapshots, "service refuses before reading storage")
+	assert.Zero(t, store.replaces, "service refuses before replacing storage")
 	assert.Zero(t, gate.calls)
 }
