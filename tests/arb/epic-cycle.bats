@@ -683,6 +683,43 @@ approved() {
   [ "$(sj .unreachable)" = 1 ]
 }
 
+# maint_on_read <path fragment>: the gh stub raises the maintenance flag when
+# a call's path contains the fragment (a flag set part way through a cycle).
+maint_on_read() {
+  mv "$T/stubs/gh" "$T/stubs/gh.real"
+  cat > "$T/stubs/gh" <<S
+#!/bin/sh
+case "\$*" in *"$1"*) mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance" ;; esac
+exec "$T/stubs/gh.real" "\$@"
+S
+  chmod +x "$T/stubs/gh"
+}
+
+@test "owner merges: maintenance raised mid-cycle with nothing to save: no readiness shown, state unchanged" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  maint_on_read repos/o/r/pulls/81
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  cmp "$T/before" "$ER/state.json"
+  rm -f "$HOME/.arbitron/maintenance"; mv "$T/stubs/gh.real" "$T/stubs/gh"
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  maint_on_read repos/o/r/pulls/70
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  cmp "$T/before" "$ER/state.json"
+}
+
 @test "owner merges: a draft PR is never handed to the owner: slice waits without a hint, plans wait plans_draft" {
   MERGES=owner
   approved

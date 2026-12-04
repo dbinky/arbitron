@@ -102,9 +102,13 @@ out() {
       *) _OUTING=1; st '.unreachable = 0'; save ;;
     esac
   fi
-  # Nothing is started while the flag is set, whatever was saved first; a
-  # maintenance result shows only what is committed.
-  if [ "$1" = start ] && [ -e "$MAINT" ]; then set -- wait maintenance; fi
+  # Nothing is started, and no one is told to merge, while the flag is set,
+  # whatever was saved first (a save with no change never checks it); a
+  # maintenance result shows only what is committed, with no owner_merge hint.
+  if [ -e "$MAINT" ] && { [ "$1" = start ] || [ "$2" = plans_owner_merge ] ||
+       jq -e 'any(.slices[]; .blocker == "owner_merge")' "$TMP/st.json" >/dev/null 2>&1; }; then
+    set -- wait maintenance
+  fi
   if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
