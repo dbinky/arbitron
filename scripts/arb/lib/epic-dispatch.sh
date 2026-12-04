@@ -10,12 +10,17 @@
 #                    --generation-key <key> --check-key <key> \
 #                    --verdict-key <key> --judge-family <f>
 #
-# --route (a run's first step, and after a no_approval): read-only. Prints
-# {generation, approved, commit (when approved)}: the open generation (1 with
-# no state.json, else state.json's generation) and whether it is approved.
-# The workflow passes this output as --approve's --generation-key, so an
-# approval is only ever made for the generation the run routed on. Nothing
-# is created or written; it does not defer for maintenance.
+# --route (a run's first step): under the state lock, applies any pending
+# replan request (REPLAN, at the mode's code), then prints {generation,
+# approved, commit (when approved)}: the open generation (1 with no
+# state.json, else state.json's generation) and whether it is approved. The
+# workflow passes this output as --approve's --generation-key, so an approval
+# is only ever made for the generation the run routed on. It writes only to
+# apply a replan (one atomic replacement of state.json, the request id in
+# consumed); with one to apply under maintenance it defers (exit 3). It
+# applies --approve's state checks and, for a committed generation, --cycle's
+# approval checks with the epic branch bound to this run's target, and
+# refuses a symlink anywhere on the epic's path.
 #
 # --cycle (Stage 5): one dispatcher cycle; epic-cycle.sh, sourced, has its
 # contract. The rest of this header is about --approve and --critic-pack.
@@ -190,29 +195,70 @@ if [ "$MODE" = route ]; then
     [ -e "$ER/state.lock" ] || [ -L "$ER/state.lock" ] || fail "state.json exists without its state lock"
   fi
   [ -f "$ER/state.lock" ] && [ ! -L "$ER/state.lock" ] || fail "the state lock is not a regular file"
-  # Nothing is written: the records are validated in place, under the lock.
-  # Shared, read-only: the read is never of a half-applied change, absence
-  # included (a first approval holds the lock until state.json is in place).
+  # Exclusive: a pending replan is applied before anything is reported.
   command exec 7<"$ER/state.lock" || fail "cannot open the state lock"
-  flock -s -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+  flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
   isdir "$ER/plans" || :
   if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
   [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
   arb_strict_json "$ER/state.json" || fail "state.json is malformed"
-  # --approve's state checks, and --cycle's unreachable count.
+  # --approve's state checks.
   jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
          and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
          and (.approval == null or .approval == "plans/g\(.generation).json")
          and (.slices | type) == "object" and (.consumed | type) == "array"
-         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"
-         and ((.unreachable // 0) | type) == "number"' "$ER/state.json" >/dev/null 2>&1 ||
+         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' "$ER/state.json" >/dev/null 2>&1 ||
     fail "state.json is unreadable"
-  _g="$(jq -r .generation "$ER/state.json")"
-  if [ "$(jq -r '.approval // ""' "$ER/state.json")" = "" ]; then
+  ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
+  # REPLAN (design, "Recovery"): requests/<id>.json {action: replan, expect:
+  # {generation: g}}, in id order, each id consumed once. One whose g is the
+  # approved generation moves it to g+1 with no approval: plans/g<g>.json
+  # stays. Any other replan is consumed stale; one with no integer g, invalid.
+  # Other requests, bad ids and unreadable files are left for the cycle.
+  _changed=""
+  if [ -e "$ER/requests" ] || [ -L "$ER/requests" ]; then
+    isdir "$ER/requests" || :
+    for _f in "$ER/requests"/*.json; do
+      [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+      _id="${_f##*/}"; _id="${_id%.json}"
+      printf '%s' "$_id" | grep -qxE '[a-z0-9][a-z0-9-]{0,63}' || continue
+      printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' >/dev/null && continue
+      arb_strict_json "$_f" || continue
+      jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
+      _r="$(jq -r --argjson st "$ST" '
+        if (.expect | type) != "object" or (.expect.generation | type) != "number"
+           or (.expect.generation | tostring) != (.expect.generation | floor | tostring) then "invalid"
+        elif .expect.generation == $st.generation and $st.approval != null then "applied"
+        else "stale" end' "$_f")" || fail "cannot read request $_id"
+      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --arg r "$_r" '
+        (if $r == "applied" then .generation += 1 | .approval = null else . end)
+        | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
+      _changed=1
+    done
+  fi
+  if [ -n "$_changed" ]; then
+    MAINT="${HOME:-}/.arbitron/maintenance"
+    [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
+    _stage="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
+    trap 'rm -f "$_stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$ST" > "$_stage" && sync "$_stage" || fail "cannot write state.json durably"
+    [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
+    mv -fT -- "$_stage" "$ER/state.json" || fail "cannot write state.json"
+    trap - EXIT
+    sync "$ER" || fail "state.json was replaced but is not known durable"
+  fi
+  _g="$(printf '%s' "$ST" | jq -r .generation)"
+  # An open generation: its approval path, if anything is there, is a regular
+  # file (an uncommitted leftover --approve replaces), never a link or directory.
+  _ap="$ER/plans/g$_g.json"
+  if [ "$(printf '%s' "$ST" | jq -r '.approval // ""')" = "" ]; then
+    if [ -L "$_ap" ] || { [ -e "$_ap" ] && [ ! -f "$_ap" ]; }; then fail "plans/g$_g.json is not a regular file"; fi
     jq -nc --argjson g "$_g" '{generation: $g, approved: false}'; exit 0
   fi
+  # A committed state: --cycle's unreachable count too.
+  printf '%s' "$ST" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
   isdir "$ER/plans" || fail "the committed approval plans/g$_g.json is missing"
-  _ap="$ER/plans/g$_g.json"
   [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_g.json is missing or not a regular file"
   arb_strict_json "$_ap" || fail "the committed approval plans/g$_g.json is malformed"
   # --cycle's approval checks, the epic branch bound to this run's target.
@@ -422,12 +468,13 @@ drop_incoming
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
 w mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
+if [ -L "$GFILE" ] || { [ -e "$GFILE" ] && [ ! -f "$GFILE" ]; }; then fail "plans/g$GEN.json is not a regular file"; fi
 if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
   maint
   STAGE="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
   w cp "$TMP/g.json" "$STAGE" || fail "cannot write the approval"
-  w mv -f "$STAGE" "$GFILE" || fail "cannot write the approval"
+  w mv -fT -- "$STAGE" "$GFILE" || fail "cannot write the approval"
   STAGE=""
 fi
 # Also when an equal leftover was kept: it may predate a crash.
@@ -457,7 +504,7 @@ maint
 STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
 w cp "$TMP/state.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
 sync -f "$EREPO" "$ER" || fail "cannot make the pin and approval durable; state.json is not published"
-w mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
+w mv -fT -- "$STAGE" "$STATE" || fail "cannot write state.json"
 STAGE=""
 sync "$ER" || fail "cannot make state.json durable"
 

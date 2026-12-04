@@ -1003,6 +1003,110 @@ good_approval() {
   [ "$status" -eq 1 ]
 }
 
+@test "route: an open generation with a non-numeric unreachable count routes (approve replaces that state)" {
+  route_state 2
+  jq '.unreachable = "bad"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+}
+
+@test "an approval path for the open generation that is a symlink or a directory fails route and approve" {
+  for kind in dirlink filelink dir; do
+    rm -rf "$ER" "$T/elsewhere"; mkdir -p "$T/elsewhere/d"
+    check
+    route_state 1
+    case $kind in
+      dirlink) ln -s "$T/elsewhere/d" "$ER/plans/g1.json" ;;
+      filelink) printf '{}' > "$T/elsewhere/f"; ln -s "$T/elsewhere/f" "$ER/plans/g1.json" ;;
+      dir) mkdir "$ER/plans/g1.json" ;;
+    esac
+    route
+    [ "$status" -eq 1 ]
+    approve
+    [ "$status" -eq 1 ]
+    [ -z "$(ls -A "$T/elsewhere/d")" ]
+    [ "$(jq -r .approval "$ER/state.json")" = null ]
+  done
+}
+
+# --- route applies a pending replan before it answers (design, "Recovery") -------------
+
+replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
+
+@test "route: a replan for the approved generation opens the next one, once, atomically with its id" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices = {S01: {status: "merged"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan rp1 '{"action": "replan", "expect": {"generation": 3}}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":4,"approved":false}' ]
+  [ "$(jq -c '[.generation, .approval, .slices.S01.status, .consumed]' "$ER/state.json")" = '[4,null,"merged",[{"id":"rp1","result":"applied"}]]' ]
+  [ -f "$ER/plans/g3.json" ]
+  cp "$ER/state.json" "$T/after"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":4,"approved":false}' ]
+  cmp "$T/after" "$ER/state.json"
+  [ -z "$(find "$ER" -name '.state.*')" ]
+}
+
+@test "route: a replan whose expect does not match is consumed stale; a malformed one invalid; nothing moves" {
+  route_state 3 "$(good_approval 3)"
+  replan a1 '{"action": "replan", "expect": {"generation": 2}}'
+  replan a2 '{"action": "replan"}'
+  replan a3 '{"action": "replan", "expect": {"generation": 3.0}}'
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":3,"approved":true}' ]
+  [ "$(jq -c '[.generation, .approval, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[3,"plans/g3.json","a1=stale,a2=invalid,a3=invalid"]' ]
+}
+
+@test "route: a replan for an open generation is stale (nothing to supersede)" {
+  route_state 2
+  replan b1 '{"action": "replan", "expect": {"generation": 2}}'
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+  [ "$(jq -c '.consumed' "$ER/state.json")" = '[{"id":"b1","result":"stale"}]' ]
+}
+
+@test "route: two replans for the same generation apply once; the second is stale" {
+  route_state 3 "$(good_approval 3)"
+  replan c1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan c2 '{"action": "replan", "expect": {"generation": 3}}'
+  route
+  [ "$(jq -c '[.generation, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[4,"c1=applied,c2=stale"]' ]
+}
+
+@test "route: other requests, bad ids and unreadable files are left for the cycle" {
+  route_state 3 "$(good_approval 3)"
+  replan d1 '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "failed"}}'
+  replan d2 'not json'
+  replan Bad_Id '{"action": "replan", "expect": {"generation": 3}}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a pending replan under maintenance defers (exit 3) and writes nothing; with none to apply it answers" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
+  route
+  [ "$status" -eq 0 ]
+  replan e1 '{"action": "replan", "expect": {"generation": 3}}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 3 ]
+  [ -z "$output" ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a symlinked requests directory fails" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$T/elsewhere"; ln -s "$T/elsewhere" "$ER/requests"
+  route
+  [ "$status" -eq 1 ]
+}
+
 @test "a generation not written as a canonical integer (2.0) fails in route and in approve" {
   route_state 2
   sed -i 's/"generation":2/"generation":2.0/' "$ER/state.json"
@@ -1029,7 +1133,7 @@ good_approval() {
   [ ! -e "$ER/state.json" ]
 }
 
-@test "route writes nothing: it routes with an unwritable TMPDIR" {
+@test "route needs no temporary directory: it routes with an unwritable TMPDIR" {
   route_state 3 "$(good_approval 3)"
   TMPDIR="$T/nonexistent" route
   [ "$status" -eq 0 ]
