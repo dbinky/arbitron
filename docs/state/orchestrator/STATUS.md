@@ -15,10 +15,10 @@ Updated 2026-12-03. Overwritten on every bookkeeping pass.
 | Redaction check for the books | Merged (#19, #25) |
 | Dev CI artifact, pull-and-deploy timer | Merged (#21); live |
 | First canary set | Merged (#20); runs on dev |
-| `@lib/arb` | Merged (#22, #32, #35, #40); installed on prod (private library) |
+| `@lib/arb` | Merged (#22, #32, #35, #40, #48); installed on prod (private library) |
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
-| Workflows, in the design's order | ARB-fix, ARB-review and ARB-docfix built and smoke-tested; ARB-slice in progress (its loop script `plan-progress.sh`: #48); ARB-epic, ARB-sync, ARB-contract, ARB-canary and ARB-workflow not started |
+| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested (ARB-slice smoke: approved end to end, scratch PR #50); ARB-epic, ARB-sync, ARB-contract, ARB-canary and ARB-workflow not started |
 | Server maintenance hold, `promote-prod.sh`, dev dry run | Not started |
 
 ## In flight
@@ -37,6 +37,6 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 
 ## Next 3 actions
 
-1. Merge `plan-progress.sh` (#48), then build and smoke-test ARB-slice.
-2. Build and smoke-test the rest of the catalogue in the design's order.
+1. Build and smoke-test ARB-epic, which drives ARB-slice per slice.
+2. Build and smoke-test ARB-sync, ARB-contract, ARB-canary and ARB-workflow.
 3. Write `promote-prod.sh` with bats tests and dry-run it against dev.
