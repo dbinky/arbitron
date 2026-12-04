@@ -995,3 +995,43 @@ good_approval() {
     [ "$status" -eq 2 ]
   done
 }
+
+@test "route: a committed state with a non-numeric unreachable count fails" {
+  route_state 3 "$(good_approval 3)"
+  jq '.unreachable = "bad"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "a generation not written as a canonical integer (2.0) fails in route and in approve" {
+  route_state 2
+  sed -i 's/"generation":2/"generation":2.0/' "$ER/state.json"
+  grep -q '"generation":2.0' "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+  check
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+}
+
+@test "a symlinked plans directory fails route with nothing approved yet, and approve before it publishes" {
+  mkdir -p "$T/elsewhere" "$ER"
+  ln -s "$T/elsewhere" "$ER/plans"
+  route
+  [ "$status" -eq 1 ]
+  : > "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  check
+  approve
+  [ "$status" -eq 1 ]
+  [ -z "$(ls -A "$T/elsewhere")" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "route writes nothing: it routes with an unwritable TMPDIR" {
+  route_state 3 "$(good_approval 3)"
+  TMPDIR="$T/nonexistent" route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+}
