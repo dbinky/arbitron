@@ -113,7 +113,7 @@ stopped() { [ "$status" -eq 0 ] && [ "$(j .published)" = false ] && [ "$(j .stop
   approved
   publish
   [ "$status" -eq 0 ]
-  [ "$(j .published)" = true ]
+  [ "$(j .published)" = true ] || { echo "OUT=$output ERR=$stderr" >&3; false; }
   [ "$(j .action)" = created ]
   [ "$(j .generation)" = 1 ]
   [ "$(j .commit)" = "$HEAD_SHA" ]
@@ -369,6 +369,71 @@ W
   [ -z "$output" ]
 }
 
+@test "an out-of-scope raw mode change, restored before the approved tip, is plans_scope" {
+  R="$(git -C "$WORK" rev-parse 'HEAD^{tree}')"
+  BAD="$(git -C "$WORK" cat-file tree "$R" | perl -0777 -pe 's/100644 go\.mod\0/100664 go.mod\0/ or die' |
+    git -C "$WORK" hash-object -t tree -w --literally --stdin)"
+  C1="$(git -C "$WORK" commit-tree "$BAD" -p HEAD -m oddmode)"
+  C2="$(git -C "$WORK" commit-tree "$R" -p "$C1" -m restore)"
+  git -C "$WORK" update-ref refs/heads/arb/ep-kickoff "$C2"
+  git -C "$WORK" reset -q --hard
+  HEAD_SHA="$C2"
+  approved
+  publish
+  stopped plans_scope
+}
+
+@test "an open PR at the approved commit is adopted only after the same checks" {
+  mkdir -p "$WORK/.github/workflows"
+  printf 'on: push\n' > "$WORK/.github/workflows/x.yml"
+  commit sneak
+  rm -rf "$WORK/.github"
+  commit unsneak
+  approved
+  pr_list OPEN
+  publish
+  stopped plans_scope
+}
+
+@test "a merged PR is adopted even when the epic branch can no longer be fetched" {
+  approved
+  pr_list MERGED
+  git -C "$T/origin.git" update-ref -d refs/heads/epic/x
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .pr_state)" = merged ]
+}
+
+@test "the push never follows tags, and a push-only URL rewrite refuses" {
+  approved
+  git -C "$ER/repo" tag -a -m t v-arb "$HEAD_SHA"
+  printf '[push]\n\tfollowTags = true\n' > "$T/gc"
+  GIT_CONFIG_GLOBAL="$T/gc" publish
+  [ "$status" -eq 0 ]
+  [ -z "$(git -C "$T/origin.git" tag)" ]
+  git clone -q --bare "$T/origin.git" "$T/other.git"
+  git -C "$T/origin.git" update-ref -d refs/heads/arb/ep-plans-g1
+  git -C "$T/other.git" update-ref -d refs/heads/arb/ep-plans-g1 2>/dev/null || true
+  echo '[]' > "$T/gh-list.json"
+  printf '[url "file://%s/other.git"]\n\tpushInsteadOf = %s\n' "$T" "$ORIGIN" > "$T/gc"
+  GIT_CONFIG_GLOBAL="$T/gc" publish
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *pushInsteadOf* ]]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  [ -z "$(git -C "$T/other.git" rev-parse --verify -q refs/heads/arb/ep-plans-g1 || true)" ]
+}
+
+@test "the fetch never starts git's automatic maintenance" {
+  approved
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\necho "$*" >> "%s/git.log"\nexec "%s" "$@"\n' "$T" "$(command -v git)" > "$T/wrap/git"
+  chmod +x "$T/wrap/git"
+  PATH="$T/wrap:$PATH" publish
+  [ "$status" -eq 0 ]
+  grep ' fetch ' "$T/git.log" | grep -q -- '--no-auto-maintenance'
+  ! grep ' fetch ' "$T/git.log" | grep -v -q -- '--no-auto-maintenance'
+}
+
 @test "a PR gh opened at another head is plans_pr_changed" {
   approved
   jq -nc --arg h "$BASE" '{number: 42, state: "OPEN", headRefOid: $h, headRefName: "arb/ep-plans-g1",
@@ -581,7 +646,7 @@ W
   approved
   publish
   [ "$status" -eq 0 ] || { echo "$output $stderr" >&3; false; }
-  [ "$(j .published)" = true ]
+  [ "$(j .published)" = true ] || { echo "OUT=$output ERR=$stderr" >&3; false; }
 }
 
 # --- maintenance, lock, failures ----------------------------------------------

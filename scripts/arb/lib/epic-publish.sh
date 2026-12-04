@@ -201,25 +201,28 @@ case "$(printf '%s' "$_pick" | jq -r .kind)" in
   adopt) ;;
 esac
 
+# adopted <pick>: prints the adoption of the matching PR and exits.
+adopted() {
+  printf '%s' "$1" | jq -c --argjson g "$GEN" --arg c "$COMMIT" --arg br "$BRANCH" \
+    '{published: true, action: "adopted", generation: $g, commit: $c, branch: $br,
+      pr_number: .pr.number, pr_url: .pr.url, pr_state: (.pr.state | ascii_downcase)}'
+  exit 0
+}
+# A merged PR at the approved commit is the dispatcher's to check (merge
+# commit, intent); nothing here depends on the epic branch still existing.
+if [ "$(printf '%s' "$_pick" | jq -r '.kind + "/" + (.pr.state // "")')" = adopt/MERGED ]; then
+  adopted "$_pick"
+fi
+
 # --- the epic branch, now ----------------------------------------------------------
 maint
-en fetch --quiet --no-tags --no-write-fetch-head "$INIT_REPO" "+refs/heads/$EBRANCH:refs/arb/epic-tip" >/dev/null 2>&1 ||
+en fetch --quiet --no-tags --no-auto-maintenance --no-write-fetch-head "$INIT_REPO" "+refs/heads/$EBRANCH:refs/arb/epic-tip" >/dev/null 2>&1 ||
   fail "cannot fetch the epic branch from repo_url"
 TIP="$(en rev-parse --verify -q 'refs/arb/epic-tip^{commit}')" || fail "cannot read the epic branch tip"
 
-if [ "$(printf '%s' "$_pick" | jq -r .kind)" = adopt ]; then
-  # A merged PR is the dispatcher's to check; an open one must still be
-  # mergeable under "up to date" at the approved head.
-  if [ "$(printf '%s' "$_pick" | jq -r .pr.state)" = OPEN ] && [ "$TIP" != "$ABASE" ]; then
-    stop plans_base_moved "the epic branch moved since the plans PR was opened; a replan is needed"
-  fi
-  printf '%s' "$_pick" | jq -c --argjson g "$GEN" --arg c "$COMMIT" --arg br "$BRANCH" \
-      '{published: true, action: "adopted", generation: $g, commit: $c, branch: $br,
-        pr_number: .pr.number, pr_url: .pr.url, pr_state: (.pr.state | ascii_downcase)}'
-  exit 0
-fi
-
-# --- a new publication: base, range, redaction -----------------------------------
+# --- an open PR or a new publication: base, range, objects, redaction -----------
+# The same checks for both: an open PR is adopted only once its commit passes
+# everything a new publication would.
 [ "$TIP" = "$ABASE" ] || stop plans_base_moved "the epic branch moved since the plans were cut; a replan is needed"
 _rc=0; en merge-base --is-ancestor "$ABASE" "$COMMIT" 2>/dev/null || _rc=$?
 case "$_rc" in 0) ;; 1) stop plans_base_moved "the plans commit does not descend from the epic branch" ;; *) fail "git merge-base failed" ;; esac
@@ -252,6 +255,18 @@ while IFS= read -r _c; do
     print $bad;' "$EPIC" < "$TMP/paths.z")" || fail "cannot check the paths of commit $_c"
   [ "$_n" -eq 0 ] || stop plans_scope "commit $_c changes $_n path(s) a plans commit may not (outside docs/slices/$EPIC/, or of the wrong type; names not shown)"
 done < "$TMP/commits"
+# Every outgoing object, fsck-checked strictly: diff-tree canonicalises tree
+# modes, so a non-canonical mode (outside the plans dir too) would otherwise
+# never show. Any fsck warning counts.
+en rev-list --objects "$ABASE..$COMMIT" > "$TMP/objects" || fail "cannot list the outgoing objects"
+cut -d' ' -f1 "$TMP/objects" | en pack-objects --stdout -q > "$TMP/out.pack" || fail "cannot pack the outgoing objects"
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$TMP/fsck.git" >/dev/null 2>&1 || fail "cannot create a scratch repo"
+_frc=0
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$TMP/fsck.git" \
+  index-pack --fsck-objects=badFilemode=error,zeroPaddedFilemode=error,fullPathname=error,emptyName=error,duplicateEntries=error,treeNotSorted=error \
+  --stdin < "$TMP/out.pack" > /dev/null 2> "$TMP/fsck.err" || _frc=$?
+[ "$_frc" -eq 0 ] && ! grep -q . "$TMP/fsck.err" ||
+  stop plans_scope "an outgoing object is malformed or not canonical (strict fsck)"
 
 TITLE="$EPIC: plans g$GEN"
 # shellcheck disable=SC2016 # backticks are Markdown code spans
@@ -279,7 +294,15 @@ scan "PR text" sh -c 'bash "$1" --require-denylist --stdin pr-text < "$2"' _ "$T
 scan "outgoing commits" sh -c 'cd "$1" && GIT_DIR=. GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null bash "$2" --require-denylist --diff refs/arb/epic-tip --head "$3" -- .' \
   _ "$EREPO" "$TMP/redaction-check.sh" "$COMMIT"
 
+if [ "$(printf '%s' "$_pick" | jq -r .kind)" = adopt ]; then
+  adopted "$_pick"
+fi
+
 # --- push (create-only), then the PR ----------------------------------------------
+# The push goes to repo_url exactly as the checks read it: a push-only URL
+# rewrite in the operator's config would send it elsewhere, so it refuses.
+_pio="$(en config --get-regexp '^url\..*\.pushinsteadof$' 2>/dev/null || true)"
+[ -z "$_pio" ] || fail "a url.*.pushInsteadOf rewrite is configured; the push target would differ from repo_url"
 # remote_sha: the remote plans branch's commit, empty when absent.
 remote_sha() {
   _remote="$(en ls-remote "$INIT_REPO" "refs/heads/$BRANCH" 2>/dev/null)" || fail "cannot read the plans branch from repo_url"
@@ -288,7 +311,7 @@ remote_sha() {
 _rsha="$(remote_sha)"
 if [ -z "$_rsha" ]; then
   maint
-  if ! en push --quiet --no-verify --force-with-lease="refs/heads/$BRANCH:" "$INIT_REPO" "$COMMIT:refs/heads/$BRANCH" 1>&2; then
+  if ! en -c push.followTags=false push --quiet --no-verify --no-follow-tags --force-with-lease="refs/heads/$BRANCH:" "$INIT_REPO" "$COMMIT:refs/heads/$BRANCH" 1>&2; then
     _rsha="$(remote_sha)"
     [ -n "$_rsha" ] || fail "the push of the plans branch was rejected"
   fi
