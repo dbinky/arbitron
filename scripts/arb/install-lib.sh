@@ -14,7 +14,7 @@
 #                            default shared gate)
 #   bin/docs-paths.sh        scripts/ops/docs-paths.sh (the docs-only
 #                            classifier CI uses; epic-dispatch.sh)
-# and, when --base-url is loopback (http://127.0.0.1|localhost|[::1]:<port>,
+# and, when --base-url is loopback (http://127.0.0.1|[::1]:<port>,
 # no path), records <base-url>/api/v1 as the trusted root's api-url: the
 # server the ARB scripts read (trust.sh arb_api_url). Any other base URL
 # leaves api-url as it was.
@@ -98,8 +98,16 @@ if arb_loopback_api "$ARG_URL/api/v1"; then
   API_URL="$ARG_URL/api/v1"
 fi
 srcgit() { git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# The ref is resolved to one commit, once: every tool comes from that commit,
+# and each must be a regular file there (a directory or link is refused).
+SRC_COMMIT="$(srcgit rev-parse --verify -q "$FROM_REF^{commit}")" || fail "$FROM_REF is not a commit in $SRC_REPO"
 for t in $TOOLS; do
-  srcgit cat-file -e "$FROM_REF:${t#*=}" 2>/dev/null || fail "$FROM_REF has no ${t#*=} in $SRC_REPO"
+  _mode="$(srcgit ls-tree "$SRC_COMMIT" -- "${t#*=}" | awk '{print $1 " " $2}')"
+  case "$_mode" in
+    "100644 blob"|"100755 blob") ;;
+    "") fail "$FROM_REF has no ${t#*=} in $SRC_REPO" ;;
+    *) fail "$FROM_REF:${t#*=} is not a regular file" ;;
+  esac
 done
 
 if [ "$DRY" = true ]; then
@@ -117,7 +125,7 @@ command -v curl >/dev/null 2>&1 || fail "curl not found"
 mkdir -p "$TRUSTED/bin" || fail "cannot create $TRUSTED/bin"
 chmod 700 "$TRUSTED" 2>/dev/null || true
 for t in $TOOLS; do
-  srcgit show "$FROM_REF:${t#*=}" > "$TRUSTED/bin/.${t%%=*}.tmp.$$" || fail "cannot read $FROM_REF:${t#*=}"
+  srcgit cat-file blob "$SRC_COMMIT:${t#*=}" > "$TRUSTED/bin/.${t%%=*}.tmp.$$" || fail "cannot read $FROM_REF:${t#*=}"
   chmod 755 "$TRUSTED/bin/.${t%%=*}.tmp.$$"
   mv -fT "$TRUSTED/bin/.${t%%=*}.tmp.$$" "$TRUSTED/bin/${t%%=*}" || fail "cannot install $TRUSTED/bin/${t%%=*}"
   echo "installed ${t%%=*} from $FROM_REF:${t#*=} into $TRUSTED/bin"

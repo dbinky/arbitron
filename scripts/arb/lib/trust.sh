@@ -83,7 +83,8 @@ arb_gh_repo() {
 
 # arb_api_url: sets ARB_API from <trusted root>/api-url, the server's own REST
 # base that install-lib.sh records: exactly one newline-terminated line,
-# http://(127.0.0.1|localhost|[::1]):<port 1-65535>/api/v1. Needs TR. The
+# http://(127.0.0.1|[::1]):<port 1-65535>/api/v1 (no host name: an older
+# curl could resolve one off loopback). Needs TR. The
 # server runs in local auth mode, where loopback needs no token, so no
 # credential is ever read or sent. ARB_API is cleared first; returns 1 with
 # ARB_ERR set (and ARB_API empty) when the record is missing or malformed.
@@ -101,8 +102,8 @@ arb_api_url() {
 arb_loopback_api() {
   case "$1" in *'
 '*) return 1 ;; esac
-  printf '%s' "$1" | grep -qxE 'http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/api/v1' || return 1
-  _ap="$(printf '%s' "$1" | sed -E 's#^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)/api/v1$#\2#')"
+  printf '%s' "$1" | grep -qxE 'http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}/api/v1' || return 1
+  _ap="$(printf '%s' "$1" | sed -E 's#^http://(127\.0\.0\.1|\[::1\]):([0-9]+)/api/v1$#\2#')"
   case "$_ap" in 0*) return 1 ;; esac
   [ "$_ap" -ge 1 ] && [ "$_ap" -le 65535 ]
 }
@@ -113,7 +114,8 @@ arb_loopback_api() {
 # part. The path starts with one /, holds only [A-Za-z0-9/._?=&-] and no ..
 # segment (else 2, nothing sent). curl runs with -q first (no curlrc), no
 # proxy, http only, no redirects, timeouts. Returns 0 on a 200 whose body is
-# exactly one strict JSON value (python3: no NaN, +1, 01, trailing data), 4 on
+# exactly one strict JSON value (python3: no NaN, +1, 01, trailing data; and
+# jq must read it), 4 on
 # a 404, 1 on anything else; <out> is untouched unless it returns 0.
 arb_api_get() {
   case "$1" in
@@ -122,7 +124,8 @@ arb_api_get() {
     *) ARB_ERR="unsafe API path"; return 2 ;;
   esac
   arb_api_url || return 1
-  _ab="$(mktemp)" || { ARB_ERR="cannot stage the reply"; return 1; }
+  # Staged beside <out>, so the publish is one rename on one filesystem.
+  _ab="$(mktemp "$(dirname -- "$2")/.arb-api.XXXXXX")" || { ARB_ERR="cannot stage the reply"; return 1; }
   _ac="$(curl -q -s --noproxy '*' --proto '=http' --max-redirs 0 --connect-timeout 5 --max-time 30 \
     -o "$_ab" -w '%{http_code}' "$ARB_API$1" 2>/dev/null)" || { rm -f "$_ab"; ARB_ERR="the server is unreachable"; return 1; }
   case "$_ac" in
@@ -136,7 +139,10 @@ def bad(x): raise ValueError(x)
 with open(sys.argv[1], "rb") as f: b = f.read()
 json.loads(b.decode("utf-8"), parse_constant=bad)
 ' "$_ab" 2>/dev/null || { rm -f "$_ab"; ARB_ERR="the server's reply is not one strict JSON value"; return 1; }
-  mv -f "$_ab" "$2" || { rm -f "$_ab"; ARB_ERR="cannot write the reply"; return 1; }
+  # And jq, which every caller parses it with, must read it too (it rejects
+  # what Python lets through, such as a lone surrogate escape).
+  jq -se 'length == 1' "$_ab" >/dev/null 2>&1 || { rm -f "$_ab"; ARB_ERR="the server's reply is not one strict JSON value"; return 1; }
+  mv -fT -- "$_ab" "$2" || { rm -f "$_ab"; ARB_ERR="cannot write the reply"; return 1; }
 }
 
 # arb_getpath <json> <dotted-key>: the value at the key, or null.

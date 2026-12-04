@@ -280,6 +280,20 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [ ! -e "$T/trusted/api-url" ]
 }
 
+@test "a ref with a directory at a tool path fails before any request or trusted write" {
+  git -C "$SRC" checkout -q -f -b dirclass main
+  git -C "$SRC" rm -q scripts/ops/docs-paths.sh
+  mkdir -p "$SRC/scripts/ops/docs-paths.sh"
+  printf 'x\n' > "$SRC/scripts/ops/docs-paths.sh/f"
+  git -C "$SRC" add -A
+  git -C "$SRC" commit -qm dirclass
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --from-ref dirclass
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"not a regular file"* ]]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin" ]
+}
+
 @test "a directory at an install destination fails, never installs inside it" {
   mkdir -p "$T/trusted/bin/docs-paths.sh"
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
@@ -309,8 +323,6 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:9090/api/v1" ]
   [ "$(wc -l < "$T/trusted/api-url")" -eq 1 ]
   [[ "$output" == *"api-url"* ]]
-  inst --base-url http://localhost:8080 --lib-dir "$L"
-  [ "$(cat "$T/trusted/api-url")" = "http://localhost:8080/api/v1" ]
   inst --base-url 'http://[::1]:8080' --lib-dir "$L"
   [ "$(cat "$T/trusted/api-url")" = "http://[::1]:8080/api/v1" ]
 }
@@ -319,7 +331,7 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   mkdir -p "$T/trusted"
   printf 'http://127.0.0.1:8080/api/v1\n' > "$T/trusted/api-url"
   for u in https://127.0.0.1:8080 http://arb.example:8080 http://127.0.0.1:8080/sub http://127.0.0.1 http://127.0.0.2:8080 \
-           http://127.0.0.1:9090/ http://127.0.0.1:0 http://127.0.0.1:65536 "$(printf 'http://x.example:1\nhttp://127.0.0.1:9090')"; do
+           http://127.0.0.1:9090/ http://localhost:9090 http://127.0.0.1:0 http://127.0.0.1:65536 "$(printf 'http://x.example:1\nhttp://127.0.0.1:9090')"; do
     inst --base-url "$u" --lib-dir "$L"
     [ "$status" -eq 0 ]
     [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]

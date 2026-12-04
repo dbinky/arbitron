@@ -61,7 +61,8 @@ route() { printf '%s' "$2" > "$T/routes/$1.body"; printf '%s' "$3" > "$T/routes/
   [ "$status" -eq 1 ]
   for v in 'http://arb.example:8080/api/v1' 'https://127.0.0.1:8080/api/v1' 'http://127.0.0.1:8080/x/api/v1' \
            'http://127.0.0.1/api/v1' 'http://127.0.0.1:8080/api/v1/' 'http://user@127.0.0.1:8080/api/v1' \
-           'http://127.0.0.1:0/api/v1' 'http://127.0.0.1:65536/api/v1' 'http://127.0.0.1:08080/api/v1'; do
+           'http://127.0.0.1:0/api/v1' 'http://127.0.0.1:65536/api/v1' 'http://127.0.0.1:08080/api/v1' \
+           'http://localhost:8080/api/v1'; do
     printf '%s\n' "$v" > "$ARB_TRUSTED_ROOT/api-url"
     api 'arb_api_url'
     [ "$status" -eq 1 ]
@@ -114,7 +115,7 @@ route() { printf '%s' "$2" > "$T/routes/$1.body"; printf '%s' "$3" > "$T/routes/
 
 @test "arb_api_get returns 1 for a 200 body that is not exactly one strict JSON value" {
   printf 'old' > "$O"
-  for v in 'not json' '{} {}' '' '+1' '01' 'NaN' '[Infinity]' '{"a":1} x'; do
+  for v in 'not json' '{} {}' '' '+1' '01' 'NaN' '[Infinity]' '{"a":1} x' '"\uD800"'; do
     route _instances_x "$v" 200
     api 'arb_api_get /instances/x "$O"'
     [ "$status" -eq 1 ]
@@ -136,6 +137,15 @@ route() { printf '%s' "$2" > "$T/routes/$1.body"; printf '%s' "$3" > "$T/routes/
   [[ "$a" == *"--connect-timeout "* ]]
 }
 
+@test "arb_api_get with a directory at <out> fails and writes nothing inside it" {
+  route _instances_x '{}' 200
+  mkdir "$O"
+  api 'arb_api_get /instances/x "$O"'
+  [ "$status" -eq 1 ]
+  [ -z "$(ls -A "$O")" ]
+  [ -z "$(ls -A "$T" | grep '^\.arb-api\.' || true)" ]
+}
+
 @test "arb_api_get refuses unsafe paths without sending anything" {
   for p in 'instances/x' '/instances/../x' '/instances/x y' "/instances/x\$(id)" '//evil/x' '/instances/..' '/a/..?b'; do
     api "arb_api_get '$p' \"\$O\""
@@ -152,11 +162,12 @@ import http.server, sys, threading
 log = open(sys.argv[3], "a")
 class Redir(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        log.write("origin " + self.path + "\n"); log.flush()
         self.send_response(302); self.send_header("Location", "http://127.0.0.1:%s/api/v1/instances/x" % sys.argv[2]); self.end_headers()
     def log_message(self, *a): pass
 class Target(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        log.write("hit " + self.path + "\n"); log.flush()
+        log.write("target " + self.path + "\n"); log.flush()
         b = b'{"stolen":true}'
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a): pass
@@ -174,9 +185,10 @@ P
   mkdir -p "$T/home"
   printf 'location\nurl = "http://127.0.0.1:%s/api/v1/instances/x"\n' "$PB" > "$T/home/.curlrc"
   : > "$T/target.log"
-  run --separate-stderr env HOME="$T/home" CURL_HOME="$T/home" O="$O" sh -c '. "$1"; arb_trusted_root; arb_api_get /instances/x "$O"' _ "$TRUST"
+  run --separate-stderr env HOME="$T/home" CURL_HOME="$T/home" O="$O" sh -c '. "$1"; arb_trusted_root; arb_api_get /instances/x "$O" || { echo "$ARB_ERR" >&2; exit 1; }' _ "$TRUST"
   kill "$SRV" 2>/dev/null || true
   [ "$status" -eq 1 ]
+  [[ "$stderr" == *"HTTP 302"* ]]
   [ ! -e "$O" ]
-  [ ! -s "$T/target.log" ]
+  [ "$(cat "$T/target.log")" = "origin /api/v1/instances/x" ]
 }
