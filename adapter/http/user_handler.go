@@ -2,7 +2,6 @@ package http
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/arbitron/arbitron/adapter/apidto"
@@ -65,20 +64,29 @@ func (h *UserHandler) SetRole(w http.ResponseWriter, r *http.Request) {
 // floors are 409 Conflict (the request is valid but conflicts with the
 // invariant "the system must keep at least one, non-bootstrap, admin").
 func writeUserError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, instance.ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
-	case errors.Is(err, instance.ErrForbidden):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", "admin only")
-	case errors.Is(err, instance.ErrInvalidRole):
-		WriteError(w, http.StatusBadRequest, "INVALID_ROLE", "role must be 'user' or 'admin'")
-	case errors.Is(err, instance.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
-	case errors.Is(err, instance.ErrBootstrapAdminProtected):
-		WriteError(w, http.StatusConflict, "BOOTSTRAP_ADMIN", "cannot demote a bootstrap admin")
-	case errors.Is(err, instance.ErrLastAdmin):
-		WriteError(w, http.StatusConflict, "LAST_ADMIN", "cannot demote the last admin")
-	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+	c := apimap.ClassifyKnown(err,
+		instance.ErrUnauthenticated,
+		instance.ErrForbidden,
+		instance.ErrInvalidRole,
+		instance.ErrNotFound,
+		instance.ErrBootstrapAdminProtected,
+		instance.ErrLastAdmin,
+	)
+	if msg, ok := userErrorMessages[c.Code]; ok {
+		WriteError(w, c.Status, c.Code, msg)
+		return
 	}
+	// Documented local override: this handler has always answered unknown
+	// errors with code "INTERNAL", not the classifier's "INTERNAL_ERROR".
+	WriteError(w, c.Status, "INTERNAL", err.Error())
+}
+
+// userErrorMessages are this handler's fixed client messages per code.
+var userErrorMessages = map[string]string{
+	"UNAUTHENTICATED": "authentication required",
+	"FORBIDDEN":       "admin only",
+	"INVALID_ROLE":    "role must be 'user' or 'admin'",
+	"NOT_FOUND":       "user not found",
+	"BOOTSTRAP_ADMIN": "cannot demote a bootstrap admin",
+	"LAST_ADMIN":      "cannot demote the last admin",
 }

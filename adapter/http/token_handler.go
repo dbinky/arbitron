@@ -2,7 +2,6 @@ package http
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/arbitron/arbitron/adapter/apimap"
@@ -78,14 +77,17 @@ func (h *TokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 // writeTokenError maps domain sentinels to HTTP status codes. ErrNotFound and
 // "not yours" are both 404 so a caller cannot probe for another user's token id.
 func writeTokenError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, identity.ErrInvalidLabel):
-		WriteError(w, http.StatusBadRequest, "INVALID_LABEL", "label is required")
-	case errors.Is(err, identity.ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
-	case errors.Is(err, identity.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", "token not found")
+	c := apimap.ClassifyKnown(err, identity.ErrInvalidLabel, identity.ErrUnauthenticated, identity.ErrNotFound)
+	switch c.Code {
+	case "INVALID_LABEL":
+		WriteError(w, c.Status, c.Code, "label is required")
+	case "UNAUTHENTICATED":
+		WriteError(w, c.Status, c.Code, "authentication required")
+	case "NOT_FOUND":
+		WriteError(w, c.Status, c.Code, "token not found")
 	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		// Documented local override: this handler has always answered unknown
+		// errors with code "INTERNAL", not the classifier's "INTERNAL_ERROR".
+		WriteError(w, c.Status, "INTERNAL", err.Error())
 	}
 }

@@ -157,32 +157,46 @@ func decodeLayoutRetry(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 // writeMutationPending exposes only the fixed recovery reason, never storage details.
 func writeMutationPending(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, workflow.ErrMutationPending) {
+	c := apimap.ClassifyKnown(err, workflow.ErrMutationPending)
+	if c.Code != "UNAVAILABLE" {
 		return false
 	}
-	WriteJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "workflow destination is awaiting durable mutation recovery; retry shortly", Code: "UNAVAILABLE"})
+	WriteJSON(w, c.Status, ErrorResponse{Error: "workflow destination is awaiting durable mutation recovery; retry shortly", Code: c.Code})
 	return true
 }
 
-// writeLayoutError maps sentinels in precedence order, concealing not-found details.
+// layoutErrorSentinels are the sentinels the layout routes map, in the
+// precedence order they have always been checked.
+var layoutErrorSentinels = []error{
+	workflow.ErrNotFound,
+	instance.ErrNotFound,
+	identity.ErrUnauthenticated,
+	identity.ErrForbidden,
+	workflow.ErrUnauthorized,
+	workflow.ErrSharedReadOnly,
+	layout.ErrRevisionConflict,
+	layout.ErrRetryConflict,
+	layout.ErrLegacyRevision,
+	workflow.ErrMutationPending,
+	layout.ErrStoreUnavailable,
+}
+
+// writeLayoutError maps sentinels via the shared classifier, concealing
+// not-found details and the storage cause of a pending mutation.
 func writeLayoutError(w http.ResponseWriter, err error, notFoundMessage string) {
-	switch {
-	case errors.Is(err, workflow.ErrNotFound), errors.Is(err, instance.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", notFoundMessage)
-	case errors.Is(err, identity.ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
-	case errors.Is(err, identity.ErrForbidden), errors.Is(err, workflow.ErrUnauthorized):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
-	case errors.Is(err, workflow.ErrSharedReadOnly),
-		errors.Is(err, layout.ErrRevisionConflict),
-		errors.Is(err, layout.ErrRetryConflict),
-		errors.Is(err, layout.ErrLegacyRevision):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
-	case errors.Is(err, workflow.ErrMutationPending):
-		writeMutationPending(w, err)
-	case errors.Is(err, layout.ErrStoreUnavailable):
-		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", err.Error())
+	c := apimap.ClassifyKnown(err, layoutErrorSentinels...)
+	switch c.Code {
+	case "NOT_FOUND":
+		WriteError(w, c.Status, c.Code, notFoundMessage)
+	case "UNAUTHENTICATED":
+		WriteError(w, c.Status, c.Code, "authentication required")
+	case "UNAVAILABLE":
+		// Both 503 sentinels share the code; the pending-mutation one keeps
+		// its fixed recovery reason.
+		if !writeMutationPending(w, err) {
+			WriteError(w, c.Status, c.Code, err.Error())
+		}
 	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		WriteError(w, c.Status, c.Code, err.Error())
 	}
 }

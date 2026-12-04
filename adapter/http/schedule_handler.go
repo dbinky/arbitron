@@ -2,7 +2,6 @@ package http
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -54,29 +53,28 @@ type scheduleRunNowRequest struct {
 	Force bool `json:"force,omitempty"`
 }
 
-// writeScheduleError maps schedule sentinels to HTTP status.
+// scheduleErrorSentinels are the schedule sentinels this handler maps, in
+// precedence order; anything else is 500 INTERNAL_ERROR.
+var scheduleErrorSentinels = []error{
+	schedule.ErrNotFound,
+	schedule.ErrExists,
+	schedule.ErrCreatorUnresolved,
+	schedule.ErrRunNowUnavailable,
+	schedule.ErrForbidden,
+	schedule.ErrNotAuthorizedWorkflow,
+	schedule.ErrInvalidCron,
+	schedule.ErrInvalidTimezone,
+	schedule.ErrEmptyWorkflow,
+	schedule.ErrDepartmentNotMember,
+	schedule.ErrQuotaExceeded,
+	schedule.ErrIntervalTooFrequent,
+}
+
+// writeScheduleError maps schedule sentinels to HTTP status via the shared
+// classifier. The message is always err.Error() (WriteError hides it for 5xx).
 func writeScheduleError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, schedule.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
-	case errors.Is(err, schedule.ErrExists):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
-	case errors.Is(err, schedule.ErrCreatorUnresolved):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
-	case errors.Is(err, schedule.ErrRunNowUnavailable):
-		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", err.Error())
-	case errors.Is(err, schedule.ErrForbidden), errors.Is(err, schedule.ErrNotAuthorizedWorkflow):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
-	case errors.Is(err, schedule.ErrInvalidCron),
-		errors.Is(err, schedule.ErrInvalidTimezone),
-		errors.Is(err, schedule.ErrEmptyWorkflow),
-		errors.Is(err, schedule.ErrDepartmentNotMember),
-		errors.Is(err, schedule.ErrQuotaExceeded),
-		errors.Is(err, schedule.ErrIntervalTooFrequent):
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
-	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-	}
+	c := apimap.ClassifyKnown(err, scheduleErrorSentinels...)
+	WriteError(w, c.Status, c.Code, err.Error())
 }
 
 func decodeScheduleBody(w http.ResponseWriter, r *http.Request, dst any) bool {

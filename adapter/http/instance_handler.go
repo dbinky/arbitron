@@ -107,40 +107,29 @@ func parseInstanceID(r *http.Request) (uuid.UUID, error) {
 	return uuid.Parse(idStr)
 }
 
-// mapEngineError maps an engine error to the appropriate HTTP status code.
-func mapEngineError(err error) int {
-	if errors.Is(err, instance.ErrNotFound) {
-		return http.StatusNotFound
-	}
-	if errors.Is(err, instance.ErrForbidden) {
-		return http.StatusForbidden
-	}
-	if errors.Is(err, instance.ErrNotRunning) ||
-		errors.Is(err, instance.ErrNotPaused) ||
-		errors.Is(err, instance.ErrNotFailed) ||
-		errors.Is(err, instance.ErrNotQueued) ||
-		errors.Is(err, instance.ErrNotWaiting) ||
-		errors.Is(err, instance.ErrCannotCancel) ||
-		errors.Is(err, instance.ErrCannotRetry) ||
-		errors.Is(err, instance.ErrCannotRerun) {
-		return http.StatusConflict
-	}
-	return http.StatusInternalServerError
+// engineErrorSentinels are the lifecycle sentinels the instance handlers map;
+// any other error stays 500 INTERNAL_ERROR (apimap.ClassifyKnown).
+var engineErrorSentinels = []error{
+	instance.ErrNotFound,
+	instance.ErrForbidden,
+	instance.ErrNotRunning,
+	instance.ErrNotPaused,
+	instance.ErrNotFailed,
+	instance.ErrNotQueued,
+	instance.ErrNotWaiting,
+	instance.ErrCannotCancel,
+	instance.ErrCannotRetry,
+	instance.ErrCannotRerun,
 }
 
-// mapEngineErrorCode maps an engine error to an error code string.
+// mapEngineError maps an engine error to its HTTP status via the shared classifier.
+func mapEngineError(err error) int {
+	return apimap.ClassifyKnown(err, engineErrorSentinels...).Status
+}
+
+// mapEngineErrorCode maps an engine error to its REST code via the shared classifier.
 func mapEngineErrorCode(err error) string {
-	status := mapEngineError(err)
-	switch status {
-	case http.StatusNotFound:
-		return "NOT_FOUND"
-	case http.StatusForbidden:
-		return "FORBIDDEN"
-	case http.StatusConflict:
-		return "CONFLICT"
-	default:
-		return "INTERNAL_ERROR"
-	}
+	return apimap.ClassifyKnown(err, engineErrorSentinels...).Code
 }
 
 const (

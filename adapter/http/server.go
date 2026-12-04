@@ -3,7 +3,6 @@ package http
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -521,15 +520,18 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func writeSystemSettingsError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, identity.ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
-	case errors.Is(err, identity.ErrForbidden):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", "admin only")
-	case errors.Is(err, settings.ErrInvalid):
-		WriteError(w, http.StatusBadRequest, "INVALID_SETTINGS", err.Error())
+	c := apimap.ClassifyKnown(err, identity.ErrUnauthenticated, identity.ErrForbidden, settings.ErrInvalid)
+	switch c.Code {
+	case "UNAUTHENTICATED":
+		WriteError(w, c.Status, c.Code, "authentication required")
+	case "FORBIDDEN":
+		WriteError(w, c.Status, c.Code, "admin only")
+	case "INVALID_SETTINGS":
+		WriteError(w, c.Status, c.Code, err.Error())
 	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL", "system settings unavailable")
+		// Documented local override: unknown settings errors have always been
+		// code "INTERNAL" with a fixed message, not "INTERNAL_ERROR".
+		WriteError(w, c.Status, "INTERNAL", "system settings unavailable")
 	}
 }
 

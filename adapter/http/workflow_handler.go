@@ -53,12 +53,13 @@ func writeSharedReadOnlyOrNotFound(w http.ResponseWriter, name string, err error
 	if writeMutationPending(w, err) {
 		return true
 	}
-	switch {
-	case errors.Is(err, workflow.ErrSharedReadOnly):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
+	c := apimap.ClassifyKnown(err, workflow.ErrSharedReadOnly, workflow.ErrNotFound)
+	switch c.Code {
+	case "CONFLICT":
+		WriteError(w, c.Status, c.Code, err.Error())
 		return true
-	case errors.Is(err, workflow.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
+	case "NOT_FOUND":
+		WriteError(w, c.Status, c.Code, "workflow not found: "+name)
 		return true
 	}
 	return false
