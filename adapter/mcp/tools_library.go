@@ -2,81 +2,36 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/arbitron/arbitron/adapter/apimap"
-	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
-const (
-	libScopePrivate = "private"
-	libScopeShared  = "shared"
-)
-
-// routeLibrary decides how a workflow_*_file call's name is handled. It returns
-// (true, nil) when the call is for the @lib library and the caller should run
-// the library branch, (false, result) when the call is refused up front, and
-// (false, nil) when it is an ordinary workflow call. Only the exact,
-// case-sensitive "@lib" routes to the library; every other spelling of the
-// reserved name is refused rather than treated as a workflow name.
+// routeLibrary adapts workflow.RouteLibrary to a tool result. It returns
+// (true, nil) for the @lib library, (false, result) when the call is refused
+// up front, and (false, nil) for an ordinary workflow call. The rule and its
+// texts live in the domain so REST and MCP cannot drift.
 func routeLibrary(name, scope string) (bool, *gomcp.CallToolResult) {
-	if name == workflow.LibraryRefName {
-		return true, nil
+	isLib, err := workflow.RouteLibrary(name, scope)
+	if err != nil {
+		return false, gomcp.NewToolResultError(err.Error())
 	}
-	if workflow.IsReservedWorkflowName(name) {
-		return false, gomcp.NewToolResultError(fmt.Sprintf("%q is reserved; use %s", name, workflow.LibraryRefName))
-	}
-	if scope != "" {
-		return false, gomcp.NewToolResultError("scope is only valid with name " + workflow.LibraryRefName)
-	}
-	return false, nil
+	return isLib, nil
 }
 
-// parseLibScope maps the scope argument to a workflow.Scope. An empty scope is
-// private (the caller's own library); it reports isDefault so reads can fall
-// back to the effective read.
+// parseLibScope maps the scope argument to a workflow.Scope (shared rule).
 func parseLibScope(ctx context.Context, raw string) (scope workflow.Scope, isDefault bool, err error) {
-	id, ok := identity.FromContext(ctx)
-	if !ok {
-		return workflow.Scope{}, false, identity.ErrUnauthenticated
-	}
-	switch raw {
-	case "":
-		return workflow.Private(id.UserID), true, nil
-	case libScopePrivate:
-		return workflow.Private(id.UserID), false, nil
-	case libScopeShared:
-		return workflow.Shared(), false, nil
-	}
-	return workflow.Scope{}, false, fmt.Errorf("invalid scope %q: use %q or %q", raw, libScopePrivate, libScopeShared)
+	return workflow.ParseLibraryScope(ctx, raw)
 }
 
-func scopeLabel(s workflow.Scope) string {
-	if s.Kind == workflow.ScopeShared {
-		return libScopeShared
-	}
-	return libScopePrivate
-}
+func scopeLabel(s workflow.Scope) string { return workflow.LibraryScopeLabel(s) }
 
 // libToolError maps a library service error to a sanitized tool error.
 func libToolError(op, p string, err error) *gomcp.CallToolResult {
-	switch {
-	case errors.Is(err, workflow.ErrUnauthorized):
-		return gomcp.NewToolResultError("the shared library requires admin")
-	case errors.Is(err, workflow.ErrInvalidLibPath), errors.Is(err, workflow.ErrInvalidFilePath):
-		return gomcp.NewToolResultError("invalid library path: " + p)
-	case errors.Is(err, workflow.ErrFileNotFound):
-		return gomcp.NewToolResultError("not found: " + p)
-	case errors.Is(err, workflow.ErrLibraryUnavailable):
-		return gomcp.NewToolResultError("the library is not configured")
-	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError(err.Error())
-	}
-	return gomcp.NewToolResultError("failed to " + op + " library file")
+	return gomcp.NewToolResultError(apimap.LibraryErrorMessage(op, p, err))
 }
 
 func libraryListHandler(ctx context.Context, srv *Server, rawScope string, window apimap.Window) (*gomcp.CallToolResult, error) {
