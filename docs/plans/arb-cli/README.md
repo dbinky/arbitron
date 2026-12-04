@@ -1,0 +1,163 @@
+# `arb` CLI — Implementation Plans: Shared Contract
+
+**Spec:** `docs/specs/2026-12-04-arb-cli-spec.md`
+**Designs:** `docs/designs/2026-12-04-arb-cli-design-phase-{1..5}.md` (phase 1 §0 holds the cross-phase decisions and package map).
+
+Every task file in this directory implicitly includes this README. Read it before Step 1 of any task. The names, signatures, paths and constants below are the **single source of truth**: a task that uses a different spelling is wrong, not the README.
+
+## Execution order and the split point
+
+Tasks run strictly in this order: phase 1 tasks 1→N, phase 2 tasks 1→N, phase 3, phase 4, then phase 5. Phases 1–4 are additive (no MCP output change, no REST wire change for pre-existing requests). **The last commit of phase 4 (phase 4, final task) is the split point.** Its commit message ends with the trailer line `Split-Point: arb-cli phase 1-4` so the first PR can be cut with `git log --grep='Split-Point: arb-cli'`. No phase-5 change (MCP shapes, MCP error codes, subscribe removal, phase-5 docs) may land before it.
+
+## Global constraints (all tasks)
+
+- Go module `github.com/arbitron/arbitron`, Go 1.25.5. Run `gofmt -w` on touched Go files. Go gate: `go test ./...`. Dashboard gate (run at the end of every phase): `cd dashboard && npx tsc --noEmit && npx vitest run`.
+- Hexagonal layering: nothing under `domain/` imports `adapter/`. Authorization lives in services; handlers/tools never re-implement it.
+- Tests that need the real server stack live in package `main` under `cmd/arbitron` and boot it with `initStartedDomain(ctx, configPath)` (`cmd/arbitron/started_domain_test.go`), then build REST with `adapthttp.NewRouterFromDeps(ds.httpDeps())` and MCP with `newMCPServer(ds)` (introduced in phase 1 task 1). Use `bootGroupAuthoringStack(t)` (`cmd/arbitron/group_authoring_e2e_test.go`) or the new `bootArbStack(t)` (phase 1 task 2) for a local-mode config. Use `callMCPTool`/`mcpText` (`cmd/arbitron/group_authoring_e2e_test.go`) for MCP calls and `adminCtxForLocalUser(t, ds)` (`cmd/arbitron/spawn_e2e_test.go`) for the local admin identity.
+- Fixtures use synthetic secrets only (`sk-test-SYNTHETIC-0001`, `https://user:SYNTHETIC-PW@example.invalid/x`).
+- Times are RFC 3339 (`time.RFC3339`). Commit after every green task with the exact command the task gives. Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- No server address, hostname, port, or person is ever committed (phase 5 public-repo rule).
+
+## Package map (who may import what)
+
+| Package | Job | May import |
+|---|---|---|
+| `adapter/buildinfo` | `Version`, `Commit`, `Date` (ldflags) | stdlib only |
+| `adapter/apidto` | response types + `APIVersion` | stdlib only |
+| `adapter/apimap` | domain → `apidto` mappers, redactions, error classifier, list windows | `domain/...`, `adapter/apidto` |
+| `adapter/apiparity` | parity rows, REST-only routes, embedded compatibility rules + removed-tool list | stdlib only |
+| `adapter/importboundary` | the import-boundary checker | stdlib only |
+| `adapter/restclient` | HTTP + websocket REST client | `adapter/apidto`, stdlib, `nhooyr.io/websocket` |
+| `adapter/arbcli` | command table, runner, composites, output, exit codes, server selection | `adapter/apidto`, `adapter/apiparity`, `adapter/restclient`, `adapter/buildinfo`, cobra, `gopkg.in/yaml.v3` |
+| `cmd/arb` | composition root only | `adapter/arbcli`, `adapter/buildinfo` |
+
+## Cross-phase symbols (exact)
+
+### Phase 1
+- `adapter/buildinfo`: `var Version = "dev"`, `var Commit = "none"`, `var Date = "unknown"`; `func Line(binary string) string` → `"<binary> <Version> (commit <Commit>, built <Date>)"`. ldflags prefix: `-X github.com/arbitron/arbitron/adapter/buildinfo.Version=…` (same for `Commit`, `Date`). Makefile variable `BUILDINFO_PKG := github.com/arbitron/arbitron/adapter/buildinfo`.
+- `cmd/arbitron/main.go`: `func newMCPServer(ds *domainStack) *adaptmcp.Server` = `adaptmcp.NewServerWithDeps("arbitron", buildinfo.Version, ds.mcpDeps())` + `adaptmcp.RegisterAllTools`. Both `runServe` and `runMCP` call it.
+- `adapter/apidto` types (JSON tags reproduce today's REST bytes): `Instance`, `LayoutView` (+ its nested copies), `LayoutRetryAck`, `InstanceSummary`, `InstanceListItem` (embeds `InstanceSummary` + `Dismissed bool json:"dismissed"`), `EnrichedInstanceSummary`, `EnrichedInstanceListItem`, `InstanceList`, `NodeExecution`, `VariableSnapshot`, `Intervention`, `StatusResult{Status string json:"status"; ...}`, `WorkflowDefinition` (`= json.RawMessage`, the domain workflow marshalled exactly), `WorkflowSummary`, `Schedule`, `Notification`, `NotificationList`, `UnreadCount`, `Token`, `TokenCreated`, `User`, `SystemSettings`, `SystemConfig`, `ValidationResult`, `WorkflowStats`. Phase 1 task 3/4 fix exact fields by copying today's handler-local types.
+- `adapter/apimap`:
+  - `type Classification struct { Status int; Code string }`
+  - `func Classify(err error) Classification` — unknown → `{500, "INTERNAL_ERROR"}`.
+  - `func StatusForCode(code string) int` — inverse lookup used for stored turn failures (unknown code → 500).
+  - Mappers: `Instance(inst *instance.Instance) apidto.Instance`, `LayoutView(v layout.View) *apidto.LayoutView`, `InstanceSummary(s instance.InstanceSummary) apidto.InstanceSummary`, `EnrichedSummary(e instance.EnrichedInstanceSummary, revealIdentity bool) apidto.EnrichedInstanceSummary`, `RevealIdentity(ctx context.Context, ownerID uuid.UUID) bool` (owner or admin), `NodeExecution(*instance.NodeExecution) apidto.NodeExecution`, `VariableSnapshot(*instance.VariableSnapshot) apidto.VariableSnapshot`, `Intervention(*instance.Intervention) apidto.Intervention`, `WorkflowDefinition(*workflow.Workflow) (apidto.WorkflowDefinition, error)`, `Schedule(*schedule.Schedule) apidto.Schedule`, `Notification(...)`, `Token(identity.Token) apidto.Token`, `User(instance.User) apidto.User`, `TeamsWebhookURL(raw string) string` (delegates to `config.RedactWebhookURL`).
+- `adapter/importboundary`: `type Rule struct { Package string; Forbidden []string; Allowed []string }`, `func Check(rule Rule, deps []string) []string` (returns violating import paths), `func ListDeps(pkg string) ([]string, error)` (runs `go list -deps -f '{{.ImportPath}}' <pkg>`). The guard test is `adapter/importboundary/boundary_test.go:TestImportBoundaries` with a `rules` table; later phases append rows.
+- Golden harness: `cmd/arbitron/rest_golden_test.go:TestRESTGoldens`, fixtures in `cmd/arbitron/testdata/rest-golden/<case>.json`, regenerated only with `ARB_UPDATE_GOLDEN=1`.
+
+### Phase 2
+- `adapter/apidto`: `const APIVersion = 1`; `type Health struct { Status string json:"status"; Version string json:"version"; APIVersion int json:"apiVersion" }`; `Connection`, `DiscoveryView`, `Profile`, `ProfileMutation`, `CapabilityRules`, `CatalogView`, `RefreshReport`, `IdentityPolicy`, `AuditEvent`, `GroupView`, `GroupDeleteResult`, `LibraryListing{Private []string json:"private"; Shared []string json:"shared"}`, `FileContent{Workflow string json:"workflow"; Path string json:"path"; Scope string json:"scope,omitempty"; Content string json:"content"}`, `InteractiveTurnReceipt{Accepted bool json:"accepted"; InstanceID string json:"instanceId"; TurnID string json:"turnId"}`, `InteractiveTurnResult{TurnID string json:"turnId"; InstanceID string json:"instanceId"; NodeID string json:"nodeId"; Status string json:"status"; Reply *string json:"reply,omitempty"; SessionCompleted bool json:"sessionCompleted"; Output map[string]any json:"output,omitempty"; Error *TurnError json:"error,omitempty"; CreatedAt string json:"createdAt"; CompletedAt *string json:"completedAt,omitempty"}`, `TurnError{Code string json:"code"; Message string json:"message"; Status int json:"status"}`, `InteractiveHistory{InstanceID string json:"instanceId"; NodeID string json:"nodeId"; Conversation map[string]any json:"conversation"}`.
+- Turn statuses: `"pending"`, `"completed"`, `"failed"`.
+- `adapter/apimap`: `type Window struct { Limit *int; Offset int }`, `func ParseWindowQuery(q url.Values) (Window, error)`, `func ParseWindowArgs(args map[string]any) (Window, error)`, `func ApplyWindow[T any](items []T, w Window) []T` (nil `Limit` = everything from `Offset`; omitted params = unchanged behaviour), `var ErrInvalidWindow`. `func RedactURLCredentials(raw string) string` (strips userinfo and masks secret-looking query values).
+- **Canonical JSON counterparts** of legacy raw/no-content routes = the **same method and path plus the fixed query `result=json`** (`apiparity.CanonicalQuery = "result=json"`). Without the query the legacy wire behaviour is unchanged.
+- Pagination query/arg names: `limit`, `offset` on REST and MCP.
+- `@lib` (moved to `domain/workflow/library_route.go`): `func RouteLibrary(name, scope string) (isLib bool, err error)`, `func ParseLibraryScope(ctx context.Context, raw string) (scope Scope, isDefault bool, err error)`, `var ErrReservedLibraryName`, `var ErrScopeOnlyForLibrary`, `var ErrInvalidLibraryScope`. REST query `scope=private|shared`.
+- Exact-scope reads (DEP-SCAN-SCOPE): `workflow.Service.LoadExact(ctx, scope Scope, name string) (*Workflow, error)`, `ListFilesExact(ctx, scope Scope, name string) ([]string, error)`, `ReadFileExact(ctx, scope Scope, name, rel string) ([]byte, error)`; REST query `workflowScope=private|shared` on `GET /workflows/{name}`, `GET /workflows/{name}/files`, `GET /workflows/{name}/files/*?result=json`.
+- Admin services (DEP-PARITY): `domain/settings/system_admin.go`: `type SystemAdmin struct`, `func NewSystemAdmin(teams *config.SettingsStore, queue QueueConfigurator, queueSettings QueueSettingsStore) *SystemAdmin`, `func (a *SystemAdmin) UpdateQueueConfig(ctx context.Context, globalCap, perUserCap int) (QueueConfigResult, error)`, `func (a *SystemAdmin) UpdateTeamsConfig(ctx context.Context, upd TeamsUpdate) (config.TeamsSettings, error)`; admin gate inside (`identity.ErrForbidden`-classified → 403).
+- Instance list query (DEP-PARITY): `domain/engine/instance_list_query.go`: `type InstanceListQuery struct`, `func (q *InstanceListQuery) List(ctx context.Context, req InstanceListRequest) (InstanceListPage, error)` — the REST dismissal-aware list moved out of `InstanceHandler.List`.
+- Interactive turns (DEP-INTERACTIVE):
+  - `domain/instance/interactive_turn.go`: `type TurnStatus string` (`TurnPending`, `TurnCompleted`, `TurnFailed`), `type InteractiveTurn struct { ID, InstanceID uuid.UUID; NodeID string; NodeExecutionID uuid.UUID; Status TurnStatus; Reply *string; SessionCompleted bool; Output map[string]any; ErrorCode, ErrorMessage string; CreatedAt time.Time; CompletedAt *time.Time }`, `type InteractiveTurnRepository interface { Create(ctx, *InteractiveTurn) error; Complete(ctx, *InteractiveTurn) error; Fail(ctx, id uuid.UUID, code, message string, at time.Time) error; Get(ctx, instanceID, turnID uuid.UUID) (*InteractiveTurn, error); FailPending(ctx, code, message string, at time.Time) (int, error); DeleteFinishedBefore(ctx, cutoff time.Time) (int, error) }`, `var ErrTurnNotFound`.
+  - SQLite: `adapter/sqlite/migrations/041_interactive_turns.{up,down}.sql`, `adapter/sqlite/interactive_turn_repo.go:NewInteractiveTurnRepo(db *sql.DB) *InteractiveTurnRepo`.
+  - `domain/engine/interactive_turns.go`: `type InteractiveTurnService interface { AcceptMessage(ctx, instanceID uuid.UUID, content string) (instance.InteractiveTurn, error); TurnResult(ctx, instanceID, turnID uuid.UUID) (instance.InteractiveTurn, error); History(ctx, instanceID uuid.UUID) (InteractiveHistory, error); SendMessageSync(ctx, instanceID uuid.UUID, content string) (instance.InteractiveTurn, error); SetLifetimeContext(ctx context.Context) }`, `type InteractiveHistory struct { InstanceID uuid.UUID; NodeID string; Conversation map[string]any }`, `var ErrTurnServiceNotStarted`, `var ErrEmptyMessage`, `func ClassifyTurnFailure(err error) (code, message string)`, setter `SetTurnStore(instance.InteractiveTurnRepository)` on the concrete handler. Turn failure codes: `NOT_FOUND`, `FORBIDDEN`, `NOT_INTERACTIVE_WAIT`, `CONFLICT`, `UPSTREAM_ERROR`, `TURN_INTERRUPTED`, `INTERNAL_ERROR`. `apimap.Classify`: `ErrNotInteractiveWait`→409 `NOT_INTERACTIVE_WAIT`; `ErrInteractiveTurnInProgress`→409 `CONFLICT`; `ErrTurnServiceNotStarted`→503 `UNAVAILABLE`; `ErrEmptyMessage`→400 `BAD_REQUEST`; `instance.ErrTurnNotFound`→404 `NOT_FOUND`; `StatusForCode("UPSTREAM_ERROR")`=502, `StatusForCode("TURN_INTERRUPTED")`=503.
+  - Composition root: `domainStack.interactiveTurns engine.InteractiveTurnService`, `domainStack.turnRepo instance.InteractiveTurnRepository`; `Start(ctx)` calls `ds.interactiveTurns.SetLifetimeContext(ctx)` after `FailPending(ctx, "TURN_INTERRUPTED", …)` and `DeleteFinishedBefore(now-7d)`. Retention: finished turns kept 7 days.
+  - REST: `POST /api/v1/instances/{id}/interact/messages` body `{"content":"…"}` → 202 `InteractiveTurnReceipt`; `GET /api/v1/instances/{id}/interact/turns/{turnId}` → 200 `InteractiveTurnResult`; `GET /api/v1/instances/{id}/interact/history` → 200 `InteractiveHistory`.
+  - Bus: a failed detached turn publishes `interactive.error` with `Data: {"message", "code", "turnId"}`.
+- `RouterDeps` new fields (exact): `Version string`, `Connections *provider.ConnectionService`, `ModelDiscovery *provider.ModelDiscoveryService`, `Profiles *provider.ProfileService`, `ModelCatalog ModelCatalogAdmin`, `IdentityPolicy *modelidentity.PolicyService`, `AuditSvc *audit.Service`, `SystemAdmin *settings.SystemAdmin`, `InstanceList *engine.InstanceListQuery`, `InteractiveTurns engine.InteractiveTurnService`. All filled in `cmd/arbitron/main.go:domainStack.httpDeps()`.
+- `adapter/apiparity`:
+  - `type ResultKind string` consts `ResultJSON = "json"`, `ResultAccepted = "accepted"`, `ResultLegacyRaw = "legacy-raw"`, `ResultLegacyNoContent = "legacy-no-content"`.
+  - `type Binding struct { Method, Path string; Query string; Result ResultKind; Role string }` (`Path` relative to `/api/v1`, chi pattern syntax; `Role` is `""`, `"accept"` or `"result"`).
+  - `type Row struct { Tool string; REST []Binding; Exempt string; OwnerGate string; Note string }`.
+  - `type RESTOnly struct { Method, Path, Reason string; CLICommand string }`.
+  - `func Rows() []Row`, `func Lookup(tool string) (Row, bool)`, `func RESTOnlyRoutes() []RESTOnly`, `const CanonicalQuery = "result=json"`.
+  - `type CompatRule struct { Tool string json:"tool"; Kind string json:"kind"; Path string json:"path"; Replacement string json:"replacement,omitempty"; Note string json:"note,omitempty" }`, kinds `removed_key`, `renamed_key`, `changed_value`, `changed_envelope`; `func CompatibilityRules() []CompatRule` from embedded `adapter/apiparity/compat_rules.json`; `func RemovedTools() []string` from embedded `adapter/apiparity/removed_tools.json` (`instance_subscribe`, `instance_unsubscribe`, `system_subscribe`, `system_unsubscribe`).
+- Parity tests: `cmd/arbitron/parity_table_test.go:TestParityTable`, harness `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` (phase 2: key-difference guard; phase 5: full equality).
+
+### Phase 3
+- `adapter/restclient`: `type Config struct { BaseURL string; CACertPEM []byte; Token string; Transport http.RoundTripper; Timeout time.Duration }`, `func New(cfg Config) (*Client, error)`, `func (c *Client) BaseURL() string`, `type Request struct { Method, Path string; Query url.Values; Body []byte }`, `type Response struct { Status int; Body []byte; Envelope *ErrorEnvelope }`, `type ErrorEnvelope struct { Error string json:"error"; Code string json:"code" }`, `func (c *Client) Do(ctx context.Context, req Request) (*Response, error)`, `type UnreachableError struct { URL string; Err error }`, `func (c *Client) Health(ctx context.Context) (apidto.Health, *Response, error)`.
+- `adapter/arbcli`:
+  - `type Env struct { Args []string; Getenv func(string) string; Stdin io.Reader; Stdout, Stderr io.Writer; StdoutIsTerminal bool; Version, Commit, Date string; Transport http.RoundTripper; Now func() time.Time; Sleep func(context.Context, time.Duration) error; Interrupt <-chan struct{} }`, `func Run(ctx context.Context, env Env) int`.
+  - Exit codes: `ExitOK=0`, `ExitError=1`, `ExitUsage=2`, `ExitNotFound=3`, `ExitAuth=4`, `ExitRejected=5`, `ExitUnavailable=6`, `ExitRunFailed=7`, `ExitTimeout=8`, `ExitInterrupted=130`; `func ExitForStatus(status int) int`.
+  - `type CLIError struct { Code, Message string; Status int; Exit int }` written to stderr as `{"error":{"code":…,"message":…,"status":…}}`; CLI codes `USAGE`, `UNREACHABLE`, `INCOMPATIBLE_SERVER`, `INTERNAL`, `TIMEOUT`, `RUN_FAILED`, `INTERRUPTED`, `FINDINGS`.
+  - `func WriteJSONValue(w io.Writer, body []byte, terminal bool) error` (json.Indent / json.Compact, trailing newline).
+  - Server selection: `type ServerSelection struct { URL, CACertPath, Source string }`, `func SelectServer(flagServer, flagCA string, getenv func(string) string, readFile func(string) ([]byte, error)) (ServerSelection, error)`; env `ARB_SERVER`, `ARB_CA_CERT`, `ARB_TOKEN`, `ARB_API_KEY`; config `$XDG_CONFIG_HOME/arb/config.yaml` else `$HOME/.config/arb/config.yaml`, keys `server`, `ca_cert`; default `http://localhost:8080`.
+  - `const MinAPIVersion = 1`.
+  - Command table: `type Marker string` (`MarkerNone=""`, `MarkerComposite="composite"`, `MarkerCLIOnly="cli-only"`); `type Source string` (`SourcePositional`, `SourceFlag`, `SourceDocument`, `SourceContent`, `SourceSecret`, `SourceInputs`, `SourceWindow`); `type Dest string` (`DestPath`, `DestQuery`, `DestBody`, `DestNone`); `type Conversion string` (`ConvNone`, `ConvJSONString`, `ConvNumberString`); `type Arg struct { Name string; Type string; Required bool; Description string; Source Source; Flag string; Dest Dest; DestName string; Conversion Conversion; EnvVar string }`; `type Command struct { Path []string; Tool string; Marker Marker; Short string; Args []Arg; QuietField string; Run CompositeFunc }`; `type CompositeFunc func(ctx context.Context, rc *RunContext, args []string) error`; `func CommandTable() []Command`.
+  - `type RunContext struct { Env *Env; Client *restclient.Client; Server ServerSelection; Stdout, Stderr io.Writer; Terminal, Table, Quiet bool }`; `func (rc *RunContext) Call(ctx context.Context, b apiparity.Binding, pathParams map[string]string, query url.Values, body []byte) (*restclient.Response, error)` (substitutes `{param}` and `*` with `url.PathEscape`d values, appends `b.Query`); `func (rc *RunContext) Emit(resp *restclient.Response, quietField string) error` (2xx → output rules; non-2xx → `*CLIError` from status/envelope); `func (rc *RunContext) Fail(err error) int` (writes the stderr envelope, returns the exit code).
+  - `arb commands --json` element: `{"path","description","tool","marker","positionals":[{"name","description","required"}],"flags":[{"name","type","required","description"}],"inputs":[...]}`.
+  - In-process test driver: `cmd/arbitron/arb_inprocess_helpers_test.go:runArb(t *testing.T, baseURL string, stdin string, env map[string]string, args ...string) (stdout, stderr string, code int)`.
+- `cmd/arb/main.go`: wires `os.Args[1:]`, `os.Getenv`, std streams, terminal detection by `os.Stdout.Stat()` `ModeCharDevice`, `buildinfo.*`, `signal.NotifyContext`; `os.Exit(arbcli.Run(...))`.
+
+### Phase 4
+- `adapter/restclient/websocket.go`: `type Frame struct { Raw json.RawMessage; Type string; Timestamp string; SourceInstanceID string; InstanceID string; Data json.RawMessage }`, `type Stream struct`, `func (c *Client) OpenInstanceStream(ctx context.Context, id string, subtree bool) (*Stream, error)`, `func (c *Client) OpenSystemStream(ctx context.Context) (*Stream, error)`, `func (s *Stream) Next(ctx context.Context) (Frame, error)`, `func (s *Stream) Close() error`, `type UpgradeError struct { Status int; Envelope *ErrorEnvelope }`, `var ErrStreamClosed`.
+- `adapter/arbcli`: `reconnect.go:ReconnectDelays = []time.Duration{1s, 2s, 4s}`; CLI line types `arb.state`, `arb.reconnecting`; `checkrefs.go` finding JSON `{"kind","workflow","scope","file","line","tool","token","confidence"}` with kinds `removed_tool`, `obsolete_field`, `changed_response` and confidence `confirmed` / `candidate`.
+- Release artifacts: `arb_<version>_<os>_<arch>` beside `arbitron_<version>_<os>_<arch>`.
+
+### Phase 5
+- `adapter/mcp/errors.go`: `func ToolError(err error) *gomcp.CallToolResult` → text `{"error":{"code":…,"message":…}}` using `apimap.Classify`; `func ToolErrorCode(code, message string) *gomcp.CallToolResult`.
+- `adapter/mcp/deps.go` gains `InteractiveTurns engine.InteractiveTurnService`, `InstanceList *engine.InstanceListQuery`, `SystemAdmin *settings.SystemAdmin`.
+- Release notes: `docs/reference/mcp-response-changes.md`, checked by `adapter/apiparity/release_notes_test.go:TestReleaseNotesCoverCompatRules`.
+
+## Escalations (owner/operator inputs no task can supply)
+
+- `ESCALATION: DEP-TOKEN-POLICY` — `token_create/list/revoke` are retained MCP tools, but the spec lists token-management commands as a non-goal and forbids echoing secrets, while `token_create` returns a one-time plaintext token. Plans keep the existing REST token routes in the parity table with `OwnerGate: "DEP-TOKEN-POLICY"`; the parity test allows those three rows (and only those) to have no `arb` command while the gate string is present, and prints the gate. No `arb token` command is built until the owner decides.
+- `ESCALATION: DEP-ROLLOUT` — the operator server inventory, per-server scan identity and actual before/after `check-refs` findings are runtime operator inputs. Phase 5 task 11 ships the runbook, PR-template section and the in-repo fixture-server evidence; the real per-server gate stays open until the operator supplies results.
+- `ESCALATION: DEP-SECRET-OUTPUT (legacy REST)` — `GET /api/v1/system/settings` returns `catalogUrl` verbatim today. New canonical connection/profile routes and phase-5 MCP use `apimap.RedactURLCredentials`; changing the pre-existing REST settings bytes is a wire change that needs an owner decision. Phase 2 task 3 pins current behaviour with a characterization test that names this escalation.
+- `ESCALATION: DEP-SCAN-SCOPE (other users' private content)` — services list only the caller's private plus visible shared content, even for admins. `check-refs` reports that coverage boundary on stderr; scanning other users' private workflows/libraries requires an owner decision and is not built.
+
+## Task index
+
+| Phase | Task | Title |
+|---|---|---|
+| 1 | 1 | `adapter/buildinfo`, ldflags, `newMCPServer` wiring |
+| 1 | 2 | REST golden characterization harness (`bootArbStack`, `TestRESTGoldens`) |
+| 1 | 3 | `apidto`/`apimap` for instances, traces, variables, interventions, layout; instance handlers switch |
+| 1 | 4 | `apidto`/`apimap` for workflows, schedules, notifications, tokens, users, system settings; handlers switch |
+| 1 | 5 | Shared error classifier `apimap.Classify`; handler mappers delegate |
+| 1 | 6 | Import-boundary checker and guard test |
+| 2 | 1 | `/health` version handshake |
+| 2 | 2 | List windows (`apimap.Window`) on REST and MCP list operations |
+| 2 | 3 | Connection routes + secret-safe projection |
+| 2 | 4 | Profile + provider-capabilities routes |
+| 2 | 5 | Model catalog + identity policy routes |
+| 2 | 6 | Workflow lifecycle, audit and group routes |
+| 2 | 7 | Shared `@lib` routing + REST `@lib` file routes |
+| 2 | 8 | Canonical JSON counterparts (`result=json`) + exact-scope reads |
+| 2 | 9 | Shared admin services: `SystemAdmin`, `InstanceListQuery` |
+| 2 | 10 | Interactive turn store (domain port + SQLite) |
+| 2 | 11 | Conversation accept-then-run, turn results, history |
+| 2 | 12 | Interactive REST routes + composition-root lifetime wiring |
+| 2 | 13 | `adapter/apiparity` table + compatibility rules |
+| 2 | 14 | Parity table test (MCP tools ↔ REST routes) |
+| 2 | 15 | Per-row fixture harness + key-difference guard |
+| 3 | 1 | `adapter/restclient` HTTP client |
+| 3 | 2 | Output writer, error envelope, exit codes |
+| 3 | 3 | Server selection, config file, CA |
+| 3 | 4 | Command table types, flag derivation, generic runner, handshake |
+| 3 | 5 | Input conventions |
+| 3 | 6 | Command entries: workflows, files, `@lib`, groups, layout |
+| 3 | 7 | Command entries: instances, traces, variables, interactive history, layout |
+| 3 | 8 | Command entries: administration |
+| 3 | 9 | `arb version`, `arb commands --json`, help |
+| 3 | 10 | `cmd/arb` composition root + real-router CLI e2e |
+| 3 | 11 | Parity test `arb` column + import-boundary rows |
+| 4 | 1 | Websocket client |
+| 4 | 2 | `arb instance watch` |
+| 4 | 3 | `arb system watch` + signals |
+| 4 | 4 | `arb interactive send` (waiting composite) |
+| 4 | 5 | `arb workflow check-refs` |
+| 4 | 6 | `make dist` + release/build workflows |
+| 4 | 7 | `install.sh` installs the pair |
+| 4 | 8 | `install-lib.sh` over REST |
+| 4 | 9 | Docs (non-breaking) |
+| 4 | 10 | Root end-to-end test with the real `arb` binary (split point) |
+| 5 | 1 | MCP coded tool errors |
+| 5 | 2 | MCP instance/trace/variables tools → shared shapes |
+| 5 | 3 | MCP workflow/library/group/audit/layout tools → shared shapes |
+| 5 | 4 | MCP connection/profile/catalog/policy tools → shared shapes |
+| 5 | 5 | MCP system/settings/notification/user/token/schedule tools → shared shapes |
+| 5 | 6 | `interactive_send_message` returns the captured turn; history via service |
+| 5 | 7 | Remove subscribe tools |
+| 5 | 8 | Shape-equality test replaces the key-difference guard; stdio check |
+| 5 | 9 | Release-notes document + coverage test |
+| 5 | 10 | Repairs: samples, skills, AGENTS.md, README, superseded notes |
+| 5 | 11 | Rollout runbook + PR template (neutral labels) |
