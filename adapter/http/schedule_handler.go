@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
@@ -204,12 +205,20 @@ func (h *ScheduleHandler) setEnabled(w http.ResponseWriter, r *http.Request, ena
 
 // Delete handles DELETE /schedules/{id}.
 func (h *ScheduleHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	id, ok := scheduleIDParam(w, r)
 	if !ok {
 		return
 	}
 	if err := h.svc.Delete(r.Context(), id); err != nil {
 		writeScheduleError(w, err)
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.IDStatusResult{Status: "deleted", ID: id.String()})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

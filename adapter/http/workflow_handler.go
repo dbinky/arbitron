@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -189,7 +188,21 @@ func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
 		return
 	}
-	wf, err := h.wfSvc.Load(r.Context(), name)
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	if scope != nil && urlParam(r, "name") == workflow.LibraryRefName {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", restLibraryWorkflowScopeRefusal)
+		return
+	}
+	var wf *workflow.Workflow
+	var err error
+	if scope != nil {
+		wf, err = h.wfSvc.LoadExact(r.Context(), *scope, name)
+	} else {
+		wf, err = h.wfSvc.Load(r.Context(), name)
+	}
 	if err != nil {
 		if errors.Is(err, workflow.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -615,6 +628,10 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete handles DELETE /workflows/{name} and removes a workflow definition.
 func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -637,6 +654,10 @@ func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		default:
 			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete workflow")
 		}
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.WorkflowLifecycleResult{Status: "deleted", Name: name})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -663,7 +684,17 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	files, err := h.wfSvc.ListFiles(r.Context(), name)
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	var files []string
+	var err error
+	if scope != nil {
+		files, err = h.wfSvc.ListFilesExact(r.Context(), *scope, name)
+	} else {
+		files, err = h.wfSvc.ListFiles(r.Context(), name)
+	}
 	if err != nil {
 		if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrInvalidName) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -681,12 +712,16 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 
 // ReadFile handles GET /workflows/{name}/files/* and returns the raw file contents.
 func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	isLib, ok := routeLibraryRequest(w, r)
 	if !ok {
 		return
 	}
 	if isLib {
-		h.libraryReadFile(w, r)
+		h.libraryReadFile(w, r, jsonResult)
 		return
 	}
 	name := chi.URLParam(r, "name")
@@ -701,20 +736,35 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := h.fileReader.ReadFile(callerOwner(r.Context()), name, filePath)
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	if scope != nil && !jsonResult {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "workflowScope requires result=json")
+		return
+	}
+	if scope != nil && (filePath == workflow.LibraryRefName || strings.HasPrefix(filePath, workflow.LibraryPathPrefix)) {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid library path: "+filePath)
+		return
+	}
+	var data []byte
+	var err error
+	if scope != nil {
+		data, err = h.wfSvc.ReadFileExact(r.Context(), *scope, name, filePath)
+	} else {
+		data, err = h.fileReader.ReadFile(callerOwner(r.Context()), name, filePath)
+	}
 	if err != nil {
-		if errors.Is(err, workflow.ErrInvalidLibPath) {
-			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid library path: "+filePath)
-			return
+		writeReadFileError(w, filePath, err)
+		return
+	}
+	if jsonResult {
+		out := apidto.FileContent{Workflow: name, Path: filePath, Content: string(data)}
+		if scope != nil {
+			out.Scope = workflowScopeLabel(*scope)
 		}
-		if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrFileNotFound) || errors.Is(err, workflow.ErrInvalidName) || errors.Is(err, os.ErrNotExist) {
-			WriteError(w, http.StatusNotFound, "NOT_FOUND", "file not found: "+filePath)
-			return
-		}
-		if writeMutationPending(w, err) {
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to read file")
+		WriteJSON(w, http.StatusOK, out)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -724,12 +774,16 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 
 // WriteFile handles PUT /workflows/{name}/files/* and writes content to a file.
 func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	isLib, ok := routeLibraryRequest(w, r)
 	if !ok {
 		return
 	}
 	if isLib {
-		h.libraryWriteFile(w, r)
+		h.libraryWriteFile(w, r, jsonResult)
 		return
 	}
 	name := chi.URLParam(r, "name")
@@ -769,17 +823,25 @@ func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write file")
 		return
 	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.FileMutationResult{Status: "written", Name: name, Path: filePath})
+		return
+	}
 	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "written"})
 }
 
 // DeleteFile handles DELETE /workflows/{name}/files/* and removes a file.
 func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	isLib, ok := routeLibraryRequest(w, r)
 	if !ok {
 		return
 	}
 	if isLib {
-		h.libraryDeleteFile(w, r)
+		h.libraryDeleteFile(w, r, jsonResult)
 		return
 	}
 	name := chi.URLParam(r, "name")
@@ -811,6 +873,10 @@ func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete file")
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.FileMutationResult{Status: "deleted", Name: name, Path: filePath})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

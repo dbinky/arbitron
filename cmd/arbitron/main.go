@@ -776,6 +776,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	workflowSvc.SetRegistry(identityRepo)
 	workflowSvc.SetRevisionStamper(ls.stamper)
 	workflowSvc.SetMutationCoordinator(ls.mutations)
+	workflowSvc.SetScopedFileReader(fileReader)
 	// The workflow-stats read path is gated by the service's visibility predicate
 	// (CanSeePublication / ownership); wire the instance repo behind that boundary
 	// so GET /workflows/{name}/stats cannot read across user/department scopes.

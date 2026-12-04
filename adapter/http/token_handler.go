@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/go-chi/chi/v5"
@@ -65,6 +66,10 @@ func (h *TokenHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Revoke handles DELETE /tokens/{id}.
 func (h *TokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -73,6 +78,10 @@ func (h *TokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.svc.Revoke(r.Context(), id); err != nil {
 		writeTokenError(w, err)
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.IDStatusResult{Status: "revoked", ID: id.String()})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
