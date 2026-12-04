@@ -18,7 +18,7 @@ Updated 2026-12-04. Overwritten on every bookkeeping pass.
 | `@lib/arb` | Merged (#22, #32, #35, #40, #48); installed on prod (private library) |
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
-| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap (#73, GPT-approved) in CI; the workflow itself and its smoke next, after the doer token split (decision 0009). ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 open. ARB-contract and ARB-workflow not started |
+| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap merged (#73); the workflow itself and its smoke next, after the doer token split (decision 0009). ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 open. ARB-contract and ARB-workflow not started |
 | Server maintenance hold, `promote-prod.sh`, dev dry run | Not started |
 
 ## In flight
@@ -34,7 +34,8 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
 - DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans carry them (#47).
 - DR-003: answered 2026-12-04 (all recommendations); [records 0013–0014](../../decisions/). Both are engine changes, to be built through ARB runs.
-- DR-005: open (ARB-sync and ARB-canary, seven choices). Until it is answered, the notes' interim defaults apply.
+- DR-006: open (the doer token split under 0009). Until it is answered, every ARB-epic merge waits for the owner.
+- DR-005: answered 7 × A (records 0015-0021).
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
