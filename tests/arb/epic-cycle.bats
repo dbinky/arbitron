@@ -254,6 +254,37 @@ plans_merged() {
   [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged true" ]
 }
 
+@test "owner merges: a plans PR whose text changed after the redaction check is never handed to the owner" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.body = "edited"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_pr_changed ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a behind plans PR is plans_needs_sync, not handed to the owner" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_needs_sync ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a plans PR green after a CI rerun is handed to the owner and saved open" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(j .reason)" = plans_ci_failed ]; [ "$(sj .plans.status)" = ci_failed ]
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]; [ "$(sj .plans.status)" = open ]
+}
+
 @test "owner merges: a failed check still stops the plans PR" {
   MERGES=owner
   plans_pr
@@ -539,6 +570,41 @@ approved() {
   [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none")] | map(tostring) | join(" ")')" = "approved owner_merge none" ]
   [ "$(j '.slices.S01.blocker')" = owner_merge ]
   ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a slice whose PR text changed after the redaction check is blocked pr_changed" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.title = "edited"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked pr_changed" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a behind slice PR is needs_sync behind, never owner_merge" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "needs_sync behind" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a held slice whose checks go pending again loses its owner_merge blocker" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_commits_${HEADF}_check-runs_per_page_100_filter_latest.json"
+  jq '.check_runs[0] |= (.status = "in_progress" | .conclusion = null)' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+  [ "$(j '.slices.S01.blocker')" = null ]
 }
 
 @test "owner merges: a slice still waiting for checks has no owner_merge blocker" {

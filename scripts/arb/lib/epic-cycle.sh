@@ -657,13 +657,35 @@ receipt() {
 # through the API with sha pinned, after a committed merging intent, a fresh
 # read of the PR's identity and a final maintenance check. 0 with MERGED (the
 # merge commit); otherwise the outcome is recorded (or the cycle ends).
-merge_pr() {
+# merge_pre <kind> <slice or ""> <pr> <head> <head ref>: the read-only
+# preflight of a merge, in both modes: a fresh read of the PR (into
+# $TMP/pre.json), its identity, and its text against the one the redaction
+# check judged. 0 when it holds; otherwise the outcome is recorded (or the
+# cycle ends) and 1.
+merge_pre() {
   pr_view "$3" "$TMP/pre.json" || unreachable "PR $3 before its merge"
   if ! pr_is "$TMP/pre.json" "$4" "$5" open || [ "$(pr_text "$TMP/pre.json")" != "$CHK_TEXT" ]; then
     # Moved, retargeted, or its text edited since the redaction check judged it.
     if [ "$1" = plans ]; then st '.plans.status = "changed"'; out stuck plans_pr_changed; fi
     set_slice "$2" blocked pr_changed; return 1
   fi
+  return 0
+}
+
+# owner_ready <kind> <slice or ""> <pr> <head> <head ref> (--merges owner):
+# the same preflight, then a PR GitHub already shows behind goes to sync, as
+# a refused send would. 0 when the PR can be handed to the owner.
+owner_ready() {
+  merge_pre "$@" || return 1
+  if jq -e '.mergeable_state == "behind"' "$TMP/pre.json" >/dev/null; then
+    if [ "$1" = plans ]; then out stuck plans_needs_sync; fi
+    set_slice "$2" needs_sync behind; return 1
+  fi
+  return 0
+}
+
+merge_pr() {
+  merge_pre "$@" || return 1
   # The intent, then (after a maintenance check) its `sent` mark: an intent
   # never sent is no proof the dispatcher merged.
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
@@ -872,7 +894,11 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
         and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/pd.json" >/dev/null 2>&1 ||
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
   st --argjson c "$CHK_IDS" '.plans.checks = $c'
-  [ "$MERGES" = auto ] || out wait plans_owner_merge
+  if [ "$MERGES" != auto ]; then
+    owner_ready plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"
+    # Handed to the owner: a CI rerun's earlier ci_failed no longer holds.
+    st '.plans.status = "open"'; out wait plans_owner_merge
+  fi
   if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
   fi
@@ -889,12 +915,16 @@ for _s in $IDS; do
   pr_view "$_pr" "$TMP/spr.json" || unreachable "slice $_s PR"
   checks "$TMP/spr.json" "$_h" "$(sf "$_s" .authorised_at)"
   case "$CHK" in
-    wait) continue ;;
+    # Checks pending again (a rerun): no longer ready for the owner.
+    wait) st --arg s "$_s" '.slices[$s].blocker |= (if . == "owner_merge" then null else . end)'; continue ;;
     failed) set_slice "$_s" ci_failed checks; continue ;;
   esac
   receipt "$_s" && [ "$RHEAD" = "$_h" ] && [ "$RPR" = "$_pr" ] || { set_slice "$_s" blocked no_receipt; continue; }
   st --arg s "$_s" --argjson c "$CHK_IDS" '.slices[$s].checks = $c'
-  if [ "$MERGES" != auto ]; then st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue; fi
+  if [ "$MERGES" != auto ]; then
+    owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
+    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
+  fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
