@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-005: ARB-sync and ARB-canary, seven open choices</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main data-dr="DR-005">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-005</span></div>
+<h1>ARB-sync and ARB-canary: seven open choices</h1>
+<div class="chips"><span class="chip open">Open</span><span class="chip">Opened 2026-12-04</span><span class="chip">Source: the ARB-sync and ARB-canary design notes (<a href="../designs/2026-12-04-arb-sync.md">sync</a>, <a href="../designs/2026-12-04-arb-canary.md">canary</a>)</span><span class="chip">Reversible</span><span class="chip">Blocks: ARB-sync's dispatcher integration and ARB-canary's policy</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>The decision:</strong> how much review a sync gets, whether a sync review may edit, how an unused review reservation is released, whether the retarget race at merge is accepted, and what ARB-canary tests and proves (the LLM call, the restart scenario, the assurance of a pass).</p>
+<p><strong>Recommendation:</strong> 1A, 2A, 3A, 4A, 5A, 6A, 7A. Keep the parent design's full review and make syncs review-only; release reservations only with proof; accept the narrowed retarget race; keep canaries offline, fix the orphan defect before requiring restart, and read a pass as a regression check.</p>
+<p><strong>If no answer:</strong> the notes' interim defaults apply. Syncs get the full review and are review-only; unused reservations are held for manual release; ARB-sync's dispatcher integration does not merge unattended; ARB-canary skips llm and restart, recorded, and its evidence reads a pass as a regression check.</p>
+</div>
+<section class=prose><h2>Background</h2>
+<p>Both workflows are next in the bootstrap order after ARB-epic. <strong>ARB-sync</strong> brings a slice pull request up to date when its epic branch moves, which GitHub requires before a merge: it merges the target in once, gates the result, publishes it and has it re-reviewed. <strong>ARB-canary</strong> runs the canary set against a candidate build before it merges, with the build and a scratch server in isolated containers, under a trusted runner and supervisor from <code>main</code>.</p>
+<p>Both notes went through several cross-family review rounds (seven and five) and were merged as drafts on the owner's decision, with the last round's findings carried into the implementation as required checks. These seven questions are the choices the notes could not settle on their own.</p>
+</section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">Review depth for a clean sync merge</h2><p class="why">A sync merge that applied cleanly adds no change of its own, but the slice now runs against a target that changed underneath it.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Full review for every sync<span class=rec>Recommended</span></span><span>Every sync gets the full ARB-review panel, as the parent design already requires.</span><span class="facts"><span class="k">Cost</span><span>One panel per sync, even for a trivial merge.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Gates only for a clean merge</span><span>A clean merge passes on the script gates alone; only a resolved conflict gets a panel. This amends the parent design.</span><span class="facts"><span class="k">Cost</span><span>An interaction between the slice and the new target can reach the epic without a model reading it.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">Review-time edits on a sync</h2><p class="why">Should ARB-review&#x27;s fixer be allowed to make new in-scope changes during a sync review?</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" autocomplete="off" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Review only<span class=rec>Recommended</span></span><span>A sync review only reviews. Its findings go back to the orchestrator as slice rework, so a sync never carries new work.</span><span class="facts"><span class="k">Cost</span><span>A finding costs a rework round instead of an in-place fix.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Fixer allowed</span><span>The fixer may change in-scope code during a sync review, each change gated, tamper-checked and cross-family reviewed.</span><span class="facts"><span class="k">Cost</span><span>A sync can carry new work that is reviewed only as part of a merge.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="3" style="--q:var(--mint)" aria-labelledby="q3-t"><span class="num">Question 3</span><h2 id="q3-t">Releasing an unused review reservation</h2><p class="why">A sync that ends before its review (for example because the target moved) leaves a review reservation with no run. The existing rules hold it for manual reconciliation, so repeated target advances can use up capacity.</p><div class="options" role="radiogroup" aria-labelledby="q3-t"><label class="option"><input type="radio" autocomplete="off" name="q3" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>The dispatcher releases it, with proof<span class=rec>Recommended</span></span><span>Released only when the sync instance is terminal, the server reports no walker for it, its trace shows the review spawn never ran, no run carries the token, and admission&#x27;s generation check shows no restore in between. Until the server reports walkers (the maintenance hold&#x27;s drain signal), it stays held.</span><span class="facts"><span class="k">Cost</span><span>A small admission and dispatcher change; held reservations until the walker signal exists.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q3" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Manual release every time</span><span>The orchestrator releases each one by hand after checking.</span><span class="facts"><span class="k">Cost</span><span>Owner or orchestrator time on every target advance.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q3-note">Note on question 3 (optional)</label><textarea id="q3-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="4" style="--q:var(--amber)" aria-labelledby="q4-t"><span class="num">Question 4</span><h2 id="q4-t">The retarget race at merge</h2><p class="why">GitHub&#x27;s merge call pins the head, not the base. Under decision 0009 only the owner and the dispatcher can retarget a pull request, and the foreign_merge detection catches a landing on another branch.</p><div class="options" role="radiogroup" aria-labelledby="q4-t"><label class="option"><input type="radio" autocomplete="off" name="q4" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Accept it<span class=rec>Recommended</span></span><span>The owner does not retarget open ARB pull requests; detection stays the backstop.</span><span class="facts"><span class="k">Cost</span><span>A retarget inside the window would land once before the epic stops.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q4" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>The owner merges every slice</span><span>The dispatcher authorises and reports; the owner presses merge (DR-004&#x27;s option 1C).</span><span class="facts"><span class="k">Cost</span><span>Owner time on every slice; the epic runs at the owner&#x27;s pace.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q4-note">Note on question 4 (optional)</label><textarea id="q4-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="5" style="--q:var(--violet)" aria-labelledby="q5-t"><span class="num">Question 5</span><h2 id="q5-t">The LLM call from an untrusted build</h2><p class="why">The parent design allows one cheap real LunaRoute call from the canary&#x27;s scratch server. A key handed to an untrusted binary could be reused for any number of calls.</p><div class="options" role="radiogroup" aria-labelledby="q5-t"><label class="option"><input type="radio" autocomplete="off" name="q5" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Offline<span class=rec>Recommended</span></span><span>ARB-canary skips the llm scenario, an authorized skip recorded in the evidence. A real call is tested only on dev, against main builds, where it is opt-in and not yet enabled.</span><span class="facts"><span class="k">Cost</span><span>No real-model check of a candidate before it merges.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q5" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Build a metering proxy</span><span>A trusted proxy outside the candidate holds the key, admits one host and counts calls; the candidate never sees the key.</span><span class="facts"><span class="k">Cost</span><span>A project of its own before the scenario can run.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q5-note">Note on question 5 (optional)</label><textarea id="q5-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="6" style="--q:var(--sky)" aria-labelledby="q6-t"><span class="num">Question 6</span><h2 id="q6-t">The restart scenario and the orphan defect</h2><p class="why">When only the server process dies, its script children survive and can repeat a step after a retry (decision 0003). The restart scenario fails on that today.</p><div class="options" role="radiogroup" aria-labelledby="q6-t"><label class="option"><input type="radio" autocomplete="off" name="q6" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Fix the defect first<span class=rec>Recommended</span></span><span>An ARB-fix run fixes the defect; then the policy requires restart for every caller. Until then restart is an authorized skip, recorded.</span><span class="facts"><span class="k">Cost</span><span>Restart regressions go unchecked until the fix lands.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q6" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Require restart now</span><span>Every ARB-canary requires the restart scenario at once.</span><span class="facts"><span class="k">Cost</span><span>Every candidate fails until the defect is fixed.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q6-note">Note on question 6 (optional)</label><textarea id="q6-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="7" style="--q:var(--mint)" aria-labelledby="q7-t"><span class="num">Question 7</span><h2 id="q7-t">The assurance a canary pass gives</h2><p class="why">The candidate&#x27;s server answers the runner, so a deliberately deceptive binary could answer whatever the runner expects.</p><div class="options" role="radiogroup" aria-labelledby="q7-t"><label class="option"><input type="radio" autocomplete="off" name="q7" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A regression check<span class=rec>Recommended</span></span><span>A pass shows the build behaved correctly through its REST interface in the tested scenarios. The code is reviewed before it merges, so the canary guards against regressions, not deception.</span><span class="facts"><span class="k">Cost</span><span>A deceptive binary is out of scope for the canary.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q7" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Independent verification</span><span>Results are checked outside the server&#x27;s own answers, such as the database read by a trusted tool after the run.</span><span class="facts"><span class="k">Cost</span><span>A larger project; slower canaries.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q7-note">Note on question 7 (optional)</label><textarea id="q7-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-005: 1A, 2A, 3A, 4A, 5A, 6A, 7A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>
