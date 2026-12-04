@@ -71,13 +71,14 @@
 # removed; the repo is created in a staging directory and renamed into place,
 # so a stop during creation leaves only a staging directory, removed too.
 # MAINTENANCE: while ~/.arbitron/maintenance exists nothing is written
-# (exit 3, routed to a timer and back). It is checked before the lock, after
-# the lock wait, and immediately before each publishing step (the pin's ref
-# update, the approval file's rename, state.json's rename), after its
-# staging is complete. A stop there leaves only uncommitted leftovers.
-# Before any write into the epic's repo (cleanup, creation, the object push)
-# it is checked again. Once a check sees the flag, the step cleans up its
-# staging and exits 3, whatever the flag does next.
+# (exit 3, routed to a timer and back). Every write under the trusted root
+# (a directory, the lock file, a staging file or repo, a copy, a rename, a
+# removal, a git write) runs through w(), which checks the flag immediately
+# before it; the lock wait is followed by a check whether or not it timed
+# out. Once a check sees the flag the step exits 3, whatever the flag does
+# next, and the exit handler removes this step's staging file or repo. A
+# hard stop's staging leftovers (.repo.*, .state.*, plans/.g.*) and git
+# lockfiles are swept under the lock. Only uncommitted leftovers can remain.
 # DURABILITY: the epic's repo writes objects and refs with core.fsync=all;
 # the approval file and its directory are synced after the rename, and the
 # staged state.json is synced. Then a filesystem barrier (sync -f, syncfs)
@@ -152,6 +153,8 @@ printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/nul
 MAINT="${HOME:-}/.arbitron/maintenance"
 defer() { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
 maint() { [ ! -e "$MAINT" ] || defer; }
+# w <command...>: a write, run only after a maintenance check.
+w() { maint; "$@"; }
 arb_trusted_root || fail "$ARB_ERR"
 maint
 arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
@@ -166,7 +169,10 @@ ER="$TR/epics/$EPIC"
 TREPO="$TR/repos/$INIT_RUN"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# STAGE: this step's staging file or repo, removed on any exit before it is
+# renamed into place.
+STAGE=""
+trap 'rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 
 # load_record: one private copy of the check record, validated, then used.
@@ -206,7 +212,8 @@ EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
   jq -r 'if type == "number" and . >= 1 and . == floor and . < 1000000 then tostring else "" end' 2>/dev/null)" || EXPECT=""
 [ -n "$EXPECT" ] || fail "no generation at $GEN_KEY"
 
-mkdir -p "$ER" || fail "cannot create $ER"
+w mkdir -p "$ER" || fail "cannot create $ER"
+maint
 exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
   maint
@@ -221,15 +228,14 @@ er() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
     git -C "$EREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.fsync=all -c core.fsyncMethod=fsync "$@"
 }
-# Leftovers of a hard stop: every writer of the epic's repo holds the lock.
-# One removal per maintenance check.
-maint
-rm -rf "$ER"/.repo.* 2>/dev/null || true
+# Leftovers of a hard stop: every writer of the epic's repo and directory
+# holds the lock. One removal per maintenance check.
+w rm -rf "$ER"/.repo.* 2>/dev/null || true
+w rm -f "$ER"/.state.* 2>/dev/null || true
+w rm -f "$ER"/plans/.g.* 2>/dev/null || true
 if [ -d "$EREPO" ]; then
-  maint
-  find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
-  maint
-  [ ! -d "$EREPO/refs" ] || find "$EREPO/refs" -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
+  w find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
+  [ ! -d "$EREPO/refs" ] || w find "$EREPO/refs" -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
 fi
 # drop_incoming: removes every ref in the private incoming namespace (a
 # stopped step's, or this step's once the pin is set), one per check.
@@ -237,8 +243,7 @@ drop_incoming() {
   er for-each-ref --format='%(refname)' refs/arb/incoming/ > "$TMP/incoming" 2>/dev/null ||
     fail "cannot list the epic repo's incoming refs"
   while IFS= read -r _ref; do
-    maint
-    er update-ref -d "$_ref" || fail "cannot remove $_ref"
+    w er update-ref -d "$_ref" || fail "cannot remove $_ref"
   done < "$TMP/incoming"
 }
 
@@ -278,14 +283,15 @@ jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
 
 if [ ! -d "$EREPO" ]; then
-  _rs="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
+  maint
+  STAGE="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
   # Its settings are written by the guarded loop below, before any push.
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 ||
-    { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
+  w env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$STAGE" >/dev/null 2>&1 ||
+    fail "cannot create the epic's trusted repo"
   # Durable before it is installed: a crash never leaves a half-made repo/.
-  sync -f "$_rs" || { rm -rf "$_rs"; fail "cannot make the epic's trusted repo durable"; }
-  [ ! -e "$MAINT" ] || { rm -rf "$_rs"; defer; }
-  mv -T "$_rs" "$EREPO" || { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
+  sync -f "$STAGE" || fail "cannot make the epic's trusted repo durable"
+  w mv -T "$STAGE" "$EREPO" || fail "cannot create the epic's trusted repo"
+  STAGE=""
 fi
 er rev-parse --is-bare-repository >/dev/null 2>&1 || fail "the epic's trusted repo is unreadable"
 # The receiving side of the push below reads the repo's own config; a repo
@@ -293,8 +299,7 @@ er rev-parse --is-bare-repository >/dev/null 2>&1 || fail "the epic's trusted re
 for _kv in core.fsync=all core.fsyncMethod=fsync gc.auto=0 receive.autogc=false; do
   # The file itself: er's own -c settings would mask a missing entry.
   if [ "$(GIT_CONFIG_NOSYSTEM=1 git config -f "$EREPO/config" --get "${_kv%%=*}" 2>/dev/null)" != "${_kv#*=}" ]; then
-    maint
-    GIT_CONFIG_NOSYSTEM=1 git config -f "$EREPO/config" "${_kv%%=*}" "${_kv#*=}" ||
+    w env GIT_CONFIG_NOSYSTEM=1 git config -f "$EREPO/config" "${_kv%%=*}" "${_kv#*=}" ||
       fail "cannot configure the epic's trusted repo"
   fi
 done
@@ -303,27 +308,25 @@ _have="$(er rev-parse --verify -q "$PIN" 2>/dev/null)" || _have=""
 if [ "$_have" != "$COMMIT" ]; then
   # Pushed by path (never a file:// URL, which git percent-decodes); only the
   # epic's repo is written.
-  maint
-  tg push --quiet --no-verify "$EREPO" "+$COMMIT:refs/arb/incoming/$COMMIT" >/dev/null 2>&1 ||
+  w tg push --quiet --no-verify "$EREPO" "+$COMMIT:refs/arb/incoming/$COMMIT" >/dev/null 2>&1 ||
     fail "cannot copy the commit into the epic's trusted repo"
-  maint
   # Compare-and-swap: create, or replace exactly the leftover seen above.
-  er update-ref "$PIN" "$COMMIT" "${_have:-}" || fail "cannot set the pin $PIN"
+  w er update-ref "$PIN" "$COMMIT" "${_have:-}" || fail "cannot set the pin $PIN"
   [ -z "$_have" ] || echo "epic-dispatch: replaced the uncommitted pin $PIN ($_have)" >&2
 fi
 
 drop_incoming
 
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
-maint
-mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
+w mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
 if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
-  _gt="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
-  cp "$TMP/g.json" "$_gt" || { rm -f "$_gt"; fail "cannot write the approval"; }
-  [ ! -e "$MAINT" ] || { rm -f "$_gt"; defer; }
-  mv -f "$_gt" "$GFILE" || { rm -f "$_gt"; fail "cannot write the approval"; }
+  maint
+  STAGE="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
+  w cp "$TMP/g.json" "$STAGE" || fail "cannot write the approval"
+  w mv -f "$STAGE" "$GFILE" || fail "cannot write the approval"
+  STAGE=""
 fi
 # Also when an equal leftover was kept: it may predate a crash.
 sync "$GFILE" "$ER/plans" || fail "cannot make the approval durable; state.json is not published"
@@ -348,11 +351,12 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      attempts: $hw,
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
-_st="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
-cp "$TMP/state.json" "$_st" && sync "$_st" || { rm -f "$_st"; fail "cannot write state.json durably"; }
-sync -f "$EREPO" "$ER" || { rm -f "$_st"; fail "cannot make the pin and approval durable; state.json is not published"; }
-[ ! -e "$MAINT" ] || { rm -f "$_st"; defer; }
-mv -f "$_st" "$STATE" || { rm -f "$_st"; fail "cannot write state.json"; }
+maint
+STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
+w cp "$TMP/state.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
+sync -f "$EREPO" "$ER" || fail "cannot make the pin and approval durable; state.json is not published"
+w mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
+STAGE=""
 sync "$ER" || fail "cannot make state.json durable"
 
 jq -nc --argjson g "$GEN" --arg c "$COMMIT" \

@@ -650,6 +650,66 @@ wrap() {
   [ ! -e "$ER/state.json" ]
 }
 
+@test "staging files left by a hard stop are swept; committed files are kept" {
+  check
+  approve
+  cp "$ER/state.json" "$T/s1"; cp "$ER/plans/g1.json" "$T/g1"
+  : > "$ER/.state.abc123"
+  : > "$ER/plans/.g.abc123"
+  approve
+  [ "$status" -eq 0 ]
+  [ ! -e "$ER/.state.abc123" ]
+  [ ! -e "$ER/plans/.g.abc123" ]
+  cmp "$ER/state.json" "$T/s1"
+  cmp "$ER/plans/g1.json" "$T/g1"
+}
+
+# writes_after <tool>: the calls of <tool> logged after the flag appeared that
+# write (git reads are dropped).
+writes_after() {
+  [ -e "$T/after.$1" ] || return 0
+  if [ "$1" = git ]; then
+    grep -vE 'rev-parse|for-each-ref|cat-file|--get |--is-bare' "$T/after.git" || true
+  else
+    cat "$T/after.$1"
+  fi
+}
+
+@test "maintenance raised at any write: no later write runs, no staging is left, a retry succeeds" {
+  while IFS='|' read -r tool pat; do
+    rm -rf "$ARB_TRUSTED_ROOT" "$HOME/.arbitron" "$T/wrap" "$T"/after.*
+    check
+    for t in git mkdir mktemp cp mv find jq sync; do wrap "$t" '@never@'; done
+    wrap "$tool" "$pat"
+    PATH="$T/wrap:$PATH" approve
+    [ "$status" -eq 3 ] || { echo "$tool $pat: status $status $stderr" >&3; false; }
+    for t in git mkdir mktemp cp mv find; do
+      [ -z "$(writes_after "$t")" ] || { echo "$tool $pat: later $t: $(writes_after "$t")" >&3; false; }
+    done
+    [ ! -e "$ER/state.json" ]
+    [ -z "$(ls -A "$ER" "$ER/plans" 2>/dev/null | grep -E '^\.(repo|state|g)\.' || true)" ]
+    rm "$HOME/.arbitron/maintenance"
+    approve
+    [ "$status" -eq 0 ] || { echo "$tool $pat: retry $status $stderr" >&3; false; }
+  done <<'M'
+jq|floor
+mkdir|epics/ep
+mktemp|.repo.
+git|init -q --bare
+mv|.repo.
+git|core.fsync all
+git| push
+git|update-ref refs/arb/plans
+git|update-ref -d
+mkdir|/plans
+mktemp|.g.
+cp|.g.
+sync|/plans
+mktemp|.state.
+cp|.state.
+M
+}
+
 @test "maintenance appearing while the approval file is staged defers before the rename" {
   check
   wrap mktemp '.g.'
