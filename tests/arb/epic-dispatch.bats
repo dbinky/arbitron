@@ -420,10 +420,12 @@ erepo() { git -C "$ER/repo" "$@"; }
 wrap() {
   local real; real="$(command -v "$1")"
   mkdir -p "$T/wrap" "$HOME/.arbitron"
-  printf '#!/bin/sh
-case "$*" in *"%s"*) : > "%s" ;; esac
-exec "%s" "$@"
-' "$2" "$HOME/.arbitron/maintenance" "$real" > "$T/wrap/$1"
+  {
+    printf '#!/bin/sh\n'
+    printf '[ ! -e "%s" ] || echo "$*" >> "%s"\n' "$HOME/.arbitron/maintenance" "$T/after.$1"
+    printf 'case "$*" in *"%s"*) : > "%s" ;; esac\n' "$2" "$HOME/.arbitron/maintenance"
+    printf 'exec "%s" "$@"\n' "$real"
+  } > "$T/wrap/$1"
   chmod +x "$T/wrap/$1"
 }
 
@@ -458,6 +460,7 @@ exec "%s" "$@"
   wrap git 'init -q --bare'
   PATH="$T/wrap:$PATH" approve
   [ "$status" -eq 3 ]
+  [ ! -e "$T/after.git" ]
   [ ! -e "$ER/repo" ]
   [ -z "$(ls -A "$ER" | grep '^\.repo\.' || true)" ]
   rm "$HOME/.arbitron/maintenance"
@@ -519,7 +522,7 @@ exec "%s" "$@"
 @test "a failed repository barrier never publishes state.json" {
   check
   mkdir -p "$T/wrap"
-  printf '#!/bin/sh\n[ "$1" = -f ] && exit 1\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  printf '#!/bin/sh\n[ "$*" = "-f %s/repo %s" ] && exit 1\nexec "%s" "$@"\n' "$ER" "$ER" "$(command -v sync)" > "$T/wrap/sync"
   chmod +x "$T/wrap/sync"
   PATH="$T/wrap:$PATH" approve
   [ "$status" -eq 1 ]
@@ -584,6 +587,58 @@ exec "%s" "$@"
   rm "$HOME/.arbitron/maintenance"
   approve
   [ "$status" -eq 0 ]
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+@test "incoming refs abandoned by a stopped step for another commit are removed" {
+  check
+  mkdir -p "$ER"
+  git init -q --bare "$ER/repo"
+  git -C "$ER/repo" fetch -q "$WORK" "+$BASE:refs/arb/incoming/$BASE"
+  approve
+  [ "$status" -eq 0 ]
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+@test "a staged repo that cannot be made durable is never installed" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\ncase "$*" in *.repo.*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/repo" ]
+  [ -z "$(ls -A "$ER" | grep '^\.repo\.' || true)" ]
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "maintenance raised during the lock wait defers even when the wait times out" {
+  check
+  mkdir -p "$ER" "$HOME/.arbitron"
+  ( flock 8; : > "$T/held"; sleep 1; : > "$HOME/.arbitron/maintenance"; sleep 6 ) 8>"$ER/state.lock" &
+  while [ ! -e "$T/held" ]; do sleep 0.1; done
+  ARB_STATE_LOCK_WAIT=3 approve
+  wait
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "maintenance raised during leftover cleanup stops the next removal" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  : > "$ER/repo/packed-refs.lock"
+  mkdir -p "$ER/repo/refs/arb/plans"
+  : > "$ER/repo/refs/arb/plans/g2.lock"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  wrap find '-maxdepth 1'
+  GENX=2 PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$T/after.find" ]
+  [ -e "$ER/repo/refs/arb/plans/g2.lock" ]
 }
 
 @test "maintenance appearing during the incoming-ref cleanup stops before the approval is staged" {

@@ -208,7 +208,10 @@ EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
 
 mkdir -p "$ER" || fail "cannot create $ER"
 exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
-flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
+  maint
+  fail "epic_busy: the state lock is held"
+fi
 maint
 
 load_record
@@ -219,12 +222,25 @@ er() {
     git -C "$EREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.fsync=all -c core.fsyncMethod=fsync "$@"
 }
 # Leftovers of a hard stop: every writer of the epic's repo holds the lock.
+# One removal per maintenance check.
 maint
 rm -rf "$ER"/.repo.* 2>/dev/null || true
 if [ -d "$EREPO" ]; then
+  maint
   find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
+  maint
   [ ! -d "$EREPO/refs" ] || find "$EREPO/refs" -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
 fi
+# drop_incoming: removes every ref in the private incoming namespace (a
+# stopped step's, or this step's once the pin is set), one per check.
+drop_incoming() {
+  er for-each-ref --format='%(refname)' refs/arb/incoming/ > "$TMP/incoming" 2>/dev/null ||
+    fail "cannot list the epic repo's incoming refs"
+  while IFS= read -r _ref; do
+    maint
+    er update-ref -d "$_ref" || fail "cannot remove $_ref"
+  done < "$TMP/incoming"
+}
 
 # --- the current state ---------------------------------------------------------
 STATE="$ER/state.json"
@@ -263,10 +279,11 @@ jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks
 
 if [ ! -d "$EREPO" ]; then
   _rs="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
-  { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 &&
-    git config -f "$_rs/config" core.fsync all && git config -f "$_rs/config" core.fsyncMethod fsync &&
-    git config -f "$_rs/config" gc.auto 0 && git config -f "$_rs/config" receive.autogc false; } ||
+  # Its settings are written by the guarded loop below, before any push.
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 ||
     { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
+  # Durable before it is installed: a crash never leaves a half-made repo/.
+  sync -f "$_rs" || { rm -rf "$_rs"; fail "cannot make the epic's trusted repo durable"; }
   [ ! -e "$MAINT" ] || { rm -rf "$_rs"; defer; }
   mv -T "$_rs" "$EREPO" || { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
 fi
@@ -292,10 +309,10 @@ if [ "$_have" != "$COMMIT" ]; then
   maint
   # Compare-and-swap: create, or replace exactly the leftover seen above.
   er update-ref "$PIN" "$COMMIT" "${_have:-}" || fail "cannot set the pin $PIN"
-  maint
-  er update-ref -d "refs/arb/incoming/$COMMIT" || true
   [ -z "$_have" ] || echo "epic-dispatch: replaced the uncommitted pin $PIN ($_have)" >&2
 fi
+
+drop_incoming
 
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
 maint
