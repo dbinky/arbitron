@@ -863,7 +863,7 @@ if [ -d "$ER/requests" ]; then
     [ -f "$_f" ] && [ ! -L "$_f" ] || continue
     _id="${_f##*/}"; _id="${_id%.json}"
     isv "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
-    jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' "$TMP/st.json" >/dev/null && continue
+    jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' "$TMP/st.json" >/dev/null && continue
     # A request for a slice with a sent, unresolved merge waits (unconsumed)
     # until GitHub's record settles it; it may then be stale.
     _rsl="$(jq -r 'if type == "object" and (.slice | type) == "string" then .slice else "" end' "$_f" 2>/dev/null || true)"

@@ -243,7 +243,7 @@ erepo() { git -C "$ER/repo" "$@"; }
   rm "$ER/plans/g1.json"
   approve
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"missing or unreadable"* ]]
+  [[ "$stderr" == *"missing or not a regular file"* ]]
 }
 
 @test "an uncommitted g1.json left by a stopped step is replaced, then committed" {
@@ -771,7 +771,13 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   plan S01 '[]' 'adapter/runner/' Registry "$(head -c 600000 /dev/zero | tr '\0' 'a')"
   commit big
   check
-  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = pass ]
+  # The plan check refuses it first (a size reject); the pack's own cap is
+  # the backstop, reached here by turning both the record and the check
+  # node's output into a pass.
+  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = reject ]
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.verdict = "pass" | .violations = []' "$R" > "$T/r" && mv "$T/r" "$R"
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.verdict = "pass" | .violations = []')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"512 KiB"* ]]
@@ -1293,4 +1299,42 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$status" -eq 0 ]
   [ "$(jq -r .base_sha "$ER/plans/g1.json")" = "$BASE" ]
   [ "$(jq -r 'has("epic_scope") or has("final_target")' "$ER/plans/g1.json")" = false ]
+}
+
+@test "route: a committed slice file that is another epic's, nested, or not Markdown fails; a matching replan stays unconsumed" {
+  for f in '.slices[0].file = "docs/slices/other/S01.md"' '.slices[0].file = "docs/slices/ep/sub/S01.md"' '.slices[0].file = "docs/slices/ep/S01.txt"' '.slices[0].file = "docs/slices/ep/.md"'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    replan n1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: a consumed id held as a string, before an object entry, is never replayed" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.consumed = ["rp1", {id: "rp2", result: "stale"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan rp1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan rp2 '{"action": "replan", "expect": {"generation": 3}}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "approve: an already-approved generation is adopted only from a regular, strict, matching approval" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"
+  jq -c '. + {generation: .generation}' "$T/g1" | sed 's/^{/{"epic": "zz", /' > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  rm "$ER/plans/g1.json"; ln -s "$T/g1" "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  rm "$ER/plans/g1.json"; cp "$T/g1" "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 0 ]
 }

@@ -235,7 +235,7 @@ if [ "$MODE" = route ]; then
          and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
          and (.slices | type) == "array" and (.slices | length) > 0
          and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
-                 and (.file | type == "string" and test("\\A[A-Za-z0-9_.-][A-Za-z0-9_./-]*\\z")
+                 and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
                       and (split("/") | all(. != "" and . != ".." and . != ".")))
                  and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
       then .commit else error("bad") end' "$_ap" 2>/dev/null ||
@@ -258,7 +258,7 @@ if [ "$MODE" = route ]; then
       [ -f "$_f" ] && [ ! -L "$_f" ] || continue
       _id="${_f##*/}"; _id="${_id%.json}"
       arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
-      printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' >/dev/null && continue
+      printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
@@ -441,8 +441,14 @@ if [ -e "$STATE" ]; then
     fail "state.json is unreadable; it is never replaced blind"
   GEN="$(jq -r .generation "$TMP/old.json")"
   if [ "$(jq -r '.approval // ""' "$TMP/old.json")" != "" ]; then
-    _prev="$(jq -r --argjson g "$GEN" 'if .generation == $g and (.commit | type) == "string" then .commit else "" end' \
-      "$ER/plans/g$GEN.json" 2>/dev/null)" || _prev=""
+    # Adopted only from an approval route and the cycle would accept.
+    _ap="$ER/plans/g$GEN.json"
+    [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$GEN.json is missing or not a regular file"
+    arb_strict_json "$_ap" || fail "the committed approval plans/g$GEN.json is malformed"
+    _prev="$(jq -r --argjson g "$GEN" --arg e "$EPIC" --arg b "$INIT_TARGET" '
+      if .generation == $g and .epic == $e and .epic_branch == $b
+         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) then .commit else "" end' \
+      "$_ap" 2>/dev/null)" || _prev=""
     [ -n "$_prev" ] || fail "the committed approval plans/g$GEN.json is missing or unreadable"
     [ "$_prev" = "$COMMIT" ] || fail "generation $GEN is already approved at $_prev; a new approval needs a replan request"
     [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the state is at $GEN"

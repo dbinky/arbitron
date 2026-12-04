@@ -359,7 +359,7 @@ arb_replan_pending() {
     [ -f "$_rp_f" ] && [ ! -L "$_rp_f" ] || continue
     _rp_id="${_rp_f##*/}"; _rp_id="${_rp_id%.json}"
     arb_isx "$_rp_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
-    jq -e --arg i "$_rp_id" 'any(.consumed[]?; (.id // .) == $i)' "$3" >/dev/null 2>&1 && continue
+    jq -e --arg i "$_rp_id" 'any(.consumed[]?; (if type == "object" then .id else . end) == $i)' "$3" >/dev/null 2>&1 && continue
     arb_strict_json "$_rp_f" || continue
     jq -e --arg g "$2" 'type == "object" and .action == "replan" and (.expect | type) == "object"
                         and (.expect.generation | type) == "number" and (.expect.generation | tostring) == $g' "$_rp_f" >/dev/null 2>&1 &&

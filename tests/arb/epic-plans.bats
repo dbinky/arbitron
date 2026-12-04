@@ -1190,3 +1190,23 @@ hide() {
   [ "$status" -eq 1 ]
   [ -z "$output" ]
 }
+
+@test "plans that pass one by one but are over 512 KiB together as the critic's input: a size reject, slices kept" {
+  for f in S01 S02; do
+    { printf '\n'; for i in $(seq 4000); do printf 'This paragraph of ordinary prose explains the slice at length, number %s.\n' "$i"; done; } >> "$D/$f.md"
+  done
+  commit long-plans
+  [ "$(cat "$D/S01.md" "$D/S02.md" | wc -c)" -gt 524288 ]
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ] || { echo "$output" | head -c 600 >&3; false; }
+  [ "$(viol)" = size ]
+  [ "$(j '.slices | length')" = 2 ]
+}
+
+@test "plans whose critic input is just under 512 KiB pass" {
+  { printf '\n'; for i in $(seq 1500); do printf 'This paragraph of ordinary prose explains the slice at length, number %s.\n' "$i"; done; } >> "$D/S01.md"
+  commit long-plan
+  ep
+  [ "$(j .verdict)" = pass ]
+}

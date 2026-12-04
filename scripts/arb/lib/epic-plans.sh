@@ -48,7 +48,8 @@
 #   size       a plan over 2 MiB (checked before anything parses it); more
 #              than 512 consumed names across the epic, or more than 2048
 #              producer lookups (each slice's consumed names times its direct
-#              dependencies, summed), checked before slice-check runs.
+#              dependencies, summed), checked before slice-check runs; or plans whose
+#              critic input (--critic-pack) would be over 512 KiB together.
 #   format     plan-strict.pl refuses the plan (encoding, a lossy, unknown or
 #              repeated key, an unsafe or over-long value, a task or step in
 #              a fence, an inexact checkbox, too many tasks, steps or halts),
@@ -473,6 +474,23 @@ jq -s --arg e "$EPIC" --argjson scopes "$SCOPES_JSON" --arg dir "$DIR/" --arg tg
 jq '.slices' "$TMP/epic.json" > "$TMP/slices.json" && jq '.viol' "$TMP/epic.json" > "$TMP/viol.json" ||
   fail "cannot read the epic rules' result"
 if [ "$(jq 'length' "$TMP/viol.json")" -gt 0 ]; then
+  emit reject "$TMP/slices.json" "$TMP/viol.json"
+fi
+# The critic's input (epic-dispatch.sh --critic-pack) holds every plan's text
+# and must stay within 512 KiB: built here the same way from the snapshot, so
+# plans too long together are a size reject with a correction round, never a
+# failure after the check has passed.
+: > "$TMP/pack.jsonl"
+jq -c '.[] | {id, file, plan_sha256}' "$TMP/slices.json" > "$TMP/prow.jsonl" || fail "cannot size the critic's input"
+while IFS= read -r _row; do
+  _f="$(printf '%s' "$_row" | jq -r .file)" || fail "cannot size the critic's input"
+  jq -Rsc --argjson r "$_row" '{id: $r.id, file: $r.file, plan_sha256: $r.plan_sha256, text: .}' < "$SNAP/$_f" \
+    >> "$TMP/pack.jsonl" || fail "cannot size the critic's input"
+done < "$TMP/prow.jsonl"
+jq -sc --arg c "$ARB_HEAD" '{commit: $c, plans: .}' "$TMP/pack.jsonl" > "$TMP/pack.json" || fail "cannot size the critic's input"
+if [ "$(wc -c < "$TMP/pack.json")" -gt 524288 ]; then
+  jq -n '[{slice: null, rule: "size", detail: "the plans together are over 512 KiB as the critic'"'"'s input; shorten them or split the epic"}]' \
+    > "$TMP/viol.json" || fail "cannot build the result"
   emit reject "$TMP/slices.json" "$TMP/viol.json"
 fi
 emit pass "$TMP/slices.json" "$TMP/viol.json"
