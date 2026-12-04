@@ -132,12 +132,13 @@ en() {
 # --- what is approved ------------------------------------------------------------
 [ -f "$ER/state.json" ] || stop no_approval "the epic has no state.json"
 cp "$ER/state.json" "$TMP/state.json" 2>/dev/null || fail "cannot read state.json"
-jq -e 'type == "object" and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-       and (.approval == null or .approval == "plans/g\(.generation).json")' "$TMP/state.json" >/dev/null 2>&1 ||
+jq -se 'length == 1 and (.[0] | type == "object" and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+       and (.approval == null or .approval == "plans/g\(.generation).json"))' "$TMP/state.json" >/dev/null 2>&1 ||
   fail "state.json is malformed"
 GEN="$(jq -r '.generation | tostring' "$TMP/state.json")" || fail "cannot read state.json"
 [ "$(jq -r '.approval // ""' "$TMP/state.json")" != "" ] || stop no_approval "generation $GEN has no approval yet"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "cannot read plans/g$GEN.json"
+jq -se 'length == 1 and (.[0] | type) == "object"' "$TMP/g.json" >/dev/null 2>&1 || fail "plans/g$GEN.json is malformed"
 COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" '
   if .generation == $g and .epic == $e and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
      and (.base_sha | type) == "string" and (.base_sha | test("\\A[0-9a-f]{40}\\z"))
@@ -157,7 +158,11 @@ maint
 find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
 maint
 [ ! -d "$EREPO/refs" ] || find "$EREPO/refs" -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
-_pin="$(en rev-parse --verify -q "refs/arb/plans/g$GEN" 2>/dev/null)" || _pin=""
+# for-each-ref: an absent pin prints nothing; a broken one warns on stderr.
+en for-each-ref --format='%(refname) %(objectname)' "refs/arb/plans/g$GEN" > "$TMP/pin" 2> "$TMP/pin.err" ||
+  fail "cannot read the pin"
+[ ! -s "$TMP/pin.err" ] || fail "the pin refs/arb/plans/g$GEN is unreadable"
+_pin="$(awk -v r="refs/arb/plans/g$GEN" '$1 == r {print $2}' "$TMP/pin")" || fail "cannot read the pin"
 [ "$_pin" = "$COMMIT" ] || stop pin_mismatch "refs/arb/plans/g$GEN does not hold the approved commit"
 en cat-file -e "$COMMIT^{commit}" 2>/dev/null || fail "the approved commit is missing from the epic's trusted repo"
 
@@ -167,7 +172,13 @@ while IFS= read -r _row; do
   _want="$(printf '%s' "$_row" | jq -r '.plan_sha256 | tostring')" || fail "cannot read the approval's slices"
   case "$_file" in "docs/slices/$EPIC/"*/*|*[!A-Za-z0-9._/-]*) stop plan_hash_mismatch "an approved plan is not a file of this epic's plans" ;; esac
   case "$_file" in "docs/slices/$EPIC/"?*.md) ;; *) stop plan_hash_mismatch "an approved plan is not a file of this epic's plans" ;; esac
-  en cat-file blob "$COMMIT:$_file" > "$TMP/plan" 2>/dev/null || stop plan_hash_mismatch "$_file is missing at the approved commit"
+  # ls-tree: an absent entry prints nothing; a read error fails.
+  en ls-tree -z "$COMMIT" -- "$_file" > "$TMP/entry" || fail "cannot read the approved commit's tree"
+  _ent="$(tr '\000' '\n' < "$TMP/entry")" || fail "cannot read the approved commit's tree"
+  [ -n "$_ent" ] || stop plan_hash_mismatch "$_file is missing at the approved commit"
+  case "$_ent" in "100644 blob "*) ;; *) stop plan_hash_mismatch "$_file is not a regular file at the approved commit" ;; esac
+  _oid="$(printf '%s' "$_ent" | cut -d' ' -f3 | cut -f1)"
+  en cat-file blob "$_oid" > "$TMP/plan" || fail "cannot read $_file at the approved commit"
   _h="$(sha256sum < "$TMP/plan")" || fail "cannot hash $_file"
   [ "${_h%% *}" = "$_want" ] || stop plan_hash_mismatch "$_file does not match its approved SHA-256"
 done < "$TMP/plans.jsonl"
@@ -187,18 +198,28 @@ _pick="$(jq -c --arg c "$COMMIT" --arg b "$EBRANCH" --arg h "$BRANCH" '
 case "$(printf '%s' "$_pick" | jq -r .kind)" in
   changed)
     stop plans_pr_changed "$(printf '%s' "$_pick" | jq -r '"PR #\(.pr.number) is \(.pr.state | ascii_downcase), not at the approved commit into the epic branch"')" ;;
-  adopt)
-    printf '%s' "$_pick" | jq -c --argjson g "$GEN" --arg c "$COMMIT" --arg br "$BRANCH" \
-      '{published: true, action: "adopted", generation: $g, commit: $c, branch: $br,
-        pr_number: .pr.number, pr_url: .pr.url, pr_state: (.pr.state | ascii_downcase)}'
-    exit 0 ;;
+  adopt) ;;
 esac
 
-# --- a new publication: base, range, redaction -----------------------------------
+# --- the epic branch, now ----------------------------------------------------------
 maint
 en fetch --quiet --no-tags --no-write-fetch-head "$INIT_REPO" "+refs/heads/$EBRANCH:refs/arb/epic-tip" >/dev/null 2>&1 ||
   fail "cannot fetch the epic branch from repo_url"
 TIP="$(en rev-parse --verify -q 'refs/arb/epic-tip^{commit}')" || fail "cannot read the epic branch tip"
+
+if [ "$(printf '%s' "$_pick" | jq -r .kind)" = adopt ]; then
+  # A merged PR is the dispatcher's to check; an open one must still be
+  # mergeable under "up to date" at the approved head.
+  if [ "$(printf '%s' "$_pick" | jq -r .pr.state)" = OPEN ] && [ "$TIP" != "$ABASE" ]; then
+    stop plans_base_moved "the epic branch moved since the plans PR was opened; a replan is needed"
+  fi
+  printf '%s' "$_pick" | jq -c --argjson g "$GEN" --arg c "$COMMIT" --arg br "$BRANCH" \
+      '{published: true, action: "adopted", generation: $g, commit: $c, branch: $br,
+        pr_number: .pr.number, pr_url: .pr.url, pr_state: (.pr.state | ascii_downcase)}'
+  exit 0
+fi
+
+# --- a new publication: base, range, redaction -----------------------------------
 [ "$TIP" = "$ABASE" ] || stop plans_base_moved "the epic branch moved since the plans were cut; a replan is needed"
 _rc=0; en merge-base --is-ancestor "$ABASE" "$COMMIT" 2>/dev/null || _rc=$?
 case "$_rc" in 0) ;; 1) stop plans_base_moved "the plans commit does not descend from the epic branch" ;; *) fail "git merge-base failed" ;; esac
@@ -207,13 +228,29 @@ en rev-list --min-parents=2 "$ABASE..$COMMIT" > "$TMP/merges" || fail "cannot li
 en rev-list "$ABASE..$COMMIT" > "$TMP/commits" || fail "cannot list the outgoing commits"
 [ -s "$TMP/commits" ] || stop plans_scope "the plans commit adds nothing to the epic branch"
 while IFS= read -r _c; do
-  en diff-tree -r -t -z --no-commit-id --name-only --no-renames "$_c" > "$TMP/paths.z" ||
+  # Raw records keep both sides' modes: the ancestors may only ever be trees
+  # (or absent), the plans dir's entries only regular files (or absent).
+  en diff-tree -r -t -z --raw --no-commit-id --no-renames "$_c" > "$TMP/paths.z" ||
     fail "cannot list the paths of commit $_c"
-  [ "$(tr -d '\000' < "$TMP/paths.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -eq 0 ] ||
-    stop plans_scope "commit $_c changes a path holding a control character"
-  tr '\000' '\n' < "$TMP/paths.z" > "$TMP/paths" || fail "cannot read the paths of commit $_c"
-  _n="$(grep -c -v -x -E "docs|docs/slices|docs/slices/$EPIC|docs/slices/$EPIC/[^/]+" "$TMP/paths" || true)"
-  [ "$_n" -eq 0 ] || stop plans_scope "commit $_c changes $_n path(s) outside docs/slices/$EPIC/ (names not shown)"
+  # shellcheck disable=SC2016 # a Perl program
+  _n="$(perl -e '
+    local $/ = "\0"; my $e = shift; my $bad = 0;
+    while (defined(my $h = <STDIN>)) {
+      chomp $h; my $p = <STDIN>;
+      if (!defined $p) { $bad++; last }
+      chomp $p;
+      if ($p =~ /[\x00-\x1f\x7f]/) { $bad++; next }
+      my ($om, $nm) = $h =~ /\A:([0-7]{6}) ([0-7]{6}) /;
+      if (!defined $nm) { $bad++; next }
+      my %tree = ("040000" => 1, "000000" => 1); my %file = ("100644" => 1, "000000" => 1);
+      if ($p eq "docs" || $p eq "docs/slices" || $p eq "docs/slices/$e") {
+        $bad++ unless $tree{$om} && $tree{$nm};
+      } elsif ($p =~ m{\Adocs/slices/\Q$e\E/[^/]+\z}) {
+        $bad++ unless $file{$om} && $file{$nm};
+      } else { $bad++ }
+    }
+    print $bad;' "$EPIC" < "$TMP/paths.z")" || fail "cannot check the paths of commit $_c"
+  [ "$_n" -eq 0 ] || stop plans_scope "commit $_c changes $_n path(s) a plans commit may not (outside docs/slices/$EPIC/, or of the wrong type; names not shown)"
 done < "$TMP/commits"
 
 TITLE="$EPIC: plans g$GEN"
@@ -258,9 +295,9 @@ if [ -z "$_rsha" ]; then
 fi
 [ -z "$_rsha" ] || [ "$_rsha" = "$COMMIT" ] || stop branch_conflict "the plans branch already holds another commit"
 
-maint
 _rsha="$(remote_sha)"
 [ "$_rsha" = "$COMMIT" ] || stop branch_conflict "the plans branch moved before the PR was opened"
+maint
 OUT="$( (cd "$TMP" && gh pr create --repo "$REPO" --base "$EBRANCH" --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md") )" ||
   fail "gh pr create failed"
 URL="$(printf '%s\n' "$OUT" | grep -E '^https?://' | tail -n 1)"

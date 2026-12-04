@@ -270,6 +270,105 @@ W
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
 
+# subtree_commit <name>: a commit on HEAD whose docs/slices/ep/ also holds an
+# empty subtree <name> (plumbing: no work tree can hold an empty directory).
+subtree_commit() {
+  local e ep sl docs root
+  e="$(git -C "$WORK" hash-object -t tree -w /dev/null)"
+  ep="$( { git -C "$WORK" ls-tree HEAD:docs/slices/ep; printf '040000 tree %s\t%s\n' "$e" "$1"; } | git -C "$WORK" mktree)"
+  sl="$( { git -C "$WORK" ls-tree HEAD:docs/slices | grep -v "	ep$"; printf '040000 tree %s\tep\n' "$ep"; } | git -C "$WORK" mktree)"
+  docs="$( { git -C "$WORK" ls-tree HEAD:docs | grep -v "	slices$"; printf '040000 tree %s\tslices\n' "$sl"; } | git -C "$WORK" mktree)"
+  root="$( { git -C "$WORK" ls-tree HEAD | grep -v "	docs$"; printf '040000 tree %s\tdocs\n' "$docs"; } | git -C "$WORK" mktree)"
+  git -C "$WORK" update-ref refs/heads/arb/ep-kickoff "$(git -C "$WORK" commit-tree "$root" -p HEAD -m "subtree $1")"
+}
+
+@test "a denylisted empty subtree added under the plans dir and removed again is plans_scope" {
+  subtree_commit AcmeSecretProj
+  git -C "$WORK" update-ref refs/heads/arb/ep-kickoff \
+    "$(git -C "$WORK" commit-tree "$(git -C "$WORK" rev-parse 'HEAD~1^{tree}')" -p HEAD -m "drop the subtree")"
+  git -C "$WORK" reset -q --hard
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  approved
+  publish
+  stopped plans_scope
+  [[ "$output$stderr" != *AcmeSecretProj* ]]
+}
+
+@test "the plans dir replaced by a file for one commit is plans_scope" {
+  git -C "$WORK" rm -q -r docs/slices/ep
+  mkdir -p "$WORK/docs/slices"
+  printf 'x\n' > "$WORK/docs/slices/ep"
+  commit blobbed
+  rm "$WORK/docs/slices/ep"
+  git -C "$WORK" checkout -q HEAD~1 -- docs/slices/ep
+  commit restored
+  approved
+  publish
+  stopped plans_scope
+}
+
+@test "an open plans PR is not adopted once the epic branch moved" {
+  approved
+  publish
+  pr_list OPEN
+  git -C "$T/seed" checkout -q epic/x
+  commit_file "$T/seed" other.txt moved
+  git -C "$T/seed" push -q "$T/origin.git" epic/x
+  publish
+  stopped plans_base_moved
+}
+
+@test "maintenance raised by the last remote read defers before the PR call" {
+  approved
+  mkdir -p "$T/wrap" "$HOME/.arbitron"
+  cat > "$T/wrap/git" <<W
+#!/bin/sh
+case "\$*" in *" ls-remote "*)
+  n=\$(cat "$T/n" 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > "$T/n"
+  [ "\$n" != 2 ] || : > "$HOME/.arbitron/maintenance" ;;
+esac
+exec "$(command -v git)" "\$@"
+W
+  chmod +x "$T/wrap/git"
+  PATH="$T/wrap:$PATH" publish
+  [ "$status" -eq 3 ]
+  ! calls gh | grep -q 'pr create'
+}
+
+@test "a broken pin ref is a failure, not pin_mismatch" {
+  approved
+  git -C "$ER/repo" pack-refs --all 2>/dev/null || true
+  mkdir -p "$ER/repo/refs/arb/plans"
+  echo garbage > "$ER/repo/refs/arb/plans/g1"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "a plan blob that cannot be read is a failure, not plan_hash_mismatch" {
+  approved
+  R="$ER/repo"
+  for pk in "$R"/objects/pack/*.pack; do
+    [ -e "$pk" ] || continue
+    mv "$pk" "$T/p.pack"; rm -f "${pk%.pack}".*
+    git -C "$R" unpack-objects -q < "$T/p.pack"
+  done
+  B="$(git -C "$R" rev-parse "$HEAD_SHA:docs/slices/ep/S02.md")"
+  chmod 000 "$R/objects/${B:0:2}/${B:2}"
+  publish
+  chmod 644 "$R/objects/${B:0:2}/${B:2}"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "a state.json holding more than one JSON value is a failure" {
+  approved
+  { printf '1\n'; jq -c '.approval = null' "$ER/state.json"; } > "$T/s" && mv "$T/s" "$ER/state.json"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
 @test "a PR gh opened at another head is plans_pr_changed" {
   approved
   jq -nc --arg h "$BASE" '{number: 42, state: "OPEN", headRefOid: $h, headRefName: "arb/ep-plans-g1",
