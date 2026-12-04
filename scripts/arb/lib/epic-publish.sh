@@ -115,7 +115,8 @@ ER="$TR/epics/$EPIC"
 EREPO="$ER/repo"
 [ -d "$ER" ] || stop no_approval "the epic has no state"
 maint
-exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
+# command: a failed redirection on exec must not end the shell before fail.
+command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
   maint
   fail "epic_busy: the state lock is held"
@@ -152,6 +153,15 @@ BRANCH="arb/$EPIC-plans-g$GEN"
 
 # --- checks in the epic's trusted repo ------------------------------------------
 [ -d "$EREPO" ] || fail "the epic's trusted repo is missing"
+# Every git network operation and gh must reach repo_url itself: a URL
+# rewrite in the operator's config (insteadOf for fetch, ls-remote and push;
+# pushInsteadOf for push) would send git elsewhere while gh's --repo stays.
+# So, before any network operation: git must resolve repo_url to itself, and
+# no pushInsteadOf may be configured.
+_url="$(en ls-remote --get-url "$INIT_REPO")" || fail "cannot resolve repo_url"
+[ "$_url" = "$INIT_REPO" ] || fail "a url.*.insteadOf rewrite applies to repo_url; git would reach another repository"
+_pio="$(en config --get-regexp '^url\..*\.pushinsteadof$')" || [ $? -eq 1 ] || fail "cannot read the git config"
+[ -z "$_pio" ] || fail "a url.*.pushInsteadOf rewrite is configured; the push target could differ from repo_url"
 # Leftover git lockfiles: every writer of the epic's repo holds the state
 # lock, so one found now is a hard stop's (epic-dispatch.sh relies on the same).
 maint
@@ -265,8 +275,12 @@ _frc=0
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$TMP/fsck.git" \
   index-pack --fsck-objects=badFilemode=error,zeroPaddedFilemode=error,fullPathname=error,emptyName=error,duplicateEntries=error,treeNotSorted=error \
   --stdin < "$TMP/out.pack" > /dev/null 2> "$TMP/fsck.err" || _frc=$?
-[ "$_frc" -eq 0 ] && ! grep -q . "$TMP/fsck.err" ||
+# An fsck finding names an object and a message id; anything else (no
+# space, a crash) is an operational failure, never a finding.
+if grep -q -E '^(error|warning): object [0-9a-f]{40,64}: [A-Za-z]+:' "$TMP/fsck.err"; then
   stop plans_scope "an outgoing object is malformed or not canonical (strict fsck)"
+fi
+[ "$_frc" -eq 0 ] && ! grep -q . "$TMP/fsck.err" || fail "the strict object check could not run"
 
 TITLE="$EPIC: plans g$GEN"
 # shellcheck disable=SC2016 # backticks are Markdown code spans
@@ -299,10 +313,6 @@ if [ "$(printf '%s' "$_pick" | jq -r .kind)" = adopt ]; then
 fi
 
 # --- push (create-only), then the PR ----------------------------------------------
-# The push goes to repo_url exactly as the checks read it: a push-only URL
-# rewrite in the operator's config would send it elsewhere, so it refuses.
-_pio="$(en config --get-regexp '^url\..*\.pushinsteadof$' 2>/dev/null || true)"
-[ -z "$_pio" ] || fail "a url.*.pushInsteadOf rewrite is configured; the push target would differ from repo_url"
 # remote_sha: the remote plans branch's commit, empty when absent.
 remote_sha() {
   _remote="$(en ls-remote "$INIT_REPO" "refs/heads/$BRANCH" 2>/dev/null)" || fail "cannot read the plans branch from repo_url"

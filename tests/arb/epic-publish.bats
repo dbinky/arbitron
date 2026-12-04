@@ -434,6 +434,42 @@ W
   ! grep ' fetch ' "$T/git.log" | grep -v -q -- '--no-auto-maintenance'
 }
 
+@test "an insteadOf rewrite of repo_url refuses before any network operation" {
+  approved
+  git clone -q --bare "$T/origin.git" "$T/other.git"
+  printf '[url "file://%s/other.git"]\n\tinsteadOf = %s\n' "$T" "$ORIGIN" > "$T/gc"
+  : > "$T/stub.log"
+  GIT_CONFIG_GLOBAL="$T/gc" publish
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *insteadOf* ]]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  [ -z "$(git -C "$T/other.git" rev-parse --verify -q refs/heads/arb/ep-plans-g1 || true)" ]
+  [ -z "$(calls gh)" ]
+}
+
+@test "a strict object check that cannot run is a failure, not plans_scope" {
+  approved
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\ncase "$*" in *index-pack*) echo "fatal: unable to write: No space left on device" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" > "$T/wrap/git"
+  chmod +x "$T/wrap/git"
+  PATH="$T/wrap:$PATH" publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "a state.lock that cannot be opened is a failure (exit 1), not bad input" {
+  approved
+  mv "$ER/state.lock" "$T/lk" 2>/dev/null || true
+  mkdir "$ER/state.lock"
+  : > "$T/stub.log"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -z "$(calls gh)" ]
+}
+
 @test "a PR gh opened at another head is plans_pr_changed" {
   approved
   jq -nc --arg h "$BASE" '{number: 42, state: "OPEN", headRefOid: $h, headRefName: "arb/ep-plans-g1",
