@@ -50,6 +50,9 @@ jobs:
       - name: Redaction check
         run: |
           set -euo pipefail
+          # One ordered stream: the runner reads stdout and stderr separately,
+          # so child stderr could otherwise fall outside the disabled interval.
+          exec 2>&1
           stop="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           [ "${#stop}" -eq 32 ]
           echo "::stop-commands::${stop}"
@@ -77,7 +80,7 @@ jobs:
           scripts/ops/redaction-check.sh "${require[@]}" --diff "$base" --head refs/arb/pr-head || rc=1
           jq -r '.pull_request.title, (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
             | scripts/ops/redaction-check.sh "${require[@]}" --stdin pr-text || rc=1
-          echo "::${stop}::"
+          printf '\n::%s::\n' "$stop"
           if [ "$rc" -eq 0 ]; then
             echo "::notice title=arb-redaction::pr=${num} head=${head_sha}"
           fi
