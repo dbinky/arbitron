@@ -861,7 +861,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   GO_BUILD_HOOK="pwd > $T/build.pwd; ls -a > $T/build.ls" gates . --only build
   [ "$(gs build)" = pass ]
   case "$(cat "$T/build.pwd")/" in "$WS"/*) false ;; esac
-  ! grep -qx .git "$T/build.ls"
+  ! grep -qx .git "$T/build.ls" || false
   grep -qx go.mod "$T/build.ls"
 }
 

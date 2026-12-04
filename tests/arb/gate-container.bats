@@ -60,8 +60,8 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
 @test "no host environment is forwarded" {
   export ARB_SECRET_PROBE=probe-value-123
   gc "$ROOT" "$ROOT/work" env
-  ! grep -q probe-value-123 "$T/argv"
-  ! grep -qx -- --env-file "$T/argv"
+  ! grep -q probe-value-123 "$T/argv" || false
+  ! grep -qx -- --env-file "$T/argv" || false
   ! grep -qx -- --privileged "$T/argv"
 }
 

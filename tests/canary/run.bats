@@ -177,7 +177,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   [ "$status" -eq 0 ]
   called "GET /workflows/ARB-canary-loop"
   called "POST /workflows"
-  ! called "PUT /workflows/ARB-canary-loop"
+  ! called "PUT /workflows/ARB-canary-loop" || false
   called "PUT /workflows/ARB-canary-loop/files/bump.sh"
   called "POST /workflows/ARB-canary-loop/validate"
 }
@@ -204,7 +204,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   run "$RUNNER" --base-url "$BASE" --only loop --out "$OUT"
   [ "$status" -ne 0 ]
   [[ "$(scenario ARB-canary-loop detail)" == *"someone-elses-workflow"* ]]
-  ! grep -q "/files/" "$STUB_STATE/calls.log"
+  ! grep -q "/files/" "$STUB_STATE/calls.log" || false
   ! grep -q "/trigger" "$STUB_STATE/calls.log"
 }
 
@@ -684,7 +684,7 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   jq '.name = "someone-elses-workflow"' "$W/ARB-canary-loop/workflow.json" > "$W/x" && mv "$W/x" "$W/ARB-canary-loop/workflow.json"
   CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only loop --out "$OUT"
   [ "$status" -ne 0 ]
-  ! called "POST /workflows"
+  ! called "POST /workflows" || false
   ! grep -q "^PUT /workflows" "$STUB_STATE/calls.log"
 }
 
@@ -702,7 +702,7 @@ spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edite
   CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --out "$OUT"
   [ "$status" -ne 0 ]
   [ ! -e "$STUB_STATE/manifest-ARB-canary-spawn.json" ]
-  ! called "PUT /workflows/ARB-canary-spawn"
+  ! called "PUT /workflows/ARB-canary-spawn" || false
   ! grep -q "^PUT /workflows/ARB-canary-spawn/files" "$STUB_STATE/calls.log"
 }
 
@@ -734,7 +734,7 @@ spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edite
   CANARY_WORKFLOWS_DIR="$W" run "$RUNNER" --base-url "$BASE" --only spawn --namespace t1 --out "$OUT"
   [ "$status" -ne 0 ]
   [ ! -e "$STUB_STATE/manifest-ARB-canary-ns-t1--spawn.json" ]
-  ! grep -Eq "^(POST|PUT) /workflows/ARB-canary-ns-t1--spawn(/|$| )" "$STUB_STATE/calls.log"
+  ! grep -Eq "^(POST|PUT) /workflows/ARB-canary-ns-t1--spawn(/|$| )" "$STUB_STATE/calls.log" || false
   ! grep -q "someone-elses-workflow" "$STUB_STATE/calls.log"
 }
 
@@ -747,7 +747,7 @@ spawn_copy() { # spawn_copy JQ: a definitions copy with the spawn manifest edite
   [ "$status" -eq 0 ]
   [ "$(jq -r .name "$STUB_STATE/manifest-ARB-canary-ns-t1--loop.json")" = ARB-canary-ns-t1--loop ]
   called "POST /workflows/ARB-canary-ns-t1--loop/trigger"
-  ! grep -q "ARB-canary-loop" "$STUB_STATE/calls.log"
+  ! grep -q "ARB-canary-loop" "$STUB_STATE/calls.log" || false
   [ "$(jq -r .namespace "$OUT")" = t1 ]
 }
 
