@@ -505,6 +505,8 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		DashboardStats:      ds.dashboardSvc,
 		ScheduleHandler:     adapthttp.NewScheduleHandler(ds.scheduleSvc),
 		BackendHealth:       ds.backendHealth,
+		// /health version handshake (arb CLI phase 2).
+		Version: buildinfo.Version,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {

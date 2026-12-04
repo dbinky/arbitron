@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/httprate"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/config"
 	"github.com/arbitron/arbitron/domain/engine"
@@ -143,6 +144,10 @@ type RouterDeps struct {
 	// SubtreeEvents enables ?subtree=1 only when GraphState is also set.
 	// Otherwise subtree requests return 501; per-instance mode is unchanged.
 	SubtreeEvents SubtreeSubscriber
+	// Version is the server build version reported by GET /api/v1/health
+	// (buildinfo.Version in production). Empty is reported verbatim so a
+	// missing composition-root wiring is visible.
+	Version string
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -265,9 +270,10 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		// System-wide WebSocket stream
 		r.Get("/ws", sysStreamHandler.HandleWebSocket)
 
-		// System endpoints
+		// System endpoints. /health is the arb version handshake: build version
+		// plus the integer REST apiVersion.
 		r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
-			WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			WriteJSON(w, http.StatusOK, apidto.Health{Status: "ok", Version: d.Version, APIVersion: apidto.APIVersion})
 		})
 
 		// Whoami: returns the caller's identity projection (RBAC Phase 1). Behind
