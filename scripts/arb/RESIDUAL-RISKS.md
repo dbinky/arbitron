@@ -93,3 +93,22 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     `parallel_group`, so this cannot happen today; a workflow that runs
     slice-check in parallel must lock first.
 
+17. **SHA-256 repositories are refused, not supported.** `arb_sync` creates
+    the trusted repository in git's default object format, SHA-1, so fetching
+    a SHA-256 work tree fails and every script exits 1 before deciding
+    anything. Some argument checks also accept 64-digit ids. That is
+    fail-closed, and no ARB target can be SHA-256 today, because GitHub does
+    not host SHA-256 repositories. Supporting them means creating the trusted
+    repository in the source's object format, read from trusted metadata.
+18. **`arb_sha256` loses the hasher's exit status.** It pipes the hasher
+    through `cut`, so a hasher that prints a digest and then fails is read as
+    success. The hasher is a host tool, outside any doer's reach, and a
+    digest must still equal an expected value to pass. Scripts that need it
+    also check the digest's shape. The fix is in `trust.sh` and touches every
+    gate, so it ships as its own change.
+19. **`arb_load_plan` reads the approval record with `jq`, which accepts a
+    stream of documents.** A record file holding a rejection followed by a
+    matching pass would be read as a pass. Records are written only by
+    slice-check, under the trusted root, so forging one needs the access
+    entry 1 already covers. Requiring exactly one object is a `trust.sh`
+    change and ships with entry 18's.
