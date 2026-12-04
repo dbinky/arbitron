@@ -281,14 +281,7 @@ fi
 tgn push --quiet "$INIT_REPO" "$H:refs/heads/$BRANCH" 1>&2 ||
   fail "push of $BRANCH was rejected (never forced): fetch and merge, then re-run the gates"
 
-# gh_repo: [HOST/]OWNER/REPO from repo_url, else the URL itself.
-case "$INIT_REPO" in
-  file://*) REPO="$INIT_REPO" ;;
-  *) REPO="$(printf '%s' "$INIT_REPO" | sed -E -e 's#\.git$##' \
-       -e 's#^https://([^/@]+@)?([^/]+)/([^/]+)/([^/]+)$#\2/\3/\4#' \
-       -e 's#^ssh://([^/@]+@)?([^/:]+)(:[0-9]+)?/([^/]+)/([^/]+)$#\2/\4/\5#' \
-       -e 's#^[^@/:]+@([^:/]+):([^/]+)/([^/]+)$#\1/\2/\3#')" ;;
-esac
+REPO="$(arb_gh_repo "$INIT_REPO")"
 
 LIST="$( (cd "$TMP" && gh pr list --repo "$REPO" --head "$BRANCH" --base "$TARGET" --state open --json number,url --limit 1) )" ||
   fail "gh pr list failed"

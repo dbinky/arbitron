@@ -69,6 +69,18 @@ tgn() {
     git -C "$TREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
 
+# arb_gh_repo <repo_url>: gh's --repo, [HOST/]OWNER/REPO from the URL, else
+# the URL itself (a file:// URL in tests).
+arb_gh_repo() {
+  case "$1" in
+    file://*) printf '%s' "$1" ;;
+    *) printf '%s' "$1" | sed -E -e 's#\.git$##' \
+         -e 's#^https://([^/@]+@)?([^/]+)/([^/]+)/([^/]+)$#\2/\3/\4#' \
+         -e 's#^ssh://([^/@]+@)?([^/:]+)(:[0-9]+)?/([^/]+)/([^/]+)$#\2/\4/\5#' \
+         -e 's#^[^@/:]+@([^:/]+):([^/]+)/([^/]+)$#\1/\2/\3#' ;;
+  esac
+}
+
 # arb_getpath <json> <dotted-key>: the value at the key, or null.
 arb_getpath() { printf '%s' "$1" | jq -c --arg k "$2" 'getpath($k | split(".")) // null'; }
 
