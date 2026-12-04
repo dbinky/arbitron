@@ -1243,3 +1243,12 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
   cmp "$T/before" "$ER/state.json"
 }
+
+@test "critic pack: read-only, so it runs under maintenance too" {
+  check
+  mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
+  pack
+  [ "$status" -eq 0 ]
+  approve
+  [ "$status" -eq 3 ]
+}

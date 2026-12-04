@@ -25,7 +25,8 @@
 # --cycle (Stage 5): one dispatcher cycle; epic-cycle.sh, sourced, has its
 # contract. The rest of this header is about --approve and --critic-pack.
 #
-# --critic-pack (before Stage 3): the critic's input. The plans exactly as
+# --critic-pack (before Stage 3): the critic's input; it writes nothing and so
+# runs under maintenance too. The plans exactly as
 # the plan check read them: each plan's blob is read from the run's trusted
 # repo (replacement objects off; a checkout's refs/replace, grafts and
 # alternates are never consulted there), checked against the record's blob
@@ -324,7 +325,7 @@ maint() { [ ! -e "$MAINT" ] || defer; }
 # w <command...>: a write, run only after a maintenance check.
 w() { maint; "$@"; }
 arb_trusted_root || fail "$ARB_ERR"
-maint
+[ "$MODE" = pack ] || maint
 arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
 
 # The check output's commit, validated as a whole JSON string before it is
