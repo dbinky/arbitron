@@ -88,7 +88,7 @@ init_obj() {
     '{work_dir:$w, workspace:$ws, base_sha:"4444444444444444444444444444444444444444", target:$t,
       branch:"arb/ep-kickoff", run_id:"run-epic-0001", repo_url:"https://github.com/o/r.git"}'
 }
-cyc() { run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight "${MAXF:-6}" \
+cyc() { run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight "${MAXF:-6}" --merges "${MERGES:-auto}" \
           <<< "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')"
         echo "cycle: $status $output"; echo "stderr: $stderr"; }
 j() { printf '%s' "$output" | jq -r "$1"; }
@@ -222,6 +222,44 @@ plans_merged() {
   [ "$status" -eq 2 ]
   run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight 6 --check-key c <<< '{}'
   [ "$status" -eq 2 ]
+}
+
+@test "--merges is required with --cycle, owner or auto only, and only for --cycle" {
+  for m in "" "--merges" "--merges sometimes" "--merges auto --merges auto"; do
+    # shellcheck disable=SC2086 # the flags are split on purpose
+    run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight 6 $m <<< '{}'
+    [ "$status" -eq 2 ]
+  done
+  run --separate-stderr sh "$LIB/epic-dispatch.sh" --critic-pack --init-key init --epic "$EPIC" --check-key c --merges owner <<< '{}'
+  [ "$status" -eq 2 ]
+}
+
+# --- --merges owner (decision 0009: nothing merges unattended until the token split) ---
+
+@test "owner merges: a green plans PR is reported for the owner and never merged by the dispatcher" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  merge_ok 70 "$PMERGE"
+  cyc
+  [ "$(j .action)" = wait ]; [ "$(j .reason)" = plans_owner_merge ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+  [ "$(sj '.plans | [.status, (.merging // "none")] | join(" ")')" = "open none" ]
+}
+
+@test "owner merges: a plans PR the owner merged at the approved commit is adopted" {
+  MERGES=owner
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged true" ]
+}
+
+@test "owner merges: a failed check still stops the plans PR" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(j .reason)" = plans_ci_failed ]
 }
 
 # --- the plans PR --------------------------------------------------------------------
@@ -489,6 +527,36 @@ approved() {
   [ "$(j .reason)" = slice_merging ]
   grep -qx "PUT repos/o/r/pulls/81/merge sha=$HEADF merge_method=merge commit_title=Merge pull request #81 from arb/ep-s01-a1 commit_message=" "$T/gh.log"
   [ "$(sj '.slices.S01 | [.status, .merge_commit] | join(" ")')" = "merged $SMERGE" ]
+}
+
+@test "owner merges: an eligible slice stays approved with blocker owner_merge, never merged by the dispatcher" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  merge_ok 81 "$SMERGE"
+  cyc
+  [ "$(j .action)" = wait ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none")] | map(tostring) | join(" ")')" = "approved owner_merge none" ]
+  [ "$(j '.slices.S01.blocker')" = owner_merge ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a slice still waiting for checks has no owner_merge blocker" {
+  MERGES=owner
+  approved
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+}
+
+@test "owner merges: the owner's merge of the authorised head is adopted, and the blocker clears" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .owner_merge] | map(tostring) | join(" ")')" = "merged none true" ]
 }
 
 @test "the PR at the slice's first publication, not the final review head: blocked pr_changed" {

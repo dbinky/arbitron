@@ -5,6 +5,7 @@
 # and "Merge rule".
 #
 #   epic-dispatch.sh --cycle --init-key <key> --epic <slug> --max-in-flight <3-6>
+#                    --merges <owner|auto>
 #
 # stdout, one JSON object:
 #   {action: start | wait | done | stuck, reason, slices: {<id>: {status,
@@ -48,6 +49,13 @@
 # by an orchestrator request, which uses the next attempt. An instance with
 # 400 children starts nothing (decision 0011): stuck spawner_full, any intent
 # kept, for a successor instance to adopt.
+#
+# OWNER MERGES (--merges owner, decision 0009). Until doers cannot edit pull
+# requests, the dispatcher sends no merge. A plans PR that would be merged is
+# reported (wait plans_owner_merge); a slice that would be merged stays
+# approved with blocker owner_merge and does not hold up other slices. No
+# intent is recorded. The owner's merge is adopted by reconciliation, as any
+# merge by hand: owner_merge true, the head and branch checked.
 #
 # MERGES. A merge is sent once: its intent (head, PR, the one redaction-bound
 # text) is committed with sent false, then sent true, then the PUT goes. A
@@ -864,6 +872,7 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
         and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/pd.json" >/dev/null 2>&1 ||
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
   st --argjson c "$CHK_IDS" '.plans.checks = $c'
+  [ "$MERGES" = auto ] || out wait plans_owner_merge
   if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
   fi
@@ -885,6 +894,7 @@ for _s in $IDS; do
   esac
   receipt "$_s" && [ "$RHEAD" = "$_h" ] && [ "$RPR" = "$_pr" ] || { set_slice "$_s" blocked no_receipt; continue; }
   st --arg s "$_s" --argjson c "$CHK_IDS" '.slices[$s].checks = $c'
+  if [ "$MERGES" != auto ]; then st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue; fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
