@@ -2325,3 +2325,34 @@ S
   cyc
   ! grep -q '^PATCH' "$T/gh.log" || false
 }
+
+
+# replan_on_read <path fragment>: the gh stub queues a replan for generation 1
+# when it is called with a matching path.
+replan_on_read() {
+  mv "$T/stubs/gh" "$T/stubs/gh.real"
+  cat > "$T/stubs/gh" <<S
+#!/bin/sh
+case "\$*" in *"$1"*) mkdir -p "$ER/requests"; echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/late1.json" ;; esac
+exec "$T/stubs/gh.real" "\$@"
+S
+  chmod +x "$T/stubs/gh"
+}
+
+@test "a replan queued during the cycle's reads stops it before the launch reservation" {
+  plans_merged
+  replan_on_read "git/ref/heads/arb/ep-s01-a1"
+  cyc
+  [ "$(j .reason)" = replan_pending ]
+  [ ! -e "$ARB_TRUSTED_ROOT/arb-admission.json" ] || [ "$(jq '[.. | objects | select(has("token"))] | length' "$ARB_TRUSTED_ROOT/arb-admission.json")" = 0 ]
+}
+
+@test "a replan queued during the merge checks stops the cycle before the merge call" {
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  replan_on_read "annotations"
+  cyc
+  [ "$(j .reason)" = replan_pending ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+  [ "$(sj '.slices.S01.merging.sent')" != true ]
+}

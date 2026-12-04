@@ -862,3 +862,15 @@ W
   publish
   [ "$(j .published)" = true ]
 }
+
+
+@test "a replan queued after the first check, before the push, stops publication with nothing pushed" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  real="$(command -v git)"; mkdir -p "$T/wrap"
+  printf '#!/bin/sh\nfor a; do case "$a" in ls-remote) mkdir -p "%s/requests"; echo "{\\"action\\": \\"replan\\", \\"expect\\": {\\"generation\\": 1}}" > "%s/requests/late1.json" ;; esac; done\nexec %s "$@"\n' "$ER" "$ER" "$real" > "$T/wrap/git"
+  chmod +x "$T/wrap/git"; PATH="$T/wrap:$PATH"
+  publish
+  stopped replan_pending
+  [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+}

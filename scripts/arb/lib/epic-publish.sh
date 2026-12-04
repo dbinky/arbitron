@@ -153,10 +153,14 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
-# A replan for this generation waits: nothing is published for it.
-if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
-  stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
-fi
+# A replan for this generation waits: nothing is published for it. Checked
+# here and again right before the push and the PR call.
+replan_stop() {
+  if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
+    stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
+  fi
+}
+replan_stop
 BRANCH="arb/$EPIC-plans-g$GEN"
 
 # --- checks in the epic's trusted repo ------------------------------------------
@@ -334,6 +338,7 @@ remote_sha() {
 _rsha="$(remote_sha)"
 if [ -z "$_rsha" ]; then
   maint
+  replan_stop
   if ! en -c push.followTags=false push --quiet --no-verify --no-follow-tags --force-with-lease="refs/heads/$BRANCH:" "$INIT_REPO" "$COMMIT:refs/heads/$BRANCH" 1>&2; then
     _rsha="$(remote_sha)"
     [ -n "$_rsha" ] || fail "the push of the plans branch was rejected"
@@ -344,6 +349,7 @@ fi
 _rsha="$(remote_sha)"
 [ "$_rsha" = "$COMMIT" ] || stop branch_conflict "the plans branch moved before the PR was opened"
 maint
+replan_stop
 OUT="$( (cd "$TMP" && gh pr create --repo "$REPO" --base "$EBRANCH" --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md") )" ||
   fail "gh pr create failed"
 URL="$(printf '%s\n' "$OUT" | grep -E '^https?://' | tail -n 1)"

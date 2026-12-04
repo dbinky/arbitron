@@ -726,6 +726,8 @@ merge_pr() {
   if jq -e "$_m.sent == true" "$TMP/st.json" >/dev/null 2>&1; then out wait merge_reconcile; fi
   st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = {at: \$n, head: \$h, pr: \$p, sent: false, text: \$t}"
   save
+  # A replan for this generation waits: the intent stays unsent (no proof).
+  if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
   save
@@ -1050,6 +1052,8 @@ spawner_room() {
 reserve_and_start() {
   # Nothing touches the shared admission record under maintenance.
   [ ! -e "$MAINT" ] || out wait maintenance
+  # Nor once a replan for this generation waits (its intent stays unreserved).
+  if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
   _tok="$(sf "$1" .launch.token)"
   _rc=0
   ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \

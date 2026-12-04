@@ -110,11 +110,16 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
   [ "$(j .verdict)" = pass ]
 }
 
-@test "an executable index.json is a regular file" {
-  chmod +x "$D/index.json"
-  commit exec-index
-  ep
-  [ "$(j .verdict)" = pass ]
+@test "an executable index.json or plan is an index reject (publication needs mode 100644)" {
+  for f in index.json S01.md; do
+    git -C "$WORK" checkout -q . 2>/dev/null || :
+    chmod -x "$D"/*; chmod +x "$D/$f"
+    commit "exec-$f"
+    ep
+    [ "$(j .verdict)" = reject ]
+    [ "$(viol)" = index ]
+    [[ "$(j '.violations[0].detail')" == *"mode 100644"* ]]
+  done
 }
 
 @test "a later correction round in the same run re-checks unchanged plans" {

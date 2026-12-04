@@ -42,8 +42,9 @@
 #              escapes and holding only plain strings: this epic, and 1 to 64
 #              distinct ids, each the whole string [A-Za-z0-9][A-Za-z0-9._-]*,
 #              at most 60 characters. The directory holds exactly index.json
-#              and one <id>.md per listed id, all regular files (mode 100644
-#              or 100755): no symlink, subdirectory or other file.
+#              and one <id>.md per listed id, all regular, non-executable
+#              files (mode 100644, as publication requires): no executable,
+#              symlink, subdirectory or other file.
 #              The directory holds at most 130 entries.
 #   size       a plan over 2 MiB (checked before anything parses it); more
 #              than 512 consumed names across the epic, or more than 2048
@@ -281,12 +282,14 @@ while read -r _mode _type _oid _name; do
   case "$_name" in
     index.json)
       case "$_mode $_type" in
-        "100644 blob"|"100755 blob") INDEX_OID="$_oid" ;;
+        "100644 blob") INDEX_OID="$_oid" ;;
+        "100755 blob") reject_now index "index.json is executable; commit it as mode 100644 (git update-index --chmod=-x)" ;;
         *) reject_now index "index.json is not a regular file" ;;
       esac ;;
     *.md)
       case "$_mode $_type" in
-        "100644 blob"|"100755 blob")
+        "100755 blob") reject_now index "$_name is executable; commit it as mode 100644 (git update-index --chmod=-x)" ;;
+        "100644 blob")
           _psz="$(tg cat-file -s "$_oid" 2>/dev/null)" || fail "cannot read the size of $_name at HEAD"
           case "$_psz" in ''|*[!0-9]*) fail "cannot read the size of $_name at HEAD" ;; esac
           [ "${#_psz}" -le 7 ] && [ "$_psz" -le 2097152 ] || OVERSIZE="$OVERSIZE $_name"

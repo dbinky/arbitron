@@ -1338,3 +1338,66 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   approve
   [ "$status" -eq 0 ]
 }
+
+
+@test "approve: a dangling symlink at the state lock fails and creates nothing at its target" {
+  check
+  mkdir -p "$ER"; ln -s "$T/outside.lock" "$ER/state.lock"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/outside.lock" ]
+}
+
+@test "approve: a symlinked state.json, even to a valid open state, fails" {
+  check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 1, "approval": null, "slices": {}, "consumed": []}' > "$T/st.json"
+  ln -s "$T/st.json" "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/plans/g1.json" ]
+}
+
+@test "approve: adoption refuses a committed approval or state route would refuse" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"; cp "$ER/state.json" "$T/st"
+  for f in 'del(.base_sha)' '.slices = []'; do
+    jq "$f" "$T/g1" > "$ER/plans/g1.json"
+    approve
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+  cp "$T/g1" "$ER/plans/g1.json"
+  jq '.unreachable = "x"' "$T/st" > "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  cp "$T/st" "$ER/state.json"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "approve: a bad approval destination fails before the epic repo or the pin is touched" {
+  check
+  mkdir -p "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/repo" ]
+}
+
+@test "route and approve: state entries approve reads must be objects with typed fields; a replan over bad ones stays unconsumed" {
+  for f in '.slices = {"S01": "bad"}' '.retired = {"S09": 3}' '.slices.S01 = {status: "pending", attempt: "1"}' '.attempts = {"ep-s01-a": "2"}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan b1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  rm -rf "$ER"; check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 1, "approval": null, "slices": {"S01": "bad"}, "consumed": []}' > "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/plans/g1.json" ]
+}

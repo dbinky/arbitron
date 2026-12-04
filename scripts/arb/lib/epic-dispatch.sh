@@ -169,6 +169,53 @@ if [ "$MODE" = cycle ]; then
   # shellcheck disable=SC2317 # reached only if the cycle returns without its own exit
   exit 1
 fi
+# --- shared checks (route and approve) ---------------------------------------------
+# isdir <path>: an existing directory, never a symlink; absent returns 1.
+isdir() {
+  [ ! -L "$1" ] || fail "$1 is a symlink"
+  [ -e "$1" ] || return 1
+  [ -d "$1" ] || fail "$1 is not a directory"
+}
+# apleaf <g>: plans/g<g>.json is absent or a regular file, never a link or a directory.
+apleaf() {
+  if [ -L "$ER/plans/g$1.json" ] || { [ -e "$ER/plans/g$1.json" ] && [ ! -f "$ER/plans/g$1.json" ]; }; then
+    fail "plans/g$1.json is not a regular file"
+  fi
+}
+# stok: --approve's state checks (on stdin).
+stok() {
+  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+         and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
+         and (.approval == null or .approval == "plans/g\(.generation).json")
+         and (.slices | type) == "object" and (.consumed | type) == "array"
+         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"
+         and all((.slices, (.retired // {}))[]; type == "object" and ((.status // "") | type) == "string"
+                 and ((.attempt // 0) | type) == "number" and ((.attempt_prefix // "") | type) == "string")
+         and all((.attempts // {})[]; type == "number")' >/dev/null 2>&1
+}
+# committed <state on stdin>: the committed generation's approval, checked
+# as --cycle does (the epic branch bound to this run's target), and the
+# state's unreachable count; prints the commit.
+committed() {
+  _cs="$(cat)"; _cg="$(printf '%s' "$_cs" | jq -r .generation)"
+  printf '%s' "$_cs" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
+  isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
+  _ap="$ER/plans/g$_cg.json"
+  [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
+  arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
+  jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" '
+    if .generation == $g and .epic == $e and .epic_branch == $b
+       and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+       and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+       and (.slices | type) == "array" and (.slices | length) > 0
+       and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
+               and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
+                    and (split("/") | all(. != "" and . != ".." and . != ".")))
+               and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
+    then .commit else error("bad") end' "$_ap" 2>/dev/null ||
+    fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
+}
+
 if [ "$MODE" = route ]; then
   [ -z "$HAVE_G$HAVE_C$HAVE_V$HAVE_F$HAVE_M$HAVE_MG" ] || die "--route takes only --init-key and --epic"
   IN="$(tr '\000' '\001')"
@@ -179,18 +226,6 @@ if [ "$MODE" = route ]; then
   # gen1: generation 1 with no state yet; its approval path, if anything is
   # there, must be a regular file (an uncommitted leftover --approve replaces).
   gen1() { apleaf 1; jq -nc '{generation: 1, approved: false}'; exit 0; }
-  # isdir <path>: an existing directory, never a symlink; absent returns 1.
-  isdir() {
-    [ ! -L "$1" ] || fail "$1 is a symlink"
-    [ -e "$1" ] || return 1
-    [ -d "$1" ] || fail "$1 is not a directory"
-  }
-  # apleaf <g>: plans/g<g>.json is absent or a regular file, never a link or a directory.
-  apleaf() {
-    if [ -L "$ER/plans/g$1.json" ] || { [ -e "$ER/plans/g$1.json" ] && [ ! -f "$ER/plans/g$1.json" ]; }; then
-      fail "plans/g$1.json is not a regular file"
-    fi
-  }
   ER="$TR/epics/$EPIC"
   isdir "$TR/epics" || gen1
   isdir "$ER" || gen1
@@ -211,36 +246,6 @@ if [ "$MODE" = route ]; then
   if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
   [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
   arb_strict_json "$ER/state.json" || fail "state.json is malformed"
-  # stok: --approve's state checks (on stdin).
-  stok() {
-    jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-           and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
-           and (.approval == null or .approval == "plans/g\(.generation).json")
-           and (.slices | type) == "object" and (.consumed | type) == "array"
-           and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' >/dev/null 2>&1
-  }
-  # committed <state on stdin>: the committed generation's approval, checked
-  # as --cycle does (the epic branch bound to this run's target), and the
-  # state's unreachable count; prints the commit.
-  committed() {
-    _cs="$(cat)"; _cg="$(printf '%s' "$_cs" | jq -r .generation)"
-    printf '%s' "$_cs" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
-    isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
-    _ap="$ER/plans/g$_cg.json"
-    [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
-    arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
-    jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" '
-      if .generation == $g and .epic == $e and .epic_branch == $b
-         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
-         and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
-         and (.slices | type) == "array" and (.slices | length) > 0
-         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
-                 and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
-                      and (split("/") | all(. != "" and . != ".." and . != ".")))
-                 and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
-      then .commit else error("bad") end' "$_ap" 2>/dev/null ||
-      fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
-  }
   stok < "$ER/state.json" || fail "state.json is unreadable"
   ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
   # The committed state is checked before any replan can change it.
@@ -394,6 +399,11 @@ EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
 for _p in "$TR/epics" "$ER" "$ER/plans"; do [ ! -L "$_p" ] || fail "$_p is a symlink"; done
 w mkdir -p "$ER" || fail "cannot create $ER"
 maint
+# The lock is a regular file or absent: a symlink (dangling or not) would
+# have the open create or lock something outside the trusted root.
+if [ -L "$ER/state.lock" ] || { [ -e "$ER/state.lock" ] && [ ! -f "$ER/state.lock" ]; }; then
+  fail "the state lock is not a regular file"
+fi
 # command: a failed redirection on exec must not end the shell before fail.
 command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
@@ -430,26 +440,15 @@ drop_incoming() {
 
 # --- the current state ---------------------------------------------------------
 STATE="$ER/state.json"
+if [ -L "$STATE" ] || { [ -e "$STATE" ] && [ ! -f "$STATE" ]; }; then fail "state.json is not a regular file"; fi
 if [ -e "$STATE" ]; then
   cp "$STATE" "$TMP/old.json" 2>/dev/null || fail "cannot read state.json"
   arb_strict_json "$TMP/old.json" || fail "state.json is malformed; it is never replaced blind"
-  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and (.generation | tostring) == (.generation | floor | tostring)
-         and (.approval == null or .approval == "plans/g\(.generation).json")
-         and (.slices | type) == "object" and (.consumed | type) == "array"
-         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' "$TMP/old.json" >/dev/null 2>&1 ||
-    fail "state.json is unreadable; it is never replaced blind"
+  stok < "$TMP/old.json" || fail "state.json is unreadable; it is never replaced blind"
   GEN="$(jq -r .generation "$TMP/old.json")"
   if [ "$(jq -r '.approval // ""' "$TMP/old.json")" != "" ]; then
-    # Adopted only from an approval route and the cycle would accept.
-    _ap="$ER/plans/g$GEN.json"
-    [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$GEN.json is missing or not a regular file"
-    arb_strict_json "$_ap" || fail "the committed approval plans/g$GEN.json is malformed"
-    _prev="$(jq -r --argjson g "$GEN" --arg e "$EPIC" --arg b "$INIT_TARGET" '
-      if .generation == $g and .epic == $e and .epic_branch == $b
-         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) then .commit else "" end' \
-      "$_ap" 2>/dev/null)" || _prev=""
-    [ -n "$_prev" ] || fail "the committed approval plans/g$GEN.json is missing or unreadable"
+    # Adopted only from a committed state and approval route would accept.
+    _prev="$(committed < "$TMP/old.json")" || exit 1
     [ "$_prev" = "$COMMIT" ] || fail "generation $GEN is already approved at $_prev; a new approval needs a replan request"
     [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the state is at $GEN"
     _pin="$(er rev-parse --verify -q "refs/arb/plans/g$GEN" 2>/dev/null)" || _pin=""
@@ -465,6 +464,9 @@ else
   GEN=1
 fi
 [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the open generation is $GEN"
+# The approval's destination, before the repo or the pin is touched.
+isdir "$ER/plans" || :
+apleaf "$GEN"
 
 # --- 1. the pin ------------------------------------------------------------------
 # Every field from a trusted input; only the slices come from the record, and
