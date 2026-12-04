@@ -88,7 +88,7 @@ init_obj() {
     '{work_dir:$w, workspace:$ws, base_sha:"4444444444444444444444444444444444444444", target:$t,
       branch:"arb/ep-kickoff", run_id:"run-epic-0001", repo_url:"https://github.com/o/r.git"}'
 }
-cyc() { run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight "${MAXF:-6}" \
+cyc() { run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight "${MAXF:-6}" --merges "${MERGES:-auto}" \
           <<< "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')"
         echo "cycle: $status $output"; echo "stderr: $stderr"; }
 j() { printf '%s' "$output" | jq -r "$1"; }
@@ -224,6 +224,87 @@ plans_merged() {
   [ "$status" -eq 2 ]
 }
 
+@test "--merges is required with --cycle, owner or auto only, and only for --cycle" {
+  for m in "" "--merges" "--merges sometimes" "--merges auto --merges auto"; do
+    # shellcheck disable=SC2086 # the flags are split on purpose
+    run --separate-stderr sh "$LIB/epic-dispatch.sh" --cycle --init-key init --epic "$EPIC" --max-in-flight 6 $m <<< '{}'
+    [ "$status" -eq 2 ]
+  done
+  run --separate-stderr sh "$LIB/epic-dispatch.sh" --critic-pack --init-key init --epic "$EPIC" --check-key c --merges owner <<< '{}'
+  [ "$status" -eq 2 ]
+}
+
+# --- --merges owner (decision 0009: nothing merges unattended until the token split) ---
+
+@test "owner merges: a green plans PR is reported for the owner and never merged by the dispatcher" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  merge_ok 70 "$PMERGE"
+  cyc
+  [ "$(j .action)" = wait ]; [ "$(j .reason)" = plans_owner_merge ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+  [ "$(sj '.plans | [.status, (.merging // "none")] | join(" ")')" = "open none" ]
+}
+
+@test "owner merges: a plans PR the owner merged at the approved commit is adopted" {
+  MERGES=owner
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged true" ]
+}
+
+@test "owner merges: a plans PR whose text changed after the redaction check is never handed to the owner" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.body = "edited"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_pr_changed ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a behind plans PR is plans_needs_sync, not handed to the owner" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_needs_sync ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a plans PR green after a CI rerun is handed to the owner and saved open" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(j .reason)" = plans_ci_failed ]; [ "$(sj .plans.status)" = ci_failed ]
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]; [ "$(sj .plans.status)" = open ]
+}
+
+@test "owner merges: a plans PR green after a rerun but behind is plans_needs_sync and no longer ci_failed" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(sj .plans.status)" = ci_failed ]
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_needs_sync ]; [ "$(sj .plans.status)" = open ]
+}
+
+@test "owner merges: a failed check still stops the plans PR" {
+  MERGES=owner
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1 failure "pr=70 head=$PCOMMIT"
+  cyc
+  [ "$(j .reason)" = plans_ci_failed ]
+}
+
 # --- the plans PR --------------------------------------------------------------------
 
 @test "the plans PR not yet published: stuck plans_pr_missing" {
@@ -298,6 +379,8 @@ plans_merged() {
   [ "$(j .start.slice)" = S01 ]
   [ "$(j '.start.inputs | [.slug, .arb_launch, .expect_fresh, .expect_ancestors, .plan_path] | join(" ")')" = \
     "ep-s01-a1 slice:ep-s01-a1 true $PMERGE docs/slices/ep/S01.md" ]
+  # The start check takes the plan's hash and its path together.
+  [ "$(j '.start.inputs | [.expect_plan_path, (.expect_plan_sha256 | length)] | map(tostring) | join(" ")')" = "docs/slices/ep/S01.md 64" ]
   [ "$(j .start.inputs.expect_plan_sha256)" = "$H1" ]
   [ "$(j .start.inputs.pr_title)" = "ep: Runner registry" ]
   [ "$(sj '.slices.S01 | [.status, .attempt, .launch.slug, .launch.spawner, .launch.reserved] | map(tostring) | join(" ")')" = "launching 1 ep-s01-a1 $SELF true" ]
@@ -491,6 +574,212 @@ approved() {
   [ "$(sj '.slices.S01 | [.status, .merge_commit] | join(" ")')" = "merged $SMERGE" ]
 }
 
+@test "owner merges: an eligible slice stays approved with blocker owner_merge, never merged by the dispatcher" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  merge_ok 81 "$SMERGE"
+  cyc
+  [ "$(j .action)" = wait ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none")] | map(tostring) | join(" ")')" = "approved owner_merge none" ]
+  [ "$(j '.slices.S01.blocker')" = owner_merge ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a slice whose PR text changed after the redaction check is blocked pr_changed" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.title = "edited"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked pr_changed" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a behind slice PR is needs_sync behind, never owner_merge" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.mergeable_state = "behind"' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "needs_sync behind" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a conflicted PR is never handed to the owner: slice needs_sync conflict, plans stuck" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.mergeable_state = "dirty" | .mergeable = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "needs_sync conflict" ]
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.mergeable_state = "dirty" | .mergeable = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_conflict ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a held slice whose checks go pending again loses its owner_merge blocker" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_commits_${HEADF}_check-runs_per_page_100_filter_latest.json"
+  jq '.check_runs[0] |= (.status = "in_progress" | .conclusion = null)' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+}
+
+@test "owner then auto: the owner_merge blocker clears before the dispatcher's own send, even when its answer is lost" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  MERGES=auto
+  ghe PUT "repos/o/r/pulls/81/merge" "gh: connection reset"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .merging.sent] | map(tostring) | join(" ")')" = "approved none true" ]
+}
+
+@test "owner then auto: every owner_merge blocker clears when the dispatcher sends any merge" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  # A second slice held in an earlier owner cycle.
+  sset() { jq "$1" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"; }
+  sset '.slices.S02.blocker = "owner_merge"'
+  MERGES=auto
+  merge_ok 81 "$SMERGE"
+  cyc
+  [ "$(j .reason)" = slice_merging ]
+  [ "$(sj '[.slices.S01.status, (.slices.S02.blocker // "none")] | join(" ")')" = "merged none" ]
+  [ "$(j '.slices.S02.blocker')" = null ]
+}
+
+@test "owner merges: a read error drops every owner_merge hint, from the result and the saved state" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  # The head moved, and the read that would show it fails.
+  pr 81 5555555555555555555555555555555555555555 arb/ep-s01-a1 open
+  ghrm GET "repos/o/r/pulls/81"; ghe GET "repos/o/r/pulls/81" "gh: Bad Gateway (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .unreachable] | map(tostring) | join(" ")')" = "approved none null" ]
+  [ "$(sj .unreachable)" = 1 ]
+}
+
+# maint_on_read <path fragment>: the gh stub raises the maintenance flag when
+# a call's path contains the fragment (a flag set part way through a cycle).
+maint_on_read() {
+  mv "$T/stubs/gh" "$T/stubs/gh.real"
+  cat > "$T/stubs/gh" <<S
+#!/bin/sh
+case "\$*" in *"$1"*) mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance" ;; esac
+exec "$T/stubs/gh.real" "\$@"
+S
+  chmod +x "$T/stubs/gh"
+}
+
+@test "owner merges: maintenance raised mid-cycle with nothing to save: no readiness shown, state unchanged" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  maint_on_read repos/o/r/pulls/81
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  cmp "$T/before" "$ER/state.json"
+  rm -f "$HOME/.arbitron/maintenance"; mv "$T/stubs/gh.real" "$T/stubs/gh"
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  maint_on_read repos/o/r/pulls/70
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "owner merges: a draft PR is never handed to the owner: slice waits without a hint, plans wait plans_draft" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.draft = true' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+  jq '.draft = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.draft = true' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_draft ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "owner merges: a maintenance result never shows an owner_merge hint, and writes nothing" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  cp "$ER/state.json" "$T/before"
+  # The head moved; maintenance starts before the cycle can save that.
+  pr 81 5555555555555555555555555555555555555555 arb/ep-s01-a1 open
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/sync" <<S
+#!/bin/sh
+: > "$HOME/.arbitron/maintenance"
+exec $SYNC "\$@"
+S
+  chmod +x "$T/stubs/sync"
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "owner merges: a slice still waiting for checks has no owner_merge blocker" {
+  MERGES=owner
+  approved
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+}
+
+@test "owner merges: the owner's merge of the authorised head is adopted, and the blocker clears" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .owner_merge] | map(tostring) | join(" ")')" = "merged none true" ]
+}
+
 @test "the PR at the slice's first publication, not the final review head: blocked pr_changed" {
   approved
   pr 81 5555555555555555555555555555555555555555 arb/ep-s01-a1 open
@@ -616,6 +905,27 @@ S
   [ "$(j .start.inputs.slug)" = ep-s01-a1 ]
   [ "$(j .start.inputs.pr_title)" = "ep: Runner registry" ]
   [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 2 ]
+}
+
+@test "an unreserved launch saved before expect_plan_path existed resumes with it filled in and saved" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  # As an earlier dispatcher saved it.
+  jq 'del(.slices.S01.launch.inputs.expect_plan_path)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(j .action)" = start ]
+  [ "$(j .start.inputs.expect_plan_path)" = docs/slices/ep/S01.md ]
+  [ "$(sj .slices.S01.launch.inputs.expect_plan_path)" = docs/slices/ep/S01.md ]
 }
 
 @test "an unreserved launch of another spawner is blocked as orphaned, never resumed" {
@@ -1910,4 +2220,50 @@ S
   cyc
   [ "$(j .reason)" = spawner_full ]
   [ "$(sj '.slices.S01 | [.status, .launch.slug, .launch.reserved] | map(tostring) | join(" ")')" = "launching ep-s01-a1 false" ]
+}
+
+# --- accepted checks are bound to what they were accepted for ---------------------------
+
+@test "owner merges: a superseded-plans sweep that returns early keeps no owner_merge hint" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/70" '{}'
+  pr 70 "$PCOMMIT" arb/ep-plans-g1 open
+  MERGES=auto cyc
+  [ "$(j .reason)" = superseded_plans_closed ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  [ "$(sj '.slices.S01.blocker')" = null ]
+}
+
+@test "accepted check-run ids are recorded with the PR and head they were accepted for: plans and slice" {
+  MERGES=owner
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]
+  [ "$(sj '.plans.checks_for | "\(.pr) \(.head)"')" = "70 $PCOMMIT" ]
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.checks_for | "\(.pr) \(.head)"')" = "81 $HEADF" ]
+}
+
+@test "a retried slice drops the previous attempt's accepted checks" {
+  plans_merged
+  jq '.slices.S01 |= (.status = "needs_sync" | .attempt = 1 | .blocker = "behind" | .pr = 81
+                      | .head = "5555555555555555555555555555555555555555"
+                      | .checks = {"ci": 9} | .checks_for = {pr: 81, head: "5555555555555555555555555555555555555555"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "needs_sync"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(j .start.inputs.slug)" = ep-s01-a2 ]
+  [ "$(sj '.slices.S01 | [(.checks // "none"), (.checks_for // "none")] | join(" ")')" = "none none" ]
 }

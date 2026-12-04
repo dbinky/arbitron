@@ -5,12 +5,14 @@
 # and "Merge rule".
 #
 #   epic-dispatch.sh --cycle --init-key <key> --epic <slug> --max-in-flight <3-6>
+#                    --merges <owner|auto>
 #
 # stdout, one JSON object:
 #   {action: start | wait | done | stuck, reason, slices: {<id>: {status,
 #    attempt, blocker}}, start: {slice, inputs} (only with start)}
 # start.inputs are the ARB-slice inputs only the dispatcher knows (slug,
-# plan_path, plans_dir_path, pr_title, pr_body, arb_launch, expect_*); the
+# plan_path, plans_dir_path, pr_title, pr_body, arb_launch, expect_*: the
+# plan hash and its path, ancestors, fresh); the
 # spawn node maps repo_url, target, gomodcache and npmcache from the epic's
 # own inputs. Exit 0 with any action; 2 bad input; 1 a local failure (a
 # reason on stderr; the state is unchanged or committed, never half written).
@@ -48,6 +50,14 @@
 # by an orchestrator request, which uses the next attempt. An instance with
 # 400 children starts nothing (decision 0011): stuck spawner_full, any intent
 # kept, for a successor instance to adopt.
+#
+# OWNER MERGES (--merges owner, decision 0009). The owner_merge blocker is a hint,
+# re-derived each cycle: a read error drops it (unreachable). Until doers cannot edit pull
+# requests, the dispatcher sends no merge. A plans PR that would be merged is
+# reported (wait plans_owner_merge); a slice that would be merged stays
+# approved with blocker owner_merge and does not hold up other slices. No
+# intent is recorded. The owner's merge is adopted by reconciliation, as any
+# merge by hand: owner_merge true, the head and branch checked.
 #
 # MERGES. A merge is sent once: its intent (head, PR, the one redaction-bound
 # text) is committed with sent false, then sent true, then the PUT goes. A
@@ -92,13 +102,20 @@ out() {
       *) _OUTING=1; st '.unreachable = 0'; save ;;
     esac
   fi
-  # Nothing is started while the flag is set, whatever was saved first; a
-  # maintenance result shows only what is committed.
-  if [ "$1" = start ] && [ -e "$MAINT" ]; then set -- wait maintenance; fi
+  # Nothing is started, and no one is told to merge, while the flag is set,
+  # whatever was saved first (a save with no change never checks it); a
+  # maintenance result shows only what is committed, with no owner_merge hint.
+  if [ -e "$MAINT" ] && { [ "$1" = start ] || [ "$2" = plans_owner_merge ] ||
+       jq -e 'any(.slices[]; .blocker == "owner_merge")' "$TMP/st.json" >/dev/null 2>&1; }; then
+    set -- wait maintenance
+  fi
   if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
-     slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)}))}
+     slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)})
+              # A maintenance result shows only what is committed, never an
+              # owner_merge hint this cycle could not re-derive.
+              | if $r == "maintenance" then map_values(if .blocker == "owner_merge" then .blocker = null else . end) else . end)}
     + (if $a == "start" then {start: $s[0]} else {} end)' -n || fail "cannot print the result"
   exit 0
 }
@@ -181,7 +198,10 @@ unreachable() {
   echo "epic-dispatch: read error: $1" >&2
   # Checked: this may run where errexit is suppressed (inside an if).
   { cp "$TMP/st0.json" "$TMP/st.rb" && mv -f "$TMP/st.rb" "$TMP/st.json"; } || fail "cannot restore the committed state"
-  st '.unreachable = ((.unreachable // 0) + 1)'
+  # The one exception to "nothing but the count": owner_merge is a hint
+  # re-derived by every cycle whose reads succeed, so a cycle that could not
+  # finish them never leaves the owner told to merge (--merges owner).
+  st '.unreachable = ((.unreachable // 0) + 1) | .slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
   save
   [ "$(jq -r .unreachable "$TMP/st.json")" -lt 6 ] || out stuck unreachable
   out wait unreachable
@@ -347,6 +367,11 @@ set_slice() {
   st --arg s "$1" --arg t "$2" --arg b "$3" --arg n "$NOW" \
     ".slices[\$s] |= (.status = \$t | .blocker = (if \$b == \"\" then null else \$b end) | .changed_at = \$n ${4:-})"
 }
+
+# owner_merge is a hint, never carried over: every hint is dropped here and
+# re-derived in step 3 by an owner-mode cycle whose preflight passes, so no
+# early return (a sweep, a reconcile, a wait) can leave a stale one.
+st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
 
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
@@ -649,13 +674,45 @@ receipt() {
 # through the API with sha pinned, after a committed merging intent, a fresh
 # read of the PR's identity and a final maintenance check. 0 with MERGED (the
 # merge commit); otherwise the outcome is recorded (or the cycle ends).
-merge_pr() {
+# merge_pre <kind> <slice or ""> <pr> <head> <head ref>: the read-only
+# preflight of a merge, in both modes: a fresh read of the PR (into
+# $TMP/pre.json), its identity, and its text against the one the redaction
+# check judged. 0 when it holds; otherwise the outcome is recorded (or the
+# cycle ends) and 1.
+merge_pre() {
   pr_view "$3" "$TMP/pre.json" || unreachable "PR $3 before its merge"
   if ! pr_is "$TMP/pre.json" "$4" "$5" open || [ "$(pr_text "$TMP/pre.json")" != "$CHK_TEXT" ]; then
     # Moved, retargeted, or its text edited since the redaction check judged it.
     if [ "$1" = plans ]; then st '.plans.status = "changed"'; out stuck plans_pr_changed; fi
     set_slice "$2" blocked pr_changed; return 1
   fi
+  return 0
+}
+
+# owner_ready <kind> <slice or ""> <pr> <head> <head ref> (--merges owner):
+# the same preflight; a draft waits; a PR GitHub already shows behind, or conflicted,
+# goes to sync, as a refused send would. 0 when the PR can be handed to the owner.
+owner_ready() {
+  merge_pre "$@" || return 1
+  if jq -e '.mergeable_state == "behind"' "$TMP/pre.json" >/dev/null; then
+    if [ "$1" = plans ]; then out stuck plans_needs_sync; fi
+    set_slice "$2" needs_sync behind; return 1
+  fi
+  # A draft cannot be merged; it is rechecked next cycle, other slices go on.
+  if jq -e '.draft == true' "$TMP/pre.json" >/dev/null; then
+    if [ "$1" = plans ]; then out wait plans_draft; fi
+    return 1
+  fi
+  # A confirmed conflict: the owner could not merge it either; a sync must.
+  if jq -e '.mergeable_state == "dirty" or .mergeable == false' "$TMP/pre.json" >/dev/null; then
+    if [ "$1" = plans ]; then out stuck plans_conflict; fi
+    set_slice "$2" needs_sync conflict; return 1
+  fi
+  return 0
+}
+
+merge_pr() {
+  merge_pre "$@" || return 1
   # The intent, then (after a maintenance check) its `sent` mark: an intent
   # never sent is no proof the dispatcher merged.
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
@@ -831,7 +888,7 @@ if [ -d "$ER/requests" ]; then
       st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
         .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
                         | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
-                        | .changed_at = $n)
+                        | .checks = null | .checks_for = null | .changed_at = $n)
         | .consumed += [{id: $i, result: "applied"}]'
     else
       st --arg i "$_id" --arg s "$_sl" --arg c "$(jq -r .child "$TMP/req.json")" --arg n "$NOW" '
@@ -845,6 +902,11 @@ fi
 if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME=""; fi
 
 # --- 3. one mutation ------------------------------------------------------------------
+# In auto mode the dispatcher sends merges itself (owner_merge hints were
+# dropped before 2b; this repeats it for the step's own reading): every owner_merge blocker
+# from an earlier owner-mode cycle goes before any intent is saved, so the
+# owner is never asked to merge a PR the dispatcher has taken over.
+[ "$MERGES" = owner ] || st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
 # The plans PR first, until merged.
 if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
   # A sent merge is never sent again (MERGES); reconciliation settles it.
@@ -863,7 +925,14 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
         and (.files | type) == "array" and (.files | length) < 300 and (.files | length) > 0
         and all(.files[]; (.filename | startswith($d)) and ((.previous_filename // $d) | startswith($d)))' "$TMP/pd.json" >/dev/null 2>&1 ||
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
-  st --argjson c "$CHK_IDS" '.plans.checks = $c'
+  # Checks accepted for the approved commit: a CI rerun's earlier ci_failed
+  # no longer holds, whatever follows (a merge, behind, or the owner).
+  st --argjson c "$CHK_IDS" --argjson n "$(jq -r .plans.number "$TMP/st.json")" --arg h "$PCOMMIT" \
+    '.plans.checks = $c | .plans.checks_for = {pr: $n, head: $h} | .plans.status = "open"'
+  if [ "$MERGES" != auto ]; then
+    owner_ready plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"
+    out wait plans_owner_merge
+  fi
   if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
   fi
@@ -880,11 +949,19 @@ for _s in $IDS; do
   pr_view "$_pr" "$TMP/spr.json" || unreachable "slice $_s PR"
   checks "$TMP/spr.json" "$_h" "$(sf "$_s" .authorised_at)"
   case "$CHK" in
-    wait) continue ;;
+    # Checks pending again (a rerun): no longer ready for the owner.
+    wait) st --arg s "$_s" '.slices[$s].blocker |= (if . == "owner_merge" then null else . end)'; continue ;;
     failed) set_slice "$_s" ci_failed checks; continue ;;
   esac
   receipt "$_s" && [ "$RHEAD" = "$_h" ] && [ "$RPR" = "$_pr" ] || { set_slice "$_s" blocked no_receipt; continue; }
-  st --arg s "$_s" --argjson c "$CHK_IDS" '.slices[$s].checks = $c'
+  # Bound to the PR and head they were accepted for: the evidence pack counts
+  # them only for that PR and head.
+  st --arg s "$_s" --argjson c "$CHK_IDS" --argjson n "$_pr" --arg h "$_h" \
+    '.slices[$s].checks = $c | .slices[$s].checks_for = {pr: $n, head: $h}'
+  if [ "$MERGES" != auto ]; then
+    owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
+    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
+  fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
   fi
@@ -987,7 +1064,11 @@ reserve_and_start() {
       { set_slice "$1" blocked reservation_bound; return 0; }
   fi
   if jq -e '.admitted == true or .already == true' "$TMP/adm.json" >/dev/null; then
-    st --arg s "$1" '.slices[$s].launch.reserved = true'
+    # A launch saved by an earlier dispatcher carries the plan hash without
+    # its path; the start check needs both, and the path is plan_path.
+    st --arg s "$1" '.slices[$s].launch.reserved = true
+      | .slices[$s].launch.inputs |= (if (.expect_plan_sha256 // "") != "" and .expect_plan_path == null
+                                      then .expect_plan_path = .plan_path else . end)'
     save
     [ ! -e "$MAINT" ] || out wait maintenance
     jq -c --arg s "$1" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||
@@ -1039,11 +1120,12 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; th
       --arg e "$EPIC" --arg run "$INIT_RUN" --arg tok "$_tok" --arg psha "$EL_PSHA" --arg anc "$EL_ANC" '
       {slug: $slug, plan_path: $f, plans_dir_path: $d, branch_families: "none",
        pr_title: $t, pr_body: "Slice \($s) of epic \($e), dispatched by ARB-epic run \($run).",
-       arb_launch: $tok, expect_plan_sha256: $psha, expect_ancestors: $anc, expect_fresh: "true"}' \
+       arb_launch: $tok, expect_plan_sha256: $psha, expect_plan_path: $f, expect_ancestors: $anc, expect_fresh: "true"}' \
       > "$TMP/inputs.json" || fail "cannot build the start"
     st --arg s "$_s" --slurpfile i "$TMP/inputs.json" --arg sp "$SELF" --arg n "$NOW" --arg p "$_pre" \
        --argjson k "$_n" --argjson pv "$_prev" '
       .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
+                      | .checks = null | .checks_for = null
                       | .launch = {slug: $i[0].slug, token: $i[0].arb_launch, spawner: $sp, at: $n,
                                    reserved: false, prev_attempt: $pv, inputs: $i[0]})
       | .attempts[$p] = ([.attempts[$p] // 0, $k] | max)'
