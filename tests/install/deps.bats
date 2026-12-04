@@ -309,7 +309,7 @@ _mock() { install_mock recording-fake "$@"; }
   _mock brew
   ARBITRON_UNAME_S=Darwin ARBITRON_LLM_ACCESS=api-key run resolve_dependencies
   [ "$status" -eq 0 ]
-  ! mock_log_has "npm install -g @anthropic-ai/claude-code"
+  ! mock_log_has "npm install -g @anthropic-ai/claude-code" || false
   ! mock_log_has "npm install -g opencode-ai"
 }
 
