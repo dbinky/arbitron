@@ -1256,7 +1256,7 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
 
 
 @test "route: a committed slice with no file, a bad file or a bad plan_sha256 fails, before a replan can change state" {
-  for f in 'del(.slices[0].file)' '.slices[0].file = ""' '.slices[0].file = "/abs"' 'del(.slices[0].plan_sha256)' '.slices[0].plan_sha256 = "x"'; do
+  for f in 'del(.slices[0].file)' '.slices[0].file = ""' '.slices[0].file = "/abs"' '.slices[0].file = "docs/../x"' '.slices[0].file = "docs//x"' 'del(.slices[0].plan_sha256)' '.slices[0].plan_sha256 = "x"'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
     replan m1 '{"action": "replan", "expect": {"generation": 3}}'
     cp "$ER/state.json" "$T/before"
