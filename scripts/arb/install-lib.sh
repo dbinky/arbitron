@@ -62,6 +62,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$BASE_URL" ] || die "--base-url is required"
+ARG_URL="$BASE_URL"
+# shellcheck source=SCRIPTDIR/lib/trust.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib/trust.sh"
 printf '%s' "$BASE_URL" | grep -qE '^https?://[^/[:space:]]+(/[^[:space:]]*)?$' ||
   die "--base-url must be http(s)://host[:port][/path] without spaces: $BASE_URL"
 while :; do case "$BASE_URL" in */) BASE_URL="${BASE_URL%/}" ;; *) break ;; esac; done
@@ -89,8 +92,10 @@ TRUSTED="${ARB_TRUSTED_ROOT:-${HOME:-}/.arbitron/arb}"
 case "$TRUSTED" in /?*) ;; *) die "the trusted root must be an absolute path: $TRUSTED" ;; esac
 TOOLS="redaction-check.sh=scripts/ops/redaction-check.sh tamper-gate.sh=samples/_lib/tamper-gate.sh docs-paths.sh=scripts/ops/docs-paths.sh"
 API_URL=""
-if printf '%s' "$BASE_URL" | grep -qxE 'http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}'; then
-  API_URL="$BASE_URL/api/v1"
+# Judged on the argument as given (before any slash is trimmed): exactly
+# http://<loopback>:<port>, one line, port 1-65535.
+if arb_loopback_api "$ARG_URL/api/v1"; then
+  API_URL="$ARG_URL/api/v1"
 fi
 srcgit() { git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 for t in $TOOLS; do
@@ -114,16 +119,10 @@ chmod 700 "$TRUSTED" 2>/dev/null || true
 for t in $TOOLS; do
   srcgit show "$FROM_REF:${t#*=}" > "$TRUSTED/bin/.${t%%=*}.tmp.$$" || fail "cannot read $FROM_REF:${t#*=}"
   chmod 755 "$TRUSTED/bin/.${t%%=*}.tmp.$$"
-  mv -f "$TRUSTED/bin/.${t%%=*}.tmp.$$" "$TRUSTED/bin/${t%%=*}"
+  mv -fT "$TRUSTED/bin/.${t%%=*}.tmp.$$" "$TRUSTED/bin/${t%%=*}" || fail "cannot install $TRUSTED/bin/${t%%=*}"
   echo "installed ${t%%=*} from $FROM_REF:${t#*=} into $TRUSTED/bin"
 done
-if [ -n "$API_URL" ]; then
-  printf '%s\n' "$API_URL" > "$TRUSTED/.api-url.tmp.$$" || fail "cannot write $TRUSTED/api-url"
-  mv -f "$TRUSTED/.api-url.tmp.$$" "$TRUSTED/api-url" || fail "cannot write $TRUSTED/api-url"
-  echo "recorded api-url $API_URL in $TRUSTED"
-else
-  echo "api-url not written: --base-url is not a loopback http://host:port"
-fi
+
 
 # Headers live in a private file so a token never reaches argv.
 umask 077
@@ -190,3 +189,12 @@ while IFS= read -r n; do
 done < "$TMP/files"
 
 echo "installed $n_ok file(s) into the private @lib/arb/ at $BASE_URL"
+
+# The API address last: only a server the library reached is ever recorded.
+if [ -n "$API_URL" ]; then
+  printf '%s\n' "$API_URL" > "$TRUSTED/.api-url.tmp.$$" || fail "cannot write $TRUSTED/api-url"
+  mv -fT "$TRUSTED/.api-url.tmp.$$" "$TRUSTED/api-url" || { rm -f "$TRUSTED/.api-url.tmp.$$"; fail "cannot write $TRUSTED/api-url"; }
+  echo "recorded api-url $API_URL in $TRUSTED"
+else
+  echo "api-url not written: --base-url is not a loopback http://host:port"
+fi
