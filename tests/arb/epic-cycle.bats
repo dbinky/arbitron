@@ -1207,23 +1207,6 @@ S
   [ "$(ls -A "$ER" | grep -c '^\.state\.')" = 0 ]
 }
 
-@test "a sent merge intent for the same PR and head stays sent when the merge is tried again" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  mkdir -p "$HOME/.arbitron"
-  # The flag appears once the retried merge's first save is in place.
-  cat > "$T/stubs/sync" <<S
-#!/bin/sh
-echo x >> "$T/syncs"; [ "\$(wc -l < "$T/syncs")" -lt 2 ] || : > "$HOME/.arbitron/maintenance"
-S
-  chmod +x "$T/stubs/sync"
-  cyc
-  [ "$(j .reason)" = maintenance ]
-  [ "$(sj '.plans.merging | [.sent, .at] | map(tostring) | join(" ")')" = "true 2026-12-04T09:00:00Z" ]
-  ! grep -q '^PUT' "$T/gh.log" || false
-}
-
 @test "a plans merge that changed more than the slice directory on its tip: stuck plans_foreign_merge" {
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   MERGE_FILES='["docs/slices/ep/S01.md", "cmd/x.go"]' merge_ok 70 "$PMERGE"
@@ -1346,7 +1329,7 @@ S
 @test "a merge found after a lost answer whose PR text changed since the check is recorded" {
   approval; plans_pr merged "$PMERGE"; anc "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, texts: ["0000000000000000000000000000000000000000000000000000000000000000"]}}' \
+       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"}}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
@@ -1356,7 +1339,7 @@ S
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   ghe PUT "repos/o/r/pulls/70/merge" "gh: Server Error (HTTP 502)"
   cyc
-  [ "$(sj '.plans.merging.texts | map(length) | join(",")')" = 64 ]
+  [ "$(sj '.plans.merging.text | length')" = 64 ]
 }
 
 @test "a comparison answering 404 is a read error, never proof a merge is off the branch" {
@@ -1388,21 +1371,10 @@ S
   approved
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   jq --arg h "$HEADF" '.slices.S01 |= (.status = "approved" | .head = $h | .pr = 81 | .authorised_at = "2026-12-04T10:00:00Z"
-       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, texts: ["0000000000000000000000000000000000000000000000000000000000000000"]})' \
+       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.slices.S01 | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
-}
-
-@test "a same-head retry after an accepted text edit: each send's text counts, the merge is not flagged" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  # An earlier send (lost answer) was authorised by other text.
-  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  merge_ok 70 "$PMERGE"
-  cyc
-  [ "$(sj '.plans | [.status, (.text_changed // false), .owner_merge] | map(tostring) | join(" ")')" = "merged false false" ]
 }
 
 @test "maintenance set during a resumed launch's branch lookup: the admission record is untouched" {
@@ -1485,41 +1457,6 @@ S
   cmp "$T/before.json" "$ER/state.json"
 }
 
-@test "a retry stopped after its first save adds no text to the sent ones" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  mkdir -p "$HOME/.arbitron"
-  cat > "$T/stubs/sync" <<S
-#!/bin/sh
-echo x >> "$T/syncs"; [ "\$(wc -l < "$T/syncs")" -lt 2 ] || : > "$HOME/.arbitron/maintenance"
-S
-  chmod +x "$T/stubs/sync"
-  cyc
-  [ "$(j .reason)" = maintenance ]
-  [ "$(sj '.plans.merging.texts | join(",")')" = 1111111111111111111111111111111111111111111111111111111111111111 ]
-  ! grep -q '^PUT' "$T/gh.log" || false
-}
-
-@test "a confirmed retry whose merged text matches only an earlier send's is flagged" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  # The earlier send's text is what the PR shows after the merge.
-  old="$(jq -c '.title = "older"' "$T/gh/GET_repos_o_r_pulls_70.json")"
-  oth="$(printf '%s' "$old" | jq -j '.title' | sha256sum | cut -d' ' -f1)"
-  obh="$(printf '%s' "$old" | jq -j '.body // ""' | sha256sum | cut -d' ' -f1)"
-  otx="$(printf '%s\n%s\n' "$oth" "$obh" | sha256sum | cut -d' ' -f1)"
-  jq --arg h "$PCOMMIT" --arg o "$otx" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: [$o]}}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  merge_ok 70 "$PMERGE"
-  cat >> "$T/gh/PUT_repos_o_r_pulls_70_merge.after" <<S
-jq '.title = "older"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/pt" && mv "$T/pt" "$T/gh/GET_repos_o_r_pulls_70.json"
-S
-  cyc
-  [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
-}
-
 @test "a successful merge answer with the PR record still open waits; the next cycle reconciles it" {
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   ghj PUT "repos/o/r/pulls/70/merge" "$(jq -nc --arg s "$PMERGE" '{merged: true, sha: $s}')"
@@ -1529,18 +1466,6 @@ S
   plans_pr merged "$PMERGE"; anc "$PMERGE"
   cyc
   [ "$(sj '.plans | [.status, .merge_commit] | join(" ")')" = "merged $PMERGE" ]
-}
-
-@test "a refused retry keeps the earlier sent intent" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  ghe PUT "repos/o/r/pulls/70/merge" "gh: Method Not Allowed (HTTP 405)"
-  cyc
-  [ "$(j .reason)" = unreachable ]
-  [ "$(sj '.plans.merging | [.sent, .at, (.texts | join(","))] | map(tostring) | join(" ")')" = \
-    "true 2026-12-04T09:00:00Z 1111111111111111111111111111111111111111111111111111111111111111" ]
 }
 
 @test "an epic branch with a URL-significant character is read by its encoded name" {
@@ -1593,28 +1518,14 @@ S
   [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
 }
 
-@test "a refused retry answered behind keeps the earlier sent intent; the earlier merge is found later" {
-  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
-  jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  ghe PUT "repos/o/r/pulls/70/merge" "gh: Method Not Allowed (HTTP 405)"
-  jq '.mergeable_state = "behind"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
-  cyc
-  [ "$(j .reason)" = plans_needs_sync ]
-  [ "$(sj '.plans.merging | [.sent, .at] | map(tostring) | join(" ")')" = "true 2026-12-04T09:00:00Z" ]
-  plans_pr merged "$PMERGE"; anc "$PMERGE"
-  cyc
-  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
-}
-
 @test "a slice whose confirmed merge GitHub never shows is blocked after six cycles, never sent again" {
   approved; cyc
   green 81 "$HEADF" arb/ep-s01-a1
   ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
   cyc
   [ "$(j .reason)" = merge_reconcile ]
-  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  # It waits without holding the cycle (in_flight), and is never sent again.
+  for i in 1 2 3 4 5; do cyc; [ "$(sj .slices.S01.status)" = approved ]; done
   cyc
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked merge_unconfirmed" ]
   [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
@@ -1630,13 +1541,78 @@ S
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked foreign_merge" ]
 }
 
-@test "a slice's refused retry answered behind keeps the earlier sent intent" {
+
+# sent_plans: the plans PR's merge was sent (its answer lost) with the PR's
+# current text; GitHub still shows it open.
+sent_plans() {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  local txt; txt="$(grep -o 'text=[0-9a-f]*' "$T/gh/GET_repos_o_r_check-runs_903_annotations_per_page_100.json" | cut -d= -f2)"
+  jq --arg h "$PCOMMIT" --arg t "$txt" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
+       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: $t}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+}
+
+@test "a sent merge is never sent again while GitHub shows the PR open; after six cycles it is settled and sent fresh" {
+  sent_plans; merge_ok 70 "$PMERGE"
+  for i in 1 2 3 4 5; do cyc; [ "$(j .reason)" = merge_reconcile ]; done
+  ! grep -q '^PUT' "$T/gh.log" || false
+  [ "$(sj .plans.merging.waits)" = 5 ]
+  cyc
+  [ "$(j .reason)" = plans_merging ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged false" ]
+}
+
+@test "a lost send that GitHub later shows merged is reconciled without another send" {
+  sent_plans
+  cyc
+  [ "$(j .reason)" = merge_reconcile ]
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  cyc
+  [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a refused send with the PR shown open clears the intent, so a fresh send may follow" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Method Not Allowed (HTTP 405)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.merging // "none"')" = none ]
+}
+
+@test "an unanswered send keeps its intent for reconciliation" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  ghe PUT "repos/o/r/pulls/70/merge" "gh: Server Error (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.plans.merging | [.sent, (.text | length)] | map(tostring) | join(" ")')" = "true 64" ]
+}
+
+@test "a slice waiting on a sent merge does not hold up an independent start" {
+  approved
+  cyc
+  # S02 no longer depends on S01, so it can start while S01 waits.
+  jq '.slices |= map(if .id == "S02" then .depends_on = [] else . end)' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(j .action)" = start ]
+  [ "$(j .start.slice)" = S02 ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a slice blocked merge_unconfirmed that GitHub later shows merged is settled; a retry written before is stale" {
   approved; cyc
   green 81 "$HEADF" arb/ep-s01-a1
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, texts: ["1111111111111111111111111111111111111111111111111111111111111111"]}' \
-    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  ghe PUT "repos/o/r/pulls/81/merge" "gh: Method Not Allowed (HTTP 405)"
-  jq '.mergeable_state = "behind"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_81.json"
+  ghj PUT "repos/o/r/pulls/81/merge" "$(jq -nc --arg s "$SMERGE" '{merged: true, sha: $s}')"
+  for i in 1 2 3 4 5 6 7; do cyc; done
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked merge_unconfirmed" ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   cyc
-  [ "$(sj '.slices.S01 | [.status, .merging.sent, .merging.at] | map(tostring) | join(" ")')" = "needs_sync true 2026-12-04T09:00:00Z" ]
+  [ "$(sj '.slices.S01 | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged false" ]
+  [ "$(sj '.consumed[] | select(.id == "r1") | .result')" = stale ]
+  [ "$(grep -c '^PUT' "$T/gh.log")" = 1 ]
 }
