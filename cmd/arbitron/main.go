@@ -302,6 +302,7 @@ type domainStack struct {
 	webhookRegistry     *adapthttp.WebhookRegistry
 	notifRepo           notification.Repository
 	dismissalRepo       instance.DismissalRepository
+	turnRepo            instance.InteractiveTurnRepository // accepted interactive turns (migration 041)
 	conversationHandler engine.ConversationHandler
 	pinLookup           *providersadapter.PinLookup // run-pin cache shared by the pinning resolver
 	profileChecker      workflow.ProfileChecker
@@ -1230,6 +1231,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	dismissalRepo := adaptsqlite.NewDismissalRepo(db)
 	instanceListQuery := engine.NewInstanceListQuery(eng, dismissalRepo, userRepo)
 	eng.SetDismissals(dismissalRepo)
+	turnRepo := adaptsqlite.NewInteractiveTurnRepo(db)
 	eng.SetPinCacheRelease(pinLookup.Release)
 
 	// Shared authorized layout reads/retries use manifest and snapshot policies.
@@ -1605,6 +1607,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		webhookRegistry:       webhookRegistry,
 		notifRepo:             notifRepo,
 		dismissalRepo:         dismissalRepo,
+		turnRepo:              turnRepo,
 		conversationHandler:   conversationHandler,
 		pinLookup:             pinLookup,
 		profileChecker:        profileChecker,
