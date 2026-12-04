@@ -59,7 +59,7 @@ vars() { jq -nc --arg t "$2" '{arb_launch:$t, slug:"x"}' > "$T/srv/_instances_$1
 # children <parent> <id>...: GET /instances?parent=<parent>&limit=500&includeDismissed=true
 children() {
   local p="$1"; shift
-  printf '%s\n' "$@" | jq -R . | jq -sc 'map({id: ., workflowName: "ARB-slice", state: "running"})' \
+  printf '%s\n' "$@" | jq -R . | jq -sc --arg p "$p" 'map({id: ., workflowName: "ARB-slice", state: "running", parentInstanceId: $p})' \
     > "$T/srv/_instances_parent_${p}_limit_500_includeDismissed_true.json"
 }
 # active <state> <workflow>...: the server's per-state list.
@@ -221,7 +221,10 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
            '{"version":1,"reservations":[],"spent":[{"token":"t","run":null}]}' \
            '{"version":1,"reservations":[{"token":"t","workflow":"ARB-a","parent":null,"parent_token":null,"parent_run":null,"run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":0}],"spent":[]}' \
            '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-a","parent":null,"parent_token":null,"parent_run":null,"run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1}],"spent":[]}' \
-           '{"version":1,"reservations":[{"token":"u/review","workflow":"ARB-review","parent":null,"parent_token":"t","parent_run":null,"run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1}],"spent":[]}'; do
+           '{"version":1,"reservations":[{"token":"u/review","workflow":"ARB-review","parent":null,"parent_token":"t","parent_run":null,"run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1}],"spent":[]}' \
+           '{"version":1,"reservations":[{"token":"t/review/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t/review","parent_run":null,"run":null}],"spent":[]}' \
+           '{"version":1,"reservations":[{"token":"t","workflow":"ARB-slice","parent":null,"parent_token":null,"parent_run":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"run":"22222222-2222-4222-8222-222222222222"},{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"33333333-3333-4333-8333-333333333333","run":null}],"spent":[]}' \
+           '{"version":1,"reservations":[{"token":"t/review","workflow":"ARB-review","parent":null,"written_at":"2026-12-04T10:00:00Z","retry_pending":null,"gen":1,"parent_token":"t","parent_run":"33333333-3333-4333-8333-333333333333","run":null}],"spent":[{"token":"t","run":"22222222-2222-4222-8222-222222222222","gen":1}]}'; do
     printf '%s' "$c" > "$REC"
     reserve_slice ep/s1/a1
     [ "$status" -eq 1 ]
@@ -312,7 +315,7 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
 @test "a child of another workflow carrying the token is never the run" {
   reserve_slice ep/s1/a1
   C=22222222-2222-4222-8222-222222222222
-  jq -nc --arg c "$C" '[{id:$c, workflowName:"ARB-fix", state:"completed"}]' \
+  jq -nc --arg c "$C" --arg p "$P" '[{id:$c, workflowName:"ARB-fix", state:"completed", parentInstanceId:$p}]' \
     > "$T/srv/_instances_parent_${P}_limit_500_includeDismissed_true.json"
   vars "$C" ep/s1/a1
   inst "$C" ARB-fix completed 2099-01-01T00:00:00Z
@@ -325,7 +328,7 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   reserve_slice ep/s1/a1
   age ep/s1/a1 2026-12-04T10:00:00Z
   C=22222222-2222-4222-8222-222222222222
-  jq -nc --arg c "$C" '[{id:$c, workflowName:"ARB-slice", state:"completed"}] + [range(499) | {id: "x\(.)", workflowName: "ARB-other", state: "running"}]' \
+  jq -nc --arg c "$C" --arg p "$P" '[{id:$c, workflowName:"ARB-slice", state:"completed", parentInstanceId:$p}] + [range(499) | {id: "x\(.)", workflowName: "ARB-other", state: "running"}]' \
     > "$T/srv/_instances_parent_${P}_limit_500_includeDismissed_true.json"
   vars "$C" ep/s1/a1
   inst "$C" ARB-slice completed 2026-12-04T10:00:05Z
@@ -391,7 +394,7 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   R=44444444-4444-4444-8444-444444444444
   children "$P" "$C"; vars "$C" ep/s1/a1
   inst "$C" ARB-slice running 2026-12-04T10:00:05Z
-  jq -nc --arg r "$R" '[{id:$r, workflowName:"ARB-review", state:"completed"}]' \
+  jq -nc --arg r "$R" --arg p "$C" '[{id:$r, workflowName:"ARB-review", state:"completed", parentInstanceId:$p}]' \
     > "$T/srv/_instances_parent_${C}_limit_500_includeDismissed_true.json"
   vars "$R" ep/s1/a1/review
   inst "$R" ARB-review completed 2026-12-04T10:00:09Z
@@ -407,7 +410,7 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   R=44444444-4444-4444-8444-444444444444
   children "$P" "$C"; vars "$C" ep/s1/a1
   inst "$C" ARB-slice completed 2026-12-04T10:00:09Z
-  jq -nc --arg r "$R" '[{id:$r, workflowName:"ARB-review", state:"completed"}]' \
+  jq -nc --arg r "$R" --arg p "$C" '[{id:$r, workflowName:"ARB-review", state:"completed", parentInstanceId:$p}]' \
     > "$T/srv/_instances_parent_${C}_limit_500_includeDismissed_true.json"
   vars "$R" ep/s1/a1/review
   inst "$R" ARB-review completed 2026-12-04T10:00:08Z
@@ -573,7 +576,7 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   adm --sweep
   [ "$(j '.released | map(.token) | join(",")')" = ep/s1/a1 ]
   [ "$(jq -r '.reservations[0] | [.token, .parent_run] | join(" ")' "$REC")" = "ep/s1/a1/review $C" ]
-  jq -nc --arg r "$R" '[{id:$r, workflowName:"ARB-review", state:"completed"}]' \
+  jq -nc --arg r "$R" --arg p "$C" '[{id:$r, workflowName:"ARB-review", state:"completed", parentInstanceId:$p}]' \
     > "$T/srv/_instances_parent_${C}_limit_500_includeDismissed_true.json"
   vars "$R" ep/s1/a1/review
   inst "$R" ARB-review completed 2026-12-04T10:00:20Z
@@ -642,8 +645,8 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   C=22222222-2222-4222-8222-222222222222
   vars "$C" ep/s1/a1
   inst "$C" ARB-slice completed 2026-12-04T10:00:05Z
-  for extra in '{"id":"22222222-2222-4222-8222-222222222222\n","workflowName":"ARB-slice"}' '{"id":"x"}'; do
-    jq -nc --arg c "$C" --argjson e "$extra" '[{id:$c, workflowName:"ARB-slice"}, $e]' \
+  for extra in '{"id":"22222222-2222-4222-8222-222222222222\n","workflowName":"ARB-slice","parentInstanceId":"11111111-1111-4111-8111-111111111111"}' '{"id":"x"}'; do
+    jq -nc --arg c "$C" --arg p "$P" --argjson e "$extra" '[{id:$c, workflowName:"ARB-slice", parentInstanceId:$p}, $e]' \
       > "$T/srv/_instances_parent_${P}_limit_500_includeDismissed_true.json"
     adm --sweep
     [ "$(j '.released | length')" = 0 ]
@@ -758,5 +761,106 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
     [ "$(j '.released | length')" = 0 ]
     [ "$(jq -r '.reservations[0].run // "unbound"' "$REC")" = unbound ]
     [ "$(j '.held | map(select(.token == "ep/s1/a1")) | .[0].reason')" = read_error ]
+    [ "$(j .errors)" -ge 1 ]
   done
+}
+
+@test "a restore renews a held, unbound review: a release checked before it is stale" {
+  reserve_slice ep/s1/a1
+  C=22222222-2222-4222-8222-222222222222
+  children "$P" "$C"; vars "$C" ep/s1/a1
+  inst "$C" ARB-slice failed 2026-12-04T10:00:00Z
+  adm --sweep
+  [ "$(j '.held | map(select(.token == "ep/s1/a1/review")) | .[0].gen')" = 1 ]
+  # The checker proved no review exists at gen 1; the restore lands first.
+  adm --restore --workflow ARB-slice --token ep/s1/a1 --run "$C" --with-review --limit 6
+  [ "$(j .restored)" = true ]
+  [ "$(jq -r '.reservations[] | select(.token == "ep/s1/a1/review") | .gen' "$REC")" = 2 ]
+  cp "$REC" "$T/before"
+  adm --release --token ep/s1/a1/review --gen 1
+  [ "$status" -eq 1 ]
+  cmp "$REC" "$T/before"
+}
+
+@test "a parent-scoped row naming another parent makes the list unusable" {
+  reserve_slice ep/s1/a1
+  age ep/s1/a1 2026-12-04T10:00:00Z
+  C=22222222-2222-4222-8222-222222222222
+  vars "$C" ep/s1/a1; inst "$C" ARB-slice completed 2026-12-04T10:00:05Z
+  for row in '{"parentInstanceId":"99999999-9999-4999-8999-999999999999"}' '{}'; do
+    jq -nc --arg c "$C" --argjson r "$row" '[{id:$c, workflowName:"ARB-slice", state:"completed"} + $r]' \
+      > "$T/srv/_instances_parent_${P}_limit_500_includeDismissed_true.json"
+    adm --sweep
+    [ "$(j '.released | length')" = 0 ]
+    [ "$(j '.held | map(select(.token == "ep/s1/a1")) | .[0].reason')" = read_error ]
+    [ "$(j .errors)" -ge 1 ]
+  done
+}
+
+@test "a hand reservation binds only a root run of its workflow" {
+  adm --reserve --workflow ARB-fix --token hand-1 --limit 6
+  age hand-1 2026-12-04T10:00:00Z
+  H=33333333-3333-4333-8333-333333333333
+  jq -nc --arg h "$H" '[{id:$h, workflowName:"ARB-fix", state:"completed", parentInstanceId:"99999999-9999-4999-8999-999999999999"}]' \
+    > "$T/srv/_instances_workflowName_ARB-fix_limit_500_includeDismissed_true.json"
+  vars "$H" hand-1; inst "$H" ARB-fix completed 2026-12-04T10:00:01Z
+  adm --sweep
+  [ "$(j '.released | length')" = 0 ]
+  [ "$(j '.held[0].reason')" = no_run ]
+}
+
+@test "a failing scope or spent lookup fails the command and changes nothing" {
+  reserve_slice ep/s1/a1
+  REALJQ="$(readlink -f "$T/bin/jq")"
+  cp "$REC" "$T/before"
+  printf '#!/bin/sh\nfor a; do case "$a" in *".parent_token // \\"\\""*) exit 3 ;; esac; done\nexec %s "$@"\n' "$REALJQ" > "$T/stubs/jq"
+  chmod +x "$T/stubs/jq"
+  adm --sweep
+  [ "$status" -eq 1 ]
+  rm "$T/stubs/jq"
+  cmp "$REC" "$T/before"
+  A=22222222-2222-4222-8222-222222222222; B=33333333-3333-4333-8333-333333333333
+  printf '{"version":1,"reservations":[],"spent":[{"token":"ep/s9/a1","run":"%s","gen":1}]}' "$A" > "$REC"
+  cp "$REC" "$T/before"
+  inst "$B" ARB-slice failed 2026-12-04T10:00:00Z; vars "$B" ep/s9/a1
+  # A lookup that fails while printing "false", and one that prints junk.
+  for fault in 'echo false; exit 3' 'echo null; exit 0'; do
+    printf '#!/bin/sh\nfor a; do [ "$a" = "any(.spent[]; .token == \\$t)" ] && { %s; }; done\nexec %s "$@"\n' "$fault" "$REALJQ" > "$T/stubs/jq"
+    chmod +x "$T/stubs/jq"
+    adm --restore --workflow ARB-slice --token ep/s9/a1 --run "$B" --limit 6
+    [ "$status" -eq 1 ]
+    rm "$T/stubs/jq"
+    cmp "$REC" "$T/before"
+  done
+}
+
+@test "a failed clock never clears a retry marker, and never admits" {
+  clock 2026-12-04T10:00:00Z
+  C=22222222-2222-4222-8222-222222222222
+  inst "$C" ARB-slice failed 2026-12-04T10:00:00Z; vars "$C" ep/s1/a1
+  adm --restore --workflow ARB-slice --token ep/s1/a1 --run "$C" --limit 6
+  [ "$(j .restored)" = true ]
+  cp "$REC" "$T/before"
+  printf '#!/bin/sh\nexit 1\n' > "$T/stubs/date"
+  inst "$C" ARB-slice running 2026-12-04T10:01:00Z
+  adm --sweep
+  cmp "$REC" "$T/before"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$status" -eq 1 ]
+  cmp "$REC" "$T/before"
+}
+
+@test "a trusted root this call creates is made durable before admission" {
+  export ARB_TRUSTED_ROOT="$T/new/deeper/trusted"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sync.log"\nexec "%s" "$@"\n' "$T" "$SYNC" > "$T/stubs/sync"
+  chmod +x "$T/stubs/sync"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$status" -eq 0 ]
+  grep -qx "$T/new/deeper" "$T/sync.log"
+  grep -qx "$T/new/deeper/trusted" "$T/sync.log"
+  export ARB_TRUSTED_ROOT="$T/other/trusted"
+  printf '#!/bin/sh\ncase "$*" in "%s") exit 1 ;; esac\nexec "%s" "$@"\n' "$T/other" "$SYNC" > "$T/stubs/sync"
+  adm --reserve --workflow ARB-fix --token h-1 --limit 6
+  [ "$status" -eq 1 ]
+  [ ! -e "$ARB_TRUSTED_ROOT/arb-admission.json" ]
 }
