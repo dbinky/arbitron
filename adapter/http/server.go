@@ -153,6 +153,9 @@ type RouterDeps struct {
 	Connections *provider.ConnectionService
 	// ModelDiscovery powers connection model listing; nil reports unavailable.
 	ModelDiscovery *provider.ModelDiscoveryService
+	// Profiles enables profile and provider-capabilities routes.
+	// Read/write authorization lives in the shared profile service.
+	Profiles *provider.ProfileService
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -417,6 +420,19 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 				r.Get("/", uh.List)
 				r.Put("/{id}/role", uh.SetRole)
 			})
+		}
+
+		// Model profiles and provider capabilities share the MCP service.
+		if d.Profiles != nil {
+			ph := NewProfileHandler(d.Profiles)
+			r.Route("/profiles", func(r chi.Router) {
+				r.Get("/", ph.List)
+				r.Post("/", ph.Create)
+				r.Get("/{alias}", ph.Get)
+				r.Put("/{alias}", ph.Update)
+				r.Delete("/{alias}", ph.Delete)
+			})
+			r.Get("/providers/capabilities", ph.Capabilities)
 		}
 
 		// Connection authorization lives in the shared services.

@@ -289,6 +289,13 @@ func TestProfileHandler_ErrorsUseStaticMessages(t *testing.T) {
 	assert.Equal(t, "profile not found", restJSON[adapthttp.ErrorResponse](t, rec).Error)
 	assert.NotContains(t, rec.Body.String(), "SYNTHETIC-PW")
 
+	store.getErr = fmt.Errorf("sqlite /srv/SYNTHETIC-PW/arbitron.db: %w", provider.ErrAdvanceConflict)
+	rec = restDo(t, profileRouter(svc, restUser), http.MethodGet, "/profiles/a-chat", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "CONFLICT", restErrCode(t, rec))
+	assert.Equal(t, "profile changed concurrently: re-read it (profile_get) and retry", restJSON[adapthttp.ErrorResponse](t, rec).Error)
+	assert.NotContains(t, rec.Body.String(), "SYNTHETIC-PW")
+
 	store.listErr = errors.New("dial https://user:SYNTHETIC-PW@example.invalid/x: refused")
 	rec = restDo(t, profileRouter(svc, restUser), http.MethodGet, "/profiles", nil)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)

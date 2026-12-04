@@ -1,7 +1,6 @@
 package http
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,11 +39,7 @@ func (h *ProfileHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeClassifiedError(w, err, profileErrorMessage(err))
 		return
 	}
-	out := apimap.ApplyWindow(apimap.Profiles(list), win)
-	if out == nil {
-		out = []apidto.Profile{}
-	}
-	WriteJSON(w, http.StatusOK, out)
+	WriteJSON(w, http.StatusOK, apimap.ApplyWindow(apimap.Profiles(list), win))
 }
 
 // Get handles GET /profiles/{alias}.
@@ -231,7 +226,7 @@ func patchFromBody(fields map[string]json.RawMessage) (provider.ProfilePatch, er
 	if present {
 		patch.FollowTarget = &target
 	}
-	if raw, ok := fields["revision"]; ok && !profileJSONNull(raw) {
+	if raw, ok := fields["revision"]; ok && !isJSONNull(raw) {
 		rev, _, err := int64Field(fields, "revision")
 		if err != nil || rev < 1 {
 			return provider.ProfilePatch{}, errors.New("revision must be a positive integer")
@@ -294,10 +289,6 @@ func followTargetField(fields map[string]json.RawMessage) (*provider.FollowTarge
 	return target, true, nil
 }
 
-func profileJSONNull(raw json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
 // profileErrorMessage returns the static MCP profileErrorResult text
 // (adapter/mcp/tools_profile.go). Never the error chain: recognised sentinels can
 // be wrapped by inventory, discovery or persistence diagnostics.
@@ -317,7 +308,7 @@ func profileErrorMessage(err error) string {
 	case errors.Is(err, provider.ErrProfileNotFound), errors.Is(err, provider.ErrUnknownProfile):
 		return "profile not found"
 	case errors.Is(err, provider.ErrAdvanceConflict):
-		return "profile changed concurrently: re-read it (GET /profiles/{alias}) and retry"
+		return "profile changed concurrently: re-read it (profile_get) and retry"
 	case errors.Is(err, modelcatalog.ErrRefreshBusy):
 		return "model catalog refresh in progress; retry later"
 	case errors.Is(err, provider.ErrExecutionRevisionStale):
