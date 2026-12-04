@@ -1139,3 +1139,55 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
 }
+
+@test "route: a replan against a committed state route would refuse (another branch, a missing approval) changes nothing" {
+  route_state 3 "$(good_approval 3 | jq -c '.epic_branch = "epic/other"')"
+  replan f1 '{"action": "replan", "expect": {"generation": 3}}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+  rm "$ER/plans/g3.json"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a replan whose next generation cannot be routed (out of range, a bad approval path) changes nothing" {
+  route_state 999999 "$(good_approval 999999)"
+  replan g1 '{"action": "replan", "expect": {"generation": 999999}}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+  rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+  replan g1 '{"action": "replan", "expect": {"generation": 3}}'
+  mkdir "$ER/plans/g4.json"
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: generation 1 with no state, lock or not, fails on a symlink or directory at plans/g1.json" {
+  for lock in no yes; do
+    rm -rf "$ER"; mkdir -p "$ER/plans" "$T/elsewhere"
+    [ $lock = no ] || : > "$ER/state.lock"
+    ln -s "$T/elsewhere" "$ER/plans/g1.json"
+    route
+    [ "$status" -eq 1 ]
+    rm "$ER/plans/g1.json"; mkdir "$ER/plans/g1.json"
+    route
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "route: a replan applies to a state larger than one command-line argument" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.consumed = [range(0; 9000) | {id: "old-request-\(.)", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  [ "$(wc -c < "$ER/state.json")" -gt 200000 ]
+  replan h1 '{"action": "replan", "expect": {"generation": 3}}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.generation, (.consumed | length), .consumed[-1].id]' "$ER/state.json")" = '[4,9001,"h1"]' ]
+}

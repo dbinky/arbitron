@@ -175,12 +175,20 @@ if [ "$MODE" = route ]; then
     die "stdin is not exactly one JSON object"
   arb_trusted_root || fail "$ARB_ERR"
   arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
-  gen1() { jq -nc '{generation: 1, approved: false}'; exit 0; }
+  # gen1: generation 1 with no state yet; its approval path, if anything is
+  # there, must be a regular file (an uncommitted leftover --approve replaces).
+  gen1() { apleaf 1; jq -nc '{generation: 1, approved: false}'; exit 0; }
   # isdir <path>: an existing directory, never a symlink; absent returns 1.
   isdir() {
     [ ! -L "$1" ] || fail "$1 is a symlink"
     [ -e "$1" ] || return 1
     [ -d "$1" ] || fail "$1 is not a directory"
+  }
+  # apleaf <g>: plans/g<g>.json is absent or a regular file, never a link or a directory.
+  apleaf() {
+    if [ -L "$ER/plans/g$1.json" ] || { [ -e "$ER/plans/g$1.json" ] && [ ! -f "$ER/plans/g$1.json" ]; }; then
+      fail "plans/g$1.json is not a regular file"
+    fi
   }
   ER="$TR/epics/$EPIC"
   isdir "$TR/epics" || gen1
@@ -202,19 +210,41 @@ if [ "$MODE" = route ]; then
   if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
   [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
   arb_strict_json "$ER/state.json" || fail "state.json is malformed"
-  # --approve's state checks.
-  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
-         and (.approval == null or .approval == "plans/g\(.generation).json")
-         and (.slices | type) == "object" and (.consumed | type) == "array"
-         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' "$ER/state.json" >/dev/null 2>&1 ||
-    fail "state.json is unreadable"
+  # stok: --approve's state checks (on stdin).
+  stok() {
+    jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+           and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
+           and (.approval == null or .approval == "plans/g\(.generation).json")
+           and (.slices | type) == "object" and (.consumed | type) == "array"
+           and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' >/dev/null 2>&1
+  }
+  # committed <state on stdin>: the committed generation's approval, checked
+  # as --cycle does (the epic branch bound to this run's target), and the
+  # state's unreachable count; prints the commit.
+  committed() {
+    _cs="$(cat)"; _cg="$(printf '%s' "$_cs" | jq -r .generation)"
+    printf '%s' "$_cs" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
+    isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
+    _ap="$ER/plans/g$_cg.json"
+    [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
+    arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
+    jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" '
+      if .generation == $g and .epic == $e and .epic_branch == $b
+         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
+         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")
+      then .commit else error("bad") end' "$_ap" 2>/dev/null ||
+      fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
+  }
+  stok < "$ER/state.json" || fail "state.json is unreadable"
   ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
+  # The committed state is checked before any replan can change it.
+  if printf '%s' "$ST" | jq -e '.approval != null' >/dev/null; then printf '%s' "$ST" | committed > /dev/null; fi
   # REPLAN (design, "Recovery"): requests/<id>.json {action: replan, expect:
   # {generation: g}}, in id order, each id consumed once. One whose g is the
   # approved generation moves it to g+1 with no approval: plans/g<g>.json
   # stays. Any other replan is consumed stale; one with no integer g, invalid.
-  # Other requests, bad ids and unreadable files are left for the cycle.
+  # Other requests, bad ids and unreadable files are left for the cycle. The
+  # state is fed to jq on stdin (it may exceed one argument's size limit).
   _changed=""
   if [ -e "$ER/requests" ] || [ -L "$ER/requests" ]; then
     isdir "$ER/requests" || :
@@ -225,18 +255,23 @@ if [ "$MODE" = route ]; then
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (.id // .) == $i)' >/dev/null && continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
-      _r="$(jq -r --argjson st "$ST" '
-        if (.expect | type) != "object" or (.expect.generation | type) != "number"
-           or (.expect.generation | tostring) != (.expect.generation | floor | tostring) then "invalid"
-        elif .expect.generation == $st.generation and $st.approval != null then "applied"
-        else "stale" end' "$_f")" || fail "cannot read request $_id"
-      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --arg r "$_r" '
-        (if $r == "applied" then .generation += 1 | .approval = null else . end)
+      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
+        $q[0] as $q
+        | (if ($q.expect | type) != "object" or ($q.expect.generation | type) != "number"
+              or ($q.expect.generation | tostring) != ($q.expect.generation | floor | tostring) then "invalid"
+           elif $q.expect.generation == .generation and .approval != null then "applied"
+           else "stale" end) as $r
+        | (if $r == "applied" then .generation += 1 | .approval = null else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
       _changed=1
     done
   fi
+  _g="$(printf '%s' "$ST" | jq -r .generation)"
   if [ -n "$_changed" ]; then
+    # The new state must be one route and --approve accept, its approval path
+    # clear, before it replaces the old one.
+    printf '%s' "$ST" | stok || fail "a replan would move the epic to a generation that cannot be approved"
+    apleaf "$_g"
     MAINT="${HOME:-}/.arbitron/maintenance"
     [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
     _stage="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
@@ -248,25 +283,12 @@ if [ "$MODE" = route ]; then
     trap - EXIT
     sync "$ER" || fail "state.json was replaced but is not known durable"
   fi
-  _g="$(printf '%s' "$ST" | jq -r .generation)"
-  # An open generation: its approval path, if anything is there, is a regular
-  # file (an uncommitted leftover --approve replaces), never a link or directory.
-  _ap="$ER/plans/g$_g.json"
-  if [ "$(printf '%s' "$ST" | jq -r '.approval // ""')" = "" ]; then
-    if [ -L "$_ap" ] || { [ -e "$_ap" ] && [ ! -f "$_ap" ]; }; then fail "plans/g$_g.json is not a regular file"; fi
+  if printf '%s' "$ST" | jq -e '.approval == null' >/dev/null; then
+    apleaf "$_g"
     jq -nc --argjson g "$_g" '{generation: $g, approved: false}'; exit 0
   fi
-  # A committed state: --cycle's unreachable count too.
-  printf '%s' "$ST" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
-  isdir "$ER/plans" || fail "the committed approval plans/g$_g.json is missing"
-  [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_g.json is missing or not a regular file"
-  arb_strict_json "$_ap" || fail "the committed approval plans/g$_g.json is malformed"
-  # --cycle's approval checks, the epic branch bound to this run's target.
-  jq -e --argjson g "$_g" --arg e "$EPIC" --arg b "$INIT_TARGET" '.generation == $g and .epic == $e and .epic_branch == $b
-         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
-         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")' "$_ap" >/dev/null 2>&1 ||
-    fail "the committed approval plans/g$_g.json does not belong to this epic and branch"
-  jq -c '{generation, approved: true, commit}' "$_ap"
+  _c="$(printf '%s' "$ST" | committed)"
+  jq -nc --argjson g "$_g" --arg c "$_c" '{generation: $g, approved: true, commit: $c}'
   exit 0
 fi
 [ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"

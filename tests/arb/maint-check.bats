@@ -27,13 +27,13 @@ setup() {
   [ "$output" = '{"maintenance":true}' ]
 }
 
-@test "the flag as a directory or a dangling symlink still counts as set" {
+@test "the same predicate as every guarded writer ([ -e ]): a directory counts, a dangling symlink does not" {
   mkdir -p "$HOME/.arbitron/maintenance"
   run_lib maint-check.sh '{}'
   [ "$output" = '{"maintenance":true}' ]
   rmdir "$HOME/.arbitron/maintenance"; ln -s "$T/missing" "$HOME/.arbitron/maintenance"
   run_lib maint-check.sh '{}'
-  [ "$output" = '{"maintenance":true}' ]
+  [ "$output" = '{"maintenance":false}' ]
 }
 
 @test "arguments are refused: exit 2, nothing printed" {
