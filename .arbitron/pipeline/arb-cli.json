@@ -27,6 +27,23 @@
       "finished_at": "2026-12-04T14:24:03Z",
       "instance_id": "c75a4092-680a-4f61-959e-0908e9e89359",
       "workflow": "spec"
+    },
+    {
+      "stage": "design",
+      "status": "done",
+      "outputs": {
+        "design_paths": [
+          "docs/designs/2026-12-04-arb-cli-design-phase-1.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-2.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-3.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-4.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-5.md"
+        ]
+      },
+      "commit": "638717d4080b2c1025a16d58d58a920151252602",
+      "finished_at": "2026-12-04T15:11:27Z",
+      "instance_id": "a5c548d8-2fcd-450d-8955-82e66a411ec0",
+      "workflow": "design"
     }
   ]
 }
