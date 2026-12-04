@@ -21,6 +21,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/settings"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -148,6 +149,10 @@ type RouterDeps struct {
 	// (buildinfo.Version in production). Empty is reported verbatim so a
 	// missing composition-root wiring is visible.
 	Version string
+	// Connections powers the admin-only connection routes; nil disables them.
+	Connections *provider.ConnectionService
+	// ModelDiscovery powers connection model listing; nil reports unavailable.
+	ModelDiscovery *provider.ModelDiscoveryService
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -411,6 +416,19 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 			r.Route("/users", func(r chi.Router) {
 				r.Get("/", uh.List)
 				r.Put("/{id}/role", uh.SetRole)
+			})
+		}
+
+		// Connection authorization lives in the shared services.
+		if d.Connections != nil {
+			ch := NewConnectionHandler(d.Connections, d.ModelDiscovery)
+			r.Route("/connections", func(r chi.Router) {
+				r.Get("/", ch.List)
+				r.Post("/", ch.Create)
+				r.Get("/{name}", ch.Get)
+				r.Put("/{name}", ch.Update)
+				r.Delete("/{name}", ch.Delete)
+				r.Get("/{name}/models", ch.Models)
 			})
 		}
 	})
