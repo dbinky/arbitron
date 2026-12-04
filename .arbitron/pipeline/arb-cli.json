@@ -16,6 +16,17 @@
       "finished_at": "2026-12-04T12:24:28Z",
       "instance_id": "c6e9ea51-603f-4055-8477-302ea1d05be2",
       "workflow": "feature-pipeline"
+    },
+    {
+      "stage": "spec",
+      "status": "done",
+      "outputs": {
+        "spec_path": "docs/specs/2026-12-04-arb-cli-spec.md"
+      },
+      "commit": "5112abdfe10598598038a59f7394c017eb1f0df3",
+      "finished_at": "2026-12-04T14:24:03Z",
+      "instance_id": "c75a4092-680a-4f61-959e-0908e9e89359",
+      "workflow": "spec"
     }
   ]
 }
