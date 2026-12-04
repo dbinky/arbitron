@@ -73,6 +73,8 @@ S
     echo '[]' > "$T/srv/_instances_state_${s}_limit_500_includeDismissed_true.json"
   done
   ghj GET "repos/o/r/git/ref/heads/$EBR" "$(jq -nc --arg s "$TIP" '{object: {type: "commit", sha: $s}}')"
+  # The epic instance's own children (the 400-attempt cap reads them).
+  echo '[]' > "$T/srv/_instances_parent_${SELF}_limit_500_offset_0_includeDismissed_true.json"
   approval
 }
 
@@ -301,6 +303,35 @@ plans_merged() {
   [ "$(sj '.slices.S01 | [.status, .attempt, .launch.slug, .launch.spawner, .launch.reserved] | map(tostring) | join(" ")')" = "launching 1 ep-s01-a1 $SELF true" ]
   [ "$(jq -r '[.reservations[].token] | join(",")' "$TR/arb-admission.json")" = "slice:ep-s01-a1,slice:ep-s01-a1/review" ]
   [ "$(jq -r '.reservations[0].parent' "$TR/arb-admission.json")" = "$SELF" ]
+}
+
+# self_kids <n>: the epic instance has n ARB-slice children.
+self_kids() {
+  jq -nc --arg p "$SELF" --argjson n "$1" '[range($n) | {id: ("c\(.)"), workflowName: "ARB-slice", parentInstanceId: $p}]' \
+    > "$T/srv/_instances_parent_${SELF}_limit_500_offset_0_includeDismissed_true.json"
+}
+
+@test "an epic instance with 400 children starts nothing: stuck spawner_full, nothing reserved (0011)" {
+  plans_merged; self_kids 400
+  cyc
+  [ "$(j .action)" = stuck ]
+  [ "$(j .reason)" = spawner_full ]
+  [ "$(sj '.slices.S01.status')" = pending ]
+  [ ! -e "$TR/arb-admission.json" ] || [ "$(jq '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+}
+
+@test "an epic instance with 399 children still starts" {
+  plans_merged; self_kids 399
+  cyc
+  [ "$(j .action)" = start ]
+}
+
+@test "the epic instance's children unreadable at a start: a read error, nothing started" {
+  plans_merged
+  printf '%s\n' "_instances_parent_${SELF}_limit_500_offset_0_includeDismissed_true" >> "$T/srv/FAIL"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.slices.S01.status')" = pending ]
 }
 
 @test "an existing attempt branch moves the attempt on" {
@@ -1860,4 +1891,23 @@ S
   cyc
   [ "$(j .reason)" = plans_checks ]
   [ "$(sj .plans.number)" = 70 ]
+}
+
+@test "a resumed launch at 400 children is not started: stuck spawner_full, the intent kept (0011)" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  jq -nc --arg p "$SELF" '[range(400) | {id: ("c\(.)"), workflowName: "ARB-other", parentInstanceId: $p}]' \
+    > "$T/srv/_instances_parent_${SELF}_limit_500_offset_0_includeDismissed_true.json"
+  cyc
+  [ "$(j .reason)" = spawner_full ]
+  [ "$(sj '.slices.S01 | [.status, .launch.slug, .launch.reserved] | map(tostring) | join(" ")')" = "launching ep-s01-a1 false" ]
 }

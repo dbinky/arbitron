@@ -45,7 +45,9 @@
 # `already` then means its own earlier reservation of that attempt's unique
 # token). Once reserved, a launch intent with no child is never relaunched
 # automatically (the design): it is reported (blocker no_child) and moved only
-# by an orchestrator request, which uses the next attempt.
+# by an orchestrator request, which uses the next attempt. An instance with
+# 400 children starts nothing (decision 0011): stuck spawner_full, any intent
+# kept, for a successor instance to adopt.
 #
 # MERGES. A merge is sent once: its intent (head, PR, the one redaction-bound
 # text) is committed with sent false, then sent true, then the PUT goes. A
@@ -943,6 +945,16 @@ eligible() {
   return 0
 }
 
+# spawner_room: this epic instance may spawn another child. At 400 children
+# (decision 0011) it starts nothing and is stuck spawner_full; the
+# orchestrator ends it and starts a successor, which adopts the children.
+# Admission binds a reservation by reading one page of 500 children, so the
+# cap keeps every binding within that page.
+spawner_room() {
+  eng_kids "$SELF" "$TMP/self-kids.json"
+  [ "$(jq length "$TMP/self-kids.json")" -lt 400 ] || out stuck spawner_full
+}
+
 # reserve_and_start <slice>: the slice's launch intent is committed with
 # reserved false; its token is reserved and, when admitted, reserved turns
 # true durably and the recorded start is returned. `already` counts only
@@ -1002,7 +1014,7 @@ if [ "$CONTRACT_OPEN" -eq 0 ] && [ -n "$RESUME" ]; then
   _rc=0; eligible "$RESUME" || _rc=$?
   if [ "$_rc" -eq 0 ]; then
     _rc=0; ghr "$TMP/br.json" "repos/$REPO/git/ref/heads/arb/$(sf "$RESUME" .launch.slug)" || _rc=$?
-    if [ "$_rc" -eq 4 ]; then reserve_and_start "$RESUME"
+    if [ "$_rc" -eq 4 ]; then spawner_room; reserve_and_start "$RESUME"
     else set_slice "$RESUME" blocked branch_exists; fi
   elif [ "$_rc" -eq 2 ]; then
     set_slice "$RESUME" blocked deps_unmerged
@@ -1022,6 +1034,7 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; th
       [ "$_rc" -eq 4 ] && break
     done
     _slug="$_pre$_n"; _tok="slice:$_slug"
+    spawner_room
     jq -n --arg s "$_s" --arg slug "$_slug" --arg f "$EL_FILE" --arg d "docs/slices/$EPIC" --arg t "$EPIC: $EL_TITLE" \
       --arg e "$EPIC" --arg run "$INIT_RUN" --arg tok "$_tok" --arg psha "$EL_PSHA" --arg anc "$EL_ANC" '
       {slug: $slug, plan_path: $f, plans_dir_path: $d, branch_families: "none",
