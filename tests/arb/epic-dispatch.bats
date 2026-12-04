@@ -300,7 +300,7 @@ erepo() { git -C "$ER/repo" "$@"; }
 @test "malformed commits in the check output never reach a path" {
   check
   REAL="$CHECK"
-  for c in '"../../x"' '["a"]' '"0123456789abcdef0123456789abcdef0123456X"' '1'; do
+  for c in "\"$HEAD_SHA\\n\"" '"../../x"' '["a"]' '"0123456789abcdef0123456789abcdef0123456X"' '1'; do
     CHECK="$(printf '%s' "$REAL" | jq -c --argjson c "$c" '.commit = $c')"
     approve
     [ "$status" -eq 1 ]
@@ -451,6 +451,69 @@ exec "%s" "$@"
   approve
   [ "$status" -eq 0 ]
   [ "$(jq -r .approval "$ER/state.json")" = plans/g1.json ]
+}
+
+@test "maintenance appearing while the epic repo is created defers before it is installed" {
+  check
+  wrap git 'init -q --bare'
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  [ ! -e "$ER/repo" ]
+  [ -z "$(ls -A "$ER" | grep '^\.repo\.' || true)" ]
+  rm "$HOME/.arbitron/maintenance"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "maintenance appearing before the push defers before anything reaches the epic repo" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'Later.'
+  commit later
+  check
+  wrap git 'core.fsyncMethod fsync'
+  GENX=2 PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 3 ]
+  ! erepo cat-file -e "$HEAD_SHA" 2>/dev/null
+  [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
+}
+
+# flip: a PATH wrapper that removes the flag on the Nth call of <tool> whose
+# arguments match <pattern> (the cleanup after a seen flag), then runs it.
+@test "a seen maintenance flag defers even when it is cleared during cleanup" {
+  for pat in '.g.' '.state.'; do
+    rm -rf "$ER" "$HOME/.arbitron"
+    check
+    wrap mktemp "$pat"
+    real_rm="$(command -v rm)"
+    printf '#!/bin/sh\n"%s" -f "%s"\nexec "%s" "$@"\n' "$real_rm" "$HOME/.arbitron/maintenance" "$real_rm" > "$T/wrap/rm"
+    chmod +x "$T/wrap/rm"
+    PATH="$T/wrap:$PATH" approve
+    "$real_rm" -f "$T/wrap/rm"
+    [ "$status" -eq 3 ]
+    [ ! -e "$ER/state.json" ]
+  done
+}
+
+@test "a failed sync never publishes state.json" {
+  check
+  mkdir -p "$T/wrap"
+  printf '#!/bin/sh\nexit 1\n' > "$T/wrap/sync"
+  chmod +x "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durable* ]]
+  [ ! -e "$ER/state.json" ]
+  printf '#!/bin/sh\ncase "$*" in *".state."*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v sync)" > "$T/wrap/sync"
+  PATH="$T/wrap:$PATH" approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *durably* ]]
+  [ ! -e "$ER/state.json" ]
+  [ -e "$ER/plans/g1.json" ]
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(erepo config core.fsync)" = all ]
 }
 
 @test "maintenance appearing while the approval file is staged defers before the rename" {

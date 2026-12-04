@@ -75,6 +75,14 @@
 # the lock wait, and immediately before each publishing step (the pin's ref
 # update, the approval file's rename, state.json's rename), after its
 # staging is complete. A stop there leaves only uncommitted leftovers.
+# Before any write into the epic's repo (cleanup, creation, the object push)
+# it is checked again. Once a check sees the flag, the step cleans up its
+# staging and exits 3, whatever the flag does next.
+# DURABILITY: the epic's repo writes objects and refs with core.fsync=all;
+# the approval file and its directory are synced after the rename, and the
+# staged state.json is synced before its rename and the directory after it.
+# A failed sync stops the step before state.json is published, so state.json
+# never points at an approval, pin or object a host crash could lose.
 #
 # stdout: {approved: true, adopted, generation, commit, approval}.
 # Exit 0 approved; 2 bad input (nothing printed); 3 deferred for
@@ -134,7 +142,8 @@ printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/nul
   die "the verdict at $VERDICT_KEY is not an approval"
 
 MAINT="${HOME:-}/.arbitron/maintenance"
-maint() { [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }; }
+defer() { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
+maint() { [ ! -e "$MAINT" ] || defer; }
 arb_trusted_root || fail "$ARB_ERR"
 maint
 arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
@@ -143,7 +152,7 @@ arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
 # ever used in a path.
 COMMIT="$(arb_getpath "$IN" "$CHECK_KEY" |
   jq -r 'if type == "object" and .verdict == "pass" and (.commit | type) == "string"
-           and (.commit | test("^[0-9a-f]{40}$")) then .commit else "" end' 2>/dev/null)" || COMMIT=""
+           and (.commit | length) == 40 and (.commit | test("\\A[0-9a-f]{40}\\z")) then .commit else "" end' 2>/dev/null)" || COMMIT=""
 [ -n "$COMMIT" ] || fail "the check at $CHECK_KEY did not pass"
 ER="$TR/epics/$EPIC"
 TREPO="$TR/repos/$INIT_RUN"
@@ -199,9 +208,10 @@ load_record
 EREPO="$ER/repo"
 er() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1 \
-    git -C "$EREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+    git -C "$EREPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.fsync=all -c core.fsyncMethod=fsync "$@"
 }
 # Leftovers of a hard stop: every writer of the epic's repo holds the lock.
+maint
 rm -rf "$ER"/.repo.* 2>/dev/null || true
 if [ -d "$EREPO" ]; then
   find "$EREPO" -maxdepth 1 -name '*.lock' -type f -exec rm -f {} + 2>/dev/null || true
@@ -244,15 +254,20 @@ jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks
 
 if [ ! -d "$EREPO" ]; then
   _rs="$(mktemp -d "$ER/.repo.XXXXXX")" || fail "cannot create the epic's trusted repo"
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 &&
-    mv -T "$_rs" "$EREPO" || fail "cannot create the epic's trusted repo"
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$_rs" >/dev/null 2>&1 ||
+    { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
+  [ ! -e "$MAINT" ] || { rm -rf "$_rs"; defer; }
+  mv -T "$_rs" "$EREPO" || { rm -rf "$_rs"; fail "cannot create the epic's trusted repo"; }
 fi
 er rev-parse --is-bare-repository >/dev/null 2>&1 || fail "the epic's trusted repo is unreadable"
+# The receiving side of the push below reads the repo's own config.
+er config core.fsync all && er config core.fsyncMethod fsync || fail "cannot configure the epic's trusted repo"
 PIN="refs/arb/plans/g$GEN"
 _have="$(er rev-parse --verify -q "$PIN" 2>/dev/null)" || _have=""
 if [ "$_have" != "$COMMIT" ]; then
   # Pushed by path (never a file:// URL, which git percent-decodes); only the
   # epic's repo is written.
+  maint
   tg push --quiet --no-verify "$EREPO" "+$COMMIT:refs/arb/incoming/$COMMIT" >/dev/null 2>&1 ||
     fail "cannot copy the commit into the epic's trusted repo"
   maint
@@ -269,9 +284,11 @@ if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; th
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
   _gt="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
   cp "$TMP/g.json" "$_gt" || { rm -f "$_gt"; fail "cannot write the approval"; }
-  [ ! -e "$MAINT" ] || { rm -f "$_gt"; maint; }
+  [ ! -e "$MAINT" ] || { rm -f "$_gt"; defer; }
   mv -f "$_gt" "$GFILE" || { rm -f "$_gt"; fail "cannot write the approval"; }
 fi
+# Also when an equal leftover was kept: it may predate a crash.
+sync "$GFILE" "$ER/plans" || fail "cannot make the approval durable; state.json is not published"
 
 # --- 3. state.json, atomically: the commit point --------------------------------
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -294,9 +311,10 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
 _st="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
-cp "$TMP/state.json" "$_st" || { rm -f "$_st"; fail "cannot write state.json"; }
-[ ! -e "$MAINT" ] || { rm -f "$_st"; maint; }
+cp "$TMP/state.json" "$_st" && sync "$_st" || { rm -f "$_st"; fail "cannot write state.json durably"; }
+[ ! -e "$MAINT" ] || { rm -f "$_st"; defer; }
 mv -f "$_st" "$STATE" || { rm -f "$_st"; fail "cannot write state.json"; }
+sync "$ER" || fail "cannot make state.json durable"
 
 jq -nc --argjson g "$GEN" --arg c "$COMMIT" \
   '{approved: true, adopted: false, generation: $g, commit: $c, approval: "plans/g\($g).json"}'
