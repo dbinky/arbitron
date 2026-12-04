@@ -280,7 +280,9 @@ restart scenario fails on that today. The supervisor deliberately keeps
 server-only crash semantics rather than tearing the container down, which
 would hide the defect.
 
-## Open questions (decision requests)
+## Questions decided (DR-005)
+
+The owner answered these on 2026-12-04: 5A, 6A, 7A (records 0019 to 0021). Each recommendation below is now the decision.
 
 1. **The LLM call from an untrusted build.** Recommendation: offline. `llm`
    stays skipped in ARB-canary until a trusted metering proxy exists, and a
