@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -91,16 +92,25 @@ func TestModelCatalogRefresh_StillRejectsWindowArgs(t *testing.T) {
 	assert.Zero(t, fake.refreshCalls)
 }
 
-// windowProbes lists fixed model ids for any connection.
+// windowProbes returns models only for the connection the fixture persisted.
 type windowProbes struct{ models []string }
 
-func (p windowProbes) ProbeFor(provider.ResolvedBinding) (provider.ConnectionProbe, error) {
+func (p windowProbes) ProbeFor(binding provider.ResolvedBinding) (provider.ConnectionProbe, error) {
+	if binding.Provider != "openrouter" || binding.BaseURL != "https://example.invalid/v1" {
+		return nil, fmt.Errorf("unexpected discovery binding")
+	}
 	return windowProbe(p), nil
 }
 
 type windowProbe struct{ models []string }
 
-func (p windowProbe) Probe(context.Context, provider.ResolvedBinding) (provider.ProbeResult, error) {
+func (p windowProbe) Probe(ctx context.Context, binding provider.ResolvedBinding) (provider.ProbeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return provider.ProbeResult{}, err
+	}
+	if binding.Provider != "openrouter" || binding.BaseURL != "https://example.invalid/v1" {
+		return provider.ProbeResult{}, fmt.Errorf("unexpected probe binding")
+	}
 	return provider.ProbeResult{Reachable: true, Models: p.models}, nil
 }
 

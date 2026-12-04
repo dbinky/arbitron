@@ -530,6 +530,10 @@ func (h *InstanceHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	execs, err := h.service.GetTrace(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -540,7 +544,7 @@ func (h *InstanceHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, apimap.NodeExecutions(execs))
+	WriteJSON(w, http.StatusOK, apimap.NodeExecutions(apimap.WindowNodeExecutions(execs, window)))
 }
 
 // GetNodeTrace handles GET /instances/{id}/trace/{nodeId} and returns a single node execution.
@@ -597,6 +601,10 @@ func (h *InstanceHandler) GetVariableHistory(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	snaps, err := h.service.GetVariableHistory(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -607,7 +615,7 @@ func (h *InstanceHandler) GetVariableHistory(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, apimap.VariableSnapshots(snaps))
+	WriteJSON(w, http.StatusOK, apimap.VariableSnapshots(apimap.WindowVariableSnapshots(snaps, window)))
 }
 
 // GetInterventions handles GET /instances/{id}/interventions and returns the
@@ -620,6 +628,10 @@ func (h *InstanceHandler) GetInterventions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	ivs, err := h.service.GetInterventions(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -630,7 +642,7 @@ func (h *InstanceHandler) GetInterventions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, apimap.Interventions(ivs))
+	WriteJSON(w, http.StatusOK, apimap.Interventions(apimap.WindowInterventions(ivs, window)))
 }
 
 // priorityRequest is the JSON body for changing instance priority.

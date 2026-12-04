@@ -34,8 +34,10 @@ func seedListWindowFixtures(t *testing.T, ds *domainStack, workspaceDir string) 
 		_, err = ds.db.Exec(`UPDATE api_tokens SET created_at = ? WHERE id = ?`, fmt.Sprintf("2020-01-02T03:04:0%dZ", i), tok.ID.String())
 		require.NoError(t, err)
 	}
-	for _, cron := range []string{"0 9 * * *", "0 10 * * *"} {
-		_, err := ds.scheduleSvc.Create(admin, schedule.CreateInput{WorkflowName: "legacy-orphan", CronExpr: cron, Timezone: "UTC"})
+	for i, cron := range []string{"0 9 * * *", "0 10 * * *"} {
+		s, err := ds.scheduleSvc.Create(admin, schedule.CreateInput{WorkflowName: "legacy-orphan", CronExpr: cron, Timezone: "UTC"})
+		require.NoError(t, err)
+		_, err = ds.db.Exec(`UPDATE schedules SET created_at = ? WHERE id = ?`, fmt.Sprintf("2020-01-02T03:04:0%dZ", i), s.ID.String())
 		require.NoError(t, err)
 	}
 	return admin
@@ -109,6 +111,7 @@ func TestListWindowREST_WorkflowsSliceTheVisibleList(t *testing.T) {
 
 	full := getItems(t, h, "/api/v1/workflows", "")
 	require.GreaterOrEqual(t, len(full), 2)
+	assert.Equal(t, []string{"group-child", "legacy-orphan"}, itemNames(t, full))
 	for _, tc := range []struct {
 		query         string
 		offset, limit int
@@ -132,6 +135,7 @@ func TestListWindowREST_RegularUserWindowAppliesAfterVisibility(t *testing.T) {
 
 	full := getItems(t, other, "/api/v1/workflows", "")
 	names := itemNames(t, full)
+	assert.Equal(t, []string{"hidden-child"}, names)
 	assert.Contains(t, names, "hidden-child", "the owner sees their private workflow")
 	assert.NotContains(t, names, "group-child", "another user's private workflow is never listed")
 	assert.NotContains(t, names, "legacy-orphan")
@@ -150,6 +154,13 @@ func TestListWindowREST_WorkflowFilesWindowAndOwnership(t *testing.T) {
 	h := apiRouterLocal(t, ds)
 
 	full := getItems(t, h, "/api/v1/workflows/legacy-orphan/files", "")
+	var paths []string
+	for _, raw := range full {
+		var path string
+		require.NoError(t, json.Unmarshal(raw, &path))
+		paths = append(paths, path)
+	}
+	assert.Equal(t, []string{"a.md", "notes.md"}, paths)
 	require.GreaterOrEqual(t, len(full), 2)
 	assert.Equal(t, windowOf(full, 1, 1), getItems(t, h, "/api/v1/workflows/legacy-orphan/files?limit=1&offset=1", ""))
 	assert.Equal(t, windowOf(full, 0, 1), getItems(t, h, "/api/v1/workflows/legacy-orphan/files?limit=1", ""))

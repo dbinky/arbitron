@@ -38,15 +38,26 @@ func bootListWindowStack(t *testing.T) (*domainStack, context.Context) {
 	for i := 0; i < 2; i++ {
 		at := base.Add(time.Duration(i) * time.Minute)
 		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{
-			ID: uuid.New(), WorkflowName: "legacy-orphan", Type: notification.TypeScheduleSkipped, CreatedAt: at, UpdatedAt: at,
+			ID: uuid.MustParse(fmt.Sprintf("00000000-0000-0000-0000-0000000000f%d", i+1)), WorkflowName: "legacy-orphan", Type: notification.TypeScheduleSkipped, CreatedAt: at, UpdatedAt: at,
 		}))
 	}
-	for _, detail := range []string{`{"n":"1"}`, `{"n":"2"}`} {
+	_, err := ds.db.Exec(`UPDATE notifications SET created_at = ? WHERE id IN (?, ?)`, base.Format(time.RFC3339), "00000000-0000-0000-0000-0000000000f1", "00000000-0000-0000-0000-0000000000f2")
+	require.NoError(t, err)
+	for i, detail := range []string{`{"n":"1"}`, `{"n":"2"}`} {
 		ds.auditSvc.Record(admin, audit.ActionWorkflowPublish, "legacy-orphan", detail)
+		_, err := ds.db.Exec(`UPDATE audit_events SET occurred_at = ? WHERE target = ? AND detail = ?`, base.Add(time.Duration(i)*time.Minute).Format(time.RFC3339), "legacy-orphan", detail)
+		require.NoError(t, err)
 	}
-	for _, scope := range []workflow.Scope{workflow.Private(localDefaultUser), workflow.Shared()} {
-		for _, path := range []string{"a.md", "b.md", "c.md"} {
-			require.NoError(t, ds.workflowSvc.LibraryWrite(admin, scope, path, []byte("synthetic "+path)))
+	for _, scope := range []struct {
+		scope   workflow.Scope
+		paths   []string
+		content string
+	}{
+		{workflow.Private(localDefaultUser), []string{"a.md", "b.md", "c.md"}, "private shadow"},
+		{workflow.Shared(), []string{"a.md", "c.md", "d.md"}, "shared original"},
+	} {
+		for _, path := range scope.paths {
+			require.NoError(t, ds.workflowSvc.LibraryWrite(admin, scope.scope, path, []byte(scope.content+path)))
 		}
 	}
 	return ds, admin
@@ -94,6 +105,43 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			full := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, map[string]any{"limit": 100})), tc.field)
 			require.GreaterOrEqual(t, len(full), tc.min)
+			var key string
+			var want []string
+			switch tc.tool {
+			case "workflow_list":
+				key, want = "name", []string{"group-child", "legacy-orphan"}
+			case "workflow_list_files":
+				want = []string{"a.md", "notes.md"}
+			case "workflow_audit":
+				key, want = "Detail", []string{`{"n":"2"}`, `{"n":"1"}`}
+			case "workflow_group_get":
+				key, want = "nodeId", []string{"fan"}
+			case "user_list":
+				key, want = "username", []string{"local", "regular"}
+			case "token_list":
+				key, want = "label", []string{"window-b", "window-a"}
+			case "schedule_list":
+				key, want = "cronExpr", []string{"0 10 * * *", "0 9 * * *"}
+			case "notification_list":
+				key, want = "ID", []string{"00000000-0000-0000-0000-0000000000f1", "00000000-0000-0000-0000-0000000000f2"}
+			case "connection_list":
+				key, want = "name", []string{"window-conn-a", "window-conn-b"}
+			case "profile_list":
+				key, want = "alias", []string{"default-agent", "default-chat"}
+			}
+			values := make([]string, 0, len(full))
+			for _, raw := range full {
+				var value string
+				if key == "" {
+					require.NoError(t, json.Unmarshal(raw, &value))
+				} else {
+					var item map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(raw, &item))
+					require.NoError(t, json.Unmarshal(item[key], &value), "%s: %s", key, raw)
+				}
+				values = append(values, value)
+			}
+			assert.Equal(t, want, values, "manual visible service order")
 
 			got := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, map[string]any{"limit": 1, "offset": 1})), tc.field)
 			assert.Equal(t, windowOf(full, 1, 1), got)
@@ -156,6 +204,7 @@ func TestListWindowMCP_SchemasDeclareOptionalLimitAndOffset(t *testing.T) {
 	for _, name := range []string{
 		"workflow_list", "workflow_list_files", "user_list", "token_list", "schedule_list", "notification_list",
 		"connection_list", "profile_list", "model_catalog_list", "workflow_audit", "connection_models", "workflow_group_get",
+		"trace_get", "variables_history", "trace_interventions",
 	} {
 		tool, ok := tools[name]
 		require.True(t, ok, name)
@@ -185,8 +234,26 @@ func TestListWindowMCP_LibWindowAndNodeIDGuard(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &listing))
 	assert.Equal(t, []string{"a.md"}, listing.Private)
 	assert.Equal(t, []string{"a.md"}, listing.Shared)
-	res = callMCPTool(t, srv, admin, "workflow_list_files", map[string]any{"name": "@lib"})
-	assert.False(t, res.IsError, "the @lib listing without a window is unchanged: %s", mcpText(t, res))
+	for _, page := range []struct {
+		args            map[string]any
+		private, shared []string
+	}{
+		{nil, []string{"a.md", "b.md", "c.md"}, []string{"a.md", "c.md", "d.md"}},
+		{map[string]any{"limit": 1, "offset": 1}, []string{"b.md"}, []string{"c.md"}},
+		{map[string]any{"offset": 2}, []string{"c.md"}, []string{"d.md"}},
+		{map[string]any{"offset": 99}, []string{}, []string{}},
+	} {
+		res = callMCPTool(t, srv, admin, "workflow_list_files", withArgs(map[string]any{"name": "@lib"}, page.args))
+		require.False(t, res.IsError, mcpText(t, res))
+		require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &listing))
+		assert.Equal(t, page.private, listing.Private)
+		assert.Equal(t, page.shared, listing.Shared)
+	}
+	for _, bad := range []map[string]any{{"limit": 0}, {"offset": -1}} {
+		res = callMCPTool(t, srv, admin, "workflow_list_files", withArgs(map[string]any{"name": "@lib"}, bad))
+		require.True(t, res.IsError)
+		assert.Contains(t, mcpText(t, res), "invalid list window:")
+	}
 
 	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan", "offset": 1})
 	require.True(t, res.IsError)
@@ -252,6 +319,8 @@ func TestListWindow_EqualTimestampPagesAcrossTransports(t *testing.T) {
 		_, err = ds.db.Exec(`UPDATE schedules SET id = ?, created_at = ? WHERE id = ?`, ids[i], at, s.ID.String())
 		require.NoError(t, err)
 		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{ID: id, Type: notification.TypeScheduleSkipped, CreatedAt: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC), UpdatedAt: time.Now()}))
+		_, err = ds.db.Exec(`UPDATE notifications SET created_at = ? WHERE id = ?`, at, ids[i])
+		require.NoError(t, err)
 	}
 	_, err := ds.db.Exec(`UPDATE users SET created_at = ?`, at)
 	require.NoError(t, err)
@@ -314,7 +383,16 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, page.Items[0].ID, n.ID)
 
+	// Populate beyond the cap so ignoring limit cannot pass vacuously.
+	for i := 0; i < 105; i++ {
+		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeScheduleSkipped}))
+	}
+	defaults := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", nil), "")
+	assert.Len(t, defaults, 20, "omitting limit retains the default page")
 	// An explicit MCP limit above 100 is capped like REST's.
 	items = mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 500}), "")
-	assert.LessOrEqual(t, len(items), 100)
+	assert.Len(t, items, 100)
+	rec = apiCall(t, apiRouterLocal(t, ds), http.MethodGet, "/api/v1/notifications?limit=500", nil)
+	require.Equal(t, 200, rec.Code)
+	assert.Len(t, jsonItems(t, rec.Body.Bytes(), "items"), 100)
 }
