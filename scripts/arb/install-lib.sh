@@ -12,6 +12,12 @@
 #   bin/redaction-check.sh   scripts/ops/redaction-check.sh (finalize-pr.sh)
 #   bin/tamper-gate.sh       samples/_lib/tamper-gate.sh (tamper-gate.sh's
 #                            default shared gate)
+#   bin/docs-paths.sh        scripts/ops/docs-paths.sh (the docs-only
+#                            classifier CI uses; epic-dispatch.sh)
+# and, when --base-url is loopback (http://127.0.0.1|localhost|[::1]:<port>,
+# no path), records <base-url>/api/v1 as the trusted root's api-url: the
+# server the ARB scripts read (trust.sh arb_api_url). Any other base URL
+# leaves api-url as it was.
 # A ref without them fails before anything is sent.
 #
 # The REST file routes (/api/v1/workflows/{name}/files/...) do not serve
@@ -81,7 +87,11 @@ sort -o "$TMP/files" "$TMP/files"
 case "$FROM_REF" in ''|-*) die "--from-ref must not be empty or begin with '-'" ;; esac
 TRUSTED="${ARB_TRUSTED_ROOT:-${HOME:-}/.arbitron/arb}"
 case "$TRUSTED" in /?*) ;; *) die "the trusted root must be an absolute path: $TRUSTED" ;; esac
-TOOLS="redaction-check.sh=scripts/ops/redaction-check.sh tamper-gate.sh=samples/_lib/tamper-gate.sh"
+TOOLS="redaction-check.sh=scripts/ops/redaction-check.sh tamper-gate.sh=samples/_lib/tamper-gate.sh docs-paths.sh=scripts/ops/docs-paths.sh"
+API_URL=""
+if printf '%s' "$BASE_URL" | grep -qxE 'http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}'; then
+  API_URL="$BASE_URL/api/v1"
+fi
 srcgit() { git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 for t in $TOOLS; do
   srcgit cat-file -e "$FROM_REF:${t#*=}" 2>/dev/null || fail "$FROM_REF has no ${t#*=} in $SRC_REPO"
@@ -89,6 +99,7 @@ done
 
 if [ "$DRY" = true ]; then
   for t in $TOOLS; do echo "would install ${t%%=*} from $FROM_REF:${t#*=} to $TRUSTED/bin"; done
+  if [ -n "$API_URL" ]; then echo "would write api-url $API_URL to $TRUSTED"; else echo "api-url not written: --base-url is not a loopback http://host:port"; fi
   while IFS= read -r n; do echo "would write @lib/arb/$n (private) to $URL"; done < "$TMP/files"
   echo "dry run: $(wc -l < "$TMP/files" | tr -d ' ') file(s), nothing sent"
   exit 0
@@ -106,6 +117,13 @@ for t in $TOOLS; do
   mv -f "$TRUSTED/bin/.${t%%=*}.tmp.$$" "$TRUSTED/bin/${t%%=*}"
   echo "installed ${t%%=*} from $FROM_REF:${t#*=} into $TRUSTED/bin"
 done
+if [ -n "$API_URL" ]; then
+  printf '%s\n' "$API_URL" > "$TRUSTED/.api-url.tmp.$$" || fail "cannot write $TRUSTED/api-url"
+  mv -f "$TRUSTED/.api-url.tmp.$$" "$TRUSTED/api-url" || fail "cannot write $TRUSTED/api-url"
+  echo "recorded api-url $API_URL in $TRUSTED"
+else
+  echo "api-url not written: --base-url is not a loopback http://host:port"
+fi
 
 # Headers live in a private file so a token never reaches argv.
 umask 077

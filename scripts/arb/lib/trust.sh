@@ -81,6 +81,41 @@ arb_gh_repo() {
   esac
 }
 
+# arb_api_url: sets ARB_API from <trusted root>/api-url, the server's own REST
+# base that install-lib.sh records (one line, loopback only, http, explicit
+# port, exactly /api/v1). Needs TR. The server runs in local auth mode, where
+# loopback needs no token, so no credential is ever read or sent. Returns 1
+# with ARB_ERR set when the file is missing or its value is not that shape.
+arb_api_url() {
+  [ -f "$TR/api-url" ] || { ARB_ERR="no api-url in the trusted root (install-lib.sh writes it)"; return 1; }
+  [ "$(wc -l < "$TR/api-url" | tr -d ' ')" = 1 ] || { ARB_ERR="the trusted api-url must be one line"; return 1; }
+  ARB_API="$(head -n 1 "$TR/api-url")"
+  printf '%s' "$ARB_API" | grep -qxE 'http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/api/v1' ||
+    { ARB_ERR="the trusted api-url is not a loopback http://host:port/api/v1"; ARB_API=""; return 1; }
+  return 0
+}
+
+# arb_api_get <path> <out>: GET $ARB_API<path> into <out>. The path starts
+# with one /, holds only [A-Za-z0-9/._?=&-] and no .. segment (else 2, with
+# nothing sent). Never a proxy, always a timeout. Returns 0 on a 200 whose
+# body is exactly one JSON value, 4 on a 404, 1 on anything else.
+arb_api_get() {
+  case "$1" in
+    //*|*[!A-Za-z0-9/._?=\&-]*|*/../*|*/..|*/..\?*) ARB_ERR="unsafe API path"; return 2 ;;
+    /*) ;;
+    *) ARB_ERR="unsafe API path"; return 2 ;;
+  esac
+  [ -n "${ARB_API:-}" ] || { ARB_ERR="arb_api_url has not run"; return 2; }
+  _ac="$(curl -s --noproxy '*' --proto '=http' --connect-timeout 5 --max-time 30 \
+    -o "$2" -w '%{http_code}' "$ARB_API$1" 2>/dev/null)" || { ARB_ERR="the server is unreachable"; return 1; }
+  case "$_ac" in
+    200) jq -se 'length == 1' "$2" >/dev/null 2>&1 || { ARB_ERR="the server's reply is not one JSON value"; return 1; }
+         return 0 ;;
+    404) return 4 ;;
+    *) ARB_ERR="the server answered HTTP $_ac"; return 1 ;;
+  esac
+}
+
 # arb_getpath <json> <dotted-key>: the value at the key, or null.
 arb_getpath() { printf '%s' "$1" | jq -c --arg k "$2" 'getpath($k | split(".")) // null'; }
 

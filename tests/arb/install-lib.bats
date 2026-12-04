@@ -74,6 +74,7 @@ EOF
   mkdir -p "$SRC/scripts/ops" "$SRC/samples/_lib"
   printf '#!/bin/bash\necho main-scanner\n' > "$SRC/scripts/ops/redaction-check.sh"
   printf '#!/bin/sh\necho main-gate\n' > "$SRC/samples/_lib/tamper-gate.sh"
+  printf '#!/bin/bash\necho main-docs-paths\n' > "$SRC/scripts/ops/docs-paths.sh"
   git -C "$SRC" add -A
   git -C "$SRC" commit -q -m tools
   git -C "$SRC" checkout -q -b other
@@ -253,4 +254,43 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"would install redaction-check.sh"* ]]
   [ ! -e "$T/trusted/bin" ]
+}
+
+# --- ARB-epic: the docs-only classifier and the server's own API address
+
+@test "installs the docs-only classifier from main under the trusted root" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/trusted/bin/docs-paths.sh")" = "$(git -C "$SRC" show main:scripts/ops/docs-paths.sh)" ]
+  [ -x "$T/trusted/bin/docs-paths.sh" ]
+}
+
+@test "a loopback base URL is recorded as the trusted root's api-url" {
+  inst --base-url http://127.0.0.1:9090/ --lib-dir "$L"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:9090/api/v1" ]
+  [ "$(wc -l < "$T/trusted/api-url")" -eq 1 ]
+  [[ "$output" == *"api-url"* ]]
+  inst --base-url http://localhost:8080 --lib-dir "$L"
+  [ "$(cat "$T/trusted/api-url")" = "http://localhost:8080/api/v1" ]
+  inst --base-url 'http://[::1]:8080' --lib-dir "$L"
+  [ "$(cat "$T/trusted/api-url")" = "http://[::1]:8080/api/v1" ]
+}
+
+@test "a non-loopback base URL leaves api-url as it was" {
+  mkdir -p "$T/trusted"
+  printf 'http://127.0.0.1:8080/api/v1\n' > "$T/trusted/api-url"
+  for u in https://127.0.0.1:8080 http://arb.example:8080 http://127.0.0.1:8080/sub http://127.0.0.1 http://127.0.0.2:8080; do
+    inst --base-url "$u" --lib-dir "$L"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
+    [[ "$output" == *"api-url not written"* ]]
+  done
+}
+
+@test "--dry-run names the api-url it would write and writes none" {
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"would write api-url http://127.0.0.1:8080/api/v1"* ]]
+  [ ! -e "$T/trusted/api-url" ]
 }
