@@ -382,3 +382,14 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
     [[ "$a" != *"--noproxy"* ]]
   done < "$T/curl.argv"
 }
+
+@test "with no main branch, a tag named refs/heads/main never stands in for it" {
+  git -C "$SRC" checkout -q -f other
+  git -C "$SRC" tag refs/heads/main other
+  git -C "$SRC" branch -q -D main
+  inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/trusted/bin" ]
+  [ ! -e "$T/trusted/api-url" ]
+}

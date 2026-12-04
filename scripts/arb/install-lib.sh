@@ -49,13 +49,14 @@ DRY=false
 LIB_DIR="$(cd "$(dirname "$0")" && pwd)/lib"
 SRC_REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 FROM_REF=refs/heads/main
+REF_GIVEN=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-url) [ $# -ge 2 ] || die "--base-url needs a URL"; BASE_URL="$2"; shift ;;
     --dry-run) DRY=true ;;
     --lib-dir) [ $# -ge 2 ] || die "--lib-dir needs a directory"; LIB_DIR="$2"; shift ;;
     --source-repo) [ $# -ge 2 ] || die "--source-repo needs a directory"; SRC_REPO="$2"; shift ;;
-    --from-ref) [ $# -ge 2 ] || die "--from-ref needs a ref"; FROM_REF="$2"; shift ;;
+    --from-ref) [ $# -ge 2 ] || die "--from-ref needs a ref"; FROM_REF="$2"; REF_GIVEN=true; shift ;;
     *) die "unknown argument: $1 (usage: install-lib.sh --base-url URL [--dry-run])" ;;
   esac
   shift
@@ -100,7 +101,15 @@ fi
 srcgit() { GIT_NO_REPLACE_OBJECTS=1 git -C "$SRC_REPO" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 # The ref is resolved to one commit, once: every tool comes from that commit,
 # and each must be a regular file there (a directory or link is refused).
-SRC_COMMIT="$(srcgit rev-parse --verify -q "$FROM_REF^{commit}")" || fail "$FROM_REF is not a commit in $SRC_REPO"
+# The default is looked up exactly (show-ref --verify: refs/heads/main itself,
+# never a tag that git's revision lookup might also find); an explicit
+# --from-ref is the operator's revision.
+if [ "$REF_GIVEN" = true ]; then
+  SRC_COMMIT="$(srcgit rev-parse --verify -q "$FROM_REF^{commit}")" || fail "$FROM_REF is not a commit in $SRC_REPO"
+else
+  _h="$(srcgit show-ref --verify --hash refs/heads/main 2>/dev/null)" || fail "$SRC_REPO has no branch refs/heads/main"
+  SRC_COMMIT="$(srcgit rev-parse --verify -q "$_h^{commit}")" || fail "refs/heads/main is not a commit in $SRC_REPO"
+fi
 for t in $TOOLS; do
   _mode="$(srcgit ls-tree "$SRC_COMMIT" -- "${t#*=}" | awk '{print $1 " " $2}')"
   case "$_mode" in
