@@ -14,7 +14,7 @@
 # THE RECORD. <trusted root>/arb-admission.json, changed only under flock on
 # arb-admission.lock, staged in the trusted root, synced, renamed over the
 # record, and the directory synced. Its exact shape:
-#   {"version": 1, "reservations": [R...], "spent": [token...]}
+#   {"version": 1, "reservations": [R...], "spent": [{token, run}...]}
 # Each R has exactly these keys:
 #   token          [A-Za-z0-9._:/-]{1,200}, unique; the run carries it as its
 #                  arb_launch input
@@ -29,8 +29,10 @@
 #                  or a parent_run does not move it
 #   retry_pending  null, or when a restore marked it (only with a run)
 # Timestamps are canonical UTC (YYYY-MM-DDTHH:MM:SSZ, a real calendar time);
-# ids are lowercase UUIDs. "spent" holds every token ever released: a spent or
-# held token never authorizes a new launch. A record not exactly this shape
+# ids are lowercase UUIDs. "spent" holds every token ever released, with the
+# run it was bound to (null when released by hand with no run found): a spent
+# or held token never authorizes a new launch. The record must be strict JSON
+# (no duplicate keys) before it is read at all. A record not exactly this shape
 # fails every mode and is never replaced. A failed directory sync after the
 # rename exits 1 as an uncertain commit: the change may stand; re-read it
 # (--sweep) before acting on it.
@@ -67,12 +69,17 @@
 # an hour), errors}.
 #
 # --restore (the orchestrator, under the admission lock, BEFORE it calls
-# instance_retry): verifies --run is that workflow's run carrying the token,
-# then marks the reservation retry_pending and bound to that run, adding it
-# if it is gone; with --with-review it also adds the review's reservation,
-# unless the review's token is held or spent (the review already ran). New
-# entries are capacity-checked like a reserve. A reservation bound to another
-# run is bad input; one already pending for this run is a replay. Prints
+# instance_retry): verifies --run is that workflow's run carrying the token
+# and is failed NOW (an active run could still release its slot before the
+# retry lands), then marks the reservation retry_pending and bound to that
+# run, adding it if it is gone; with --with-review it also adds the review's
+# reservation unless the review's token is held or was spent on a found run
+# (a review spent by hand with no run found never ran, so it is restored).
+# The count after the sweep (which never binds or releases the token being
+# restored) plus the new entries must fit min(6, --limit), even when nothing
+# is added. A token held unbound must be found, by its own scoped lookup, as
+# exactly this run; bound or spent on another run is bad input; already
+# pending for this run is a replay. Prints
 # {restored, already, admitted, count, limit, tokens}; only restored: true
 # authorizes the retry.
 #
@@ -147,14 +154,14 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # --- the record --------------------------------------------------------------------
 JQDEFS='
-def ts: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
         and ((try (fromdateiso8601 | todate) catch "") == .);
-def uuid: type == "string" and test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-def tok: type == "string" and test("^[A-Za-z0-9._:/-]{1,200}$");
+def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def tok: type == "string" and test("\\A[A-Za-z0-9._:/-]{1,200}\\z");
 def nul(f): . == null or f;
 def res: type == "object"
   and (keys == ["parent", "parent_run", "parent_token", "retry_pending", "run", "token", "workflow", "written_at"])
-  and (.token | tok) and (.workflow | type == "string" and test("^ARB-[A-Za-z0-9-]{1,40}$"))
+  and (.token | tok) and (.workflow | type == "string" and test("\\AARB-[A-Za-z0-9-]{1,40}\\z"))
   and (.parent | nul(uuid)) and (.parent_token | nul(tok)) and (.parent_run | nul(uuid))
   and (.run | nul(uuid)) and (.written_at | ts) and (.retry_pending | nul(ts))
   and (.retry_pending == null or .run != null)
@@ -162,14 +169,16 @@ def res: type == "object"
   and (.parent_run == null or .parent_token != null);
 def record: type == "object" and (keys == ["reservations", "spent", "version"]) and .version == 1
   and (.reservations | type == "array" and all(.[]; res))
-  and (.spent | type == "array" and all(.[]; tok))
+  and (.spent | type == "array" and all(.[]; type == "object" and (keys == ["run", "token"])
+                                             and (.token | tok) and (.run | nul(uuid))))
   and ([.reservations[].token] | length == (unique | length))
-  and (.spent | length == (unique | length))
-  and ([.reservations[].token] as $h | all(.spent[]; . as $s | ($h | index([$s])) == null));
+  and ([.spent[].token] | length == (unique | length))
+  and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null));
 '
 if [ -e "$REC" ] || [ -L "$REC" ]; then
   [ -f "$REC" ] && [ ! -L "$REC" ] || fail "arb-admission.json is not a regular file"
   cp "$REC" "$TMP/rec.json" || fail "cannot read arb-admission.json"
+  arb_strict_json "$TMP/rec.json" || fail "arb-admission.json is malformed"
   jq -se "$JQDEFS"' length == 1 and (.[0] | record)' "$TMP/rec.json" >/dev/null 2>&1 ||
     fail "arb-admission.json is malformed"
   jq -s '.[0]' "$TMP/rec.json" > "$TMP/r.json" || fail "cannot read arb-admission.json"
@@ -206,36 +215,37 @@ inst_ok() {
 }
 
 # discover <list path> <workflow> <token>: sets DISC (the one run's id) or
-# DISC_REASON. Runs in this shell, so its errors are counted.
+# DISC_REASON. Runs in this shell, so its errors are counted. Every row must
+# carry a string id and workflowName; a row of the workflow must have a UUID
+# id; every such candidate's variables must read as an object. Matches are
+# collected in memory (no file writes).
 discover() {
   DISC=""; DISC_REASON=""
   get "$1" "$TMP/list.json" || { DISC_REASON=read_error; return; }
-  if ! jq -e 'type == "array" and all(.[]; type == "object")' "$TMP/list.json" >/dev/null 2>&1; then
+  if ! jq -e "$JQDEFS"' type == "array" and all(.[]; type == "object" and (.id | type) == "string"
+                and (.workflowName | type) == "string" and (.workflowName != $w or (.id | uuid)))' \
+       --arg w "$2" "$TMP/list.json" >/dev/null 2>&1; then
     ERRORS=$((ERRORS + 1)); DISC_REASON=read_error; return
   fi
-  [ "$(jq 'length' "$TMP/list.json")" -lt 500 ] || { DISC_REASON=truncated; return; }
-  jq -r --arg w "$2" '.[] | select(.workflowName == $w) | .id | tostring' "$TMP/list.json" > "$TMP/cands" ||
-    { DISC_REASON=read_error; return; }
-  : > "$TMP/matches"
-  _bad=false
-  while IFS= read -r _c; do
+  _len="$(jq 'length' "$TMP/list.json")" || { ERRORS=$((ERRORS + 1)); DISC_REASON=read_error; return; }
+  [ "$_len" -lt 500 ] || { DISC_REASON=truncated; return; }
+  _cands="$(jq -r --arg w "$2" '.[] | select(.workflowName == $w) | .id' "$TMP/list.json")" ||
+    { ERRORS=$((ERRORS + 1)); DISC_REASON=read_error; return; }
+  _matches=" "; _nm=0; _bad=false; _one=""
+  for _c in $_cands; do
     whole "$_c" "$UUID_ERE" || { _bad=true; continue; }
-    if ! get "/instances/$_c/variables" "$TMP/vars.json" ||
-       ! jq -e 'type == "object"' "$TMP/vars.json" >/dev/null 2>&1; then
-      _bad=true; continue
-    fi
+    get "/instances/$_c/variables" "$TMP/vars.json" || { _bad=true; continue; }
+    jq -e 'type == "object"' "$TMP/vars.json" >/dev/null 2>&1 || { ERRORS=$((ERRORS + 1)); _bad=true; continue; }
     if jq -e --arg t "$3" '.arb_launch == $t' "$TMP/vars.json" >/dev/null 2>&1; then
-      printf '%s\n' "$_c" >> "$TMP/matches"
+      case "$_matches" in *" $_c "*) ;; *) _matches="$_matches$_c "; _nm=$((_nm + 1)); _one="$_c" ;; esac
     fi
-  done < "$TMP/cands"
+  done
   [ "$_bad" = false ] || { DISC_REASON=read_error; return; }
-  _m="$(sort -u "$TMP/matches" | wc -l | tr -d ' ')"
-  [ "$_m" -ne 0 ] || { DISC_REASON=no_run; return; }
-  [ "$_m" -eq 1 ] || { DISC_REASON=ambiguous; return; }
-  _c="$(sort -u "$TMP/matches")"
-  get "/instances/$_c" "$TMP/inst.json" || { DISC_REASON=read_error; return; }
-  inst_ok "$_c" "$2" "$TMP/inst.json" || { ERRORS=$((ERRORS + 1)); DISC_REASON=read_error; return; }
-  DISC="$_c"
+  [ "$_nm" -ne 0 ] || { DISC_REASON=no_run; return; }
+  [ "$_nm" -eq 1 ] || { DISC_REASON=ambiguous; return; }
+  get "/instances/$_one" "$TMP/inst.json" || { DISC_REASON=read_error; return; }
+  inst_ok "$_one" "$2" "$TMP/inst.json" || { ERRORS=$((ERRORS + 1)); DISC_REASON=read_error; return; }
+  DISC="$_one"
 }
 
 # reason <token> <reason>: why a reservation is still held, for the report.
@@ -253,10 +263,11 @@ propagate() {
 }
 
 RELEASED='[]'
+SKIP=""   # --restore: its own token is never bound or released by the sweep
 # bind: every unbound reservation whose scope is known.
 bind() {
   echo '{}' > "$TMP/reasons.json"
-  jq -r '.reservations[] | select(.run == null) | .token' "$TMP/r.json" > "$TMP/unbound"
+  jq -r --arg s "$SKIP" '.reservations[] | select(.run == null and .token != $s) | .token' "$TMP/r.json" > "$TMP/unbound"
   while IFS= read -r _tok; do
     _r="$(jq -c --arg t "$_tok" '.reservations[] | select(.token == $t)' "$TMP/r.json")"
     _wf="$(printf '%s' "$_r" | jq -r .workflow)"
@@ -281,7 +292,7 @@ sweep() {
   # Twice: a review becomes bindable once its parent run is bound.
   propagate; bind; propagate; bind; propagate
   # Release: every bound reservation, by its run's own row.
-  jq -r '.reservations[] | select(.run != null) | .token' "$TMP/r.json" > "$TMP/bound"
+  jq -r --arg s "$SKIP" '.reservations[] | select(.run != null and .token != $s) | .token' "$TMP/r.json" > "$TMP/bound"
   while IFS= read -r _tok; do
     _r="$(jq -c --arg t "$_tok" '.reservations[] | select(.token == $t)' "$TMP/r.json")"
     _wf="$(printf '%s' "$_r" | jq -r .workflow)"
@@ -301,7 +312,7 @@ sweep() {
       release)
         _st="$(jq -r .state "$TMP/inst.json")"
         RELEASED="$(printf '%s' "$RELEASED" | jq -c --arg t "$_tok" --arg r "$_run" --arg s "$_st" '. + [{token: $t, run: $r, state: $s}]')"
-        upd --arg t "$_tok" '.reservations |= map(select(.token != $t)) | .spent += [$t]' ;;
+        upd --arg t "$_tok" --arg r "$_run" '.reservations |= map(select(.token != $t)) | .spent += [{token: $t, run: $r}]' ;;
       clear)
         _n="$(now)"
         upd --arg t "$_tok" --arg n "$_n" \
@@ -331,7 +342,8 @@ case "$MODE" in
   release)
     _r="$(jq -c --arg t "$TOKEN" '.reservations[] | select(.token == $t)' "$TMP/r.json")"
     [ -n "$_r" ] || fail "no reservation holds token $TOKEN"
-    upd --arg t "$TOKEN" '.reservations |= map(select(.token != $t)) | .spent += [$t]'
+    upd --arg t "$TOKEN" '(.reservations[] | select(.token == $t) | .run) as $r
+                          | .reservations |= map(select(.token != $t)) | .spent += [{token: $t, run: $r}]'
     save
     jq -nc --argjson r "$_r" '{released: $r}'
     exit 0 ;;
@@ -351,32 +363,55 @@ case "$MODE" in
     $URL_OK || fail "--restore needs the trusted api-url"
     arb_api_get "/instances/$RUN" "$TMP/rinst.json" || fail "cannot read run $RUN"
     inst_ok "$RUN" "$WF" "$TMP/rinst.json" || fail "run $RUN is not a $WF run"
+    # Only a failed run is retried: an active one could still release its
+    # slot before the retry lands.
+    jq -e '.state == "failed"' "$TMP/rinst.json" >/dev/null || fail "run $RUN is not failed; nothing to retry"
     arb_api_get "/instances/$RUN/variables" "$TMP/rvars.json" || fail "cannot read run $RUN's variables"
     jq -e --arg t "$TOKEN" 'type == "object" and .arb_launch == $t' "$TMP/rvars.json" >/dev/null 2>&1 ||
       fail "run $RUN does not carry token $TOKEN"
     _cur="$(jq -c --arg t "$TOKEN" '.reservations[] | select(.token == $t)' "$TMP/r.json")"
+    _sp="$(jq -c --arg t "$TOKEN" '.spent[] | select(.token == $t)' "$TMP/r.json")"
     if [ -n "$_cur" ]; then
       printf '%s' "$_cur" | jq -e --arg w "$WF" '.workflow == $w' >/dev/null || die "token $TOKEN is held for another workflow"
       _crun="$(printf '%s' "$_cur" | jq -r '.run // ""')"
-      [ -z "$_crun" ] || [ "$_crun" = "$RUN" ] || die "token $TOKEN is bound to another run"
-      if [ "$_crun" = "$RUN" ] && [ "$(printf '%s' "$_cur" | jq -r '.retry_pending // ""')" != "" ]; then
+      if [ -z "$_crun" ]; then
+        # Unbound: its own scoped lookup must find exactly this run.
+        _par="$(printf '%s' "$_cur" | jq -r '.parent // .parent_run // ""')"
+        if [ -n "$_par" ]; then
+          discover "/instances?parent=$_par&limit=500&includeDismissed=true" "$WF" "$TOKEN"
+        elif [ "$(printf '%s' "$_cur" | jq -r '.parent_token // ""')" = "" ]; then
+          discover "/instances?workflowName=$WF&limit=500&includeDismissed=true" "$WF" "$TOKEN"
+        else
+          DISC=""; DISC_REASON=parent_unbound
+        fi
+        [ -n "$DISC" ] || fail "cannot confirm run $RUN for token $TOKEN ($DISC_REASON)"
+        [ "$DISC" = "$RUN" ] || die "token $TOKEN belongs to another run"
+      elif [ "$_crun" != "$RUN" ]; then
+        die "token $TOKEN is bound to another run"
+      elif [ "$(printf '%s' "$_cur" | jq -r '.retry_pending // ""')" != "" ]; then
         jq -nc --arg t "$TOKEN" '{restored: false, already: true, admitted: false, tokens: [$t]}'
         exit 0
       fi
+    elif [ -n "$_sp" ]; then
+      _srun="$(printf '%s' "$_sp" | jq -r '.run // ""')"
+      [ -z "$_srun" ] || [ "$_srun" = "$RUN" ] || die "token $TOKEN was spent on another run"
     fi
+    SKIP="$TOKEN"
     sweep
-    # Net new entries: the run's, if it is gone; the review's, if it never ran.
+    # New entries: the run's, if it is gone; the review's, unless it is held
+    # or its spent token shows a review run.
     _rt="$TOKEN/review"
     _addrun=true; jq -e --arg t "$TOKEN" 'any(.reservations[]; .token == $t)' "$TMP/r.json" >/dev/null && _addrun=false
     _addrev=false
-    if [ "$REVIEW" = true ] && ! jq -e --arg t "$_rt" 'any(.reservations[]; .token == $t) or any(.spent[]; . == $t)' "$TMP/r.json" >/dev/null; then
+    if [ "$REVIEW" = true ] &&
+       ! jq -e --arg t "$_rt" 'any(.reservations[]; .token == $t) or any(.spent[]; .token == $t and .run != null)' "$TMP/r.json" >/dev/null; then
       _addrev=true
     fi
     _net=0; [ "$_addrun" = true ] && _net=$((_net + 1)); [ "$_addrev" = true ] && _net=$((_net + 1))
     LIVE="$(jq '.reservations | length' "$TMP/r.json")"
     count_server
     COUNT="$LIVE"; [ "$SERVER" -gt "$COUNT" ] && COUNT="$SERVER"
-    if [ "$_net" -gt 0 ] && [ $((COUNT + _net)) -gt "$LIM" ]; then
+    if [ $((COUNT + _net)) -gt "$LIM" ]; then
       [ "$CHANGED" = false ] || save
       jq -nc --argjson c "$COUNT" --argjson l "$LIM" '{restored: false, already: false, admitted: false, count: $c, limit: $l, tokens: []}'
       exit 0
@@ -384,7 +419,7 @@ case "$MODE" in
     _n="$(now)"
     if [ "$_addrun" = true ]; then
       upd --arg t "$TOKEN" --arg w "$WF" --arg r "$RUN" --arg n "$_n" \
-        '.spent |= map(select(. != $t))
+        '.spent |= map(select(.token != $t))
          | .reservations += [{token: $t, workflow: $w, parent: null, parent_token: null, parent_run: null,
                               run: $r, written_at: $n, retry_pending: $n}]'
     else
@@ -393,8 +428,9 @@ case "$MODE" in
     fi
     if [ "$_addrev" = true ]; then
       upd --arg t "$_rt" --arg p "$TOKEN" --arg r "$RUN" --arg n "$_n" \
-        '.reservations += [{token: $t, workflow: "ARB-review", parent: null, parent_token: $p, parent_run: $r,
-                            run: null, written_at: $n, retry_pending: null}]'
+        '.spent |= map(select(.token != $t))
+         | .reservations += [{token: $t, workflow: "ARB-review", parent: null, parent_token: $p, parent_run: $r,
+                              run: null, written_at: $n, retry_pending: null}]'
     fi
     save
     jq -nc --argjson c "$COUNT" --argjson l "$LIM" --arg t "$TOKEN" --arg rt "$_rt" --argjson rv "$_addrev" \
@@ -414,7 +450,7 @@ NEW="$(jq -nc --arg t "$TOKEN" --arg w "$WF" --arg p "$PARENT" --arg n "$_n" --a
 _cls="$(jq -r --argjson new "$NEW" '
   [$new[] as $x | if any(.reservations[]; .token == $x.token and .workflow == $x.workflow
                           and .parent == $x.parent and .parent_token == $x.parent_token) then "same"
-                  elif any(.reservations[]; .token == $x.token) or any(.spent[]; . == $x.token) then "other"
+                  elif any(.reservations[]; .token == $x.token) or any(.spent[]; .token == $x.token) then "other"
                   else "new" end] | unique | join(",")' "$TMP/r.json")" || fail "cannot read the record"
 case "$_cls" in
   new) ;;
