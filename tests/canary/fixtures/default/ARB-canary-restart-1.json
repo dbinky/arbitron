@@ -1,0 +1,1 @@
+{"workflowName":"ARB-canary-restart","state":"running","currentNodeId":"slow","variables":{"gate":"g","audit_gate":"a","begin":{"step":"begin","lines":1},"audit":{"step":"audit","lines":4,"ledger":"begin,slow,after,audit"},"ledger":"begin,slow,after,audit","workspace":"/w/9","slow":{"step":"slow","lines":2}},"failedNodeId":"slow"}

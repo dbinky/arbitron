@@ -32,7 +32,8 @@ RUN sed -i "s#http://archive.ubuntu.com/ubuntu/#${UBUNTU_MIRROR}#g; s#http://sec
  && apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg tini \
-        bash coreutils git jq make python3 rsync ripgrep \
+        bash coreutils git jq make python3 python3-markdown-it rsync ripgrep \
+        gcc libc6-dev \
         shellcheck bats bubblewrap sqlite3 unzip xz-utils procps \
         fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
         libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
@@ -55,7 +56,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
  && apt-get install -y --no-install-recommends nodejs gh \
  && rm -rf /var/lib/apt/lists/*
 
-# Go toolchain (gates run go build/vet/test), checksum-verified.
+# Go toolchain (gates run go build/vet/test), checksum-verified. gcc and
+# libc6-dev above give it cgo, which go test -race needs.
 RUN curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
  && echo "${GO_SHA256}  /tmp/go.tgz" | sha256sum -c - \
  && tar -C /usr/local -xzf /tmp/go.tgz \

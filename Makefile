@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -74,7 +74,7 @@ test-ui: $(DASHBOARD_DEPS)
 # job when its inputs change; together they are exactly test-all.
 test-all: test-gate test-font-portability
 
-test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-render test-dashboard-browser
+test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-ops test-arb test-render test-dashboard-browser
 
 # Workflow script tests: shellcheck every listed script (SCRIPT_LINT; each task
 # appends its new or changed scripts), bats for *_test.bats, sh for *_test.sh.
@@ -175,8 +175,40 @@ test-install:
 	shellcheck install.sh
 	bats tests/install
 
+# Lint + test the operations scripts (scripts/ops: redaction check, promotion).
+test-ops:
+	shellcheck scripts/ops/*.sh scripts/ops/hooks/pre-push
+	bats tests/ops
+
+# Use the repo's git hooks (the redaction check before every push).
+install-hooks:
+	git config core.hooksPath scripts/ops/hooks
+
 # Lint + test the dev/test server tooling (deploy/dev): shellcheck the scripts,
 # then run the stubbed bats suite (no Docker or Go build needed).
 test-deploy:
 	shellcheck deploy/dev/arbdev.sh deploy/dev/entrypoint.sh
 	bats tests/deploy
+
+# Lint + test the private ARB script library (scripts/arb/lib, installed into
+# the owner's private @lib/arb/ by scripts/arb/install-lib.sh) and its
+# installer, then run the stubbed bats suite under tests/arb (no Go, Node,
+# Docker, gh or server needed). Requires `shellcheck` and `bats` on PATH.
+test-arb:
+	shellcheck $(wildcard scripts/arb/*.sh scripts/arb/lib/*.sh)
+	bats tests/arb
+
+# Lint + test the canary runner (test/canary): shellcheck the runner and the
+# workflow scripts, then run the stubbed bats suite (no server needed). The
+# canary itself runs against a live server: test/canary/run.sh --base-url URL.
+test-canary:
+	shellcheck test/canary/*.sh
+	shellcheck -s sh test/canary/workflows/*/*.sh
+	bats tests/canary/run.bats
+
+# The canary restart scenario against a real, disposable server: builds
+# ./cmd/arbitron, starts a scratch server (temp home/DB, local auth, free
+# loopback port), SIGKILLs it mid-run and starts a replacement. Needs go,
+# bats, ss and setsid; not part of test-canary because of the build time.
+test-canary-integration:
+	ARB_CANARY_INTEGRATION=1 bats tests/canary/integration.bats

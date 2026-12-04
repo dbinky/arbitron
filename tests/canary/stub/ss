@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stub ss for tests/canary/run.bats: reports the pid in
+# STUB_STATE/listener.pid as the process listening on the queried port.
+pid="$(cat "$STUB_STATE/listener.pid" 2>/dev/null)" || exit 0
+[ -n "$pid" ] || exit 0
+echo "LISTEN 0 4096 127.0.0.1:1 0.0.0.0:* users:((\"arbitron\",pid=$pid,fd=7))"

@@ -1,0 +1,55 @@
+# ARB script library (`@lib/arb`)
+
+The deterministic scripts behind the ARB workflows. Sources live in `lib/`,
+tests in `tests/arb/` (`make test-arb`). `install-lib.sh` installs them into
+the run owner's private `@lib/arb/` and installs the trusted tools (below).
+
+| Script | Role |
+|---|---|
+| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity |
+| `risk.sh` | classifies paths into tiers R1–R3 |
+| `slice-check.sh` | checks a slice plan and records the approved copy |
+| `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |
+| `gates.sh` | every deterministic gate on one commit; writes the evidence |
+| `gate-container.sh` | the throwaway container `gates.sh` runs branch code in |
+| `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
+| `mark.sh` | the pass marker |
+| `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
+| `trust.sh` | the trust boundary, sourced by the others |
+
+## Trust model
+
+The header of `lib/trust.sh` has the full statement. In short:
+
+- **Trusted:** script arguments (the manifest), the init node's output, and
+  files under the trusted root (`${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}`),
+  which only script nodes write. Everything a doer can influence is untrusted:
+  the work tree and its git metadata, workspace files, agent outputs and free
+  variables.
+- **Approvals are records, not variables.** `slice-check.sh` reads a plan once
+  and writes that copy and its verdict to
+  `evidence/<run_id>/plan/<sha256>.{md,json}`. The gates, the tamper gate and
+  finalize trust a plan only through that record, and only when it records a
+  pass.
+- **Trusted tools come from main.** `finalize-pr.sh` runs only
+  `<trusted root>/bin/redaction-check.sh`, and `tamper-gate.sh` defaults to
+  `<trusted root>/bin/tamper-gate.sh`. `install-lib.sh` copies both from
+  `main`. A missing scanner refuses the push.
+- **Branch code runs on snapshots.** Each gate gets a fresh copy of one
+  commit, run in the gate container. Evidence and baselines stay outside it.
+
+## The tamper judge
+
+`gates.sh --record-judge` writes the judge's rulings to the evidence, with
+the doer's and the judge's model families taken from manifest arguments.
+`finalize-pr.sh` accepts the ruling only when all of these hold:
+
+- it covers exactly the findings that were judged;
+- every judgeable finding has a legitimate ruling;
+- the two families differ.
+
+The judge's content is trusted as an LLM verdict, by design. A judge can clear
+judgeable findings or void a pass. It can never waive a failing script gate or
+a forced void.
+
+Risks we know about and have not closed are listed in `RESIDUAL-RISKS.md`.

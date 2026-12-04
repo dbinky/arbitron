@@ -13,11 +13,17 @@ setup() {
 #!/bin/bash
 echo "$* | image=${ARB_DEV_IMAGE:-} uid=${ARB_DEV_UID:-} gid=${ARB_DEV_GID:-}" >> "$DOCKER_LOG"
 # `compose ... ps -q arbitron` prints an id only when STUB_RUNNING=1.
+# `inspect` reports the container's builds mount: $STUB_MOUNT when set (one
+# value, or a file of values consumed per call), else this root's builds.
+case "$*" in inspect*)
+  if [ -f "${STUB_MOUNT:-/nonexistent}" ]; then head -1 "$STUB_MOUNT"; sed -i 1d "$STUB_MOUNT"
+  else echo "${STUB_MOUNT:-$ARB_DEV_ROOT/builds}"; fi; exit 0 ;; esac
 case "$*" in *" ps -q arbitron"*) [ "${STUB_RUNNING:-0}" = 1 ] && echo abc123 ;; esac
 exit 0
 EOF
   chmod +x "$STUB_DIR/docker"
   export ARB_DEV_DOCKER="$STUB_DIR/docker"
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
   HEALTH_FILE="$BATS_TEST_TMPDIR/health"
   export ARB_DEV_HEALTH_URL="file://$HEALTH_FILE"
 
@@ -219,4 +225,28 @@ EOF2
   grep -q 'ARB_UID: ${ARB_DEV_UID:-1000}' "$c"
   grep -q 'ARB_GID: ${ARB_DEV_GID:-1000}' "$c"
   grep -q 'image: ${ARB_DEV_IMAGE:-arbitron-dev-tools:latest}' "$c"
+}
+
+@test "a running container bound to another root is recreated, not restarted" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  printf '%s\n%s\n' /elsewhere/builds "$ARB_DEV_ROOT/builds" > "$BATS_TEST_TMPDIR/mounts"
+  STUB_RUNNING=1 STUB_MOUNT="$BATS_TEST_TMPDIR/mounts" run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -eq 0 ]
+  grep -q "up -d --force-recreate arbitron" "$DOCKER_LOG"
+  ! grep -q "restart arbitron" "$DOCKER_LOG"
+  [ -f "$ARB_DEV_ROOT/builds/active.json" ]
+}
+
+@test "a container still bound to another root after the deploy is never activated" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  STUB_RUNNING=1 STUB_MOUNT=/elsewhere/builds run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not this root"* ]]
+  [ ! -f "$ARB_DEV_ROOT/builds/active.json" ]
+}
+
+@test "the tools image carries a C compiler, so the gates' go test -race can run" {
+  d="$BATS_TEST_DIRNAME/../../deploy/dev/Dockerfile"
+  grep -Eq '^\s+.*\bgcc\b' "$d"
+  grep -Eq '^\s+.*\blibc6-dev\b' "$d"
 }
