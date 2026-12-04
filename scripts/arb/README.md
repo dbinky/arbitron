@@ -15,6 +15,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
 | `mark.sh` | the pass marker |
 | `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
+| `arb-start-check.sh` | ARB-slice's start binding: fresh branch, required merges on the base, the plan the epic approved |
 | `trust.sh` | the trust boundary, sourced by the others |
 
 ## Trust model
