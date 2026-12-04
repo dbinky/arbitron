@@ -98,6 +98,9 @@ type Deps struct {
 	// ModelCatalog powers the admin-only model_catalog_list / model_catalog_refresh
 	// tools. Optional: nil makes those tools report unavailable.
 	ModelCatalog ModelCatalogAdmin
+	// QueueCaps and SystemAdmin share runtime mutations with REST and admission.
+	QueueCaps   *config.QueueCapsStore
+	SystemAdmin *settings.SystemAdmin
 	// Settings is the synchronized owner of runtime-mutable Teams settings,
 	// shared with the HTTP adapter and the Teams notifier so all three route
 	// reads/writes through one mutex. Required for the system_config and

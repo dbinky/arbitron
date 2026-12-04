@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +12,8 @@ import (
 
 	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/google/uuid"
 )
 
 func TestHTTPDeps_SharedAdminServicesWired(t *testing.T) {
@@ -65,4 +70,144 @@ func TestSystemAdminE2E_RegularUserForbidden(t *testing.T) {
 	ds.systemAdmin.ReadConfigLocked(func() { caps = ds.cfg.Queue })
 	assert.Equal(t, config.QueueConfig{GlobalCap: 5, PerUserCap: 5}, caps)
 	assert.False(t, ds.settings.GetTeams().Enabled)
+}
+
+func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.T) {
+	ds, _ := bootGroupAuthoringStack(t) // initStartedDomain, real SQLite and manager
+	ctx := adminCtxForLocalUser(t, ds)
+	router, srv := apiRouterLocal(t, ds), newMCPServer(ds)
+	const queuePath = "/api/v1/system/config/queue"
+	patch := func(body string) {
+		t.Helper()
+		rec := apiCall(t, router, http.MethodPut, queuePath, []byte(body))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	mcpCaps := func() config.QueueConfig {
+		t.Helper()
+		res := callMCPTool(t, srv, ctx, "system_config", nil)
+		require.False(t, res.IsError, mcpText(t, res))
+		var got config.RedactedConfig
+		require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &got))
+		return config.QueueConfig{GlobalCap: got.Queue.GlobalCap, PerUserCap: got.Queue.PerUserCap}
+	}
+	mcpWrite := func(g, p string) {
+		t.Helper()
+		res := callMCPTool(t, srv, ctx, "system_update_queue_config", map[string]any{"globalCap": g, "perUserCap": p})
+		require.False(t, res.IsError, mcpText(t, res))
+		assert.JSONEq(t, `{"status":"updated","globalCap":7,"perUserCap":3}`, mcpText(t, res))
+	}
+
+	// Repository sinks supply real running counts: per-user cap 3 must deny
+	// this owner even though global cap 7 still has room.
+	for range 3 {
+		require.NoError(t, ds.instanceRepo.Create(ctx, &instance.Instance{
+			ID: uuid.New(), OwnerID: localDefaultUser, WorkflowName: "capacity-fixture",
+			State: instance.StateRunning, Priority: instance.PriorityNormal,
+			WorkflowSnapshot: map[string]any{}, Variables: map[string]any{}, OriginalVariables: map[string]any{},
+			ModelPinsVersion: instance.ModelPinsVersionSnapshot, ModelPins: map[string]string{},
+		}))
+	}
+	running, err := ds.queueRepo.CountRunning(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3, running)
+
+	// Each barrier overlaps the independent partial patches with actual
+	// admission/evaluation and both transports' config readers. Some rounds
+	// also overlap a legacy full MCP mutation of the same desired caps.
+	for round := range 30 {
+		patch(`{"globalCap":5,"perUserCap":5}`)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		jobs := []func(){
+			func() { patch(`{"globalCap":7}`) },
+			func() { patch(`{"perUserCap":3}`) },
+			func() {
+				for range 4 {
+					_, err := ds.queueMgr.CanStart(ctx, localDefaultUser)
+					require.NoError(t, err)
+					require.NoError(t, ds.queueMgr.Evaluate(ctx))
+					_, err = ds.queueMgr.QueuePositions(ctx)
+					require.NoError(t, err)
+				}
+			},
+			func() {
+				for range 4 {
+					rec := apiCall(t, router, http.MethodGet, "/api/v1/system/config", nil)
+					require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+					got := apiJSON[config.RedactedConfig](t, rec)
+					assert.Contains(t, []int{5, 7}, got.Queue.GlobalCap)
+					assert.Contains(t, []int{5, 3}, got.Queue.PerUserCap)
+					caps := mcpCaps()
+					assert.Contains(t, []int{5, 7}, caps.GlobalCap)
+					assert.Contains(t, []int{5, 3}, caps.PerUserCap)
+				}
+			},
+		}
+		if round%2 == 0 {
+			jobs = append(jobs, func() { mcpWrite("7", "3") })
+		}
+		for _, job := range jobs {
+			wg.Add(1)
+			go func() { defer wg.Done(); <-start; job() }()
+		}
+		close(start)
+		wg.Wait()
+		require.Equal(t, config.QueueConfig{GlobalCap: 7, PerUserCap: 3}, mcpCaps(), "both partial fields must survive round %d", round)
+		allowed, err := ds.queueMgr.CanStart(ctx, localDefaultUser)
+		require.NoError(t, err)
+		require.False(t, allowed, "admission must use the final per-user cap")
+	}
+
+	// Omitted fields, invalid bodies and forbidden writes preserve the sink.
+	patch(`{}`)
+	for _, body := range []string{`{"globalCap":-1}`, `{"perUserCap":-1}`, `{"globalCap":"bad"}`} {
+		rec := apiCall(t, router, http.MethodPut, queuePath, []byte(body))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+	regular := apiRouterAs(t, ds, apiRegular(apiRegularUser))
+	require.Equal(t, http.StatusForbidden, apiCall(t, regular, http.MethodPut, queuePath, []byte(`{"globalCap":99}`)).Code)
+	for _, args := range []map[string]any{{}, {"globalCap": "-1", "perUserCap": "99"}} {
+		res := callMCPTool(t, srv, ctx, "system_update_queue_config", args)
+		require.True(t, res.IsError)
+	}
+	require.Equal(t, config.QueueConfig{GlobalCap: 7, PerUserCap: 3}, mcpCaps())
+
+	// A real trigger stays queued at the per-user cap; a raised cap must drain
+	// that repository row through the engine, not just update a config object.
+	id, started, err := ds.eng.Trigger(ctx, "group-child", map[string]any{"topic": "capacity"}, "normal")
+	require.NoError(t, err)
+	require.False(t, started)
+	run, err := ds.instanceRepo.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, instance.StateQueued, run.State)
+	patch(`{"globalCap":2,"perUserCap":7}`)
+	allowed, err := ds.queueMgr.CanStart(ctx, localDefaultUser)
+	require.NoError(t, err)
+	require.False(t, allowed, "global cap independently denies admission")
+	require.NoError(t, ds.queueMgr.Evaluate(ctx))
+	run, err = ds.instanceRepo.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, instance.StateQueued, run.State)
+	patch(`{"globalCap":7,"perUserCap":4}`)
+	require.Equal(t, instance.StateCompleted, waitForTerminalState(t, ds, id))
+	allowed, err = ds.queueMgr.CanStart(ctx, localDefaultUser)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	// Legacy MCP evaluation is synchronous, still returns its old failure text,
+	// and keeps the mutation. A cancelled DB query is a real evaluation failure.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	res := callMCPTool(t, srv, cancelled, "system_update_queue_config", map[string]any{"globalCap": "8", "perUserCap": "4"})
+	require.True(t, res.IsError, mcpText(t, res))
+	assert.Contains(t, mcpText(t, res), "config updated but evaluation failed:")
+	assert.Contains(t, mcpText(t, res), "context canceled")
+	require.Equal(t, config.QueueConfig{GlobalCap: 8, PerUserCap: 4}, mcpCaps())
+
+	// Explicit identity checks make omission of root transport wiring visible;
+	// the admission/reader races above also detect a manager-local lock/store.
+	require.NotNil(t, ds.queueCaps)
+	require.Same(t, ds.queueCaps, ds.mcpDeps().QueueCaps)
+	require.Same(t, ds.systemAdmin, ds.mcpDeps().SystemAdmin)
+	require.Equal(t, config.QueueConfig{GlobalCap: 8, PerUserCap: 4}, ds.queueCaps.Caps())
 }

@@ -37,7 +37,7 @@ type TimerSchedulerPort interface {
 type Manager struct {
 	queue           instance.QueueRepository
 	instances       instance.InstanceRepository
-	config          *config.Config
+	caps            *config.QueueCapsStore
 	starter         InstanceStarter
 	webhookRegistry WebhookRegistryPort
 	scheduler       TimerSchedulerPort
@@ -68,9 +68,17 @@ func NewManager(
 	return &Manager{
 		queue:     queue,
 		instances: instances,
-		config:    cfg,
+		caps:      config.NewQueueCapsStore(cfg),
 		starter:   starter,
 	}
+}
+
+// SetQueueCapsStore installs the runtime caps shared with the administration
+// services. The composition root calls this before starting queue work.
+func (m *Manager) SetQueueCapsStore(caps *config.QueueCapsStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.caps = caps
 }
 
 // SetWebhookRegistry sets the webhook registry on the manager.
@@ -134,8 +142,8 @@ func (m *Manager) CanStart(ctx context.Context, ownerID uuid.UUID) (bool, error)
 
 // canStartLocked performs the capacity check assuming m.mu is already held.
 func (m *Manager) canStartLocked(ctx context.Context, ownerID uuid.UUID) (bool, error) {
-	globalCap := m.config.Queue.GlobalCap
-	perUserCap := m.config.Queue.PerUserCap
+	caps := m.caps.Caps()
+	globalCap, perUserCap := caps.GlobalCap, caps.PerUserCap
 
 	// Check global cap (skip if 0 = unlimited)
 	if globalCap > 0 {
@@ -170,7 +178,8 @@ func (m *Manager) Evaluate(ctx context.Context) error {
 
 func (m *Manager) evaluateLocked(ctx context.Context) error {
 	for {
-		next, err := m.queue.NextEligible(ctx, m.config.Queue.GlobalCap, m.config.Queue.PerUserCap)
+		caps := m.caps.Caps()
+		next, err := m.queue.NextEligible(ctx, caps.GlobalCap, caps.PerUserCap)
 		if handled, ferr := m.failCorrupt(ctx, err); handled {
 			if ferr != nil {
 				return ferr
@@ -314,7 +323,6 @@ func (m *Manager) OnTimerFired(ctx context.Context, instanceID uuid.UUID, timerT
 // UpdateConfig updates the queue capacity configuration at runtime.
 func (m *Manager) UpdateConfig(globalCap, perUserCap int) {
 	m.mu.Lock()
-	m.config.Queue.GlobalCap = globalCap
-	m.config.Queue.PerUserCap = perUserCap
+	m.caps.Swap(&globalCap, &perUserCap)
 	m.mu.Unlock()
 }

@@ -179,7 +179,9 @@ func systemConfigHandler(srv *Server) server.ToolHandlerFunc {
 		// Teams webhook) are never echoed and a newly added Config field defaults
 		// to NOT exposed. This is the same projection the HTTP GET /system/config
 		// surface uses.
-		redacted := config.Redact(srv.deps.Config, srv.deps.Settings.GetTeams())
+		teams := srv.deps.Settings.GetTeams()
+		var redacted config.RedactedConfig
+		srv.deps.QueueCaps.ReadLocked(func() { redacted = config.Redact(srv.deps.Config, teams) })
 		redacted.Queue.RunningCount = running
 		redacted.Queue.QueuedCount = queued
 		redacted.Queue.WaitingCount = waiting
@@ -223,16 +225,13 @@ func systemUpdateQueueConfigHandler(srv *Server) server.ToolHandlerFunc {
 			return gomcp.NewToolResultError("perUserCap must be >= 0 (0 = unlimited)"), nil
 		}
 
-		// Record previous caps for conditional evaluation.
-		oldGlobalCap := srv.deps.Config.Queue.GlobalCap
-		oldPerUserCap := srv.deps.Config.Queue.PerUserCap
-
-		srv.deps.QueueManager.UpdateConfig(globalCap, perUserCap)
-
-		// Keep the in-memory Config consistent so system_config reads reflect
-		// the new values.
-		srv.deps.Config.Queue.GlobalCap = globalCap
-		srv.deps.Config.Queue.PerUserCap = perUserCap
+		// Legacy MCP keeps synchronous evaluation, but reads and mutates through
+		// the shared cap store/service rather than racing REST or admission.
+		before := srv.deps.QueueCaps.Caps()
+		oldGlobalCap, oldPerUserCap := before.GlobalCap, before.PerUserCap
+		if _, err := srv.deps.SystemAdmin.ApplyQueueConfigLegacy(ctx, globalCap, perUserCap); err != nil {
+			return gomcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Only evaluate the queue when the cap was raised, matching the HTTP
 		// handler's conditional logic. Lowering a cap does not free slots.

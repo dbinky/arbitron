@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/arbitron/arbitron/domain/config"
 )
@@ -44,6 +45,8 @@ var (
 // SystemAdmin is the shared, admin-gated service for the runtime queue caps
 // and the Teams alert webhook. REST uses it now; MCP switches in phase 5.
 type SystemAdmin struct {
+	// Serialize the entire swap + manager propagation, not only the config write.
+	mu    sync.Mutex
 	teams *config.SettingsStore
 	queue QueueConfigurator
 	caps  QueueSettingsStore
@@ -80,21 +83,10 @@ func (a *SystemAdmin) UpdateQueueConfig(ctx context.Context, globalCap, perUserC
 // When a cap was raised it starts an asynchronous queue evaluation on a
 // background context; an evaluation failure is logged, not returned.
 func (a *SystemAdmin) PatchQueueConfig(ctx context.Context, globalCap, perUserCap *int) (QueueConfigResult, error) {
-	if err := requireAdmin(ctx); err != nil {
+	before, after, err := a.applyQueueConfig(ctx, globalCap, perUserCap)
+	if err != nil {
 		return QueueConfigResult{}, err
 	}
-	if globalCap != nil && *globalCap < 0 {
-		return QueueConfigResult{}, fmt.Errorf("%w: globalCap must be >= 0 (0 = unlimited)", ErrInvalid)
-	}
-	if perUserCap != nil && *perUserCap < 0 {
-		return QueueConfigResult{}, fmt.Errorf("%w: perUserCap must be >= 0 (0 = unlimited)", ErrInvalid)
-	}
-	if a.queue == nil || a.caps == nil {
-		return QueueConfigResult{}, ErrQueueUnavailable
-	}
-
-	before, after := a.caps.Swap(globalCap, perUserCap)
-	a.queue.UpdateConfig(after.GlobalCap, after.PerUserCap)
 
 	if capRaised(before, after) {
 		queue := a.queue
@@ -105,6 +97,39 @@ func (a *SystemAdmin) PatchQueueConfig(ctx context.Context, globalCap, perUserCa
 		}()
 	}
 	return QueueConfigResult{GlobalCap: after.GlobalCap, PerUserCap: after.PerUserCap}, nil
+}
+
+// ApplyQueueConfigLegacy performs only the authorized synchronized mutation.
+// The legacy MCP caller still owns synchronous evaluation and its error response.
+func (a *SystemAdmin) ApplyQueueConfigLegacy(ctx context.Context, globalCap, perUserCap int) (QueueConfigResult, error) {
+	_, after, err := a.applyQueueConfig(ctx, &globalCap, &perUserCap)
+	if err != nil {
+		return QueueConfigResult{}, err
+	}
+	return QueueConfigResult{GlobalCap: after.GlobalCap, PerUserCap: after.PerUserCap}, nil
+}
+
+func (a *SystemAdmin) applyQueueConfig(ctx context.Context, globalCap, perUserCap *int) (before, after config.QueueConfig, err error) {
+	if err = requireAdmin(ctx); err != nil {
+		return
+	}
+	if globalCap != nil && *globalCap < 0 {
+		err = fmt.Errorf("%w: globalCap must be >= 0 (0 = unlimited)", ErrInvalid)
+		return
+	}
+	if perUserCap != nil && *perUserCap < 0 {
+		err = fmt.Errorf("%w: perUserCap must be >= 0 (0 = unlimited)", ErrInvalid)
+		return
+	}
+	if a.queue == nil || a.caps == nil {
+		err = ErrQueueUnavailable
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	before, after = a.caps.Swap(globalCap, perUserCap)
+	a.queue.UpdateConfig(after.GlobalCap, after.PerUserCap)
+	return
 }
 
 // capRaised reports whether an update can free a queue slot: a cap grew, or a

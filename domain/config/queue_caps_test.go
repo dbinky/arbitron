@@ -3,6 +3,7 @@ package config_test
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -53,12 +54,14 @@ func TestQueueCapsStore_ReadLockedExcludesSwap(t *testing.T) {
 		<-release
 	})
 	<-inside
-	go func() { s.Swap(intp(7), intp(7)); close(swapped) }()
-
+	started := make(chan struct{})
+	go func() { close(started); s.Swap(intp(7), intp(7)); close(swapped) }()
+	<-started
 	select {
 	case <-swapped:
+		close(release)
 		t.Fatal("Swap ran while ReadLocked held the lock")
-	default:
+	case <-time.After(50 * time.Millisecond):
 	}
 	assert.Equal(t, config.QueueConfig{GlobalCap: 1, PerUserCap: 1}, cfg.Queue)
 	close(release)

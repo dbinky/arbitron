@@ -277,6 +277,7 @@ type domainStack struct {
 	cfg                 *config.Config
 	settings            *config.SettingsStore
 	systemAdmin         *settingsdomain.SystemAdmin
+	queueCaps           *config.QueueCapsStore
 	instanceListQuery   *engine.InstanceListQuery
 	logger              *slog.Logger
 	logCloser           io.Closer
@@ -453,6 +454,8 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		IdentityPolicy:      ds.IdentityPolicy,
 		ModelCatalog:        modelCatalog,
 		QueueManager:        ds.queueMgr,
+		QueueCaps:           ds.queueCaps,
+		SystemAdmin:         ds.systemAdmin,
 		QueueRepo:           ds.queueRepo,
 		Notifications:       ds.notifRepo,
 		ConversationHandler: ds.conversationHandler,
@@ -1138,7 +1141,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	eng.SetInstanceEnricher(instanceEnricher)
 
 	// 12. Create the queue manager and wire it to the engine.
+	caps := config.NewQueueCapsStore(cfg)
 	queueMgr := queue.NewManager(queueRepo, instanceRepo, cfg, eng)
+	queueMgr.SetQueueCapsStore(caps)
 	eng.SetQueueManager(queueMgr)
 
 	// 12-pos. Wire the queue manager as the enricher's queue-position provider
@@ -1234,7 +1239,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// Teams settings, shared across the HTTP adapter, the MCP adapter, and the
 	// Teams notifier so all three route reads/writes through one mutex.
 	settings := config.NewSettingsStore(&cfg.Notifications.Teams)
-	systemAdmin := settingsdomain.NewSystemAdmin(settings, queueMgr, config.NewQueueCapsStore(cfg))
+	systemAdmin := settingsdomain.NewSystemAdmin(settings, queueMgr, caps)
 	systemSettings := settingsdomain.NewService(adaptsqlite.NewSettingsRepo(db))
 	identityPolicy := modelidentity.NewPolicyService(adaptsqlite.NewModelIdentityPolicyRepo(db))
 	executionGate := provider.NewExecutionGate()
@@ -1573,6 +1578,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		catalogStore:          catalogStore,
 		settings:              settings,
 		systemAdmin:           systemAdmin,
+		queueCaps:             caps,
 		instanceListQuery:     instanceListQuery,
 		logger:                logger,
 		logCloser:             logCloser,

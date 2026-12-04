@@ -23,12 +23,13 @@ const syntheticWebhook = "https://example.invalid/webhook/SYNTHETIC-0001"
 // recordingQueue honours both arguments of UpdateConfig and records the
 // context state Evaluate ran with; evalErr is returned from Evaluate.
 type recordingQueue struct {
-	mu        sync.Mutex
-	updates   [][2]int
-	evals     int
-	evalCtxOK []bool
-	evalErr   error
-	evaluated chan struct{}
+	mu          sync.Mutex
+	updates     [][2]int
+	evals       int
+	evalCtxOK   []bool
+	evalErr     error
+	evaluated   chan struct{}
+	evalRelease <-chan struct{}
 }
 
 func newRecordingQueue() *recordingQueue {
@@ -42,6 +43,9 @@ func (q *recordingQueue) UpdateConfig(globalCap, perUserCap int) {
 }
 
 func (q *recordingQueue) Evaluate(ctx context.Context) error {
+	if q.evalRelease != nil {
+		<-q.evalRelease
+	}
 	q.mu.Lock()
 	q.evals++
 	q.evalCtxOK = append(q.evalCtxOK, ctx.Err() == nil)
@@ -141,9 +145,23 @@ func TestSystemAdmin_EvaluatesOnlyWhenRaised(t *testing.T) {
 func TestSystemAdmin_EvaluationSurvivesRequestCancellation(t *testing.T) {
 	f := newAdminFixture(1, 1)
 	ctx, cancel := context.WithCancel(adminCtx())
-	_, err := f.admin.UpdateQueueConfig(ctx, 10, 10)
-	require.NoError(t, err)
+	defer cancel()
+	release := make(chan struct{})
+	f.queue.evalRelease = release
+	returned := make(chan error, 1)
+	go func() {
+		_, err := f.admin.UpdateQueueConfig(ctx, 10, 10)
+		returned <- err
+	}()
+	select {
+	case err := <-returned:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("update waited for evaluation instead of returning asynchronously")
+	}
 	cancel()
+	close(release) // Evaluate cannot inspect its context until after cancellation.
 	waitEvaluated(t, f.queue)
 	f.queue.mu.Lock()
 	defer f.queue.mu.Unlock()

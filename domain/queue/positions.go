@@ -27,7 +27,7 @@ func (m *Manager) QueuePositions(ctx context.Context) (map[uuid.UUID]int, error)
 	// dispatch path; the simulation only needs a consistent capacity snapshot,
 	// not the lock, while it does I/O.
 	m.mu.Lock()
-	perUserCap := m.config.Queue.PerUserCap
+	perUserCap := m.caps.Caps().PerUserCap
 	m.mu.Unlock()
 
 	src, err := m.queue.ListQueued(ctx)
