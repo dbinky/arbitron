@@ -1,0 +1,4869 @@
+{
+  "id": "fcee7a4b-7911-4c5c-9ad8-ea31970964e9",
+  "name": "ARB-slice",
+  "description": "One vertical slice (ARB design §9): slice-check and a GPT plan critic on the plan ARB-epic committed -\u003e one task per pass (DeepSeek doer; plan-progress.sh picks the task; a pass is accepted only when its gates pass (all but wiring), GPT clears any tamper finding, and it newly ticked a step of its own task and changed no other box; strikes retry the same task from the last accepted commit, two move it to the Sonnet rescue, a repeat after rescue stops) -\u003e full gates on the complete plan -\u003e harden pass at R2/R3 -\u003e finalize the PR -\u003e ARB-review (awaited; tier floor and rounds by tier). A GAP:/DECISION: halts the slice only. Plan changes go back to ARB-epic, never rewritten here.",
+  "author": "",
+  "defaultErrorBehavior": {},
+  "inputs": [
+    {
+      "name": "repo_url",
+      "type": "string",
+      "description": "clone URL",
+      "default": "https://github.com/dbinky/arbitron.git",
+      "required": true
+    },
+    {
+      "name": "target",
+      "type": "string",
+      "description": "the branch the slice PRs into: main or the epic branch",
+      "default": "main",
+      "required": true
+    },
+    {
+      "name": "slug",
+      "type": "string",
+      "description": "slice label; the branch is arb/\u003cslug\u003e",
+      "required": true
+    },
+    {
+      "name": "plan_path",
+      "type": "string",
+      "description": "the slice plan, relative to the repository root: committed on the target by ARB-epic and listed in its own scope_paths",
+      "required": true
+    },
+    {
+      "name": "plans_dir_path",
+      "type": "string",
+      "description": "directory (relative) holding the epic's other slice plans, for depends_on",
+      "default": "docs/plans",
+      "required": false
+    },
+    {
+      "name": "branch_families",
+      "type": "string",
+      "description": "families besides DeepSeek with commits already on arb/\u003cslug\u003e, from the books: none or claude (anything else stops the run)",
+      "required": true
+    },
+    {
+      "name": "pr_title",
+      "type": "string",
+      "description": "PR title",
+      "required": true
+    },
+    {
+      "name": "pr_body",
+      "type": "string",
+      "description": "PR body",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "gomodcache",
+      "type": "string",
+      "description": "host Go module cache (read-only in gate containers)",
+      "required": true
+    },
+    {
+      "name": "npmcache",
+      "type": "string",
+      "description": "host npm cache (read-only in gate containers)",
+      "required": true
+    },
+    {
+      "name": "max_passes",
+      "type": "number",
+      "description": "doer passes before the run stops",
+      "default": 24,
+      "required": false
+    }
+  ],
+  "gitVariable": "init.branch",
+  "nodes": [
+    {
+      "id": "init",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/init.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 600
+      },
+      "label": "Create or resume the branch arb/\u003cslug\u003e",
+      "description": "",
+      "errorBehavior": {},
+      "entrypoint": true,
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "setup",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "plan_file",
+            "operation": "set",
+            "value": "{{init.work_dir}}/{{plan_path}}"
+          },
+          {
+            "variable": "plans_dir",
+            "operation": "set",
+            "value": "{{init.work_dir}}/{{plans_dir_path}}"
+          },
+          {
+            "variable": "passes",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "task_key",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "task_index",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "task_title",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "task_instruction",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "last_rescue_task",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "no"
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "phase",
+            "operation": "set",
+            "value": "implement"
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "accepted_sha",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "running"
+          },
+          {
+            "variable": "g_mode",
+            "operation": "set",
+            "value": "none"
+          },
+          {
+            "variable": "g_mode_next",
+            "operation": "set",
+            "value": "none"
+          },
+          {
+            "variable": "g_head",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "g_failed",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "g_new",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "g_evidence",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Plan paths and counters",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 320,
+        "y": 0
+      }
+    },
+    {
+      "id": "fam-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "none",
+            "output": "ok"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "claude",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "branch_families is none or claude?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 640,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-bad-families",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "bad_input"
+          },
+          {
+            "variable": "bad_input",
+            "operation": "set",
+            "value": "branch_families={{branch_families}}"
+          }
+        ]
+      },
+      "label": "Outcome: branch_families must be none or claude (from the books)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 960,
+        "y": 0
+      }
+    },
+    {
+      "id": "slice",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/slice-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Check the slice plan (slice-check)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 960,
+        "y": 140
+      }
+    },
+    {
+      "id": "plan-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          },
+          {
+            "field": "slice.verdict",
+            "operator": "eq",
+            "value": "halt",
+            "output": "halt"
+          }
+        ],
+        "defaultOutput": "reject"
+      },
+      "label": "Plan verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-rejected",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_rejected"
+          },
+          {
+            "variable": "plan_violations",
+            "operation": "set",
+            "value": "{{slice.violations}}"
+          }
+        ]
+      },
+      "label": "Outcome: the plan fails slice-check (back to ARB-epic)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-plan-halt",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_halted"
+          },
+          {
+            "variable": "halts",
+            "operation": "set",
+            "value": "{{slice.halts}}"
+          }
+        ]
+      },
+      "label": "Outcome: the plan holds a GAP: or DECISION: line (a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 140
+      }
+    },
+    {
+      "id": "set-tier",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "tier",
+            "operation": "set",
+            "value": "{{slice.tier}}"
+          }
+        ]
+      },
+      "label": "The slice tier is the floor of every gate run",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1920,
+        "y": 0
+      }
+    },
+    {
+      "id": "tier-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.tier",
+            "operator": "eq",
+            "value": "R1",
+            "output": "ok"
+          },
+          {
+            "field": "slice.tier",
+            "operator": "eq",
+            "value": "R2",
+            "output": "ok"
+          },
+          {
+            "field": "slice.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Slice tier recognised?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 280
+      }
+    },
+    {
+      "id": "critic",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "plan-critic.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 2700
+      },
+      "label": "Plan critic (GPT)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2880,
+        "y": 0
+      }
+    },
+    {
+      "id": "read-critic",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "critic",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the critic's verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3200,
+        "y": 0
+      }
+    },
+    {
+      "id": "critic-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-critic.verdict",
+            "operator": "eq",
+            "value": "approve",
+            "output": "approve"
+          },
+          {
+            "field": "read-critic.verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "invalid"
+      },
+      "label": "Critic verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-plan-changes",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_changes"
+          },
+          {
+            "variable": "critic_must_fix",
+            "operation": "set",
+            "value": "{{read-critic.must_fix}}"
+          }
+        ]
+      },
+      "label": "Outcome: the critic wants plan changes (back to ARB-epic)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3840,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-critic-invalid",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "critic_invalid"
+          }
+        ]
+      },
+      "label": "Outcome: the plan critic gave no valid verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3840,
+        "y": 140
+      }
+    },
+    {
+      "id": "base",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--since",
+          "{{init.base_sha}}"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "The plan is the one committed on the target",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "end-base-mismatch"
+      },
+      "position": {
+        "x": 2240,
+        "y": 0
+      }
+    },
+    {
+      "id": "base-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "base.verdict",
+            "operator": "eq",
+            "value": "ok",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "edited"
+      },
+      "label": "Committed plan is the approved plan?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2560,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-base-edited",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_not_committed"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{base.detail}}"
+          }
+        ]
+      },
+      "label": "Outcome: the plan at HEAD differs from the approved one (commit the plan on the target)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2880,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-base-mismatch",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_not_on_target"
+          }
+        ]
+      },
+      "label": "Outcome: the plan is not the one committed on the target, or HEAD is not on the target's history",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2560,
+        "y": 140
+      }
+    },
+    {
+      "id": "accept-base",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "accepted_sha",
+            "operation": "set",
+            "value": "{{base.head_sha}}"
+          }
+        ]
+      },
+      "label": "First accepted commit",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3840,
+        "y": 280
+      }
+    },
+    {
+      "id": "progress",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Next task of the approved plan",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-contract",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "contract_error"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "task {{task_key}}, phase {{phase}}; see the trace for the last script node"
+          }
+        ]
+      },
+      "label": "Outcome: a script result the workflow does not recognise (scripts and workflow out of step?)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1920,
+        "y": 140
+      }
+    },
+    {
+      "id": "prog-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress.head_sha",
+            "operator": "neq",
+            "value": "{{accepted_sha}}",
+            "output": "drift"
+          },
+          {
+            "field": "progress.verdict",
+            "operator": "neq",
+            "value": "ok",
+            "output": "bad"
+          },
+          {
+            "field": "progress.complete",
+            "operator": "eq",
+            "value": true,
+            "output": "complete"
+          },
+          {
+            "field": "progress.complete",
+            "operator": "eq",
+            "value": false,
+            "output": "next"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Plan state",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-drift",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "head_drift"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "HEAD {{progress.head_sha}}, accepted {{accepted_sha}}"
+          }
+        ]
+      },
+      "label": "Outcome: HEAD moved off the accepted commit outside a pass",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 0
+      }
+    },
+    {
+      "id": "pre-task",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "phase",
+            "operation": "set",
+            "value": "implement"
+          },
+          {
+            "variable": "task_key",
+            "operation": "set",
+            "value": "task-{{progress.next_task.index}}"
+          },
+          {
+            "variable": "task_index",
+            "operation": "set",
+            "value": "{{progress.next_task.index}}"
+          },
+          {
+            "variable": "task_title",
+            "operation": "set",
+            "value": "{{progress.next_task.title}}"
+          },
+          {
+            "variable": "task_instruction",
+            "operation": "set",
+            "value": "Implement {{task_title}} of the approved plan: its unchecked steps, in order, and nothing of any other task. Tick each step's box ([ ] to [x]) in the plan file as you finish it, in the same commit as its work."
+          },
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          }
+        ]
+      },
+      "label": "Next task (pass counted)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 140
+      }
+    },
+    {
+      "id": "cap",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "lte",
+            "value": "{{max_passes}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "exhausted"
+      },
+      "label": "Passes left?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-pass-cap",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "pass_cap"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}}: {{feedback}}"
+          },
+          {
+            "variable": "last_gates",
+            "operation": "set",
+            "value": "{{g_mode}} at {{g_head}}: failed {{g_failed}}; new failures {{g_new}}; evidence {{g_evidence}}"
+          }
+        ]
+      },
+      "label": "Outcome: doer passes exhausted",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 0
+      }
+    },
+    {
+      "id": "pick-doer",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "last_rescue_task",
+            "operator": "eq",
+            "value": "{{task_key}}",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "default"
+      },
+      "label": "Default or rescue doer",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 140
+      }
+    },
+    {
+      "id": "pre-ds",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Doer: DeepSeek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 0
+      }
+    },
+    {
+      "id": "pre-cl",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "rescued",
+            "operation": "set",
+            "value": "yes"
+          }
+        ]
+      },
+      "label": "Doer: Claude rescue",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 140
+      }
+    },
+    {
+      "id": "doer",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "pass.md",
+        "model_profile": "ARB-LR-doer",
+        "timeoutSeconds": 3600
+      },
+      "label": "Doer pass (DeepSeek)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 0
+      }
+    },
+    {
+      "id": "doer-rescue",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "pass.md",
+        "model_profile": "ARB-rescue-sonnet",
+        "timeoutSeconds": 3600
+      },
+      "label": "Doer pass (rescue, Sonnet)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 140
+      }
+    },
+    {
+      "id": "halt-doer",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "doer"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Halt markers (doer)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 0
+      }
+    },
+    {
+      "id": "is-halt-doer",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-doer.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          },
+          {
+            "field": "halt-doer.halt",
+            "operator": "eq",
+            "value": false,
+            "output": "go"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Halted?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-halt-doer",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "halted"
+          },
+          {
+            "variable": "halt_gaps",
+            "operation": "set",
+            "value": "{{halt-doer.gaps}}"
+          },
+          {
+            "variable": "halt_decisions",
+            "operation": "set",
+            "value": "{{halt-doer.decisions}}"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}}"
+          }
+        ]
+      },
+      "label": "Outcome: a doer raised a GAP: or DECISION: (a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 0
+      }
+    },
+    {
+      "id": "halt-rescue",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "doer-rescue"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Halt markers (doer-rescue)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 140
+      }
+    },
+    {
+      "id": "is-halt-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-rescue.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          },
+          {
+            "field": "halt-rescue.halt",
+            "operator": "eq",
+            "value": false,
+            "output": "go"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Halted?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-halt-rescue",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "halted"
+          },
+          {
+            "variable": "halt_gaps",
+            "operation": "set",
+            "value": "{{halt-rescue.gaps}}"
+          },
+          {
+            "variable": "halt_decisions",
+            "operation": "set",
+            "value": "{{halt-rescue.decisions}}"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}}"
+          }
+        ]
+      },
+      "label": "Outcome: a doer raised a GAP: or DECISION: (a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 140
+      }
+    },
+    {
+      "id": "gate-mode",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "phase",
+            "operator": "eq",
+            "value": "implement",
+            "output": "part"
+          }
+        ],
+        "defaultOutput": "full"
+      },
+      "label": "Gate mode",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 280
+      }
+    },
+    {
+      "id": "gm-part",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "g_mode_next",
+            "operation": "set",
+            "value": "gates-part"
+          }
+        ]
+      },
+      "label": "Gate mode: part",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 0
+      }
+    },
+    {
+      "id": "gm-full",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "g_mode_next",
+            "operation": "set",
+            "value": "gates-full"
+          }
+        ]
+      },
+      "label": "Gate mode: full",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 140
+      }
+    },
+    {
+      "id": "gates-part",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--only",
+          "build,go-tests,race,dashboard,embedded-dist,scripts,format,layering,sqlc,secrets,tamper"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "Gates except wiring",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "gates-error"
+      },
+      "position": {
+        "x": 7680,
+        "y": 0
+      }
+    },
+    {
+      "id": "gates-full",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "All gates",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "gates-error"
+      },
+      "position": {
+        "x": 5440,
+        "y": 280
+      }
+    },
+    {
+      "id": "take-gates-part",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "g_verdict",
+            "operation": "set",
+            "value": "{{gates-part.verdict}}"
+          },
+          {
+            "variable": "g_judge",
+            "operation": "set",
+            "value": "{{gates-part.judge_required}}"
+          },
+          {
+            "variable": "g_failed",
+            "operation": "set",
+            "value": "{{gates-part.failed}}"
+          },
+          {
+            "variable": "g_new",
+            "operation": "set",
+            "value": "{{gates-part.new_failures}}"
+          },
+          {
+            "variable": "g_head",
+            "operation": "set",
+            "value": "{{gates-part.head_sha}}"
+          },
+          {
+            "variable": "g_evidence",
+            "operation": "set",
+            "value": "{{gates-part.evidence_dir}}"
+          },
+          {
+            "variable": "g_mode",
+            "operation": "set",
+            "value": "gates-part"
+          }
+        ]
+      },
+      "label": "Gate result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 0
+      }
+    },
+    {
+      "id": "take-gates-full",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "g_verdict",
+            "operation": "set",
+            "value": "{{gates-full.verdict}}"
+          },
+          {
+            "variable": "g_judge",
+            "operation": "set",
+            "value": "{{gates-full.judge_required}}"
+          },
+          {
+            "variable": "g_failed",
+            "operation": "set",
+            "value": "{{gates-full.failed}}"
+          },
+          {
+            "variable": "g_new",
+            "operation": "set",
+            "value": "{{gates-full.new_failures}}"
+          },
+          {
+            "variable": "g_head",
+            "operation": "set",
+            "value": "{{gates-full.head_sha}}"
+          },
+          {
+            "variable": "g_evidence",
+            "operation": "set",
+            "value": "{{gates-full.evidence_dir}}"
+          },
+          {
+            "variable": "g_mode",
+            "operation": "set",
+            "value": "gates-full"
+          }
+        ]
+      },
+      "label": "Gate result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 280
+      }
+    },
+    {
+      "id": "gates-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "g_verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          },
+          {
+            "field": "g_verdict",
+            "operator": "eq",
+            "value": "partial",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "fail"
+      },
+      "label": "Gates",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 280
+      }
+    },
+    {
+      "id": "fb-fail",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The last pass failed its gates ({{g_mode}}). Failed: {{g_failed}}. New failing tests: {{g_new}}. Logs: {{g_evidence}}/logs/"
+          }
+        ]
+      },
+      "label": "Feedback: gate failures",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 280
+      }
+    },
+    {
+      "id": "gates-error",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The gates refused or failed to judge your last pass (exit status, not a test failure): commonly uncommitted changes or a branch that no longer descends from its base. Commit everything and only add commits on top of the branch."
+          },
+          {
+            "variable": "g_mode",
+            "operation": "set",
+            "value": "{{g_mode_next}}"
+          },
+          {
+            "variable": "g_verdict",
+            "operation": "set",
+            "value": "error"
+          },
+          {
+            "variable": "g_judge",
+            "operation": "set",
+            "value": false
+          },
+          {
+            "variable": "g_failed",
+            "operation": "set",
+            "value": "(gates errored: see the trace of {{g_mode_next}})"
+          },
+          {
+            "variable": "g_new",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "g_head",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "g_evidence",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Feedback: the gates could not run on the pass",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 420
+      }
+    },
+    {
+      "id": "plancheck-error",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The plan check could not read your last pass: the plan file was removed or turned into something else, a changed path holds a control character, or the branch history was rewritten. Keep the plan file, use plain path names, and only add commits."
+          }
+        ]
+      },
+      "label": "Feedback: the plan check could not read the pass",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 140
+      }
+    },
+    {
+      "id": "head-unbound",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "HEAD moved between the gates and the checks that follow them. Nothing may commit while the gates run; leave no process running when your pass ends."
+          }
+        ]
+      },
+      "label": "Feedback: HEAD moved after the gates",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 140
+      }
+    },
+    {
+      "id": "mark-fail",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "{{g_failed}} {{g_new}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: fail",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 280
+      }
+    },
+    {
+      "id": "take-mark-fail",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-fail.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-fail.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 420
+      }
+    },
+    {
+      "id": "mark-gerr",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "gates_error {{phase}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: gerr",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 420
+      }
+    },
+    {
+      "id": "take-mark-gerr",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-gerr.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-gerr.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 420
+      }
+    },
+    {
+      "id": "mark-perr",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "plan_check_error {{phase}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: perr",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 280
+      }
+    },
+    {
+      "id": "take-mark-perr",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-perr.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-perr.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 140
+      }
+    },
+    {
+      "id": "mark-unbound",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "head_unbound {{phase}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: unbound",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 280
+      }
+    },
+    {
+      "id": "take-mark-unbound",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-unbound.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-unbound.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 0
+      }
+    },
+    {
+      "id": "mark-void",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "void",
+          "--failure",
+          "{{void_sig}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: void",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8640,
+        "y": 0
+      }
+    },
+    {
+      "id": "take-mark-void",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-void.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-void.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 0
+      }
+    },
+    {
+      "id": "mark-edited",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "plan_edited"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: edited",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 140
+      }
+    },
+    {
+      "id": "take-mark-edited",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-edited.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-edited.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8640,
+        "y": 140
+      }
+    },
+    {
+      "id": "mark-touched",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "plan_touched"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: touched",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 420
+      }
+    },
+    {
+      "id": "take-mark-touched",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-touched.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-touched.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 280
+      }
+    },
+    {
+      "id": "mark-stuck",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "no_step_ticked"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: stuck",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 560
+      }
+    },
+    {
+      "id": "take-mark-stuck",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-stuck.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-stuck.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 420
+      }
+    },
+    {
+      "id": "mark-noop",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "ticks_without_work"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: noop",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 700
+      }
+    },
+    {
+      "id": "take-mark-noop",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "m_action",
+            "operation": "set",
+            "value": "{{mark-noop.action}}"
+          },
+          {
+            "variable": "m_doer",
+            "operation": "set",
+            "value": "{{mark-noop.doer}}"
+          }
+        ]
+      },
+      "label": "Mark result",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 560
+      }
+    },
+    {
+      "id": "after-strike",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "m_action",
+            "operator": "eq",
+            "value": "stop",
+            "output": "stop"
+          },
+          {
+            "field": "m_action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          },
+          {
+            "field": "m_action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Escalation",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 420
+      }
+    },
+    {
+      "id": "end-stopped",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "stopped"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}}: {{feedback}}"
+          },
+          {
+            "variable": "last_gates",
+            "operation": "set",
+            "value": "{{g_mode}} at {{g_head}}: failed {{g_failed}}; new failures {{g_new}}; evidence {{g_evidence}}"
+          }
+        ]
+      },
+      "label": "Outcome: the same failure recurred after the rescue doer's fix (a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 560
+      }
+    },
+    {
+      "id": "set-rescue",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "last_rescue_task",
+            "operation": "set",
+            "value": "{{task_key}}"
+          }
+        ]
+      },
+      "label": "Task on the rescue doer",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 700
+      }
+    },
+    {
+      "id": "pre-retry",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          }
+        ]
+      },
+      "label": "Retry the same task (pass counted)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 840
+      }
+    },
+    {
+      "id": "judge-needed",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "g_judge",
+            "operator": "eq",
+            "value": true,
+            "output": "judge"
+          },
+          {
+            "field": "g_judge",
+            "operator": "eq",
+            "value": false,
+            "output": "clear"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Tamper judge needed?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 560
+      }
+    },
+    {
+      "id": "tamper-judge",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "tamper-judge.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 1800
+      },
+      "label": "Tamper judge (GPT)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 560
+      }
+    },
+    {
+      "id": "read-tamper",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "tamper-judge",
+          "--kind",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 980
+      }
+    },
+    {
+      "id": "tamper-valid",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "read-tamper.verdict",
+            "operator": "eq",
+            "value": "ruled",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "invalid"
+      },
+      "label": "Rulings readable?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 280
+      }
+    },
+    {
+      "id": "end-tamper-invalid",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "tamper_judge_invalid"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}} at {{g_head}}"
+          }
+        ]
+      },
+      "label": "Outcome: the tamper judge gave no valid ruling",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 420
+      }
+    },
+    {
+      "id": "record-judge",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--record-judge",
+          "--judge-key",
+          "read-tamper",
+          "--doer-family",
+          "{{doer_family}}",
+          "--judge-family",
+          "gpt"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Record the tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 560
+      }
+    },
+    {
+      "id": "judge-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "record-judge.sha",
+            "operator": "neq",
+            "value": "{{g_head}}",
+            "output": "unbound"
+          },
+          {
+            "field": "record-judge.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          },
+          {
+            "field": "record-judge.void_reason",
+            "operator": "eq",
+            "value": "rejected",
+            "output": "void"
+          },
+          {
+            "field": "record-judge.void_reason",
+            "operator": "eq",
+            "value": "force_void",
+            "output": "void"
+          }
+        ],
+        "defaultOutput": "judge"
+      },
+      "label": "Tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 840
+      }
+    },
+    {
+      "id": "end-judge-fault",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "tamper_judge_invalid"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "{{task_key}} at {{g_head}}: {{record-judge.void_reason}}; evidence {{g_evidence}}"
+          }
+        ]
+      },
+      "label": "Outcome: the tamper judge's rulings were incomplete or from the doer's family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 700
+      }
+    },
+    {
+      "id": "fb-void",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The tamper judge ruled a change in the last pass illegitimate; undo it or do the work another way. Findings: {{g_evidence}}/tamper/findings.json. Rulings: {{read-tamper.rulings}}"
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": "tamper {{read-tamper.rulings}}"
+          }
+        ]
+      },
+      "label": "Feedback: tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 840
+      }
+    },
+    {
+      "id": "phase-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "phase",
+            "operator": "eq",
+            "value": "implement",
+            "output": "implement"
+          }
+        ],
+        "defaultOutput": "keep"
+      },
+      "label": "Which phase?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 700
+      }
+    },
+    {
+      "id": "progress2",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--since",
+          "{{accepted_sha}}",
+          "--task",
+          "{{task_index}}"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Plan transitions of the pass",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "plancheck-error"
+      },
+      "position": {
+        "x": 7040,
+        "y": 1120
+      }
+    },
+    {
+      "id": "keep",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--since",
+          "{{accepted_sha}}"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Plan unchanged by the pass?",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "plancheck-error"
+      },
+      "position": {
+        "x": 7040,
+        "y": 1260
+      }
+    },
+    {
+      "id": "fb-edited",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "Your pass edited the plan file beyond the boxes of its steps. Restore it exactly; only step boxes may change. {{plan_detail}}"
+          }
+        ]
+      },
+      "label": "Feedback: the plan was edited",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 980
+      }
+    },
+    {
+      "id": "ed-p2",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "plan_detail",
+            "operation": "set",
+            "value": "{{progress2.detail}}"
+          }
+        ]
+      },
+      "label": "Edit detail",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 700
+      }
+    },
+    {
+      "id": "ed-keep",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "plan_detail",
+            "operation": "set",
+            "value": "{{keep.detail}}"
+          }
+        ]
+      },
+      "label": "Edit detail",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 840
+      }
+    },
+    {
+      "id": "fb-touched",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "Your pass changed step boxes it may not change: ticked steps of another task, ticked a later step before an earlier open one, reopened a done step, or (after the plan was complete) changed any byte of the plan. Restore them; tick only the current task's steps, in order."
+          }
+        ]
+      },
+      "label": "Feedback: steps changed out of turn",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 980
+      }
+    },
+    {
+      "id": "fb-noop",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "Your last pass ticked steps of {{task_title}} but changed no file besides the plan. Ticking a box is not doing the step: do its work, with its test, and tick it in the same commit."
+          }
+        ]
+      },
+      "label": "Feedback: boxes ticked without work",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 1120
+      }
+    },
+    {
+      "id": "fb-stuck",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "Your last pass passed its gates but ticked no step of {{task_title}}. Do the next unchecked step of that task and tick its box in the same commit."
+          }
+        ]
+      },
+      "label": "Feedback: nothing ticked",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 1260
+      }
+    },
+    {
+      "id": "p2-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.verdict",
+            "operator": "eq",
+            "value": "edited",
+            "output": "edited"
+          },
+          {
+            "field": "progress2.head_sha",
+            "operator": "neq",
+            "value": "{{g_head}}",
+            "output": "unbound"
+          },
+          {
+            "field": "progress2.delta.reopened",
+            "operator": "gt",
+            "value": 0,
+            "output": "touched"
+          },
+          {
+            "field": "progress2.delta.newly_done_elsewhere",
+            "operator": "gt",
+            "value": 0,
+            "output": "touched"
+          },
+          {
+            "field": "progress2.delta.in_order",
+            "operator": "eq",
+            "value": false,
+            "output": "touched"
+          },
+          {
+            "field": "progress2.delta.box_edits_outside_task",
+            "operator": "gt",
+            "value": 0,
+            "output": "touched"
+          },
+          {
+            "field": "progress2.delta.newly_done_in_task",
+            "operator": "eq",
+            "value": 0,
+            "output": "stuck"
+          },
+          {
+            "field": "progress2.delta.other_files_changed",
+            "operator": "eq",
+            "value": 0,
+            "output": "noop"
+          }
+        ],
+        "defaultOutput": "moved"
+      },
+      "label": "Did the pass move its own task only?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 420
+      }
+    },
+    {
+      "id": "p2-strict1",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.verdict",
+            "operator": "eq",
+            "value": "ok",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: plan check verdict ok",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 1400
+      }
+    },
+    {
+      "id": "p2-strict2",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.head_sha",
+            "operator": "eq",
+            "value": "{{g_head}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: checked the gated commit",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 1120
+      }
+    },
+    {
+      "id": "p2-strict3",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.newly_done_in_task",
+            "operator": "gt",
+            "value": 0,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: steps of the task newly done",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 980
+      }
+    },
+    {
+      "id": "p2-strict4",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.in_order",
+            "operator": "eq",
+            "value": true,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: in order",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8640,
+        "y": 280
+      }
+    },
+    {
+      "id": "p2-strict5",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.reopened",
+            "operator": "eq",
+            "value": 0,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: nothing reopened",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 140
+      }
+    },
+    {
+      "id": "p2-strict6",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.newly_done_elsewhere",
+            "operator": "eq",
+            "value": 0,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: nothing ticked elsewhere",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9280,
+        "y": 0
+      }
+    },
+    {
+      "id": "p2-strict7",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.box_edits_outside_task",
+            "operator": "eq",
+            "value": 0,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: no box edits outside the task",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9600,
+        "y": 0
+      }
+    },
+    {
+      "id": "p2-strict8",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.delta.other_files_changed",
+            "operator": "gt",
+            "value": 0,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: work beside the ticks",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9920,
+        "y": 0
+      }
+    },
+    {
+      "id": "p2-complete",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.complete",
+            "operator": "eq",
+            "value": true,
+            "output": "ok"
+          },
+          {
+            "field": "progress2.complete",
+            "operator": "eq",
+            "value": false,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Accept needs: a completion flag",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10240,
+        "y": 0
+      }
+    },
+    {
+      "id": "keep-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "keep.verdict",
+            "operator": "eq",
+            "value": "edited",
+            "output": "edited"
+          },
+          {
+            "field": "keep.verdict",
+            "operator": "neq",
+            "value": "ok",
+            "output": "bad"
+          },
+          {
+            "field": "keep.head_sha",
+            "operator": "neq",
+            "value": "{{g_head}}",
+            "output": "unbound"
+          },
+          {
+            "field": "keep.delta.plan_blob_changed",
+            "operator": "eq",
+            "value": true,
+            "output": "touched"
+          },
+          {
+            "field": "keep.delta.plan_blob_changed",
+            "operator": "eq",
+            "value": false,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Plan untouched?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 560
+      }
+    },
+    {
+      "id": "accept",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "accepted_sha",
+            "operation": "set",
+            "value": "{{progress2.head_sha}}"
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Pass accepted",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10560,
+        "y": 0
+      }
+    },
+    {
+      "id": "task-finished",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "progress2.complete",
+            "operator": "eq",
+            "value": true,
+            "output": "done"
+          },
+          {
+            "field": "progress2.complete",
+            "operator": "neq",
+            "value": false,
+            "output": "bad"
+          },
+          {
+            "field": "progress2.next_task.index",
+            "operator": "eq",
+            "value": "{{task_index}}",
+            "output": "more"
+          },
+          {
+            "field": "progress2.next_task.index",
+            "operator": "gt",
+            "value": "{{task_index}}",
+            "output": "done"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Task finished?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10880,
+        "y": 0
+      }
+    },
+    {
+      "id": "mark-progress",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "progress"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Pass accepted, task continues",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11200,
+        "y": 0
+      }
+    },
+    {
+      "id": "mark-done",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "{{task_key}}",
+          "--outcome",
+          "done"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Pass accepted, task done",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11200,
+        "y": 140
+      }
+    },
+    {
+      "id": "enter-final",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "phase",
+            "operation": "set",
+            "value": "final"
+          },
+          {
+            "variable": "task_key",
+            "operation": "set",
+            "value": "final"
+          },
+          {
+            "variable": "task_index",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "task_title",
+            "operation": "set",
+            "value": "the full gates on the finished slice"
+          },
+          {
+            "variable": "task_instruction",
+            "operation": "set",
+            "value": "Every step of the plan is ticked, but the full gates fail on the finished slice (see the feedback). Fix the code so they pass: usually the root test, which must pass through the real entry point. Do not change the plan file."
+          }
+        ]
+      },
+      "label": "Final check of the complete plan",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 280
+      }
+    },
+    {
+      "id": "accept-keep",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "accepted_sha",
+            "operation": "set",
+            "value": "{{keep.head_sha}}"
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Pass accepted (plan unchanged)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 1540
+      }
+    },
+    {
+      "id": "keep-phase",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "phase",
+            "operator": "eq",
+            "value": "harden",
+            "output": "harden"
+          }
+        ],
+        "defaultOutput": "final"
+      },
+      "label": "Final or harden?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 1260
+      }
+    },
+    {
+      "id": "mark-final",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "final",
+          "--outcome",
+          "done"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Full gates pass",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 1120
+      }
+    },
+    {
+      "id": "tier-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R1",
+            "output": "r1"
+          },
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R2",
+            "output": "harden"
+          },
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "harden"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Harden at R2/R3",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8640,
+        "y": 420
+      }
+    },
+    {
+      "id": "enter-harden",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "phase",
+            "operation": "set",
+            "value": "harden"
+          },
+          {
+            "variable": "task_key",
+            "operation": "set",
+            "value": "harden"
+          },
+          {
+            "variable": "task_index",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "task_title",
+            "operation": "set",
+            "value": "the harden pass"
+          },
+          {
+            "variable": "task_instruction",
+            "operation": "set",
+            "value": "Harden the slice's tests. The plan is complete and its full gates pass. Read the diff from {{init.base_sha}} and add tests for the unhappy paths of the behaviour this slice added: bad input, a failing dependency, edges and limits. Change production code only if a new test exposes a real defect, in the smallest way. Do not change the plan file."
+          },
+          {
+            "variable": "passes",
+            "operation": "increment",
+            "value": 1
+          }
+        ]
+      },
+      "label": "Harden pass (counted)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 280
+      }
+    },
+    {
+      "id": "mark-harden",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "harden",
+          "--outcome",
+          "done"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Harden pass accepted",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 1260
+      }
+    },
+    {
+      "id": "rounds",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          },
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R2",
+            "output": "r2"
+          },
+          {
+            "field": "tier",
+            "operator": "eq",
+            "value": "R1",
+            "output": "r1"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Review rounds by tier",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8640,
+        "y": 560
+      }
+    },
+    {
+      "id": "rounds-r3",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_rounds",
+            "operation": "set",
+            "value": 4
+          }
+        ]
+      },
+      "label": "4 review rounds (3 fixer cycles)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 420
+      }
+    },
+    {
+      "id": "rounds-r2",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_rounds",
+            "operation": "set",
+            "value": 3
+          }
+        ]
+      },
+      "label": "3 review rounds (2 fixer cycles)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 560
+      }
+    },
+    {
+      "id": "rounds-r1",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_rounds",
+            "operation": "set",
+            "value": 2
+          }
+        ]
+      },
+      "label": "2 review rounds (1 fixer cycles)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8960,
+        "y": 700
+      }
+    },
+    {
+      "id": "families",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "rescued",
+            "operator": "eq",
+            "value": "yes",
+            "output": "claude"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "claude",
+            "output": "claude"
+          }
+        ],
+        "defaultOutput": "none"
+      },
+      "label": "Families on the branch besides DeepSeek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9280,
+        "y": 140
+      }
+    },
+    {
+      "id": "fam-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_families",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Branch families: claude",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9600,
+        "y": 140
+      }
+    },
+    {
+      "id": "fam-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "review_families",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Branch families: none",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9600,
+        "y": 280
+      }
+    },
+    {
+      "id": "pre-final",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "HEAD before the push",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 9920,
+        "y": 140
+      }
+    },
+    {
+      "id": "pre-final-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "pre-final.verdict",
+            "operator": "neq",
+            "value": "ok",
+            "output": "bad"
+          },
+          {
+            "field": "pre-final.complete",
+            "operator": "neq",
+            "value": true,
+            "output": "bad"
+          },
+          {
+            "field": "pre-final.head_sha",
+            "operator": "eq",
+            "value": "{{accepted_sha}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "drift"
+      },
+      "label": "HEAD is the accepted commit?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10240,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-final-drift",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "head_drift"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "HEAD {{pre-final.head_sha}}, accepted {{accepted_sha}}"
+          }
+        ]
+      },
+      "label": "Outcome: HEAD moved off the accepted commit before the push",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10560,
+        "y": 140
+      }
+    },
+    {
+      "id": "finalize",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/finalize-pr.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 600
+      },
+      "label": "Push and open the PR",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10560,
+        "y": 280
+      }
+    },
+    {
+      "id": "review",
+      "type": "spawn_workflow",
+      "config": {
+        "childWorkflow": "ARB-review",
+        "inputs": {
+          "author_family": "deepseek",
+          "branch_families": "{{review_families}}",
+          "expected_head": "{{finalize.head_sha}}",
+          "gomodcache": "{{gomodcache}}",
+          "max_rounds": "{{review_rounds}}",
+          "npmcache": "{{npmcache}}",
+          "plan_file": "{{plan_file}}",
+          "plan_path": "{{plan_path}}",
+          "plans_dir_path": "{{plans_dir_path}}",
+          "pr_body": "{{pr_body}}",
+          "pr_title": "{{pr_title}}",
+          "repo_url": "{{repo_url}}",
+          "slug": "{{slug}}",
+          "target": "{{target}}",
+          "tier": "{{tier}}"
+        },
+        "spawnMode": "wait_for_child"
+      },
+      "label": "ARB-review",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 10880,
+        "y": 140
+      }
+    },
+    {
+      "id": "review-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "review.childOutput.outcome",
+            "operator": "eq",
+            "value": "approved",
+            "output": "approved"
+          }
+        ],
+        "defaultOutput": "other"
+      },
+      "label": "Review outcome",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11200,
+        "y": 280
+      }
+    },
+    {
+      "id": "end-approved",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "approved"
+          },
+          {
+            "variable": "pr_url",
+            "operation": "set",
+            "value": "{{finalize.pr_url}}"
+          },
+          {
+            "variable": "child_instance",
+            "operation": "set",
+            "value": "{{review.childInstanceId}}"
+          },
+          {
+            "variable": "child_state",
+            "operation": "set",
+            "value": "{{review.childState}}"
+          },
+          {
+            "variable": "child_output",
+            "operation": "set",
+            "value": "{{review.childOutput}}"
+          }
+        ]
+      },
+      "label": "Outcome: PR approved by ARB-review",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11520,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-review-other",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "review_{{review.childOutput.outcome}}"
+          },
+          {
+            "variable": "pr_url",
+            "operation": "set",
+            "value": "{{finalize.pr_url}}"
+          },
+          {
+            "variable": "child_instance",
+            "operation": "set",
+            "value": "{{review.childInstanceId}}"
+          },
+          {
+            "variable": "child_state",
+            "operation": "set",
+            "value": "{{review.childState}}"
+          },
+          {
+            "variable": "child_output",
+            "operation": "set",
+            "value": "{{review.childOutput}}"
+          }
+        ]
+      },
+      "label": "Outcome: ARB-review ended without approval",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11520,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-review-failed",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "review_failed"
+          },
+          {
+            "variable": "pr_url",
+            "operation": "set",
+            "value": "{{finalize.pr_url}}"
+          },
+          {
+            "variable": "child_instance",
+            "operation": "set",
+            "value": "{{review.childInstanceId}}"
+          },
+          {
+            "variable": "child_state",
+            "operation": "set",
+            "value": "{{review.childState}}"
+          },
+          {
+            "variable": "child_output",
+            "operation": "set",
+            "value": "{{review.childOutput}}"
+          }
+        ]
+      },
+      "label": "Outcome: ARB-review failed",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 11200,
+        "y": 420
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "init",
+      "target": "setup"
+    },
+    {
+      "source": "setup",
+      "target": "fam-ok"
+    },
+    {
+      "source": "fam-ok",
+      "target": "slice",
+      "output": "ok"
+    },
+    {
+      "source": "fam-ok",
+      "target": "end-bad-families",
+      "output": "bad"
+    },
+    {
+      "source": "tier-ok",
+      "target": "set-tier",
+      "output": "ok"
+    },
+    {
+      "source": "tier-ok",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "slice",
+      "target": "plan-ok"
+    },
+    {
+      "source": "plan-ok",
+      "target": "tier-ok",
+      "output": "pass"
+    },
+    {
+      "source": "plan-ok",
+      "target": "end-plan-halt",
+      "output": "halt"
+    },
+    {
+      "source": "plan-ok",
+      "target": "end-rejected",
+      "output": "reject"
+    },
+    {
+      "source": "set-tier",
+      "target": "base"
+    },
+    {
+      "source": "critic",
+      "target": "read-critic"
+    },
+    {
+      "source": "read-critic",
+      "target": "critic-ok"
+    },
+    {
+      "source": "critic-ok",
+      "target": "accept-base",
+      "output": "approve"
+    },
+    {
+      "source": "critic-ok",
+      "target": "end-plan-changes",
+      "output": "changes"
+    },
+    {
+      "source": "critic-ok",
+      "target": "end-critic-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "base",
+      "target": "base-ok"
+    },
+    {
+      "source": "base-ok",
+      "target": "critic",
+      "output": "ok"
+    },
+    {
+      "source": "base-ok",
+      "target": "end-base-edited",
+      "output": "edited"
+    },
+    {
+      "source": "accept-base",
+      "target": "progress"
+    },
+    {
+      "source": "progress",
+      "target": "prog-route"
+    },
+    {
+      "source": "prog-route",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "prog-route",
+      "target": "end-drift",
+      "output": "drift"
+    },
+    {
+      "source": "prog-route",
+      "target": "pre-task",
+      "output": "next"
+    },
+    {
+      "source": "prog-route",
+      "target": "enter-final",
+      "output": "complete"
+    },
+    {
+      "source": "pre-task",
+      "target": "cap"
+    },
+    {
+      "source": "cap",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap",
+      "target": "pick-doer",
+      "output": "ok"
+    },
+    {
+      "source": "doer",
+      "target": "halt-doer"
+    },
+    {
+      "source": "halt-doer",
+      "target": "is-halt-doer"
+    },
+    {
+      "source": "is-halt-doer",
+      "target": "end-halt-doer",
+      "output": "halt"
+    },
+    {
+      "source": "is-halt-doer",
+      "target": "gate-mode",
+      "output": "go"
+    },
+    {
+      "source": "is-halt-doer",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "doer-rescue",
+      "target": "halt-rescue"
+    },
+    {
+      "source": "halt-rescue",
+      "target": "is-halt-rescue"
+    },
+    {
+      "source": "is-halt-rescue",
+      "target": "end-halt-rescue",
+      "output": "halt"
+    },
+    {
+      "source": "is-halt-rescue",
+      "target": "gate-mode",
+      "output": "go"
+    },
+    {
+      "source": "is-halt-rescue",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "pick-doer",
+      "target": "pre-ds",
+      "output": "default"
+    },
+    {
+      "source": "pick-doer",
+      "target": "pre-cl",
+      "output": "rescue"
+    },
+    {
+      "source": "pre-ds",
+      "target": "doer"
+    },
+    {
+      "source": "pre-cl",
+      "target": "doer-rescue"
+    },
+    {
+      "source": "gates-part",
+      "target": "take-gates-part"
+    },
+    {
+      "source": "take-gates-part",
+      "target": "gates-ok"
+    },
+    {
+      "source": "gates-full",
+      "target": "take-gates-full"
+    },
+    {
+      "source": "take-gates-full",
+      "target": "gates-ok"
+    },
+    {
+      "source": "gate-mode",
+      "target": "gm-part",
+      "output": "part"
+    },
+    {
+      "source": "gate-mode",
+      "target": "gm-full",
+      "output": "full"
+    },
+    {
+      "source": "gm-part",
+      "target": "gates-part"
+    },
+    {
+      "source": "gm-full",
+      "target": "gates-full"
+    },
+    {
+      "source": "gates-ok",
+      "target": "fb-fail",
+      "output": "fail"
+    },
+    {
+      "source": "fb-fail",
+      "target": "mark-fail"
+    },
+    {
+      "source": "mark-fail",
+      "target": "take-mark-fail"
+    },
+    {
+      "source": "take-mark-fail",
+      "target": "after-strike"
+    },
+    {
+      "source": "gates-error",
+      "target": "mark-gerr"
+    },
+    {
+      "source": "mark-gerr",
+      "target": "take-mark-gerr"
+    },
+    {
+      "source": "take-mark-gerr",
+      "target": "after-strike"
+    },
+    {
+      "source": "plancheck-error",
+      "target": "mark-perr"
+    },
+    {
+      "source": "mark-perr",
+      "target": "take-mark-perr"
+    },
+    {
+      "source": "take-mark-perr",
+      "target": "after-strike"
+    },
+    {
+      "source": "head-unbound",
+      "target": "mark-unbound"
+    },
+    {
+      "source": "mark-unbound",
+      "target": "take-mark-unbound"
+    },
+    {
+      "source": "take-mark-unbound",
+      "target": "after-strike"
+    },
+    {
+      "source": "fb-void",
+      "target": "mark-void"
+    },
+    {
+      "source": "mark-void",
+      "target": "take-mark-void"
+    },
+    {
+      "source": "take-mark-void",
+      "target": "after-strike"
+    },
+    {
+      "source": "fb-edited",
+      "target": "mark-edited"
+    },
+    {
+      "source": "mark-edited",
+      "target": "take-mark-edited"
+    },
+    {
+      "source": "take-mark-edited",
+      "target": "after-strike"
+    },
+    {
+      "source": "fb-touched",
+      "target": "mark-touched"
+    },
+    {
+      "source": "mark-touched",
+      "target": "take-mark-touched"
+    },
+    {
+      "source": "take-mark-touched",
+      "target": "after-strike"
+    },
+    {
+      "source": "fb-stuck",
+      "target": "mark-stuck"
+    },
+    {
+      "source": "mark-stuck",
+      "target": "take-mark-stuck"
+    },
+    {
+      "source": "take-mark-stuck",
+      "target": "after-strike"
+    },
+    {
+      "source": "fb-noop",
+      "target": "mark-noop"
+    },
+    {
+      "source": "mark-noop",
+      "target": "take-mark-noop"
+    },
+    {
+      "source": "take-mark-noop",
+      "target": "after-strike"
+    },
+    {
+      "source": "after-strike",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "after-strike",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "after-strike",
+      "target": "set-rescue",
+      "output": "rescue"
+    },
+    {
+      "source": "after-strike",
+      "target": "pre-retry",
+      "output": "retry"
+    },
+    {
+      "source": "set-rescue",
+      "target": "pre-retry"
+    },
+    {
+      "source": "pre-retry",
+      "target": "cap"
+    },
+    {
+      "source": "gates-ok",
+      "target": "judge-needed",
+      "output": "pass"
+    },
+    {
+      "source": "judge-needed",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "judge-needed",
+      "target": "tamper-judge",
+      "output": "judge"
+    },
+    {
+      "source": "judge-needed",
+      "target": "phase-route",
+      "output": "clear"
+    },
+    {
+      "source": "tamper-judge",
+      "target": "read-tamper"
+    },
+    {
+      "source": "read-tamper",
+      "target": "tamper-valid"
+    },
+    {
+      "source": "tamper-valid",
+      "target": "record-judge",
+      "output": "ok"
+    },
+    {
+      "source": "tamper-valid",
+      "target": "end-tamper-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "record-judge",
+      "target": "judge-ok"
+    },
+    {
+      "source": "judge-ok",
+      "target": "phase-route",
+      "output": "pass"
+    },
+    {
+      "source": "judge-ok",
+      "target": "fb-void",
+      "output": "void"
+    },
+    {
+      "source": "judge-ok",
+      "target": "end-judge-fault",
+      "output": "judge"
+    },
+    {
+      "source": "judge-ok",
+      "target": "head-unbound",
+      "output": "unbound"
+    },
+    {
+      "source": "phase-route",
+      "target": "progress2",
+      "output": "implement"
+    },
+    {
+      "source": "phase-route",
+      "target": "keep",
+      "output": "keep"
+    },
+    {
+      "source": "ed-p2",
+      "target": "fb-edited"
+    },
+    {
+      "source": "ed-keep",
+      "target": "fb-edited"
+    },
+    {
+      "source": "progress2",
+      "target": "p2-route"
+    },
+    {
+      "source": "p2-route",
+      "target": "ed-p2",
+      "output": "edited"
+    },
+    {
+      "source": "p2-route",
+      "target": "head-unbound",
+      "output": "unbound"
+    },
+    {
+      "source": "p2-route",
+      "target": "fb-touched",
+      "output": "touched"
+    },
+    {
+      "source": "p2-route",
+      "target": "fb-stuck",
+      "output": "stuck"
+    },
+    {
+      "source": "p2-route",
+      "target": "fb-noop",
+      "output": "noop"
+    },
+    {
+      "source": "p2-route",
+      "target": "p2-strict1",
+      "output": "moved"
+    },
+    {
+      "source": "p2-strict1",
+      "target": "p2-strict2",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict1",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict2",
+      "target": "p2-strict3",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict2",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict3",
+      "target": "p2-strict4",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict3",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict4",
+      "target": "p2-strict5",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict4",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict5",
+      "target": "p2-strict6",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict5",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict6",
+      "target": "p2-strict7",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict6",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict7",
+      "target": "p2-strict8",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict7",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-strict8",
+      "target": "p2-complete",
+      "output": "ok"
+    },
+    {
+      "source": "p2-strict8",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "p2-complete",
+      "target": "accept",
+      "output": "ok"
+    },
+    {
+      "source": "p2-complete",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "keep",
+      "target": "keep-route"
+    },
+    {
+      "source": "keep-route",
+      "target": "ed-keep",
+      "output": "edited"
+    },
+    {
+      "source": "keep-route",
+      "target": "head-unbound",
+      "output": "unbound"
+    },
+    {
+      "source": "keep-route",
+      "target": "fb-touched",
+      "output": "touched"
+    },
+    {
+      "source": "keep-route",
+      "target": "accept-keep",
+      "output": "ok"
+    },
+    {
+      "source": "keep-route",
+      "target": "plancheck-error",
+      "output": "bad"
+    },
+    {
+      "source": "accept",
+      "target": "task-finished"
+    },
+    {
+      "source": "task-finished",
+      "target": "mark-progress",
+      "output": "more"
+    },
+    {
+      "source": "task-finished",
+      "target": "mark-done",
+      "output": "done"
+    },
+    {
+      "source": "task-finished",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "mark-progress",
+      "target": "progress"
+    },
+    {
+      "source": "mark-done",
+      "target": "progress"
+    },
+    {
+      "source": "enter-final",
+      "target": "gm-full"
+    },
+    {
+      "source": "accept-keep",
+      "target": "keep-phase"
+    },
+    {
+      "source": "keep-phase",
+      "target": "mark-final",
+      "output": "final"
+    },
+    {
+      "source": "mark-final",
+      "target": "tier-route"
+    },
+    {
+      "source": "tier-route",
+      "target": "rounds",
+      "output": "r1"
+    },
+    {
+      "source": "tier-route",
+      "target": "enter-harden",
+      "output": "harden"
+    },
+    {
+      "source": "tier-route",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "enter-harden",
+      "target": "cap"
+    },
+    {
+      "source": "keep-phase",
+      "target": "mark-harden",
+      "output": "harden"
+    },
+    {
+      "source": "mark-harden",
+      "target": "rounds"
+    },
+    {
+      "source": "rounds",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "rounds",
+      "target": "rounds-r3",
+      "output": "r3"
+    },
+    {
+      "source": "rounds-r3",
+      "target": "families"
+    },
+    {
+      "source": "rounds",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "rounds",
+      "target": "rounds-r2",
+      "output": "r2"
+    },
+    {
+      "source": "rounds-r2",
+      "target": "families"
+    },
+    {
+      "source": "rounds",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "rounds",
+      "target": "rounds-r1",
+      "output": "r1"
+    },
+    {
+      "source": "rounds-r1",
+      "target": "families"
+    },
+    {
+      "source": "families",
+      "target": "fam-claude",
+      "output": "claude"
+    },
+    {
+      "source": "families",
+      "target": "fam-none",
+      "output": "none"
+    },
+    {
+      "source": "fam-claude",
+      "target": "pre-final"
+    },
+    {
+      "source": "fam-none",
+      "target": "pre-final"
+    },
+    {
+      "source": "pre-final",
+      "target": "pre-final-ok"
+    },
+    {
+      "source": "pre-final-ok",
+      "target": "finalize",
+      "output": "ok"
+    },
+    {
+      "source": "pre-final-ok",
+      "target": "end-final-drift",
+      "output": "drift"
+    },
+    {
+      "source": "pre-final-ok",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "finalize",
+      "target": "review"
+    },
+    {
+      "source": "review",
+      "target": "review-ok",
+      "output": "success"
+    },
+    {
+      "source": "review",
+      "target": "end-review-failed",
+      "output": "failure"
+    },
+    {
+      "source": "review-ok",
+      "target": "end-approved",
+      "output": "approved"
+    },
+    {
+      "source": "review-ok",
+      "target": "end-review-other",
+      "output": "other"
+    },
+    {
+      "source": "base",
+      "target": "end-base-mismatch",
+      "output": "error_route"
+    },
+    {
+      "source": "gates-part",
+      "target": "gates-error",
+      "output": "error_route"
+    },
+    {
+      "source": "gates-full",
+      "target": "gates-error",
+      "output": "error_route"
+    },
+    {
+      "source": "progress2",
+      "target": "plancheck-error",
+      "output": "error_route"
+    },
+    {
+      "source": "keep",
+      "target": "plancheck-error",
+      "output": "error_route"
+    }
+  ],
+  "presentation": {
+    "revision": "01a23e03-c746-7794-96bd-d3ab3682839f",
+    "savedAt": "2026-12-03T22:26:04.742497013Z",
+    "reason": "update",
+    "scope": "private",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "name": "ARB-slice",
+    "retained": {
+      "source": "manifest",
+      "positions": {
+        "accept": {
+          "x": 10560,
+          "y": 0
+        },
+        "accept-base": {
+          "x": 3840,
+          "y": 280
+        },
+        "accept-keep": {
+          "x": 7680,
+          "y": 1540
+        },
+        "after-strike": {
+          "x": 6720,
+          "y": 420
+        },
+        "base": {
+          "x": 2240,
+          "y": 0
+        },
+        "base-ok": {
+          "x": 2560,
+          "y": 0
+        },
+        "cap": {
+          "x": 5120,
+          "y": 0
+        },
+        "critic": {
+          "x": 2880,
+          "y": 0
+        },
+        "critic-ok": {
+          "x": 3520,
+          "y": 0
+        },
+        "doer": {
+          "x": 6080,
+          "y": 0
+        },
+        "doer-rescue": {
+          "x": 6080,
+          "y": 140
+        },
+        "ed-keep": {
+          "x": 7680,
+          "y": 840
+        },
+        "ed-p2": {
+          "x": 7680,
+          "y": 700
+        },
+        "end-approved": {
+          "x": 11520,
+          "y": 0
+        },
+        "end-bad-families": {
+          "x": 960,
+          "y": 0
+        },
+        "end-base-edited": {
+          "x": 2880,
+          "y": 140
+        },
+        "end-base-mismatch": {
+          "x": 2560,
+          "y": 140
+        },
+        "end-contract": {
+          "x": 1920,
+          "y": 140
+        },
+        "end-critic-invalid": {
+          "x": 3840,
+          "y": 140
+        },
+        "end-drift": {
+          "x": 4800,
+          "y": 0
+        },
+        "end-final-drift": {
+          "x": 10560,
+          "y": 140
+        },
+        "end-halt-doer": {
+          "x": 7040,
+          "y": 0
+        },
+        "end-halt-rescue": {
+          "x": 7040,
+          "y": 140
+        },
+        "end-judge-fault": {
+          "x": 8320,
+          "y": 700
+        },
+        "end-pass-cap": {
+          "x": 5440,
+          "y": 0
+        },
+        "end-plan-changes": {
+          "x": 3840,
+          "y": 0
+        },
+        "end-plan-halt": {
+          "x": 1600,
+          "y": 140
+        },
+        "end-rejected": {
+          "x": 1600,
+          "y": 0
+        },
+        "end-review-failed": {
+          "x": 11200,
+          "y": 420
+        },
+        "end-review-other": {
+          "x": 11520,
+          "y": 140
+        },
+        "end-stopped": {
+          "x": 7040,
+          "y": 560
+        },
+        "end-tamper-invalid": {
+          "x": 7680,
+          "y": 420
+        },
+        "enter-final": {
+          "x": 4800,
+          "y": 280
+        },
+        "enter-harden": {
+          "x": 8960,
+          "y": 280
+        },
+        "fam-claude": {
+          "x": 9600,
+          "y": 140
+        },
+        "fam-none": {
+          "x": 9600,
+          "y": 280
+        },
+        "fam-ok": {
+          "x": 640,
+          "y": 0
+        },
+        "families": {
+          "x": 9280,
+          "y": 140
+        },
+        "fb-edited": {
+          "x": 8000,
+          "y": 980
+        },
+        "fb-fail": {
+          "x": 6400,
+          "y": 280
+        },
+        "fb-noop": {
+          "x": 7680,
+          "y": 1120
+        },
+        "fb-stuck": {
+          "x": 7680,
+          "y": 1260
+        },
+        "fb-touched": {
+          "x": 7680,
+          "y": 980
+        },
+        "fb-void": {
+          "x": 8320,
+          "y": 840
+        },
+        "finalize": {
+          "x": 10560,
+          "y": 280
+        },
+        "gate-mode": {
+          "x": 7040,
+          "y": 280
+        },
+        "gates-error": {
+          "x": 5760,
+          "y": 420
+        },
+        "gates-full": {
+          "x": 5440,
+          "y": 280
+        },
+        "gates-ok": {
+          "x": 6080,
+          "y": 280
+        },
+        "gates-part": {
+          "x": 7680,
+          "y": 0
+        },
+        "gm-full": {
+          "x": 5120,
+          "y": 140
+        },
+        "gm-part": {
+          "x": 7360,
+          "y": 0
+        },
+        "halt-doer": {
+          "x": 6400,
+          "y": 0
+        },
+        "halt-rescue": {
+          "x": 6400,
+          "y": 140
+        },
+        "head-unbound": {
+          "x": 7680,
+          "y": 140
+        },
+        "init": {
+          "x": 0,
+          "y": 0
+        },
+        "is-halt-doer": {
+          "x": 6720,
+          "y": 0
+        },
+        "is-halt-rescue": {
+          "x": 6720,
+          "y": 140
+        },
+        "judge-needed": {
+          "x": 6400,
+          "y": 560
+        },
+        "judge-ok": {
+          "x": 8000,
+          "y": 840
+        },
+        "keep": {
+          "x": 7040,
+          "y": 1260
+        },
+        "keep-phase": {
+          "x": 8000,
+          "y": 1260
+        },
+        "keep-route": {
+          "x": 7360,
+          "y": 560
+        },
+        "mark-done": {
+          "x": 11200,
+          "y": 140
+        },
+        "mark-edited": {
+          "x": 8320,
+          "y": 140
+        },
+        "mark-fail": {
+          "x": 6720,
+          "y": 280
+        },
+        "mark-final": {
+          "x": 8320,
+          "y": 1120
+        },
+        "mark-gerr": {
+          "x": 6080,
+          "y": 420
+        },
+        "mark-harden": {
+          "x": 8320,
+          "y": 1260
+        },
+        "mark-noop": {
+          "x": 8000,
+          "y": 700
+        },
+        "mark-perr": {
+          "x": 7680,
+          "y": 280
+        },
+        "mark-progress": {
+          "x": 11200,
+          "y": 0
+        },
+        "mark-stuck": {
+          "x": 8000,
+          "y": 560
+        },
+        "mark-touched": {
+          "x": 8000,
+          "y": 420
+        },
+        "mark-unbound": {
+          "x": 8000,
+          "y": 280
+        },
+        "mark-void": {
+          "x": 8640,
+          "y": 0
+        },
+        "p2-complete": {
+          "x": 10240,
+          "y": 0
+        },
+        "p2-route": {
+          "x": 7360,
+          "y": 420
+        },
+        "p2-strict1": {
+          "x": 7680,
+          "y": 1400
+        },
+        "p2-strict2": {
+          "x": 8000,
+          "y": 1120
+        },
+        "p2-strict3": {
+          "x": 8320,
+          "y": 980
+        },
+        "p2-strict4": {
+          "x": 8640,
+          "y": 280
+        },
+        "p2-strict5": {
+          "x": 8960,
+          "y": 140
+        },
+        "p2-strict6": {
+          "x": 9280,
+          "y": 0
+        },
+        "p2-strict7": {
+          "x": 9600,
+          "y": 0
+        },
+        "p2-strict8": {
+          "x": 9920,
+          "y": 0
+        },
+        "phase-route": {
+          "x": 6720,
+          "y": 700
+        },
+        "pick-doer": {
+          "x": 5440,
+          "y": 140
+        },
+        "plan-ok": {
+          "x": 1280,
+          "y": 0
+        },
+        "plancheck-error": {
+          "x": 7360,
+          "y": 140
+        },
+        "pre-cl": {
+          "x": 5760,
+          "y": 140
+        },
+        "pre-ds": {
+          "x": 5760,
+          "y": 0
+        },
+        "pre-final": {
+          "x": 9920,
+          "y": 140
+        },
+        "pre-final-ok": {
+          "x": 10240,
+          "y": 140
+        },
+        "pre-retry": {
+          "x": 7040,
+          "y": 840
+        },
+        "pre-task": {
+          "x": 4800,
+          "y": 140
+        },
+        "prog-route": {
+          "x": 4480,
+          "y": 0
+        },
+        "progress": {
+          "x": 4160,
+          "y": 0
+        },
+        "progress2": {
+          "x": 7040,
+          "y": 1120
+        },
+        "read-critic": {
+          "x": 3200,
+          "y": 0
+        },
+        "read-tamper": {
+          "x": 7040,
+          "y": 980
+        },
+        "record-judge": {
+          "x": 7680,
+          "y": 560
+        },
+        "review": {
+          "x": 10880,
+          "y": 140
+        },
+        "review-ok": {
+          "x": 11200,
+          "y": 280
+        },
+        "rounds": {
+          "x": 8640,
+          "y": 560
+        },
+        "rounds-r1": {
+          "x": 8960,
+          "y": 700
+        },
+        "rounds-r2": {
+          "x": 8960,
+          "y": 560
+        },
+        "rounds-r3": {
+          "x": 8960,
+          "y": 420
+        },
+        "set-rescue": {
+          "x": 7040,
+          "y": 700
+        },
+        "set-tier": {
+          "x": 1920,
+          "y": 0
+        },
+        "setup": {
+          "x": 320,
+          "y": 0
+        },
+        "slice": {
+          "x": 960,
+          "y": 140
+        },
+        "take-gates-full": {
+          "x": 5760,
+          "y": 280
+        },
+        "take-gates-part": {
+          "x": 8000,
+          "y": 0
+        },
+        "take-mark-edited": {
+          "x": 8640,
+          "y": 140
+        },
+        "take-mark-fail": {
+          "x": 7040,
+          "y": 420
+        },
+        "take-mark-gerr": {
+          "x": 6400,
+          "y": 420
+        },
+        "take-mark-noop": {
+          "x": 8320,
+          "y": 560
+        },
+        "take-mark-perr": {
+          "x": 8000,
+          "y": 140
+        },
+        "take-mark-stuck": {
+          "x": 8320,
+          "y": 420
+        },
+        "take-mark-touched": {
+          "x": 8320,
+          "y": 280
+        },
+        "take-mark-unbound": {
+          "x": 8320,
+          "y": 0
+        },
+        "take-mark-void": {
+          "x": 8960,
+          "y": 0
+        },
+        "tamper-judge": {
+          "x": 6720,
+          "y": 560
+        },
+        "tamper-valid": {
+          "x": 7360,
+          "y": 280
+        },
+        "task-finished": {
+          "x": 10880,
+          "y": 0
+        },
+        "tier-ok": {
+          "x": 1600,
+          "y": 280
+        },
+        "tier-route": {
+          "x": 8640,
+          "y": 420
+        }
+      }
+    }
+  }
+}
