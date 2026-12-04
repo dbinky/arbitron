@@ -3,11 +3,19 @@
 # state.json (docs/designs/2026-12-03-arb-epic.md, "State").
 #
 #   epic-dispatch.sh --critic-pack --init-key <key> --epic <slug> --check-key <key>
+#   epic-dispatch.sh --route --init-key <key> --epic <slug>
 #   epic-dispatch.sh --cycle --init-key <key> --epic <slug> --max-in-flight <3-6>
 #                    --merges <owner|auto>
 #   epic-dispatch.sh --approve --init-key <key> --epic <slug> \
 #                    --generation-key <key> --check-key <key> \
 #                    --verdict-key <key> --judge-family <f>
+#
+# --route (a run's first step, and after a no_approval): read-only. Prints
+# {generation, approved, commit (when approved)}: the open generation (1 with
+# no state.json, else state.json's generation) and whether it is approved.
+# The workflow passes this output as --approve's --generation-key, so an
+# approval is only ever made for the generation the run routed on. Nothing
+# is created or written; it does not defer for maintenance.
 #
 # --cycle (Stage 5): one dispatcher cycle; epic-cycle.sh, sourced, has its
 # contract. The rest of this header is about --approve and --critic-pack.
@@ -119,6 +127,7 @@ while [ $# -gt 0 ]; do
     --approve) once "$MODE" "$1"; MODE=approve ;;
     --critic-pack) once "$MODE" "$1"; MODE=pack ;;
     --cycle) once "$MODE" "$1"; MODE=cycle ;;
+    --route) once "$MODE" "$1"; MODE=route ;;
     --merges) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_MG" "$1"; MERGES="$2"; HAVE_MG=1; shift ;;
     --max-in-flight) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_M" "$1"; MAXF="$2"; HAVE_M=1; shift ;;
     --init-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_IK" "$1"; INIT_KEY="$2"; HAVE_IK=1; shift ;;
@@ -153,6 +162,41 @@ if [ "$MODE" = cycle ]; then
   . "$HERE/epic-cycle.sh"
   # shellcheck disable=SC2317 # reached only if the cycle returns without its own exit
   exit 1
+fi
+if [ "$MODE" = route ]; then
+  [ -z "$HAVE_G$HAVE_C$HAVE_V$HAVE_F$HAVE_M$HAVE_MG" ] || die "--route takes only --init-key and --epic"
+  IN="$(tr '\000' '\001')"
+  printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 ||
+    die "stdin is not exactly one JSON object"
+  arb_trusted_root || fail "$ARB_ERR"
+  arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
+  ER="$TR/epics/$EPIC"
+  # No state yet: generation 1 is open. Nothing is created.
+  if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then jq -nc '{generation: 1, approved: false}'; exit 0; fi
+  [ -d "$ER" ] && [ ! -L "$ER" ] && [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] ||
+    fail "the epic's state is not a regular file"
+  TMP="$(mktemp -d)" || fail "cannot create a temporary directory"
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 1' HUP INT TERM
+  # The lock, so the read is never of a half-applied change.
+  command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
+  flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+  cp "$ER/state.json" "$TMP/st.json" || fail "cannot read state.json"
+  arb_strict_json "$TMP/st.json" || fail "state.json is malformed"
+  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+         and .generation < 1000000 and (.approval == null or .approval == "plans/g\(.generation).json")' "$TMP/st.json" >/dev/null 2>&1 ||
+    fail "state.json is unreadable"
+  _g="$(jq -r .generation "$TMP/st.json")"
+  if [ "$(jq -r '.approval // ""' "$TMP/st.json")" = "" ]; then
+    jq -nc --argjson g "$_g" '{generation: $g, approved: false}'; exit 0
+  fi
+  _ap="$ER/plans/g$_g.json"
+  [ -f "$_ap" ] && [ ! -L "$_ap" ] && arb_strict_json "$_ap" || fail "the committed approval plans/g$_g.json is missing or unreadable"
+  _c="$(jq -r --argjson g "$_g" --arg e "$EPIC" 'if .generation == $g and .epic == $e and (.commit | type) == "string"
+          and (.commit | test("\\A[0-9a-f]{40}\\z")) then .commit else "" end' "$_ap")"
+  [ -n "$_c" ] || fail "the committed approval plans/g$_g.json does not name a commit for this epic"
+  jq -nc --argjson g "$_g" --arg c "$_c" '{generation: $g, approved: true, commit: $c}'
+  exit 0
 fi
 [ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"
 [ -n "$CHECK_KEY" ] || die "--check-key not given"

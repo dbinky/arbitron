@@ -863,3 +863,63 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
     [ -z "$output" ]
   done
 }
+
+# --- --route: the generation a run routes on --------------------------------------------
+
+route() { run_lib epic-dispatch.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --route --init-key init --epic "$EPIC" "$@"; }
+
+@test "route: no state yet is generation 1, not approved, and nothing is created" {
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":1,"approved":false}' ]
+  [ ! -e "$ER" ]
+}
+
+@test "route: an approved generation is reported approved, with its commit, and the state is unchanged" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved, .commit] | map(tostring) | join(" ")')" = "1 true $HEAD_SHA" ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a generation a replan opened is not approved, and approve accepts exactly it" {
+  check; approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+  GENX=1 approve
+  [ "$status" -eq 1 ]
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+}
+
+@test "route: a malformed state, or an approval pointer with no approval file, fails" {
+  mkdir -p "$ER"
+  printf '{"generation": "x"}' > "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+  jq -nc '{generation: 3, approval: "plans/g3.json", slices: {}, consumed: []}' > "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+  mkdir -p "$ER/plans"
+  for g in '{"generation": 3, "epic": "other", "commit": "1111111111111111111111111111111111111111"}' \
+           '{"generation": 3, "epic": "ep"}' '{"generation": 2, "epic": "ep", "commit": "1111111111111111111111111111111111111111"}'; do
+    printf '%s' "$g" > "$ER/plans/g3.json"
+    route
+    [ "$status" -eq 1 ]
+  done
+  printf '{"generation": 3, "epic": "ep", "commit": "1111111111111111111111111111111111111111"}' > "$ER/plans/g3.json"
+  route
+  [ "$status" -eq 0 ]
+}
+
+@test "route: takes only --init-key and --epic" {
+  for a in "--check-key check" "--generation-key g" "--max-in-flight 6" "--merges owner" "--judge-family gpt"; do
+    # shellcheck disable=SC2086 # split on purpose
+    route $a
+    [ "$status" -eq 2 ]
+  done
+}
