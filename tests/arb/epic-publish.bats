@@ -1,0 +1,397 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+# epic-publish.sh --plans: ARB-epic's Stage 4 (docs/designs/2026-12-03-arb-epic.md).
+# A real bare origin holds the epic branch epic/x at BASE; the work clone
+# commits the plans; epic-plans.sh checks them and epic-dispatch.sh --approve
+# records generation 1. gh is a stub: "pr list" prints $T/gh-list.json,
+# "pr create" prints a PR URL. The trusted scanner blocks BLOCKME.
+setup() {
+  arb_setup
+  mkdir -p "$T/home"
+  export HOME="$T/home"
+  export ARB_TRUSTED_ROOT="$T/trusted"
+  mkrepo "$T/seed"
+  mkdir -p "$T/seed/domain/thing"
+  printf 'package thing\n\ntype Existing struct{}\n' > "$T/seed/domain/thing/thing.go"
+  git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m base
+  git -C "$T/seed" branch epic/x
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  ORIGIN="file://$T/origin.git"
+  WS="$T/ws"
+  WORK="$WS/work"
+  mkdir -p "$WS"
+  git clone -q -b epic/x "$T/origin.git" "$WORK"
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -b arb/ep-kickoff
+  EPIC=ep
+  D="$WORK/docs/slices/$EPIC"
+  mkdir -p "$D"
+  plan S01 '[]' Registry
+  plan S02 '[S01]' Dispatcher
+  index S01 S02
+  commit kickoff
+  TARGET=epic/x
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  mkdir -p "$ARB_TRUSTED_ROOT/bin"
+  cat > "$ARB_TRUSTED_ROOT/bin/redaction-check.sh" <<'SCAN'
+#!/bin/bash
+echo "$*" >> "${SCAN_LOG:?}"
+if [ "$2" = --diff ]; then
+  if git log -p --format=%B "$3..$5" | grep -q BLOCKME; then echo "commit: denylist" >&2; exit 1; fi
+  exit 0
+fi
+if grep -q BLOCKME; then echo "text: denylist" >&2; exit 1; fi
+exit 0
+SCAN
+  export SCAN_LOG="$T/scan.log"
+  echo '[]' > "$T/gh-list.json"
+  export GH_CREATE_RC=0 GH_LIST_RC=0
+  stub gh '
+case "$1 $2" in
+  "pr list") [ "$GH_LIST_RC" = 0 ] || exit "$GH_LIST_RC"; cat "'"$T"'/gh-list.json" ;;
+  "pr create") [ "$GH_CREATE_RC" = 0 ] || exit "$GH_CREATE_RC"; echo "https://example.com/o/r/pull/42" ;;
+  *) exit 9 ;;
+esac'
+  export PATH="$T/stubs:$PATH"
+}
+
+plan() {
+  local test="Test$3_Root"
+  {
+    printf -- '---\nslice: %s\ndepends_on: %s\nroot_test: adapter/runner:%s\nentry_point: %s\n' "$1" "$2" "$test" "$3"
+    printf 'scope_paths: [adapter/runner/, docs/slices/%s/%s.md]\nproduces: [%s]\nconsumes: []\n---\n\n# Slice %s\n\n' "$EPIC" "$1" "$3" "$1"
+    printf '## Task 1: build it\n- [ ] write adapter/runner:%s driving %s\n- [ ] make it pass\n' "$test" "$3"
+    [ -z "${4:-}" ] || printf '%s\n' "$4"
+  } > "$D/$1.md"
+}
+index() { jq -nc --arg e "$EPIC" '{epic: $e, slices: $ARGS.positional}' --args "$@" > "$D/index.json"; }
+commit() { git -C "$WORK" add -A; git -C "$WORK" commit -q -m "$1"; HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; }
+
+init_obj() {
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg t "${INIT_TARGET:-$TARGET}" --arg run "${RUN_ID:-run-0001}" \
+    --arg r "$ORIGIN" \
+    '{work_dir:$w, workspace:$ws, base_sha:$b, target:$t, branch:"arb/ep-kickoff", run_id:$run, repo_url:$r}'
+}
+
+# approved: the plan check and the approval of HEAD as generation 1.
+approved() {
+  run_lib epic-plans.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --init-key init --epic "$EPIC" \
+    --epic-scope 'adapter/' --final-target main
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ] || { echo "$output" >&3; false; }
+  local chk="$output"
+  run_lib epic-dispatch.sh "$(jq -nc --argjson i "$(init_obj)" --argjson c "$chk" \
+      '{init: $i, route: {generation: 1}, check: $c, verdict: {verdict: "approve", must_fix_count: 0, must_fix: []}}')" \
+    --approve --init-key init --epic "$EPIC" --generation-key route.generation --check-key check \
+    --verdict-key verdict --judge-family gpt
+  [ "$status" -eq 0 ] || { echo "$stderr" >&3; false; }
+}
+
+publish() { run_lib epic-publish.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --plans --init-key init --epic "$EPIC" "$@"; }
+
+origin_ref() { git -C "$T/origin.git" rev-parse --verify -q "refs/heads/$1" || true; }
+pr_list() { jq -nc --arg h "${2:-$HEAD_SHA}" --arg s "$1" --arg b "${3:-epic/x}" \
+  '[{number: 42, url: "https://example.com/o/r/pull/42", state: $s, headRefOid: $h, baseRefName: $b,
+     headRefName: "arb/ep-plans-g1"}]' > "$T/gh-list.json"; }
+stopped() { [ "$status" -eq 0 ] && [ "$(j .published)" = false ] && [ "$(j .stop)" = "$1" ] ||
+  { echo "status=$status out=$output err=$stderr" >&3; false; }; }
+
+# --- success ---------------------------------------------------------------
+
+@test "publishes the approved commit to arb/<epic>-plans-g1 and opens the PR into the epic branch" {
+  approved
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .published)" = true ]
+  [ "$(j .action)" = created ]
+  [ "$(j .generation)" = 1 ]
+  [ "$(j .commit)" = "$HEAD_SHA" ]
+  [ "$(j .branch)" = arb/ep-plans-g1 ]
+  [ "$(j .pr_number)" = 42 ]
+  [ "$(j .pr_state)" = open ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "$HEAD_SHA" ]
+  calls gh | grep -q -- "pr create --repo $ORIGIN --base epic/x --head arb/ep-plans-g1"
+}
+
+@test "the remote is the trigger's repo_url; the work tree's remotes play no part" {
+  approved
+  git -C "$WORK" remote set-url origin "file://$T/elsewhere.git"
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "$HEAD_SHA" ]
+}
+
+@test "the publish needs no checkout" {
+  approved
+  rm -rf "$WORK"
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "$HEAD_SHA" ]
+}
+
+@test "a retry adopts the branch and the open PR at the approved commit: no push, no create" {
+  approved
+  publish
+  pr_list OPEN
+  : > "$T/stub.log"
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .action)" = adopted ]
+  [ "$(j .pr_number)" = 42 ]
+  [ "$(j .pr_state)" = open ]
+  ! calls gh | grep -q 'pr create'
+}
+
+@test "a branch pushed before a stop is adopted and the PR is then created" {
+  approved
+  git -C "$T/origin.git" update-ref refs/heads/arb/ep-plans-g1 "$HEAD_SHA" 2>/dev/null ||
+    git -C "$WORK" push -q "$T/origin.git" "$HEAD_SHA:refs/heads/arb/ep-plans-g1"
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .action)" = created ]
+  calls gh | grep -q 'pr create'
+}
+
+@test "a PR already merged at the approved commit is reported merged, nothing redone" {
+  approved
+  pr_list MERGED
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .pr_state)" = merged ]
+  [ "$(j .action)" = adopted ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create'
+}
+
+# --- stops -------------------------------------------------------------------
+
+@test "a closed, moved or retargeted plans PR is plans_pr_changed" {
+  approved
+  for c in "CLOSED $HEAD_SHA epic/x" "OPEN $BASE epic/x" "MERGED $BASE epic/x" "OPEN $HEAD_SHA main"; do
+    # shellcheck disable=SC2086
+    pr_list $c
+    : > "$T/stub.log"
+    publish
+    stopped plans_pr_changed
+    ! calls gh | grep -q 'pr create'
+  done
+}
+
+@test "a branch at another commit is branch_conflict, never forced" {
+  approved
+  git -C "$WORK" push -q "$T/origin.git" "$BASE:refs/heads/arb/ep-plans-g1"
+  publish
+  stopped branch_conflict
+  [ "$(origin_ref arb/ep-plans-g1)" = "$BASE" ]
+  ! calls gh | grep -q 'pr create'
+}
+
+@test "no approval yet is no_approval" {
+  publish
+  stopped no_approval
+  approved
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  publish
+  stopped no_approval
+}
+
+@test "a pin that does not hold the approved commit is pin_mismatch" {
+  approved
+  git -C "$ER/repo" update-ref refs/arb/plans/g1 "$BASE" 2>/dev/null ||
+    { git -C "$ER/repo" fetch -q "$WORK" "+$BASE:refs/arb/plans/g1"; }
+  publish
+  stopped pin_mismatch
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "a plan whose bytes do not match the approval is plan_hash_mismatch" {
+  approved
+  jq '.slices[1].plan_sha256 = ("0" * 64)' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  publish
+  stopped plan_hash_mismatch
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "an approval naming a file outside the epic's plans is plan_hash_mismatch, even with its true hash" {
+  approved
+  jq --arg h "$(git -C "$WORK" show HEAD:go.mod | sha256sum | cut -d' ' -f1)" \
+    '.slices[1].file = "go.mod" | .slices[1].plan_sha256 = $h' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  publish
+  stopped plan_hash_mismatch
+}
+
+@test "an epic branch fast-forwarded into the plans range is plans_base_moved" {
+  plan S02 '[S01]' Dispatcher 'More.'
+  commit second
+  approved
+  git -C "$WORK" push -q "$T/origin.git" "HEAD~1:refs/heads/epic/x"
+  publish
+  stopped plans_base_moved
+}
+
+@test "an approval whose commit adds nothing to the epic branch is plans_scope" {
+  approved
+  git -C "$WORK" push -q "$T/origin.git" "$HEAD_SHA:refs/heads/epic/x"
+  jq --arg h "$HEAD_SHA" '.base_sha = $h' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  publish
+  stopped plans_scope
+}
+
+@test "an approved commit that touches anything outside docs/slices/<epic>/ is plans_scope" {
+  mkdir -p "$WORK/adapter/runner"
+  printf 'package runner\n' > "$WORK/adapter/runner/x.go"
+  commit extra
+  approved
+  publish
+  stopped plans_scope
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "a change outside the plans dir made and reverted in the range is still plans_scope" {
+  mkdir -p "$WORK/.github/workflows"
+  printf 'on: push\n' > "$WORK/.github/workflows/x.yml"
+  commit sneak
+  rm -rf "$WORK/.github"
+  commit unsneak
+  approved
+  publish
+  stopped plans_scope
+}
+
+@test "a merge commit in the range is plans_scope" {
+  git -C "$WORK" checkout -q -b side "$BASE"
+  mkdir -p "$D"
+  printf 'side\n' > "$D/notes.txt"
+  git -C "$WORK" add -A && git -C "$WORK" commit -q -m side
+  git -C "$WORK" checkout -q arb/ep-kickoff
+  git -C "$WORK" merge -q --no-edit side
+  git -C "$WORK" rm -q "docs/slices/ep/notes.txt"
+  commit merged
+  approved
+  publish
+  stopped plans_scope
+}
+
+@test "an epic branch that moved since the plans were cut is plans_base_moved" {
+  approved
+  git -C "$T/seed" checkout -q epic/x
+  commit_file "$T/seed" other.txt moved
+  git -C "$T/seed" push -q "$T/origin.git" epic/x
+  publish
+  stopped plans_base_moved
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "a trigger whose target is not the approved epic branch is epic_branch_mismatch" {
+  approved
+  git -C "$T/seed" push -q "$T/origin.git" "$BASE:refs/heads/epic/y"
+  INIT_TARGET=epic/y publish
+  stopped epic_branch_mismatch
+}
+
+@test "the redaction check flagging the plans is redaction: nothing pushed, no PR" {
+  plan S02 '[S01]' Dispatcher 'Note: BLOCKME.'
+  commit kickoff2
+  approved
+  publish
+  stopped redaction
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create'
+}
+
+@test "the trusted scanner is the one that runs, and a missing one refuses" {
+  approved
+  publish
+  grep -q -- '--diff' "$SCAN_LOG"
+  grep -q -- '--stdin pr-text' "$SCAN_LOG"
+  grep -q -- '--stdin ref' "$SCAN_LOG"
+  rm "$ARB_TRUSTED_ROOT/bin/redaction-check.sh"
+  git -C "$T/origin.git" update-ref -d refs/heads/arb/ep-plans-g1
+  echo '[]' > "$T/gh-list.json"
+  publish
+  stopped redaction
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "the installed redaction check passes clean plans" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$ARB_TRUSTED_ROOT/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  approved
+  publish
+  [ "$status" -eq 0 ] || { echo "$output $stderr" >&3; false; }
+  [ "$(j .published)" = true ]
+}
+
+# --- maintenance, lock, failures ----------------------------------------------
+
+@test "while the maintenance flag exists it defers, touching nothing" {
+  approved
+  mkdir -p "$HOME/.arbitron"
+  : > "$HOME/.arbitron/maintenance"
+  publish
+  [ "$status" -eq 3 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  [ -z "$(calls gh)" ]
+}
+
+@test "maintenance appearing during the push defers before the PR call; a retry creates it" {
+  approved
+  mkdir -p "$T/wrap" "$HOME/.arbitron"
+  printf '#!/bin/sh\ncase "$*" in *" push "*) : > "%s" ;; esac\nexec "%s" "$@"\n' \
+    "$HOME/.arbitron/maintenance" "$(command -v git)" > "$T/wrap/git"
+  chmod +x "$T/wrap/git"
+  PATH="$T/wrap:$PATH" publish
+  [ "$status" -eq 3 ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "$HEAD_SHA" ]
+  ! calls gh | grep -q 'pr create'
+  rm "$HOME/.arbitron/maintenance"
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(j .action)" = created ]
+}
+
+@test "maintenance appearing before the push defers with nothing pushed" {
+  approved
+  mkdir -p "$T/wrap" "$HOME/.arbitron"
+  printf '#!/bin/sh\ncase "$*" in *" ls-remote "*) : > "%s" ;; esac\nexec "%s" "$@"\n' \
+    "$HOME/.arbitron/maintenance" "$(command -v git)" > "$T/wrap/git"
+  chmod +x "$T/wrap/git"
+  PATH="$T/wrap:$PATH" publish
+  [ "$status" -eq 3 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "a held state lock is epic_busy" {
+  approved
+  exec 8>"$ER/state.lock"
+  flock 8
+  ARB_STATE_LOCK_WAIT=1 publish
+  exec 8>&-
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *epic_busy* ]]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "gh failing is a failure (exit 1), never a stop" {
+  approved
+  GH_LIST_RC=1 publish
+  [ "$status" -eq 1 ]
+  GH_CREATE_RC=1 publish
+  [ "$status" -eq 1 ]
+}
+
+@test "flags are required, given once, and well formed" {
+  S="$(jq -nc --argjson i "$(init_obj)" '{init: $i}')"
+  for args in "--init-key init --epic ep" "--plans --epic ep" "--plans --init-key init" \
+              "--plans --init-key init --epic EP" "--plans --plans --init-key init --epic ep" \
+              "--plans --init-key init --epic ep --bogus"; do
+    # shellcheck disable=SC2086
+    run_lib epic-publish.sh "$S" $args
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+  done
+}
