@@ -17,6 +17,7 @@ import (
 
 	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
+	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/config"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
@@ -162,6 +163,9 @@ type RouterDeps struct {
 	ModelCatalog ModelCatalogAdmin
 	// IdentityPolicy enables GET/PUT /model-identity-policy (admin-only in the service).
 	IdentityPolicy *modelidentity.PolicyService
+	// AuditSvc backs GET /workflows/{name}/audit (admin gate in the service).
+	// Nil keeps the route registered and answering 503 UNAVAILABLE.
+	AuditSvc *audit.Service
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -229,6 +233,8 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 
 	wfHandler := NewWorkflowHandler(d.Workflows, d.Service, d.FileReader, d.Instances, d.ProfileChecker)
 	wfHandler.SetWorkflowService(d.WorkflowSvc)
+	// Lifecycle, audit and group routes share the publisher-aware workflow service.
+	wfAdmin := NewWorkflowAdminHandler(wfHandler.wfSvc, d.AuditSvc)
 	if d.ConnChecker != nil {
 		wfHandler.SetConnectionChecker(d.ConnChecker)
 	}
@@ -329,6 +335,17 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 			r.Get("/{name}/files/*", wfHandler.ReadFile)
 			r.Put("/{name}/files/*", wfHandler.WriteFile)
 			r.Delete("/{name}/files/*", wfHandler.DeleteFile)
+			r.Post("/{name}/rename", wfAdmin.Rename)
+			r.Post("/{name}/duplicate", wfAdmin.Duplicate)
+			r.Post("/{name}/unpublish", wfAdmin.Unpublish)
+			r.Post("/{name}/archive", wfAdmin.Archive)
+			r.Post("/{name}/unarchive", wfAdmin.Unarchive)
+			r.Post("/{name}/transfer", wfAdmin.Transfer)
+			r.Get("/{name}/audit", wfAdmin.Audit)
+			r.Get("/{name}/groups", wfAdmin.ListGroups)
+			r.Get("/{name}/groups/{nodeId}", wfAdmin.GetGroup)
+			r.Put("/{name}/groups/{nodeId}", wfAdmin.UpsertGroup)
+			r.Delete("/{name}/groups/{nodeId}", wfAdmin.DeleteGroup)
 		})
 
 		// Schedule endpoints (org-readiness Phase 3). Static /enable & /disable

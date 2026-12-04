@@ -194,11 +194,7 @@ func (h *WorkflowAdminHandler) Audit(w http.ResponseWriter, r *http.Request) {
 		writeClassifiedError(w, err, msg)
 		return
 	}
-	out := apimap.AuditEvents(apimap.WindowAuditEvents(events, win))
-	if out == nil {
-		out = []apidto.AuditEvent{}
-	}
-	WriteJSON(w, http.StatusOK, out)
+	WriteJSON(w, http.StatusOK, apimap.AuditEvents(apimap.WindowAuditEvents(events, win)))
 }
 
 // ListGroups handles GET /workflows/{name}/groups[?limit&offset].
@@ -221,11 +217,7 @@ func (h *WorkflowAdminHandler) ListGroups(w http.ResponseWriter, r *http.Request
 		writeClassifiedError(w, err, "failed to project parallel groups")
 		return
 	}
-	out := apimap.ApplyWindow(views, win)
-	if out == nil {
-		out = []apidto.GroupView{}
-	}
-	WriteJSON(w, http.StatusOK, out)
+	WriteJSON(w, http.StatusOK, apimap.ApplyWindow(views, win))
 }
 
 // GetGroup handles GET /workflows/{name}/groups/{nodeId}.

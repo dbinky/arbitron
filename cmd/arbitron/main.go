@@ -512,6 +512,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		ModelDiscovery: ds.modelDiscovery,
 		Profiles:       ds.profileSvc,
 		IdentityPolicy: ds.IdentityPolicy,
+		AuditSvc:       ds.auditSvc,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {

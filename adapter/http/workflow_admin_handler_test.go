@@ -2,6 +2,7 @@ package http_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -77,7 +78,9 @@ func newWorkflowAdminFixture(t *testing.T) *workflowAdminFixture {
 	svc := workflow.NewWorkflowService(repo, nil)
 	svc.SetGroupCheckers(stubProfileChecker{"agent-p": "agent", "chat-p": "chat"}, newMockFileReader())
 	store := &restAuditStore{}
-	return &workflowAdminFixture{repo: repo, svc: svc, store: store, h: adapthttp.NewWorkflowAdminHandler(svc, audit.NewService(store))}
+	auditSvc := audit.NewService(store)
+	svc.SetAudit(auditSvc)
+	return &workflowAdminFixture{repo: repo, svc: svc, store: store, h: adapthttp.NewWorkflowAdminHandler(svc, auditSvc)}
 }
 
 func workflowAdminMux(h *adapthttp.WorkflowAdminHandler) chi.Router {
@@ -379,9 +382,19 @@ func TestWorkflowAdminHandler_GroupUpsertOntoNonGroupNodeIs400(t *testing.T) {
 	assert.True(t, strings.HasPrefix(restJSON[adapthttp.ErrorResponse](t, rec).Error, "invalid group: "))
 }
 
+func storedAdminDefinition(t *testing.T, f *workflowAdminFixture, name string) []byte {
+	t.Helper()
+	wf, err := f.repo.Load(context.Background(), workflow.Private(restAdmin.UserID), name)
+	require.NoError(t, err)
+	data, err := json.Marshal(wf)
+	require.NoError(t, err)
+	return data
+}
+
 func TestWorkflowAdminHandler_GroupUpsertValidationIs422(t *testing.T) {
 	f := newWorkflowAdminFixture(t)
 	require.NoError(t, f.repo.Create(context.Background(), workflow.Private(restAdmin.UserID), "branches", adminBranchesWorkflow("branches")))
+	before := storedAdminDefinition(t, f, "branches")
 	body := `{"entrypoint":true,"config":{"form":"workflows","tasks":[{"key":"a","workflow":"ghost-child"}],
 		"completionRule":"all_succeed","unfinishedBehavior":"cancel_unfinished","gatherMode":"results"},
 		"successTarget":"done","failureTarget":"failed"}`
@@ -392,17 +405,20 @@ func TestWorkflowAdminHandler_GroupUpsertValidationIs422(t *testing.T) {
 	assert.False(t, v.Valid)
 	assert.Contains(t, hgCodes(v.Errors), "GROUP_UNKNOWN_CHILD_WORKFLOW")
 	assert.False(t, storedHasNode(t, f.repo, restAdmin.UserID, "branches", "fan-out"), "SINK: nothing persisted")
+	assert.Equal(t, before, storedAdminDefinition(t, f, "branches"), "SINK: the entire definition is unchanged")
 }
 
 func TestWorkflowAdminHandler_GroupDeleteLeavingInvalidGroupIs422(t *testing.T) {
 	f := newWorkflowAdminFixture(t)
 	require.NoError(t, f.repo.Create(context.Background(), workflow.Private(restAdmin.UserID), "chained", adminChainedWorkflow()))
+	before := storedAdminDefinition(t, f, "chained")
 	rec := restDo(t, restAs(workflowAdminMux(f.h), restAdmin), http.MethodDelete, "/workflows/chained/groups/second", nil)
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	v := restJSON[hgValidation](t, rec)
 	assert.Equal(t, "GROUP_VALIDATION_FAILED", v.Code)
 	assert.Contains(t, hgCodes(v.Errors), "GROUP_MISSING_PORT")
 	assert.True(t, storedHasNode(t, f.repo, restAdmin.UserID, "chained", "second"), "SINK: nothing persisted")
+	assert.Equal(t, before, storedAdminDefinition(t, f, "chained"), "SINK: the entire definition is unchanged")
 }
 
 func TestWorkflowAdminHandler_GroupMissingIs404(t *testing.T) {
