@@ -683,6 +683,26 @@ approved() {
   [ "$(sj .unreachable)" = 1 ]
 }
 
+@test "owner merges: a draft PR is never handed to the owner: slice waits without a hint, plans wait plans_draft" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  f="$T/gh/GET_repos_o_r_pulls_81.json"; jq '.draft = true' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none")] | join(" ")')" = "approved none" ]
+  jq '.draft = false' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  f="$T/gh/GET_repos_o_r_pulls_70.json"; jq '.draft = true' "$f" > "$T/x" && mv "$T/x" "$f"
+  cyc
+  [ "$(j .reason)" = plans_draft ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
 @test "owner merges: a maintenance result never shows an owner_merge hint, and writes nothing" {
   MERGES=owner
   approved

@@ -686,13 +686,18 @@ merge_pre() {
 }
 
 # owner_ready <kind> <slice or ""> <pr> <head> <head ref> (--merges owner):
-# the same preflight, then a PR GitHub already shows behind, or conflicted,
+# the same preflight; a draft waits; a PR GitHub already shows behind, or conflicted,
 # goes to sync, as a refused send would. 0 when the PR can be handed to the owner.
 owner_ready() {
   merge_pre "$@" || return 1
   if jq -e '.mergeable_state == "behind"' "$TMP/pre.json" >/dev/null; then
     if [ "$1" = plans ]; then out stuck plans_needs_sync; fi
     set_slice "$2" needs_sync behind; return 1
+  fi
+  # A draft cannot be merged; it is rechecked next cycle, other slices go on.
+  if jq -e '.draft == true' "$TMP/pre.json" >/dev/null; then
+    if [ "$1" = plans ]; then out wait plans_draft; fi
+    return 1
   fi
   # A confirmed conflict: the owner could not merge it either; a sync must.
   if jq -e '.mergeable_state == "dirty" or .mergeable == false' "$TMP/pre.json" >/dev/null; then
