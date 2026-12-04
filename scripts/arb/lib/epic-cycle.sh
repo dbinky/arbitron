@@ -38,7 +38,9 @@
 #    PR's merge, else one eligible approved slice's merge, else one start.
 #    Each external action is preceded by a committed intent (merging,
 #    launching) and a maintenance check.
-# 4. The result: done (every slice merged), start, wait, or stuck.
+# 4. The result: done (every slice merged), start, wait, or stuck. A replan
+#    pending for this generation (trust.sh arb_replan_pending) is stuck
+#    replan_pending after reconciliation, before any mutation.
 #
 # LAUNCHES. A start is recorded as `launching` with launch.reserved false
 # BEFORE its admission reservation, and launch.reserved turns true, durably,
@@ -900,6 +902,10 @@ fi
 
 # A resumed launch that a request just moved on is not resumed.
 if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME=""; fi
+
+# A replan for this generation waits: everything above is reconciled and
+# saved, and no new action is taken; the next run's route step applies it.
+if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
 
 # --- 3. one mutation ------------------------------------------------------------------
 # In auto mode the dispatcher sends merges itself (owner_merge hints were

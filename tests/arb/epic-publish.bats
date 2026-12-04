@@ -841,3 +841,15 @@ W
     [ -z "$output" ]
   done
 }
+
+@test "a replan pending for the approved generation stops publication (replan_pending); a stale or consumed one does not" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  publish
+  stopped replan_pending
+  [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+  echo '{"action": "replan", "expect": {"generation": 7}}' > "$ER/requests/rp1.json"
+  publish
+  [ "$(j .published)" = true ]
+}

@@ -57,7 +57,7 @@
 # stdout: {published: true, action: created|adopted, generation, commit,
 #          branch, pr_number, pr_url, pr_state: open|merged}
 #      or {published: false, stop: <code>, detail} (exit 0; the workflow
-#          routes it), code one of no_approval, epic_branch_mismatch,
+#          routes it), code one of no_approval, replan_pending, epic_branch_mismatch,
 #          pin_mismatch, plan_hash_mismatch, plans_base_moved, plans_scope,
 #          redaction, branch_conflict, plans_pr_changed.
 # Exit 0 published or stopped; 2 bad input (nothing printed); 3 deferred;
@@ -153,6 +153,10 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
+# A replan for this generation waits: nothing is published for it.
+if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
+  stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
+fi
 BRANCH="arb/$EPIC-plans-g$GEN"
 
 # --- checks in the epic's trusted repo ------------------------------------------

@@ -339,3 +339,23 @@ arb_shared_gate() {
   esac
   return 0
 }
+
+# arb_replan_pending <epic dir> <generation> <state file>: true when a replan
+# request for that (approved) generation waits unconsumed in <epic
+# dir>/requests: a regular file with a valid id, strict JSON, {action:
+# replan, expect: {generation: <generation>}}. The run that sees one takes no
+# new action: the next run's route step applies it (epic-dispatch.sh --route).
+arb_replan_pending() {
+  [ -d "$1/requests" ] && [ ! -L "$1/requests" ] || return 1
+  for _rp_f in "$1/requests"/*.json; do
+    [ -f "$_rp_f" ] && [ ! -L "$_rp_f" ] || continue
+    _rp_id="${_rp_f##*/}"; _rp_id="${_rp_id%.json}"
+    printf '%s' "$_rp_id" | grep -qxE '[a-z0-9][a-z0-9-]{0,63}' || continue
+    jq -e --arg i "$_rp_id" 'any(.consumed[]?; (.id // .) == $i)' "$3" >/dev/null 2>&1 && continue
+    arb_strict_json "$_rp_f" || continue
+    jq -e --arg g "$2" 'type == "object" and .action == "replan" and (.expect | type) == "object"
+                        and (.expect.generation | type) == "number" and (.expect.generation | tostring) == $g' "$_rp_f" >/dev/null 2>&1 &&
+      return 0
+  done
+  return 1
+}

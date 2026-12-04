@@ -2267,3 +2267,19 @@ S
   [ "$(j .start.inputs.slug)" = ep-s01-a2 ]
   [ "$(sj '.slices.S01 | [(.checks // "none"), (.checks_for // "none")] | join(" ")')" = "none none" ]
 }
+
+@test "a replan pending for the approved generation: reconciled, then stuck replan_pending, with no merge or start" {
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j .action)" = stuck ]
+  [ "$(j .reason)" = replan_pending ]
+  [ "$(sj '.slices.S01.status')" = approved ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+  [ "$(sj '.consumed | length')" = 0 ]
+  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j .reason)" != replan_pending ]
+}
