@@ -6,11 +6,12 @@ import (
 
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
+	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
 )
 
 // classifyPhase2 holds the phase-2 sentinel rows. Classify consults it first;
-// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 4.
+// ok=false falls through to the phase-1 table. Cumulative through phase 2 task 5.
 func classifyPhase2(err error) (Classification, bool) {
 	var (
 		badRequest  = Classification{Status: http.StatusBadRequest, Code: "BAD_REQUEST"}
@@ -76,6 +77,15 @@ func classifyPhase2(err error) (Classification, bool) {
 		errors.Is(err, provider.ErrProfileMutationUnavailable),
 		errors.Is(err, provider.ErrReadOnlyStore):
 		return unavailable, true
+
+	// Phase 2 task 5: model catalog and identity policy.
+	case errors.Is(err, modelcatalog.ErrRefreshClosed),
+		errors.Is(err, modelidentity.ErrNoMutationGate):
+		return unavailable, true
+	case errors.Is(err, modelidentity.ErrInvalid):
+		return badRequest, true
+	case errors.Is(err, modelidentity.ErrConflict):
+		return conflict, true
 	}
 	return Classification{}, false
 }
