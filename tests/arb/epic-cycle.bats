@@ -2164,3 +2164,49 @@ S
   [ "$(j .reason)" = spawner_full ]
   [ "$(sj '.slices.S01 | [.status, .launch.slug, .launch.reserved] | map(tostring) | join(" ")')" = "launching ep-s01-a1 false" ]
 }
+
+# --- accepted checks are bound to what they were accepted for ---------------------------
+
+@test "owner merges: a superseded-plans sweep that returns early keeps no owner_merge hint" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = owner_merge ]
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/70" '{}'
+  pr 70 "$PCOMMIT" arb/ep-plans-g1 open
+  MERGES=auto cyc
+  [ "$(j .reason)" = superseded_plans_closed ]
+  [ "$(j '.slices.S01.blocker')" = null ]
+  [ "$(sj '.slices.S01.blocker')" = null ]
+}
+
+@test "accepted check-run ids are recorded with the PR and head they were accepted for: plans and slice" {
+  MERGES=owner
+  approval; plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  cyc
+  [ "$(j .reason)" = plans_owner_merge ]
+  [ "$(sj '.plans.checks_for | "\(.pr) \(.head)"')" = "70 $PCOMMIT" ]
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  [ "$(sj '.slices.S01.checks_for | "\(.pr) \(.head)"')" = "81 $HEADF" ]
+}
+
+@test "a retried slice drops the previous attempt's accepted checks" {
+  plans_merged
+  jq '.slices.S01 |= (.status = "needs_sync" | .attempt = 1 | .blocker = "behind" | .pr = 81
+                      | .head = "5555555555555555555555555555555555555555"
+                      | .checks = {"ci": 9} | .checks_for = {pr: 81, head: "5555555555555555555555555555555555555555"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "needs_sync"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(j .start.inputs.slug)" = ep-s01-a2 ]
+  [ "$(sj '.slices.S01 | [(.checks // "none"), (.checks_for // "none")] | join(" ")')" = "none none" ]
+}

@@ -364,6 +364,11 @@ set_slice() {
     ".slices[\$s] |= (.status = \$t | .blocker = (if \$b == \"\" then null else \$b end) | .changed_at = \$n ${4:-})"
 }
 
+# owner_merge is a hint, never carried over: every hint is dropped here and
+# re-derived in step 3 by an owner-mode cycle whose preflight passes, so no
+# early return (a sweep, a reconcile, a wait) can leave a stale one.
+st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
+
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
 # This generation's sent plans merge is settled first, through the PR it was
@@ -874,7 +879,7 @@ if [ -d "$ER/requests" ]; then
       st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
         .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
                         | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
-                        | .changed_at = $n)
+                        | .checks = null | .checks_for = null | .changed_at = $n)
         | .consumed += [{id: $i, result: "applied"}]'
     else
       st --arg i "$_id" --arg s "$_sl" --arg c "$(jq -r .child "$TMP/req.json")" --arg n "$NOW" '
@@ -888,7 +893,8 @@ fi
 if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME=""; fi
 
 # --- 3. one mutation ------------------------------------------------------------------
-# In auto mode the dispatcher sends merges itself: every owner_merge blocker
+# In auto mode the dispatcher sends merges itself (owner_merge hints were
+# dropped before 2b; this repeats it for the step's own reading): every owner_merge blocker
 # from an earlier owner-mode cycle goes before any intent is saved, so the
 # owner is never asked to merge a PR the dispatcher has taken over.
 [ "$MERGES" = owner ] || st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
@@ -912,7 +918,8 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
     { st '.plans.status = "changed"'; save; out stuck plans_pr_changed; }
   # Checks accepted for the approved commit: a CI rerun's earlier ci_failed
   # no longer holds, whatever follows (a merge, behind, or the owner).
-  st --argjson c "$CHK_IDS" '.plans.checks = $c | .plans.status = "open"'
+  st --argjson c "$CHK_IDS" --argjson n "$(jq -r .plans.number "$TMP/st.json")" --arg h "$PCOMMIT" \
+    '.plans.checks = $c | .plans.checks_for = {pr: $n, head: $h} | .plans.status = "open"'
   if [ "$MERGES" != auto ]; then
     owner_ready plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"
     out wait plans_owner_merge
@@ -938,7 +945,10 @@ for _s in $IDS; do
     failed) set_slice "$_s" ci_failed checks; continue ;;
   esac
   receipt "$_s" && [ "$RHEAD" = "$_h" ] && [ "$RPR" = "$_pr" ] || { set_slice "$_s" blocked no_receipt; continue; }
-  st --arg s "$_s" --argjson c "$CHK_IDS" '.slices[$s].checks = $c'
+  # Bound to the PR and head they were accepted for: the evidence pack counts
+  # them only for that PR and head.
+  st --arg s "$_s" --argjson c "$CHK_IDS" --argjson n "$_pr" --arg h "$_h" \
+    '.slices[$s].checks = $c | .slices[$s].checks_for = {pr: $n, head: $h}'
   if [ "$MERGES" != auto ]; then
     owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
     st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
@@ -1106,6 +1116,7 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; th
     st --arg s "$_s" --slurpfile i "$TMP/inputs.json" --arg sp "$SELF" --arg n "$NOW" --arg p "$_pre" \
        --argjson k "$_n" --argjson pv "$_prev" '
       .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
+                      | .checks = null | .checks_for = null
                       | .launch = {slug: $i[0].slug, token: $i[0].arb_launch, spawner: $sp, at: $n,
                                    reserved: false, prev_attempt: $pv, inputs: $i[0]})
       | .attempts[$p] = ([.attempts[$p] // 0, $k] | max)'
