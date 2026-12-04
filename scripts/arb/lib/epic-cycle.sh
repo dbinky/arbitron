@@ -1037,7 +1037,11 @@ reserve_and_start() {
       { set_slice "$1" blocked reservation_bound; return 0; }
   fi
   if jq -e '.admitted == true or .already == true' "$TMP/adm.json" >/dev/null; then
-    st --arg s "$1" '.slices[$s].launch.reserved = true'
+    # A launch saved by an earlier dispatcher carries the plan hash without
+    # its path; the start check needs both, and the path is plan_path.
+    st --arg s "$1" '.slices[$s].launch.reserved = true
+      | .slices[$s].launch.inputs |= (if (.expect_plan_sha256 // "") != "" and .expect_plan_path == null
+                                      then .expect_plan_path = .plan_path else . end)'
     save
     [ ! -e "$MAINT" ] || out wait maintenance
     jq -c --arg s "$1" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||

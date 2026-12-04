@@ -811,6 +811,27 @@ S
   [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 2 ]
 }
 
+@test "an unreserved launch saved before expect_plan_path existed resumes with it filled in and saved" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  # As an earlier dispatcher saved it.
+  jq 'del(.slices.S01.launch.inputs.expect_plan_path)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(j .action)" = start ]
+  [ "$(j .start.inputs.expect_plan_path)" = docs/slices/ep/S01.md ]
+  [ "$(sj .slices.S01.launch.inputs.expect_plan_path)" = docs/slices/ep/S01.md ]
+}
+
 @test "an unreserved launch of another spawner is blocked as orphaned, never resumed" {
   plans_merged; launching
   jq '.slices.S01.launch |= (.spawner = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" | .reserved = false)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
