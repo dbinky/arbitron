@@ -896,24 +896,96 @@ route() { run_lib epic-dispatch.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $
   [ "$status" -eq 0 ]
 }
 
-@test "route: a malformed state, or an approval pointer with no approval file, fails" {
-  mkdir -p "$ER"
-  printf '{"generation": "x"}' > "$ER/state.json"
+# route_state <generation> [approval json]: a committed state at generation g,
+# its lock, and (when given) its approval file.
+route_state() {
+  mkdir -p "$ER/plans"; : > "$ER/state.lock"
+  if [ -n "${2:-}" ]; then
+    jq -nc --argjson g "$1" '{generation: $g, approval: "plans/g\($g).json", slices: {}, consumed: []}' > "$ER/state.json"
+    printf '%s' "$2" > "$ER/plans/g$1.json"
+  else
+    jq -nc --argjson g "$1" '{generation: $g, approval: null, slices: {}, consumed: []}' > "$ER/state.json"
+  fi
+}
+good_approval() {
+  jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b,
+    commit: "1111111111111111111111111111111111111111", slices: [{id: "S01", contract: false}]}'
+}
+
+@test "route: a complete committed approval routes approved" {
+  route_state 3 "$(good_approval 3)"
   route
-  [ "$status" -eq 1 ]
-  jq -nc '{generation: 3, approval: "plans/g3.json", slices: {}, consumed: []}' > "$ER/state.json"
-  route
-  [ "$status" -eq 1 ]
-  mkdir -p "$ER/plans"
-  for g in '{"generation": 3, "epic": "other", "commit": "1111111111111111111111111111111111111111"}' \
-           '{"generation": 3, "epic": "ep"}' '{"generation": 2, "epic": "ep", "commit": "1111111111111111111111111111111111111111"}'; do
-    printf '%s' "$g" > "$ER/plans/g3.json"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved, .commit] | map(tostring) | join(" ")')" = \
+    "3 true 1111111111111111111111111111111111111111" ]
+}
+
+@test "route: a state or approval that --approve or --cycle would refuse fails, never routes" {
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  for st in '{"generation": "x"}' '{"generation": 2, "approval": null}' '{"generation": 2, "approval": null, "slices": {}, "consumed": {}}' \
+            '{"generation": 2, "approval": "plans/g1.json", "slices": {}, "consumed": []}' \
+            '{"generation": 2, "approval": null, "slices": {}, "consumed": [], "attempts": []}' '{"generation": 2} {"generation": 3}'; do
+    printf '%s' "$st" > "$ER/state.json"
     route
     [ "$status" -eq 1 ]
   done
-  printf '{"generation": 3, "epic": "ep", "commit": "1111111111111111111111111111111111111111"}' > "$ER/plans/g3.json"
+  for ap in "$(good_approval 3 | jq -c '.epic = "other"')" "$(good_approval 3 | jq -c '.epic_branch = "epic/other"')" \
+            "$(good_approval 3 | jq -c 'del(.commit)')" "$(good_approval 3 | jq -c '.generation = 2')" \
+            "$(good_approval 3 | jq -c '.slices = [{id: 1, contract: false}]')" "$(good_approval 3 | jq -c '.slices = {}')" \
+            "$(good_approval 3 | jq -c '.slices = [{id: "S01"}]')" '{"generation": 3,'; do
+    route_state 3 "$ap"
+    route
+    [ "$status" -eq 1 ]
+  done
+  route_state 3
+  rm "$ER/plans/g3.json" 2>/dev/null || true
+  jq '.approval = "plans/g3.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   route
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
+}
+
+@test "route: waits for a writer holding the state lock, even before state.json exists, and fails when it stays held" {
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  flock "$ER/state.lock" sleep 5 &
+  sleep 0.5
+  ARB_STATE_LOCK_WAIT=1 route
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  wait
+}
+
+@test "route: a state.json with no lock file fails; no lock and no state is generation 1, and nothing is created" {
+  route_state 2
+  rm "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.lock" ]
+  rm "$ER/state.json"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":1,"approved":false}' ]
+  [ ! -e "$ER/state.lock" ]
+}
+
+@test "route: a symlink on the epic path fails and nothing is created at its target" {
+  mkdir -p "$T/elsewhere/ep/plans"
+  route_state 3 "$(good_approval 3)"
+  cp -r "$ER/." "$T/elsewhere/ep/"
+  # the epics directory, the epic directory, plans/, state.lock, state.json, the approval
+  rm -rf "$ARB_TRUSTED_ROOT/epics"; ln -s "$T/elsewhere" "$ARB_TRUSTED_ROOT/epics"
+  route; [ "$status" -eq 1 ]
+  rm "$ARB_TRUSTED_ROOT/epics"; mkdir -p "$ARB_TRUSTED_ROOT/epics"; ln -s "$T/elsewhere/ep" "$ER"
+  route; [ "$status" -eq 1 ]
+  rm "$ER"
+  for leaf in plans state.lock state.json plans/g3.json; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    rm -rf "${ER:?}/$leaf"; ln -s "$T/elsewhere/ep/$leaf" "$ER/$leaf"
+    route
+    [ "$status" -eq 1 ]
+  done
+  rm -rf "$ER"; mkdir -p "$ER"; ln -s "$T/elsewhere/new.lock" "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/elsewhere/new.lock" ]
 }
 
 @test "route: takes only --init-key and --epic" {

@@ -170,32 +170,55 @@ if [ "$MODE" = route ]; then
     die "stdin is not exactly one JSON object"
   arb_trusted_root || fail "$ARB_ERR"
   arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
+  gen1() { jq -nc '{generation: 1, approved: false}'; exit 0; }
+  # isdir <path>: an existing directory, never a symlink; absent returns 1.
+  isdir() {
+    [ ! -L "$1" ] || fail "$1 is a symlink"
+    [ -e "$1" ] || return 1
+    [ -d "$1" ] || fail "$1 is not a directory"
+  }
   ER="$TR/epics/$EPIC"
-  # No state yet: generation 1 is open. Nothing is created.
-  if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then jq -nc '{generation: 1, approved: false}'; exit 0; fi
-  [ -d "$ER" ] && [ ! -L "$ER" ] && [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] ||
-    fail "the epic's state is not a regular file"
+  isdir "$TR/epics" || gen1
+  isdir "$ER" || gen1
+  # Every writer opens (creating) the lock before it writes state.json, so a
+  # state with no lock is not one a writer made.
+  if [ ! -e "$ER/state.lock" ] && [ ! -L "$ER/state.lock" ]; then
+    [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json exists without its state lock"
+    gen1
+  fi
+  [ -f "$ER/state.lock" ] && [ ! -L "$ER/state.lock" ] || fail "the state lock is not a regular file"
   TMP="$(mktemp -d)" || fail "cannot create a temporary directory"
   trap 'rm -rf "$TMP"' EXIT
   trap 'exit 1' HUP INT TERM
-  # The lock, so the read is never of a half-applied change.
-  command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
-  flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+  # Shared, read-only: the read is never of a half-applied change, absence
+  # included (a first approval holds the lock until state.json is in place).
+  command exec 7<"$ER/state.lock" || fail "cannot open the state lock"
+  flock -s -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+  if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
+  [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
   cp "$ER/state.json" "$TMP/st.json" || fail "cannot read state.json"
   arb_strict_json "$TMP/st.json" || fail "state.json is malformed"
+  # --approve's state checks.
   jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and .generation < 1000000 and (.approval == null or .approval == "plans/g\(.generation).json")' "$TMP/st.json" >/dev/null 2>&1 ||
+         and .generation < 1000000 and (.approval == null or .approval == "plans/g\(.generation).json")
+         and (.slices | type) == "object" and (.consumed | type) == "array"
+         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' "$TMP/st.json" >/dev/null 2>&1 ||
     fail "state.json is unreadable"
   _g="$(jq -r .generation "$TMP/st.json")"
   if [ "$(jq -r '.approval // ""' "$TMP/st.json")" = "" ]; then
     jq -nc --argjson g "$_g" '{generation: $g, approved: false}'; exit 0
   fi
+  isdir "$ER/plans" || fail "the committed approval plans/g$_g.json is missing"
   _ap="$ER/plans/g$_g.json"
-  [ -f "$_ap" ] && [ ! -L "$_ap" ] && arb_strict_json "$_ap" || fail "the committed approval plans/g$_g.json is missing or unreadable"
-  _c="$(jq -r --argjson g "$_g" --arg e "$EPIC" 'if .generation == $g and .epic == $e and (.commit | type) == "string"
-          and (.commit | test("\\A[0-9a-f]{40}\\z")) then .commit else "" end' "$_ap")"
-  [ -n "$_c" ] || fail "the committed approval plans/g$_g.json does not name a commit for this epic"
-  jq -nc --argjson g "$_g" --arg c "$_c" '{generation: $g, approved: true, commit: $c}'
+  [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_g.json is missing or not a regular file"
+  cp "$_ap" "$TMP/g.json" || fail "cannot read plans/g$_g.json"
+  arb_strict_json "$TMP/g.json" || fail "the committed approval plans/g$_g.json is malformed"
+  # --cycle's approval checks, the epic branch bound to this run's target.
+  jq -e --argjson g "$_g" --arg e "$EPIC" --arg b "$INIT_TARGET" '.generation == $g and .epic == $e and .epic_branch == $b
+         and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
+         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")' "$TMP/g.json" >/dev/null 2>&1 ||
+    fail "the committed approval plans/g$_g.json does not belong to this epic and branch"
+  jq -c '{generation, approved: true, commit}' "$TMP/g.json"
   exit 0
 fi
 [ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"
