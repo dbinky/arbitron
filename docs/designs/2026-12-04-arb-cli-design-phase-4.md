@@ -17,7 +17,7 @@ In scope:
 - Exit codes 7 and 8.
 - The websocket half of `adapter/restclient`.
 - `make dist`, the release workflow's artifacts, and `install.sh` deliver `arb` beside `arbitron`.
-- `scripts/arb/install-lib.sh` writes `@lib` through `arb` and REST instead of `/mcp`.
+- `scripts/arb/install-lib.sh` writes `@lib` through complete REST or `arb` instead of `/mcp`, preserving its existing bounds and input contract.
 - Docs present `arb` as the recommended path for agents and scripts, **without claiming MCP has changed**. Until phase 5 lands, MCP still has the subscribe tools and the old shapes.
 - The root end-to-end test.
 
@@ -27,7 +27,7 @@ Out of scope for this phase: any MCP change (phase 5), and any server change.
 
 - Instance websocket: `GET /api/v1/instances/{id}/ws` (`adapter/http/stream_handler.go:116`). It authorizes before upgrading (a plain 404 for runs the caller can't see), and supports `?subtree=1` (`stream_handler.go:141`), where events carry their source instance id.
 - System websocket: `GET /api/v1/ws` (`adapter/http/system_stream_handler.go`). It streams events visible to the caller.
-- Event envelope: `engine.Event` with `type`, `timestamp`, `data` (`domain/engine/ports.go:301-303`). End-of-run types are `instance.completed`, `instance.failed` and `instance.cancelled` (`ports.go:287-289`). Interactive types are `interactive.message`, `interactive.token`, `interactive.ended`, `interactive.history` and `interactive.error` (`ports.go:292-296`).
+- Event envelopes: bare `engine.Event` (`domain/engine/ports.go:Event`) has `type`, `timestamp`, `data`; subtree frames add `sourceInstanceId` (`adapter/http/stream_subtree.go:subtreeWSFrame`); system frames add `instanceId` (`adapter/http/system_stream_handler.go:systemWSEnvelope`). Preserve these distinctions. End-of-run types are `instance.completed`, `instance.failed` and `instance.cancelled` (`ports.go:287-289`). Interactive types are `interactive.message`, `interactive.token`, `interactive.ended`, `interactive.history` and `interactive.error` (`ports.go:292-296`).
 - Assistant replies are published as `interactive.message` with role `assistant`, and session completion as `interactive.ended` (`domain/engine/conversation.go`). Phase 2 adds `interactive.error` on the bus for failures of a detached turn.
 - Distribution:
   - `Makefile` `dist` cross-compiles `arbitron_<version>_<os>_<arch>` into `dist/` and writes `SHA256SUMS`.
@@ -47,43 +47,45 @@ It opens instance (optionally subtree) and system websockets with the same base 
 
 ### 3.2 `arb instance watch <id>` (CLI-only)
 
-1. **Open the instance websocket first** (with `?subtree=1` when `--subtree` is given), then `GET /instances/{id}`.
+1. Open the instance websocket (with `?subtree=1` when `--subtree` is given), then `GET /instances/{id}`. Opening the socket is not a subscription-ready acknowledgment: the existing non-subtree handler subscribes after upgrading. Buffer frames while reading the snapshot, then reconcile state periodically so a missed terminal event cannot hang the watch.
 2. If the run is already finished, print its final state as one line and exit 0 (completed) or 7 (failed or cancelled).
-3. Otherwise print each event as one line of NDJSON until the run's own end event: `instance.completed` → 0; `instance.failed` or `instance.cancelled` → 7. With `--subtree`, child events are printed, but only the watched run's own end event ends the watch.
-4. `--timeout <duration>` → exit 8.
+3. Otherwise print each event as one line of NDJSON until the watched run finishes: `instance.completed` → 0; `instance.failed` or `instance.cancelled` → 7. Also handle the server's existing `state_changed` terminal frame and a terminal snapshot. With `--subtree`, identify the source through `sourceInstanceId`; a child's terminal event never ends the watch. The server may keep a subtree stream open until all descendants are inactive, but the CLI ends when its watched root finishes. On `subtree.inactive` or normal closure, re-read the watched root rather than assuming a transport failure. An already-terminal root still reports immediately.
+4. `--timeout <duration>` → exit 8. Validate a positive duration before network I/O, and apply one deadline to connection setup, snapshots, waiting and reconnection delays. Omission means no watch deadline.
 
 Lines that `arb` writes itself use the same envelope as server events, with `arb.`-prefixed types **(my call)**: `arb.state` (a snapshot from `GET /instances/{id}`) and `arb.reconnecting`.
 
 ### 3.3 `arb system watch` (CLI-only)
 
-It prints each event visible to the caller as one NDJSON line, until interrupted (exit 0).
+It prints each event admitted by the existing system-stream visibility predicate as one NDJSON line, until interrupted (exit 0). `SystemStreamHandler.canSee` currently admits all events for admins and only owned-instance events for other users; do not silently widen it to the broader public/department `Engine.GetInstance` visibility rule. Any requested permission change is raised with the owner.
 
 ### 3.4 Reconnection (both watch commands)
 
-When a live connection drops, `arb` makes **three reconnection attempts with increasing delays** (1 s, 2 s, 4 s, **my call**), emitting `arb.reconnecting` before each. After reconnecting, `instance watch` fetches the instance again, so a run that finished during the gap is still detected and reported. Events emitted during the gap are not replayed, because the server keeps no replay buffer. If all three attempts fail, exit 6, naming the server URL.
+When a live connection drops, `arb` makes **three reconnection attempts with increasing delays** (1 s, 2 s, 4 s, **my call**), emitting `arb.reconnecting` before each. After reconnecting, `instance watch` fetches the instance again, so a run that finished during the gap is still detected and reported. Periodic snapshot reconciliation also covers a dropped bus event without a socket disconnect. Authentication/not-found/refusal during upgrade is classified by HTTP status, not retried as a dropped live connection. Events emitted during the gap are not replayed, because the server keeps no replay buffer. If all three attempts fail, exit 6, naming the server URL.
 
 ### 3.5 `arb interactive send <id> <message>` (composite)
 
-1. **Open the instance websocket before posting** (required). This guarantees the reply cannot arrive before `arb` is listening.
-2. `POST /instances/{id}/interact/messages`. A refusal is handled as in phase 3: 404 → 3, 403 → 4, 409 (turn in progress) → 5.
-3. `--no-wait`: print the 202 body and exit 0.
-4. Otherwise, wait for the turn to finish, signalled by an assistant `interactive.message` or `interactive.ended`. Ignore `interactive.token`. Then `GET /instances/{id}/interact/history` and print the **completed reply** taken from that history response, so the printed content comes from REST. Exit 0.
-5. An `interactive.error` event → exit 6 (the server failed the accepted turn). The run ending failed or cancelled while waiting → exit 7. `--timeout` → exit 8. In every case the turn keeps running or ends on the server; `arb` never cancels it.
-6. The same reconnection policy as §3.4 applies while waiting. After reconnecting, `arb` checks history to detect a reply that arrived during the gap.
+1. Validate input and timeout locally. With `--no-wait`, POST directly without requiring a websocket, print the 202 receipt, and exit 0 after acceptance.
+2. For default waiting, open the websocket before posting as a latency optimization, then `POST /instances/{id}/interact/messages`. A refusal follows phase 3: 404 → 3, 403 → 4, 409 → 5. Never automatically repost after a connection failure: acceptance may already have occurred.
+3. Record the accepted `turnId` from the phase-2 receipt and fetch `GET /instances/{id}/interact/turns/{turnId}` immediately. Live events only wake this read sooner; no event, even an assistant message, proves which send completed. Ignore token events and unrelated turns/sessions. Poll the correlated result at a bounded interval as well, since a live event can be missed without disconnecting.
+4. Print the canonical completed-result JSON supplied by REST (reply or session-completion result), then exit 0. History remains separately available through `arb interactive history`. Do not reread whichever node happens to be current after completion.
+5. A recorded turn failure follows its coded server status; an unexpected provider/server failure → 6. A run failed/cancelled before its turn completed → 7. If a successful reply was already recorded, it wins over a later run transition. `--timeout` → 8, with a single positive-duration deadline covering setup, receipt, result reads and reconnection delays. `arb` never cancels the accepted turn.
+6. Reconnect under §3.4 and re-read the same turn result after each gap. A missed `interactive.error` is recovered from the recorded failure. A prompt completed immediately after acceptance, a subsequent user's reply and a node transition must not change the selected result.
+
+This command is blocked on **UNRESOLVED DEPENDENCY DEP-INTERACTIVE** in phase 2: the current history/event APIs do not provide that receipt/result contract.
 
 ### 3.6 `arb workflow check-refs` (CLI-only, read-only)
 
 - **Reads through REST only:**
-  - every workflow from `GET /workflows`, paging internally until the list is exhausted **(my call)**, because the no-automatic-paging rule governs listing commands, not this composite check;
-  - each workflow's file list and file contents;
+  - every visible loaded workflow definition and supporting file, using the phase-2 explicit pagination contract and exact scope identity (DEP-PAGING, DEP-SCAN-SCOPE). Current `GET /workflows` is unpaged: do not loop over ignored offsets. A manifest is read explicitly even if absent from the supporting-file list;
+  - each workflow's file list and contents in its exact private/shared scope, including a shared workflow shadowed by a private one;
   - the `@lib` listing and every private and shared `@lib` file, through phase 2's routes.
 - **Rules** come from data embedded in `adapter/apiparity`:
-  - **removed tools:** the four parity rows marked "removed in phase 5", matched in bare and harness-prefixed forms (for example with an `mcp__arbitron__` prefix);
-  - **obsolete fields:** the key-difference file. A tool's obsolete key is reported only when the same file also names that tool, which limits false positives on short keys such as `ID` **(my call)**.
-- **Output:** one NDJSON finding per line. Each finding identifies the workflow name or `@lib` scope, the file, the line, the kind (`removed_tool` or `obsolete_field`), the tool, and the matched text.
+  - **removed tools:** the persistent historical removed-tool list (DEP-CHECK-RULES), independent of active parity rows, matched in bare and harness-prefixed forms (for example with an `mcp__arbitron__` prefix);
+  - **obsolete fields and response semantics:** the frozen compatibility rules (DEP-CHECK-RULES). Scan across each workflow's manifest/prompts/scripts and referenced library content; an obsolete key without a tool name in the same file is a candidate finding requiring review, not silently discarded. Mark uncertain matches so operators can distinguish confirmed references from candidates. Value/envelope changes, such as an old synchronous-send acknowledgment, are also reviewed; key-only comparison cannot detect them.
+- **Output:** one NDJSON finding per line. Each identifies workflow name/scope or `@lib` scope, file, line, kind (`removed_tool`, `obsolete_field` or `changed_response`), related tool when known, confidence, and a secret-safe matched token. Never echo full source lines or secret-bearing content. Scan metadata on stderr is JSON, not progress prose.
 - **Exit:** 0 when clean, **5** when there are findings (my call; a validation-style outcome, distinct from the error codes 3, 4 and 6). Other errors follow the phase-3 contract.
-- It performs no writes. Repairs go through the normal workflow update path (phase 5).
-- **Version handshake:** normal, with no exemption. Both the "before" and the "after" runs target servers at the phase-4 build or later, which have `apiVersion` and the `@lib` routes.
+- It performs no writes. Repairs go through the normal workflow/content update path (phase 5). Report scanned scope and coverage as JSON on stderr; exit 0 means the authorized local-mode scope was fully scanned with no findings. Missing reads, ambiguous scope, incomplete pagination and scan gaps are errors, never a clean result. Existing services list only the caller's private and visible shared content, even for admins; do not claim to inspect every other user's private workflow or library. If an operator requires that broader scope, escalate under DEP-SCAN-SCOPE without expanding permissions.
+- **Version handshake:** normal, with no exemption. The "before" run targets the deployed additive build and the "after" run targets the deployed phase-5 build, which have `apiVersion` and the `@lib` routes.
 - **Server selection:** the standard phase-3 rules (`--server` or `ARB_SERVER`). The operator supplies each server at run time. No server list is ever committed.
 
 ### 3.7 Signals (my call)
@@ -93,12 +95,12 @@ Ctrl-C ends `system watch` with exit 0, its normal end. It ends `instance watch`
 ### 3.8 Distribution
 
 - `make dist` also builds `arb_<version>_<os>_<arch>` for the same platforms as `arbitron`, with the same ldflags (build-info targets from phase 1). `SHA256SUMS` covers both binaries, and the existing signing in `make release` covers it unchanged.
-- `.github/workflows/release.yml` publishes the `arb` artifacts with the existing ones. The pipeline structure and release body are unchanged.
-- `install.sh` installs `arb` into the same bin directory as `arbitron`, for both shared and per-user layouts, and upgrades it the same way.
+- `.github/workflows/release.yml` publishes and re-downloads/verifies the `arb` artifacts with the existing ones. Update `.github/workflows/build.yml` and operational artifact consumers when they deliver the server/CLI pair; inventory canary/upgrade scripts, checksum selection and artifact-count assertions. The release body is unchanged.
+- `install.sh` installs `arb` into the same bin directory as `arbitron`, for both shared and per-user layouts, and upgrades it the same way. Fetch and verify both artifacts before replacing either installed binary; a missing or failed CLI download must not leave a new server paired with a stale CLI. Cover supported macOS/Linux architectures, fresh installs, upgrades and uninstall paths.
 
 ### 3.9 Scripts
 
-`scripts/arb/install-lib.sh` writes `@lib` through `arb` and phase 2's REST file routes instead of posting to `/mcp`. It keeps its existing safety properties (no curlrc, no redirects, bounded time, refuses on failure) and its exit behaviour. Any other script in this repo that posts to `/mcp` moves the same way.
+`scripts/arb/install-lib.sh` writes `@lib` through phase 2's REST file routes, directly or through `arb`, instead of posting to `/mcp`. Preserve the existing `ARBITRON_TOKEN` environment input by mapping it to `ARB_TOKEN` only in the subprocess environment (never argv). Keep its existing trusted-root/ref-pinning, explicit private library scope, dry-run, no curlrc, no redirects, bounded network time, failure handling and exit behavior. If the CLI transport cannot enforce the existing time bound, use the complete REST route with the script's existing safe curl settings instead of claiming the bound exists. Any other script in this repo that posts to `/mcp` moves the same way.
 
 ### 3.10 Docs (non-breaking wording)
 
@@ -120,15 +122,16 @@ It lives in `cmd/arbitron` tests and proves that `arb` is wired and fed, not jus
 - Through `arb` only:
   1. create a connection pointing at the fake upstream (secret through `--api-key-file -`);
   2. create a profile;
-  3. create and validate a workflow with an interactive node;
+  3. create and validate a workflow with an `interactive_llm` node;
   4. write and read a workflow file and an `@lib` file;
   5. trigger the workflow with `--quiet`;
   6. `interactive send` an answer and receive the reply;
   7. `instance watch` to completion (exit 0);
   8. read the trace and variables;
-  9. pause, resume, retry and rerun;
+  9. exercise pause/resume on a separate controllably running fixture, retry on a deliberately failed fixture, and rerun on a terminal fixture (not all on the already-completed run);
   10. manage a schedule;
-  11. run `workflow check-refs`.
+  11. run `workflow check-refs`;
+  12. retry automatic workflow and instance layout through the retained commands, using valid expected revisions and a controlled retryable layout fixture. These operations cannot be exempted as dashboard reads.
 
 ## 4. Data flow
 
@@ -140,40 +143,45 @@ instance watch:
     drop → 3× reconnect (1s,2s,4s) + re-GET → else exit 6
 
 interactive send:
-  open WS /instances/{id}/ws → POST /interact/messages
+  --no-wait: POST /interact/messages → print 202 receipt → exit 0
+  default: open WS /instances/{id}/ws → POST /interact/messages
     refused → exit 3|4|5
-    202 + --no-wait → print 202 body → exit 0
-    202 → wait: interactive.message(assistant)|interactive.ended → GET /interact/history → print reply → 0
-                interactive.error → 6 ; run failed/cancelled → 7 ; --timeout → 8
+    202 {turnId} → GET /interact/turns/{turnId} (events wake reads; poll also)
+      completed → canonical reply/completion JSON → 0
+      recorded failure → mapped exit ; run failed/cancelled before result → 7 ; timeout → 8
 
 check-refs:
-  GET /workflows (paged) → per workflow: files list + reads
+  phase-2 paged workflow list → exact scope + definition + supporting files
   @lib list → private + shared reads
-  scan with embedded rules (removed tools + key-difference file) → NDJSON findings → exit 0|5
+  scan with persistent embedded compatibility rules (tools + fields + semantics) → NDJSON findings → exit 0|5
 ```
 
 ## 5. Data Provenance
 
-| Input | Producer that feeds it in production |
+| Leaf input | Existing producer (`file:symbol`) or explicit dependency |
 |---|---|
-| Instance event stream | `adapter/http/stream_handler.go` `HandleWebSocket` (`:116`), subtree mode `:141` |
-| System event stream | `adapter/http/system_stream_handler.go` |
-| Event envelope and end-of-run types | `domain/engine/ports.go:287-303` |
-| Instance state snapshot | `GET /api/v1/instances/{id}` → `apimap`/`apidto` instance type (phase 1) |
-| Reply-finished signal | `domain/engine/conversation.go` (`interactive.message` role assistant, `interactive.ended`) published on `ds.bus` |
-| Failed-turn signal | Phase-2 accept-then-run publishing `interactive.error` on `ds.bus` |
-| Reply content | `GET /instances/{id}/interact/history` (phase 2) |
-| Send acceptance | `POST /instances/{id}/interact/messages` → 202 (phase 2) |
-| Check: workflow list, files | Existing `GET /workflows`, `GET /workflows/{name}/files`, `GET /workflows/{name}/files/*` (`adapter/http/server.go:294-309`) |
-| Check: `@lib` content | Phase-2 `@lib` support on the file routes |
-| Check: removed tool names | `adapter/apiparity` rows marked "removed in phase 5" (phase 2) |
-| Check: obsolete keys | `adapter/apiparity` key-difference file (phase 2), kept honest by the phase-2 guard |
-| Server to check | Operator-supplied per run via `--server` / `ARB_SERVER` (by design, never committed) |
-| Release artifacts | `Makefile` `dist`/`release`, `.github/workflows/release.yml` |
-| Install location | `install.sh` bin-directory helper |
-| Root-test provider | `httptest` fake upstream behind a connection created through `arb` (pattern: `model_pins_interactive_http_midstream_wiring_test.go`) |
+| Instance stream and terminal snapshot | `adapter/http/stream_handler.go:StreamHandler.HandleWebSocket`, `isTerminalState`, `isTerminalEvent`; `domain/engine/engine.go:Engine.GetInstance` via `adapter/http/instance_handler.go:InstanceHandler.Get`. The WS emits `state_changed` for an already-terminal run |
+| Child-event identity and subtree end | `adapter/http/stream_subtree.go:subtreeWSFrame`, `StreamHandler.handleSubtree`, `SubtreeInactiveEventType`; source key is `sourceInstanceId`, not the system stream's `instanceId` |
+| System events and visibility | `adapter/http/system_stream_handler.go:SystemStreamHandler.HandleWebSocket`, `canSee`, `systemWSEnvelope` |
+| Event type, timestamp, data | `domain/engine/ports.go:Event`, `EventBus`; existing terminal and interactive event constants in that file |
+| Existing assistant/session-completion content | `domain/engine/conversation.go:publishInteractiveMessage`, `conversationHandler.handleNormalResponse`, `handleSessionCompletion`, `completeSession`, `completeGroupSession`; these are not accepted-turn receipts |
+| Accepted-turn ID, exact completed result, post-acceptance failure and history | **UNRESOLVED DEPENDENCY DEP-INTERACTIVE (phase 2):** receipt/result routes, persisted correlation, service history, detached error publishing and lifetime wiring are missing. The current event/history APIs cannot guarantee the behavior in §3.5 |
+| JSON response types, REST registry, health and client | **UNRESOLVED DEPENDENCY DEP-SHARED / DEP-PARITY / DEP-CLI:** phases 1–3 must supply them. Original handler/domain sources are inventoried in those phases; no proposed package is an existing source |
+| Workflow definitions and supporting bytes | `domain/workflow/service.go:Service.List`, `Load`, `ListFiles`; `adapter/http/workflow_handler.go:WorkflowHandler.List`, `Get`, `ListFiles`, `ReadFile`; `adapter/filesystem/file_reader.go:FileReaderAdapter.ReadFile` |
+| Complete page windows and exact-scope workflow reads | **UNRESOLVED DEPENDENCY DEP-PAGING / DEP-SCAN-SCOPE (phase 2):** existing workflow list is unpaged, reads prefer private scope, and no server-wide private enumeration is authorized by these APIs. Implement the local-mode exact-scope seam and surface coverage limits |
+| Private/shared library content | `domain/workflow/library_service.go:Service.LibraryList`, `LibraryRead` are existing sources. REST exposure is DEP-PARITY; list/read are the caller's own private plus shared library, not all users' private libraries |
+| Removed names, obsolete fields and semantic rules | Existing evidence `adapter/mcp/tools_streaming.go:RegisterStreamingTools`, old MCP results and current REST projections. **UNRESOLVED DEPENDENCY DEP-CHECK-RULES (phase 2):** embed persistent rules independent of removable parity rows and cover semantic changes; no rule file exists yet |
+| Server, timeouts, signals and message/content input | Operator argv/environment/config and OS interrupt. Readers, deadline enforcement, clocks and websocket runner are **UNRESOLVED DEPENDENCY DEP-CLI (phases 3–4)**; phase 3 §5 traces server/TLS/token sources |
+| Release platform/version/checksums | `Makefile:DIST_PLATFORMS`, `DIST_LDFLAGS`, `dist`, `release`; `.github/workflows/release.yml` build/upload/verify-release steps and `.github/workflows/build.yml` artifact build. `arb` build/publish/verify outputs are new DEP-CLI distribution tasks |
+| Install location, download and upgrade behavior | `install.sh:layout_bin`, `fetch_binary_to`, `download_binary`, `install_binary_system`, `run_upgrade`, `upgrade_shared`; pair installation is new phase-4 work, not a current installer capability |
+| Library migration inputs and compatibility behavior | `scripts/arb/install-lib.sh:BASE_URL`, `LIB_DIR`, `FROM_REF`, `srcgit`, `TOOLS`, and `ARBITRON_TOKEN`; existing script is the behavior baseline, not an existing REST/CLI writer |
+| Root-test stack and fake streaming provider | `cmd/arbitron/started_domain_test.go:initStartedDomain`; `cmd/arbitron/main.go:domainStack.httpDeps`; `cmd/arbitron/model_pins_interactive_http_midstream_wiring_test.go:TestModelPinsWiringInteractiveHTTPContinuationMidStreamEvidence`. New subprocess harness and fixtures are DEP-CLI |
+| Operator server inventory and actual before/after findings | **UNRESOLVED DEPENDENCY DEP-ROLLOUT (phase 5/operator):** runtime-supplied server selections are intentionally private but have not been provided or checked. Do not claim the rollout gate is resolved |
+| Token coverage and plaintext output | **UNRESOLVED DEPENDENCY DEP-TOKEN-POLICY:** phase 1 §5; the clean-shell acceptance gate must await the owner decision |
 
-There are no unresolved dependencies.
+No input is assumed into existence. Existing event/content producers are distinguished from the missing transport, rule and rollout producers that plans must deliver.
+
+**UNRESOLVED DEPENDENCY DEP-SECRET-OUTPUT (phase 2):** phase 1 §5 identifies existing URL/metadata projections that may return embedded credentials. Safe-input flags and Teams URL redaction do not establish safe success output. Verify the canonical projections before claiming secret-safe REST/MCP/CLI parity.
 
 ### Deferred to plans
 
@@ -189,30 +197,38 @@ There are no unresolved dependencies.
 ## 6. Integration seams
 
 - **Consumes:** existing websockets, phase-2 interactive and `@lib` routes, the `interactive.error` bus event, and `apiparity` data; phase-3 runner, output and exit-code contract.
-- **Extends:** `adapter/restclient` (websockets), `adapter/arbcli` (composite and CLI-only commands), `Makefile`, `release.yml`, `install.sh`, `install-lib.sh`, docs.
+- **Extends:** `adapter/restclient` (websockets), `adapter/arbcli` (composite and CLI-only commands), `Makefile`, release/build workflows and artifact consumers, `install.sh`, `install-lib.sh`, docs.
 - **No server code changes.**
 
 ## 7. Error handling
 
 - A watched run that fails or is cancelled → 7. A timeout → 8. An unrecoverable connection drop → 6, after three reconnect attempts. An unknown or invisible instance → 3, from the websocket's pre-upgrade 404 or the GET.
-- An interactive refusal → 3, 4 or 5. A failure after acceptance (`interactive.error`) → 6. The run ending while waiting → 7. A timeout → 8. The turn is never cancelled by `arb`.
+- An interactive refusal → 3, 4 or 5. A recorded post-acceptance error uses its stable classification; unexpected provider/server failure → 6. Run failed/cancelled before reply completion → 7. Timeout → 8. Read the exact turn result before interpreting a run-terminal event; a later run failure does not erase an already-completed reply. The turn is never cancelled by `arb`.
 - `check-refs` findings → 5. Read errors follow the phase-3 contract. A file that can't be read is reported as an error, not silently skipped.
 - Interrupts → 0 for `system watch`, 130 for the others.
 
 ## 8. Testing — STRICT TDD (all five categories required)
 
-- **Happy path:** `instance watch` on a run that completes prints events and exits 0. `interactive send` prints the assistant reply and exits 0. `check-refs` on a clean server prints nothing and exits 0. `make dist` produces `arb` and `arbitron` artifacts, with both in `SHA256SUMS`. `install.sh` installs both (bats).
-- **Success:** `--subtree` includes child events and ends only on the parent's end event. `--no-wait` returns right after the 202. `system watch` streams visible events. `install-lib.sh` writes `@lib` through REST. The root test passes, with the real `arb` binary in a clean environment.
+For each behavior, write a failing test and observe the intended failure before implementation; implement minimally, then refactor green. Shell/release changes use failing bats fixtures before edits.
+
+- **Happy path:** `instance watch` on a run that completes prints events and exits 0. `interactive send` prints the assistant reply and exits 0. `check-refs` on a clean server leaves stdout empty and exits 0 (scope metadata is JSON on stderr). `make dist` produces `arb` and `arbitron` artifacts, with both in `SHA256SUMS`. `install.sh` installs both (bats).
+- **Success:** `--subtree` includes child events and ends when the watched parent is terminal, including snapshot/`state_changed` reconciliation. `--no-wait` returns right after the 202. `system watch` streams visible events. `install-lib.sh` writes `@lib` through REST. The root test passes, with the real `arb` binary in a clean environment, including both layout retries. Removed-tool rules still detect all four tools after phase 5 deletes their active parity rows.
 - **Failure:** a failed run → 7, and a cancelled run → 7. Seeded workflows and `@lib` files that name a subscribe tool or an obsolete key of a named tool produce findings and exit 5. An overlapping send → 5. An unknown instance → 3.
 - **Error:** a dropped websocket produces three `arb.reconnecting` lines with increasing delays, then exit 6 naming the URL. An `interactive.error` after acceptance → 6. A server that is down at start → 6. An unreadable file during the check is reported, not skipped.
 - **Edge case:**
   - an already-finished run prints one `arb.state` line and exits immediately with 0 or 7;
   - `--timeout` → 8;
-  - a reply that arrives immediately after the 202 is still caught (proves the websocket is opened before posting);
+  - a reply arriving before socket subscription is ready is recovered from its exact turn result;
   - `interactive.ended` arrives instead of a message;
   - a run that finishes during a reconnect gap is detected by the re-fetch;
   - Ctrl-C exit codes;
   - both `@lib` scopes are scanned;
-  - a key that matches but whose tool is not named in the file is **not** reported;
-  - workflow-list paging runs until the list is exhausted;
-  - interactive token events are ignored.
+  - a candidate obsolete key whose tool is named in a different file remains visible for review;
+  - real pagination terminates without repeated first pages; private/shared same-name workflows and both library scopes are scanned; a failed exact-scope read cannot yield exit 0;
+  - interactive token events and unrelated replies are ignored;
+  - result selection survives node advancement, back-to-back turns, group-session changes and missed failure events;
+  - a dropped terminal event is recovered by periodic state reconciliation;
+  - `--no-wait` does not open a socket; invalid deadlines perform no mutation, while expiry after acceptance never cancels the server turn;
+  - partial download/checksum failures preserve the installed binary pair;
+  - script migration preserves `ARBITRON_TOKEN`, private scope, trusted refs, dry-run and network bounds;
+  - websocket handshakes use the same additional CA and environment token as HTTP without leaking credentials, and preserve existing stream visibility.

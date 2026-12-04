@@ -16,7 +16,7 @@ In scope:
 - `arb version`, `arb commands --json`, `--help` everywhere.
 - `arb interactive history` (a plain GET).
 - Input conventions: documents, file content, secrets, trigger inputs, times.
-- Output: raw JSON body, terminal re-indent, `--table`, `--quiet`.
+- Output: canonical JSON value, terminal re-indent, compact redirected JSON, `--table`, `--quiet`.
 - Error envelope on stderr and the exit-code contract (codes 0–6; 7 and 8 arrive in phase 4).
 - Server selection, the extra CA certificate, the optional environment token.
 
@@ -29,7 +29,7 @@ Out of scope for this phase:
 ## 2. Existing architecture this phase extends
 
 - `cmd/arbitron` is a Cobra composition root. Cobra (`github.com/spf13/cobra`) and `nhooyr.io/websocket` are already in `go.mod`. A YAML parser is available (`gopkg.in/yaml.v3`, currently indirect; `knadh/koanf/parsers/yaml` direct).
-- REST errors use the envelope from `adapter/http/errors.go`: an `error` object with `code` and `message`.
+- REST errors use `adapter/http/errors.go:ErrorResponse`: `{"error":"message text","code":"CODE"}`. The CLI decodes this existing flat envelope and wraps it in its own nested scripting envelope; it must not expect a nested REST `error` object.
 - The server's default listen port is 8080 (`adapter/config/loader.go:26`).
 - Phase 2 provides `adapter/apiparity` (one row per tool with method and path, or an exemption), `/health` with `apiVersion`, and the REST parity routes.
 - MCP tool argument definitions (names, required flags, descriptions) are the `gomcp.NewTool(...)` declarations in `adapter/mcp/tools_*.go`.
@@ -45,10 +45,10 @@ It builds the root command from `adapter/arbcli`, injecting the build-info versi
 - It resolves the base URL and appends `/api/v1`.
 - TLS uses the system trust store plus an optional extra CA certificate. **There is no option to skip verification.**
 - If `ARB_TOKEN` is set in the environment, it sends it as a bearer `Authorization` header. It never reads a token from a flag and never stores one.
-- It returns the **raw response body**, the status, and the decoded REST error envelope for non-2xx responses.
+- It returns the raw response body, status, and decoded flat REST error envelope for non-2xx responses. Canonical parity operations return JSON; legacy raw-file/204 browser routes are not command targets. Status is authoritative even if a proxy supplies a malformed error body.
 - Transport failures are reported as "unreachable", carrying the URL it tried.
 - It offers a typed health call, decoding `apidto`'s health type.
-- It never retries and never caches.
+- It never retries HTTP mutations and never caches. Websocket reconnection belongs to phase 4. A bounded client context/transport may be injected for operational scripts without adding a new convenience command.
 
 ### 3.3 `adapter/arbcli` — command table
 
@@ -56,12 +56,12 @@ One entry per command. Each entry declares:
 
 - the noun path and verb (nouns in kebab-case, mapped one-to-one from MCP tool names, e.g. `workflow_group_upsert` → `arb workflow group upsert`);
 - the **parity row** it implements, by MCP tool name, or a **marker**: `composite` (hand-written, still tied to a parity row) or `cli-only` (no parity row: `version`, `commands`; in phase 4 also `instance watch`, `system watch` and `workflow check-refs`);
-- its arguments: the MCP argument name, its type, whether it is required, its description, and where it goes. The location is one of: positional (the identifying argument: workflow name, instance id, profile alias, connection name, schedule id, token id), path parameter, query parameter, JSON body field, or a special input kind (§3.5);
+- its arguments: logical MCP argument name/type/requiredness/description, CLI input source (positional identifier, named flag, file, stdin or environment), and independent REST destination (escaped path parameter, query parameter, or JSON body field). An identifier may be both positional and a path parameter; these are not alternative locations. Token identifiers remain subject to DEP-TOKEN-POLICY;
 - for create and trigger commands, the response field that `--quiet` prints.
 
-The HTTP method and path are **not** in the entry. They come from the parity row, so a route is recorded only once.
+HTTP method/path bindings are **not** duplicated in the entry. They come from the parity row, including the acceptance/result-read bindings used by interactive send.
 
-**Flags are derived from the table, never hand-typed per command.** A flag's name is the MCP argument name in kebab-case (`newName` → `--new-name`, `base_url` → `--base-url`).
+**Flags are derived from the table.** Default names are kebab-case (`newName` → `--new-name`, `base_url` → `--base-url`), with explicit safe-input overrides: identifiers are positional, secrets have source flags only, documents use `--file`, and variables use the typed input conventions. No automatic schema conversion may create a secret value flag.
 
 ### 3.4 `adapter/arbcli` — generic runner
 
@@ -79,14 +79,14 @@ Composite and CLI-only commands are hand-written. They are registered in the sam
 
 - **Documents** (a workflow manifest, a group definition, policy rules): `--file <path>`, or `--file -` for stdin.
 - **File content** (`workflow files write`): `--file <path>` or stdin. It is never a flag value.
-- **Trigger inputs:** `--input key=value` (repeatable; string values) and `--inputs-json '<json>'` or `--inputs-json @file.json` (typed values). Both may be given; `--input` wins key by key. The result fills the `instance_trigger` `variables` argument.
-- **Secrets** (`connection create/update` `api_key`): `--api-key-file <path>`, `--api-key-file -` for stdin, or the `ARB_API_KEY` environment variable. A secret argument **has no value flag**. Secrets never appear in output, error messages, usage text or debug output.
+- **Trigger inputs:** `--input key=value` (repeatable; string values) and `--inputs-json '<json>'` or `--inputs-json @file.json` (typed values). Both may be given; `--input` wins key by key. The result fills REST's typed variables object; MCP's JSON-encoded `variables` string is a transport encoding, not the CLI type. `--inputs-json -` reads typed JSON from stdin. Reject attempts by two arguments to consume the same stdin stream.
+- **Secrets:** connection `api_key`, Teams webhook URLs, credential-bearing connection extras and catalog URLs must use environment variables, files or stdin; never a flag containing the secret. For `api_key`, use `--api-key-file <path>`, `--api-key-file -`, or `ARB_API_KEY`; an explicit file wins over the environment. Preserve omitted-versus-clear update semantics. Secret-bearing document fields are read through `--file`. Errors, usage, debug output and URL diagnostics must redact supplied secret material; reject credentials embedded in `--server` URLs so reporting the selected server cannot echo them. Token creation output is blocked on DEP-TOKEN-POLICY; unsafe success URL/metadata projections are blocked on DEP-SECRET-OUTPUT.
 - **Times:** RFC 3339, validated locally. An invalid time is a usage error (exit 2).
-- **Listing:** `--limit` and `--offset` are passed through as-is. There is no automatic paging.
+- **Listing:** locally validate non-negative offsets and valid explicit limits, then forward one window to the phase-2 pagination contract (DEP-PAGING). There is no automatic paging, and flags that a server ignores do not count as supported.
 
 ### 3.6 Output
 
-- **Default:** the REST response body on stdout. When stdout is a terminal, the raw body is **re-indented**, not decoded and re-encoded. When redirected, the body is written **unchanged**.
+- **Default:** preserve the canonical REST JSON value, including numeric lexemes. Validate before writing; use JSON indentation on a terminal and JSON compaction when redirected, with a final newline. Neither operation decodes and re-encodes values. This meets the spec's compact redirected-output requirement even though existing REST encoders append whitespace.
 - **`--table`:** list and get commands decode the body as generic JSON and render a plain, uncoloured table. The columns are an implementation choice and **not a contract**.
 - **`--quiet`:** create and trigger commands print only the identifier, read from the field the table entry declares, using the matching `apidto` type. A shape change to that type breaks `arb`'s build, not its users.
 
@@ -106,7 +106,7 @@ The extra CA certificate follows the same order: `--ca-cert`, then `ARB_CA_CERT`
 ### 3.8 Version handshake and `arb version`
 
 - Before its first API request, every network command calls `GET /health` once and compares `apiVersion` with the oldest version `arb` supports (1). A **missing** `apiVersion` (a server from before phase 2) or an older one → exit 1, with a message naming both versions (the server's shown as "unknown" when absent). A **newer** server is accepted.
-- `arb version` prints the CLI's build-info version and the server's version. It exits 0 when the server is supported, 1 when it is not, and 6 when the server is unreachable. In every case it prints the CLI's own version **(my call)**.
+- `arb version` emits JSON with CLI build metadata and the server's version/API version (server unknown if unavailable). It exits 0 when supported, 1 when incompatible, and 6 when unreachable; other HTTP failures retain the standard status-derived exit codes. In every case stdout contains the CLI version, with any error in the standard JSON stderr envelope.
 - `arb commands` and `--help` send no request.
 
 ### 3.9 Errors and exit codes
@@ -116,10 +116,10 @@ On error, stderr gets one JSON object: `error` with `code`, `message` and `statu
 | Exit | When |
 |---|---|
 | 0 | 2xx |
-| 1 | Unexpected error, unparseable response, or unsupported server version |
+| 1 | Unexpected error, unparseable success response, or unsupported server version |
 | 2 | Invalid usage (no request sent) |
 | 3 | 404 |
-| 4 | 401, 403. For 401 the message says `arb` supports local mode only |
+| 4 | 401, 403; retain the safe server message and explain that only local mode is a supported deployment target when useful |
 | 5 | 400, 409, 422, and any other 4xx **(my call)** |
 | 6 | Connection failure, or any 5xx (including 501 and 503) |
 
@@ -136,7 +136,7 @@ The phase-2 parity test also enumerates the `arb` command table and fails when:
 - a non-exempt parity row has no command, or more than one;
 - a command names a parity row that doesn't exist;
 - a command is neither tied to a row nor marked `cli-only`;
-- **(my call)** a command's argument set (names and required flags) differs from the MCP tool's input schema. This keeps the table from drifting from MCP without importing MCP into `arb`.
+- a logical argument lacks a complete mapping to its MCP schema and REST destination. Compare logical arguments after declared transport conversions (JSON-string to object, file/stdin/env secret sources, positional identifiers); CLI flags are intentionally not identical to MCP fields. Global output/server flags and safe input-source controls are declared CLI extensions; list windows map to the additive phase-2 logical schema arguments. Settings request renames in phase 5 must update the mapping atomically without changing CLI flags.
 
 **Temporary allowance:** the `interactive_send_message` row may have no command until phase 4 delivers the waiting `arb interactive send`. Phase 4 removes the allowance.
 
@@ -153,35 +153,37 @@ argv → Cobra tree (generated from command table)
      → GET /health → apiVersion check ──unsupported/missing──► exit 1
      → build request from apiparity row (method, path) + table entry (args → path/query/body)
      → restclient → raw body + status
-         2xx  → stdout (terminal: re-indent; redirected: as-is; --table; --quiet) → exit 0
+         2xx  → validate JSON → stdout (terminal: indent; redirected: compact; --table; --quiet) → 0
          else → stderr {error:{code,message,status}} → exit by status
      transport failure → stderr {error: UNREACHABLE, names URL} → exit 6
 ```
 
 ## 5. Data Provenance
 
-| Input | Producer that feeds it in production |
+| Leaf input | Existing producer (`file:symbol`) or explicit dependency |
 |---|---|
-| REST method and path per command | `adapter/apiparity` rows (phase 2) |
-| Argument names, required flags, descriptions | `arbcli` command table, checked by the parity test against the MCP tool declarations in `adapter/mcp/tools_*.go` |
-| Response bodies | REST handlers using `apimap`/`apidto` (phases 1–2) |
-| Identifier for `--quiet` | Create and trigger response types in `adapter/apidto` (phases 1–2) |
-| `apiVersion`, server `version` | `GET /api/v1/health` (phase 2) |
-| CLI version | `adapter/buildinfo` (phase 1), stamped by ldflags |
-| Server URL | `--server`, `ARB_SERVER`, config file, or the default (matching `adapter/config/loader.go:26`) |
-| Extra CA certificate | `--ca-cert`, `ARB_CA_CERT`, or config file `ca_cert` |
-| Bearer token | `ARB_TOKEN` environment variable only |
-| Connection secret | `--api-key-file` (path or stdin) or `ARB_API_KEY` |
-| Documents and file content | `--file` path or stdin |
-| Trigger inputs | `--input` and `--inputs-json` (inline or `@file`) |
-| Interactive history | `GET /instances/{id}/interact/history` (phase 2) |
+| Logical capability schemas and descriptions | `adapter/mcp/register.go:RegisterAllTools` and `Register*Tools` declarations in `adapter/mcp/tools_*.go`; safe CLI conversions are specified in §3.3/§3.5 |
+| Route methods/paths, canonical result bodies, quiet IDs, API version | **UNRESOLVED DEPENDENCY DEP-PARITY:** phase 2 must produce the registry, canonical JSON routes and versioned health. Existing source routes are `adapter/http/server.go:NewRouterFromDeps`; domain/handler leaf producers are phase 1 §5 and phase 2 §5 |
+| DTO and CLI build version | **UNRESOLVED DEPENDENCY DEP-SHARED:** phase-1 packages do not exist yet. Existing metadata is `cmd/arbitron/version.go:version`, `commit`, `date`, stamped by `Makefile:DIST_LDFLAGS` |
+| Error message/code and HTTP status | `adapter/http/errors.go:ErrorResponse`, `WriteError`; response status from `net/http`. REST's envelope is flat; CLI's envelope is specified in §3.9 |
+| Default local URL | `adapter/config/loader.go:defaults` supplies port 8080; CLI policy selects `http://localhost:8080` |
+| Invocation arguments, documents, content, typed inputs, environment, config path, streams and terminal state | Operator/process inputs in §3.5–§3.7, read by the new CLI composition root. **UNRESOLVED DEPENDENCY DEP-CLI (phase 3):** no `cmd/arb`, command table, config reader, runner or terminal detector exists; implement their explicit precedence and injected test seams |
+| CA certificate bytes and trust roots | Operator path from `--ca-cert`/`ARB_CA_CERT`/config; standard-library `crypto/x509:SystemCertPool`, `CertPool.AppendCertsFromPEM`; loader/TLS wiring is DEP-CLI. No skip-verification source is permitted |
+| Bearer credential | Process environment `ARB_TOKEN` only, consumed by DEP-CLI; never stored or accepted as a flag value |
+| Connection and other secret values | Operator file/stdin/environment/document per §3.5; existing sinks `domain/provider/connection_service.go:ConnectionService.Create`, `UpdatePatch`; `domain/settings/service.go:Service.Update`; `domain/config/settings.go:SettingsStore.SetTeams` |
+| Explicit list pages | **UNRESOLVED DEPENDENCY DEP-PAGING:** phase 2 must implement windows where current handlers/services ignore them; forwarding arbitrary query strings is not a producer |
+| Interactive history | **UNRESOLVED DEPENDENCY DEP-INTERACTIVE:** phase 2 must add a service-authorized history route; current implementation is `adapter/mcp/tools_interactive.go:interactiveGetHistoryHandler` |
+| Token-tool scope and output | **UNRESOLVED DEPENDENCY DEP-TOKEN-POLICY:** phase 1 §5; owner resolution required before claiming complete command coverage or secret-output compliance |
+| Real-router CLI fixtures | `cmd/arbitron/started_domain_test.go:initStartedDomain`; `cmd/arbitron/main.go:domainStack.httpDeps`; new in-process CLI driver is DEP-CLI |
 
-There are no unresolved dependencies.
+Proposed packages/routes above are planned dependencies, not existing producers. DEP-CLI consumes the other gates only after they are implemented and verified.
+
+**UNRESOLVED DEPENDENCY DEP-SECRET-OUTPUT (phase 2):** phase 1 §5 identifies existing URL/metadata projections that may return embedded credentials. Safe-input flags and Teams URL redaction do not establish safe success output. Verify the canonical projections before claiming secret-safe REST/MCP/CLI parity.
 
 ### Deferred to plans
 
 - `cmd/arb` wiring: environment, streams, terminal detection, exit.
-- The 78 command-table entries, each verified by the parity test.
+- Command-table entries for every discovered retained row (currently 80, with interactive send deferred to phase 4), verified dynamically; DEP-TOKEN-POLICY is an owner gate, not permission to omit rows silently.
 - Promoting a YAML parser to a direct dependency for the config file, if the one chosen is currently indirect.
 - `--table` column choices per command. These are not a contract.
 - Exact `arb commands --json` field names, pinned by a golden test.
@@ -198,17 +200,17 @@ There are no unresolved dependencies.
 
 - Usage errors are caught locally and exit 2 with no network traffic.
 - Every non-2xx response maps to an exit code by status (§3.9). The REST error code is preserved in the stderr envelope.
-- An unparseable success or error body → exit 1, code `INTERNAL`.
+- An unparseable 2xx JSON body → exit 1, code `INTERNAL`. For non-2xx responses, preserve the status-derived exit even when the body is empty, HTML or malformed; emit a safe fallback error rather than dumping the response.
 - Connection failures and 5xx → exit 6, naming the server URL tried.
 - An unsupported or unknown server version → exit 1, naming both versions.
 - Secret material is never echoed in any of these paths.
 
 ## 8. Testing — STRICT TDD (all five categories required)
 
-Each command gets an end-to-end test against an `httptest` server running the **real router** (not mocks). It asserts the request sent, the stdout JSON, the stderr error shape and the exit code.
+Write each behavior test first, observe the intended failure, implement minimally, then refactor green. Each command gets an end-to-end test against an `httptest` server running the **real router** (not mocks). It asserts the request sent, the stdout JSON, the stderr error shape and the exit code.
 
-- **Happy path:** `workflow create --file` creates a workflow. `workflow list` and `workflow get` return REST's body unchanged. `instance trigger --quiet` prints only the instance id. `profile` and `connection` create, list and get work. `interactive history` prints the conversation.
-- **Success:** terminal output is re-indented, and piped output is byte-identical to the REST body. `--table` renders without error for every list and get command. `arb commands --json` lists every command, with markers. Every command's `--help` is non-empty. The parity test passes with the `arb` column (apart from the one temporary allowance).
-- **Failure:** 404 → 3, 403 → 4, 409 → 5, 400 → 5, 401 → 4 with the local-mode message. Usage errors exit 2 with **zero** requests seen by the test server. No `--api-key` value flag exists. A secret never appears on stdout or stderr. A command whose arguments drift from its MCP tool fails the parity test.
-- **Error:** server unreachable → 6, with the URL in the message. 5xx → 6. A garbage error body → 1. A missing or older `apiVersion` → 1, naming both versions. A newer `apiVersion` is accepted. An unreadable CA file or secret file → 2.
-- **Edge case:** `--file -` and `--api-key-file -` read stdin. `--input` overrides the same key from `--inputs-json`. `--inputs-json @file` works, and invalid JSON → 2. The config file may be missing (defaults apply) or malformed (exit 2, naming the file). `XDG_CONFIG_HOME` set and unset. The full server precedence chain. `--limit` and `--offset` pass through with no automatic paging. An invalid RFC 3339 time → 2. Identifiers needing URL escaping. An empty list body renders as REST returns it.
+- **Happy path:** `workflow create --file` creates a workflow. `workflow list` and `workflow get` preserve REST's JSON values. `instance trigger --quiet` prints only the instance id. `profile` and `connection` create, list and get work. `interactive history` prints the conversation.
+- **Success:** terminal output is re-indented, and piped output is compact JSON with the same values and preserved numeric lexemes as REST. `--table` renders without error for every list and get command. `arb commands --json` lists every command, with markers. Every command's `--help` is non-empty. The parity test passes with the `arb` column (apart from the one temporary allowance).
+- **Failure:** 404 → 3, 403 → 4, 409 → 5, 400 → 5, 401 → 4 with a safe diagnostic. Usage errors exit 2 with **zero** requests seen by the test server. No `--api-key` value flag exists. A secret never appears on stdout or stderr. A command missing a logical argument mapping fails the parity test, while file/env/positional conversions are accepted. No secret-bearing webhook/extra/URL value flag exists; submitted secrets are absent from diagnostics.
+- **Error:** server unreachable → 6, with the URL in the message. 5xx → 6. Malformed error bodies keep the status exit (HTML 403 → 4; HTML 503 → 6); malformed success JSON → 1. A missing or older `apiVersion` → 1, naming both versions. A newer `apiVersion` is accepted. An unreadable CA file or secret file → 2. A private-CA TLS server fails without the supplied CA and succeeds with it; no insecure-skip flag exists. The environment token reaches HTTP requests without appearing in output; websocket transport tests arrive in phase 4.
+- **Edge case:** `--file -`, `--inputs-json -` and `--api-key-file -` read stdin; conflicting stdin consumers are a usage error before any request. `--input` overrides the same key from `--inputs-json`. `--inputs-json @file` works, and invalid JSON → 2. The config file may be missing (defaults apply) or malformed (exit 2, naming the file). `XDG_CONFIG_HOME` set and unset. The full server precedence chain. `--limit` and `--offset` pass through with no automatic paging. An invalid RFC 3339 time → 2. Identifiers needing URL escaping. An empty list body renders as REST returns it.

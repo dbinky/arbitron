@@ -7,17 +7,17 @@
 
 ## 1. Purpose and scope
 
-Make MCP return the same answers as REST, remove the nonfunctional subscribe tools, and complete the rollout repairs. This is the **only breaking phase**: MCP response shapes, MCP error text, settings keys and the tool list all change.
+Make MCP return the same answers as REST, remove the nonfunctional subscribe tools, and complete the rollout repairs. This is the **only breaking phase**: MCP response shapes, MCP error text, settings keys and the tool list change. The additive REST/CLI prerequisites must already satisfy the canonical contracts before convergence.
 
 In scope:
 
 - Every MCP tool returns its parity row's `apidto` type, built by `apimap`.
 - MCP settings keys become camelCase (for example `catalogUrl`, `teamsWebhookUrl`).
 - MCP tool errors carry the shared REST error code.
-- `interactive_send_message` stays synchronous and returns the reply.
+- `interactive_send_message` stays synchronous and returns the same captured completed-turn result as waiting REST/CLI send.
 - Delete the four subscribe tools and `adapter/mcp/subscriptions.go`.
 - The per-row shape test: MCP JSON equals REST JSON.
-- Repairs: bundled samples, docs, agent operating instructions, and loaded workflows on operator servers.
+- Repairs: bundled samples, docs, agent operating instructions, loaded workflows and private/shared library content on operator servers.
 - `docs/reference/mcp-response-changes.md`, the release-notes source.
 - The rollout gate: the split point, the "before" check, and the "after" check.
 
@@ -25,15 +25,15 @@ Out of scope: any change to REST, `arb` behaviour, or the release pipeline.
 
 ## 2. Split point and gate (required ordering)
 
-The branch is built in order and ends in one PR, but it is **merged and deployed in two steps**.
+The branch is built in order and delivered through **two sequential PRs and deployments**, with a recorded phase-4 split point.
 
 1. **Split point.** The last phase-4 commit. **Every phase-5 commit comes after every phase 1–4 commit on the branch.** The plan stage must order tasks so that no phase-5 change (MCP shapes, subscribe removal, MCP error codes, phase-5 docs) lands before the split point, and must mark the split-point commit so the first-step PR can be cut from it.
 2. **Step one.** A PR of the branch up to the split point is merged and deployed. Phases 1–4 are additive, so existing MCP clients and loaded workflows keep working.
-3. **"Before" check.** For each operator server, the operator runs `arb workflow check-refs`, supplying that server with `--server` or `ARB_SERVER`. **The operator server list is never committed.** No hostname, port or address appears in the repo or in the PR. The phase-5 PR records each server's findings under a neutral label ("server A", "server B", ...), never by address.
+3. **"Before" check.** DEP-ROLLOUT requires an operator-supplied server inventory, confirmed scan identity/scope, and actual findings. For each operator server, the operator runs `arb workflow check-refs`, supplying that server with `--server` or `ARB_SERVER`. **The operator server list is never committed.** No hostname, port or address appears in the repo or in the PR. The phase-5 PR records each server's findings under a neutral label ("server A", "server B", ...), never by address.
 4. **Pre-deploy repairs (my call).** Where a repair also works on the phase-4 build, apply it through the normal workflow update path **before** phase 5 deploys, so there is no breakage window. An example is moving an agent prompt from the subscribe tools to `arb instance watch`. Each repair must preserve the workflow's intended behaviour.
 5. **Step two.** The rest of the branch (phase 5) merges, with the "before" findings in its PR, and deploys.
-6. **Remaining repairs,** through the normal workflow update path. A repair that cannot be made without changing a workflow's behaviour is **raised with the owner**, not made.
-7. **"After" check.** `arb workflow check-refs` must come back **clean** on every operator server. The result is recorded in the PR under the same neutral labels.
+6. **Remaining repairs,** including private/shared library content, through the normal workflow/content update path. A repair that cannot be made without changing a workflow's behaviour is **raised with the owner**, not made.
+7. **"After" check.** `arb workflow check-refs` must come back **clean with complete authorized local-mode scope** on every operator server. Triage uncertain semantic/field candidates and record their disposition; unreadable or unscanned content cannot be called clean. The result is recorded in the PR under the same neutral labels.
 
 ## 3. Existing architecture this phase changes
 
@@ -49,37 +49,37 @@ The branch is built in order and ends in one PR, but it is **merged and deployed
 
 ### 4.1 MCP tools return shared types
 
-Every retained tool builds its result with the same `apimap` mapper as its parity row's REST handler, and returns the resulting `apidto` value. Redactions are therefore identical by construction. Tool handlers that still read repositories directly, or apply authorization themselves, are re-pointed at the service logic phase 2 moved (the audit admin check, the interactive history read, the `@lib` scope rules). Tool descriptions change only where a shape or behaviour changed.
+Every retained tool builds its result with the same `apimap` mapper as its parity row's REST handler, and returns the resulting `apidto` value. Redactions are therefore identical by construction. Tool handlers that still read repositories directly, or apply authorization themselves, are re-pointed at the service logic phase 2 moved (the existing audit gate, extracted interactive history/result reads, shared `@lib` routing rules and shared administrative services delivered under DEP-PARITY). Input conversions and any newly added pagination parameters must match the logical command mappings; update schema fixtures and discovery without changing safe CLI flags. Tool descriptions change only where a shape or behaviour changed.
 
 ### 4.2 MCP error codes
 
-A tool failure is reported as an MCP tool error whose text is a JSON object: `error` with `code` and `message`. The code comes from the phase-1 classifier, so it equals the code REST returns for the same failure. The message may differ. Nothing beyond this is added.
+A tool failure is reported as an MCP tool error whose text is a JSON object: `error` with `code` and `message`. The code comes from the shared classification for the equivalent canonical REST operation, including any documented compatibility override. MCP must not expose raw service/provider errors: preserve REST sanitization/redaction for internal failures. The message may differ. REST keeps its existing flat `{"error":"message","code":"CODE"}` envelope; the nested MCP tool-error text is a transport wrapper, not a REST wire change.
 
 ### 4.3 `interactive_send_message` returns the reply
 
-It remains synchronous (`HandleMessage`). After the turn completes, it reads the conversation through the conversation-handler history read added in phase 2 (the same one the REST history route uses), and returns the completed reply. If the turn ended the session, it returns the session-completion result. Errors follow §4.2; an overlapping turn reports `CONFLICT`.
+It remains synchronous through the shared internal turn operation from phase 2 and returns the exact result captured for that turn before releasing its guard. Existing `HandleMessage` callers can retain their error-only signature. The MCP result equals the completed-result JSON read by waiting `arb`, including session-completion output. It does not equal the asynchronous POST's 202 acceptance receipt, and must not be reconstructed from the latest current-node history after the turn. DEP-INTERACTIVE must be implemented and verified first. Errors follow §4.2; an overlapping turn reports `CONFLICT`.
 
 ### 4.4 Remove the subscribe tools
 
-Delete `instance_subscribe`, `instance_unsubscribe`, `system_subscribe`, `system_unsubscribe`, `adapter/mcp/subscriptions.go`, and its construction and wiring. Delete their four temporary parity rows. Afterwards, the parity test fails if any MCP tool lacks a REST route.
+Delete `instance_subscribe`, `instance_unsubscribe`, `system_subscribe`, `system_unsubscribe`, `adapter/mcp/subscriptions.go`, and its construction and wiring. Delete their four temporary active parity rows, but preserve all four names in the frozen embedded historical rule list used by `check-refs`. Afterwards, the parity test fails if any MCP tool lacks a REST route.
 
 ### 4.5 Shape test (replaces the key-difference guard)
 
 The phase-2 per-row harness now asserts, for every non-exempt row:
 
-- **Success fixtures:** MCP JSON equals REST JSON (compared as parsed JSON, not byte for byte).
+- **Success fixtures:** MCP JSON equals the canonical REST result JSON (compared as parsed JSON, not byte for byte). For interactive send compare completed turn results; test acceptance separately. Use independently seeded equivalent stacks for mutations. Include both automatic layout retries, group-resolution abandonment, visibility changes, explicit pagination and all redaction/derived fields.
 - **Failure fixtures** (not found, forbidden, invalid, conflict): MCP's error code equals REST's.
 
-The key-difference guard is retired. The **key-difference file is frozen**, not deleted: it remains the embedded rule source for `check-refs` and the source for the release-notes document.
+The key-difference guard is retired. The **compatibility-rule file (the key-difference file) and historical removed-tool list are frozen**, not deleted: they remain the embedded rule sources for `check-refs` and the source for the release-notes document.
 
-If a row shows that MCP and REST differ in a **default** (for example a list's default limit), the difference is raised with the owner, not silently changed (spec: unclear differences are escalated).
+Any default, permission, dismissal-filtering or derived-field mismatch must be discovered in the phase-2 fixtures and resolved before the split point when REST changes are necessary. Unclear permissions/defaults are escalated to the owner; no silent choice or normalization is allowed. Phase 5 cannot retain a known mismatch and still claim parity. In particular, the current REST instance list applies dismissal filtering beyond `Engine.ListEnriched`; shared mapping alone does not make the MCP list equivalent.
 
 ### 4.6 Release-notes document
 
 `docs/reference/mcp-response-changes.md`, committed. It is generated from:
 
 - the frozen key-difference file (per tool: old keys → new shape);
-- the removal of the four subscribe tools (use `arb instance watch` / `arb system watch` instead);
+- the persistent removal list for the four subscribe tools (use `arb instance watch` / `arb system watch` instead);
 - the new MCP error shape (§4.2);
 - the `interactive_send_message` reply change (§4.3);
 - the settings key rename to camelCase.
@@ -92,7 +92,7 @@ A test checks that the document covers every tool in the key-difference file, so
 - **Agent operating instructions:** `plugin/skills/workflow-running.md` (currently lists the subscribe tools), the MCP section of AGENTS.md and its `@lib` access notes, and any skill, goal statement or orchestrator instruction in this repo that tells an agent to use the Arbitron MCP tools. They get the `arb` equivalent. MCP stays documented as supported.
 - **README:** the changed MCP shapes, the removed subscribe tools, and a link to the release-notes document.
 - **Specs and designs** that describe the subscribe tools as working get a short "superseded" note pointing at the release-notes document. Historical text is not rewritten **(my call)**.
-- **Loaded workflows on operator servers:** driven by the "before" findings (§2), through the normal workflow update path only, never by editing files by hand, and preserving behaviour.
+- **Loaded workflows and private/shared library content on operator servers:** driven by the "before" findings (§2), through the normal workflow/content update paths only, never by editing server storage by hand. Account for library shadowing and shared-file live-read effects. Repairs preserve behavior; a changed workflow outcome, unclear permission rule or dashboard product choice is raised with the owner and remains an unresolved gate.
 
 ### 4.8 Public-repo rule
 
@@ -103,7 +103,7 @@ Nothing committed in this phase, including the PR text, names an operator server
 ```
 MCP tool call → handler → same service method as REST → apimap → apidto → MarshalResult
              error → classifier → tool error {"error":{"code","message"}}
-interactive_send_message → HandleMessage (sync) → history read → reply result
+interactive_send_message → shared turn operation (sync) → captured canonical turn result
 Rollout:
   split point → deploy phases 1–4 → check-refs per server (operator-supplied --server)
   → findings in PR (neutral labels) → pre-deploy repairs → deploy phase 5
@@ -112,19 +112,25 @@ Rollout:
 
 ## 6. Data Provenance
 
-| Input | Producer that feeds it in production |
+| Leaf input | Existing producer (`file:symbol`) or explicit dependency |
 |---|---|
-| MCP success results | `adapter/apimap` mappers → `adapter/apidto` types (phase 1), over the services the tools already call (`adapter/mcp/deps.go`) |
-| MCP error codes | Phase-1 error classifier in `adapter/apimap` |
-| `interactive_send_message` reply | `engine.ConversationHandler.HandleMessage`, then the phase-2 history read |
-| Shape-test fixtures | Phase-2 per-row harness in `cmd/arbitron` tests (`initStartedDomain`, `ds.httpDeps()`, `ds.mcpDeps()`) |
-| Release-notes content | Frozen key-difference file in `adapter/apiparity` (phase 2), plus this phase's subscribe removal, error shape, reply change and settings keys |
-| Release-notes location | **RESOLVED:** committed `docs/reference/mcp-response-changes.md`. The operator links or pastes it into the GitHub release body when tagging; `release.yml` is unchanged (it sets no body today) |
-| Operator server list for the gate | **RESOLVED (by design):** supplied by the operator at run time via `--server` / `ARB_SERVER`. It is never committed, and findings are recorded under neutral labels |
-| "Before" and "after" findings | `arb workflow check-refs` (phase 4), run by the operator against each server |
-| Sample repairs | Search over `samples/**` for the removed tool names and the frozen old keys, then each sample's tests (`samples/*_test.go`) |
+| MCP registrations, success bodies and error wrappers | `adapter/mcp/register.go:RegisterAllTools`; `adapter/mcp/helpers.go:MarshalResult`; production `Register*Tools`/handlers in `adapter/mcp/tools_*.go`. Domain result sources are phase 1 §5 and phase 2 §5 |
+| Canonical result DTOs, shared mappers and error codes | **UNRESOLVED DEPENDENCY DEP-SHARED / DEP-PARITY:** phase-1/2 packages and canonical operation bindings do not exist yet; existing REST source of truth is `adapter/http/server.go:NewRouterFromDeps`, `adapter/http/errors.go:ErrorResponse`, `WriteError` and the handler projections inventoried earlier |
+| Derived list/dismissal/redaction context | `domain/engine/engine.go:Engine.ListEnriched`; `adapter/http/instance_handler.go:InstanceHandler.List`, `toEnrichedSummaryDTO`; `adapter/http/current_user.go:DefaultUserResolver.CurrentUser`; `domain/instance/dismissal.go:DismissalRepository`; `domain/config/teams.go:RedactWebhookURL`. Matching this requires equivalent queries/filters as well as a common mapper |
+| Synchronous reply/completion content | `domain/engine/conversation.go:conversationHandler.HandleMessage`, `handleNormalResponse`, `handleSessionCompletion`, `persistTurn` produce the underlying content but return no captured result. **UNRESOLVED DEPENDENCY DEP-INTERACTIVE:** phase 2 must expose the exact correlated result; latest current-node history is not a valid substitute |
+| Removed-tool identities and wiring | `adapter/mcp/tools_streaming.go:RegisterStreamingTools`; `adapter/mcp/subscriptions.go:SubscriptionManager`; `adapter/mcp/server.go:NewServerWithDeps`; `cmd/arbitron/main.go:runServe`, `runMCP` |
+| Before/after shape fixtures | `cmd/arbitron/started_domain_test.go:initStartedDomain`; `cmd/arbitron/main.go:domainStack.httpDeps`, `mcpDeps`; **UNRESOLVED DEPENDENCY DEP-PARITY:** new per-row fixture harness, mutation isolation and explicit default/permission decisions must be delivered before the split point |
+| Release-note field/semantic changes and retained checker rules | Old handler results and canonical REST results above are the evidence. **UNRESOLVED DEPENDENCY DEP-CHECK-RULES:** phase-2 frozen compatibility data and persistent removed-tool list do not exist; deleting active parity rows must not delete this input |
+| Release-notes artifact and release publication | `.github/workflows/release.yml` upload step currently has no body. `docs/reference/mcp-response-changes.md` and its coverage check are new phase-5 outputs derived from DEP-CHECK-RULES; the operator must attach/link that artifact when tagging |
+| Operator server inventory, per-server scan identities, before/after findings, and repair approval where behavior would change | **UNRESOLVED DEPENDENCY DEP-ROLLOUT:** external operator inputs/evidence have not been supplied. Keep server addresses private, receive them at runtime, and record only neutral labels and findings. A chosen runtime-input policy is not evidence that every operator server has been checked |
+| Reference-check output and complete local-mode scan | **UNRESOLVED DEPENDENCY DEP-CLI / DEP-PAGING / DEP-SCAN-SCOPE:** phase-4 checker and phase-2 scope/pagination seams must exist and pass tests before rollout. Existing `domain/workflow/service.go:Service.List` and `domain/workflow/library_service.go:Service.LibraryList` expose caller-private and visible shared content only |
+| Repair source files and behavioral fixtures | Committed `samples/**`, `samples/_lib/**`, `plugin/skills/workflow-running.md`, `AGENTS.md`, `README.md`, operational scripts and their existing tests; `samples/*_test.go` provide sample regression fixtures. Loaded content comes from the exact authorized REST reads in phase 4 §5 |
+| Normal repair writes | `domain/workflow/service.go:Service.Update`, `WriteFile`; `domain/workflow/library_service.go:Service.LibraryWrite`; `adapter/http/workflow_handler.go:WorkflowHandler.Update`, `WriteFile`; library REST exposure is DEP-PARITY |
+| Token coverage, token-command non-goal and one-time plaintext | **UNRESOLVED DEPENDENCY DEP-TOKEN-POLICY:** owner must reconcile the spec before plans can claim all retained tools and no secret output simultaneously; existing source is `adapter/http/token_handler.go:createTokenResponse` and `domain/identity/token_service.go:TokenService.Mint` |
 
-There are no unresolved dependencies.
+All unresolved labels remain plan tasks or owner/operator gates. Never mark them resolved from proposed symbols, a future-phase promise, or an unsupplied runtime input.
+
+**UNRESOLVED DEPENDENCY DEP-SECRET-OUTPUT (phase 2):** phase 1 §5 identifies existing URL/metadata projections that may return embedded credentials. Safe-input flags and Teams URL redaction do not establish safe success output. Verify the canonical projections before claiming secret-safe REST/MCP/CLI parity.
 
 ### Deferred to plans
 
@@ -139,7 +145,7 @@ There are no unresolved dependencies.
 ## 7. Integration seams
 
 - **Changed:** `adapter/mcp` tool handlers (outputs and errors), `adapter/mcp/subscriptions.go` (deleted), the MCP server and composition-root wiring of the subscription manager, the `apiparity` table (subscribe rows removed).
-- **Reused:** the `apimap` and `apidto` types, the classifier, the conversation-handler history read, the phase-2 harness, and phase-4 `check-refs`.
+- **Reused:** `apimap`/`apidto`, shared error classification, exact captured-turn results and history, phase-2 fixtures and persistent compatibility rules, and phase-4 `check-refs`. All named implementation dependencies must be verified before this phase begins.
 - **Unchanged:** REST routes and responses, `arb`, the dashboard (which never calls MCP), the release pipeline.
 
 ## 8. Error handling
@@ -151,6 +157,8 @@ There are no unresolved dependencies.
 
 ## 9. Testing — STRICT TDD (all five categories required)
 
+Write each convergence/repair test first and observe the intended failure against pre-change MCP, then implement minimally and refactor green. Existing REST characterization tests must keep passing.
+
 - **Happy path:** for every non-exempt parity row, MCP's success JSON equals REST's. `interactive_send_message` returns the assistant reply.
 - **Success:** the parity test passes with no temporary rows. The dashboard gate passes. Every bundled sample validates and its tests pass. `check-refs` against a fixture server seeded with repaired workflows and `@lib` files exits 0. The release-notes document covers every tool in the frozen key-difference file. The stdio MCP server returns the new shapes.
 - **Failure:** not-found, forbidden, invalid-input and conflict fixtures produce the same error code on MCP and REST. The four subscribe tools are absent from the tool list, and calling one fails. Re-adding an MCP tool without a REST route fails the parity test.
@@ -161,4 +169,8 @@ There are no unresolved dependencies.
   - empty lists match;
   - a session-completing interactive turn returns the completion result;
   - a removed tool name inside a harness-prefixed reference is still caught by `check-refs`;
-  - a default that differs between MCP and REST is surfaced by the shape test rather than tolerated.
+  - a default that differs between MCP and REST is surfaced by the phase-2 fixtures and blocks convergence until resolved;
+  - `check-refs` still finds each removed tool after its active parity row is deleted;
+  - a turn that advances the node or is followed immediately by another turn returns its own captured result;
+  - same-name private/shared workflows and shadowed library files are both checked; unresolved candidates or incomplete reads block a clean rollout claim;
+  - secret-bearing provider errors are sanitized on both surfaces.
