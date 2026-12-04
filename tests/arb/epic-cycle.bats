@@ -2307,3 +2307,21 @@ S
   cyc
   [ "$(j .reason)" != replan_pending ]
 }
+
+
+@test "superseded-plans close: maintenance raised while the requests are scanned sends no close" {
+  jq '.generation = 2 | .approval = "plans/g2.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/70" '{}'
+  pr 70 "$PCOMMIT" arb/ep-plans-g1 open
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g2&state=all&per_page=100" '[]'
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/zz1.json"
+  real="$(readlink "$T/bin/jq")"; rm "$T/bin/jq"
+  printf '#!/bin/sh\nfor a; do case "$a" in */requests/zz1.json) mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance" ;; esac; done\nexec %s "$@"\n' "$real" > "$T/bin/jq"
+  chmod +x "$T/bin/jq"
+  cyc
+  ! grep -q '^PATCH' "$T/gh.log" || false
+}

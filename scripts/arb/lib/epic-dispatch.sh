@@ -234,7 +234,10 @@ if [ "$MODE" = route ]; then
          and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
          and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
          and (.slices | type) == "array" and (.slices | length) > 0
-         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")
+         and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
+                 and (.file | type == "string" and test("\\A[A-Za-z0-9_.-][A-Za-z0-9_./-]*\\z")
+                      and (split("/") | all(. != "" and . != ".." and . != ".")))
+                 and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
       then .commit else error("bad") end' "$_ap" 2>/dev/null ||
       fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
   }
@@ -348,6 +351,7 @@ trap 'exit 1' HUP INT TERM
 load_record() {
   cp "$ER/checks/$INIT_RUN/$COMMIT.json" "$TMP/rec.json" 2>/dev/null ||
     fail "no plan-check record for $COMMIT in this run"
+  arb_strict_json "$TMP/rec.json" || fail "the plan-check record for $COMMIT is malformed"
   jq -e --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" \
     '.verdict == "pass" and .epic == $e and .commit == $c and .run_id == $r and (.slices | type) == "array" and (.slices | length) > 0' \
     "$TMP/rec.json" >/dev/null 2>&1 || fail "the plan-check record for $COMMIT is not a pass of this epic and run"
@@ -428,6 +432,7 @@ drop_incoming() {
 STATE="$ER/state.json"
 if [ -e "$STATE" ]; then
   cp "$STATE" "$TMP/old.json" 2>/dev/null || fail "cannot read state.json"
+  arb_strict_json "$TMP/old.json" || fail "state.json is malformed; it is never replaced blind"
   jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
          and (.generation | tostring) == (.generation | floor | tostring)
          and (.approval == null or .approval == "plans/g\(.generation).json")
@@ -456,8 +461,11 @@ fi
 [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the open generation is $GEN"
 
 # --- 1. the pin ------------------------------------------------------------------
+# Every field from a trusted input; only the slices come from the record, and
+# load_record has bound them to the check node's output.
 jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks/$INIT_RUN/$COMMIT.json" \
-  '{generation: $g, epic, commit, run_id, base_sha, epic_branch: $t, epic_scope, final_target,
+   --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" --arg b "$INIT_BASE" \
+  '{generation: $g, epic: $e, commit: $c, run_id: $r, base_sha: $b, epic_branch: $t,
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
 
 if [ ! -d "$EREPO" ]; then

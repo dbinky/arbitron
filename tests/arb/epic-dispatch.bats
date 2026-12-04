@@ -914,7 +914,8 @@ route_state() {
 good_approval() {
   jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b,
     commit: "1111111111111111111111111111111111111111", base_sha: "2222222222222222222222222222222222222222",
-    slices: [{id: "S01", contract: false}]}'
+    slices: [{id: "S01", contract: false, file: "docs/slices/ep/S01.md",
+              plan_sha256: "3333333333333333333333333333333333333333333333333333333333333333"}]}'
 }
 
 @test "route: a complete committed approval routes approved" {
@@ -1251,4 +1252,45 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$status" -eq 0 ]
   approve
   [ "$status" -eq 3 ]
+}
+
+
+@test "route: a committed slice with no file, a bad file or a bad plan_sha256 fails, before a replan can change state" {
+  for f in 'del(.slices[0].file)' '.slices[0].file = ""' '.slices[0].file = "/abs"' 'del(.slices[0].plan_sha256)' '.slices[0].plan_sha256 = "x"'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    replan m1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "approve: a state.json with duplicate keys is refused and left as it was" {
+  check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 2, "generation": 1, "approval": null, "slices": {}, "consumed": []}' > "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  approve
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "approve: a plan-check record holding two JSON values fails, nothing published" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  cp "$f" "$T/r"; { cat "$T/r"; cat "$T/r"; } > "$f"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "approve: the approval's base, run and epic come from the trusted inputs, never from the check record" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.base_sha = "4444444444444444444444444444444444444444" | .run_id = "run-0001" | .epic_scope = "x/"' "$f" > "$T/r" && mv "$T/r" "$f"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .base_sha "$ER/plans/g1.json")" = "$BASE" ]
+  [ "$(jq -r 'has("epic_scope") or has("final_target")' "$ER/plans/g1.json")" = false ]
 }
