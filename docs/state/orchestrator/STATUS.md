@@ -34,10 +34,10 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
 - DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans carry them (#47).
 - DR-003: open (keeping judges out of the doer's reach).
-- DR-004: open (what the dispatcher may assume at merge time; four questions). Until it is answered, ARB-epic merges nothing unattended.
+- DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
 
-1. Owner: decide #66 (merge as is, fix round 12, or split out auto-merge); answer DR-003 and DR-004.
+1. Merge #66 as is (owner, 2026-12-04); the 400-attempt cap and the doer token split (DR-004); owner to answer DR-003.
 2. Write `promote-prod.sh` with bats tests and dry-run it against dev (independent of #66).
 3. After #66: the ARB-epic workflow and its two-slice smoke; then ARB-sync, ARB-contract, ARB-canary and ARB-workflow.
