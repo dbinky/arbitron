@@ -90,9 +90,9 @@ allowed by design. Do not change `domain/engine`.
 
 ## Task 2: The watcher
 
-- [ ] Add `TestHoldWatcher` in `domain/queue/hold_watcher_test.go`, table-driven over scripted samples against a manager with fake repositories (the fake queue keeps returning an eligible row from `NextEligible` until `StartInstance` succeeds for it, unlike the existing cursor mock): first sample clear evaluates once; first sample held then clear evaluates once; a hold wholly between ticks (`heldSeq` raised by an `Enqueue`, samples clear) evaluates once; repeated clear ticks with nothing pending do not evaluate again; an evaluate error (including on the first clear sample) is retried on the next clear tick and disarms after success; a clear sample whose evaluation itself observes held (raised inside `NextEligible`), with the hold cleared before the next tick, is drained on that next tick and the row starts; `Close` and ctx cancellation return. See it fail.
-- [ ] Implement `HoldWatcher` with the private ticker seam; make it pass.
-- [ ] Run `go test ./domain/queue/`.
+- [x] Add `TestHoldWatcher` in `domain/queue/hold_watcher_test.go`, table-driven over scripted samples against a manager with fake repositories (the fake queue keeps returning an eligible row from `NextEligible` until `StartInstance` succeeds for it, unlike the existing cursor mock): first sample clear evaluates once; first sample held then clear evaluates once; a hold wholly between ticks (`heldSeq` raised by an `Enqueue`, samples clear) evaluates once; repeated clear ticks with nothing pending do not evaluate again; an evaluate error (including on the first clear sample) is retried on the next clear tick and disarms after success; a clear sample whose evaluation itself observes held (raised inside `NextEligible`), with the hold cleared before the next tick, is drained on that next tick and the row starts; `Close` and ctx cancellation return. See it fail.
+- [x] Implement `HoldWatcher` with the private ticker seam; make it pass.
+- [x] Run `go test ./domain/queue/`.
 
 ## Task 3: The flag-file adapter
 

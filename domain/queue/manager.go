@@ -121,6 +121,14 @@ func (m *Manager) heldSeqSnapshot() uint64 {
 	return m.heldSeq
 }
 
+// ackSeqSnapshot returns the highest held-observation counter the watcher has
+// acknowledged. Work is pending while heldSeq > ackSeq.
+func (m *Manager) ackSeqSnapshot() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ackSeq
+}
+
 // acknowledgeHeld marks seq as drained. It never lowers ackSeq.
 func (m *Manager) acknowledgeHeld(seq uint64) {
 	m.mu.Lock()
