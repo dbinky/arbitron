@@ -19,6 +19,12 @@ type parityRoute struct{ Method, Path string }
 
 func (r parityRoute) String() string { return r.Method + " " + r.Path }
 
+// arbTemporaryAllowance lists retained parity rows that may still lack an arb
+// command. Phase 4 task 4 deletes this variable and passes nil below.
+var arbTemporaryAllowance = map[string]string{
+	"interactive_send_message": "phase 4 task 4 (arb interactive send)",
+}
+
 // TestParityTable enumerates the real MCP tool list and the real chi route
 // table and fails on any drift from adapter/apiparity.
 func TestParityTable(t *testing.T) {
@@ -36,6 +42,7 @@ func TestParityTable(t *testing.T) {
 			t.Logf("%s: CLI exclusion %s (no arb command; MCP/REST parity still applies)", row.Tool, row.CLIExclusion)
 		}
 	}
+	t.Run("arb column", func(t *testing.T) { assertArbColumn(t, arbTemporaryAllowance) })
 }
 
 // registeredTools lists the production MCP tools of the composed stack.

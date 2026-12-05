@@ -9,9 +9,8 @@ import (
 
 const module = "github.com/arbitron/arbitron"
 
-// rules is the import-boundary table. Later phases append rows
-// (apiparity, restclient, arbcli, cmd/arb).
-var rules = []Rule{
+// rules is the import-boundary table, including the arb client packages.
+var rules = append([]Rule{
 	{
 		Package:   module + "/adapter/apidto",
 		Forbidden: []string{module + "/domain/", module + "/adapter/", NonStdlib},
@@ -28,7 +27,7 @@ var rules = []Rule{
 		Package:   module + "/adapter/apiparity",
 		Forbidden: []string{module + "/domain/", module + "/adapter/", NonStdlib},
 	},
-}
+}, arbCLIRules...)
 
 // Failure: every guarded package's real transitive closure is clean. The
 // closure must contain the package itself, so a broken `go list` (or a
@@ -42,4 +41,33 @@ func TestImportBoundaries(t *testing.T) {
 			assert.Empty(t, Check(rule, deps), "%s imports forbidden packages", rule.Package)
 		})
 	}
+}
+
+// arbCLIForbidden keeps the domain, server adapters, binary and libraries out
+// of the client dependency graphs (phase 3 design §3.12).
+var arbCLIForbidden = []string{
+	module + "/domain",
+	module + "/adapter/",
+	module + "/cmd/arbitron",
+	"github.com/mark3labs/mcp-go",
+	"github.com/go-chi/chi",
+	"modernc.org/sqlite",
+}
+
+// arbCLIAllowed lists client module packages and the phase-4 websocket client.
+var arbCLIAllowed = []string{
+	module + "/adapter/apidto",
+	module + "/adapter/apiparity",
+	module + "/adapter/buildinfo",
+	module + "/adapter/restclient",
+	module + "/adapter/arbcli",
+	"nhooyr.io/websocket",
+}
+
+// arbCLIRules guards the three client packages. cmd/arb also uses the existing
+// terminal detector and its x/sys dependency.
+var arbCLIRules = []Rule{
+	{Package: module + "/adapter/restclient", Forbidden: arbCLIForbidden, Allowed: arbCLIAllowed},
+	{Package: module + "/adapter/arbcli", Forbidden: arbCLIForbidden, Allowed: arbCLIAllowed},
+	{Package: module + "/cmd/arb", Forbidden: arbCLIForbidden, Allowed: append(append([]string{}, arbCLIAllowed...), "github.com/mattn/go-isatty", "golang.org/x/sys")},
 }
