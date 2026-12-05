@@ -652,3 +652,11 @@ consumes: [existingTs]'
   check
   [ "$(rules)" = 1 ]
 }
+
+@test "rule 1: a dashboard root test outside dashboard/src rejects" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/tests:Q.test.ts fail'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^root_test: .*|root_test: dashboard/tests:Q.test.ts|; s|^scope_paths: .*|scope_paths: [dashboard/]|')"
+  check
+  [ "$(rules)" = 1 ]
+}

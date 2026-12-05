@@ -1522,7 +1522,7 @@ it('x', () => { render(<QueueView tasks={[]} />) })"
 it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) })"
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"does not use the entry point"* ]]
+  [[ "$(gd wiring)" == *"does not call or render the entry point"* ]]
 }
 
 @test "wiring: a longer identifier is not the entry point" {
@@ -1537,4 +1537,67 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
   [ "$(j .dashboard_tests.report)" = present ]
   [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: a result for a dashboard path outside the snapshot is not the committed file" {
+  dash_tests
+  jq -n '{testResults: [{name: "/other/dashboard/src/q.test.tsx", status: "failed", assertionResults: [{status: "failed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = present ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: a file reported twice takes the worse outcome, in either order" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{status: "failed"}]},
+                        {name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = fail ]
+  jq '.testResults |= reverse' "$T/vr.json" > "$T/vr2.json"
+  VITEST_REPORT="$T/vr2.json" VITEST_RC=1 gates
+  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = fail ]
+}
+
+@test "dashboard tests: a file with a skipped or todo case, or no case, is not a pass" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}, {status: "skipped"}]},
+                        {name: "@D@/src/e.test.ts", status: "passed", assertionResults: [{status: "todo"}]},
+                        {name: "@D@/src/p.test.tsx", status: "passed", assertionResults: []}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(j '.dashboard_tests.files | to_entries | map("\(.key)=\(.value)") | join(",")')" = \
+    "dashboard/src/e.test.ts=other,dashboard/src/p.test.tsx=other,dashboard/src/q.test.tsx=other" ]
+}
+
+@test "dashboard tests: a committed report the run did not write is not read" {
+  dash_tests
+  printf '%s\n' '{"testResults": [{"name": "x", "status": "passed", "assertionResults": [{"status": "passed"}]}]}' > "$WORK/dashboard/.arb-vitest.json"
+  change
+  VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = missing ]
+}
+
+@test "dashboard tests: a report reached through a linked dashboard directory is not read" {
+  dash_tests
+  mkdir -p "$T/evil"
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_HOOK="cp .arb-vitest.json '$T/evil/'; d=\$(pwd); cd ..; mv \"\$d\" \"\$d.moved\"; ln -s '$T/evil' \"\$d\"" gates
+  [ "$(j .dashboard_tests.report)" = missing ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "wiring: a property read of the entry point is not a use" {
+  vroot "it('x', () => { expect(QueueView.name).toBe('QueueView'); expect(QueueView['length']).toBe(1) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: a qualified entry point needs its qualifier" {
+  vroot "it('x', () => { other.fetchQueue() })"
+  ENTRY=api.fetchQueue
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  vroot "it('x', () => { api.fetchQueue() })"
+  ENTRY=api.fetchQueue
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
 }

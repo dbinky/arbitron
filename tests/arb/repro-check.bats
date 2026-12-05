@@ -535,3 +535,56 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   red
   [ "$status" -eq 3 ]
 }
+
+@test "vitest not red: an untouched root file that fails, beside an unrelated test change" {
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/graph/G.test.ts 'export {}'
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_changed ]
+}
+
+@test "vitest kept: a test setup, config, mock or package change after red is not kept" {
+  for f in dashboard/src/test-setup.ts dashboard/vitest.config.ts dashboard/src/api/__mocks__/client.ts dashboard/package.json; do
+    git -C "$WORK" checkout -q -B arb/fix-x "$BASE"
+    vplan
+    commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+    vev
+    red
+    [ "$(j .verdict)" = red ]
+    RED="$(head_sha)"
+    commit_file "$WORK" "$f" 'export {}'
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ]
+    [ "$(j '.touched | join(",")')" = "$f" ]
+  done
+}
+
+@test "go-only red: a dashboard test file is not a test file without a Vitest root" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  ev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = non_test_change ]
+}
+
+@test "go-only kept: a dashboard test change after red is a code change, kept" {
+  red_commit
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest: a root under dashboard/ but outside src is not a Vitest root" {
+  vplan '{"root_tests":[{"dir":"dashboard/tests","name":"Q.test.ts"}]}'
+  commit_file "$WORK" dashboard/tests/Q.test.ts "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/tests/Q.test.ts": "fail"}'
+  red
+  [ "$status" -eq 3 ]
+}

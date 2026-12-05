@@ -16,16 +16,19 @@
 # target). It needs gates.sh's summary for HEAD (run with at least build and
 # go-tests): <trusted root>/evidence/<run_id>/<HEAD>/summary.json, for this
 # run and base, from the gate container. HEAD is red when:
-#   - base..HEAD changes something, and only test files: *_test.go, a path
-#     with a testdata/ directory, or a dashboard/ file named *.test.ts or
-#     *.test.tsx;
+#   - base..HEAD changes something, and only test files: *_test.go or a path
+#     with a testdata/ directory; and, only when the plan has a Vitest root,
+#     a dashboard/src/ file named *.test.ts or *.test.tsx (a Go-only plan
+#     keeps the Go-only policy, in both modes);
 #   - for Go root tests ("<dir>:Test..."): the build gate passed (a test
 #     that does not compile reproduces nothing); the go-tests gate failed,
 #     and every Go root test ("<module>/<dir> <Name>", the module read from
 #     go.mod at HEAD) is in the summary's new_failures; each is defined
 #     ("func <Name>(") in a *_test.go file of its own directory at HEAD;
-#   - for Vitest root tests (decision 0032: a dir under dashboard/ and a
-#     file name *.test.ts or *.test.tsx; the root test is the file): the
+#   - for Vitest root tests (decision 0032: a dir under dashboard/src and a
+#     file name *.test.ts or *.test.tsx; the root test is the file): each is
+#     changed by base..HEAD (an untouched file that happens to fail is not a
+#     reproduction: root_test_not_changed); the
 #     summary's dashboard_tests show tsc passing and vitest failing, and
 #     each root file "fail" (at least one failed assertion; a file that
 #     errored without one is "error", not a reproduction); each file exists
@@ -44,14 +47,18 @@
 # stdout: {verdict: red|not_red, red_sha, base_sha, root_tests, files,
 #   non_test_files, reasons}. reasons: no_change, non_test_change,
 #   build_not_passing, go_tests_not_failing, tsc_not_passing,
-#   dashboard_not_failing, root_test_not_failing, root_test_not_defined.
+#   dashboard_not_failing, root_test_not_failing, root_test_not_defined,
+#   root_test_not_changed.
 #
 # KEPT judges HEAD against the red commit the node at --red-key names
 # (red_sha), which counts only through its red record. HEAD is kept when it
 # descends from the red commit and red..HEAD changes no test file at all
 # (the same test files as red): every test change belongs in the reproducing
 # commit, where red judged it, so the fix cannot weaken the root test or a
-# helper or fixture it relies on.
+# helper or fixture it relies on. With a Vitest root, the files that shape how
+# a dashboard test runs (arb_is_vitest_env_file: Vite and Vitest config, test
+# setup, mocks, fixtures, the dashboard package manifest and lock) are frozen
+# the same way and reported in touched.
 # stdout: {verdict: kept|not_kept, red_sha, head_sha, touched, reasons}.
 #   reasons: not_descended, test_changed.
 #
@@ -101,6 +108,17 @@ RDIR="$TR/evidence/$INIT_RUN/repro"
 # lines_json <file>: a JSON array of its lines.
 lines_json() { jq -Rn '[inputs | select(. != "")]' < "$1"; }
 
+# HAS_VT: the plan has a Vitest root. Only then are dashboard test files test
+# files here (decision 0032); a Go-only plan keeps the Go-only policy.
+HAS_VT=false
+while IFS="$(printf '\t')" read -r d n; do
+  if arb_is_vitest_root "$d" "$n"; then HAS_VT=true; fi
+done <<EOF_ROOTS
+$(jq -r '.root_tests // [] | .[] | [(.dir | sub("/+$"; "") | if . == "" then "." else . end), .name] | @tsv' "$TMP/plan.json" 2>/dev/null)
+EOF_ROOTS
+# is_test <path>: a test file under this plan's policy.
+is_test() { arb_is_go_test_file "$1" || { [ "$HAS_VT" = true ] && arb_is_dash_test_file "$1"; }; }
+
 if [ "$MODE" = red ]; then
   SUM="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
   [ -f "$SUM" ] || refuse "no gate evidence for $ARB_HEAD (run gates.sh with build,go-tests first)"
@@ -130,7 +148,7 @@ if [ "$MODE" = red ]; then
   arb_names "$TMP/files" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   : > "$TMP/nontest"
   while IFS= read -r p; do
-    arb_is_test_file "$p" || printf '%s\n' "$p" >> "$TMP/nontest"
+    is_test "$p" || printf '%s\n' "$p" >> "$TMP/nontest"
   done < "$TMP/files"
 
   : > "$TMP/roots"; : > "$TMP/undefined"; : > "$TMP/vroots"
@@ -180,7 +198,8 @@ if [ "$MODE" = red ]; then
         (if ($groots | all(. as $r | $nf | index([$r])))
             and ($vroots | all(. as $f | ($dt.files // {})[$f] == "fail"))
          then empty else "root_test_not_failing" end),
-        (if ($undef | length) > 0 then "root_test_not_defined" else empty end)
+        (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
+        (if ($vroots | all(. as $f | $files | index([$f]))) then empty else "root_test_not_changed" end)
       ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
        red_sha: $h, base_sha: $b, root_tests: $roots, files: $files,
@@ -209,7 +228,7 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   while IFS= read -r p; do
-    if arb_is_test_file "$p"; then printf '%s\n' "$p"; fi
+    if is_test "$p" || { [ "$HAS_VT" = true ] && arb_is_vitest_env_file "$p"; }; then printf '%s\n' "$p"; fi
   done < "$TMP/since" > "$TMP/touched"
 else
   DESC=false

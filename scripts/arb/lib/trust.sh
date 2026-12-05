@@ -340,21 +340,43 @@ arb_shared_gate() {
   return 0
 }
 
-# arb_is_test_file <path>: a test file for the reproduce-first rule and the
-# gates: *_test.go, a path in a testdata/ directory, or a dashboard/ file
-# named *.test.ts or *.test.tsx (decision 0032). The dashboard's test setup
-# and helpers are not test files.
-arb_is_test_file() {
+# arb_is_go_test_file <path>: a Go test file for the reproduce-first rule:
+# *_test.go or a path in a testdata/ directory.
+arb_is_go_test_file() {
+  case "$1" in *_test.go|testdata/*|*/testdata/*) return 0 ;; esac
+  return 1
+}
+
+# arb_is_dash_test_file <path>: a dashboard test file (decision 0032): a
+# dashboard/src/ file named *.test.ts or *.test.tsx. The test setup and
+# helpers are not test files (see arb_is_vitest_env_file).
+arb_is_dash_test_file() {
+  case "$1" in dashboard/src/*.test.ts|dashboard/src/*.test.tsx) return 0 ;; esac
+  return 1
+}
+
+# arb_is_test_file <path>: either kind.
+arb_is_test_file() { arb_is_go_test_file "$1" || arb_is_dash_test_file "$1"; }
+
+# arb_is_vitest_env_file <path>: a file that shapes how a dashboard test
+# runs without being one: the Vite and Vitest config, the test setup, mocks
+# and fixtures, and the dashboard's package manifest and lock. A fix must
+# not change these after red (kept), or the frozen reproducer could pass
+# with the bug intact.
+arb_is_vitest_env_file() {
   case "$1" in
-    *_test.go|testdata/*|*/testdata/*) return 0 ;;
-    dashboard/*.test.ts|dashboard/*.test.tsx) return 0 ;;
+    dashboard/vitest.config.*|dashboard/vite.config.*|dashboard/vitest.setup.*) return 0 ;;
+    dashboard/src/test-setup.*|dashboard/src/setupTests.*) return 0 ;;
+    dashboard/*/__mocks__/*|dashboard/__mocks__/*|dashboard/*/__fixtures__/*) return 0 ;;
+    dashboard/package.json|dashboard/package-lock.json) return 0 ;;
   esac
   return 1
 }
 
-# arb_is_vitest_root <dir> <name>: a plan root test that is a Vitest file:
-# a dir under dashboard/ and a file name *.test.ts or *.test.tsx.
+# arb_is_vitest_root <dir> <name>: a plan root test that is a Vitest file: a
+# dir under dashboard/src (the TypeScript program tsc checks) and a file
+# name *.test.ts or *.test.tsx.
 arb_is_vitest_root() {
-  case "$1" in dashboard|dashboard/*) ;; *) return 1 ;; esac
+  case "$1" in dashboard/src|dashboard/src/*) ;; *) return 1 ;; esac
   printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9_.-]+\.test\.tsx?$'
 }

@@ -808,30 +808,47 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
-# vitest_files <dashboard-dir>: reads the Vitest JSON report the run left
-# (a regular file, never a link) into $TMP/dt-files.json: each committed
-# dashboard test file (arb_is_test_file) whose path ends a result's name maps
-# to fail (a failed assertion), error (failed without one), pass, or other.
-# Results naming no committed test file are dropped. DT_REPORT is present,
-# missing or invalid; with no usable report the files are {}.
+# vitest_files <dashboard-dir>: reads the Vitest JSON report this run wrote
+# into $TMP/dt-files.json. The report must resolve to exactly
+# <snapshot>/dashboard/.arb-vitest.json (no link anywhere on the path; the
+# run starts with none). A result counts only when its name is the snapshot
+# path of a committed dashboard test file (arb_is_dash_test_file), matched
+# exactly. Each such file is fail (a failed assertion), error (failed
+# without one), pass (every case passed, at least one; a skipped or todo
+# case is not a pass), or other. A file reported more than once (several
+# projects) takes the worst: fail, then error, then other, then pass.
+# DT_REPORT is present, missing or invalid; with no usable report the files
+# are {}.
 vitest_files() {
   _r="$1/.arb-vitest.json"
   printf '{}\n' > "$TMP/dt-files.json"
-  if [ -L "$_r" ] || [ ! -f "$_r" ]; then DT_REPORT=missing; return 0; fi
+  _sr="$(cd "$SNAP" && pwd -P)" || { DT_REPORT=missing; return 0; }
+  if [ -L "$_r" ] || [ ! -f "$_r" ] ||
+     [ "$(cd "$1" 2>/dev/null && pwd -P)" != "$_sr/dashboard" ]; then
+    DT_REPORT=missing; return 0
+  fi
+  _r="$_sr/dashboard/.arb-vitest.json"
   cp "$_r" "$LOGS/vitest.json" 2>/dev/null || true
   tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
-    if arb_is_test_file "$_f"; then printf '%s\n' "$_f"; fi
+    if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
   done > "$TMP/dt-committed"
-  if jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" '
+  if jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" \
+        --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+      def rank: {"fail": 3, "error": 2, "other": 1, "pass": 0}[.];
       [ .testResults[] | . as $r
-        | ($c | map(select(. as $f | ($r.name | type == "string") and ($r.name | endswith("/" + $f)))) | max_by(length)) as $f
-        | select($f != null)
+        | select(($r.name | type) == "string")
+        | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
+           elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
+           else null end) as $f
+        | select($f != null and ($c | index([$f])) != null)
+        | ([$r.assertionResults[]?] ) as $a
         | {key: $f, value: (
-            if ([$r.assertionResults[]? | select(.status == "failed")] | length) > 0 then "fail"
+            if ([$a[] | select(.status == "failed")] | length) > 0 then "fail"
             elif $r.status == "failed" then "error"
-            elif $r.status == "passed" then "pass"
+            elif $r.status == "passed" and ($a | length) > 0 and ($a | all(.status == "passed")) then "pass"
             else "other" end)} ]
-      | sort_by(.key) | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
+      | group_by(.key) | map({key: .[0].key, value: (map(.value) | max_by(rank))})
+      | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
     mv "$TMP/dt-files.new" "$TMP/dt-files.json"; DT_REPORT=present
   else
     DT_REPORT=invalid
@@ -872,6 +889,7 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           fresh "$H" "$SNAP"
           deps_link "$D" || { derr="cannot link the dependencies"; break; }
           set +e
+          rm -f "$D/.arb-vitest.json"
           case "$chk" in
             tsc) run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1 ;;
             vitest) run_in "$SNAP" "$D" npx vitest run --reporter=default --reporter=json \
@@ -1135,13 +1153,14 @@ uses_entry() {
     }'
 }
 
-# uses_entry_js <file-at-H> <name>: the Vitest file, with comments and
-# string and template literals removed, calls <name> (followed by "(", "."
-# or "[", not preceded by an identifier character) or renders it as JSX
-# (<name followed by a non-identifier character). An import alone does not
-# count. A qualified entry point is matched by its last component.
+# uses_entry_js <file-at-H> <name> [<qualifier>]: the Vitest file, with
+# comments and string and template literals removed, calls <name> (followed
+# by "(", not preceded by an identifier character or a ".") or renders it as
+# JSX (<name followed by a non-identifier character). With a qualifier, the
+# call or tag must be <qualifier>.<name>. An import, a property read
+# (<name>.x) or another object's method of the same name does not count.
 uses_entry_js() {
-  tg show "$H:$1" | awk -v n="$2" -v sq="'" -v bq='`' '
+  tg show "$H:$1" | awk -v n="$2" -v q="${3:-}" -v sq="'" -v bq='`' '
     {
       line = $0; out = ""; i = 1; L = length(line)
       while (i <= L) {
@@ -1161,8 +1180,8 @@ uses_entry_js() {
       body = body " " out
     }
     END {
-      call = "(^|[^A-Za-z0-9_$])" n "[ \t]*[(.[]"
-      jsx = "<[ \t]*" n "([^A-Za-z0-9_$]|$)"
+      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = "<[ \t]*" q "\\." n "([^A-Za-z0-9_$]|$)" }
+      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = "<[ \t]*" n "([^A-Za-z0-9_$.]|$)" }
       exit (body ~ call || body ~ jsx) ? 0 : 1
     }'
 }
@@ -1194,8 +1213,8 @@ if want wiring; then
         if arb_is_vitest_root "$d" "$n"; then
           st="$(jq -r --arg f "$d/$n" '.[$f] // "absent"' "$TMP/dt-files.json")"
           if [ "$st" != pass ]; then werr="$werr $d:$n $st in the dashboard tests;"; continue; fi
-          if ! uses_entry_js "$d/$n" "$EP"; then
-            werr="$werr $d:$n does not use the entry point $EP (outside comments, strings and imports);"
+          if ! uses_entry_js "$d/$n" "$EP" "$EQ"; then
+            werr="$werr $d:$n does not call or render the entry point $ENTRY (outside comments, strings and imports);"
           fi
           continue
         fi
