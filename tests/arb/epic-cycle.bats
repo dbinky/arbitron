@@ -2575,3 +2575,41 @@ S
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_pending" ]
 }
+
+
+@test "a retry for an orphaned launch whose reservations admission holds stays unconsumed; the launch record is kept" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  jq '.slices.S01.launch.spawner = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/rt1.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_held" ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+  [ "$(sj '[.consumed[].id] | index("rt1") // "none"')" = none ]
+  # Without a replan the retry still waits for the release.
+  rm "$ER/requests/rp1.json"
+  cyc
+  [ "$(sj '[.consumed[].id] | index("rt1") // "none"')" = none ]
+  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+}
+
+@test "an admission record of the wrong shape is unreachable for the cycle's hold check, never no holds" {
+  plans_merged
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  jq '.slices.S01 = (.slices.S01 + {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  echo '{"version": 1, "reservations": {}, "spent": []}' > "$TR/arb-admission.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
+}

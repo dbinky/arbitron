@@ -443,18 +443,71 @@ arb_epic_draining() {
   case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 
+# ARB_ADM_JQDEFS: the admission record's exact shape (arb-admission.sh owns
+# the record; every reader checks it with these definitions: `record`).
+# shellcheck disable=SC2016 # jq definitions, not shell
+ARB_ADM_JQDEFS='
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+        and ((try (fromdateiso8601 | todate) catch "") == .);
+def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def tok: type == "string" and test("\\A[A-Za-z0-9._:/-]{1,200}\\z");
+def nul(f): . == null or f;
+def res: type == "object"
+  and (keys == ["gen", "parent", "parent_run", "parent_token", "retry_pending", "run", "token", "workflow", "written_at"])
+  and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)
+  and ((.token | endswith("/review")) == (.parent_token != null))
+  and (.parent_token == null or (.workflow == "ARB-review" and .token == .parent_token + "/review"))
+  and (.token | tok) and (.workflow | type == "string" and test("\\AARB-[A-Za-z0-9-]{1,40}\\z"))
+  and (.parent | nul(uuid)) and (.parent_token | nul(tok and (endswith("/review") | not))) and (.parent_run | nul(uuid))
+  and (.run | nul(uuid)) and (.written_at | ts) and (.retry_pending | nul(ts))
+  and (.retry_pending == null or .run != null)
+  and (.parent == null or .parent_token == null)
+  and (.parent_run == null or .parent_token != null);
+def record: type == "object" and (keys == ["reservations", "spent", "version"]) and .version == 1
+  and (.reservations | type == "array" and all(.[]; res))
+  and (.spent | type == "array" and all(.[]; type == "object" and (keys == ["gen", "run", "token"])
+                                             and (.token | tok) and (.run | nul(uuid))
+                                             and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)))
+  and ([.reservations[].token] | length == (unique | length))
+  and ([.spent[].token] | length == (unique | length))
+  and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null))
+  and (([.reservations[], .spent[] | select(.run != null) | {key: .token, value: .run}] | from_entries) as $runs
+       | all(.reservations[]; .parent_run == null or ($runs[.parent_token] == .parent_run))
+         and all(.reservations[] | select(.run != null and .parent_token != null);
+                 .parent_run != null and $runs[.parent_token] == .parent_run))
+  and ([.reservations[].run, .spent[].run | select(. != null)] | length == (unique | length))
+  and ([.reservations[], .spent[] | select(.run != null) | .token] as $bound
+       | all(.spent[] | select((.token | endswith("/review")) and .run != null);
+             (.token | rtrimstr("/review")) as $b | ($bound | index([$b])) != null))
+  and ([.reservations[].token, .spent[].token] as $all
+       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null)
+         and all(.spent[] | select(.token | endswith("/review"));
+                 (.token | rtrimstr("/review")) as $b
+                 | ($b | endswith("/review") | not) and ($all | index([$b])) != null));
+'
+
+# arb_adm_holds <admission record> <tokens JSON array> <any|unbound>: 0 when
+# the record holds a reservation for one of the tokens or its review token
+# (unbound: only those with no run, which no child can release). 1 when none,
+# or no record. 2 when the record is not a regular file, not strict JSON, or
+# not exactly the shape arb-admission.sh writes: never taken as none.
+arb_adm_holds() {
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || return 2
+  arb_strict_json "$1" || return 2
+  jq -se "$ARB_ADM_JQDEFS"' length == 1 and (.[0] | record)' "$1" >/dev/null 2>&1 || return 2
+  jq -e --argjson ts "$2" --arg m "$3" '[.reservations[] | select($m == "any" or .run == null) | .token] as $h
+      | any($ts[]; . as $t | any($h[]; . == $t or . == ($t + "/review")))' "$1" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
 # arb_epic_held <state file> <admission record>: 0 when admission holds an
 # unbound reservation (run null) for a slice's launch token or its review
 # token, as after a crash between admission and the saved reserved flag. No
-# child can release it: the replan waits until the orchestrator does
-# (arb-admission.sh --release), and the launch record is kept meanwhile.
-# 1 when none (or no record). 2 when the record cannot be read: never
-# taken as none.
+# child can release it: the replan waits until the orchestrator does (the
+# design's release for a launch that never returned start), and the launch
+# record is kept meanwhile. 1 when none. 2 when unreadable: never none.
 arb_epic_held() {
-  [ -e "$2" ] || [ -L "$2" ] || return 1
-  [ -f "$2" ] && [ ! -L "$2" ] && arb_strict_json "$2" || return 2
-  jq -e --slurpfile st "$1" '[.reservations[] | select(.run == null) | .token] as $h
-      | any(($st[0].slices // {})[]; ((.launch // {}) | .token // null) as $t
-            | ($t | type) == "string" and any($h[]; . == $t or . == ($t + "/review")))' "$2" >/dev/null 2>&1
-  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+  _aeh="$(jq -c '[(.slices // {})[] | (.launch // {}) | .token // empty | strings]' "$1" 2>/dev/null)" || return 2
+  arb_adm_holds "$2" "$_aeh" unbound
 }

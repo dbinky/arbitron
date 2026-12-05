@@ -1047,6 +1047,15 @@ good_approval() {
 # --- route applies a pending replan before it answers (design, "Recovery") -------------
 
 replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
+# adm_rec <token> <run|null>: a valid admission record holding that slice
+# reservation (and its review's, unbound).
+adm_rec() {
+  jq -nc --arg t "$1" --argjson r "$2" '{version: 1, spent: [], reservations: [
+    {token: $t, workflow: "ARB-slice", parent: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", parent_token: null, parent_run: null,
+     run: $r, written_at: "2026-12-04T10:00:00Z", retry_pending: null, gen: 1},
+    {token: ($t + "/review"), workflow: "ARB-review", parent: null, parent_token: $t, parent_run: null,
+     run: null, written_at: "2026-12-04T10:00:00Z", retry_pending: null, gen: 1}]}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+}
 
 @test "route: a replan for the approved generation opens the next one, once, atomically with its id" {
   route_state 3 "$(good_approval 3)"
@@ -1579,14 +1588,19 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1", reserved: false}}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   replan u1 '{"action": "replan", "expect": {"generation": 3}}'
-  for tok in 'slice:ep-s01-a1' 'slice:ep-s01-a1/review'; do
-    jq -nc --arg t "$tok" '{reservations: [{token: $t, run: null}], spent: []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
-    route
-    [ "$status" -eq 0 ]
-    [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ] || { echo "$tok $output" >&3; false; }
-  done
-  # Bound to a run, the hold releases itself when the run ends: it does not hold the replan.
-  jq -nc '{reservations: [{token: "slice:ep-s01-a1", run: "ffffffff-ffff-4fff-8fff-ffffffffffff"}], spent: []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+  adm_rec slice:ep-s01-a1 null
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ]
+  # Only the review's hold left (unbound): still held.
+  jq '.reservations |= map(select(.token | endswith("/review")))
+      | .spent = [{token: "slice:ep-s01-a1", run: null, gen: 1}]' "$ARB_TRUSTED_ROOT/arb-admission.json" > "$T/a" && mv "$T/a" "$ARB_TRUSTED_ROOT/arb-admission.json"
+  route
+  [ "$status" -eq 0 ] || { echo "$output" >&3; false; }
+  [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ]
+  # Released by the orchestrator: the replan applies.
+  jq -nc '{version: 1, reservations: [], spent: [{token: "slice:ep-s01-a1", run: null, gen: 1}, {token: "slice:ep-s01-a1/review", run: null, gen: 1}]}' \
+    > "$ARB_TRUSTED_ROOT/arb-admission.json"
   route
   [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ]
 }
@@ -1600,4 +1614,22 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   route
   [ "$status" -eq 1 ]
   cmp "$T/before" "$ER/state.json"
+}
+
+
+@test "route: an admission record the admission script would refuse (shape, symlink, not a file) holds the replan as an error" {
+  for bad in shape symlink dir; do
+    rm -rf "$ER" "$ARB_TRUSTED_ROOT/arb-admission.json"; route_state 3 "$(good_approval 3)"
+    jq '.slices.S01 = {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+    case "$bad" in
+      shape) echo '{"version": 1, "reservations": {}, "spent": []}' > "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
+      symlink) adm_rec slice:other null; mv "$ARB_TRUSTED_ROOT/arb-admission.json" "$T/real.json"; ln -s "$T/real.json" "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
+      dir) mkdir "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
+    esac
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$bad $output" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
 }

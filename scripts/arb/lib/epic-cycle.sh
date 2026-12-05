@@ -495,6 +495,14 @@ fi
 # --- 2c. launching and running slices -------------------------------------------------
 # sf <id> <jq expr>: a field of a slice's state.
 sf() { jq -r --arg s "$1" ".slices[\$s] | $2" "$TMP/st.json"; }
+# tok_held <token> [any|unbound]: admission holds a reservation for the token or its review
+# (a crash between admission and reserved=true): such a launch is resumed,
+# never withdrawn, so no reservation is orphaned.
+tok_held() {
+  _rc=0; arb_adm_holds "$TR/arb-admission.json" "$(jq -nc --arg t "$1" '[$t]')" "${2:-any}" || _rc=$?
+  [ "$_rc" -ne 2 ] || unreachable "the admission record"
+  return "$_rc"
+}
 IDS="$(jq -r '.slices[].id' "$TMP/g.json")"
 RESUME=""
 for _s in $IDS; do
@@ -899,6 +907,11 @@ if [ -d "$ER/requests" ]; then
       else "apply" end' "$TMP/req.json")" || fail "cannot read request $_id"
     if [ "$_v" != apply ]; then st --arg i "$_id" --arg r "$_v" '.consumed += [{id: $i, result: $r}]'; continue; fi
     _sl="$(jq -r .slice "$TMP/req.json")"
+    # A retry clears the launch record. Not while admission holds an unbound
+    # reservation for its token: the request waits, unconsumed, until the
+    # orchestrator has released the hold (the record is what names it).
+    if [ "$_act" = retry ] && [ -n "$(sf "$_sl" '.launch.token // ""')" ] &&
+       tok_held "$(sf "$_sl" .launch.token)" unbound; then continue; fi
     if [ "$_act" = retry ]; then
       _back="$(jq -r --arg s "$_sl" 'if any(.slices[]; .id == $s and .contract == true) then "contract" else "pending" end' "$TMP/g.json")"
       st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
@@ -930,15 +943,6 @@ withdraw() {
     | (if ($l.prev_hw | type) == "number" then .attempts[.slices[$s].attempt_prefix] = $l.prev_hw else . end)
     | .slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
                       | .launch = null | .blocker = null | .changed_at = $n)'
-}
-# tok_held <token>: admission holds a reservation for the token or its review
-# (a crash between admission and reserved=true): such a launch is resumed,
-# never withdrawn, so no reservation is orphaned.
-tok_held() {
-  [ -e "$TR/arb-admission.json" ] || [ -L "$TR/arb-admission.json" ] || return 1
-  cp "$TR/arb-admission.json" "$TMP/admrec.json" 2>/dev/null && arb_strict_json "$TMP/admrec.json" ||
-    unreachable "the admission record"
-  jq -e --arg t "$1" 'any(.reservations[]?; .token == $t or .token == ($t + "/review"))' "$TMP/admrec.json" >/dev/null 2>&1
 }
 # replan_drain_out: the result while a replan waits and nothing may start.
 replan_drain_out() {

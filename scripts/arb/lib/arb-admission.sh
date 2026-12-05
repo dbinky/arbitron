@@ -217,45 +217,8 @@ jtest() {
 }
 
 # --- the record --------------------------------------------------------------------
-JQDEFS='
-def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
-        and ((try (fromdateiso8601 | todate) catch "") == .);
-def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
-def tok: type == "string" and test("\\A[A-Za-z0-9._:/-]{1,200}\\z");
-def nul(f): . == null or f;
-def res: type == "object"
-  and (keys == ["gen", "parent", "parent_run", "parent_token", "retry_pending", "run", "token", "workflow", "written_at"])
-  and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)
-  and ((.token | endswith("/review")) == (.parent_token != null))
-  and (.parent_token == null or (.workflow == "ARB-review" and .token == .parent_token + "/review"))
-  and (.token | tok) and (.workflow | type == "string" and test("\\AARB-[A-Za-z0-9-]{1,40}\\z"))
-  and (.parent | nul(uuid)) and (.parent_token | nul(tok and (endswith("/review") | not))) and (.parent_run | nul(uuid))
-  and (.run | nul(uuid)) and (.written_at | ts) and (.retry_pending | nul(ts))
-  and (.retry_pending == null or .run != null)
-  and (.parent == null or .parent_token == null)
-  and (.parent_run == null or .parent_token != null);
-def record: type == "object" and (keys == ["reservations", "spent", "version"]) and .version == 1
-  and (.reservations | type == "array" and all(.[]; res))
-  and (.spent | type == "array" and all(.[]; type == "object" and (keys == ["gen", "run", "token"])
-                                             and (.token | tok) and (.run | nul(uuid))
-                                             and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)))
-  and ([.reservations[].token] | length == (unique | length))
-  and ([.spent[].token] | length == (unique | length))
-  and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null))
-  and (([.reservations[], .spent[] | select(.run != null) | {key: .token, value: .run}] | from_entries) as $runs
-       | all(.reservations[]; .parent_run == null or ($runs[.parent_token] == .parent_run))
-         and all(.reservations[] | select(.run != null and .parent_token != null);
-                 .parent_run != null and $runs[.parent_token] == .parent_run))
-  and ([.reservations[].run, .spent[].run | select(. != null)] | length == (unique | length))
-  and ([.reservations[], .spent[] | select(.run != null) | .token] as $bound
-       | all(.spent[] | select((.token | endswith("/review")) and .run != null);
-             (.token | rtrimstr("/review")) as $b | ($bound | index([$b])) != null))
-  and ([.reservations[].token, .spent[].token] as $all
-       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null)
-         and all(.spent[] | select(.token | endswith("/review"));
-                 (.token | rtrimstr("/review")) as $b
-                 | ($b | endswith("/review") | not) and ($all | index([$b])) != null));
-'
+# The record's schema is trust.sh ARB_ADM_JQDEFS, shared with every reader.
+JQDEFS="$ARB_ADM_JQDEFS"
 if [ -e "$REC" ] || [ -L "$REC" ]; then
   [ -f "$REC" ] && [ ! -L "$REC" ] || fail "arb-admission.json is not a regular file"
   cp "$REC" "$TMP/rec.json" || fail "cannot read arb-admission.json"
