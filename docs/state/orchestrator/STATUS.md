@@ -19,7 +19,7 @@ Updated 2026-12-05. Overwritten on every bookkeeping pass.
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
 | Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap merged (#73); owner-merge hold merged (#76). The workflow is built on prod (private, not yet smoke-tested). Its route and evidence script changes did not converge in review (16 and 14 GPT rounds); a holistic review (Fable 5.2, checked by Astra 6.2) produced a state model and a rework plan, which waits on DR-007. ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 open. ARB-contract and ARB-workflow not started |
-| Server maintenance hold, `promote-prod.sh`, dev dry run | Not started |
+| Server maintenance hold, `promote-prod.sh`, dev dry run | Hold mapped into three ARB-slice slices; the queue slice is planned, the other two wait on DR-008. `promote-prod.sh` not started |
 
 ## In flight
 
@@ -36,6 +36,7 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 - DR-003: answered 2026-12-04 (all recommendations); [records 0013–0014](../../decisions/). Both are engine changes, to be built through ARB runs.
 - DR-006: open (the doer token split under 0009). Until it is answered, every ARB-epic merge waits for the owner.
 - DR-005: answered 7 × A (records 0015-0021).
+- DR-008: open (three server-hold contracts, and how ARB-fix reproduces a dashboard bug). The hold's queue slice has no open gap; its other two slices and the dashboard flake fixes wait on it.
 - DR-007: open (how the epic dispatcher recovers from crashes and replans; seven questions). The dispatcher rework waits on it.
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
