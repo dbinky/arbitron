@@ -11,8 +11,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/restclient"
 )
 
-// cliOnlyCommands returns the commands that implement no parity row: the
-// version report and the machine-readable command inventory.
+// cliOnlyCommands returns the commands that implement no parity row.
 func cliOnlyCommands() []Command {
 	return []Command{
 		{
@@ -30,6 +29,7 @@ func cliOnlyCommands() []Command {
 			},
 			Run: runCommandsCommand,
 		},
+		instanceWatchCommand(),
 	}
 }
 
