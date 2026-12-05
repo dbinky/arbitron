@@ -364,17 +364,18 @@ arb_is_dash_test_file() {
   return 1
 }
 
-# arb_is_dash_data_file <path>: a dashboard file that is neither source nor
-# style (by extension: .ts .tsx .js .jsx .mjs .cjs .css .scss .html): data,
-# text, images, expected outputs. A test can read any of them as its
-# expectation (toMatchFileSnapshot, a fixture file), so after red a fix may
-# not change them (kept).
-arb_is_dash_data_file() {
-  case "$1" in dashboard/*) ;; *) return 1 ;; esac
-  case "${1##*/}" in
-    *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.css|*.scss|*.html) return 1 ;;
-  esac
-  return 0
+# arb_is_fix_source <path>: a production source file a fix may change after
+# red when the plan has a Vitest root: a Go file that is not a test, or a
+# dashboard/src source or style file (.ts .tsx .js .jsx .mjs .cjs .css
+# .scss) that is not a dashboard test file. Anything else (data, text,
+# markup, images, expected outputs anywhere in the repository, which a test
+# can read as its expectation) is frozen with the tests.
+arb_is_fix_source() {
+  case "$1" in *_test.go) return 1 ;; *.go) return 0 ;; esac
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
+  arb_is_dash_test_file "$1" && return 1
+  case "${1##*/}" in *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.css|*.scss) return 0 ;; esac
+  return 1
 }
 
 # arb_vitest_root_sibling <dir/name>: the same-stem file with the other

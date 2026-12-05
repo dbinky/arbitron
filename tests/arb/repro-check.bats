@@ -783,3 +783,64 @@ vred() {
   kept "$(with_red)"
   [ "$(j .verdict)" = kept ]
 }
+
+@test "vitest kept: an HTML expectation, or a data file outside dashboard/, changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/expected/queue.html '<ul><li>101</li></ul>'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/expected/queue.html ]
+}
+
+@test "vitest kept: a repository file outside dashboard/ that is not Go source changed after red is not kept" {
+  vred
+  commit_file "$WORK" testdata/queue-expected.txt 'rows: 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = testdata/queue-expected.txt ]
+}
+
+@test "vitest kept: the test setup changed after red is not kept, though it is a .ts file under src" {
+  vred
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+}
+
+@test "vitest not red: a root that suppresses type checking" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "// @ts-nocheck
+$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_suppresses_type_checking ]
+}
+
+@test "vitest red: a failed base-tree lookup is an error, never an absent file" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  real="$(command -v git)"; mkdir -p "$T/gitwrap"
+  cat > "$T/gitwrap/git" <<S
+#!/bin/sh
+case "\$*" in *"ls-tree $BASE -- dashboard/src/routes/Queue.test.tsx"*) exit 128 ;; esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/gitwrap/git"
+  PATH="$T/gitwrap:$PATH" red
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot read dashboard/src/routes/Queue.test.tsx in the base"* ]] || [[ "${stderr:-}" == *"in the base"* ]]
+}
+
+@test "vitest kept: a dashboard script outside src changed after red is not kept (a test can import any file)" {
+  vred
+  commit_file "$WORK" dashboard/tools/expected.js 'export const rows = 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/tools/expected.js ]
+}

@@ -18,6 +18,10 @@ load helpers
 # events hold a fail. go test prints $T/head.json, or $T/base.json in a
 # snapshot of base (a dir named snap-base); with -race $T/race.json or
 # $T/race-base.json. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
+# The dashboard's real TypeScript, linked into the stubbed npm ci's tree so
+# wiring's parser (vt-uses.cjs) runs for real (npm ci --prefix dashboard).
+TSMOD="$(cd "$BATS_TEST_DIRNAME/../../dashboard/node_modules/typescript" 2>/dev/null && pwd)"
+NODE_BIN="$(command -v node)"
 setup() {
   arb_setup
   isolate_path
@@ -86,7 +90,8 @@ esac'
           exit "${VITEST_RC:-$NPX_RC}" ;;
 esac
 exit "$NPX_RC"'
-  stub npm '[ "$1" = ci ] && mkdir -p node_modules
+  stub node 'exec "'"$NODE_BIN"'" "$@"'
+  stub npm '[ "$1" = ci ] && mkdir -p node_modules && ln -s "'"$TSMOD"'" node_modules/typescript
 [ "$1 $2" = "run build" ] && [ -z "${NPM_BUILD_NOTHING:-}" ] && { mkdir -p dist; cp -R "'"$T"'/built/." dist/; }
 [ "$1 $2" = "run build" ] && [ -n "${NPM_BUILD_WRITES_EMBEDDED:-}" ] && cp -R "'"$T"'/built/." ../adapter/dashboard/dist/
 exit "$NPM_RC"'
@@ -1484,7 +1489,12 @@ dash_tests() {
 
 vroot() {
   ROOTS='[{"dir":"dashboard/src","name":"q.test.tsx"}]'; ENTRY=QueueView
-  printf '%s\n' "$1" > "$WORK/dashboard/src/q.test.tsx"
+  # A root with no import of its own imports the entry points the tests use
+  # (vt-uses.cjs requires a value import; its own tests cover the rest).
+  case "$1" in
+    *import*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "import { QueueView } from './QueueView'" "import * as api from './api'" "$1" ;;
+  esac > "$WORK/dashboard/src/q.test.tsx"
   printf 'export const a = 3\n' > "$WORK/dashboard/src/a.ts"
   change
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
@@ -1525,7 +1535,7 @@ it('x', () => { render(<QueueView tasks={[]} />) })"
 it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) })"
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"does not call or render the entry point"* ]]
+  [[ "$(gd wiring)" == *"does not use the entry point"* ]]
 }
 
 @test "wiring: a longer identifier is not the entry point" {
@@ -1683,6 +1693,48 @@ it('x', () => { render(<QueueView />) })"
   printf '%s\n' "it('x', () => { const v = (<QueueView>value) })" > "$WORK/dashboard/src/q.test.ts"
   change
   jq -n '{testResults: [{name: "@D@/src/q.test.ts", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: a method signature in a later arm of a union type is not a call (parsed, not matched)" {
+  vroot "import { QueueView } from './QueueView'
+export type R = { a: 1 } | { QueueView(): void }
+it('x', () => { expect(1).toBe(1) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"(no_use:"* ]]
+}
+
+@test "wiring: a root that suppresses type checking fails, even when it renders the entry point" {
+  for s in "// @ts-nocheck" "// @ts-ignore" "// @ts-expect-error"; do
+    vroot "$s
+import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView />) })"
+    VITEST_REPORT="$T/vr.json" gates
+    [ "$(gs wiring)" = fail ] || { echo "$s" >&3; false; }
+    [[ "$(gd wiring)" == *"suppresses type checking"* ]]
+  done
+}
+
+@test "wiring: a parser that fails or prints anything else is an error, never a use" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  stub node 'echo "{\"uses\": true, \"reason\": \"uses\"}"; echo'
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"(error:"* ]]
+  stub node 'echo "{\"uses\": false, \"reason\": \"uses\"}"'
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  stub node 'echo "{\"uses\": true, \"reason\": \"uses\"}"; exit 3'
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: a parser script committed in the tree is replaced by the trusted one" {
+  vroot "it('x', () => { expect(1).toBe(1) })"
+  printf '%s\n' 'process.stdout.write(JSON.stringify({uses: true, reason: "uses"}) + "\n")' > "$WORK/dashboard/.arb-vt-uses.cjs"
+  change
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
 }

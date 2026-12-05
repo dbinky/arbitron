@@ -184,11 +184,17 @@ if [ "$MODE" = red ]; then
   # same-stem .ts/.tsx sibling, whose content is new since base (absent at
   # base, or another blob): a mode change or an untouched file is not a
   # reproduction.
-  : > "$TMP/vsame"
+  : > "$TMP/vsame"; : > "$TMP/vsupp"
   while IFS="$(printf '\t')" read -r d n; do
     printf '%s/%s\n' "$d" "$n" >> "$TMP/vroots"
-    hm="$(tg ls-tree "$ARB_HEAD" -- "$d/$n" 2>/dev/null | awk '{print $1" "$3}')"
-    bm="$(tg ls-tree "$INIT_BASE" -- "$d/$n" 2>/dev/null | awk '{print $3}')"
+    # A failed lookup is an error, never an absent file.
+    hl="$(tg ls-tree "$ARB_HEAD" -- "$d/$n")" || fail "cannot read $d/$n in $ARB_HEAD"
+    bl="$(tg ls-tree "$INIT_BASE" -- "$d/$n")" || fail "cannot read $d/$n in the base $INIT_BASE"
+    hm="$(printf '%s\n' "$hl" | awk 'NF {print $1" "$3}')"
+    bm="$(printf '%s\n' "$bl" | awk 'NF {print $3}')"
+    if tg show "$ARB_HEAD:$d/$n" 2>/dev/null | grep -qE '@ts-(nocheck|ignore|expect-error)'; then
+      printf '%s/%s\n' "$d" "$n" >> "$TMP/vsupp"
+    fi
     if [ "${hm%% *}" != 100644 ] || tg cat-file -e "$ARB_HEAD:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
       printf '%s\n' "$d:$n" >> "$TMP/undefined"
     elif [ -n "$bm" ] && [ "$bm" = "${hm#* }" ]; then
@@ -202,7 +208,7 @@ if [ "$MODE" = red ]; then
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --argjson vroots "$(lines_json "$TMP/vroots")" \
      --argjson undef "$(lines_json "$TMP/undefined")" \
-     --argjson vsame "$(lines_json "$TMP/vsame")" \
+     --argjson vsame "$(lines_json "$TMP/vsame")" --argjson vsupp "$(lines_json "$TMP/vsupp")" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
     $s[0] as $sum
     | ($sum.new_failures // []) as $nf
@@ -221,6 +227,7 @@ if [ "$MODE" = red ]; then
          then empty else "root_test_not_failing" end),
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
         (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
+        (if ($vsupp | length) == 0 then empty else "root_suppresses_type_checking" end),
         (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
         (if ($failed | to_entries | all(.value | length > 0)) then empty else "root_test_not_failing" end)
@@ -252,7 +259,7 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   while IFS= read -r p; do
-    if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || arb_is_dash_data_file "$p"; }; }; then printf '%s\n' "$p"; fi
+    if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || ! arb_is_fix_source "$p"; }; }; then printf '%s\n' "$p"; fi
   done < "$TMP/since" > "$TMP/touched"
 else
   DESC=false

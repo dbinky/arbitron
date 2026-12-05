@@ -572,6 +572,7 @@ WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 # dashboard test files a passing tsc checked (its --listFiles).
 DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
 printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; echo '[]' > "$TMP/dt-typed.json"
+printf '{}\n' > "$TMP/dt-uses.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -812,6 +813,42 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
+# dt_uses: for a slice run, each Vitest root of the approved plan is parsed
+# by vt-uses.cjs with the dashboard's own TypeScript, inside the gate
+# runner, on a fresh snapshot (the script copied in after it is written, so
+# HEAD's tree cannot replace it). $TMP/dt-uses.json maps each root to
+# "uses" or the reason it does not (vt-uses.cjs), or "error". Wiring reads
+# it; a root it lacks has no proven use.
+dt_uses() {
+  [ -n "$SLICE_KEY" ] && [ "$PLAN_OK" = true ] || return 0
+  _ent="$(jq -r '.entry_point // "" | tostring' "$TMP/plan.json")"
+  case "$_ent" in *.*) _q="${_ent%.*}"; _n="${_ent##*.}" ;; *) _q=""; _n="$_ent" ;; esac
+  printf '%s\n' "$_n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || return 0
+  jq -r '.root_tests // [] | .[]
+    | if type == "object" then "\(.dir // "")\t\(.name // "")"
+      elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
+      else "\t\(.)" end' "$TMP/plan.json" > "$TMP/uroots"
+  while IFS="$(printf '\t')" read -r _d _f; do
+    _d="${_d#./}"; _d="${_d%/}"
+    arb_is_vitest_root "$_d" "$_f" || continue
+    fresh "$H" "$SNAP"
+    deps_link "$D" || { _res=error; jq --arg f "$_d/$_f" --arg r error '.[$f] = $r' "$TMP/dt-uses.json" > "$TMP/u.n" && mv "$TMP/u.n" "$TMP/dt-uses.json"; continue; }
+    rm -f "$D/.arb-vt-uses.cjs"
+    cp "$HERE/vt-uses.cjs" "$D/.arb-vt-uses.cjs"
+    set +e
+    run_in "$SNAP" "$D" node .arb-vt-uses.cjs "${_d#dashboard/}/$_f" "$_n" ${_q:+"$_q"} > "$TMP/u.out" 2> "$LOGS/vt-uses.log"
+    _urc=$?
+    set -e
+    _res=error
+    if [ "$_urc" -eq 0 ] && [ "$(wc -l < "$TMP/u.out" | tr -d ' ')" = 1 ]; then
+      _res="$(jq -r 'if type == "object" and (.uses | type) == "boolean" and (.reason | type) == "string"
+                     and (.reason | test("^[a-z_]+$")) and (.uses == (.reason == "uses"))
+                     then .reason else "error" end' "$TMP/u.out" 2>/dev/null)" || _res=error
+    fi
+    jq --arg f "$_d/$_f" --arg r "$_res" '.[$f] = $r' "$TMP/dt-uses.json" > "$TMP/u.n" && mv "$TMP/u.n" "$TMP/dt-uses.json"
+  done < "$TMP/uroots"
+}
+
 # tsc_files: the committed dashboard test files in a passing tsc's file list
 # ($LOGS/tsc.log, --listFiles: one absolute path a line), matched exactly
 # under the snapshot (as given, or resolved). A root TypeScript never
@@ -953,6 +990,7 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
             break
           fi
         done
+        dt_uses
         if [ -n "$derr" ]; then set_gate dashboard fail "$derr"
         else set_gate dashboard pass "npm ci --ignore-scripts once; tsc --noEmit and vitest run, each on a fresh snapshot"; fi
       fi
@@ -1199,56 +1237,6 @@ uses_entry() {
     }'
 }
 
-# uses_entry_js <file-at-H> <name> [<qualifier>]: the Vitest file, with
-# comments and string and template literals removed, calls <name> (followed
-# by "(", not preceded by an identifier character or a ".") or renders it as
-# JSX (<name followed by a non-identifier character). With a qualifier, the
-# call or tag must be <qualifier>.<name>. An import, a property read
-# (<name>.x) or another object's method of the same name does not count.
-uses_entry_js() {
-  _tsx=0; case "$1" in *.tsx) _tsx=1 ;; esac
-  tg show "$H:$1" | awk -v n="$2" -v q="${3:-}" -v tsx="$_tsx" -v sq="'" -v bq='`' '
-    {
-      line = $0; out = ""; i = 1; L = length(line)
-      while (i <= L) {
-        if (inblk) { j = index(substr(line, i), "*/"); if (j == 0) { i = L + 1 } else { i += j + 1; inblk = 0; out = out " " }; continue }
-        if (intpl) { j = index(substr(line, i), bq); if (j == 0) { i = L + 1 } else { i += j; intpl = 0; out = out "\"\"" }; continue }
-        c = substr(line, i, 1); c2 = substr(line, i, 2)
-        if (c2 == "//") break
-        if (c2 == "/*") { inblk = 1; i += 2; continue }
-        if (c == bq) { intpl = 1; i++; continue }
-        if (c == "\"" || c == sq) {
-          k = i + 1
-          while (k <= L) { d = substr(line, k, 1); if (d == "\\") { k += 2; continue }; if (d == c) break; k++ }
-          out = out "\"\""; i = k + 1; continue
-        }
-        out = out c; i++
-      }
-      body = body " " out
-    }
-    END {
-      # Type-only declarations are erased: an interface, a type alias or a
-      # declare statement, braces balanced, never counts as a use (one with
-      # no ";" or "{" of its own takes more with it: never a false use).
-      while (match(body, /(^|[^A-Za-z0-9_$.])(interface[ \t]|declare[ \t]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*(<[^=]*>)?[ \t]*=)[^{;]*[{;]/)) {
-        s = RSTART; e = RSTART + RLENGTH - 1
-        if (substr(body, e, 1) == "{") {
-          depth = 1; k = e + 1; BL = length(body)
-          while (k <= BL && depth > 0) { ch = substr(body, k, 1); if (ch == "{") depth++; else if (ch == "}") depth--; k++ }
-          e = k - 1
-        }
-        body = substr(body, 1, s) " " substr(body, e + 1)
-      }
-      # A JSX "<" follows (past any spaces) neither a name nor ".", ")" or "]"
-      # (that is a type argument: f<T>(), f <T>()), except after a keyword
-      # that ends an expression context (return <X/>).
-      pre = "((^|[^]A-Za-z0-9_$.) \t])|(^|[^A-Za-z0-9_$.])(return|yield|await|case|default|else|do|in|of))[ \t]*<[ \t]*"
-      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = pre q "\\." n "([^A-Za-z0-9_$]|$)" }
-      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = pre n "([^A-Za-z0-9_$.]|$)" }
-      # JSX exists only in a .tsx file; in a .ts file <X>v is a type assertion.
-      exit (body ~ call || (tsx == 1 && body ~ jsx)) ? 0 : 1
-    }'
-}
 
 if want wiring; then
   if [ -z "$SLICE_KEY" ]; then
@@ -1283,8 +1271,12 @@ if want wiring; then
           if tg cat-file -e "$H:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
             werr="$werr $d:$n has a same-stem .ts/.tsx sibling (TypeScript checks only one);"; continue
           fi
-          if ! uses_entry_js "$d/$n" "$EP" "$EQ"; then
-            werr="$werr $d:$n does not call or render the entry point $ENTRY (outside comments, strings and imports);"
+          if tg show "$H:$d/$n" 2>/dev/null | grep -qE '@ts-(nocheck|ignore|expect-error)'; then
+            werr="$werr $d:$n suppresses type checking (@ts-nocheck, @ts-ignore or @ts-expect-error);"; continue
+          fi
+          ur="$(jq -r --arg f "$d/$n" '.[$f] // "not_checked"' "$TMP/dt-uses.json")"
+          if [ "$ur" != uses ]; then
+            werr="$werr $d:$n does not use the entry point $ENTRY at run time ($ur: an imported, unshadowed, unmocked call or JSX element, parsed by TypeScript);"
           fi
           continue
         fi
