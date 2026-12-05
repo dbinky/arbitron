@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -161,8 +162,16 @@ func closeOnce(t *testing.T, ds *domainStack) func() {
 // serves the REAL router built from ds.httpDeps().
 func bootTurnE2EStack(t *testing.T) *turnE2EStack {
 	t.Helper()
+	return bootTurnE2EWorkflow(t, "")
+}
+
+func bootTurnE2EWorkflow(t *testing.T, manifest string) *turnE2EStack {
+	t.Helper()
 	up := newTurnUpstream(t)
 	configPath := writeTurnE2EConfig(t)
+	if manifest != "" {
+		writeWorkflow(t, filepath.Join(filepath.Dir(configPath), "workspaces"), turnE2EWorkflow, manifest)
+	}
 	ds, err := initStartedDomain(context.Background(), configPath)
 	require.NoError(t, err)
 	s := &turnE2EStack{ds: ds, configPath: configPath, close: closeOnce(t, ds), up: up}
@@ -326,6 +335,303 @@ func TestInteractiveTurnsE2E_AcceptThenCompletedResult(t *testing.T) {
 	assert.Equal(t, "work", hist.NodeID)
 	assert.Contains(t, fmt.Sprint(hist.Conversation), "hello there")
 	assert.Contains(t, fmt.Sprint(hist.Conversation), "assistant says hi")
+}
+
+// receiptOutage preserves real SQLite Create/Get/recovery and fails only the
+// selected outcome writes. Counters are read after joining the detached turn.
+type receiptOutage struct {
+	instance.InteractiveTurnRepository
+	failToo   bool
+	completes atomic.Int64
+	fails     atomic.Int64
+	completed atomic.Pointer[instance.InteractiveTurn]
+}
+
+func (r *receiptOutage) Complete(ctx context.Context, turn *instance.InteractiveTurn) error {
+	// Validate the attempted write against the real accepted row, rather than
+	// allowing a fault injector to conceal a missing correlation argument.
+	if _, err := r.InteractiveTurnRepository.Get(ctx, turn.InstanceID, turn.ID); err != nil {
+		return err
+	}
+	copy := *turn
+	r.completed.Store(&copy)
+	r.completes.Add(1)
+	return errors.New("synthetic receipt outage")
+}
+func (r *receiptOutage) Fail(ctx context.Context, id uuid.UUID, code, message string, at time.Time) error {
+	r.fails.Add(1)
+	if r.failToo {
+		return errors.New("synthetic failure receipt outage")
+	}
+	return r.InteractiveTurnRepository.Fail(ctx, id, code, message, at)
+}
+
+func installReceiptOutage(t *testing.T, ds *domainStack, failToo bool) *receiptOutage {
+	t.Helper()
+	r := &receiptOutage{InteractiveTurnRepository: ds.turnRepo, failToo: failToo}
+	ds.conversationHandler.(interface {
+		SetTurnStore(instance.InteractiveTurnRepository)
+	}).SetTurnStore(r)
+	return r
+}
+
+func assertReceiptAttempt(t *testing.T, r *receiptOutage, instanceID, turnID uuid.UUID, summary string) {
+	t.Helper()
+	got := r.completed.Load()
+	require.NotNil(t, got, "the outage must occur at a real correlated completion write")
+	assert.Equal(t, instanceID, got.InstanceID)
+	assert.Equal(t, turnID, got.ID)
+	assert.Equal(t, instance.TurnCompleted, got.Status)
+	assert.True(t, got.SessionCompleted)
+	assert.Equal(t, map[string]any{"summary": summary}, got.Output)
+	require.NotNil(t, got.Reply)
+	assert.Contains(t, *got.Reply, "<arbitron:result:")
+	assert.NotNil(t, got.CompletedAt)
+}
+
+func joinReceiptTurn(t *testing.T, ds *domainStack) {
+	t.Helper()
+	require.True(t, ds.conversationHandler.(interface{ WaitDetachedTurns(time.Duration) bool }).WaitDetachedTurns(10*time.Second))
+}
+
+func assertNoReceiptSuccess(t *testing.T, events <-chan engine.Event, failureStored bool) {
+	t.Helper()
+	var failures int
+	for {
+		select {
+		case ev, ok := <-events:
+			require.True(t, ok, "receipt assertions require a live bus subscription")
+			assert.NotEqual(t, engine.EventTypeInteractiveEnded, ev.Type, "unstored completion must not be announced")
+			if ev.Type == engine.EventTypeInteractiveError {
+				failures++
+			}
+		default:
+			if failureStored {
+				assert.Equal(t, 1, failures)
+			} else {
+				assert.Zero(t, failures, "unstored failure must not be announced")
+			}
+			return
+		}
+	}
+}
+
+const turnDownstreamManifest = `{"name":"turn-e2e","nodes":[
+ {"id":"work","type":"interactive_llm","entrypoint":true,"config":{"model_profile":"chat","templateFile":"templates/p.md","orchestrationFile":"templates/o.md"}},
+ {"id":"sink","type":"transform","config":{"operations":[{"operation":"set","variable":"observed","value":"{{work.summary}}"}]}}
+ ],"edges":[{"source":"work","target":"sink"}]}`
+
+func completeReceiptSession(t *testing.T, s *turnE2EStack) uuid.UUID {
+	t.Helper()
+	rows, err := s.ds.nodeExecRepo.ListByInstance(adminCtxForLocalUser(t, s.ds), s.id)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	nonce, ok := rows[0].LLMConversation[engine.ConversationKeyNonce].(string)
+	require.True(t, ok)
+	s.up.set("ok", fmt.Sprintf(`<arbitron:result:%s>{"summary":"real downstream input"}</arbitron:result:%s>`, nonce, nonce))
+	return s.accept(t, "complete this session")
+}
+
+func assertReceiptDownstream(t *testing.T, ds *domainStack, id uuid.UUID) {
+	t.Helper()
+	final := waitTerminal(t, ds, id)
+	require.Equal(t, instance.StateCompleted, final.State)
+	assert.Equal(t, "real downstream input", final.Variables["observed"], "SINK: real downstream transform consumed the completed output")
+	rows, err := ds.nodeExecRepo.ListByInstance(adminCtxForLocalUser(t, ds), id)
+	require.NoError(t, err)
+	counts := map[string]int{}
+	var sessions int
+	for _, row := range rows {
+		counts[row.NodeID]++
+		if row.NodeID == "work" && row.LLMConversation != nil {
+			sessions++
+		}
+	}
+	// One initialized session row plus the walker's completed-output fast-path
+	// trace on resume; the latter must not invoke the provider again.
+	assert.Equal(t, map[string]int{"work": 2, "sink": 1}, counts)
+	assert.Equal(t, 1, sessions, "the completed session must not initialize twice")
+	assert.False(t, ds.pinLookup.Cached(id), "completed run releases real cached pins")
+}
+
+func TestInteractiveTurnsE2E_CompletionReceiptFailureStillRunsDownstream(t *testing.T) {
+	s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+	r := installReceiptOutage(t, s.ds, false)
+	events, unsubscribe := s.ds.bus.Subscribe(s.id)
+	defer unsubscribe()
+	before := s.up.calls.Load()
+	id := completeReceiptSession(t, s)
+	joinReceiptTurn(t, s.ds)
+	assertReceiptDownstream(t, s.ds, s.id)
+	assertReceiptAttempt(t, r, s.id, id, "real downstream input")
+	got, err := s.ds.turnRepo.Get(context.Background(), s.id, id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.TurnFailed, got.Status, "failure is stored without restart recovery")
+	assert.Equal(t, "INTERNAL_ERROR", got.ErrorCode)
+	assert.Equal(t, int64(1), r.completes.Load())
+	assert.Equal(t, int64(1), r.fails.Load())
+	assert.Equal(t, before+1, s.up.calls.Load(), "the completed session was not retried")
+	assertNoReceiptSuccess(t, events, true)
+}
+
+func TestInteractiveTurnsE2E_CompletionReceiptFailureReleasesGuardAtNextSession(t *testing.T) {
+	manifest := strings.Replace(turnDownstreamManifest, `{"id":"sink"`, `{"id":"next","type":"interactive_llm","config":{"model_profile":"chat","templateFile":"templates/p.md","orchestrationFile":"templates/o.md"}}, {"id":"sink"`, 1)
+	manifest = strings.Replace(manifest, `{"source":"work","target":"sink"}`, `{"source":"work","target":"next"},{"source":"next","target":"sink"}`, 1)
+	s := bootTurnE2EWorkflow(t, manifest)
+	r := installReceiptOutage(t, s.ds, false)
+	before := s.up.calls.Load()
+	first := completeReceiptSession(t, s)
+	s.waitTurn(t, first, "failed")
+	assertReceiptAttempt(t, r, s.id, first, "real downstream input")
+	require.Eventually(t, func() bool {
+		i, err := s.ds.instanceRepo.Get(context.Background(), s.id)
+		return err == nil && i.State == instance.StateWaiting && i.CurrentNodeID != nil && *i.CurrentNodeID == "next"
+	}, 20*time.Second, 50*time.Millisecond)
+	// Unlike WaitDetachedTurns (which closes admission), a second real send
+	// proves the first turn's guard was released while the server stays live.
+	s.ds.conversationHandler.(interface {
+		SetTurnStore(instance.InteractiveTurnRepository)
+	}).SetTurnStore(s.ds.turnRepo)
+	s.up.set("ok", "second session reply")
+	next := s.accept(t, "continue the next session")
+	res := s.waitTurn(t, next, "completed")
+	require.NotNil(t, res.Reply)
+	assert.Equal(t, "second session reply", *res.Reply)
+	require.Eventually(t, func() bool {
+		_, err := s.ds.conversationHandler.EndSession(adminCtxForLocalUser(t, s.ds), s.id)
+		if errors.Is(err, instance.ErrInteractiveTurnInProgress) {
+			return false
+		}
+		require.NoError(t, err)
+		return true
+	}, 20*time.Second, 50*time.Millisecond)
+	final := waitTerminal(t, s.ds, s.id)
+	assert.Equal(t, instance.StateCompleted, final.State)
+	assert.Equal(t, "real downstream input", final.Variables["observed"])
+	assert.Equal(t, int64(1), r.completes.Load())
+	assert.Equal(t, int64(1), r.fails.Load())
+	assert.Equal(t, before+3, s.up.calls.Load(), "one accepted completion, one next-session initialization, one next send")
+}
+
+func TestInteractiveTurnsE2E_ReceiptOutageRestartDoesNotRepeatCompletedSession(t *testing.T) {
+	s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+	// Freeze dispatch before the accepted completion: this models process loss
+	// after the durable queued transition but before its capacity wake runs.
+	s.ds.queueMgr.Stop()
+	r := installReceiptOutage(t, s.ds, true)
+	events, unsubscribe := s.ds.bus.Subscribe(s.id)
+	defer unsubscribe()
+	before := s.up.calls.Load()
+	id := completeReceiptSession(t, s)
+	joinReceiptTurn(t, s.ds)
+	assertReceiptAttempt(t, r, s.id, id, "real downstream input")
+	pending, err := s.ds.turnRepo.Get(context.Background(), s.id, id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.TurnPending, pending.Status)
+	inst, err := s.ds.instanceRepo.Get(context.Background(), s.id)
+	require.NoError(t, err)
+	require.Equal(t, instance.StateQueued, inst.State)
+	assert.Equal(t, "real downstream input", inst.Variables["work"].(map[string]any)["summary"])
+	assert.False(t, s.ds.pinLookup.Cached(s.id), "session releases pins even while queued")
+	assert.Equal(t, int64(1), r.completes.Load())
+	assert.Equal(t, int64(1), r.fails.Load())
+	assertNoReceiptSuccess(t, events, false)
+	s.close()
+
+	ds2, err := initStartedDomain(context.Background(), s.configPath)
+	require.NoError(t, err)
+	closeOnce(t, ds2)
+	assertReceiptDownstream(t, ds2, s.id)
+	got, err := ds2.turnRepo.Get(context.Background(), s.id, id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.TurnFailed, got.Status)
+	assert.Equal(t, "TURN_INTERRUPTED", got.ErrorCode)
+	assert.Equal(t, before+1, s.up.calls.Load(), "startup must run the downstream, not the completed session/provider")
+}
+
+func TestInteractiveTurnsE2E_GroupReceiptFailureStillResumesParent(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) { testGroupReceiptOutage(t, restart) })
+	}
+}
+
+func testGroupReceiptOutage(t *testing.T, restart bool) {
+	t.Helper()
+	ds, paths := bootFilesStack(t, map[string]string{"grp-files-conflict": filesConflictManifest})
+	parentID := triggerGroupWorkflow(t, ds, "grp-files-conflict")
+	run := waitForOpenResolution(t, ds, parentID)
+	resolveConflictInStaging(t, run, "resolved\n")
+	rows := groupSessionRows(t, ds, parentID)
+	require.Len(t, rows, 1)
+	nonce, ok := rows[0].LLMConversation[engine.ConversationKeyNonce].(string)
+	require.True(t, ok)
+	response := fmt.Sprintf(`<arbitron:result:%s>{"summary":"resolved"}</arbitron:result:%s>`, nonce, nonce)
+	assistant, err := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": response}}}})
+	require.NoError(t, err)
+	result, err := json.Marshal(map[string]any{"type": "result", "is_error": false, "result": response, "session_id": "fake-resolver", "modelUsage": map[string]any{"claude-sonnet-4-5": map[string]any{}}})
+	require.NoError(t, err)
+	// The real agent adapter resumes the actual persisted resolution session.
+	// An append-only external counter survives workspace cleanup and restart.
+	counter := filepath.Join(paths.root, "accepted-agent-calls")
+	script := fmt.Sprintf("#!/bin/sh\ncat >/dev/null\nprintf 'call\\n' >> '%s'\nprintf '%%s\\n' '%s' '%s'\n", counter, assistant, result)
+	require.NoError(t, os.WriteFile(filepath.Join(paths.root, "fake-claude"), []byte(script), 0o700))
+	if restart {
+		ds.queueMgr.Stop()
+	}
+	r := installReceiptOutage(t, ds, true)
+	events, unsubscribe := ds.bus.Subscribe(parentID)
+	defer unsubscribe()
+	srv := httptest.NewServer(adapthttp.NewRouterFromDeps(ds.httpDeps()))
+	defer srv.Close()
+	resp, raw := turnHTTP(t, http.MethodPost, srv.URL+"/api/v1/instances/"+parentID.String()+"/interact/messages", `{"content":"finish the staged resolution"}`)
+	require.Equal(t, 202, resp.StatusCode, string(raw))
+	var receipt apidto.InteractiveTurnReceipt
+	require.NoError(t, json.Unmarshal(raw, &receipt))
+	joinReceiptTurn(t, ds)
+	assertReceiptAttempt(t, r, parentID, uuid.MustParse(receipt.TurnID), "resolved")
+	assertNoReceiptSuccess(t, events, false)
+	if restart {
+		// Durable attempt/session closure must survive receipt storage failure.
+		before := groupRunOf(t, ds, parentID, "group-1")
+		require.Len(t, before.Gather.Attempts, 1)
+		require.NotNil(t, before.Gather.Attempts[0].EndedAt)
+		sessions := groupSessionRows(t, ds, parentID)
+		require.Len(t, sessions, 1)
+		require.False(t, engine.IsOpenGroupResolutionSession(sessions[0].LLMConversation))
+		inst, err := ds.instanceRepo.Get(context.Background(), parentID)
+		require.NoError(t, err)
+		require.Equal(t, instance.StateQueued, inst.State, "parent wake is durable before restart")
+		unsubscribe()
+		ds.Close(context.Background())
+		ds, err = initStartedDomain(context.Background(), paths.configPath)
+		require.NoError(t, err)
+		closeOnce(t, ds)
+	}
+	require.Equal(t, instance.StateCompleted, waitForTerminalState(t, ds, parentID))
+	assert.Equal(t, "success", branchVariable(t, ds, parentID))
+	assert.Equal(t, "resolved", checkOutput(t, ds, parentID, "check-ok")["shared"], "SINK: parent's downstream reads resolved files")
+	assert.Equal(t, "alpha", checkOutput(t, ds, parentID, "check-ok")["a"])
+	final := groupRunOf(t, ds, parentID, "group-1")
+	require.Len(t, final.Gather.Attempts, 1)
+	assert.NotNil(t, final.Gather.Attempts[0].EndedAt)
+	assert.Equal(t, "resolved", final.Gather.Attempts[0].Outcome)
+	rows = groupSessionRows(t, ds, parentID)
+	require.Len(t, rows, 1)
+	assert.False(t, engine.IsOpenGroupResolutionSession(rows[0].LLMConversation))
+	got, err := ds.turnRepo.Get(context.Background(), parentID, uuid.MustParse(receipt.TurnID))
+	require.NoError(t, err)
+	if restart {
+		assert.Equal(t, instance.TurnFailed, got.Status)
+		assert.Equal(t, "TURN_INTERRUPTED", got.ErrorCode)
+	} else {
+		assert.Equal(t, instance.TurnPending, got.Status)
+	}
+	assert.Equal(t, int64(1), r.completes.Load())
+	assert.Equal(t, int64(1), r.fails.Load())
+	calls, err := os.ReadFile(counter)
+	require.NoError(t, err)
+	assert.Equal(t, "call\n", string(calls), "exactly one accepted agent execution")
+	assert.False(t, ds.pinLookup.Cached(parentID))
 }
 
 func mapKeys(m map[string]any) []string {
