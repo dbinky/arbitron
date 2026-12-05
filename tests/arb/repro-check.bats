@@ -702,3 +702,50 @@ vred() {
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.reasons | join(",")')" = no_gate_evidence ]
 }
+
+@test "vitest: a root in a hidden directory, or a hidden root file, is not a Vitest root" {
+  for p in "dashboard/src/.cases Q.test.ts" "dashboard/src/a/.b Q.test.ts" "dashboard/src .Q.test.ts"; do
+    set -- $p
+    vplan "{\"root_tests\":[{\"dir\":\"$1\",\"name\":\"$2\"}]}"
+    commit_file "$WORK" "$1/$2" "$VSRC"
+    vev ".dashboard_tests.files = {\"$1/$2\": \"fail\"}"
+    red
+    [ "$status" -eq 3 ] || { echo "$p" >&3; false; }
+  done
+}
+
+@test "vitest kept: dashboard/src/__snapshots__/Q.test.ts.snap changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/__snapshots__/Q.test.ts.snap 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/__snapshots__/Q.test.ts.snap ]
+}
+
+@test "vitest kept: dashboard/src/fixtures/w.ts changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/fixtures/w.ts 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/fixtures/w.ts ]
+}
+
+@test "vitest kept: dashboard/src/routes/queueWorld.fixtures.js changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.js 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueWorld.fixtures.js ]
+}
+
+@test "vitest kept: dashboard/src/routes/queueFixtures.mjs changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueFixtures.mjs 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueFixtures.mjs ]
+}

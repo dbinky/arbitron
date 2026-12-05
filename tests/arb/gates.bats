@@ -1602,13 +1602,14 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   [ "$(gs wiring)" = pass ]
 }
 
-@test "dashboard tests: per-case results by full name; a name seen twice is duplicate" {
+@test "dashboard tests: per-case results keyed by suite titles and title; a key seen twice is duplicate; fullName collisions stay apart" {
   dash_tests
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [
-      {fullName: "q bug", status: "failed"}, {fullName: "q smoke", status: "passed"},
-      {fullName: "q twice", status: "passed"}, {fullName: "q twice", status: "passed"}]}]}' > "$T/vr.json"
+      {ancestorTitles: ["q"], title: "bug", fullName: "q bug", status: "failed"},
+      {ancestorTitles: [], title: "q bug", fullName: "q bug", status: "passed"},
+      {ancestorTitles: ["q"], title: "twice", status: "passed"}, {ancestorTitles: ["q"], title: "twice", status: "passed"}]}]}' > "$T/vr.json"
   VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
-  [ "$(j '.dashboard_tests.cases | tojson')" = '{"dashboard/src/q.test.tsx":{"q bug":"failed","q smoke":"passed","q twice":"duplicate"}}' ]
+  [ "$(j '.dashboard_tests.cases | tojson')" = '{"dashboard/src/q.test.tsx":{"[\"q bug\"]":"passed","[\"q\",\"bug\"]":"failed","[\"q\",\"twice\"]":"duplicate"}}' ]
 }
 
 @test "dashboard tests: a Vitest run that did not exit 0 or 1 is an error, not a test failure" {
@@ -1616,12 +1617,23 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   VITEST_REPORT="$T/vr.json" VITEST_RC=137 gates
   [ "$(j .dashboard_tests.vitest)" = error ]
   [ "$(gs dashboard)" = fail ]
+  # Its report is never read: no file or case outcome for red, wiring or kept.
+  [ "$(j '[.dashboard_tests.files, .dashboard_tests.cases] | tojson')" = '[{},{}]' ]
 }
 
 @test "wiring: a TypeScript type argument is not a render" {
   vroot "it('x', () => { expectTypeOf<QueueView>().toBeObject(); const a: Array<QueueView> = [] })"
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
+  vroot "it('x', () => { expectTypeOf <QueueView>().toBeObject(); const b = (f as any) <QueueView>(); const c = g[0]  <QueueView>() })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  for r in "return <QueueView />" "return  ( <QueueView /> )" "x ? <QueueView /> : null" "render( <QueueView /> )" "cond &&
+<QueueView />"; do
+    vroot "it('x', () => { $r })"
+    VITEST_REPORT="$T/vr.json" gates
+    [ "$(gs wiring)" = pass ] || { echo "$r" >&3; false; }
+  done
 }
 
 @test "wiring: a Vitest root with a same-stem sibling fails" {

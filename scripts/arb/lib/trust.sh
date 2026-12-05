@@ -348,15 +348,16 @@ arb_is_go_test_file() {
 }
 
 # arb_is_dash_test_file <path>: a dashboard test file (decision 0032): a
-# dashboard/src/ file named *.test.ts or *.test.tsx, or a test fixture there
-# (*.fixtures.ts(x), *Fixtures.ts(x), a fixtures/ or __snapshots__/
-# directory). The test setup, mocks and config are not test files (see
+# dashboard/src/ file named *.test.* or *.spec.*, or a test fixture there
+# (*.fixtures.*, *Fixtures.*, any extension, since an extensionless import
+# resolves .js before .ts; a fixtures/ or __snapshots__/ directory at any
+# depth, src/ itself included). The test setup, mocks and config are not test files (see
 # arb_is_vitest_env_file).
 arb_is_dash_test_file() {
   case "$1" in
-    dashboard/src/*.test.ts|dashboard/src/*.test.tsx) return 0 ;;
-    dashboard/src/*.fixtures.ts|dashboard/src/*.fixtures.tsx) return 0 ;;
-    dashboard/src/*Fixtures.ts|dashboard/src/*Fixtures.tsx) return 0 ;;
+    dashboard/src/*.test.*|dashboard/src/*.spec.*) return 0 ;;
+    dashboard/src/*.fixtures.*|dashboard/src/*Fixtures.*) return 0 ;;
+    dashboard/src/fixtures/*|dashboard/src/__snapshots__/*) return 0 ;;
     dashboard/src/*/fixtures/*|dashboard/src/*/__snapshots__/*) return 0 ;;
   esac
   return 1
@@ -388,9 +389,11 @@ arb_is_vitest_env_file() {
 }
 
 # arb_is_vitest_root <dir> <name>: a plan root test that is a Vitest file: a
-# dir under dashboard/src (the TypeScript program tsc checks) and a file
-# name *.test.ts or *.test.tsx.
+# dir under dashboard/src (the TypeScript program tsc checks), no part of it
+# hidden (tsc skips a dot directory Vitest still collects), and a file name
+# *.test.ts or *.test.tsx that is not hidden either.
 arb_is_vitest_root() {
   case "$1" in dashboard/src|dashboard/src/*) ;; *) return 1 ;; esac
-  printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9_.-]+\.test\.tsx?$'
+  case "$1/" in */.*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9_][A-Za-z0-9_.-]*\.test\.tsx?$'
 }

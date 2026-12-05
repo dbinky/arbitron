@@ -853,9 +853,11 @@ vitest_files() {
       | group_by(.key) | map({key: .[0].key, value: (map(.value) | max_by(rank))})
       | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
     mv "$TMP/dt-files.new" "$TMP/dt-files.json"; DT_REPORT=present
-    # Per case: {file: {fullName: status}}; a name seen more than once in a
-    # file (or in two reports of it) is "duplicate", so it cannot stand for
-    # the case red recorded.
+    # Per case: {file: {key: status}}, the key the case's suite titles and
+    # title as a JSON array (Vitest's fullName joins them with spaces, so two
+    # cases can share one); a key seen more than once in a file (or in two
+    # reports of it) is "duplicate", so it cannot stand for the case red
+    # recorded.
     jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" \
        --arg p1 "$SNAP/" --arg p2 "$_sr/" '
       [ .testResults[] | . as $r
@@ -864,8 +866,8 @@ vitest_files() {
            elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
            else null end) as $f
         | select($f != null and ($c | index([$f])) != null)
-        | $r.assertionResults[]? | select((.fullName | type) == "string")
-        | {f: $f, n: .fullName, s: (.status | tostring)} ]
+        | $r.assertionResults[]? | select((.title | type) == "string")
+        | {f: $f, n: (((.ancestorTitles // []) | map(tostring)) + [.title] | tojson), s: (.status | tostring)} ]
       | group_by(.f)
       | map({key: .[0].f, value: (group_by(.n)
           | map({key: .[0].n, value: (if length > 1 then "duplicate" else .[0].s end)}) | from_entries)})
@@ -922,7 +924,9 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           # Vitest exits 1 when tests failed and its reporters finished; any
           # other failure (a crash, a signal) is an error, not a test result.
           if [ "$chk" = vitest ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then _o=error; fi
-          case "$chk" in tsc) DT_TSC="$_o" ;; vitest) DT_VITEST="$_o"; vitest_files "$D" ;; esac
+          # Only a run that ended as Vitest ends (0 or 1) has its report read;
+          # after any other exit the file and case maps stay empty.
+          case "$chk" in tsc) DT_TSC="$_o" ;; vitest) DT_VITEST="$_o"; [ "$_o" = error ] || vitest_files "$D" ;; esac
           if [ "$rc" -ne 0 ]; then
             case "$chk" in
               tsc) derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")" ;;
@@ -1204,8 +1208,12 @@ uses_entry_js() {
       body = body " " out
     }
     END {
-      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = "(^|[^]A-Za-z0-9_$.)])<[ \t]*" q "\\." n "([^A-Za-z0-9_$]|$)" }
-      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = "(^|[^]A-Za-z0-9_$.)])<[ \t]*" n "([^A-Za-z0-9_$.]|$)" }
+      # A JSX "<" follows (past any spaces) neither a name nor ".", ")" or "]"
+      # (that is a type argument: f<T>(), f <T>()), except after a keyword
+      # that ends an expression context (return <X/>).
+      pre = "((^|[^]A-Za-z0-9_$.) \t])|(^|[^A-Za-z0-9_$.])(return|yield|await|case|default|else|do|in|of))[ \t]*<[ \t]*"
+      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = pre q "\\." n "([^A-Za-z0-9_$]|$)" }
+      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = pre n "([^A-Za-z0-9_$.]|$)" }
       exit (body ~ call || body ~ jsx) ? 0 : 1
     }'
 }
