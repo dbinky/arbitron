@@ -139,13 +139,17 @@ en() {
 if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then stop no_approval "the epic has no state.json"; fi
 [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
 cp "$ER/state.json" "$TMP/state.json" 2>/dev/null || fail "cannot read state.json"
+# S9: the one state validator, as route and the cycle.
+arb_epic_state_ok "$TMP/state.json" || fail "$ARB_ERR"
 jq -se 'length == 1 and (.[0] | type == "object" and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
        and (.approval == null or .approval == "plans/g\(.generation).json"))' "$TMP/state.json" >/dev/null 2>&1 ||
   fail "state.json is malformed"
 GEN="$(jq -r '.generation | tostring' "$TMP/state.json")" || fail "cannot read state.json"
 [ "$(jq -r '.approval // ""' "$TMP/state.json")" != "" ] || stop no_approval "generation $GEN has no approval yet"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "cannot read plans/g$GEN.json"
-jq -se 'length == 1 and (.[0] | type) == "object"' "$TMP/g.json" >/dev/null 2>&1 || fail "plans/g$GEN.json is malformed"
+# S9: the same approval check as route and the cycle (the branch is checked
+# below, as a stop).
+arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" || fail "plans/g$GEN.json: $ARB_ERR"
 COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" --arg r "$INIT_REPO" '
   if .generation == $g and .epic == $e and .repo == $r and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
      and (.base_sha | type) == "string" and (.base_sha | test("\\A[0-9a-f]{40}\\z"))
@@ -155,8 +159,10 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
-# A replan for this generation waits: nothing new is published for it
-# (checked right before the push and the PR call). An existing plans PR is
+# A replan for this generation waits: nothing new is published for it. The
+# requests are read once (S8: one batch per invocation, under the
+# publication lock), and that answer holds for both the push and the PR
+# call; a replan written later is for the next run. An existing plans PR is
 # still adopted, so the cycle can reconcile what this generation sent before
 # it stops replan_pending.
 # A plans merge already sent and not resolved: nothing is published or
@@ -167,10 +173,10 @@ if jq -e '(.plans // {}) | (.merging // {}) | .sent == true' "$TMP/state.json" >
     '{published: true, action: "merge_sent", generation: $g, commit: $c, branch: $br, pr_number: $n}'
   exit 0
 fi
+REPLAN_P=false
+if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then REPLAN_P=true; fi
 replan_stop() {
-  if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
-    stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
-  fi
+  [ "$REPLAN_P" = false ] || stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
 }
 BRANCH="arb/$EPIC-plans-g$GEN"
 

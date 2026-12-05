@@ -633,12 +633,13 @@ W
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
 
-@test "an approval naming a file outside the epic's plans is plan_hash_mismatch, even with its true hash" {
+@test "an approval naming a file outside the epic's plans fails the shared approval check, even with its true hash" {
   approved
   jq --arg h "$(git -C "$WORK" show HEAD:go.mod | sha256sum | cut -d' ' -f1)" \
     '.slices[1].file = "go.mod" | .slices[1].plan_sha256 = $h' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
   publish
-  stopped plan_hash_mismatch
+  [ "$status" -eq 1 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
 
 @test "an epic branch fast-forwarded into the plans range is plans_base_moved" {
@@ -875,15 +876,16 @@ W
 }
 
 
-@test "a replan queued after the first check, before the push, stops publication with nothing pushed" {
+@test "S8: a replan queued after publication read its requests, before the push, is for the next run: the branch is pushed" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"
   real="$(command -v git)"; mkdir -p "$T/wrap"
   printf '#!/bin/sh\nfor a; do case "$a" in ls-remote) mkdir -p "%s/requests"; echo "{\\"action\\": \\"replan\\", \\"generation\\": 1}" > "%s/requests/late1.json" ;; esac; done\nexec %s "$@"\n' "$ER" "$ER" "$real" > "$T/wrap/git"
   chmod +x "$T/wrap/git"; PATH="$T/wrap:$PATH"
   publish
-  stopped replan_pending
-  [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+  [ "$status" -eq 0 ]
+  [ -n "$(origin_ref arb/ep-plans-g1)" ]
+  [ -f "$ER/requests/late1.json" ]
 }
 
 # maint_on_scan <n> <dir>: a jq wrapper in <dir> that raises the maintenance
@@ -912,14 +914,36 @@ S
   [ "$(origin_ref arb/ep-plans-g1)" = "" ]
 }
 
-@test "maintenance raised during the replan scan before the PR call: no PR created" {
+# git_on_push <script>: a git wrapper that runs <script> after a push.
+git_on_push() {
+  local real; real="$(command -v git)"; mkdir -p "$T/gwrap"
+  printf '%s\n' "$1" > "$T/gwrap.hook"
+  cat > "$T/gwrap/git" <<S
+#!/bin/sh
+"$real" "\$@"; rc=\$?
+case "\$*" in *" push "*) sh "$T/gwrap.hook" ;; esac
+exit \$rc
+S
+  chmod +x "$T/gwrap/git"
+}
+
+@test "maintenance raised after the push, before the PR call: no PR created" {
+  approved
+  git_on_push 'mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"'
+  PATH="$T/gwrap:$PATH" publish
+  [ "$status" -eq 3 ]
+  [ -n "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create' || false
+}
+
+@test "S8: the requests are read once; a replan written after the push is for the next run, and the PR is created" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "generation": 9}' > "$ER/requests/other1.json"
-  maint_on_scan 2 "$T/wrap"; PATH="$T/wrap:$PATH"
-  publish
-  [ "$status" -eq 3 ]
-  ! calls gh | grep -q 'pr create' || false
+  git_on_push "printf '{\"action\": \"replan\", \"generation\": 1}\\n' > '$ER/requests/late1.json'"
+  PATH="$T/gwrap:$PATH" publish
+  [ "$status" -eq 0 ]
+  [ -f "$ER/requests/late1.json" ]
+  calls gh | grep -q 'pr create'
 }
 
 @test "a replan pending once the plans PR exists: publication adopts it (no new write), so the cycle can reconcile" {
@@ -939,7 +963,7 @@ S
   approved
   publish
   ER="$ARB_TRUSTED_ROOT/epics/ep"
-  jq '.plans = {status: "open", pr: 42, merging: {pr: 42, head: "x", sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.plans = {status: "open", pr: 42, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 42, head: "x", sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   pr_list CLOSED
   publish
   [ "$(j .published)" = true ] || { echo "$output" >&3; false; }
@@ -955,4 +979,24 @@ S
   publish
   [ "$status" -ne 0 ] || [ "$(j .published)" = false ]
   [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+}
+
+@test "S9: publication refuses a state the shared validator refuses (a fence without its spawner), pushing nothing" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  jq '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: "arb:x", reserved: false, open: true, child: null, at: "2026-01-01T00:00:00Z"}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
+
+@test "S9: publication refuses an approval route would refuse (a base_sha that is not a lowercase commit id)" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  jq '.base_sha = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  publish
+  [ "$status" -eq 1 ]
+  [[ "$stderr$output" == *"or is incomplete"* ]]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }

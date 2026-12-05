@@ -522,7 +522,14 @@ def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{
 def str: type == "string";
 def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
                "blocked", "ci_failed", "needs_sync"];
+def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | int)
+  and (.sent | type == "boolean") and (.text | str)
+  and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str)));
+def launch: . == null or (type == "object" and (.slug | str) and (.token | str) and (.spawner | uuid)
+  and (.reserved | type == "boolean") and (.at | ts));
 def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
+  and (.merging | intent) and (.launch | launch)
   and (.status != "launching" or ((.launch | type) == "object" and (.launch.slug | str) and (.launch.token | str)
        and (.launch.spawner | uuid) and (.launch.reserved | type == "boolean") and (.launch.at | ts)))
   and (.status != "running" or (.child | uuid));
@@ -534,6 +541,9 @@ if type != "object" then "not an object"
 elif (.generation | int and . >= 1) | not then "generation"
 elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
 elif (.slices | type) != "object" then "slices"
+elif (.slices | has("plans")) then "slices (a slice named plans)"
+elif ((.plans // {}) | type) != "object" or ((.plans // {}).merging | intent | not) then "plans"
+elif ((.merge_history // []) | type) != "array" then "merge_history"
 elif ((.slices | to_entries | map(select(.value | slice | not)) | .[0].key) // null) as $k | $k != null then "slice \((.slices | to_entries | map(select(.value | slice | not)) | .[0].key))"
 elif (.consumed | type) != "array" then "consumed"
 elif ((.fences // []) | type == "array" and all(.[]; fence)) | not then "fences"
@@ -543,4 +553,32 @@ arb_epic_state_ok() {
   ARB_ERR="$(jq -r "$ARB_EPIC_STATE_JQ" "$1" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
   [ "$ARB_ERR" = ok ] && { ARB_ERR=""; return 0; }
   ARB_ERR="state.json: $ARB_ERR is not valid"; return 1
+}
+
+# arb_epic_approval_ok <file> <generation> <epic> <repo> [<epic branch>]:
+# the one check of a committed approval (S9), for route, the cycle and
+# publication: the generation, epic and repository (and the epic branch when
+# given), a full commit and base, 1 to 64 distinct slice ids (never
+# "plans"), each with its contract flag, its file under docs/slices/<epic>/,
+# its plan_sha256 and a depends_on list of known ids. ARB_ERR on failure.
+arb_epic_approval_ok() {
+  [ -f "$1" ] && [ ! -L "$1" ] || { ARB_ERR="the approval is missing or not a regular file"; return 1; }
+  arb_strict_json "$1" || { ARB_ERR="the approval is malformed"; return 1; }
+  jq -e --argjson g "$2" --arg e "$3" --arg r "$4" --arg b "${5:-}" '
+    .generation == $g and .epic == $e and .repo == $r and ($b == "" or .epic_branch == $b)
+    and (.epic_branch | type) == "string"
+    and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+    and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+    and (.slices | type) == "array" and (.slices | length) > 0 and (.slices | length) <= 64
+    and all(.slices[]; type == "object" and (.id | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z")
+                                              and ascii_downcase != "plans"))
+    and ([.slices[].id] | unique | length) == (.slices | length)
+    and ([.slices[].id] as $ids
+         | all(.slices[]; (.depends_on | type) == "array"
+               and all(.depends_on[]; type == "string" and (. as $d | $ids | index([$d])) != null)))
+    and all(.slices[]; (.contract | type) == "boolean"
+            and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
+                 and (split("/") | all(. != "" and . != ".." and . != ".")))
+            and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))' "$1" >/dev/null 2>&1 ||
+    { ARB_ERR="the approval does not belong to this epic, repository and branch, or is incomplete"; return 1; }
 }

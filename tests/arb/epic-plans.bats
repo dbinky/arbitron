@@ -1290,3 +1290,23 @@ hide() {
   ep
   [ "$(j .verdict)" = pass ]
 }
+
+@test "a slice may not be named plans (in any case): the plans PR's own target; the same set under another name passes" {
+  for id in plans Plans PLANS; do
+    rm -f "$D"/*.md
+    plan "$id" '[]' 'adapter/runner/' Registry
+    plan S02 "[$id]" 'adapter/runner/' Dispatcher
+    index "$id" S02
+    commit "named $id"
+    ep
+    [ "$(j .verdict)" = reject ] || { echo "$id" >&3; false; }
+    [ "$(viol)" = index ]
+  done
+  rm -f "$D"/*.md
+  plan plan '[]' 'adapter/runner/' Registry
+  plan S02 '[plan]' 'adapter/runner/' Dispatcher
+  index plan S02
+  commit "named plan"
+  ep
+  [ "$(j .verdict)" = pass ]
+}

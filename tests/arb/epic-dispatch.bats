@@ -1451,8 +1451,8 @@ adm_rec() {
 }
 
 @test "route: a replan waits, unconsumed, while the generation drains (work in flight or any merge intent)" {
-  for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {pr: 81, head: "x", sent: true}}' \
-           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}' \
+  for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: true}}' \
+           '.plans = {status: "open", merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 70, head: "x", sent: true}}' \
            '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"}}' \
            '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' \
            '.slices.S01 = {status: "approved", attempt: 1}'; do
@@ -1546,9 +1546,9 @@ adm_rec() {
 
 
 @test "route: an unsent merge intent (nothing reached GitHub) never holds the drain" {
-  for f in '.plans = {status: "open", merging: {pr: 70, head: "x", sent: false}}' \
-           '.slices.S01 = {status: "blocked", attempt: 1, merging: {pr: 81, head: "x", sent: false}}' \
-           '.slices.S01 = {status: "ci_failed", attempt: 1, merging: {pr: 81, head: "x", sent: false}}'; do
+  for f in '.plans = {status: "open", merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 70, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "blocked", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "ci_failed", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: false}}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
     replan u1 '{"action": "replan", "generation": 3}'
@@ -1592,7 +1592,7 @@ adm_rec() {
 
 @test "route: a drained replan applies whatever admission holds, and never reads the admission record (L3)" {
   route_state 3 "$(good_approval 3)"
-  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "arb:x", reserved: false}}
+  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: false, at: "2026-01-01T00:00:00Z"}}
       | .fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
                     reserved: false, at: "2026-01-01T00:00:00Z", blocker: "reservation_orphaned", holds_possible: true, open: true, child: null}]' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
@@ -1621,4 +1621,36 @@ adm_rec() {
   jq '.slices.S01 = {status: "launching", attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   route
   [ "$status" -eq 1 ]
+}
+
+@test "S9: route refuses an intent whose sent is not a boolean, even with every slice settled" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "approved", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-000000000001", at: "2026-01-01T00:00:00Z", head: "x", pr: 81, sent: "true", text: "x"}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "S9: a state with a slice named plans is refused" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.plans = {status: "pending", attempt: 0}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "approve carries merge_history into the next generation" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
+      | .merge_history = [{id: "m-00000000-0000-4000-8000-000000000001", generation: 1, target: "S02", outcome: "not_merged"}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
+  commit revised
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.merge_history | map("\(.generation) \(.target) \(.outcome)") | join(",")' "$ER/state.json")" = "1 S02 not_merged" ]
 }

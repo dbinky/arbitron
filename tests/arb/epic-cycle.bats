@@ -424,9 +424,17 @@ self_kids() {
   [ "$(sj '.slices.S01.status')" = pending ]
 }
 
-@test "an existing attempt branch moves the attempt on" {
+@test "an existing next-attempt branch blocks the slice branch_exists before W1; a retry moves to the next attempt" {
   plans_merged
   ghj GET "repos/o/r/git/ref/heads/arb/ep-s01-a1" '{"object": {"type": "commit", "sha": "x"}}'
+  cyc
+  [ "$(j .action)" != start ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, .attempt, (.launch // "none")] | map(tostring) | join(" ")')" = "blocked branch_exists 1 none" ]
+  [ "$(sj '.attempts["ep-s01-a"]')" = 1 ]
+  # Admission is untouched.
+  [ ! -s "$TR/arb-admission.json" ] || [ "$(jq '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
   cyc
   [ "$(j .start.inputs.slug)" = ep-s01-a2 ]
   [ "$(sj '.attempts["ep-s01-a"]')" = 2 ]
@@ -549,7 +557,7 @@ vars() { printf '%s' "$2" > "$T/srv/_instances_$1_variables.json"; }
              "paused:halted:running" "waiting:plan_halted:running" "cancelled:halted:failed/cancelled" \
              "cancelled:running:failed/cancelled" "failed:approved:failed/engine_failed" "completed:pass_cap:failed/pass_cap" \
              "failed:halted:halted" "failed:start_mismatch:failed/start_mismatch"; do
-    jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1"})' \
+    jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
       "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
     IFS=: read -r st oc want <<< "$row"
     inst "$C" ARB-slice "$st"
@@ -566,7 +574,7 @@ HEADF=6666666666666666666666666666666666666666
 SMERGE=7777777777777777777777777777777777777777
 approved() {
   plans_merged
-  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1"})' \
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   inst "$C" ARB-slice completed
   vars "$C" "$(jq -nc --arg r "$R" '{slug: "ep-s01-a1", outcome: "approved", review: {childInstanceId: $r}}')"
@@ -819,7 +827,7 @@ S
 @test "a crash after the merge: the merging intent is completed from GitHub, not an owner merge" {
   approved
   cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   cyc
   # A sent merge whose answer was lost: who merged cannot be told (null).
@@ -1010,7 +1018,7 @@ S
 
 @test "a dependent slice waits while its dependency is unmerged" {
   plans_merged
-  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1"})' \
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   inst "$C" ARB-slice running
   vars "$C" '{"slug": "ep-s01-a1", "arb_launch": "arb:00000000-0000-4000-8000-000000000001", "outcome": "running"}'
@@ -1292,7 +1300,7 @@ S
 @test "an intent stopped before its merge was sent: a later hand merge is the owner's" {
   approved
   cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: false}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: false}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   cyc
   [ "$(sj '.slices.S01 | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged true" ]
@@ -1460,7 +1468,7 @@ S
     set -- $v
     approval; plans_pr merged "$PMERGE"; anc "$PMERGE"
     jq --arg h "$PCOMMIT" --argjson s "$1" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-         merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: $s}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+         merging: {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: $s}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
     cyc
     [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged $2" ]
   done
@@ -1544,7 +1552,7 @@ S
 
 @test "an adopt naming a child other than the slice's recorded one is invalid" {
   plans_merged
-  jq --arg c "$C" '.slices.S01 |= (.status = "failed" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1"})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq --arg c "$C" '.slices.S01 |= (.status = "failed" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   mkdir -p "$ER/requests"
   jq -nc '{action: "adopt", slice: "S01", child: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", expect: {attempt: 1, status: "failed"}}' > "$ER/requests/a1.json"
   inst eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee ARB-slice running
@@ -1672,7 +1680,7 @@ S
 @test "a plans merge found after a lost answer gets the same landing check: out of scope is stuck" {
   approval; plans_pr merged "$PMERGE" '["docs/slices/ep/S01.md", "cmd/x.go"]'; anc "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+       merging: {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(j .reason)" = plans_foreign_merge ]
   [ "$(sj '.plans | [.status, .blocker] | join(" ")')" = "changed foreign_merge" ]
@@ -1691,7 +1699,7 @@ S
 @test "a merge found after a lost answer whose PR text changed since the check is recorded" {
   approval; plans_pr merged "$PMERGE"; anc "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"}}' \
+       merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", head: $h, pr: 70, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"}}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.plans | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
@@ -1733,7 +1741,7 @@ S
   approved
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   jq --arg h "$HEADF" '.slices.S01 |= (.status = "approved" | .head = $h | .pr = 81 | .authorised_at = "2026-12-04T10:00:00Z"
-       | .merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"})' \
+       | .merging = {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true, text: "0000000000000000000000000000000000000000000000000000000000000000"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$(sj '.slices.S01 | [.status, .text_changed] | map(tostring) | join(" ")')" = "merged true" ]
@@ -1910,7 +1918,7 @@ sent_plans() {
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   local txt; txt="$(grep -o 'text=[0-9a-f]*' "$T/gh/GET_repos_o_r_check-runs_903_annotations_per_page_100.json" | cut -d= -f2)"
   jq --arg h "$PCOMMIT" --arg t "$txt" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: $t}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+       merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: $t}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
 }
 
 @test "a sent merge is never sent again while GitHub shows the PR open; after six cycles it is settled and sent fresh" {
@@ -1955,7 +1963,7 @@ sent_plans() {
   cyc
   # S02 no longer depends on S01, so it can start while S01 waits.
   jq '.slices |= map(if .id == "S02" then .depends_on = [] else . end)' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   green 81 "$HEADF" arb/ep-s01-a1
   cyc
@@ -2086,7 +2094,7 @@ lost_then() {
 
 @test "a slice's sent merge with its PR missing, then shown merged, settles; a waiting retry is then stale" {
   approved; cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   mkdir -p "$ER/requests"
   echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "approved"}}' > "$ER/requests/r1.json"
@@ -2137,7 +2145,7 @@ lost_then() {
 
 @test "a slice's sent merge: 404s break the open streak; six of them block it unresolved, the intent kept" {
   approved; cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   mv "$T/gh/GET_repos_o_r_pulls_81.json" "$T/pr81"
   for i in 1 2 3 4 5; do cyc; done
@@ -2154,7 +2162,7 @@ lost_then() {
   jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
   pr 70 "$PCOMMIT" arb/ep-plans-g2 merged "$PMERGE"; anc "$PMERGE"; scoped "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+       merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   ghe GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "gh: Server Error (HTTP 502)"
   cyc
   [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
@@ -2202,7 +2210,7 @@ S
   jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
   pr 70 "$PCOMMIT" arb/ep-plans-g2 merged "$PMERGE"; anc "$PMERGE"; scoped "$PMERGE"
   jq --arg h "$PCOMMIT" '.plans = {number: 70, head: $h, status: "open", authorised_at: "2026-12-04T10:00:00Z",
-       merging: {at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+       merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 70, sent: true, text: "x"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
     {number: 60, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
   pr 60 5555555555555555555555555555555555555555 arb/ep-plans-g1 open
@@ -2401,7 +2409,7 @@ fence_of() { sj "[(.fences // [])[] | select(.slice == \"$1\")] | last | $2"; }
 @test "a sent merge whose answer was lost is reconciled before a pending replan stops the cycle" {
   approved
   cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "generation": 1}' > "$ER/requests/rp1.json"
@@ -2423,7 +2431,7 @@ fence_of() { sj "[(.fences // [])[] | select(.slice == \"$1\")] | last | $2"; }
   approved
   cyc
   jq --arg h "$HEADF" '.generation = 2 | .approval = "plans/g2.json"
-     | .slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+     | .slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
   ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
     {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
@@ -2458,7 +2466,7 @@ fence_of() { sj "[(.fences // [])[] | select(.slice == \"$1\")] | last | $2"; }
   approved
   cyc
   jq --arg h "$HEADF" '.generation = 2 | .approval = "plans/g2.json"
-     | .slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+     | .slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
   ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
     {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
@@ -2499,7 +2507,7 @@ fence_of() { sj "[(.fences // [])[] | select(.slice == \"$1\")] | last | $2"; }
 @test "draining with a replan pending: no launch preparation at all for an eligible slice" {
   jq '.slices[1].depends_on = []' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
   plans_merged
-  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-000000000001"})' \
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-000000000001", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   inst "$C" ARB-slice running
   vars "$C" '{"slug": "ep-s01-a1", "arb_launch": "arb:00000000-0000-4000-8000-000000000001", "outcome": "running"}'
@@ -2597,7 +2605,7 @@ S
   plans_merged
   mkdir -p "$ER/requests"
   echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/rt1.json"
-  jq --arg t "$TOK1" '.slices.S01 = (.slices.S01 + {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: $t}})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq --arg t "$TOK1" '.slices.S01 = (.slices.S01 + {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: $t, spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"}})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   echo '{"version": 1, "reservations": {}, "spent": []}' > "$TR/arb-admission.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
@@ -2764,7 +2772,7 @@ S
 # (PR 81 closed six cycles running).
 unresolved_slice() {
   approved; cyc
-  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-1", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-000000000001", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_81.json"
   for i in 1 2 3 4 5 6; do cyc; done
@@ -2784,32 +2792,32 @@ unresolved_slice() {
 @test "resolve_merge not_merged: the recorded intent moves to merge_history; the slice is blocked merge_abandoned" {
   unresolved_slice
   mkdir -p "$ER/requests"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
   cyc
   [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = applied ]
-  [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none"), .merge_history[0].id, .merge_history[0].outcome] | map(tostring) | join(" ")')" = \
-    "blocked merge_abandoned none m-1 not_merged" ]
+  [ "$(sj '[.slices.S01.status, .slices.S01.blocker, (.slices.S01.merging // "none"), .merge_history[0].id, .merge_history[0].outcome, .merge_history[0].target, .merge_history[0].generation] | map(tostring) | join(" ")')" = \
+    "blocked merge_abandoned none m-00000000-0000-4000-8000-000000000001 not_merged S01 1" ]
   ! grep -q '^PUT' "$T/gh.log" || false
 }
 
 @test "resolve_merge for another intent, PR or head is stale; unknown needs the PR gone; a slice not unresolved is stale" {
   unresolved_slice
   mkdir -p "$ER/requests"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-0\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 82, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm2.json"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm3.json"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S02\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm4.json"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"merged\"}" > "$ER/requests/rm5.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000000\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 82, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm2.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm3.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S02\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm4.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"merged\"}" > "$ER/requests/rm5.json"
   cyc
   [ "$(sj '[.consumed[] | select(.id | startswith("rm")) | "\(.id)=\(.result)"] | sort | join(",")')" = "rm1=stale,rm2=stale,rm3=stale,rm4=stale,rm5=invalid" ]
-  [ "$(sj '.slices.S01 | [.status, .blocker, .merging.id] | join(" ")')" = "blocked merge_unresolved m-1" ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, .merging.id] | join(" ")')" = "blocked merge_unresolved m-00000000-0000-4000-8000-000000000001" ]
 }
 
 @test "resolve_merge unknown applies when GitHub no longer shows the PR" {
   unresolved_slice
   rm "$T/gh/GET_repos_o_r_pulls_81.json"
   mkdir -p "$ER/requests"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm1.json"
   cyc
   [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = applied ]
   [ "$(sj '.slices.S01.blocker')" = merge_abandoned ]
@@ -2817,15 +2825,15 @@ unresolved_slice() {
 
 @test "resolve_merge for the plans at their unresolved stop: plans_merge_abandoned, and it stays stopped" {
   sent_plans
-  jq '.plans.merging.id = "m-p"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.plans.merging.id = "m-00000000-0000-4000-8000-00000000000f"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
   for i in 1 2 3 4 5 6; do cyc; done
   [ "$(j .reason)" = plans_merge_unresolved ]
   mkdir -p "$ER/requests"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"plans\", \"intent_id\": \"m-p\", \"pr\": 70, \"head\": \"$PCOMMIT\", \"outcome\": \"not_merged\"}" > "$ER/requests/rp1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"plans\", \"intent_id\": \"m-00000000-0000-4000-8000-00000000000f\", \"pr\": 70, \"head\": \"$PCOMMIT\", \"outcome\": \"not_merged\"}" > "$ER/requests/rp1.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "stuck plans_merge_abandoned" ]
-  [ "$(sj '.plans | [.status, (.merging // "none"), .merge_history[0].id] | map(tostring) | join(" ")')" = "merge_abandoned none m-p" ]
+  [ "$(sj '[.plans.status, (.plans.merging // "none"), .merge_history[0].id, .merge_history[0].target] | map(tostring) | join(" ")')" = "merge_abandoned none m-00000000-0000-4000-8000-00000000000f plans" ]
   cyc
   [ "$(j .reason)" = plans_merge_abandoned ]
   ! grep -q '^PUT' "$T/gh.log" || false
@@ -2859,7 +2867,7 @@ unresolved_slice() {
 @test "resolve_merge not_merged is stale when GitHub shows the PR merged by the time it is checked" {
   unresolved_slice
   mkdir -p "$ER/requests"
-  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
   # GitHub's record changes between the cycle's reconcile read and the check.
   echo 0 > "$T/n81"
   cat > "$T/ghhook" <<S
@@ -2874,4 +2882,169 @@ S
   [ "$(cat "$T/n81")" -ge 2 ]
   [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = stale ]
   [ "$(sj '.slices.S01.blocker')" = merge_unresolved ]
+}
+
+# fail_nth_get <pr> <n>: the n-th GET of pull <pr> from now answers HTTP 503.
+fail_nth_get() {
+  echo 0 > "$T/n$1"
+  cat > "$T/ghhook" <<S
+#!/bin/sh
+[ "\$1 \$2" = "GET repos_o_r_pulls_$1" ] || exit 0
+n=\$(( \$(cat "$T/n$1") + 1 )); echo "\$n" > "$T/n$1"
+if [ "\$n" -eq $2 ]; then
+  mv "$T/gh/GET_repos_o_r_pulls_$1.json" "$T/held$1"; echo "gh: Service Unavailable (HTTP 503)" > "$T/gh/GET_repos_o_r_pulls_$1.err"
+elif [ -f "$T/held$1" ]; then
+  mv "$T/held$1" "$T/gh/GET_repos_o_r_pulls_$1.json"; rm -f "$T/gh/GET_repos_o_r_pulls_$1.err"
+fi
+exit 0
+S
+  chmod +x "$T/ghhook"
+}
+
+@test "resolve_merge: a read error while checking it ends the cycle unreachable and leaves the request unconsumed (slice)" {
+  unresolved_slice
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  fail_nth_get 81 2
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '[.consumed[] | select(.id == "rm1")] | length')" = 0 ]
+  rm "$T/ghhook"; [ ! -f "$T/held81" ] || mv "$T/held81" "$T/gh/GET_repos_o_r_pulls_81.json"; rm -f "$T/gh/GET_repos_o_r_pulls_81.err"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = applied ]
+}
+
+@test "resolve_merge: a read error while checking it ends the cycle unreachable and leaves the request unconsumed (plans)" {
+  sent_plans
+  jq '.plans.merging.id = "m-00000000-0000-4000-8000-00000000000f"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5 6; do cyc; done
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"plans\", \"intent_id\": \"m-00000000-0000-4000-8000-00000000000f\", \"pr\": 70, \"head\": \"$PCOMMIT\", \"outcome\": \"not_merged\"}" > "$ER/requests/rp1.json"
+  fail_nth_get 70 2
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '[.consumed[] | select(.id == "rp1")] | length')" = 0 ]
+  [ "$(sj '.plans.merging.sent')" = true ]
+}
+
+@test "the closed streak is consecutive: five closed reads, a read error, one closed read is not unresolved" {
+  approved; cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-000000000001", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_81.json"
+  for i in 1 2 3 4 5; do cyc; done
+  fail_nth_get 81 1
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  rm "$T/ghhook"; mv "$T/held81" "$T/gh/GET_repos_o_r_pulls_81.json"; rm -f "$T/gh/GET_repos_o_r_pulls_81.err"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.blocker // "none"), .merging.nonopen] | map(tostring) | join(" ")')" = "approved none 1" ]
+}
+
+@test "S2: maintenance raised after the cycle's last read of the launch, before admission: no hold is written" {
+  plans_merged
+  local real; real="$(command -v jq)"; mkdir -p "$T/jwrap"
+  cat > "$T/jwrap/jq" <<S
+#!/bin/sh
+case "\$*" in *'.launch.token //'*) ;; *'| .launch.token'*) mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance" ;; esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/jwrap/jq"
+  PATH="$T/jwrap:$PATH" cyc
+  [ "$(j .reason)" = maintenance ]
+  [ ! -s "$TR/arb-admission.json" ] || [ "$(jq '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+}
+
+@test "a plans merge GitHub answers with one commit and shows with another keeps both" {
+  plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
+  merge_ok 70 "$PMERGE"
+  O=5555555555555555555555555555555555555555
+  sed -i "s/\"$PMERGE\"/\"$O\"/" "$T/gh/PUT_repos_o_r_pulls_70_merge.after"
+  cyc
+  [ "$(j .reason)" = plans_foreign_merge ]
+  [ "$(sj '.plans | [.merge_commit, .merge_answer] | join(" ")')" = "$O $PMERGE" ]
+}
+
+@test "two late children of an open fence: it stays open and records both" {
+  plans_merged
+  D=dddddddd-dddd-4ddd-8ddd-dddddddddddd
+  jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
+     | .slices.S01 |= (.status = "blocked" | .blocker = "launch_stalled" | .attempt = 1)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF" "$C:ARB-slice" "$D:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"; vars "$D" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
+  cyc
+  [ "$(fence_of S01 '[.open, (.children | sort | join("+"))] | map(tostring) | join(" ")')" = "true $C+$D" ]
+}
+
+@test "ambiguous_child records every matching child in its fence" {
+  plans_merged; launching
+  D=dddddddd-dddd-4ddd-8ddd-dddddddddddd
+  kids "$SELF" "$C:ARB-slice" "$D:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"; vars "$D" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
+  cyc
+  [ "$(fence_of S01 '.children | sort | join("+")')" = "$C+$D" ]
+}
+
+@test "an older generation's late child with a PR: the PR is kept in the fence and in leftovers" {
+  plans_merged
+  jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 0, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
+     | .slices.S01 |= (.status = "blocked" | .blocker = "fence_open")' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF" "$C:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"finalize\": {\"pr_number\": 91}}"
+  cyc
+  [ "$(fence_of S01 '[.child, .pr] | map(tostring) | join(" ")')" = "$C 91" ]
+  [ "$(sj '.leftovers | map("\(.child) \(.pr)") | join(",")')" = "$C 91" ]
+}
+
+@test "R3: a retry in the same batch as a replan records the outgoing attempt's PR and child in leftovers" {
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "ci_failed" | .attempt = 1 | .pr = 81 | .child = $c)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "ci_failed"}}' > "$ER/requests/a1.json"
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/b1.json"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, (.pr // "none")] | map(tostring) | join(" ")')" = "pending none" ]
+  [ "$(sj '.leftovers | map("\(.generation) \(.slice) \(.status) \(.pr) \(.child) \(.reason)") | join(",")')" = "1 S01 ci_failed 81 $C retried" ]
+}
+
+@test "launch_stalled names the attempt, token, spawner and recovery step in ask" {
+  plans_merged; launching
+  jq '.slices.S01.launch.at = "2026-01-01T00:00:00Z"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(j '.ask[0] | [.slice, .kind, .attempt, .token, .spawner] | map(tostring) | join(" ")')" = "S01 launch_stalled 1 $TOK1 $SELF" ]
+  [[ "$(j '.ask[0].step')" == *"close_fence"* ]]
+}
+
+@test "a slice run, or its awaited review, paused on its own is named in ask; a replan stays pending" {
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c
+       | .launch = {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst "$C" ARB-slice paused
+  vars "$C" '{"slug": "ep-s01-a1", "outcome": "running"}'
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j '.ask | map("\(.slice) \(.kind) \(.run)") | join(",")')" = "S01 paused $C" ]
+  [ "$(sj '[.consumed[] | select(.id == "rp1")] | length')" = 0 ]
+  # The awaited review paused, the slice waiting on it.
+  inst "$C" ARB-slice waiting
+  kids "$C" "$R:ARB-review"
+  inst "$R" ARB-review paused
+  cyc
+  [ "$(j '.ask | map("\(.slice) \(.kind) \(.run)") | join(",")')" = "S01 paused $R" ]
+}
+
+@test "S9: the cycle refuses an approval route would refuse (a base_sha that is not a lowercase commit id), even with the plans merged" {
+  plans_merged
+  jq '.base_sha = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  cp "$ER/state.json" "$T/before"
+  cyc
+  [ "$status" -eq 1 ]
+  [[ "$stderr$output" == *"or is incomplete"* ]]
+  cmp "$T/before" "$ER/state.json"
 }

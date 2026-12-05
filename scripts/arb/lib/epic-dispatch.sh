@@ -218,24 +218,9 @@ committed() {
                              and tostring == (floor | tostring)' >/dev/null 2>&1 || fail "state.json is unreadable"
   isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
   _ap="$ER/plans/g$_cg.json"
-  [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
-  arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
-  jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" --arg r "$INIT_REPO" '
-    if .generation == $g and .epic == $e and .epic_branch == $b and .repo == $r
-       and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
-       and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
-       and (.slices | type) == "array" and (.slices | length) > 0
-       and all(.slices[]; .id | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z"))
-       and ([.slices[].id] | unique | length) == (.slices | length)
-       and ([.slices[].id] as $ids
-            | all(.slices[]; (.depends_on | type) == "array"
-                  and all(.depends_on[]; type == "string" and (. as $d | $ids | index([$d])) != null)))
-       and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
-               and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
-                    and (split("/") | all(. != "" and . != ".." and . != ".")))
-               and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))
-    then .commit else error("bad") end' "$_ap" 2>/dev/null ||
-    fail "the committed approval plans/g$_cg.json does not belong to this epic and branch"
+  arb_epic_approval_ok "$_ap" "$_cg" "$EPIC" "$INIT_REPO" "$INIT_TARGET" ||
+    fail "the committed approval plans/g$_cg.json: $ARB_ERR"
+  jq -r .commit "$_ap"
 }
 
 if [ "$MODE" = route ]; then
@@ -312,7 +297,10 @@ if [ "$MODE" = route ]; then
              .generation as $g
              | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
                  | select(.value.status != "merged" and ((.value.pr // null) != null or (.value.child // null) != null))
-                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // null), child: (.value.child // null)}])
+                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // null), child: (.value.child // null)}]
+                 # This generation fences with more than one matching child (ambiguous).
+                 + [(.fences // [])[] | select(.generation == $g and ((.children // []) | length) > 1)
+                    | {generation: $g, slice: .slice, status: "fenced", pr: null, child: null, children: .children}])
              | .generation += 1 | .approval = null
            else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
@@ -597,7 +585,7 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      attempts: $hw,
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed,
-     fences: ($old.fences // []), leftovers: ($old.leftovers // []),
+     fences: ($old.fences // []), leftovers: ($old.leftovers // []), merge_history: ($old.merge_history // []),
      identity: ($old.identity // {repo: $repo, epic_branch: $t})}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
 arb_epic_state_ok "$TMP/state.json" || fail "the new state.json would not be valid: $ARB_ERR"
 maint

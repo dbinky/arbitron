@@ -122,13 +122,14 @@ out() {
     case "$2" in maintenance|unreachable|epic_busy) ;; *) set -- wait replan_draining ;; esac
   fi
   if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
-  jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
+  jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" --slurpfile ask "$TMP/ask.json" '
     {action: $a, reason: $r,
      slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)})
               # A maintenance result shows only what is committed, never an
               # owner_merge hint this cycle could not re-derive.
               | if $r == "maintenance" then map_values(if .blocker == "owner_merge" then .blocker = null else . end) else . end)}
-    + (if $a == "start" then {start: $s[0]} else {} end)' -n || fail "cannot print the result"
+    + (if $a == "start" then {start: $s[0]} else {} end)
+    + (if ($ask[0] | length) > 0 and $r != "maintenance" then {ask: $ask[0]} else {} end)' -n || fail "cannot print the result"
   exit 0
 }
 # out_bare <action> <reason>: a result with no state read (maintenance, busy).
@@ -154,6 +155,9 @@ STAGE=""
 trap 'rm -rf "$TMP"; [ -z "$STAGE" ] || rm -f "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 echo '{}' > "$TMP/start.json"
+# ASK: what the owner or orchestrator must act on, printed with any result.
+echo '[]' > "$TMP/ask.json"
+ask_add() { jq -c --argjson a "$1" '. + [$a]' "$TMP/ask.json" > "$TMP/ask.n" && mv "$TMP/ask.n" "$TMP/ask.json" || fail "cannot record an ask"; }
 
 [ -d "$ER" ] && [ ! -L "$ER" ] || { printf '{"slices":{}}' > "$TMP/st.json"; out stuck no_approval; }
 command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
@@ -173,11 +177,8 @@ jq -e '(type == "object") and (.generation | type) == "number" and (.approval | 
   { jq -e '.approval == null' "$TMP/st.json" >/dev/null 2>&1 && out stuck no_approval; fail "state.json is malformed; it is never replaced blind"; }
 GEN="$(jq -r .generation "$TMP/st.json")"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "the approval plans/g$GEN.json is missing"
-arb_strict_json "$TMP/g.json" || fail "the approval plans/g$GEN.json is malformed"
-jq -e --argjson g "$GEN" --arg e "$EPIC" --arg b "$EBR" --arg r "$INIT_REPO" '.generation == $g and .epic == $e and .epic_branch == $b
-       and .repo == $r and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
-       and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")' "$TMP/g.json" >/dev/null 2>&1 ||
-  fail "the approval plans/g$GEN.json does not belong to this epic and branch"
+# S9: the same approval check as route and publication.
+arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" "$EBR" || fail "the approval plans/g$GEN.json: $ARB_ERR"
 PCOMMIT="$(jq -r .commit "$TMP/g.json")"
 cp "$TMP/st.json" "$TMP/st0.json"
 
@@ -326,8 +327,10 @@ plans_scoped() {
 }
 # foreign_plans <merge sha>: a plans merge that landed out of scope, or off
 # the branch; the blocker is durable and only a new generation clears it.
+# [answered sha]: both kept when GitHub's merge answer and its record differ.
 foreign_plans() {
-  st --arg m "$1" '.plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m | .plans.merging = null'
+  st --arg m "$1" --arg a "${2:-}" '.plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m
+     | (if $a != "" then .plans.merge_answer = $a else . end) | .plans.merging = null'
   save; out stuck plans_foreign_merge
 }
 # sent_wait <record path>: a sent intent whose PR GitHub still shows open
@@ -343,7 +346,12 @@ foreign_plans() {
 # so a waiting replan can then apply).
 sent_wait() {
   if [ "$2" != open ]; then
-    st "$1.merging.waits = 0 | $1.merging.nonopen = (($1.merging.nonopen // 0) + 1)"
+    # Consecutive, as the open streak: after a read-error cycle it restarts.
+    if [ "$(jq -r '.unreachable // 0' "$TMP/st0.json")" -gt 0 ]; then
+      st "$1.merging.waits = 0 | $1.merging.nonopen = 1"
+    else
+      st "$1.merging.waits = 0 | $1.merging.nonopen = (($1.merging.nonopen // 0) + 1)"
+    fi
     [ "$(jq -r "$1.merging.nonopen" "$TMP/st.json")" -ge 6 ] && return 3
     return 0
   fi
@@ -414,18 +422,20 @@ st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else
 # resolve_check <intent path> <request>: the request names the recorded
 # intent (its id, PR and head) and GitHub's record bears out its outcome:
 # not_merged, the PR shown and not merged; unknown, the PR not shown at all
-# (404; the orchestrator writes it only on the owner's instruction). Prints
-# applied, stale or invalid; a read error is unreachable.
+# (404; the orchestrator writes it only on the owner's instruction). Sets RCV
+# to applied, stale or invalid. It runs in the cycle's own shell (never a
+# command substitution), so a read error ends the cycle unreachable and the
+# request stays unconsumed.
 resolve_check() {
   jq -e '(.intent_id | type) == "string" and (.pr | type) == "number" and (.head | type) == "string"
-         and (.outcome | IN("not_merged", "unknown"))' "$2" >/dev/null 2>&1 || { echo invalid; return 0; }
+         and (.outcome | IN("not_merged", "unknown"))' "$2" >/dev/null 2>&1 || { RCV=invalid; return 0; }
   jq -e --slurpfile r "$2" "$1 as \$m | \$m != null and \$m.sent == true and \$m.id == \$r[0].intent_id
-          and \$m.pr == \$r[0].pr and \$m.head == \$r[0].head" "$TMP/st.json" >/dev/null 2>&1 || { echo stale; return 0; }
-  _rc=0; pr_view "$(jq -r .pr "$2")" "$TMP/rpr.json" || _rc=$?
-  case "$(jq -r .outcome "$2"):$_rc" in
-    not_merged:0) if jq -e '.merged_at == null' "$TMP/rpr.json" >/dev/null; then echo applied; else echo stale; fi ;;
-    unknown:4) echo applied ;;
-    *) echo stale ;;
+          and \$m.pr == \$r[0].pr and \$m.head == \$r[0].head" "$TMP/st.json" >/dev/null 2>&1 || { RCV=stale; return 0; }
+  _rcr=0; pr_view "$(jq -r .pr "$2")" "$TMP/rpr.json" || _rcr=$?
+  case "$(jq -r .outcome "$2"):$_rcr" in
+    not_merged:0) if jq -e '.merged_at == null' "$TMP/rpr.json" >/dev/null; then RCV=applied; else RCV=stale; fi ;;
+    unknown:4) RCV=applied ;;
+    *) RCV=stale ;;
   esac
 }
 
@@ -446,27 +456,29 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ] && jq -e '.plan
   else
     _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/ppr.json" || _ob=open
     _rc=0; sent_wait .plans "$_ob" || _rc=$?
+    _swr="$_rc"
     # The plans intent stuck unresolved or unconfirmed: a resolve_merge for
     # the plans in the batch (target "plans", this generation) abandons it:
-    # it moves to plans.merge_history and the plans stop
+    # it moves to merge_history (top level, kept across generations) and the plans stop
     # plans_merge_abandoned. Nothing is merged again without a replan.
-    if [ "$_rc" -eq 2 ] || [ "$_rc" -eq 3 ]; then
+    if [ "$_swr" -eq 2 ] || [ "$_swr" -eq 3 ]; then
       for _f in "$TMP/batch/requests"/*.json; do
         [ -f "$_f" ] && arb_strict_json "$_f" || continue
         jq -e --argjson g "$GEN" '.action == "resolve_merge" and .target == "plans" and .generation == $g' "$_f" >/dev/null 2>&1 || continue
         _id="${_f##*/}"; _id="${_id%.json}"
-        _v="$(resolve_check .plans.merging "$_f")"
+        resolve_check .plans.merging "$_f"; _v="$RCV"
         if [ "$_v" = applied ]; then
           st --arg i "$_id" --arg n "$NOW" --slurpfile r "$_f" '
-            .plans |= (.merge_history = ((.merge_history // []) + [.merging + {resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
-                       | .merging = null | .status = "merge_abandoned")
+            .merge_history = ((.merge_history // []) + [.plans.merging + {generation: .generation, target: "plans",
+                               resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
+            | .plans |= (.merging = null | .status = "merge_abandoned")
             | .consumed += [{id: $i, result: "applied"}]'
           save; out stuck plans_merge_abandoned
         fi
         st --arg i "$_id" --arg r "$_v" '.consumed += [{id: $i, result: $r}]'
       done
     fi
-    case "$_rc" in
+    case "$_swr" in
       0) out wait merge_reconcile ;;
       2) out stuck plans_merge_unconfirmed ;;
       3) out stuck plans_merge_unresolved ;;
@@ -542,7 +554,7 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
     isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
     # A merge the dispatcher's own PUT confirmed must be that merge.
     _cf="$(jq -r '.plans.merging.merged // ""' "$TMP/st.json")"
-    if [ -n "$_cf" ] && [ "$_cf" != "$_mc" ]; then foreign_plans "$_mc"; fi
+    if [ -n "$_cf" ] && [ "$_cf" != "$_mc" ]; then foreign_plans "$_mc" "$_cf"; fi
     if on_branch "$_mc"; then
       # The same landing check as an answered merge.
       plans_scoped "$_mc" || foreign_plans "$_mc"
@@ -574,12 +586,13 @@ tok_held() {
 # whose slug and arb_launch are the launch's: KM_N of them, the last KM_ID.
 kid_match() {
   eng_kids "$1" "$TMP/kids.json"
-  KM_ID=""; KM_N=0
+  KM_ID=""; KM_N=0; KM_IDS="[]"; KM_PR=null
   for _c in $(jq -r '.[] | select(.workflowName == "ARB-slice") | .id' "$TMP/kids.json"); do
     isv "$_c" "$UUID_ERE" || unreachable "a child id"
     eng "/instances/$_c/variables" "$TMP/kv.json" || unreachable "child $_c variables"
     if jq -e --arg s "$2" --arg t "$3" 'type == "object" and .slug == $s and .arb_launch == $t' "$TMP/kv.json" >/dev/null 2>&1; then
-      KM_ID="$_c"; KM_N=$((KM_N + 1))
+      KM_ID="$_c"; KM_N=$((KM_N + 1)); KM_IDS="$(printf '%s' "$KM_IDS" | jq -c --arg c "$_c" '. + [$c]')"
+      KM_PR="$(jq -c 'if (.finalize.pr_number | type) == "number" then .finalize.pr_number else null end' "$TMP/kv.json")"
     fi
   done
 }
@@ -587,12 +600,14 @@ kid_match() {
 # known child (the design, "fence"): its record goes into state.fences, open,
 # and the slice is blocked. A fence closes only when its child is known or by
 # a close_fence request; a retry or a reapproval never drops it.
+# [children JSON]: the matching children, when more than one (ambiguous).
 fence_launch() {
-  st --arg s "$1" --arg b "$2" --argjson g "$GEN" --arg n "$NOW" '
+  st --arg s "$1" --arg b "$2" --argjson g "$GEN" --arg n "$NOW" --argjson ch "${3:-[]}" '
     (.slices[$s]) as $x
     | .fences = ((.fences // []) + [{slice: $s, generation: $g, attempt: $x.attempt, slug: $x.launch.slug,
                                       token: $x.launch.token, spawner: $x.launch.spawner, reserved: $x.launch.reserved,
-                                      at: $n, blocker: $b, holds_possible: true, open: true, child: null}])
+                                      at: $n, blocker: $b, holds_possible: true, open: true, child: null}
+                                     + (if ($ch | length) > 0 then {children: $ch} else {} end)])
     | .slices[$s] |= (.status = "blocked" | .blocker = $b | .changed_at = $n)'
 }
 # spawner_ended <id>: the spawning instance is terminal (completed, failed or
@@ -613,13 +628,15 @@ for _k in $(jq -r '(.fences // []) | to_entries[] | select(.value.open == true) 
   _fsp="$(jq -r --argjson k "$_k" '.fences[$k].spawner' "$TMP/st.json")"
   isv "$_fsp" "$UUID_ERE" || fail "fence $_k has no spawning instance"
   kid_match "$_fsp" "$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" "$(jq -r --argjson k "$_k" '.fences[$k].token' "$TMP/st.json")"
+  # More than one: the fence stays open, every match recorded.
+  if [ "$KM_N" -gt 1 ]; then st --argjson k "$_k" --argjson ch "$KM_IDS" '.fences[$k].children = $ch'; continue; fi
   [ "$KM_N" -eq 1 ] || continue
-  st --argjson k "$_k" --arg c "$KM_ID" --argjson g "$GEN" --arg n "$NOW" '
+  st --argjson k "$_k" --arg c "$KM_ID" --argjson g "$GEN" --arg n "$NOW" --argjson pr "$KM_PR" '
     .fences[$k] as $f
-    | .fences[$k] |= (.open = false | .child = $c | .closed_at = $n | .closed_by = "late_child")
+    | .fences[$k] |= (.open = false | .child = $c | .pr = $pr | .closed_at = $n | .closed_by = "late_child")
     | if $f.generation == $g and (.slices[$f.slice] | . != null and .status == "blocked" and (.launch.token // "") == $f.token)
       then .slices[$f.slice] |= (.status = "running" | .child = $c | .blocker = null | .changed_at = $n)
-      else .leftovers = ((.leftovers // []) + [{generation: $f.generation, slice: $f.slice, child: $c, token: $f.token, at: $n}])
+      else .leftovers = ((.leftovers // []) + [{generation: $f.generation, slice: $f.slice, child: $c, pr: $pr, token: $f.token, at: $n}])
       end'
 done
 IDS="$(jq -r '.slices[].id' "$TMP/g.json")"
@@ -632,7 +649,7 @@ for _s in $IDS; do
     if [ "$KM_N" -eq 1 ]; then
       set_slice "$_s" running "" "| .child = \"$KM_ID\""
     elif [ "$KM_N" -gt 1 ]; then
-      fence_launch "$_s" ambiguous_child
+      fence_launch "$_s" ambiguous_child "$KM_IDS"
     elif [ "$(sf "$_s" '.launch.reserved')" = false ]; then
       # No start was ever returned for this attempt (S4): the same instance
       # resumes it, unless a replan waits; any other instance never does.
@@ -644,6 +661,9 @@ for _s in $IDS; do
       _age=$(( NOWS - $(jq -r --arg s "$_s" '.slices[$s].launch.at | fromdateiso8601' "$TMP/st.json") ))
       if [ "$_age" -ge "$STALL_S" ] || spawner_ended "$_sp"; then
         fence_launch "$_s" launch_stalled; STALLED="$STALLED $_s"
+        ask_add "$(jq -c --arg s "$_s" '.slices[$s] as $x | {slice: $s, kind: "launch_stalled", attempt: $x.attempt,
+          token: $x.launch.token, spawner: $x.launch.spawner,
+          step: "the stalled-launch procedure: a walker report shows the spawner outside the spawn; release the token and its review hold; then close_fence, then retry"}' "$TMP/st.json")"
       else
         st --arg s "$_s" '.slices[$s].blocker = "in_flight"'
       fi
@@ -664,7 +684,19 @@ for _s in $IDS; do
     # The engine's state first: an active child is left alone whatever its
     # outcome variable says, and a cancelled one is failed.
     case "$_st" in
-      queued|running|waiting|paused) ;;
+      # A slice run, or its awaited review, paused on its own (this epic run
+      # is running, so no cascade): the owner resumes or cancels it.
+      paused) ask_add "$(jq -nc --arg s "$_s" --arg r "$_c" '{slice: $s, kind: "paused", run: $r, step: "resume or cancel that run"}')" ;;
+      waiting)
+        eng_kids "$_c" "$TMP/rk.json"
+        for _p in $(jq -r '.[].id' "$TMP/rk.json"); do
+          isv "$_p" "$UUID_ERE" || unreachable "a review id"
+          # Each child's own row, as every other state the cycle reads.
+          eng "/instances/$_p" "$TMP/rki.json" || continue
+          jq -e --arg i "$_p" '.id == $i and .state == "paused"' "$TMP/rki.json" >/dev/null 2>&1 || continue
+          ask_add "$(jq -nc --arg s "$_s" --arg r "$_p" '{slice: $s, kind: "paused", run: $r, step: "resume or cancel that run"}')"
+        done ;;
+      queued|running) ;;
       cancelled) set_slice "$_s" failed cancelled "| .outcome = \"cancelled\"" ;;
       *)
         # The design's table: terminal approved -> approved; halted or
@@ -899,7 +931,7 @@ merge_pr() {
       if [ "$1" = plans ]; then plans_scoped "$MERGED" || foreign_plans "$MERGED"; fi
       return 0
     fi
-    if [ "$1" = plans ]; then foreign_plans "$MERGED"; fi
+    if [ "$1" = plans ]; then foreign_plans "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")" "$MERGED"; fi
     foreign_slice "$2" "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")"; save; return 1
   fi
   MERGED=""
@@ -1026,11 +1058,12 @@ resolve_merge() {
     blocked/merge_unresolved|blocked/merge_unconfirmed) ;;
     *) consume "$1" stale; return 0 ;;
   esac
-  _v="$(resolve_check ".slices[\"$_rs\"].merging" "$2")"
+  resolve_check ".slices[\"$_rs\"].merging" "$2"; _v="$RCV"
   [ "$_v" = applied ] || { consume "$1" "$_v"; return 0; }
   st --arg s "$_rs" --arg i "$1" --arg n "$NOW" --slurpfile r "$2" '
-    .slices[$s] |= (.merge_history = ((.merge_history // []) + [.merging + {resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
-                    | .merging = null | .blocker = "merge_abandoned" | .changed_at = $n)
+    .merge_history = ((.merge_history // []) + [.slices[$s].merging + {generation: .generation, target: $s,
+                       resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
+    | .slices[$s] |= (.merging = null | .blocker = "merge_abandoned" | .changed_at = $n)
     | .consumed += [{id: $i, result: "applied"}]'
 }
 for _id in $(req_ids); do
@@ -1077,8 +1110,14 @@ for _id in $(req_ids); do
   jq -e --arg s "$_sl" 'any((.fences // [])[]; .open == true and .slice == $s)' "$TMP/st.json" >/dev/null && continue
   if [ -n "$(sf "$_sl" '.launch.token // ""')" ] && tok_held "$(sf "$_sl" .launch.token)" unbound; then continue; fi
   _back="$(jq -r --arg s "$_sl" 'if any(.slices[]; .id == $s and .contract == true) then "contract" else "pending" end' "$TMP/g.json")"
+  # The outgoing attempt's PR and child, if any, are recorded in leftovers
+  # first (R3): a replan in the same batch must still find them.
   st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
-    .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
+    .slices[$s] as $o
+    | .leftovers = ((.leftovers // []) + (if ($o.pr // null) != null or ($o.child // null) != null
+        then [{generation: .generation, slice: $s, status: $o.status, attempt: $o.attempt, pr: ($o.pr // null),
+               child: ($o.child // null), reason: "retried", at: $n}] else [] end))
+    | .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
                     | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
                     | .checks = null | .checks_for = null | .changed_at = $n)
     | .consumed += [{id: $i, result: "applied"}]'
@@ -1257,9 +1296,10 @@ spawner_room() {
 # instance and bound to no run (a bound one means a run exists: blocked).
 # Refused for capacity: the intent is withdrawn and CAPACITY set.
 reserve_and_start() {
-  # Nothing touches the shared admission record under maintenance (S2).
-  [ ! -e "$MAINT" ] || out wait maintenance
   _tok="$(sf "$1" .launch.token)"
+  # Nothing touches the shared admission record under maintenance (S2): the
+  # check comes after the cycle's last read, right before admission.
+  [ ! -e "$MAINT" ] || out wait maintenance
   _rc=0
   ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \
     --token "$_tok" --parent "$SELF" --with-review --limit "$MAXF" > "$TMP/adm.json" 2> "$TMP/adm.err" || _rc=$?
@@ -1328,14 +1368,17 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ] && 
     fi
     _rc=0; eligible "$_s" || _rc=$?
     [ "$_rc" -eq 0 ] || continue
-    # The next attempt whose branch does not exist yet.
-    _pre="$(sf "$_s" .attempt_prefix)"; _prev="$(sf "$_s" .attempt)"; _n="$_prev"
-    while :; do
-      _n=$((_n + 1))
-      [ "$_n" -le 99 ] || { set_slice "$_s" blocked attempts_exhausted; continue 2; }
-      _rc=0; ghr "$TMP/br.json" "repos/$REPO/git/ref/heads/arb/$_pre$_n" || _rc=$?
-      [ "$_rc" -eq 4 ] && break
-    done
+    # The next attempt. Its branch must not exist (the design, before W1:
+    # pending -> blocked branch_exists, for the owner); the attempt is used
+    # up, so a retry moves to the one after it.
+    _pre="$(sf "$_s" .attempt_prefix)"; _prev="$(sf "$_s" .attempt)"; _n=$((_prev + 1))
+    [ "$_n" -le 99 ] || { set_slice "$_s" blocked attempts_exhausted; continue; }
+    _rc=0; ghr "$TMP/br.json" "repos/$REPO/git/ref/heads/arb/$_pre$_n" || _rc=$?
+    if [ "$_rc" -ne 4 ]; then
+      st --arg s "$_s" --arg p "$_pre" --argjson k "$_n" '.slices[$s].attempt = $k
+         | .attempts[$p] = ([(.attempts[$p] // 0), $k] | max)'
+      set_slice "$_s" blocked branch_exists; continue
+    fi
     # The launch token is unique per launch across every epic (the design,
     # W1): never derived from the epic or slice names.
     _slug="$_pre$_n"; _u="$(arb_new_uuid)" || fail "cannot make a launch token"; _tok="arb:$_u"

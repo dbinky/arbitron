@@ -327,11 +327,11 @@ jq -se --arg e "$EPIC" '
   length == 1 and (.[0] | type) == "object" and (.[0] | keys) == ["epic", "slices"]
   and .[0].epic == $e
   and (.[0].slices | type) == "array" and (.[0].slices | length) > 0 and (.[0].slices | length) <= 64
-  and (.[0].slices | all(type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z")))
+  and (.[0].slices | all(type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z") and ascii_downcase != "plans"))
   and (.[0].slices | unique | length) == (.[0].slices | length)' "$TMP/index.json" >/dev/null 2>&1 || _jrc=$?
 case "$_jrc" in
   0) ;;
-  1|2|4|5) reject_now index "index.json is not {epic: \"$EPIC\", slices: [1 to 64 distinct ids]} and nothing else" ;;
+  1|2|4|5) reject_now index "index.json is not {epic: \"$EPIC\", slices: [1 to 64 distinct ids, none named plans]} and nothing else" ;;
   *) fail "cannot check index.json" ;;
 esac
 IDS="$(jq -r '.slices[]' "$TMP/index.json")"
