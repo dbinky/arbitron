@@ -25,6 +25,10 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'docs/install/**'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'plugin/skills/workflow-running.md'
+      - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
   pull_request:
     paths:
@@ -45,6 +49,10 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'docs/install/**'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'plugin/skills/workflow-running.md'
+      - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
 
 jobs:
