@@ -111,6 +111,19 @@
       "finished_at": "2026-12-04T17:54:44Z",
       "instance_id": "98919c7e-4c1f-4ecf-939d-e0595d20fb57",
       "workflow": "plan"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 5 Task 1 blocked: the phase-4 split-point commit it depends on does not exist; the phase-4 provider-policy conflict and earlier parity/full-suite blockers are also still unresolved, so none of the 35 remaining tasks has an unblocked step.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "b11ef2b6acf91a3296b1c657ef50a57752ca5685",
+      "finished_at": "2026-12-05T06:30:58Z",
+      "instance_id": "4667c309-c2ab-4510-b2d7-0899444ee36b",
+      "workflow": "implement"
     }
   ]
 }
