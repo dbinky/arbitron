@@ -24,6 +24,10 @@ var rules = []Rule{
 		Package:   module + "/adapter/importboundary",
 		Forbidden: []string{module + "/domain/", module + "/adapter/", NonStdlib},
 	},
+	{
+		Package:   module + "/adapter/apiparity",
+		Forbidden: []string{module + "/domain/", module + "/adapter/", NonStdlib},
+	},
 }
 
 // Failure: every guarded package's real transitive closure is clean. The
