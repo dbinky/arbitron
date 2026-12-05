@@ -102,9 +102,9 @@ allowed by design. Do not change `domain/engine`.
 
 ## Task 4: The config key
 
-- [ ] Add `TestLoad_QueueHoldFlagPath` in `adapter/config/loader_test.go`: nested YAML `queue: {holdflagpath: /x}` and the env var `ARBITRON_QUEUE_HOLDFLAGPATH` each set `QueueConfig.HoldFlagPath`; with both set to different values the env wins; unset leaves it empty. See it fail.
-- [ ] Add `HoldFlagPath` to `domain/config.QueueConfig`, register the empty default and load it; make it pass.
-- [ ] Run `go test ./adapter/config/ ./domain/config/`.
+- [x] Add `TestLoad_QueueHoldFlagPath` in `adapter/config/loader_test.go`: nested YAML `queue: {holdflagpath: /x}` and the env var `ARBITRON_QUEUE_HOLDFLAGPATH` each set `QueueConfig.HoldFlagPath`; with both set to different values the env wins; unset leaves it empty. See it fail.
+- [x] Add `HoldFlagPath` to `domain/config.QueueConfig`, register the empty default and load it; make it pass.
+- [x] Run `go test ./adapter/config/ ./domain/config/`.
 
 ## Task 5: Wiring, through the real stack
 
