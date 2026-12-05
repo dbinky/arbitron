@@ -405,8 +405,28 @@ set_slice() {
 # early return (a sweep, a reconcile, a wait) can leave a stale one.
 st '.slices |= map_values(if .blocker == "owner_merge" then .blocker = null else . end)'
 
+# resolve_check <intent path> <request>: the request names the recorded
+# intent (its id, PR and head) and GitHub's record bears out its outcome:
+# not_merged, the PR shown and not merged; unknown, the PR not shown at all
+# (404; the orchestrator writes it only on the owner's instruction). Prints
+# applied, stale or invalid; a read error is unreachable.
+resolve_check() {
+  jq -e '(.intent_id | type) == "string" and (.pr | type) == "number" and (.head | type) == "string"
+         and (.outcome | IN("not_merged", "unknown"))' "$2" >/dev/null 2>&1 || { echo invalid; return 0; }
+  jq -e --slurpfile r "$2" "$1 as \$m | \$m != null and \$m.sent == true and \$m.id == \$r[0].intent_id
+          and \$m.pr == \$r[0].pr and \$m.head == \$r[0].head" "$TMP/st.json" >/dev/null 2>&1 || { echo stale; return 0; }
+  _rc=0; pr_view "$(jq -r .pr "$2")" "$TMP/rpr.json" || _rc=$?
+  case "$(jq -r .outcome "$2"):$_rc" in
+    not_merged:0) if jq -e '.merged_at == null' "$TMP/rpr.json" >/dev/null; then echo applied; else echo stale; fi ;;
+    unknown:4) echo applied ;;
+    *) echo stale ;;
+  esac
+}
+
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
+# Abandoned by a resolve_merge: nothing for the plans until a replan.
+[ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merge_abandoned ] || out stuck plans_merge_abandoned
 # This generation's sent plans merge is settled first, through the PR it was
 # sent to (by number), before the superseded-generation sweep and with no
 # discovery: a merged record goes on below (PLANS_SENT_N); anything else is
@@ -420,6 +440,26 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ] && jq -e '.plan
   else
     _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/ppr.json" || _ob=open
     _rc=0; sent_wait .plans "$_ob" || _rc=$?
+    # The plans intent stuck unresolved or unconfirmed: a resolve_merge for
+    # the plans in the batch (target "plans", this generation) abandons it:
+    # it moves to plans.merge_history and the plans stop
+    # plans_merge_abandoned. Nothing is merged again without a replan.
+    if [ "$_rc" -eq 2 ] || [ "$_rc" -eq 3 ]; then
+      for _f in "$TMP/batch/requests"/*.json; do
+        [ -f "$_f" ] && arb_strict_json "$_f" || continue
+        jq -e --argjson g "$GEN" '.action == "resolve_merge" and .target == "plans" and .generation == $g' "$_f" >/dev/null 2>&1 || continue
+        _id="${_f##*/}"; _id="${_id%.json}"
+        _v="$(resolve_check .plans.merging "$_f")"
+        if [ "$_v" = applied ]; then
+          st --arg i "$_id" --arg n "$NOW" --slurpfile r "$_f" '
+            .plans |= (.merge_history = ((.merge_history // []) + [.merging + {resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
+                       | .merging = null | .status = "merge_abandoned")
+            | .consumed += [{id: $i, result: "applied"}]'
+          save; out stuck plans_merge_abandoned
+        fi
+        st --arg i "$_id" --arg r "$_v" '.consumed += [{id: $i, result: $r}]'
+      done
+    fi
     case "$_rc" in
       0) out wait merge_reconcile ;;
       2) out stuck plans_merge_unconfirmed ;;
@@ -821,7 +861,8 @@ merge_pr() {
   # A sent intent is never sent again (MERGES): only GitHub's record
   # resolves it. Callers never reach here with one; this is the backstop.
   if jq -e "$_m.sent == true" "$TMP/st.json" >/dev/null 2>&1; then out wait merge_reconcile; fi
-  st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = {at: \$n, head: \$h, pr: \$p, sent: false, text: \$t}"
+  _mid="$(arb_new_uuid)" || fail "cannot make a merge intent id"
+  st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" --arg i "m-$_mid" "$_m = {id: \$i, at: \$n, head: \$h, pr: \$p, sent: false, text: \$t}"
   save
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
@@ -969,7 +1010,23 @@ req_ids() {
   done | sort | cut -d' ' -f2
 }
 consume() { st --arg i "$1" --arg r "$2" '.consumed += [{id: $i, result: $r}]'; }
-resolve_merge() { consume "$1" invalid; }
+# resolve_merge <id> <request>: a slice's merge_unresolved or
+# merge_unconfirmed intent is abandoned: it moves to the slice's
+# merge_history with the request and its outcome, and the slice is blocked
+# merge_abandoned. Nothing is merged again without a retry.
+resolve_merge() {
+  _rs="$(jq -r .target "$2")"
+  case "$(sf "$_rs" '"\(.status)/\(.blocker)"')" in
+    blocked/merge_unresolved|blocked/merge_unconfirmed) ;;
+    *) consume "$1" stale; return 0 ;;
+  esac
+  _v="$(resolve_check ".slices[\"$_rs\"].merging" "$2")"
+  [ "$_v" = applied ] || { consume "$1" "$_v"; return 0; }
+  st --arg s "$_rs" --arg i "$1" --arg n "$NOW" --slurpfile r "$2" '
+    .slices[$s] |= (.merge_history = ((.merge_history // []) + [.merging + {resolved_by: $i, outcome: $r[0].outcome, resolved_at: $n}])
+                    | .merging = null | .blocker = "merge_abandoned" | .changed_at = $n)
+    | .consumed += [{id: $i, result: "applied"}]'
+}
 for _id in $(req_ids); do
   _f="$TMP/batch/requests/$_id.json"
   arb_strict_json "$_f" || { consume "$_id" invalid; continue; }
@@ -979,9 +1036,11 @@ for _id in $(req_ids); do
     retry|close_fence|resolve_merge) ;;
     *) consume "$_id" invalid; continue ;;
   esac
+  # A slice (retry, close_fence) or a target (resolve_merge: a slice, or plans).
   jq -e '(.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and (.slice | type) == "string"' "$_f" >/dev/null 2>&1 || { consume "$_id" invalid; continue; }
-  _sl="$(jq -r .slice "$_f")"
+         and ((if .action == "resolve_merge" then .target else .slice end) | type) == "string"' "$_f" >/dev/null 2>&1 ||
+    { consume "$_id" invalid; continue; }
+  _sl="$(jq -r 'if .action == "resolve_merge" then .target else .slice end' "$_f")"
   if [ "$_act" = close_fence ]; then
     jq -e '(.attempt | type) == "number" and (.token | type) == "string"' "$_f" >/dev/null 2>&1 || { consume "$_id" invalid; continue; }
     _k="$(jq -r --slurpfile r "$_f" '[(.fences // []) | to_entries[]
@@ -993,11 +1052,13 @@ for _id in $(req_ids); do
     continue
   fi
   jq -e --argjson g "$GEN" '.generation == $g' "$_f" >/dev/null || { consume "$_id" stale; continue; }
+  # The plans' resolve_merge applies only at their unresolved stop (2b).
+  if [ "$_act" = resolve_merge ] && [ "$_sl" = plans ]; then consume "$_id" stale; continue; fi
   [ "$(sf "$_sl" 'type')" = object ] || { consume "$_id" invalid; continue; }
+  if [ "$_act" = resolve_merge ]; then resolve_merge "$_id" "$_f"; continue; fi
   # A sent merge intent is reconciled before any request for its slice: the
   # request waits, unconsumed, until GitHub's record settles it.
   [ "$(sf "$_sl" '.merging.sent // false')" != true ] || continue
-  if [ "$_act" = resolve_merge ]; then resolve_merge "$_id" "$_f"; continue; fi
   _v="$(jq -r --slurpfile st "$TMP/st.json" '
     . as $r
     | if (.expect | type) != "object" or (.expect.attempt | type) != "number" or (.expect.status | type) != "string" then "invalid"

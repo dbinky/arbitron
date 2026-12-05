@@ -2757,3 +2757,74 @@ S
   [[ "$stderr" == *"fences is not valid"* ]] || [[ "$output" == *"fences is not valid"* ]]
   cmp "$T/before" "$ER/state.json"
 }
+
+# unresolved_slice: S01's sent merge (intent m-1) blocked merge_unresolved
+# (PR 81 closed six cycles running).
+unresolved_slice() {
+  approved; cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-1", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x"}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_81.json"
+  for i in 1 2 3 4 5 6; do cyc; done
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked merge_unresolved" ]
+}
+
+@test "a merge intent carries a unique id (m-<uuid>), committed before the send" {
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  echo "gh: connection reset" > "$T/gh/PUT_repos_o_r_pulls_81_merge.err"
+  cyc
+  grep -q '^PUT' "$T/gh.log"
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj '.slices.S01.merging | [.sent, .id] | map(tostring) | join(" ")')" = "true m-00000000-0000-4000-8000-000000000001" ]
+}
+
+@test "resolve_merge not_merged: the recorded intent moves to merge_history; the slice is blocked merge_abandoned" {
+  unresolved_slice
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = applied ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none"), .merge_history[0].id, .merge_history[0].outcome] | map(tostring) | join(" ")')" = \
+    "blocked merge_abandoned none m-1 not_merged" ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "resolve_merge for another intent, PR or head is stale; unknown needs the PR gone; a slice not unresolved is stale" {
+  unresolved_slice
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-0\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 82, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm2.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm3.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S02\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm4.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"merged\"}" > "$ER/requests/rm5.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id | startswith("rm")) | "\(.id)=\(.result)"] | sort | join(",")')" = "rm1=stale,rm2=stale,rm3=stale,rm4=stale,rm5=invalid" ]
+  [ "$(sj '.slices.S01 | [.status, .blocker, .merging.id] | join(" ")')" = "blocked merge_unresolved m-1" ]
+}
+
+@test "resolve_merge unknown applies when GitHub no longer shows the PR" {
+  unresolved_slice
+  rm "$T/gh/GET_repos_o_r_pulls_81.json"
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"unknown\"}" > "$ER/requests/rm1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = applied ]
+  [ "$(sj '.slices.S01.blocker')" = merge_abandoned ]
+}
+
+@test "resolve_merge for the plans at their unresolved stop: plans_merge_abandoned, and it stays stopped" {
+  sent_plans
+  jq '.plans.merging.id = "m-p"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5 6; do cyc; done
+  [ "$(j .reason)" = plans_merge_unresolved ]
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"plans\", \"intent_id\": \"m-p\", \"pr\": 70, \"head\": \"$PCOMMIT\", \"outcome\": \"not_merged\"}" > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "stuck plans_merge_abandoned" ]
+  [ "$(sj '.plans | [.status, (.merging // "none"), .merge_history[0].id] | map(tostring) | join(" ")')" = "merge_abandoned none m-p" ]
+  cyc
+  [ "$(j .reason)" = plans_merge_abandoned ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
