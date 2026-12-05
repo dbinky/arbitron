@@ -254,7 +254,8 @@ func TestCommandTable_CheckRefsIsCLIOnly(t *testing.T) {
 	cmd := p4FindCommand(t, "workflow", "check-refs")
 	assert.Equal(t, MarkerCLIOnly, cmd.Marker)
 	assert.Empty(t, cmd.Tool, "CLI-only: no parity row")
-	assert.Empty(t, cmd.Args)
+	require.Len(t, cmd.Args, 1)
+	assert.Equal(t, Arg{Name: "dispositions", Type: "string", Description: "JSON file (or - for stdin) recording triaged candidate findings; confirmed findings are never retired", Source: SourceFlag, Flag: "dispositions", Dest: DestNone}, cmd.Args[0])
 	require.NotNil(t, cmd.Run)
 }
 

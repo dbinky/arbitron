@@ -24,6 +24,13 @@ func TestCheckRefsSecretHarnessPrefixIsNeverPrinted(t *testing.T) {
 	kept, retired := applyDispositions([]refFinding{candidate}, keys)
 	require.Empty(t, kept)
 	require.Equal(t, 1, retired)
+	// Drive the same canonical key through the actual file/stdin input and
+	// command sink; a disposition must not match the secret-bearing prefix.
+	res = p4Run(t, srv.URL, p4Opts{Stdin: `{"dispositions":[{"kind":"changed_response","workflow":"secret-safe","scope":"private","file":"prompt.md","tool":"instance_get","token":"instance_get","reason":"reviewed"}]}`}, "workflow", "check-refs", "--dispositions", "-")
+	require.Equal(t, ExitRejected, res.Code, res.Stderr)
+	require.Equal(t, crLine("removed_tool", "secret-safe", "private", "prompt.md", 1, "instance_subscribe", "instance_subscribe", "confirmed")+"\n", res.Stdout)
+	require.NotContains(t, res.Stdout+res.Stderr, "SYNTHETIC_PW")
+	require.Equal(t, 1, crDispMetaFrom(t, res.Stderr).CheckRefs.Dispositioned)
 	for _, req := range srv.requests() {
 		require.Equal(t, http.MethodGet, req.Method)
 	}

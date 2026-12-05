@@ -199,7 +199,10 @@ func checkRefsCommand() Command {
 		Path:   []string{"workflow", "check-refs"},
 		Marker: MarkerCLIOnly,
 		Short:  "Scan visible workflows and @lib files for removed MCP tools and changed response fields (NDJSON findings; exit 5 when any)",
-		Run:    runCheckRefs,
+		Args: []Arg{
+			{Name: "dispositions", Type: "string", Description: "JSON file (or - for stdin) recording triaged candidate findings; confirmed findings are never retired", Source: SourceFlag, Flag: "dispositions", Dest: DestNone},
+		},
+		Run: runCheckRefs,
 	}
 }
 
@@ -220,14 +223,15 @@ type ruleCounts struct {
 }
 
 type checkRefsScope struct {
-	Server       string            `json:"server"`
-	Complete     bool              `json:"complete"`
-	Workflows    []scannedWorkflow `json:"workflows"`
-	Library      libraryCoverage   `json:"library"`
-	FilesScanned int               `json:"filesScanned"`
-	Findings     int               `json:"findings"`
-	Rules        ruleCounts        `json:"rules"`
-	Coverage     string            `json:"coverage"`
+	Server        string            `json:"server"`
+	Complete      bool              `json:"complete"`
+	Workflows     []scannedWorkflow `json:"workflows"`
+	Library       libraryCoverage   `json:"library"`
+	FilesScanned  int               `json:"filesScanned"`
+	Findings      int               `json:"findings"`
+	Dispositioned int               `json:"dispositioned"`
+	Rules         ruleCounts        `json:"rules"`
+	Coverage      string            `json:"coverage"`
 }
 
 type checkRefs struct {
@@ -240,12 +244,16 @@ type checkRefs struct {
 type workflowRef struct{ Name, Scope string }
 
 func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
-	a, err := parseCommandArgs(rc.Env.Args, []string{"workflow", "check-refs"}, flagSpec{})
+	a, err := parseCommandArgs(rc.Env.Args, []string{"workflow", "check-refs"}, flagSpec{Values: []string{"dispositions"}})
 	if err != nil {
 		return err
 	}
 	if len(a.Positionals) != 0 {
-		return compositeUsage("usage: arb workflow check-refs (no arguments; choose the server with --server or ARB_SERVER)")
+		return compositeUsage("usage: arb workflow check-refs [--dispositions <file|->] (choose the server with --server or ARB_SERVER)")
+	}
+	dispositions, err := loadDispositions(rc, a.Values["dispositions"])
+	if err != nil {
+		return err
 	}
 	rules, err := checkRefsRuleSource()
 	if err != nil {
@@ -272,6 +280,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 	if err != nil {
 		return stopError(ctx, err, false)
 	}
+	findings, c.meta.Dispositioned = applyDispositions(findings, dispositions)
 
 	for _, f := range findings {
 		line, err := json.Marshal(f)
