@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -42,6 +43,10 @@ func TestTrigger_StampsSpawnLinkAtConstruction(t *testing.T) {
 
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
+	// The trigger enqueues and StartInstance runs the walker asynchronously.
+	// Wait for the terminal write before reading the row: polling and the raw
+	// mock row are otherwise unsynchronised with the walker's SetCompleted.
+	waitForInstance(t, f.instanceRepo, childID, 5*time.Second, instance.StateCompleted)
 
 	got := f.instanceRepo.get(childID)
 	require.NotNil(t, got)
@@ -59,6 +64,7 @@ func TestTrigger_NoSpawnLinkCreatesRoot(t *testing.T) {
 
 	childID, _, err := f.engine.Trigger(context.Background(), "child", map[string]any{}, "normal")
 	require.NoError(t, err)
+	waitForInstance(t, f.instanceRepo, childID, 5*time.Second, instance.StateCompleted)
 
 	got := f.instanceRepo.get(childID)
 	require.NotNil(t, got)
@@ -76,6 +82,10 @@ func TestTrigger_PartialSpawnLinkIsNotStamped(t *testing.T) {
 	})
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
+	// The trigger enqueues and StartInstance runs the walker asynchronously.
+	// Wait for the terminal write before reading the row: polling and the raw
+	// mock row are otherwise unsynchronised with the walker's SetCompleted.
+	waitForInstance(t, f.instanceRepo, childID, 5*time.Second, instance.StateCompleted)
 
 	got := f.instanceRepo.get(childID)
 	require.NotNil(t, got)
@@ -97,6 +107,10 @@ func TestTrigger_SpawnLinkAndOriginCoexist(t *testing.T) {
 
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
+	// The trigger enqueues and StartInstance runs the walker asynchronously.
+	// Wait for the terminal write before reading the row: polling and the raw
+	// mock row are otherwise unsynchronised with the walker's SetCompleted.
+	waitForInstance(t, f.instanceRepo, childID, 5*time.Second, instance.StateCompleted)
 
 	got := f.instanceRepo.get(childID)
 	require.NotNil(t, got)
