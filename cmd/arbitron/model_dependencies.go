@@ -11,6 +11,7 @@ import (
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/queue"
 )
 
 // ModelDependencies replaces external I/O only, never model orchestration or persistence.
@@ -106,6 +107,13 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 	}
 	if err := ds.queueMgr.RecoverWebhooks(ctx); err != nil {
 		return fmt.Errorf("recovering webhooks: %w", err)
+	}
+	// The hold watcher starts only after queue recovery, so a held restart has
+	// already installed the admission gate without starting anything. Its first
+	// clear sample drains work that was held before this process started.
+	if ds.queueHold != nil {
+		ds.holdWatcher = queue.NewHoldWatcher(ds.queueHold, ds.queueMgr, 2*time.Second)
+		ds.holdWatcher.Start(ctx)
 	}
 	if err := ds.scheduleEval.Recover(ctx); err != nil {
 		ds.logger.Error("recovering schedules", "error", err)

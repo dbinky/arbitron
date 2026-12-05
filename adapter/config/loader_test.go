@@ -408,6 +408,69 @@ queue:
 	assert.Equal(t, 25, cfg.Queue.PerUserCap, "YAML perusercap must override default 5")
 }
 
+func TestLoad_QueueHoldFlagPath(t *testing.T) {
+	t.Run("nested YAML key sets the path", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "")
+		require.NoError(t, os.Unsetenv("ARBITRON_QUEUE_HOLDFLAGPATH"))
+		require.NoError(t, os.WriteFile(configPath, []byte("queue:\n  holdflagpath: /x\n"), 0644))
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Equal(t, "/x", cfg.Queue.HoldFlagPath)
+	})
+
+	t.Run("env var sets the path", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "/from-env")
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Equal(t, "/from-env", cfg.Queue.HoldFlagPath)
+	})
+
+	t.Run("env wins over YAML", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "/from-env")
+		require.NoError(t, os.WriteFile(configPath, []byte("queue:\n  holdflagpath: /from-yaml\n"), 0644))
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Equal(t, "/from-env", cfg.Queue.HoldFlagPath)
+	})
+
+	t.Run("unset leaves the path empty", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "")
+		require.NoError(t, os.Unsetenv("ARBITRON_QUEUE_HOLDFLAGPATH"))
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Empty(t, cfg.Queue.HoldFlagPath)
+	})
+
+	t.Run("an explicit empty YAML value leaves the path empty", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "")
+		require.NoError(t, os.Unsetenv("ARBITRON_QUEUE_HOLDFLAGPATH"))
+		require.NoError(t, os.WriteFile(configPath, []byte("queue:\n  holdflagpath: \"\"\n"), 0644))
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Empty(t, cfg.Queue.HoldFlagPath, "an empty path keeps the hold disabled")
+	})
+}
+
 func TestLoadClaudeCLIDefaults(t *testing.T) {
 	t.Run("claude-cli config fields have safe defaults", func(t *testing.T) {
 		dir := t.TempDir()
