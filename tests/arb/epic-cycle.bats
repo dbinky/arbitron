@@ -2613,3 +2613,23 @@ S
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
 }
+
+@test "a resumable launch with a replan pending and an admission record of the wrong shape: unreachable, the launch kept" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  kids "$SELF"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  jq '.reservations = {}' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+}
