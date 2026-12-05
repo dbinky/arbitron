@@ -54,6 +54,8 @@ type Client struct {
 	base  string
 	token string
 	http  *http.Client
+	// ws dials event streams with the same server, trust and token as HTTP.
+	ws *wsDialer
 }
 
 // Request is one REST call. Path is relative to /api/v1, starts with "/" and
@@ -107,6 +109,7 @@ func New(cfg Config) (*Client, error) {
 		base:  base,
 		token: cfg.Token,
 		http:  &http.Client{Transport: rt, Timeout: cfg.Timeout},
+		ws:    newWSDialer(base, rt, cfg.Token),
 	}, nil
 }
 
