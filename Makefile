@@ -9,7 +9,8 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v/
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 DATE    ?= $(shell git show -s --format=%cI HEAD 2>/dev/null)
 
-# The os/arch matrix for release artifacts (6 targets). Pure-Go (CGO_ENABLED=0)
+# The os/arch matrix for release artifacts (4 targets; each gets an arbitron_*
+# server binary and an arb_* CLI binary). Pure-Go (CGO_ENABLED=0)
 # cross-compiles every target from a single host — no per-OS runner needed.
 DIST_PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
@@ -18,6 +19,10 @@ DIST_PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 # package read by `arbitron version`, the MCP initialize handshake and `arb`.
 BUILDINFO_PKG := github.com/arbitron/arbitron/adapter/buildinfo
 DIST_LDFLAGS = -s -w -buildid= -X $(BUILDINFO_PKG).Version=$(VERSION) -X $(BUILDINFO_PKG).Commit=$(COMMIT) -X $(BUILDINFO_PKG).Date=$(DATE)
+
+# The files dist/SHA256SUMS covers, spelled out so no artifact is hashed twice
+# and none is missed: the server binaries, the samples tarball, the CLI binaries.
+DIST_SUMMED := arbitron_$(VERSION)_* arbitron_samples_$(VERSION).tar.gz arb_$(VERSION)_*
 
 # Install dashboard packages once per lockfile change. A real file target (not a
 # phony step) so `make -j` runs npm ci exactly once, before every Node consumer,
@@ -129,11 +134,12 @@ install-samples:
 	for d in samples/*/; do cp -R "$${d%/}" $(DEST)/; done
 	@echo "installed samples into $(DEST)"
 
-# Cross-compile the 4 release binaries named arbitron_<version>_<os>_<arch>
-# into dist/, then emit dist/SHA256SUMS with basename-only entries (so
-# `sha256sum -c SHA256SUMS` works from inside dist/). The artifact is the raw
-# binary (no tar/zip). This target builds from the CURRENT adapter/dashboard/dist
-# — CI runs `make ui` first to rebuild the SPA from source before calling it.
+# Cross-compile the 4 server binaries arbitron_<version>_<os>_<arch> and the 4
+# CLI binaries arb_<version>_<os>_<arch> into dist/ with the same ldflags, then
+# emit dist/SHA256SUMS with basename-only entries (so `sha256sum -c SHA256SUMS`
+# works from inside dist/). The artifact is the raw binary (no tar/zip). This
+# target builds from the CURRENT adapter/dashboard/dist — CI runs `make ui`
+# first to rebuild the SPA from source before calling it.
 dist: clean-dist samples-tarball
 	@mkdir -p dist
 	@for platform in $(DIST_PLATFORMS); do \
@@ -142,8 +148,13 @@ dist: clean-dist samples-tarball
 		echo "building $$out"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
 			-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arbitron || exit 1; \
+		out=dist/arb_$(VERSION)_$${os}_$${arch}; \
+		echo "building $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arb || exit 1; \
 	done
-	@cd dist && (sha256sum arbitron_* > SHA256SUMS 2>/dev/null || shasum -a 256 arbitron_* > SHA256SUMS)
+	@cd dist && (sha256sum $(DIST_SUMMED) > SHA256SUMS 2>/dev/null || shasum -a 256 $(DIST_SUMMED) > SHA256SUMS)
+	@test "$$(wc -l < dist/SHA256SUMS)" -eq 9 || { echo "dist/SHA256SUMS must list 9 artifacts" >&2; exit 1; }
 	@echo "wrote dist/SHA256SUMS:"; cat dist/SHA256SUMS
 
 # Release = dist plus a detached cosign keyless signature over SHA256SUMS. Signing

@@ -1,13 +1,14 @@
 name: build
 
-# Build once (design §9a): every push to main produces one linux/amd64 binary,
-# its bundled samples and its canary set, published as the artifact
-# arbitron-linux-amd64-<sha>-<run attempt>. The dev server's host timer
-# (deploy/dev/arbdev.sh pull) finds this workflow's push run on main for main's
-# head, takes that attempt's one artifact by id, checks the zip against the
-# digest GitHub records, checks every file against SHA256SUMS and BUILD.json
-# against the commit, run and attempt, deploys it to dev and runs the canary
-# set. The same binary is later promoted to prod; it is never rebuilt.
+# Build once (design §9a): every push to main produces one linux/amd64 server
+# binary, the matching arb CLI, its bundled samples and its canary set,
+# published as the artifact arbitron-linux-amd64-<sha>-<run attempt>. The dev
+# server's host timer (deploy/dev/arbdev.sh pull) finds this workflow's push run
+# on main for main's head, takes that attempt's one artifact by id, checks the
+# zip against the digest GitHub records, checks every file against SHA256SUMS
+# and BUILD.json against the commit, run and attempt, deploys it to dev and runs
+# the canary set. The same binaries are later promoted to prod; they are never
+# rebuilt.
 # It runs on a GitHub-hosted runner, so no other job on the self-hosted pool
 # can tamper with the build, and CI never touches the dev server.
 on:
@@ -37,20 +38,22 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build the binary, samples and canary set
+      - name: Build the server and CLI binaries, samples and canary set
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/artifact"; mkdir -p "$out"
           date="$(git show -s --format=%cI HEAD)"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-            -ldflags "-s -w -buildid= -X github.com/arbitron/arbitron/adapter/buildinfo.Version=main-${GITHUB_SHA:0:12} -X github.com/arbitron/arbitron/adapter/buildinfo.Commit=$GITHUB_SHA -X github.com/arbitron/arbitron/adapter/buildinfo.Date=$date" \
-            -o "$out/arbitron" ./cmd/arbitron
+          pkg=github.com/arbitron/arbitron/adapter/buildinfo
+          ldflags="-s -w -buildid= -X $pkg.Version=main-${GITHUB_SHA:0:12} -X $pkg.Commit=$GITHUB_SHA -X $pkg.Date=$date"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/arbitron" ./cmd/arbitron
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/arb" ./cmd/arb
           git archive --format=tar --mtime="$date" HEAD:samples -- ':(exclude)*_test.go' | gzip -n -9 > "$out/samples.tar.gz"
           test -x test/canary/run.sh || { echo "test/canary/run.sh is missing" >&2; exit 1; }
           git archive --format=tar --mtime="$date" HEAD:test/canary | gzip -n -9 > "$out/canary.tar.gz"
           jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg date "$date" \
             '{sha: $sha, run_id: ($run | tonumber), run_attempt: ($attempt | tonumber), commit_date: $date, os: "linux", arch: "amd64"}' > "$out/BUILD.json"
-          (cd "$out" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS && cat SHA256SUMS)
+          (cd "$out" && sha256sum arbitron arb samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS && cat SHA256SUMS)
+          test "$(wc -l < "$out/SHA256SUMS")" -eq 5
 
       - name: Upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

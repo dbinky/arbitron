@@ -147,9 +147,13 @@ func TestReleaseLdflags_TargetBuildinfo(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "build.yml"))
 	require.NoError(t, err)
 	wf := string(workflow)
-	assert.Contains(t, wf, "-X "+buildinfoPkg+".Version=main-${GITHUB_SHA:0:12}")
-	assert.Contains(t, wf, "-X "+buildinfoPkg+".Commit=$GITHUB_SHA")
-	assert.Contains(t, wf, "-X "+buildinfoPkg+".Date=$date")
+	assert.Contains(t, wf, "pkg="+buildinfoPkg)
+	assert.Contains(t, wf, "-X $pkg.Version=main-${GITHUB_SHA:0:12}")
+	assert.Contains(t, wf, "-X $pkg.Commit=$GITHUB_SHA")
+	assert.Contains(t, wf, "-X $pkg.Date=$date")
+	for _, binary := range []string{"arbitron", "arb"} {
+		assert.Contains(t, wf, `go build -trimpath -ldflags "$ldflags" -o "$out/`+binary+`" ./cmd/`+binary)
+	}
 	assert.NotContains(t, wf, "-X main.")
 }
 

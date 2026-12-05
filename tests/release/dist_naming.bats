@@ -1,12 +1,14 @@
 #!/usr/bin/env bats
 #
-# P5 Task 1: release artifact naming, SHA256SUMS self-consistency, determinism,
-# and version round-trip for `make dist`.
+# Release artifact naming, SHA256SUMS self-consistency, determinism and version
+# round-trip for `make dist`: four arbitron_* server binaries, four arb_* CLI
+# binaries and the samples tarball, all in one basename-only SHA256SUMS.
 #
 # Runs on macOS (shasum) and Linux (sha256sum) — the checksum tool is detected.
 
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 TEST_VERSION="0.0.0-test"
+PLATFORMS="darwin_amd64 darwin_arm64 linux_amd64 linux_arm64"
 
 # sha_check <SHA256SUMS-file-in-cwd> : verify all checksums, tool-agnostic.
 sha_check() {
@@ -27,17 +29,16 @@ teardown() {
   make clean-dist >/dev/null 2>&1 || true
 }
 
-@test "dist produces exactly the 4 expected binaries plus SHA256SUMS" {
-  for name in \
-    "arbitron_${TEST_VERSION}_darwin_amd64" \
-    "arbitron_${TEST_VERSION}_darwin_arm64" \
-    "arbitron_${TEST_VERSION}_linux_amd64" \
-    "arbitron_${TEST_VERSION}_linux_arm64"; do
-    [ -f "${REPO_ROOT}/dist/${name}" ] || {
-      echo "missing artifact: ${name}"; return 1
-    }
+@test "dist produces exactly the 8 expected binaries plus SHA256SUMS" {
+  for p in $PLATFORMS; do
+    for family in arbitron arb; do
+      name="${family}_${TEST_VERSION}_${p}"
+      [ -f "${REPO_ROOT}/dist/${name}" ] || { echo "missing artifact: ${name}"; return 1; }
+    done
   done
   [ -f "${REPO_ROOT}/dist/SHA256SUMS" ]
+  # Nothing else: 8 binaries + samples tarball + SHA256SUMS.
+  [ "$(ls "${REPO_ROOT}/dist" | wc -l | tr -d ' ')" -eq 10 ]
 }
 
 @test "dist ships no Windows artifacts (support removed before v0.1.0)" {
@@ -45,19 +46,37 @@ teardown() {
   [ "$status" -ne 0 ]
 }
 
-@test "SHA256SUMS has 5 well-formed basename-only lines (4 binaries + samples tarball)" {
-  run wc -l < "${REPO_ROOT}/dist/SHA256SUMS"
-  [ "$status" -eq 0 ]
-  [ "$(echo "$output" | tr -d ' ')" -eq 5 ]
-
-  # Every line: 64 hex + two spaces + a basename (no dist/ path prefix).
+@test "SHA256SUMS has 9 well-formed basename-only lines, each artifact exactly once" {
+  sums="${REPO_ROOT}/dist/SHA256SUMS"
+  [ "$(wc -l < "$sums" | tr -d ' ')" -eq 9 ]
   while IFS= read -r line; do
-    [[ "$line" =~ ^[0-9a-f]{64}\ \ (arbitron_${TEST_VERSION}_[a-z0-9]+_[a-z0-9]+|arbitron_samples_${TEST_VERSION}\.tar\.gz)$ ]] || {
+    [[ "$line" =~ ^[0-9a-f]{64}\ \ (arbitron_${TEST_VERSION}_[a-z0-9]+_[a-z0-9]+|arb_${TEST_VERSION}_[a-z0-9]+_[a-z0-9]+|arbitron_samples_${TEST_VERSION}\.tar\.gz)$ ]] || {
       echo "malformed or path-prefixed line: $line"; return 1
     }
-  done < "${REPO_ROOT}/dist/SHA256SUMS"
-  # Exactly one samples tarball, signed alongside the binaries.
-  [ "$(grep -c "  arbitron_samples_${TEST_VERSION}\.tar\.gz$" "${REPO_ROOT}/dist/SHA256SUMS")" -eq 1 ]
+  done < "$sums"
+  [ "$(grep -cE "  arbitron_${TEST_VERSION}_(darwin|linux)_(amd64|arm64)\$" "$sums")" -eq 4 ]
+  [ "$(grep -cE "  arb_${TEST_VERSION}_(darwin|linux)_(amd64|arm64)\$" "$sums")" -eq 4 ]
+  [ "$(grep -c "  arbitron_samples_${TEST_VERSION}\.tar\.gz$" "$sums")" -eq 1 ]
+  # No name appears twice (a double-matching glob would repeat a line).
+  [ -z "$(cut -c67- "$sums" | LC_ALL=C sort | uniq -d)" ]
+  # Every file in dist except SHA256SUMS is listed.
+  for f in "${REPO_ROOT}"/dist/*; do
+    b="$(basename "$f")"
+    [ "$b" = SHA256SUMS ] && continue
+    grep -qE "  ${b//./\\.}\$" "$sums" || { echo "not checksummed: $b"; return 1; }
+  done
+}
+
+@test "the release upload globs partition dist with no double match" {
+  # release.yml uploads dist/arbitron_* and dist/arb_* (plus the SHA256SUMS set).
+  cd "${REPO_ROOT}/dist" || return 1
+  for f in *; do
+    case "$f" in SHA256SUMS|SHA256SUMS.sig|SHA256SUMS.pem) continue ;; esac
+    n=0
+    case "$f" in arbitron_*) n=$((n + 1)) ;; esac
+    case "$f" in arb_*) n=$((n + 1)) ;; esac
+    [ "$n" -eq 1 ] || { echo "$f matched $n upload globs"; return 1; }
+  done
 }
 
 @test "samples tarball ships the _lib library folder" {
@@ -82,14 +101,23 @@ teardown() {
   [[ "$output" == *"${TEST_VERSION}"* ]]
 }
 
+@test "host-native arb reports the stamped version and commit" {
+  hostos="$(go env GOOS)"
+  hostarch="$(go env GOARCH)"
+  bin="${REPO_ROOT}/dist/arb_${TEST_VERSION}_${hostos}_${hostarch}"
+  [ -x "$bin" ] || { echo "arb not built: $bin"; return 1; }
+  commit="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+  # A closed loopback port: arb version prints its own build metadata on stdout
+  # and exits 6 (unreachable). No config file or token is read from the host.
+  cfg="${BATS_TEST_TMPDIR}/xdg"; mkdir -p "$cfg"
+  run sh -c 'env -i PATH="$PATH" HOME="$2" XDG_CONFIG_HOME="$2" ARB_SERVER=http://127.0.0.1:1 "$1" version 2>/dev/null' _ "$bin" "$cfg"
+  [ "$status" -eq 6 ] || { echo "status=$status output=$output"; return 1; }
+  [[ "$output" == *"${TEST_VERSION}"* ]] || { echo "no stamped version in: $output"; return 1; }
+  [[ "$output" == *"${commit}"* ]] || { echo "no stamped commit in: $output"; return 1; }
+  [[ "$output" != *'"dev"'* ]]
+}
+
 @test "arbitron version output format is parseable with the documented extraction pattern (cross-seam)" {
-  # Closes the seam between the binary's format contract and installer-side parsing.
-  # The upgrade path would extract the installed version with:
-  #   sed 's/^arbitron \([^ ]*\) .*/\1/'
-  # This test runs the REAL dist binary and verifies the pattern extracts the
-  # exact stamped version — not just a substring match. If the format changes
-  # (e.g. drops the parenthesised metadata, renames the prefix), this test fails
-  # before any upgrade script silently starts extracting empty/wrong versions.
   hostos="$(go env GOOS)"
   hostarch="$(go env GOARCH)"
   bin="${REPO_ROOT}/dist/arbitron_${TEST_VERSION}_${hostos}_${hostarch}"
@@ -104,10 +132,6 @@ teardown() {
 }
 
 @test "arbitron version dev sentinel is non-empty and parseable (graceful degradation)" {
-  # An unstamped binary (plain go build, no -ldflags) reports 'dev' as the version
-  # sentinel. Upgrade scripts that parse the installed version must not crash or
-  # produce empty output when confronted with a dev build — the extraction pattern
-  # must degrade gracefully to 'dev' rather than to an empty string or error.
   tmpdir="${BATS_TEST_TMPDIR}/dev-binary"
   mkdir -p "$tmpdir"
   tmpbin="$tmpdir/arbitron"
@@ -129,71 +153,62 @@ teardown() {
 }
 
 @test "make release without a prior make dist still produces all artifacts" {
-  # Locks the release: dist Makefile dependency. If that dep is removed, make release
-  # would try to sign an absent/stale SHA256SUMS. CI uses `make release` as the single
-  # build+sign step, so this dependency must remain load-bearing.
   cd "$REPO_ROOT" || return 1
   make clean-dist >/dev/null 2>&1 || true
   make release VERSION="$TEST_VERSION" >/dev/null 2>&1
   [ -f "${REPO_ROOT}/dist/SHA256SUMS" ]
   for name in \
     "arbitron_${TEST_VERSION}_darwin_amd64" \
-    "arbitron_${TEST_VERSION}_linux_amd64"; do
+    "arbitron_${TEST_VERSION}_linux_amd64" \
+    "arb_${TEST_VERSION}_darwin_amd64" \
+    "arb_${TEST_VERSION}_linux_amd64"; do
     [ -f "${REPO_ROOT}/dist/${name}" ] || { echo "missing: $name"; return 1; }
   done
 }
 
 @test "verify_download awk pattern parses the SHA256SUMS produced by make dist (cross-seam)" {
-  # Closes the format-compatibility seam between release tooling and installer
-  # consumption: apply the EXACT awk line from install.sh verify_download (line 296)
+  # The EXACT awk line from install.sh verify_download:
   #   awk -v a="$name" '$2==a || $2=="*"a {print $1; exit}'
-  # to the real SHA256SUMS from make dist and confirm it extracts the correct hash.
-  # If the release tool ever changes to BSD-sum format, path-prefixes, or another
-  # variant, this test fails before anything ships.
+  # applied to both families of the real dist output.
   hostos="$(go env GOOS)"
   hostarch="$(go env GOARCH)"
-  artifact="arbitron_${TEST_VERSION}_${hostos}_${hostarch}"
   sumsfile="${REPO_ROOT}/dist/SHA256SUMS"
-  binfile="${REPO_ROOT}/dist/${artifact}"
-  [ -f "$binfile" ]   || { echo "artifact not built: $artifact"; return 1; }
-  [ -f "$sumsfile" ]  || { echo "SHA256SUMS not found"; return 1; }
-
-  # Extract the hash using the identical awk expression from verify_download.
-  extracted="$(awk -v a="$artifact" '$2==a || $2=="*"a {print $1; exit}' "$sumsfile")"
-  [ -n "$extracted" ] || { echo "no hash found for $artifact in SHA256SUMS"; return 1; }
-  # Must be 64 lowercase hex chars — a valid SHA-256 digest.
-  [[ "$extracted" =~ ^[0-9a-f]{64}$ ]] || { echo "extracted hash malformed: $extracted"; return 1; }
-
-  # Cross-check: the awk-extracted hash matches what the system checksum tool reports.
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$binfile" | awk '{print $1}')"
-  else
-    actual="$(shasum -a 256 "$binfile" | awk '{print $1}')"
-  fi
-  [ "$extracted" = "$actual" ] || {
-    echo "hash mismatch: SHA256SUMS has $extracted but file is $actual"
-    return 1
-  }
+  [ -f "$sumsfile" ] || { echo "SHA256SUMS not found"; return 1; }
+  for family in arbitron arb; do
+    artifact="${family}_${TEST_VERSION}_${hostos}_${hostarch}"
+    binfile="${REPO_ROOT}/dist/${artifact}"
+    [ -f "$binfile" ] || { echo "artifact not built: $artifact"; return 1; }
+    extracted="$(awk -v a="$artifact" '$2==a || $2=="*"a {print $1; exit}' "$sumsfile")"
+    [[ "$extracted" =~ ^[0-9a-f]{64}$ ]] || { echo "no/malformed hash for $artifact: $extracted"; return 1; }
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual="$(sha256sum "$binfile" | awk '{print $1}')"
+    else
+      actual="$(shasum -a 256 "$binfile" | awk '{print $1}')"
+    fi
+    [ "$extracted" = "$actual" ] || { echo "hash mismatch for $artifact"; return 1; }
+  done
 }
 
-@test "SHA256SUMS can be spot-checked for a single artifact via grep+sha256sum" {
-  # Mirrors the verify-release CI job: only one artifact (linux_amd64) is downloaded
-  # alongside SHA256SUMS, then verified. Running 'sha256sum -c SHA256SUMS' with only
-  # one of the files present exits non-zero for the absent entries — the correct
-  # pattern is to grep the relevant line and pipe it to sha256sum.
+@test "SHA256SUMS can be spot-checked for a single artifact of each family via grep+sha256sum" {
+  # Mirrors the verify-release CI job: only the linux_amd64 pair is downloaded
+  # alongside SHA256SUMS; each family is checked with an anchored grep.
   hostos="$(go env GOOS)"
   hostarch="$(go env GOARCH)"
-  bin="arbitron_${TEST_VERSION}_${hostos}_${hostarch}"
   local tmpdir
   tmpdir="$(mktemp -d)"
-  cp "${REPO_ROOT}/dist/${bin}" "${tmpdir}/"
+  for family in arbitron arb; do
+    cp "${REPO_ROOT}/dist/${family}_${TEST_VERSION}_${hostos}_${hostarch}" "${tmpdir}/"
+  done
   cp "${REPO_ROOT}/dist/SHA256SUMS" "${tmpdir}/"
   cd "$tmpdir" || return 1
-  if command -v sha256sum >/dev/null 2>&1; then
-    run bash -c "grep '${bin}\$' SHA256SUMS | sha256sum -c -"
-  else
-    run bash -c "grep '${bin}\$' SHA256SUMS | shasum -a 256 -c -"
-  fi
-  [ "$status" -eq 0 ]
+  for family in arbitron arb; do
+    if command -v sha256sum >/dev/null 2>&1; then
+      run bash -c "grep -E '  ${family}_[^ ]+_${hostos}_${hostarch}\$' SHA256SUMS | sha256sum -c -"
+    else
+      run bash -c "grep -E '  ${family}_[^ ]+_${hostos}_${hostarch}\$' SHA256SUMS | shasum -a 256 -c -"
+    fi
+    [ "$status" -eq 0 ] || { echo "$family: $output"; return 1; }
+    [ "$(printf '%s\n' "$output" | grep -c ': OK$')" -eq 1 ]
+  done
   rm -rf "$tmpdir"
 }
