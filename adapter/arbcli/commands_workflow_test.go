@@ -108,7 +108,7 @@ func TestWorkflowCommandsRegistered(t *testing.T) {
 			composites = append(composites, strings.Join(c.Path, " "))
 		}
 	}
-	require.Equal(t, []string{"workflow group get"}, composites, "only group get (optional nodeId) is hand-written")
+	require.Equal(t, []string{"workflow group get", "interactive send"}, composites, "group get (optional nodeId) and interactive send (accepted-turn wait) are hand-written composites")
 }
 
 func TestWorkflowDocumentsAndContentUseFile(t *testing.T) {

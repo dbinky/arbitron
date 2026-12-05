@@ -1,9 +1,8 @@
 package arbcli
 
 // instanceCommands returns the command-table entries for runs, traces,
-// variables, interventions, interactive history/end/abandon and instance layout
-// retry. interactive_send_message has no entry until phase 4 adds the waiting
-// composite. Bindings come from apiparity.Lookup(Tool).
+// variables, interventions, interactive send/history/end/abandon and instance
+// layout retry. Bindings come from apiparity.Lookup(Tool).
 func instanceCommands() []Command {
 	return []Command{
 		{
@@ -145,6 +144,7 @@ func instanceCommands() []Command {
 				{Name: "offset", Type: "number", Description: "Rows to skip (non-negative)", Source: SourceWindow, Flag: "offset", Dest: DestQuery, DestName: "offset"},
 			},
 		},
+		interactiveSendCommand(),
 		{
 			Path:  []string{"interactive", "history"},
 			Tool:  "interactive_get_history",
