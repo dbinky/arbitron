@@ -304,11 +304,13 @@ type domainStack struct {
 	dismissalRepo       instance.DismissalRepository
 	turnRepo            instance.InteractiveTurnRepository // accepted interactive turns (migration 041)
 	conversationHandler engine.ConversationHandler
-	pinLookup           *providersadapter.PinLookup // run-pin cache shared by the pinning resolver
-	profileChecker      workflow.ProfileChecker
-	profileResolver     provider.ProfileResolver // the live cache-backed resolver the executors use
-	connChecker         workflow.ConnectionChecker
-	connStore           provider.ConnectionStore
+	// interactiveTurns shares the conversation handler and its durable turn store.
+	interactiveTurns engine.InteractiveTurnService
+	pinLookup        *providersadapter.PinLookup // run-pin cache shared by the pinning resolver
+	profileChecker   workflow.ProfileChecker
+	profileResolver  provider.ProfileResolver // the live cache-backed resolver the executors use
+	connChecker      workflow.ConnectionChecker
+	connStore        provider.ConnectionStore
 	// profile-editing Phase 4: admin services exposed through the MCP profile_*
 	// and connection_* tools. profileSvc carries the capability ruleset +
 	// store-bound cache (its Reload recaches after a write); connSvc is the admin
@@ -405,6 +407,8 @@ func (ds *domainStack) close(ctx context.Context) {
 	// The lifecycle context (cancelled above) ends the spawn and group sweeps
 	// and the gather watch; join them, bounded, before closing the database.
 	waitRecoveryWorkers(ds.recoveryWG, ds.groupWatchDone, recoveryShutdownTimeout, logger)
+	// Join cancelled turns before closing their durable store.
+	ds.waitInteractiveTurns(logger)
 	// Stop the bearer last-used flusher's owned goroutine, draining any pending
 	// touches synchronously before the DB closes.
 	if ds.authMW != nil {
@@ -502,6 +506,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		QueueRepo:           ds.queueRepo,
 		NotifHandler:        notifHandler,
 		ConversationHandler: ds.conversationHandler,
+		InteractiveTurns:    ds.interactiveTurns,
 		WebhookHandler:      adapthttp.NewWebhookHandler(ds.webhookRegistry, ds.instanceRepo, ds.nodeExecRepo, ds.scheduler, ds.queueRepo, ds.queueMgr),
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
@@ -1524,6 +1529,14 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		return nil, errors.New("the conversation handler cannot host parallel-group conflict-resolution sessions")
 	}
 	groupSessions.SetGroupResolution(groupRunRepo, groupResolution)
+	turnService, ok := conversationHandler.(interface {
+		engine.InteractiveTurnService
+		SetTurnStore(instance.InteractiveTurnRepository)
+	})
+	if !ok {
+		return nil, errors.New("the conversation handler cannot record accepted interactive turns")
+	}
+	turnService.SetTurnStore(turnRepo)
 	gatherer := engine.NewGroupGatherer(groupRunRepo, workingArea, groupResolution, bus)
 	groupExecutor.SetGatherer(gatherer)
 	groupPruner := engine.NewGroupResourcePruner(
@@ -1609,6 +1622,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		dismissalRepo:         dismissalRepo,
 		turnRepo:              turnRepo,
 		conversationHandler:   conversationHandler,
+		interactiveTurns:      turnService,
 		pinLookup:             pinLookup,
 		profileChecker:        profileChecker,
 		profileResolver:       profileResolver,
