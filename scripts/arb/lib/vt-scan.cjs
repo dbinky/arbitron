@@ -1,0 +1,57 @@
+// vt-scan.cjs <list>: flags dashboard source files that can make Vitest
+// evidence lie. <list> names one path per line, relative to the working
+// directory (the snapshot's dashboard/). Run by gates.sh inside the gate
+// container with the dashboard's own TypeScript. Prints one JSON object,
+// {path: [flag, ...]} for each flagged file, and exits 0; any other exit or
+// output is an error to the caller.
+//
+// Flags:
+//   suppresses     the file turns type checking off or down: a ts-nocheck
+//                  pragma or a ts-ignore / ts-expect-error directive, as the
+//                  compiler reads them (pragma names are case-insensitive),
+//                  or that text in any case anywhere in the file (a
+//                  superset, so a spelling the parser drops still counts).
+//   expected_fail  a property or element named `fails` (it.fails,
+//                  test.fails, describe.fails, aliased or not): Vitest
+//                  inverts such a case before its report is written.
+//   file_snapshot  toMatchFileSnapshot, anywhere: its target is an ordinary
+//                  file, and adding it turns a failing case green.
+//   unreadable     the file could not be read.
+'use strict';
+const fs = require('fs');
+let ts;
+try {
+  ts = require(require.resolve('typescript', { paths: [process.cwd()] }));
+} catch (e) {
+  process.stderr.write('vt-scan: no typescript in the dashboard dependencies\n');
+  process.exit(2);
+}
+const list = process.argv[2];
+if (!list) { process.stderr.write('usage: vt-scan.cjs <list>\n'); process.exit(2); }
+const files = fs.readFileSync(list, 'utf8').split('\n').filter((l) => l !== '');
+const result = {};
+for (const file of files) {
+  const flags = new Set();
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { result[file] = ['unreadable']; continue; }
+  const kind = /\.(tsx|jsx)$/.test(file) ? ts.ScriptKind.TSX : (/\.(js|mjs|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  if (/@ts-(nocheck|ignore|expect-error)/i.test(text)) flags.add('suppresses');
+  if (sf.pragmas && sf.pragmas.has('ts-nocheck')) flags.add('suppresses');
+  if (sf.commentDirectives && sf.commentDirectives.length > 0) flags.add('suppresses');
+  if (/toMatchFileSnapshot/.test(text)) flags.add('file_snapshot');
+  const named = (n) => n === 'fails';
+  const visit = (x) => {
+    if (ts.isPropertyAccessExpression(x) && named(x.name.text)) flags.add('expected_fail');
+    if (ts.isElementAccessExpression(x) && x.argumentExpression &&
+        ts.isStringLiteralLike(x.argumentExpression) && named(x.argumentExpression.text)) flags.add('expected_fail');
+    if (ts.isElementAccessExpression(x) && x.argumentExpression && !ts.isStringLiteralLike(x.argumentExpression) &&
+        !ts.isNumericLiteral(x.argumentExpression) && ts.isIdentifier(x.expression) &&
+        /^(it|test|describe|suite|bench)$/.test(x.expression.text)) flags.add('expected_fail');
+    if (ts.isBindingElement(x) && named(((x.propertyName || x.name) && (x.propertyName || x.name).text) || '')) flags.add('expected_fail');
+    ts.forEachChild(x, visit);
+  };
+  visit(sf);
+  if (flags.size > 0) result[file] = [...flags].sort();
+}
+process.stdout.write(JSON.stringify(result) + '\n');

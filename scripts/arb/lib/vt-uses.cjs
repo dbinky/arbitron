@@ -8,15 +8,19 @@
 // A use is a call (Name(...), q.Name(...)) or a JSX element (<Name>,
 // <q.Name>, only in a .tsx file) in the parsed program, so types are never
 // uses (interfaces, type aliases, method signatures, type arguments and
-// assertions are not calls or elements). The name must be bound by a value
-// import of this file (import { Name }, import Name, import * as q; never
-// `import type` or a type-only specifier), must not be declared again in the
-// file (a local function, variable, class or parameter of the same name
-// would shadow it), and its module must not be replaced with vi.mock or
-// jest.mock (the same specifier). Reasons when false: parse_error,
-// not_imported, shadowed, mocked, no_use.
+// assertions are not calls or elements). The binding must be a value import
+// of the entry point itself: import { Name } (the imported name is Name, so
+// an alias of another export never counts) or, for q.Name, import * as q;
+// never a default import, `import type` or a type-only specifier. Its module
+// must be a relative path to a dashboard source file (not a test or fixture)
+// that itself exports Name. The binding must not be declared again in the
+// file, and its module must not be replaced by vi.mock or jest.mock (named
+// as a string or as import('...'); a mock of a path it cannot read counts as
+// a mock). Reasons when false: parse_error, not_imported, not_production,
+// not_exported, shadowed, mocked, no_use.
 'use strict';
 const fs = require('fs');
+const path = require('path');
 let ts;
 try {
   ts = require(require.resolve('typescript', { paths: [process.cwd()] }));
@@ -39,14 +43,43 @@ for (const st of sf.statements) {
   if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly) continue;
   const c = st.importClause;
   const spec = ts.isStringLiteral(st.moduleSpecifier) ? st.moduleSpecifier.text : null;
-  if (c.name && c.name.text === bound) specifier = spec;
   const nb = c.namedBindings;
-  if (nb && ts.isNamespaceImport(nb) && nb.name.text === bound) specifier = spec;
-  if (nb && ts.isNamedImports(nb)) {
-    for (const el of nb.elements) if (!el.isTypeOnly && el.name.text === bound) specifier = spec;
+  if (qual) {
+    if (nb && ts.isNamespaceImport(nb) && nb.name.text === qual) specifier = spec;
+  } else if (nb && ts.isNamedImports(nb)) {
+    for (const el of nb.elements) {
+      const imported = (el.propertyName || el.name).text;
+      if (!el.isTypeOnly && el.name.text === name && imported === name) specifier = spec;
+    }
   }
 }
 if (specifier === null) out(false, 'not_imported');
+
+// The module: a relative path to a dashboard source file that exports Name.
+const isTestish = (f) => /\.(test|spec)\.|\.fixtures\.|Fixtures\.|(^|\/)(fixtures|__snapshots__|__mocks__)\//.test(f);
+let target = null;
+if (specifier.startsWith('./') || specifier.startsWith('../')) {
+  const base = path.resolve(path.dirname(path.resolve(file)), specifier);
+  for (const c of [base, base + '.ts', base + '.tsx', path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+    if (/\.tsx?$/.test(c) && fs.existsSync(c) && fs.statSync(c).isFile()) { target = c; break; }
+  }
+}
+const srcRoot = path.resolve('src') + path.sep;
+if (target === null || !target.startsWith(srcRoot) || isTestish(path.relative(process.cwd(), target))) out(false, 'not_production');
+const tsrc = ts.createSourceFile(target, fs.readFileSync(target, 'utf8'), ts.ScriptTarget.Latest, true,
+  target.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+const exported = (st) => (ts.getCombinedModifierFlags ? ts.getCombinedModifierFlags(st) : 0) & ts.ModifierFlags.Export;
+let exportsName = false;
+for (const st of tsrc.statements) {
+  if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name && st.name.text === name && exported(st)) exportsName = true;
+  if (ts.isVariableStatement(st) && exported(st)) {
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === name) exportsName = true;
+  }
+  if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+    for (const el of st.exportClause.elements) if (!el.isTypeOnly && el.name.text === name) exportsName = true;
+  }
+}
+if (!exportsName) out(false, 'not_exported');
 
 let shadowed = false, mocked = false, used = false;
 const declares = (n) => n && ts.isIdentifier(n) && n.text === bound;
@@ -75,8 +108,13 @@ function visit(x) {
   if (ts.isEnumDeclaration(x) && declares(x.name)) shadowed = true;
   if (ts.isCallExpression(x)) {
     if (isName(x.expression)) used = true;
-    if (isMock(x.expression) && x.arguments.length > 0 && ts.isStringLiteralLike(x.arguments[0]) &&
-        x.arguments[0].text === specifier) mocked = true;
+    if (isMock(x.expression) && x.arguments.length > 0) {
+      const a = x.arguments[0];
+      if (ts.isStringLiteralLike(a)) { if (a.text === specifier) mocked = true; }
+      else if (ts.isCallExpression(a) && a.expression.kind === ts.SyntaxKind.ImportKeyword && a.arguments.length > 0 &&
+               ts.isStringLiteralLike(a.arguments[0])) { if (a.arguments[0].text === specifier) mocked = true; }
+      else mocked = true;
+    }
   }
   if (tsx && (ts.isJsxOpeningElement(x) || ts.isJsxSelfClosingElement(x)) && isName(x.tagName)) used = true;
   ts.forEachChild(x, visit);

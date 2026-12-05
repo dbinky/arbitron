@@ -343,7 +343,7 @@ vev() {
      dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
                       files:{"dashboard/src/routes/Queue.test.tsx":"fail"},
                       cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
-    jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys)' > "$T/trusted/evidence/run-0001/$h/summary.json"
+    jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys) | .dashboard_tests.flags //= {}' > "$T/trusted/evidence/run-0001/$h/summary.json"
 }
 
 # vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
@@ -814,7 +814,7 @@ vred() {
   vplan
   commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "// @ts-nocheck
 $VSRC"
-  vev
+  vev '.dashboard_tests.flags = {"dashboard/src/routes/Queue.test.tsx": ["suppresses"]}'
   red
   [ "$(j .verdict)" = not_red ]
   [ "$(j '.reasons | join(",")')" = root_suppresses_type_checking ]
@@ -843,4 +843,54 @@ S
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.touched | join(",")')" = dashboard/tools/expected.js ]
+}
+
+@test "vitest not red: an expected failure or a file snapshot anywhere in the dashboard; a failed scan" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for f in expected_fail file_snapshot unreadable; do
+    vev ".dashboard_tests.flags = {\"dashboard/src/helper.ts\": [\"$f\"]}"
+    red
+    [ "$(j .verdict)" = not_red ] || { echo "$f" >&3; false; }
+  done
+  [ "$(j '.reasons | join(",")')" = dashboard_scan_incomplete ]
+  # Another file's suppression does not touch the root.
+  vev '.dashboard_tests.flags = {"dashboard/src/graph/x.test.tsx": ["suppresses"]}'
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+@test "vitest red refuses gate evidence without scan flags" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.flags = "none"'
+  red
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"the dashboard gate must have run with test results"* ]]
+}
+
+@test "vitest kept: an expected failure at HEAD, or evidence without flags, is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const fixed = 1'
+  vgreen '.dashboard_tests.flags = {"dashboard/src/helper.ts": ["expected_fail"]}'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = expected_fail_in_dashboard ]
+  vgreen '.dashboard_tests.flags = "none"'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_gate_evidence ]
+}
+
+@test "vitest kept: the rebuilt bundle may change with the fix only when HEAD's embedded-dist gate passed" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const fixed = 1'
+  commit_file "$WORK" adapter/dashboard/dist/assets/index.js 'bundle'
+  vgreen '.gates["embedded-dist"] = {status: "pass"}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  for st in fail skipped; do
+    vgreen ".gates[\"embedded-dist\"] = {status: \"$st\"}"
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ]
+    [ "$(j '.touched | join(",")')" = adapter/dashboard/dist/assets/index.js ]
+  done
 }

@@ -572,7 +572,7 @@ WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 # dashboard test files a passing tsc checked (its --listFiles).
 DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
 printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; echo '[]' > "$TMP/dt-typed.json"
-printf '{}\n' > "$TMP/dt-uses.json"
+printf '{}\n' > "$TMP/dt-uses.json"; echo null > "$TMP/dt-flags.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -813,6 +813,30 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
+# dt_scan: every script file under HEAD's dashboard/src is read by
+# vt-scan.cjs with the dashboard's own TypeScript, on a fresh snapshot (the
+# script copied in after it is written). $TMP/dt-flags.json is {path:
+# [flag]} for the flagged files, or null when the scan failed: repro-check
+# and wiring treat null as no evidence.
+dt_scan() {
+  echo null > "$TMP/dt-flags.json"
+  tg ls-tree -r --name-only "$H" -- dashboard/src 2>/dev/null |
+    grep -E '\.(ts|tsx|js|jsx|mjs|cjs)$' | sed 's|^dashboard/||' > "$TMP/scanlist" || true
+  fresh "$H" "$SNAP"
+  deps_link "$D" || return 0
+  rm -f "$D/.arb-vt-scan.cjs" "$D/.arb-vt-scan.list"
+  cp "$HERE/vt-scan.cjs" "$D/.arb-vt-scan.cjs"; cp "$TMP/scanlist" "$D/.arb-vt-scan.list"
+  set +e
+  run_in "$SNAP" "$D" node .arb-vt-scan.cjs .arb-vt-scan.list > "$TMP/scan.out" 2> "$LOGS/vt-scan.log"
+  _src=$?
+  set -e
+  [ "$_src" -eq 0 ] && [ "$(wc -l < "$TMP/scan.out" | tr -d ' ')" = 1 ] || return 0
+  jq -c 'if type == "object" and all(.[]; type == "array" and all(.[]; type == "string"))
+         then with_entries(.key |= "dashboard/" + .) else error("bad") end' "$TMP/scan.out" > "$TMP/dt-flags.n" 2>/dev/null &&
+    mv "$TMP/dt-flags.n" "$TMP/dt-flags.json"
+  return 0
+}
+
 # dt_uses: for a slice run, each Vitest root of the approved plan is parsed
 # by vt-uses.cjs with the dashboard's own TypeScript, inside the gate
 # runner, on a fresh snapshot (the script copied in after it is written, so
@@ -991,6 +1015,7 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           fi
         done
         dt_uses
+        dt_scan
         if [ -n "$derr" ]; then set_gate dashboard fail "$derr"
         else set_gate dashboard pass "npm ci --ignore-scripts once; tsc --noEmit and vitest run, each on a fresh snapshot"; fi
       fi
@@ -1071,10 +1096,21 @@ if want scripts; then
       while IFS= read -r t; do
         fresh "$H" "$SNAP"
         printf '%s\n' "$t" > "$TMP/one"
+        # A suite that runs the dashboard's own tools (it names
+        # dashboard/node_modules) gets the dependencies npm ci installs from
+        # HEAD's lock, linked read-only into its fresh snapshot, as the
+        # dashboard gate does.
+        RO_MOUNT=""
+        if grep -q 'dashboard/node_modules' "$SNAP/$t" 2>/dev/null; then
+          if ! deps_prepare; then fails="$fails bats $t: $DEPS_ERR;"; continue; fi
+          deps_link "$SNAP/dashboard" || { fails="$fails bats $t: cannot link the dashboard dependencies;"; continue; }
+          RO_MOUNT="$TMP/deps"
+        fi
         set +e
         run_files "$TMP/one" bats >> "$LOGS/bats.log" 2>&1
         rc=$?
         set -e
+        RO_MOUNT=""
         [ "$rc" -eq 0 ] || fails="$fails bats $t: $(why "$rc" "$LOGS/bats.log");"
       done < "$TMP/bats"
       while IFS= read -r t; do
@@ -1271,8 +1307,10 @@ if want wiring; then
           if tg cat-file -e "$H:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
             werr="$werr $d:$n has a same-stem .ts/.tsx sibling (TypeScript checks only one);"; continue
           fi
-          if tg show "$H:$d/$n" 2>/dev/null | grep -qE '@ts-(nocheck|ignore|expect-error)'; then
-            werr="$werr $d:$n suppresses type checking (@ts-nocheck, @ts-ignore or @ts-expect-error);"; continue
+          _fl="$(jq -r --arg f "$d/$n" 'if type == "object" then ((.[$f] // []) | join(",")) else "@unscanned" end' "$TMP/dt-flags.json")"
+          if [ "$_fl" = "@unscanned" ]; then werr="$werr $d:$n could not be scanned (vt-scan);"; continue; fi
+          if [ -n "$_fl" ]; then
+            werr="$werr $d:$n is flagged ($_fl): a root may not suppress type checking, expect a failure or match a file snapshot;"; continue
           fi
           ur="$(jq -r --arg f "$d/$n" '.[$f] // "not_checked"' "$TMP/dt-uses.json")"
           if [ "$ur" != uses ]; then
@@ -1362,7 +1400,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
   --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" \
-  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" --slurpfile DTY "$TMP/dt-typed.json" '
+  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" --slurpfile DTY "$TMP/dt-typed.json" --slurpfile DTS "$TMP/dt-flags.json" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -1374,7 +1412,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
-      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0], typed: $DTY[0]},
+      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0], typed: $DTY[0], flags: $DTS[0]},
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

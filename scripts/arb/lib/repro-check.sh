@@ -149,7 +149,8 @@ if [ "$MODE" = red ]; then
     jq -e '(.gates.dashboard.status == "pass" or .gates.dashboard.status == "fail")
            and (.dashboard_tests | type == "object")
            and ([.dashboard_tests.tsc, .dashboard_tests.vitest] | all(. == "pass" or . == "fail" or . == "not_run"))
-           and (.dashboard_tests.files | type == "object") and (.dashboard_tests.typed | type == "array")' "$SUM" >/dev/null 2>&1 ||
+           and (.dashboard_tests.files | type == "object") and (.dashboard_tests.typed | type == "array")
+           and (.dashboard_tests.flags | type == "object")' "$SUM" >/dev/null 2>&1 ||
       refuse "the dashboard gate must have run with test results for a Vitest root test (gates.sh --only dashboard at least)"
   fi
 
@@ -184,7 +185,7 @@ if [ "$MODE" = red ]; then
   # same-stem .ts/.tsx sibling, whose content is new since base (absent at
   # base, or another blob): a mode change or an untouched file is not a
   # reproduction.
-  : > "$TMP/vsame"; : > "$TMP/vsupp"
+  : > "$TMP/vsame"
   while IFS="$(printf '\t')" read -r d n; do
     printf '%s/%s\n' "$d" "$n" >> "$TMP/vroots"
     # A failed lookup is an error, never an absent file.
@@ -192,9 +193,6 @@ if [ "$MODE" = red ]; then
     bl="$(tg ls-tree "$INIT_BASE" -- "$d/$n")" || fail "cannot read $d/$n in the base $INIT_BASE"
     hm="$(printf '%s\n' "$hl" | awk 'NF {print $1" "$3}')"
     bm="$(printf '%s\n' "$bl" | awk 'NF {print $3}')"
-    if tg show "$ARB_HEAD:$d/$n" 2>/dev/null | grep -qE '@ts-(nocheck|ignore|expect-error)'; then
-      printf '%s/%s\n' "$d" "$n" >> "$TMP/vsupp"
-    fi
     if [ "${hm%% *}" != 100644 ] || tg cat-file -e "$ARB_HEAD:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
       printf '%s\n' "$d:$n" >> "$TMP/undefined"
     elif [ -n "$bm" ] && [ "$bm" = "${hm#* }" ]; then
@@ -208,7 +206,7 @@ if [ "$MODE" = red ]; then
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --argjson vroots "$(lines_json "$TMP/vroots")" \
      --argjson undef "$(lines_json "$TMP/undefined")" \
-     --argjson vsame "$(lines_json "$TMP/vsame")" --argjson vsupp "$(lines_json "$TMP/vsupp")" \
+     --argjson vsame "$(lines_json "$TMP/vsame")" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
     $s[0] as $sum
     | ($sum.new_failures // []) as $nf
@@ -227,7 +225,11 @@ if [ "$MODE" = red ]; then
          then empty else "root_test_not_failing" end),
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
         (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
-        (if ($vsupp | length) == 0 then empty else "root_suppresses_type_checking" end),
+        (if ($vroots | any(. as $f | (($dt.flags // {})[$f] // []) | index(["suppresses"]))) then "root_suppresses_type_checking" else empty end),
+        (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
+            | (if index(["expected_fail"]) then "expected_fail_in_dashboard" else empty end),
+              (if index(["file_snapshot"]) then "file_snapshot_in_dashboard" else empty end),
+              (if index(["unreadable"]) then "dashboard_scan_incomplete" else empty end)) else empty end),
         (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
         (if ($failed | to_entries | all(.value | length > 0)) then empty else "root_test_not_failing" end)
@@ -271,7 +273,7 @@ if [ "$HAS_VT" = true ]; then
   HS="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
   if [ -f "$HS" ] && jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" '
        .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")
-       and (.dashboard_tests.cases | type == "object")' "$HS" >/dev/null 2>&1; then
+       and (.dashboard_tests.cases | type == "object") and (.dashboard_tests.flags | type == "object")' "$HS" >/dev/null 2>&1; then
     cp "$HS" "$TMP/hsum"; HEV=present
   else HEV=missing; fi
 fi
@@ -279,9 +281,17 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(line
    --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
   ($rec[0].failed_cases // {}) as $fc
   | ($hs[0].dashboard_tests.cases // {}) as $hc
+  # The generated bundle may change with the fix when the HEAD
+  # embedded-dist gate proved it is exactly a fresh build of it.
+  | (if $hev == "present" and $hs[0].gates["embedded-dist"].status == "pass"
+     then [$t[] | select(startswith("adapter/dashboard/dist/") | not)] else $t end) as $t
+  | (($hs[0].dashboard_tests.flags // {}) | [.[][]] | unique) as $hf
   | [ $fc | to_entries[] | .key as $f | .value[] | select((($hc[$f] // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
-      (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end) ] as $reasons
+      (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end),
+      (if $hev == "present" and ($hf | index(["expected_fail"])) then "expected_fail_in_dashboard" else empty end),
+      (if $hev == "present" and ($hf | index(["file_snapshot"])) then "file_snapshot_in_dashboard" else empty end),
+      (if $hev == "present" and ($hf | index(["unreadable"])) then "dashboard_scan_incomplete" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
      red_sha: $r, head_sha: $h, touched: $t, cases_not_passing: $np, reasons: $reasons}'

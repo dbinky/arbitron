@@ -1496,6 +1496,8 @@ vroot() {
     *) printf '%s\n' "import { QueueView } from './QueueView'" "import * as api from './api'" "$1" ;;
   esac > "$WORK/dashboard/src/q.test.tsx"
   printf 'export const a = 3\n' > "$WORK/dashboard/src/a.ts"
+  printf 'export function QueueView() { return null }\n' > "$WORK/dashboard/src/QueueView.tsx"
+  printf 'export function fetchQueue() { return 1 }\n' > "$WORK/dashboard/src/api.ts"
   change
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
 }
@@ -1707,23 +1709,23 @@ it('x', () => { expect(1).toBe(1) })"
 }
 
 @test "wiring: a root that suppresses type checking fails, even when it renders the entry point" {
-  for s in "// @ts-nocheck" "// @ts-ignore" "// @ts-expect-error"; do
+  for s in "// @ts-nocheck" "// @ts-ignore" "// @ts-expect-error" "// @TS-NOCHECK" "/* @Ts-Ignore */"; do
     vroot "$s
 import { QueueView } from './QueueView'
 it('x', () => { render(<QueueView />) })"
     VITEST_REPORT="$T/vr.json" gates
     [ "$(gs wiring)" = fail ] || { echo "$s" >&3; false; }
-    [[ "$(gd wiring)" == *"suppresses type checking"* ]]
+    [[ "$(gd wiring)" == *"flagged (suppresses)"* ]]
   done
 }
 
 @test "wiring: a parser that fails or prints anything else is an error, never a use" {
   vroot "it('x', () => { render(<QueueView />) })"
-  stub node 'echo "{\"uses\": true, \"reason\": \"uses\"}"; echo'
+  stub node "case \"\$*\" in *vt-scan*) exec '$NODE_BIN' \"\$@\" ;; esac; "'echo "{\"uses\": true, \"reason\": \"uses\"}"; echo'
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
   [[ "$(gd wiring)" == *"(error:"* ]]
-  stub node 'echo "{\"uses\": false, \"reason\": \"uses\"}"'
+  stub node "case \"\$*\" in *vt-scan*) exec '$NODE_BIN' \"\$@\" ;; esac; "'echo "{\"uses\": false, \"reason\": \"uses\"}"'
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
   stub node 'echo "{\"uses\": true, \"reason\": \"uses\"}"; exit 3'
@@ -1737,4 +1739,48 @@ it('x', () => { render(<QueueView />) })"
   change
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
+}
+
+@test "scripts: a suite that uses dashboard/node_modules runs with HEAD's dependencies linked into its fresh snapshot" {
+  mkdir -p "$WORK/tests/arb"
+  printf '# needs dashboard/node_modules\n@test "x" { true; }\n' > "$WORK/tests/arb/tsdep.bats"
+  printf '@test "y" { true; }\n' > "$WORK/tests/arb/plain.bats"; change
+  stub bats 'case "$*" in *tsdep.bats*) [ -e dashboard/node_modules/typescript ] || exit 7 ;; esac; exit 0'
+  gates . --only scripts
+  [ "$(gs scripts)" = pass ]
+  [ "$(calls npm | grep -c '^ci ')" = 1 ]
+}
+
+@test "scripts: a dependency suite whose dependencies cannot be installed fails the gate" {
+  mkdir -p "$WORK/tests/arb"
+  printf '# needs dashboard/node_modules\n@test "x" { true; }\n' > "$WORK/tests/arb/tsdep.bats"; change
+  NPM_RC=1 gates . --only scripts
+  [ "$(gs scripts)" = fail ]
+}
+
+@test "wiring: a root that expects a failure or matches a file snapshot fails" {
+  vroot "import { QueueView } from './QueueView'
+it.fails('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"flagged (expected_fail)"* ]]
+}
+
+@test "wiring: when the scan fails, a root is unscanned, never wired" {
+  vroot "import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView />) })"
+  stub node "case \"\$*\" in *vt-scan*) exit 1 ;; esac; exec '$NODE_BIN' \"\$@\""
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"could not be scanned"* ]]
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = null ]
+}
+
+@test "dashboard: the summary carries the scan flags of every dashboard source file" {
+  vroot "import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView />) })"
+  printf 'export const t = it.fails\n' > "$WORK/dashboard/src/helper.ts"
+  printf '// @TS-NOCHECK\nexport const u = 1\n' > "$WORK/dashboard/src/u.ts"; change
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/helper.ts":["expected_fail"],"dashboard/src/u.ts":["suppresses"]}' ]
 }

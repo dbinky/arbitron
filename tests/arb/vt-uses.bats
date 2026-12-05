@@ -11,10 +11,24 @@ setup() {
 }
 teardown() { rm -rf "$T"; }
 
+# A dashboard of its own: production modules the roots import, and the
+# repository's dependencies.
+mkdash() {
+  mkdir -p "$T/d/src/views" "$T/d/src/fixtures"
+  ln -s "$DASH/node_modules" "$T/d/node_modules"
+  printf 'export function QueueView() { return null }\n' > "$T/d/src/QueueView.tsx"
+  printf 'export async function fetchQueue(n?: number) { return n }\nexport const other = 1\n' > "$T/d/src/api.ts"
+  printf 'export function fetchQueue() { return 2 }\n' > "$T/d/src/other.ts"
+  printf 'export { QueueView } from "../QueueView"\n' > "$T/d/src/views/index.ts"
+  printf 'export function QueueView() { return 1 }\n' > "$T/d/src/fixtures/fake.tsx"
+  printf 'export type QueueView = { a: 1 }\n' > "$T/d/src/typesOnly.ts"
+}
+
 # u <file name> <source> <Name> [qual]: prints "uses reason".
 u() {
-  printf '%s\n' "$2" > "$T/$1"
-  (cd "$DASH" && node "$SCRIPT" "$T/$1" "$3" ${4:+"$4"}) | jq -r '"\(.uses) \(.reason)"'
+  [ -d "$T/d" ] || mkdash
+  printf '%s\n' "$2" > "$T/d/src/$1"
+  (cd "$T/d" && node "$SCRIPT" "src/$1" "$3" ${4:+"$4"}) | jq -r '"\(.uses) \(.reason)"'
 }
 
 @test "a rendered or called import is a use" {
@@ -22,8 +36,6 @@ u() {
 it('x', () => { render(<QueueView tasks={[]} />) })" QueueView)" = "true uses" ]
   [ "$(u q.test.ts "import { fetchQueue } from './api'
 it('x', async () => { await fetchQueue(1) })" fetchQueue)" = "true uses" ]
-  [ "$(u q.test.tsx "import QueueView from './QueueView'
-it('x', () => { render(<QueueView/>) })" QueueView)" = "true uses" ]
 }
 
 @test "a qualified entry point needs its namespace import and qualifier" {
@@ -92,4 +104,36 @@ it('x', () => { render(<QueueView />) " QueueView)" = "false parse_error" ]
   run sh -c "cd '$T' && node '$SCRIPT' '$T/q.test.ts' QueueView"
   [ "$status" -eq 2 ]
   [ -z "$output" ] || [[ "$output" == *"no typescript"* ]]
+}
+
+@test "an alias of another export never binds the entry point; a default import never does" {
+  [ "$(u q.test.ts "import { other as fetchQueue } from './api'
+it('x', () => { fetchQueue() })" fetchQueue)" = "false not_imported" ]
+  [ "$(u q.test.tsx "import QueueView from './QueueView'
+it('x', () => { render(<QueueView/>) })" QueueView)" = "false not_imported" ]
+}
+
+@test "the module must be a production source file that exports the name" {
+  [ "$(u q.test.tsx "import { QueueView } from './fixtures/fake'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false not_production" ]
+  [ "$(u q.test.tsx "import { QueueView } from 'some-package'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false not_production" ]
+  [ "$(u q.test.tsx "import { QueueView } from './missing'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false not_production" ]
+  [ "$(u q.test.tsx "import { QueueView } from './api'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false not_exported" ]
+  [ "$(u q.test.tsx "import { QueueView } from './typesOnly'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false not_exported" ]
+  [ "$(u q.test.tsx "import { QueueView } from './views'
+it('x', () => { render(<QueueView />) })" QueueView)" = "true uses" ]
+}
+
+@test "vi.mock(import(...)) of the entry module, or a mock of a path it cannot read, is a mock" {
+  [ "$(u q.test.tsx "import { QueueView } from './QueueView'
+vi.mock(import('./QueueView'), () => ({ QueueView: () => null }))
+it('x', () => { render(<QueueView />) })" QueueView)" = "false mocked" ]
+  [ "$(u q.test.tsx "import { QueueView } from './QueueView'
+const p = './QueueView'
+vi.mock(p)
+it('x', () => { render(<QueueView />) })" QueueView)" = "false mocked" ]
 }
