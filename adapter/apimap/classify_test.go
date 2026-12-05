@@ -40,7 +40,7 @@ var legacyMapperTable = []struct {
 	{"instance.ErrCannotCancel", instance.ErrCannotCancel, 409, "CONFLICT"},
 	{"instance.ErrCannotRetry", instance.ErrCannotRetry, 409, "CONFLICT"},
 	{"instance.ErrCannotRerun", instance.ErrCannotRerun, 409, "CONFLICT"},
-	{"instance.ErrNotInteractiveWait", instance.ErrNotInteractiveWait, 409, "CONFLICT"},
+	{"instance.ErrNotInteractiveWait", instance.ErrNotInteractiveWait, 409, "NOT_INTERACTIVE_WAIT"},
 	{"instance.ErrInteractiveTurnInProgress", instance.ErrInteractiveTurnInProgress, 409, "CONFLICT"},
 	{"instance.ErrUnauthenticated", instance.ErrUnauthenticated, 401, "UNAUTHENTICATED"},
 	{"instance.ErrInvalidRole", instance.ErrInvalidRole, 400, "INVALID_ROLE"},
@@ -102,6 +102,7 @@ func TestClassify_MatchesLegacyMapperTable(t *testing.T) {
 // determines which classification wins when multiple sentinels are present.
 func TestClassify_TablePrecedence(t *testing.T) {
 	ordered := []error{
+		instance.ErrInteractiveTurnInProgress, instance.ErrNotInteractiveWait,
 		identity.ErrUnauthenticated,
 		identity.ErrForbidden, workflow.ErrUnauthorized, schedule.ErrForbidden, schedule.ErrNotAuthorizedWorkflow,
 		identity.ErrNotFound, instance.ErrNotFound, workflow.ErrNotFound, workflow.ErrInvalidName,
@@ -114,7 +115,6 @@ func TestClassify_TablePrecedence(t *testing.T) {
 		instance.ErrBootstrapAdminProtected, instance.ErrLastAdmin,
 		instance.ErrNotRunning, instance.ErrNotPaused, instance.ErrNotFailed, instance.ErrNotQueued,
 		instance.ErrNotWaiting, instance.ErrCannotCancel, instance.ErrCannotRetry, instance.ErrCannotRerun,
-		instance.ErrNotInteractiveWait, instance.ErrInteractiveTurnInProgress,
 		workflow.ErrSharedReadOnly, workflow.ErrAlreadyExists, workflow.ErrHasRunningInstances,
 		engine.ErrNotResolutionSession, layout.ErrRevisionConflict, layout.ErrRetryConflict,
 		layout.ErrLegacyRevision, schedule.ErrExists, schedule.ErrCreatorUnresolved,
