@@ -6,7 +6,7 @@ entry_point: initDomain
 depends_on: [HOLD-S1-queue]
 scope_paths: [domain/engine/, domain/queue/admission_barrier.go, domain/queue/admission_barrier_test.go, adapter/sqlite/instance_activity.go, adapter/sqlite/instance_activity_test.go, adapter/sqlite/instance_repo.go, adapter/sqlite/instance_repo_stamp_test.go, adapter/http/, cmd/arbitron/, docs/slices/HOLD-S2-engine.md]
 produces: [ErrMaintenanceHold, SetMaintenanceHold, WalkerInfo, Walkers, ActiveTurns, AdmissionBarrier, ActivityClock, LatestInstanceUpdate, HoldReport, HoldReporter, NewHoldReporter, GetHold]
-consumes: [initDomain, Engine, Retry, HandleMessage, Manager, Hold, FlagFileHold, NewFlagFileHold, InstanceRepo, SystemHandler, RouterDeps, requireAdmin]
+consumes: [initDomain, Engine, Retry, HandleMessage, Manager, Hold, FlagFileHold, NewFlagFileHold, InstanceRepo, SystemHandler, RouterDeps, requireAdmin, FromContext, ErrUnauthenticated, ErrForbidden]
 ---
 
 # HOLD-S2-engine
@@ -92,7 +92,11 @@ it does today).
   it is.
 - **Report.** `type HoldReport struct { Held, Configured bool; Walkers []WalkerInfo; Turns []uuid.UUID; LastInstanceUpdate time.Time; QuietSeconds int64; Quiet bool }`;
   `NewHoldReporter(hold queue.Hold, barrier func(), walkers func() []WalkerInfo, turns func() []uuid.UUID, clock ActivityClock, now func() time.Time) *HoldReporter`;
-  `Report(ctx) (HoldReport, error)`. Order: read the hold; if held, call the
+  `Report(ctx) (HoldReport, error)`. Authorization comes first, in the
+  service (AGENTS.md: authorization is a service-layer boundary): no
+  identity in `ctx` returns `identity.ErrUnauthenticated`, a non-admin
+  returns `identity.ErrForbidden`, and in both cases nothing else is called
+  (not the hold, barrier, clock or samplers). Then, in order: read the hold; if held, call the
   barrier; capture `now`; sample walkers, then turns; then read the clock.
   Quiet is computed against the captured `now`, so a report that stalls
   between its samples can only under-state quiet. A nil hold gives
@@ -193,9 +197,9 @@ it does today).
 ## Task 5: The report and its endpoints
 
 - [ ] Add `TestHoldReporter` in `domain/engine/hold_report_test.go`, table-driven. See it fail.
-- [ ] Rows: nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
+- [ ] Rows: no identity (`ErrUnauthenticated`) and a non-admin identity (`ErrForbidden`), each with every collaborator a fake that fails the test if called; nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
 - [ ] Rows: the order of calls is hold, barrier (only when held), now, walkers, turns, clock; a fake clock advanced 11 s between the walker sample and the clock read still gives `quiet: false` for a recent update; concurrent reports are race-free under `-race`.
-- [ ] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403; a report error 500.
+- [ ] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403 (from `requireAdmin`); a reporter returning `identity.ErrUnauthenticated` 401 and `identity.ErrForbidden` 403 (mapped with `errors.Is`, so the service check holds even if the route check is removed); any other report error 500.
 - [ ] Add tests that a retry refused for the hold answers 503 `MAINTENANCE_HOLD`, and that an `interactive.send` over the real WebSocket handler gets the `interactive.error` frame with that code, keeping `sourceInstanceId` on a subtree stream.
 - [ ] Implement the reporter, `GetHold`, the route, the `RouterDeps` field and both refusals; make them pass.
 - [ ] Run `go test -race ./domain/engine/ -run HoldReporter` and `go test ./adapter/http/`.
