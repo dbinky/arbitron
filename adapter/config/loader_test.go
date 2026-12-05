@@ -456,6 +456,19 @@ func TestLoad_QueueHoldFlagPath(t *testing.T) {
 		require.NotNil(t, cfg)
 		assert.Empty(t, cfg.Queue.HoldFlagPath)
 	})
+
+	t.Run("an explicit empty YAML value leaves the path empty", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		t.Setenv("ARBITRON_QUEUE_HOLDFLAGPATH", "")
+		require.NoError(t, os.Unsetenv("ARBITRON_QUEUE_HOLDFLAGPATH"))
+		require.NoError(t, os.WriteFile(configPath, []byte("queue:\n  holdflagpath: \"\"\n"), 0644))
+
+		cfg, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Empty(t, cfg.Queue.HoldFlagPath, "an empty path keeps the hold disabled")
+	})
 }
 
 func TestLoadClaudeCLIDefaults(t *testing.T) {

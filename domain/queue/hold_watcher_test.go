@@ -342,3 +342,104 @@ func TestHoldWatcher_CloseAndCancel(t *testing.T) {
 		h.w.Close()
 	})
 }
+
+func TestHoldWatcher_EvaluationErrorKeepsPendingObservations(t *testing.T) {
+	h := newWatcherHarness(t)
+
+	// A successful clear baseline disarms the start retry request.
+	h.w.tick(h.ctx)
+	require.Equal(t, 1, h.queue.calls())
+	require.False(t, h.retryRequested())
+
+	id, owner := uuid.New(), uuid.New()
+	h.seedQueued(t, id, owner)
+	h.hold.set(true)
+	started, err := h.m.Enqueue(h.ctx, id, owner)
+	require.NoError(t, err)
+	require.False(t, started)
+	require.True(t, h.alphaPending())
+
+	h.hold.set(false)
+	h.queue.nextEligibleErrAt[2] = errors.New("queue lookup failed")
+	h.w.tick(h.ctx)
+	assert.Equal(t, 2, h.queue.calls())
+	assert.Zero(t, h.queue.startedCount())
+	assert.True(t, h.alphaPending(), "a failed evaluation must acknowledge no held observation")
+
+	// The still-pending observation drives the next clear tick even though no
+	// explicit retry request was left behind by the failure.
+	h.w.tick(h.ctx)
+	assert.Equal(t, 4, h.queue.calls())
+	assert.Equal(t, 1, h.queue.startedCount())
+	assert.False(t, h.retryRequested())
+	assert.False(t, h.alphaPending())
+}
+
+func TestHoldWatcher_TickerDrivesSamples(t *testing.T) {
+	h := newWatcherHarness(t)
+	ticks := make(chan time.Time, 4)
+	var mu sync.Mutex
+	tickerCalls := 0
+	h.w.newTicker = func(time.Duration) (<-chan time.Time, func()) {
+		mu.Lock()
+		tickerCalls++
+		mu.Unlock()
+		return ticks, func() {}
+	}
+
+	h.w.Start(h.ctx)
+	require.Eventually(t, func() bool { return h.queue.calls() == 1 }, time.Second, 5*time.Millisecond,
+		"the first clear sample is taken immediately on Start")
+
+	h.w.Start(h.ctx)
+	mu.Lock()
+	gotTickers := tickerCalls
+	mu.Unlock()
+	assert.Equal(t, 1, gotTickers, "a second Start must not install another ticker")
+
+	// The initial clear sample also asks the manager to evaluate, which reads the
+	// same hold once more. Count from that settled baseline for the next tick.
+	baseCalls := h.hold.callCount()
+	h.hold.set(true)
+	ticks <- time.Now()
+	require.Eventually(t, func() bool { return h.hold.callCount() > baseCalls }, time.Second, 5*time.Millisecond,
+		"a tick takes another hold sample")
+	assert.Equal(t, 1, h.queue.calls(), "a held sample evaluates nothing")
+
+	h.hold.set(false)
+	ticks <- time.Now()
+	require.Eventually(t, func() bool { return h.queue.calls() == 2 }, time.Second, 5*time.Millisecond,
+		"a clear sample after a held one evaluates the queue")
+
+	h.w.Close()
+	select {
+	case <-h.w.done:
+	case <-time.After(time.Second):
+		t.Fatal("watcher did not stop after Close")
+	}
+	h.w.Close()
+}
+
+func TestHoldWatcher_CloseBeforeStart(t *testing.T) {
+	h := newWatcherHarness(t)
+
+	closed := make(chan struct{})
+	go func() {
+		h.w.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close before Start did not return")
+	}
+
+	// Starting after an early Close must terminate rather than leave a loop
+	// waiting for a ticker nobody will stop.
+	h.w.Start(h.ctx)
+	select {
+	case <-h.w.done:
+	case <-time.After(time.Second):
+		t.Fatal("watcher started after Close did not stop")
+	}
+}

@@ -165,6 +165,38 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 		requireMaintenanceHoldCompleted(t, second, id)
 	})
 
+	t.Run("stat-error path fails closed then recovers", func(t *testing.T) {
+		root := t.TempDir()
+		workspaceDir := filepath.Join(root, "workspaces")
+		require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
+		// A path whose parent is a regular file makes Lstat fail with ENOTDIR,
+		// which the adapter must treat as held rather than clear.
+		parent := filepath.Join(root, "not-a-directory")
+		require.NoError(t, os.WriteFile(parent, []byte("not a dir\n"), 0o600))
+		flagPath := filepath.Join(parent, "maintenance-hold")
+		writeMaintenanceHoldWorkflow(t, workspaceDir)
+		configPath := maintenanceHoldConfig(t, root, workspaceDir, flagPath)
+
+		ds, err := initDomain(ctx, configPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { ds.Close(context.Background()) })
+		ds.disableAutomaticDiscovery()
+		require.NoError(t, ds.Start(ctx))
+
+		id, started, err := ds.eng.Trigger(adminCtxForLocalUser(t, ds), "hold-wf", map[string]any{}, "normal")
+		require.NoError(t, err)
+		require.False(t, started)
+		require.Equal(t, instance.StateQueued, maintenanceHoldRow(t, ds, id).State)
+		require.Never(t, func() bool {
+			inst, err := ds.instanceRepo.Get(context.Background(), id)
+			return err == nil && inst.State != instance.StateQueued
+		}, 3*time.Second, 25*time.Millisecond, "a stat error must fail closed and hold the row")
+
+		// Removing the parent makes the flag path absent, not an error.
+		require.NoError(t, os.Remove(parent))
+		requireMaintenanceHoldCompleted(t, ds, id)
+	})
+
 	t.Run("no path completes as today", func(t *testing.T) {
 		root := t.TempDir()
 		workspaceDir := filepath.Join(root, "workspaces")

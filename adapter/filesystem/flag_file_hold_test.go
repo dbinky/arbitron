@@ -44,6 +44,21 @@ func TestFlagFileHold(t *testing.T) {
 		assert.True(t, hold.Held(ctx))
 	})
 
+	t.Run("a symlink to a regular file is held", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target")
+		require.NoError(t, os.WriteFile(target, nil, 0o600))
+		path := filepath.Join(dir, "flag")
+		require.NoError(t, os.Symlink(target, path))
+		hold := NewFlagFileHold(path)
+		assert.True(t, hold.Held(ctx))
+	})
+
+	t.Run("an empty path is clear", func(t *testing.T) {
+		hold := NewFlagFileHold("")
+		assert.False(t, hold.Held(ctx), "an absent path is not an error")
+	})
+
 	t.Run("a path whose parent is a regular file is held", func(t *testing.T) {
 		parent := filepath.Join(t.TempDir(), "parent")
 		require.NoError(t, os.WriteFile(parent, nil, 0o600))
@@ -73,6 +88,34 @@ func TestFlagFileHold(t *testing.T) {
 		assert.True(t, hold.Held(ctx))
 		assert.Equal(t, 2, strings.Count(logs.String(), "level=WARN"),
 			"a new error episode logs again after a recovery")
+	})
+
+	t.Run("a successful held observation closes an error episode", func(t *testing.T) {
+		previous := slog.Default()
+		var logs bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+
+		parent := filepath.Join(t.TempDir(), "parent")
+		require.NoError(t, os.WriteFile(parent, nil, 0o600))
+		hold := NewFlagFileHold(filepath.Join(parent, "flag"))
+
+		assert.True(t, hold.Held(ctx))
+		assert.True(t, hold.Held(ctx))
+		assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"),
+			"repeated errors in one episode log once")
+
+		// A successful held observation (not just an absent one) also closes the
+		// episode, so the next stat error logs again.
+		require.NoError(t, os.Remove(parent))
+		require.NoError(t, os.Mkdir(parent, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(parent, "flag"), nil, 0o600))
+		assert.True(t, hold.Held(ctx))
+		require.NoError(t, os.RemoveAll(parent))
+		require.NoError(t, os.WriteFile(parent, nil, 0o600))
+		assert.True(t, hold.Held(ctx))
+		assert.Equal(t, 2, strings.Count(logs.String(), "level=WARN"),
+			"a later error episode logs again after a held success")
 	})
 
 	t.Run("concurrent callers are race-free while an error episode comes and goes", func(t *testing.T) {

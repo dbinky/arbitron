@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -51,6 +52,9 @@ type holdQueueRepo struct {
 	countRunningHook        func()
 	countRunningByOwnerHook func()
 	nextEligibleHook        func()
+	countRunningCalls       int
+	countByOwnerCalls       int
+	nextEligibleCalls       int
 }
 
 func newHoldQueueRepo() *holdQueueRepo {
@@ -59,6 +63,7 @@ func newHoldQueueRepo() *holdQueueRepo {
 
 func (r *holdQueueRepo) CountRunning(context.Context) (int, error) {
 	r.mu.Lock()
+	r.countRunningCalls++
 	running, hook := r.running, r.countRunningHook
 	r.mu.Unlock()
 	if hook != nil {
@@ -69,6 +74,7 @@ func (r *holdQueueRepo) CountRunning(context.Context) (int, error) {
 
 func (r *holdQueueRepo) CountRunningByOwner(_ context.Context, ownerID uuid.UUID) (int, error) {
 	r.mu.Lock()
+	r.countByOwnerCalls++
 	running, hook := r.ownerCounts[ownerID], r.countRunningByOwnerHook
 	r.mu.Unlock()
 	if hook != nil {
@@ -79,6 +85,7 @@ func (r *holdQueueRepo) CountRunningByOwner(_ context.Context, ownerID uuid.UUID
 
 func (r *holdQueueRepo) NextEligible(context.Context, int, int) (*instance.Instance, error) {
 	r.mu.Lock()
+	r.nextEligibleCalls++
 	if r.next >= len(r.eligible) {
 		r.mu.Unlock()
 		return nil, nil
@@ -93,15 +100,34 @@ func (r *holdQueueRepo) NextEligible(context.Context, int, int) (*instance.Insta
 	return inst, nil
 }
 
+func (r *holdQueueRepo) capacityLookupCalls() (int, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.countRunningCalls, r.countByOwnerCalls
+}
+
+func (r *holdQueueRepo) eligibleLookupCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.nextEligibleCalls
+}
+
 // holdInstanceRepo keeps the persisted rows the tests use as their oracle.
 type holdInstanceRepo struct {
 	instance.InstanceRepository
-	mu   sync.Mutex
-	rows map[uuid.UUID]*instance.Instance
+	mu     sync.Mutex
+	rows   map[uuid.UUID]*instance.Instance
+	getErr error
 }
 
 func newHoldInstanceRepo() *holdInstanceRepo {
 	return &holdInstanceRepo{rows: make(map[uuid.UUID]*instance.Instance)}
+}
+
+func (r *holdInstanceRepo) failGet(err error) {
+	r.mu.Lock()
+	r.getErr = err
+	r.mu.Unlock()
 }
 
 func (r *holdInstanceRepo) Create(_ context.Context, inst *instance.Instance) error {
@@ -114,6 +140,9 @@ func (r *holdInstanceRepo) Create(_ context.Context, inst *instance.Instance) er
 func (r *holdInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
 	inst, ok := r.rows[id]
 	if !ok {
 		return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
@@ -328,4 +357,103 @@ func TestManager_Hold_RaisedDuringLookup(t *testing.T) {
 		assert.Equal(t, instance.StateQueued, storedHoldState(t, ir, id))
 		requireHoldPending(t, m)
 	})
+}
+
+func TestManager_Hold_GateSkipsDependencies(t *testing.T) {
+	ctx := context.Background()
+	id, owner := uuid.New(), uuid.New()
+	qr := newHoldQueueRepo()
+	qr.eligible = []*instance.Instance{{ID: id, OwnerID: owner, State: instance.StateQueued}}
+	ir := newHoldInstanceRepo()
+	seedHoldRow(t, ir, id, owner, instance.StateQueued)
+	starter := &holdStarter{}
+	hold := &fakeHold{held: true}
+
+	m := NewManager(qr, ir, holdTestConfig(10, 5), starter)
+	m.SetHold(hold)
+
+	started, err := m.Enqueue(ctx, id, owner)
+	require.NoError(t, err)
+	assert.False(t, started)
+	require.NoError(t, m.Evaluate(ctx))
+
+	assert.Empty(t, starter.callIDs())
+	runningCalls, ownerCalls := qr.capacityLookupCalls()
+	assert.Zero(t, runningCalls, "a held Enqueue must return before the global-cap lookup")
+	assert.Zero(t, ownerCalls, "a held Enqueue must return before the per-user-cap lookup")
+	assert.Zero(t, qr.eligibleLookupCalls(), "a held Evaluate must return before the eligible-row lookup")
+	assert.Equal(t, instance.StateQueued, storedHoldState(t, ir, id))
+	assert.Equal(t, uint64(2), m.heldSeqSnapshot(), "one held observation per gate")
+}
+
+func TestManager_Hold_CountsObservationsAndAckNeverLowers(t *testing.T) {
+	ctx := context.Background()
+	qr := newHoldQueueRepo()
+	ir := newHoldInstanceRepo()
+	starter := &holdStarter{}
+	hold := &fakeHold{held: true}
+
+	m := NewManager(qr, ir, holdTestConfig(10, 5), starter)
+	m.SetHold(hold)
+
+	require.NoError(t, m.Evaluate(ctx))
+	require.NoError(t, m.Evaluate(ctx))
+	assert.Equal(t, uint64(2), m.heldSeqSnapshot(), "every held observation is counted")
+	assert.Equal(t, uint64(0), m.ackSeqSnapshot())
+
+	m.acknowledgeHeld(1)
+	assert.Equal(t, uint64(1), m.ackSeqSnapshot())
+	m.acknowledgeHeld(0)
+	assert.Equal(t, uint64(1), m.ackSeqSnapshot(), "acknowledging an older value never lowers the watermark")
+	m.acknowledgeHeld(2)
+	assert.Equal(t, uint64(2), m.ackSeqSnapshot())
+	assert.False(t, m.heldSeqSnapshot() > m.ackSeqSnapshot(), "the drained observations are no longer pending")
+}
+
+func TestManager_SetHold_NilRestoresAdmission(t *testing.T) {
+	ctx := context.Background()
+	id, owner := uuid.New(), uuid.New()
+	qr := newHoldQueueRepo()
+	ir := newHoldInstanceRepo()
+	seedHoldRow(t, ir, id, owner, instance.StateQueued)
+	starter := &holdStarter{}
+
+	m := NewManager(qr, ir, holdTestConfig(10, 5), starter)
+	m.SetHold(&fakeHold{held: true})
+
+	started, err := m.Enqueue(ctx, id, owner)
+	require.NoError(t, err)
+	assert.False(t, started)
+	assert.Empty(t, starter.callIDs())
+
+	m.SetHold(nil)
+	started, err = m.Enqueue(ctx, id, owner)
+	require.NoError(t, err)
+	assert.True(t, started, "a nil hold restores today's admission behaviour")
+	assert.Equal(t, []uuid.UUID{id}, starter.callIDs())
+}
+
+func TestManager_Hold_EnqueueReloadFailureStartsNothing(t *testing.T) {
+	ctx := context.Background()
+	id, owner := uuid.New(), uuid.New()
+	qr := newHoldQueueRepo()
+	qr.eligible = []*instance.Instance{{ID: id, OwnerID: owner, State: instance.StateQueued}}
+	ir := newHoldInstanceRepo()
+	seedHoldRow(t, ir, id, owner, instance.StateQueued)
+	ir.failGet(errors.New("database unavailable"))
+	starter := &holdStarter{}
+	hold := &fakeHold{held: true}
+
+	m := NewManager(qr, ir, holdTestConfig(10, 5), starter)
+	m.SetHold(hold)
+
+	started, err := m.Enqueue(ctx, id, owner)
+	require.NoError(t, err, "a reload failure still preserves the committed admission")
+	assert.False(t, started)
+	assert.Empty(t, starter.callIDs(), "the fallback evaluation must not start anything while held")
+	assert.Equal(t, 0, qr.eligibleLookupCalls(), "the fallback evaluation observes the hold before looking up rows")
+	requireHoldPending(t, m)
+
+	ir.failGet(nil)
+	assert.Equal(t, instance.StateQueued, storedHoldState(t, ir, id))
 }
