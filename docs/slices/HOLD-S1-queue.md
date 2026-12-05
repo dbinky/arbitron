@@ -96,9 +96,9 @@ allowed by design. Do not change `domain/engine`.
 
 ## Task 3: The flag-file adapter
 
-- [ ] Add `TestFlagFileHold` in `adapter/filesystem/flag_file_hold_test.go`: an absent path is clear; a regular file, a directory and a dangling symlink are held; a path whose parent component is a regular file (deterministic ENOTDIR) is held; the warning is logged once for error, error, then again after a recovery (error, error, absent, error gives two warnings); concurrent `Held` calls are race-free under `-race`. See it fail.
-- [ ] Implement `FlagFileHold` and `NewFlagFileHold`; make it pass.
-- [ ] Run `go test -race ./adapter/filesystem/ -run FlagFileHold`.
+- [x] Add `TestFlagFileHold` in `adapter/filesystem/flag_file_hold_test.go`: an absent path is clear; a regular file, a directory and a dangling symlink are held; a path whose parent component is a regular file (deterministic ENOTDIR) is held; the warning is logged once for error, error, then again after a recovery (error, error, absent, error gives two warnings); concurrent `Held` calls are race-free under `-race`. See it fail.
+- [x] Implement `FlagFileHold` and `NewFlagFileHold`; make it pass.
+- [x] Run `go test -race ./adapter/filesystem/ -run FlagFileHold`.
 
 ## Task 4: The config key
 
