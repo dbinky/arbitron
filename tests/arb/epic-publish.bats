@@ -946,3 +946,13 @@ S
   [ "$(j .action)" = merge_sent ]
   [ "$(j .pr_number)" = 42 ]
 }
+
+
+@test "identity: an approval for another repository is never published" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  jq '.repo = "https://example.com/fork/r.git"' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  publish
+  [ "$status" -ne 0 ] || [ "$(j .published)" = false ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+}

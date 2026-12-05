@@ -146,8 +146,8 @@ GEN="$(jq -r '.generation | tostring' "$TMP/state.json")" || fail "cannot read s
 [ "$(jq -r '.approval // ""' "$TMP/state.json")" != "" ] || stop no_approval "generation $GEN has no approval yet"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "cannot read plans/g$GEN.json"
 jq -se 'length == 1 and (.[0] | type) == "object"' "$TMP/g.json" >/dev/null 2>&1 || fail "plans/g$GEN.json is malformed"
-COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" '
-  if .generation == $g and .epic == $e and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
+COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" --arg r "$INIT_REPO" '
+  if .generation == $g and .epic == $e and .repo == $r and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
      and (.base_sha | type) == "string" and (.base_sha | test("\\A[0-9a-f]{40}\\z"))
      and (.slices | type) == "array" and (.slices | length) > 0 then .commit else "" end' "$TMP/g.json" 2>/dev/null)" || COMMIT=""
 [ -n "$COMMIT" ] || fail "plans/g$GEN.json is malformed"

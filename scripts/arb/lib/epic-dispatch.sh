@@ -193,7 +193,16 @@ stok() {
                  and (.attempt | type == "number" and . >= 0 and . == floor and . < 1000000
                       and tostring == (floor | tostring))
                  and ((.attempt_prefix // "") | type) == "string")
+         and ((.identity // null) == null or ((.identity | type) == "object" and (.identity | keys) == ["epic_branch", "repo"]
+              and (.identity.repo | type) == "string" and (.identity.epic_branch | type) == "string"))
          and all((.attempts // {})[]; type == "number" and . >= 0 and . == floor and . < 1000000 and tostring == (floor | tostring))' >/dev/null 2>&1
+}
+# idok <state on stdin>: the epic's identity (repository and epic branch,
+# recorded by the first approval and kept across generations) is this run's,
+# or not yet recorded.
+idok() {
+  jq -e --arg r "$INIT_REPO" --arg b "$INIT_TARGET" '(.identity // null) == null or .identity == {repo: $r, epic_branch: $b}' \
+    >/dev/null 2>&1
 }
 # committed <state on stdin>: the committed generation's approval, checked
 # as --cycle does (the epic branch bound to this run's target), and the
@@ -255,6 +264,7 @@ if [ "$MODE" = route ]; then
   [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
   arb_strict_json "$ER/state.json" || fail "state.json is malformed"
   stok < "$ER/state.json" || fail "state.json is unreadable"
+  idok < "$ER/state.json" || fail "the epic belongs to another repository or epic branch"
   ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
   # The committed state is checked before any replan can change it.
   if printf '%s' "$ST" | jq -e '.approval != null' >/dev/null; then printf '%s' "$ST" | committed > /dev/null; fi
@@ -272,10 +282,10 @@ if [ "$MODE" = route ]; then
       _id="${_f##*/}"; _id="${_id%.json}"
       arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
-      # A merge sent and not yet resolved belongs to this generation: the
-      # replan waits, unconsumed, until the cycle has reconciled it (a new
-      # approval keeps only merged slices, and would lose that intent).
-      printf '%s' "$ST" | jq -e '[(.plans // {}), (.slices[])] | any(.[]; (.merging // {}) | .sent == true)' >/dev/null && continue
+      # While the generation drains (trust.sh arb_epic_draining), the replan
+      # waits unconsumed: a new approval keeps only merged slices and would
+      # cut loose work in flight or a merge intent.
+      printf '%s' "$ST" | arb_epic_draining && continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
@@ -457,6 +467,7 @@ if [ -e "$STATE" ]; then
   cp "$STATE" "$TMP/old.json" 2>/dev/null || fail "cannot read state.json"
   arb_strict_json "$TMP/old.json" || fail "state.json is malformed; it is never replaced blind"
   stok < "$TMP/old.json" || fail "state.json is unreadable; it is never replaced blind"
+  idok < "$TMP/old.json" || fail "the epic belongs to another repository or epic branch"
   GEN="$(jq -r .generation "$TMP/old.json")"
   if [ "$(jq -r '.approval // ""' "$TMP/old.json")" != "" ]; then
     # Adopted only from a committed state and approval route would accept.
@@ -547,7 +558,8 @@ sync "$GFILE" "$ER/plans" || fail "cannot make the approval durable; state.json 
 
 # --- 3. state.json, atomically: the commit point --------------------------------
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.json" '
+jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.json" \
+   --arg repo "$INIT_REPO" --arg t "$INIT_TARGET" '
   . as $old
   | ($a[0].slices | map(.id)) as $ids
   | (reduce ((($old.slices // {}) + ($old.retired // {})) | to_entries[] | .value
@@ -564,7 +576,8 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
        | from_entries),
      attempts: $hw,
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
-     consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
+     consumed: $old.consumed,
+     identity: ($old.identity // {repo: $repo, epic_branch: $t})}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
 maint
 STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
 w cp "$TMP/state.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"

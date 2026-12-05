@@ -101,7 +101,7 @@ approval() {
   printf 'plan two, no heading\n' > "$T/p2"
   H1="$(sha256sum < "$T/p1" | cut -d' ' -f1)"; H2="$(sha256sum < "$T/p2" | cut -d' ' -f1)"
   jq -nc --arg c "$PCOMMIT" --arg e "$EPIC" --arg b "$EBR" --arg h1 "$H1" --arg h2 "$H2" '
-    {generation: 1, epic: $e, commit: $c, run_id: "run-epic-0001", base_sha: "4444444444444444444444444444444444444444",
+    {generation: 1, epic: $e, commit: $c, run_id: "run-epic-0001", base_sha: "4444444444444444444444444444444444444444", repo: "https://github.com/o/r.git",
      epic_branch: $b, epic_scope: "adapter/", final_target: "main", judge_family: "gpt", check_record: "x",
      slices: [{id: "S01", file: "docs/slices/ep/S01.md", plan_sha256: $h1, depends_on: [], contract: false,
                attempt_prefix: "ep-s01-a", status: "ready"},
@@ -2268,20 +2268,21 @@ S
   [ "$(sj '.slices.S01 | [(.checks // "none"), (.checks_for // "none")] | join(" ")')" = "none none" ]
 }
 
-@test "a replan pending for the approved generation: reconciled, then stuck replan_pending, with no merge or start" {
+@test "a replan pending for the approved generation: reconciled, the approved slice held for the owner (draining), no start" {
+  MERGES=owner
   approved
   green 81 "$HEADF" arb/ep-s01-a1
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
   cyc
-  [ "$(j .action)" = stuck ]
-  [ "$(j .reason)" = replan_pending ]
+  [ "$(j .action)" = wait ]
+  [ "$(j .reason)" = replan_draining ]
   [ "$(sj '.slices.S01.status')" = approved ]
   ! grep -q '^PUT' "$T/gh.log" || false
   [ "$(sj '.consumed | length')" = 0 ]
   echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/rp1.json"
   cyc
-  [ "$(j .reason)" != replan_pending ]
+  [ "$(j .reason)" != replan_draining ]
 }
 
 
@@ -2344,17 +2345,17 @@ S
   replan_on_read "git/ref/heads/arb/ep-s01-a1"
   cyc
   [ "$(j .reason)" = replan_pending ]
+  # The unreserved intent was withdrawn: nothing holds the drain.
+  [ "$(sj '.slices.S01 | [.status, .attempt, (.launch // "none")] | map(tostring) | join(" ")')" = "pending 0 none" ]
   [ ! -e "$ARB_TRUSTED_ROOT/arb-admission.json" ] || [ "$(jq '[.. | objects | select(has("token"))] | length' "$ARB_TRUSTED_ROOT/arb-admission.json")" = 0 ]
 }
 
-@test "a replan queued during the merge checks stops the cycle before the merge call" {
+@test "a replan queued during the merge checks: the approved slice still merges (the generation drains)" {
   approved
   green 81 "$HEADF" arb/ep-s01-a1
   replan_on_read "annotations"
   cyc
-  [ "$(j .reason)" = replan_pending ]
-  ! grep -q '^PUT' "$T/gh.log" || false
-  [ "$(sj '.slices.S01.merging.sent')" != true ]
+  grep -q '^PUT' "$T/gh.log"
 }
 
 @test "maintenance raised during the replan scan before the reservation: the intent stays unreserved" {
@@ -2416,4 +2417,62 @@ S
   cyc
   ! grep -q '^PATCH' "$T/gh.log" || false
   [ "$(sj '.slices.S01.status')" = merged ] || { echo "$output" >&3; false; }
+}
+
+
+@test "a replan pending while the generation drains: wait replan_draining, nothing new starts; once settled, stuck replan_pending" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "wait replan_draining" ]
+  [ "$(sj '.slices.S01.status')" = approved ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cyc
+  [ "$(sj '.slices.S01.status')" = merged ]
+  [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_pending" ]
+}
+
+@test "a replan pending: the superseded-plans sweep is skipped, so an unreadable older PR blocks nothing" {
+  approved
+  cyc
+  jq --arg h "$HEADF" '.generation = 2 | .approval = "plans/g2.json"
+     | .slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  rm -f "$T/gh/GET_repos_o_r_pulls_70.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 2}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(sj '.slices.S01.status')" = merged ] || { echo "$output $stderr" >&3; false; }
+  ! grep -q 'pulls/70$' "$T/gh.log" || false
+}
+
+@test "an unresolved plans merge is the owner's to settle: reopening the PR settles it as not merged, then a replan can apply" {
+  MERGES=owner
+  sent_plans
+  jq '.state = "closed"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5 6; do cyc; done
+  [ "$(j .reason)" = plans_merge_unresolved ]
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  jq '.state = "open"' "$T/gh/GET_repos_o_r_pulls_70.json" > "$T/p" && mv "$T/p" "$T/gh/GET_repos_o_r_pulls_70.json"
+  for i in 1 2 3 4 5 6 7; do cyc; done
+  [ "$(sj '.plans.merging // "none"')" = none ] || { echo "$output" >&3; false; }
+  [ "$(j .reason)" = replan_pending ]
+  ! ( . "$LIB/trust.sh"; arb_epic_draining "$ER/state.json" )
+}
+
+
+@test "identity: an approval for another repository is refused by the cycle" {
+  jq '.repo = "https://github.com/fork/r.git"' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  plans_merged
+  cyc
+  [ "$status" -eq 1 ]
+  ! grep -q '^PUT\|^POST' "$T/gh.log" || false
 }

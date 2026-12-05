@@ -111,6 +111,10 @@ out() {
        jq -e 'any(.slices[]; .blocker == "owner_merge")' "$TMP/st.json" >/dev/null 2>&1; }; then
     set -- wait maintenance
   fi
+  # While a replan waits for the generation to drain, a wait says so.
+  if [ "$1" = wait ] && [ -n "${REPLAN_DRAIN:-}" ]; then
+    case "$2" in maintenance|unreachable|epic_busy) ;; *) set -- wait replan_draining ;; esac
+  fi
   if [ "$2" = maintenance ] && [ -f "$TMP/st0.json" ]; then cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"; fi
   jq -c --arg a "$1" --arg r "$2" --slurpfile st "$TMP/st.json" --slurpfile s "$TMP/start.json" '
     {action: $a, reason: $r,
@@ -162,8 +166,8 @@ jq -e '(type == "object") and (.generation | type) == "number" and (.approval | 
 GEN="$(jq -r .generation "$TMP/st.json")"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "the approval plans/g$GEN.json is missing"
 arb_strict_json "$TMP/g.json" || fail "the approval plans/g$GEN.json is malformed"
-jq -e --argjson g "$GEN" --arg e "$EPIC" --arg b "$EBR" '.generation == $g and .epic == $e and .epic_branch == $b
-       and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
+jq -e --argjson g "$GEN" --arg e "$EPIC" --arg b "$EBR" --arg r "$INIT_REPO" '.generation == $g and .epic == $e and .epic_branch == $b
+       and .repo == $r and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z")) and (.slices | type) == "array"
        and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean")' "$TMP/g.json" >/dev/null 2>&1 ||
   fail "the approval plans/g$GEN.json does not belong to this epic and branch"
 PCOMMIT="$(jq -r .commit "$TMP/g.json")"
@@ -304,7 +308,9 @@ foreign_plans() {
 # Only an explicitly open, unmerged record (<open> = open) extends the open
 # streak `waits`; a closed or missing one breaks it and extends `nonopen`,
 # and six of those in a row return 3 (unresolved: for the owner, the intent
-# kept).
+# kept). The owner settles it on GitHub: merging the PR records it merged;
+# reopening it lets six open reads settle it as not merged (the intent goes,
+# so a waiting replan can then apply).
 sent_wait() {
   if [ "$2" != open ]; then
     st "$1.merging.waits = 0 | $1.merging.nonopen = (($1.merging.nonopen // 0) + 1)"
@@ -403,6 +409,10 @@ fi
 # effort: an unreadable list is retried next cycle.
 _k=1
 [ -z "$PLANS_SENT_N" ] || _k="$GEN"
+# Not while a replan waits: nothing is closed, and an unreadable older PR
+# cannot stop the reconciliation below (the late guard covers one queued
+# during the sweep).
+! arb_replan_pending "$ER" "$GEN" "$TMP/st.json" || _k="$GEN"
 while [ "$_k" -lt "$GEN" ]; do
   if ! (cd "$TMP" && gh api "repos/$REPO/pulls?head=${REPO%%/*}:arb/$EPIC-plans-g$_k&state=open&per_page=100") > "$TMP/old.json" 2>/dev/null; then
     echo "epic-dispatch: generation $_k plans PRs unreadable; the sweep is retried next cycle" >&2
@@ -727,8 +737,6 @@ merge_pr() {
   if jq -e "$_m.sent == true" "$TMP/st.json" >/dev/null 2>&1; then out wait merge_reconcile; fi
   st --arg h "$4" --arg n "$NOW" --argjson p "$3" --arg t "$CHK_TEXT" "$_m = {at: \$n, head: \$h, pr: \$p, sent: false, text: \$t}"
   save
-  # A replan for this generation waits: the intent stays unsent (no proof).
-  if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
   [ ! -e "$MAINT" ] || out wait maintenance
   st "$_m.sent = true"
   save
@@ -910,8 +918,25 @@ fi
 if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME=""; fi
 
 # A replan for this generation waits: everything above is reconciled and
-# saved, and no new action is taken; the next run's route step applies it.
-if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
+# saved. While the generation drains (trust.sh arb_epic_draining) merges
+# still go on but nothing starts (replan_hold at the launch); once it has
+# drained the cycle stops, and the next run's route step applies the replan.
+# replan_hold: no new start while a replan waits.
+# A launch intent not yet reserved is withdrawn first (it started nothing),
+# so it never holds the drain.
+replan_hold() {
+  arb_replan_pending "$ER" "$GEN" "$TMP/st.json" || return 0
+  st --arg s "$1" --arg n "$NOW" '.slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
+                                                  | .launch = null | .blocker = null | .changed_at = $n)'
+  save
+  if arb_epic_draining "$TMP/st.json"; then out wait replan_draining; fi
+  out stuck replan_pending
+}
+REPLAN_DRAIN=""
+if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then
+  arb_epic_draining "$TMP/st.json" || out stuck replan_pending
+  REPLAN_DRAIN=1
+fi
 
 # --- 3. one mutation ------------------------------------------------------------------
 # In auto mode the dispatcher sends merges itself (owner_merge hints were
@@ -1057,8 +1082,8 @@ spawner_room() {
 # Refused for capacity: the intent is withdrawn and CAPACITY set.
 reserve_and_start() {
   # Nothing touches the shared admission record under maintenance.
-  # Not once a replan for this generation waits (its intent stays unreserved).
-  if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
+  # Not once a replan for this generation waits (the intent is withdrawn).
+  replan_hold "$1"
   [ ! -e "$MAINT" ] || out wait maintenance
   _tok="$(sf "$1" .launch.token)"
   _rc=0

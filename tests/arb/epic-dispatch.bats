@@ -1433,17 +1433,28 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   done
 }
 
-@test "route: a replan waits, unconsumed, while a sent merge is unresolved; the committed generation is answered" {
+@test "route: a replan waits, unconsumed, while the generation drains (work in flight or any merge intent)" {
   for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {pr: 81, head: "x", sent: true}}' \
-           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}'; do
+           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}' \
+           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "launching", attempt: 1}' '.slices.S01 = {status: "running", attempt: 1}' \
+           '.slices.S01 = {status: "approved", attempt: 1}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
     replan w1 '{"action": "replan", "expect": {"generation": 3}}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 0 ]
-    [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ]
+    [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ] || { echo "$f" >&3; false; }
     cmp "$T/before" "$ER/state.json"
+  done
+  # Settled work does not hold it: failed, blocked, ci_failed, needs_sync, merged.
+  for st in failed blocked ci_failed needs_sync merged pending; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c --arg st "$st" '.slices.S01 = {status: $st, attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan w1 '{"action": "replan", "expect": {"generation": 3}}'
+    route
+    [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$st" >&3; false; }
   done
 }
 
@@ -1486,4 +1497,32 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"S01"* ]]
   cmp "$T/before" "$ER/state.json"
+}
+
+@test "identity: approve records the epic's repository and branch in state.json and keeps them across generations" {
+  check; approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .identity "$ER/state.json")" = "$(jq -nc --arg b "$TARGET" '{repo: "file:///nonexistent.git", epic_branch: $b}')" ]
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More.'
+  commit g2
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .identity.repo "$ER/state.json")" = "file:///nonexistent.git" ]
+}
+
+@test "identity: an open generation of another repository or branch is neither routed nor approved" {
+  for f in '.identity = {repo: "https://example.com/fork/r.git", epic_branch: "'"$TARGET"'"}' '.identity = {repo: "file:///nonexistent.git", epic_branch: "epic/other"}'; do
+    rm -rf "$ER"; route_state 2
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    check
+    GENX=2 approve
+    [ "$status" -eq 1 ]
+    cmp "$T/before" "$ER/state.json"
+    [ ! -e "$ER/plans/g2.json" ]
+  done
 }
