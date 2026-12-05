@@ -341,8 +341,18 @@ vev() {
      gates:{build:{status:"skipped"}, "go-tests":{status:"skipped"}, dashboard:{status:"fail"}},
      new_failures:[],
      dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
-                      files:{"dashboard/src/routes/Queue.test.tsx":"fail"}}}' |
+                      files:{"dashboard/src/routes/Queue.test.tsx":"fail"},
+                      cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
     jq "${1:-.}" > "$T/trusted/evidence/run-0001/$h/summary.json"
+}
+
+# vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
+# file and its red case passed.
+vgreen() {
+  vev '.verdict = "pass" | .gates.dashboard.status = "pass" | .dashboard_tests.vitest = "pass"
+       | .dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "pass"
+       | .dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["reaches the 101st task"] = "passed"'
+  [ -z "${1:-}" ] || { local f="$T/trusted/evidence/run-0001/$(head_sha)/summary.json"; jq "$1" "$f" > "$f.n" && mv "$f.n" "$f"; }
 }
 
 vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
@@ -501,6 +511,7 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   RED="$(head_sha)"
   commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
   commit_file "$WORK" dashboard/src/graph/G.test.ts 'export {}'
+  vgreen
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.touched | join(",")')" = "dashboard/src/graph/G.test.ts" ]
@@ -513,6 +524,7 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   red
   RED="$(head_sha)"
   commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  vgreen
   kept "$(with_red)"
   [ "$(j .verdict)" = kept ]
 }
@@ -558,6 +570,7 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
     [ "$(j .verdict)" = red ]
     RED="$(head_sha)"
     commit_file "$WORK" "$f" 'export {}'
+    vgreen
     kept "$(with_red)"
     [ "$(j .verdict)" = not_kept ]
     [ "$(j '.touched | join(",")')" = "$f" ]
@@ -587,4 +600,105 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   vev '.dashboard_tests.files = {"dashboard/tests/Q.test.ts": "fail"}'
   red
   [ "$status" -eq 3 ]
+}
+
+@test "vitest red: records the failing cases of each root file" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["smoke"] = "passed"'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(j '.failed_cases | tojson')" = '{"dashboard/src/routes/Queue.test.tsx":["reaches the 101st task"]}' ]
+}
+
+@test "vitest not red: a root file with no failed case name" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases = {}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_failing ]
+}
+
+@test "vitest not red: a case name reported twice is ambiguous" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["dup"] = "duplicate"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_case_ambiguous ]
+}
+
+@test "vitest not red: a mode-only change of an existing root file" {
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  chmod +x "$WORK/dashboard/src/routes/Queue.test.tsx"
+  git -C "$WORK" commit -qam mode
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "vitest not red: a root file with a same-stem sibling" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.ts "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_defined ]
+}
+
+@test "vitest red: a fixture beside the root test may change with it" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.ts 'export const w = 1'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+vred() {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+}
+
+@test "vitest kept: a fixture changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.ts 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueWorld.fixtures.ts ]
+}
+
+@test "vitest kept: a red case that did not pass at HEAD is not kept" {
+  vred
+  vgreen '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["reaches the 101st task"] = "skipped"'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = red_case_not_passing ]
+  [ "$(j '.cases_not_passing | join(",")')" = "dashboard/src/routes/Queue.test.tsx > reaches the 101st task" ]
+}
+
+@test "vitest kept: a red case missing at HEAD (no longer collected) is not kept" {
+  vred
+  vgreen '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"] = {"smoke": "passed"}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = red_case_not_passing ]
+}
+
+@test "vitest kept: no gate evidence for HEAD is not kept" {
+  vred
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = no_gate_evidence ]
 }

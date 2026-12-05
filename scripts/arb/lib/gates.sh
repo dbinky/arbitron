@@ -564,10 +564,13 @@ selected() { [ -z "$ONLY" ] || case ",$ONLY," in *",$1,"*) return 0 ;; *) return
 want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not selected (--only)"; return 1; }
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
-# The dashboard's per-check outcomes and per-file Vitest results (decision
-# 0032), for the summary's dashboard_tests.
+# The dashboard's per-check outcomes and per-file and per-case Vitest results
+# (decision 0032), for the summary's dashboard_tests: tsc pass|fail|not_run;
+# vitest pass|fail (exit 1: tests failed, reporters finished)|error (any
+# other exit)|not_run; report present|missing|invalid; files {path: status};
+# cases {path: {fullName: status|"duplicate"}}.
 DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
-printf '{}\n' > "$TMP/dt-files.json"
+printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -821,7 +824,7 @@ no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | 
 # are {}.
 vitest_files() {
   _r="$1/.arb-vitest.json"
-  printf '{}\n' > "$TMP/dt-files.json"
+  printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"
   _sr="$(cd "$SNAP" && pwd -P)" || { DT_REPORT=missing; return 0; }
   if [ -L "$_r" ] || [ ! -f "$_r" ] ||
      [ "$(cd "$1" 2>/dev/null && pwd -P)" != "$_sr/dashboard" ]; then
@@ -850,6 +853,24 @@ vitest_files() {
       | group_by(.key) | map({key: .[0].key, value: (map(.value) | max_by(rank))})
       | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
     mv "$TMP/dt-files.new" "$TMP/dt-files.json"; DT_REPORT=present
+    # Per case: {file: {fullName: status}}; a name seen more than once in a
+    # file (or in two reports of it) is "duplicate", so it cannot stand for
+    # the case red recorded.
+    jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" \
+       --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+      [ .testResults[] | . as $r
+        | select(($r.name | type) == "string")
+        | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
+           elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
+           else null end) as $f
+        | select($f != null and ($c | index([$f])) != null)
+        | $r.assertionResults[]? | select((.fullName | type) == "string")
+        | {f: $f, n: .fullName, s: (.status | tostring)} ]
+      | group_by(.f)
+      | map({key: .[0].f, value: (group_by(.n)
+          | map({key: .[0].n, value: (if length > 1 then "duplicate" else .[0].s end)}) | from_entries)})
+      | from_entries' "$_r" > "$TMP/dt-cases.new" 2>/dev/null &&
+      mv "$TMP/dt-cases.new" "$TMP/dt-cases.json"
   else
     DT_REPORT=invalid
   fi
@@ -898,6 +919,9 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           rc=$?
           set -e
           if [ "$rc" -eq 0 ]; then _o=pass; else _o=fail; fi
+          # Vitest exits 1 when tests failed and its reporters finished; any
+          # other failure (a crash, a signal) is an error, not a test result.
+          if [ "$chk" = vitest ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then _o=error; fi
           case "$chk" in tsc) DT_TSC="$_o" ;; vitest) DT_VITEST="$_o"; vitest_files "$D" ;; esac
           if [ "$rc" -ne 0 ]; then
             case "$chk" in
@@ -1180,8 +1204,8 @@ uses_entry_js() {
       body = body " " out
     }
     END {
-      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = "<[ \t]*" q "\\." n "([^A-Za-z0-9_$]|$)" }
-      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = "<[ \t]*" n "([^A-Za-z0-9_$.]|$)" }
+      if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = "(^|[^]A-Za-z0-9_$.)])<[ \t]*" q "\\." n "([^A-Za-z0-9_$]|$)" }
+      else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = "(^|[^]A-Za-z0-9_$.)])<[ \t]*" n "([^A-Za-z0-9_$.]|$)" }
       exit (body ~ call || body ~ jsx) ? 0 : 1
     }'
 }
@@ -1213,6 +1237,9 @@ if want wiring; then
         if arb_is_vitest_root "$d" "$n"; then
           st="$(jq -r --arg f "$d/$n" '.[$f] // "absent"' "$TMP/dt-files.json")"
           if [ "$st" != pass ]; then werr="$werr $d:$n $st in the dashboard tests;"; continue; fi
+          if tg cat-file -e "$H:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
+            werr="$werr $d:$n has a same-stem .ts/.tsx sibling (TypeScript checks only one);"; continue
+          fi
           if ! uses_entry_js "$d/$n" "$EP" "$EQ"; then
             werr="$werr $d:$n does not call or render the entry point $ENTRY (outside comments, strings and imports);"
           fi
@@ -1300,7 +1327,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
   --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" \
-  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" '
+  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -1312,7 +1339,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
-      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0]},
+      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0]},
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

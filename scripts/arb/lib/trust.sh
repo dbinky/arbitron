@@ -348,11 +348,25 @@ arb_is_go_test_file() {
 }
 
 # arb_is_dash_test_file <path>: a dashboard test file (decision 0032): a
-# dashboard/src/ file named *.test.ts or *.test.tsx. The test setup and
-# helpers are not test files (see arb_is_vitest_env_file).
+# dashboard/src/ file named *.test.ts or *.test.tsx, or a test fixture there
+# (*.fixtures.ts(x), *Fixtures.ts(x), a fixtures/ or __snapshots__/
+# directory). The test setup, mocks and config are not test files (see
+# arb_is_vitest_env_file).
 arb_is_dash_test_file() {
-  case "$1" in dashboard/src/*.test.ts|dashboard/src/*.test.tsx) return 0 ;; esac
+  case "$1" in
+    dashboard/src/*.test.ts|dashboard/src/*.test.tsx) return 0 ;;
+    dashboard/src/*.fixtures.ts|dashboard/src/*.fixtures.tsx) return 0 ;;
+    dashboard/src/*Fixtures.ts|dashboard/src/*Fixtures.tsx) return 0 ;;
+    dashboard/src/*/fixtures/*|dashboard/src/*/__snapshots__/*) return 0 ;;
+  esac
   return 1
+}
+
+# arb_vitest_root_sibling <dir/name>: the same-stem file with the other
+# extension (Q.test.ts <-> Q.test.tsx). When both exist, TypeScript checks
+# only one of them, so a root with a sibling is refused.
+arb_vitest_root_sibling() {
+  case "$1" in *.tsx) printf '%s\n' "${1%x}" ;; *.ts) printf '%sx\n' "$1" ;; esac
 }
 
 # arb_is_test_file <path>: either kind.

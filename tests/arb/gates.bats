@@ -1601,3 +1601,34 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = pass ]
 }
+
+@test "dashboard tests: per-case results by full name; a name seen twice is duplicate" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [
+      {fullName: "q bug", status: "failed"}, {fullName: "q smoke", status: "passed"},
+      {fullName: "q twice", status: "passed"}, {fullName: "q twice", status: "passed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j '.dashboard_tests.cases | tojson')" = '{"dashboard/src/q.test.tsx":{"q bug":"failed","q smoke":"passed","q twice":"duplicate"}}' ]
+}
+
+@test "dashboard tests: a Vitest run that did not exit 0 or 1 is an error, not a test failure" {
+  dash_tests; vreport "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=137 gates
+  [ "$(j .dashboard_tests.vitest)" = error ]
+  [ "$(gs dashboard)" = fail ]
+}
+
+@test "wiring: a TypeScript type argument is not a render" {
+  vroot "it('x', () => { expectTypeOf<QueueView>().toBeObject(); const a: Array<QueueView> = [] })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: a Vitest root with a same-stem sibling fails" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  printf 'export {}\n' > "$WORK/dashboard/src/q.test.ts"
+  change
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"same-stem"* ]]
+}

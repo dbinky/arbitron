@@ -48,7 +48,11 @@
 #   non_test_files, reasons}. reasons: no_change, non_test_change,
 #   build_not_passing, go_tests_not_failing, tsc_not_passing,
 #   dashboard_not_failing, root_test_not_failing, root_test_not_defined,
-#   root_test_not_changed.
+#   root_test_not_changed, root_case_ambiguous. For Vitest roots, failed_cases
+#   lists each root file's failed cases by full name (at least one per file;
+#   a name reported twice is ambiguous), recorded with the verdict. A Vitest
+#   root must be a regular file with no same-stem .ts/.tsx sibling, and its
+#   content new since base (a mode change is not a change).
 #
 # KEPT judges HEAD against the red commit the node at --red-key names
 # (red_sha), which counts only through its red record. HEAD is kept when it
@@ -58,9 +62,13 @@
 # helper or fixture it relies on. With a Vitest root, the files that shape how
 # a dashboard test runs (arb_is_vitest_env_file: Vite and Vitest config, test
 # setup, mocks, fixtures, the dashboard package manifest and lock) are frozen
-# the same way and reported in touched.
+# the same way and reported in touched. With a Vitest root, kept also needs
+# this run's gate evidence for HEAD (the full gates run first) and every case
+# red recorded in failed_cases "passed" there; a case missing (no longer
+# collected) or not passed is listed in cases_not_passing.
 # stdout: {verdict: kept|not_kept, red_sha, head_sha, touched, reasons}.
-#   reasons: not_descended, test_changed.
+#   cases_not_passing. reasons: not_descended, test_changed,
+#   no_gate_evidence, red_case_not_passing.
 #
 # Exit 2: bad input (nothing printed). Exit 3: refused, nothing judged (no
 # evidence, record or approved plan, a dirty work tree, a moved base).
@@ -172,10 +180,20 @@ if [ "$MODE" = red ]; then
       [ -n "$found" ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
     done < "$TMP/roots.go"
   fi
-  # Each Vitest root test is a test file that must exist at HEAD.
+  # Each Vitest root test is a regular file at HEAD (mode 100644), with no
+  # same-stem .ts/.tsx sibling, whose content is new since base (absent at
+  # base, or another blob): a mode change or an untouched file is not a
+  # reproduction.
+  : > "$TMP/vsame"
   while IFS="$(printf '\t')" read -r d n; do
     printf '%s/%s\n' "$d" "$n" >> "$TMP/vroots"
-    [ "$(tg cat-file -t "$ARB_HEAD:$d/$n" 2>/dev/null)" = blob ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
+    hm="$(tg ls-tree "$ARB_HEAD" -- "$d/$n" 2>/dev/null | awk '{print $1" "$3}')"
+    bm="$(tg ls-tree "$INIT_BASE" -- "$d/$n" 2>/dev/null | awk '{print $3}')"
+    if [ "${hm%% *}" != 100644 ] || tg cat-file -e "$ARB_HEAD:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
+      printf '%s\n' "$d:$n" >> "$TMP/undefined"
+    elif [ -n "$bm" ] && [ "$bm" = "${hm#* }" ]; then
+      printf '%s/%s\n' "$d" "$n" >> "$TMP/vsame"
+    fi
   done < "$TMP/roots.vt"
   cat "$TMP/vroots" >> "$TMP/roots"
 
@@ -184,11 +202,14 @@ if [ "$MODE" = red ]; then
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --argjson vroots "$(lines_json "$TMP/vroots")" \
      --argjson undef "$(lines_json "$TMP/undefined")" \
+     --argjson vsame "$(lines_json "$TMP/vsame")" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
     $s[0] as $sum
     | ($sum.new_failures // []) as $nf
     | ($roots - $vroots) as $groots
     | ($sum.dashboard_tests // {}) as $dt
+    | ($vroots | map({key: ., value: (($dt.cases // {})[.] // {})}) | from_entries) as $vc
+    | ($vc | map_values([to_entries[] | select(.value == "failed") | .key])) as $failed
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
@@ -199,11 +220,13 @@ if [ "$MODE" = red ]; then
             and ($vroots | all(. as $f | ($dt.files // {})[$f] == "fail"))
          then empty else "root_test_not_failing" end),
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
-        (if ($vroots | all(. as $f | $files | index([$f]))) then empty else "root_test_not_changed" end)
+        (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
+        (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
+        (if ($failed | to_entries | all(.value | length > 0)) then empty else "root_test_not_failing" end)
       ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
        red_sha: $h, base_sha: $b, root_tests: $roots, files: $files,
-       non_test_files: $nontest, reasons: $reasons}' > "$TMP/out"
+       non_test_files: $nontest, failed_cases: $failed, reasons: ($reasons | unique)}' > "$TMP/out"
   if jq -e '.verdict == "red"' "$TMP/out" >/dev/null; then
     mkdir -p "$RDIR"
     jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" '. + {run_id: $r, plan_sha256: $p}' "$TMP/out" > "$RDIR/.$ARB_HEAD.tmp"
@@ -233,7 +256,24 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
 else
   DESC=false
 fi
-jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" '
-  [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end) ] as $reasons
+# With a Vitest root, every case red recorded failing must have passed at
+# HEAD in this run's gate evidence (the full gates run before this check).
+printf '{}\n' > "$TMP/hsum"; HEV=none
+if [ "$HAS_VT" = true ]; then
+  HS="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
+  if [ -f "$HS" ] && jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" '
+       .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")
+       and (.dashboard_tests.cases | type == "object")' "$HS" >/dev/null 2>&1; then
+    cp "$HS" "$TMP/hsum"; HEV=present
+  else HEV=missing; fi
+fi
+jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" \
+   --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
+  ($rec[0].failed_cases // {}) as $fc
+  | ($hs[0].dashboard_tests.cases // {}) as $hc
+  | [ $fc | to_entries[] | .key as $f | .value[] | select((($hc[$f] // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
+  | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
+      (if $hev == "missing" then "no_gate_evidence" else empty end),
+      (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
-     red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}'
+     red_sha: $r, head_sha: $h, touched: $t, cases_not_passing: $np, reasons: $reasons}'
