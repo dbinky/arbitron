@@ -2356,3 +2356,25 @@ S
   ! grep -q '^PUT' "$T/gh.log" || false
   [ "$(sj '.slices.S01.merging.sent')" != true ]
 }
+
+@test "maintenance raised during the replan scan before the reservation: the intent stays unreserved" {
+  plans_merged
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
+  real="$(readlink "$T/bin/jq")"; rm "$T/bin/jq"
+  cat > "$T/bin/jq" <<S
+#!/bin/sh
+case "\$*" in *expect.generation*)
+  n=\$(( \$(cat "$T/scan.n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/scan.n"
+  [ "\$n" -ne 2 ] || { mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"; } ;;
+esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/bin/jq"
+  cyc
+  [ "$(j .reason)" = maintenance ]
+  [ "$(sj '.slices.S01.launch.reserved // false')" = false ]
+  [ "$(cat "$T/scan.n")" = 2 ]
+  # Nothing reached the shared admission record.
+  ! grep -q 'slice:ep-s01-a1' "$ARB_TRUSTED_ROOT/arb-admission.json" 2>/dev/null || false
+}

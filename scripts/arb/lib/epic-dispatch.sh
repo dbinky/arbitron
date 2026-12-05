@@ -190,8 +190,10 @@ stok() {
          and (.slices | type) == "object" and (.consumed | type) == "array"
          and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"
          and all((.slices, (.retired // {}))[]; type == "object" and ((.status // "") | type) == "string"
-                 and ((.attempt // 0) | type) == "number" and ((.attempt_prefix // "") | type) == "string")
-         and all((.attempts // {})[]; type == "number")' >/dev/null 2>&1
+                 and ((.attempt // 0) | type == "number" and . >= 0 and . == floor and . < 1000000
+                      and tostring == (floor | tostring))
+                 and ((.attempt_prefix // "") | type) == "string")
+         and all((.attempts // {})[]; type == "number" and . >= 0 and . == floor and . < 1000000 and tostring == (floor | tostring))' >/dev/null 2>&1
 }
 # committed <state on stdin>: the committed generation's approval, checked
 # as --cycle does (the epic branch bound to this run's target), and the

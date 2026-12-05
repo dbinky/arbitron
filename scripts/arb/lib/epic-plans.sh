@@ -46,6 +46,9 @@
 #              files (mode 100644, as publication requires): no executable,
 #              symlink, subdirectory or other file.
 #              The directory holds at most 130 entries.
+#   history    a commit since the base that publication would refuse (trust.sh
+#              arb_plans_history: a merge, a path outside docs/slices/<epic>/,
+#              a non-100644 file, even one later fixed): rewrite the commits.
 #   size       a plan over 2 MiB (checked before anything parses it); more
 #              than 512 consumed names across the epic, or more than 2048
 #              producer lookups (each slice's consumed names times its direct
@@ -479,6 +482,18 @@ jq '.slices' "$TMP/epic.json" > "$TMP/slices.json" && jq '.viol' "$TMP/epic.json
 if [ "$(jq 'length' "$TMP/viol.json")" -gt 0 ]; then
   emit reject "$TMP/slices.json" "$TMP/viol.json"
 fi
+# Every commit since the base, by publication's rule (trust.sh
+# arb_plans_history): a commit that ever touched a path outside the epic's
+# slice directory, or added an executable plan, is rewritten before approval.
+_rc=0; _why="$(arb_plans_history tg "$INIT_BASE" "$ARB_HEAD" "$EPIC" "$TMP")" || _rc=$?
+case "$_rc" in
+  0) ;;
+  1) jq -n --arg d "$_why; rewrite the local commits since the base (never push) so that no commit does this" \
+       '[{slice: null, rule: "history", detail: $d}]' > "$TMP/viol.json" || fail "cannot build the result"
+     emit reject "$TMP/slices.json" "$TMP/viol.json" ;;
+  *) fail "cannot check the commits since the base: $_why" ;;
+esac
+
 # The critic's input (epic-dispatch.sh --critic-pack) holds every plan's text
 # and must stay within 512 KiB: built here the same way from the snapshot, so
 # plans too long together are a size reject with a correction round, never a

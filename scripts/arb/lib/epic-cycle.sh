@@ -1051,9 +1051,9 @@ spawner_room() {
 # Refused for capacity: the intent is withdrawn and CAPACITY set.
 reserve_and_start() {
   # Nothing touches the shared admission record under maintenance.
-  [ ! -e "$MAINT" ] || out wait maintenance
-  # Nor once a replan for this generation waits (its intent stays unreserved).
+  # Not once a replan for this generation waits (its intent stays unreserved).
   if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
+  [ ! -e "$MAINT" ] || out wait maintenance
   _tok="$(sf "$1" .launch.token)"
   _rc=0
   ARB_ADMISSION_LOCK_WAIT="${ARB_ADMISSION_LOCK_WAIT:-30}" sh "$HERE/arb-admission.sh" --reserve --workflow ARB-slice \

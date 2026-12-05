@@ -253,35 +253,8 @@ TIP="$(en rev-parse --verify -q 'refs/arb/epic-tip^{commit}')" || fail "cannot r
 [ "$TIP" = "$ABASE" ] || stop plans_base_moved "the epic branch moved since the plans were cut; a replan is needed"
 _rc=0; en merge-base --is-ancestor "$ABASE" "$COMMIT" 2>/dev/null || _rc=$?
 case "$_rc" in 0) ;; 1) stop plans_base_moved "the plans commit does not descend from the epic branch" ;; *) fail "git merge-base failed" ;; esac
-en rev-list --min-parents=2 "$ABASE..$COMMIT" > "$TMP/merges" || fail "cannot list the outgoing commits"
-[ ! -s "$TMP/merges" ] || stop plans_scope "a merge commit lies between the epic branch and the plans"
-en rev-list "$ABASE..$COMMIT" > "$TMP/commits" || fail "cannot list the outgoing commits"
-[ -s "$TMP/commits" ] || stop plans_scope "the plans commit adds nothing to the epic branch"
-while IFS= read -r _c; do
-  # Raw records keep both sides' modes: the ancestors may only ever be trees
-  # (or absent), the plans dir's entries only regular files (or absent).
-  en diff-tree -r -t -z --raw --no-commit-id --no-renames "$_c" > "$TMP/paths.z" ||
-    fail "cannot list the paths of commit $_c"
-  # shellcheck disable=SC2016 # a Perl program
-  _n="$(perl -e '
-    local $/ = "\0"; my $e = shift; my $bad = 0;
-    while (defined(my $h = <STDIN>)) {
-      chomp $h; my $p = <STDIN>;
-      if (!defined $p) { $bad++; last }
-      chomp $p;
-      if ($p =~ /[\x00-\x1f\x7f]/) { $bad++; next }
-      my ($om, $nm) = $h =~ /\A:([0-7]{6}) ([0-7]{6}) /;
-      if (!defined $nm) { $bad++; next }
-      my %tree = ("040000" => 1, "000000" => 1); my %file = ("100644" => 1, "000000" => 1);
-      if ($p eq "docs" || $p eq "docs/slices" || $p eq "docs/slices/$e") {
-        $bad++ unless $tree{$om} && $tree{$nm};
-      } elsif ($p =~ m{\Adocs/slices/\Q$e\E/[^/]+\z}) {
-        $bad++ unless $file{$om} && $file{$nm};
-      } else { $bad++ }
-    }
-    print $bad;' "$EPIC" < "$TMP/paths.z")" || fail "cannot check the paths of commit $_c"
-  [ "$_n" -eq 0 ] || stop plans_scope "commit $_c changes $_n path(s) a plans commit may not (outside docs/slices/$EPIC/, or of the wrong type; names not shown)"
-done < "$TMP/commits"
+_rc=0; _why="$(arb_plans_history en "$ABASE" "$COMMIT" "$EPIC" "$TMP")" || _rc=$?
+case "$_rc" in 0) ;; 1) stop plans_scope "$_why" ;; *) fail "cannot check the outgoing commits: $_why" ;; esac
 # Every outgoing object, fsck-checked strictly: diff-tree canonicalises tree
 # modes, so a non-canonical mode (outside the plans dir too) would otherwise
 # never show. Any fsck warning counts.
@@ -337,8 +310,8 @@ remote_sha() {
 }
 _rsha="$(remote_sha)"
 if [ -z "$_rsha" ]; then
-  maint
   replan_stop
+  maint
   if ! en -c push.followTags=false push --quiet --no-verify --no-follow-tags --force-with-lease="refs/heads/$BRANCH:" "$INIT_REPO" "$COMMIT:refs/heads/$BRANCH" 1>&2; then
     _rsha="$(remote_sha)"
     [ -n "$_rsha" ] || fail "the push of the plans branch was rejected"
@@ -348,8 +321,8 @@ fi
 
 _rsha="$(remote_sha)"
 [ "$_rsha" = "$COMMIT" ] || stop branch_conflict "the plans branch moved before the PR was opened"
-maint
 replan_stop
+maint
 OUT="$( (cd "$TMP" && gh pr create --repo "$REPO" --base "$EBRANCH" --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md") )" ||
   fail "gh pr create failed"
 URL="$(printf '%s\n' "$OUT" | grep -E '^https?://' | tail -n 1)"

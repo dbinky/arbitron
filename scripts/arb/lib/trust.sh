@@ -367,3 +367,45 @@ arb_replan_pending() {
   done
   return 1
 }
+
+# arb_plans_history <git function> <base> <head> <epic> <tmp dir>: the rule
+# publication applies to every commit in base..head of a plans branch, shared
+# with the plan check so a violation gets a correction round before approval.
+# No merge commit; at least one commit; each commit changes only the trees
+# docs, docs/slices, docs/slices/<epic> (trees or absent on both sides) and
+# files directly under the last (mode 100644 or absent on both sides: a
+# change made and reverted counts). Prints the reason (no path names);
+# returns 0 clean, 1 a violation, 2 git failed.
+arb_plans_history() {
+  _ph_g="$1"; _ph_b="$2"; _ph_h="$3"; _ph_e="$4"; _ph_t="$5"
+  "$_ph_g" rev-list --min-parents=2 "$_ph_b..$_ph_h" > "$_ph_t/ph-merges" 2>/dev/null || { echo "cannot list the commits"; return 2; }
+  [ ! -s "$_ph_t/ph-merges" ] || { echo "a merge commit lies between the epic branch and the plans"; return 1; }
+  "$_ph_g" rev-list "$_ph_b..$_ph_h" > "$_ph_t/ph-commits" 2>/dev/null || { echo "cannot list the commits"; return 2; }
+  [ -s "$_ph_t/ph-commits" ] || { echo "the plans commit adds nothing to the epic branch"; return 1; }
+  while IFS= read -r _ph_c; do
+    "$_ph_g" diff-tree -r -t -z --raw --no-commit-id --no-renames "$_ph_c" > "$_ph_t/ph-paths.z" 2>/dev/null ||
+      { echo "cannot list the paths of commit $_ph_c"; return 2; }
+    # shellcheck disable=SC2016 # a Perl program
+    _ph_n="$(perl -e '
+      local $/ = "\0"; my $e = shift; my $bad = 0;
+      while (defined(my $h = <STDIN>)) {
+        chomp $h; my $p = <STDIN>;
+        if (!defined $p) { $bad++; last }
+        chomp $p;
+        if ($p =~ /[\x00-\x1f\x7f]/) { $bad++; next }
+        my ($om, $nm) = $h =~ /\A:([0-7]{6}) ([0-7]{6}) /;
+        if (!defined $nm) { $bad++; next }
+        my %tree = ("040000" => 1, "000000" => 1); my %file = ("100644" => 1, "000000" => 1);
+        if ($p eq "docs" || $p eq "docs/slices" || $p eq "docs/slices/$e") {
+          $bad++ unless $tree{$om} && $tree{$nm};
+        } elsif ($p =~ m{\Adocs/slices/\Q$e\E/[^/]+\z}) {
+          $bad++ unless $file{$om} && $file{$nm};
+        } else { $bad++ }
+      }
+      print $bad;' -- "$_ph_e" < "$_ph_t/ph-paths.z")" || { echo "cannot check the paths of commit $_ph_c"; return 2; }
+    [ "$_ph_n" -eq 0 ] || {
+      echo "commit $_ph_c changes $_ph_n path(s) a plans commit may not (outside docs/slices/$_ph_e/, or not mode 100644; names not shown)"
+      return 1; }
+  done < "$_ph_t/ph-commits"
+  return 0
+}

@@ -95,6 +95,17 @@ approved() {
   [ "$status" -eq 0 ] || { echo "$stderr" >&3; false; }
 }
 
+# approved_unchecked: an approval made with the plan check's history rule
+# (trust.sh arb_plans_history) switched off, as by a check that predates it
+# or a tampered one: publication applies the same rule again, as a backstop.
+approved_unchecked() {
+  local keep="$LIB"
+  rm -rf "$T/lib-pre"; cp -r "$LIB" "$T/lib-pre"
+  sed -i 's|^_rc=0; _why="$(arb_plans_history tg |_rc=0; _why="$(: |' "$T/lib-pre/epic-plans.sh"
+  grep -q '_why="$(: ' "$T/lib-pre/epic-plans.sh"
+  LIB="$T/lib-pre"; approved; LIB="$keep"
+}
+
 publish() { export PUB_HEAD="$HEAD_SHA" PUB_BRANCH="arb/ep-plans-g${GENX:-1}"
   run_lib epic-publish.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --plans --init-key init --epic "$EPIC" "$@"; }
 
@@ -292,7 +303,7 @@ subtree_commit() {
     "$(git -C "$WORK" commit-tree "$(git -C "$WORK" rev-parse 'HEAD~1^{tree}')" -p HEAD -m "drop the subtree")"
   git -C "$WORK" reset -q --hard
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
   [[ "$output$stderr" != *AcmeSecretProj* ]]
@@ -306,7 +317,7 @@ subtree_commit() {
   rm "$WORK/docs/slices/ep"
   git -C "$WORK" checkout -q HEAD~1 -- docs/slices/ep
   commit restored
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
 }
@@ -397,7 +408,7 @@ W
   commit sneak
   rm -rf "$WORK/.github"
   commit unsneak
-  approved
+  approved_unchecked
   pr_list OPEN
   publish
   stopped plans_scope
@@ -533,7 +544,7 @@ W
   NC="$(git -C "$WORK" commit-tree "$NT" -p HEAD -m empty-subtree)"
   git -C "$WORK" update-ref refs/heads/arb/ep-kickoff "$NC"
   HEAD_SHA="$NC"
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
 }
@@ -545,7 +556,7 @@ W
   commit nested
   rm -rf "$D/sub"
   commit unnested
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
 }
@@ -555,7 +566,7 @@ W
   printf 'x
 ' > "$WORK/AcmeSecretProj/x.txt"
   commit secretpath
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
   [[ "$output$stderr" != *AcmeSecretProj* ]]
@@ -651,7 +662,7 @@ W
   mkdir -p "$WORK/adapter/runner"
   printf 'package runner\n' > "$WORK/adapter/runner/x.go"
   commit extra
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
@@ -663,7 +674,7 @@ W
   commit sneak
   rm -rf "$WORK/.github"
   commit unsneak
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
 }
@@ -677,7 +688,7 @@ W
   git -C "$WORK" merge -q --no-edit side
   git -C "$WORK" rm -q "docs/slices/ep/notes.txt"
   commit merged
-  approved
+  approved_unchecked
   publish
   stopped plans_scope
 }
@@ -873,4 +884,40 @@ W
   publish
   stopped replan_pending
   [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+}
+
+# maint_on_scan <n> <dir>: a jq wrapper in <dir> that raises the maintenance
+# flag on the n-th replan scan of a request (the filter naming
+# .expect.generation), and runs the real jq.
+maint_on_scan() {
+  local real; real="$(command -v jq)"; mkdir -p "$2"
+  cat > "$2/jq" <<S
+#!/bin/sh
+case "\$*" in *expect.generation*)
+  n=\$(( \$(cat "$T/scan.n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/scan.n"
+  [ "\$n" -ne $1 ] || { mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"; } ;;
+esac
+exec "$real" "\$@"
+S
+  chmod +x "$2/jq"
+}
+
+@test "maintenance raised during the replan scan before the push: nothing pushed" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
+  maint_on_scan 2 "$T/wrap"; PATH="$T/wrap:$PATH"
+  publish
+  [ "$status" -eq 3 ]
+  [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+}
+
+@test "maintenance raised during the replan scan before the PR call: no PR created" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
+  maint_on_scan 3 "$T/wrap"; PATH="$T/wrap:$PATH"
+  publish
+  [ "$status" -eq 3 ]
+  ! calls gh | grep -q 'pr create' || false
 }

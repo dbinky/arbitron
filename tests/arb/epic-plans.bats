@@ -366,6 +366,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 @test "path components compare byte-exactly, never numerically" {
   EPIC=1 D="$WORK/docs/slices/1"
   git -C "$WORK" rm -rq docs/slices/ep
+  commit drop-ep; BASE="$(git -C "$WORK" rev-parse HEAD)"
   mkdir -p "$WORK/docs/slices/01"
   D="$WORK/docs/slices/01"; plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit only-01
@@ -373,6 +374,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [[ "$(j '.violations[0].detail')" == *"no docs/slices/1/"* ]]
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
   mkdir -p "$WORK/docs/slices/1"
   D="$WORK/docs/slices/1"; plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit both
@@ -385,6 +387,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 @test "an epic slug with a leading hyphen is read" {
   EPIC=-ep
   git -C "$WORK" rm -rq docs/slices/ep
+  commit drop-ep; BASE="$(git -C "$WORK" rev-parse HEAD)"
   D="$WORK/docs/slices/-ep"; mkdir -p "$D"
   plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit hyphen
@@ -471,8 +474,12 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 }
 
 @test "a checkout that converts line endings still checks the committed bytes" {
+  # The attributes land on the base; the plans are committed again after it.
+  git -C "$WORK" rm -rq docs/slices/ep
   printf '*.md text eol=crlf\n' > "$WORK/.gitattributes"
-  commit attrs
+  commit attrs; BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout HEAD~1 -- docs/slices/ep
+  commit plans-again
   rm "$D/S01.md" "$D/S02.md"
   git -C "$WORK" checkout -- "$D"
   grep -q $'\r' "$D/S01.md"
@@ -1214,4 +1221,35 @@ hide() {
   commit long-plan
   ep
   [ "$(j .verdict)" = pass ]
+}
+
+
+@test "history: a commit since the base that touched a path outside the epic's directory, even reverted, is a history reject" {
+  printf 'x\n' > "$WORK/stray.md"; commit stray
+  git -C "$WORK" rm -q stray.md; commit unstray
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"rewrite the local commits"* ]]
+  [[ "$(j '.violations[0].detail')" != *"stray"* ]]
+}
+
+@test "history: an executable plan fixed by a later commit is still a history reject" {
+  chmod +x "$D/S01.md"; commit exec
+  chmod -x "$D/S01.md"; commit unexec
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+}
+
+@test "history: a merge commit since the base is a history reject" {
+  git -C "$WORK" checkout -qb side
+  printf 'y\n' >> "$D/S02.md"; commit side
+  git -C "$WORK" checkout -q -
+  printf 'z\n' >> "$D/S01.md"; commit main-side
+  git -C "$WORK" merge -q --no-edit side >/dev/null
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
 }

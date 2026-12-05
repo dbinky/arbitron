@@ -1401,3 +1401,15 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
   [ "$status" -eq 1 ]
   [ ! -e "$ER/plans/g1.json" ]
 }
+
+@test "route: fractional or negative attempt counters fail, before a replan can change state" {
+  for f in '.slices.S01 = {status: "pending", attempt: 1.5, attempt_prefix: "ep-s01-a"}' '.attempts = {"ep-s01-a": 2.5}' '.attempts = {"ep-s01-a": -1}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan f1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
