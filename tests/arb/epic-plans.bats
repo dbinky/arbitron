@@ -1266,3 +1266,27 @@ hide() {
   [ "$(viol)" = history ]
   [[ "$(j '.violations[0].detail')" == *"does not descend from the recorded base"* ]]
 }
+
+
+@test "history: plans that change nothing against the base (an edit and its revert) are a history reject" {
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  printf 'more\n' >> "$D/S01.md"; commit edit
+  git -C "$WORK" revert --no-edit HEAD >/dev/null; HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"change nothing"* ]]
+}
+
+@test "a slice already merged under another plan text keeps its plan, or the check rejects (merged_changed)" {
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER"
+  jq -n '{generation: 2, approval: null, consumed: [], slices: {S01: {status: "merged", attempt: 1, file: "docs/slices/ep/S01.md",
+          plan_sha256: "0000000000000000000000000000000000000000000000000000000000000000"}}}' > "$ER/state.json"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = merged_changed ]
+  [[ "$(j '.violations[0].detail')" == *"new slice id"* ]]
+  jq --arg h "$(sha256_of "$D/S01.md")" '.slices.S01.plan_sha256 = $h' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ep
+  [ "$(j .verdict)" = pass ]
+}

@@ -918,7 +918,7 @@ route_state() {
   fi
 }
 good_approval() {
-  jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b,
+  jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b, repo: "file:///nonexistent.git",
     commit: "1111111111111111111111111111111111111111", base_sha: "2222222222222222222222222222222222222222",
     slices: [{id: "S01", contract: false, depends_on: [], file: "docs/slices/ep/S01.md",
               plan_sha256: "3333333333333333333333333333333333333333333333333333333333333333"}]}'
@@ -1445,4 +1445,45 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
     [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ]
     cmp "$T/before" "$ER/state.json"
   done
+}
+
+
+@test "route: committed slice ids must be distinct whole ids (no whitespace), as the plan check requires" {
+  for f in '.slices[0].id = "A B" | .slices[0].depends_on = []' '.slices += [.slices[0]]' \
+           '.slices += [(.slices[0] | .id = "S02" | .depends_on = ["S0 1"])]'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: an approval for another repository fails; approve records the repository" {
+  route_state 3 "$(good_approval 3 | jq -c '.repo = "https://example.com/fork/r.git"')"
+  route
+  [ "$status" -eq 1 ]
+  rm -rf "$ER"; check; approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .repo "$ER/plans/g1.json")" = "file:///nonexistent.git" ]
+}
+
+@test "approve: a merged slice whose plan changed in the new generation fails; its entry records the plan" {
+  check
+  approve
+  [ "$(jq -r '.slices.S01 | [.file, (.plan_sha256 | length)] | map(tostring) | join(" ")' "$ER/state.json")" = "docs/slices/ep/S01.md 64" ]
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  plan S01 '[]' 'adapter/runner/' Registry 'New requirements under the same id.'
+  commit changed-merged
+  run_lib epic-plans.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --init-key init --epic "$EPIC" \
+    --epic-scope "$SCOPE" --final-target main
+  # The plan check refuses it first; approve is the backstop, reached by
+  # turning both the record and the check node's output into a pass.
+  [ "$(printf '%s' "$output" | jq -r '.violations[0].rule')" = merged_changed ]
+  CHECK="$(printf '%s' "$output" | jq -c '.verdict = "pass" | .violations = []')"
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.verdict = "pass" | .violations = []' "$R" > "$T/r" && mv "$T/r" "$R"
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"S01"* ]]
+  cmp "$T/before" "$ER/state.json"
 }

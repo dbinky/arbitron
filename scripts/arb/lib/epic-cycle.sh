@@ -416,8 +416,9 @@ while [ "$_k" -lt "$GEN" ]; do
     jq -e --arg b "arb/$EPIC-plans-g$_k" --arg e "$EBR" --arg r "$REPO" '.state == "open" and .merged_at == null
           and .head.ref == $b and .base.ref == $e and .head.repo.full_name == $r' "$TMP/old1.json" >/dev/null 2>&1 ||
       unreachable "plans PR $_old changed while being closed"
-    # A replan for this generation waits: no close is sent (step 3 stops).
-    if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then out stuck replan_pending; fi
+    # A replan for this generation waits: no close is sent, and the cycle
+    # goes on to reconcile what was sent (step 3 then stops).
+    if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then break; fi
     # Maintenance last, right before the write.
     [ ! -e "$MAINT" ] || out wait maintenance
     # Closing is idempotent: a lost answer is simply retried next cycle. Any

@@ -56,6 +56,8 @@
 #
 # stdout: {published: true, action: created|adopted, generation, commit,
 #          branch, pr_number, pr_url, pr_state: open|merged}
+#      or {published: true, action: merge_sent, generation, commit, branch,
+#          pr_number} (a plans merge sent and unresolved: the cycle settles it)
 #      or {published: false, stop: <code>, detail} (exit 0; the workflow
 #          routes it), code one of no_approval, replan_pending, epic_branch_mismatch,
 #          pin_mismatch, plan_hash_mismatch, plans_base_moved, plans_scope,
@@ -157,6 +159,14 @@ ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json
 # (checked right before the push and the PR call). An existing plans PR is
 # still adopted, so the cycle can reconcile what this generation sent before
 # it stops replan_pending.
+# A plans merge already sent and not resolved: nothing is published or
+# adopted; the cycle reconciles it by its PR number, whatever the PR is now.
+if jq -e '(.plans // {}) | (.merging // {}) | .sent == true' "$TMP/state.json" >/dev/null 2>&1; then
+  jq -nc --argjson g "$GEN" --arg c "$COMMIT" --arg br "arb/$EPIC-plans-g$GEN" \
+    --argjson n "$(jq '.plans.merging.pr | if type == "number" then . else null end' "$TMP/state.json")" \
+    '{published: true, action: "merge_sent", generation: $g, commit: $c, branch: $br, pr_number: $n}'
+  exit 0
+fi
 replan_stop() {
   if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
     stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"

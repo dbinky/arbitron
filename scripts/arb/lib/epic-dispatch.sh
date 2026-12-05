@@ -206,11 +206,13 @@ committed() {
   _ap="$ER/plans/g$_cg.json"
   [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
   arb_strict_json "$_ap" || fail "the committed approval plans/g$_cg.json is malformed"
-  jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" '
-    if .generation == $g and .epic == $e and .epic_branch == $b
+  jq -er --argjson g "$_cg" --arg e "$EPIC" --arg b "$INIT_TARGET" --arg r "$INIT_REPO" '
+    if .generation == $g and .epic == $e and .epic_branch == $b and .repo == $r
        and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
        and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
        and (.slices | type) == "array" and (.slices | length) > 0
+       and all(.slices[]; .id | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z"))
+       and ([.slices[].id] | unique | length) == (.slices | length)
        and ([.slices[].id] as $ids
             | all(.slices[]; (.depends_on | type) == "array"
                   and all(.depends_on[]; type == "string" and (. as $d | $ids | index([$d])) != null)))
@@ -477,13 +479,20 @@ fi
 # The approval's destination, before the repo or the pin is touched.
 isdir "$ER/plans" || :
 apleaf "$GEN"
+# A merged slice keeps its id only with the plan it was built against (new
+# work is a new slice id); the plan check says so first, this is the backstop.
+_chg="$(jq -r --slurpfile o "$TMP/old.json" '
+  ((($o[0].retired // {}) + ($o[0].slices // {})) | with_entries(select(.value.status == "merged"))) as $m
+  | [.slices[] | select($m[.id] != null and ($m[.id].plan_sha256 != .plan_sha256 or $m[.id].file != .file)) | .id] | join(" ")' \
+  "$TMP/rec.json")" || fail "cannot compare the merged slices' plans"
+[ -z "$_chg" ] || fail "slice(s) $_chg were merged against another plan; keep their plans or use a new slice id"
 
 # --- 1. the pin ------------------------------------------------------------------
 # Every field from a trusted input; only the slices come from the record, and
 # load_record has bound them to the check node's output.
 jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks/$INIT_RUN/$COMMIT.json" \
-   --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" --arg b "$INIT_BASE" \
-  '{generation: $g, epic: $e, commit: $c, run_id: $r, base_sha: $b, epic_branch: $t,
+   --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" --arg b "$INIT_BASE" --arg repo "$INIT_REPO" \
+  '{generation: $g, epic: $e, commit: $c, run_id: $r, base_sha: $b, epic_branch: $t, repo: $repo,
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
 
 if [ ! -d "$EREPO" ]; then
@@ -550,7 +559,7 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
        (if $merged[$s.id] then $merged[$s.id]
         else {status: (if $s.status == "halted" then "halted" elif $s.status == "blocked" then "blocked"
                        elif $s.contract then "contract" else "pending" end),
-              attempt_prefix: $s.attempt_prefix,
+              attempt_prefix: $s.attempt_prefix, file: $s.file, plan_sha256: $s.plan_sha256,
               attempt: ($hw[$s.attempt_prefix] // 0), child: null, pr: null, head: null, outcome: null, changed_at: $now} end)})
        | from_entries),
      attempts: $hw,

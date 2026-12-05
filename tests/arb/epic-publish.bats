@@ -933,3 +933,16 @@ S
   [ "$(j .published)" = true ] || { echo "$output" >&3; false; }
   [ "$(j .action)" = adopted ]
 }
+
+
+@test "a plans merge sent and unresolved: publication hands over to the cycle, whatever the PR now is" {
+  approved
+  publish
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  jq '.plans = {status: "open", pr: 42, merging: {pr: 42, head: "x", sent: true}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  pr_list CLOSED
+  publish
+  [ "$(j .published)" = true ] || { echo "$output" >&3; false; }
+  [ "$(j .action)" = merge_sent ]
+  [ "$(j .pr_number)" = 42 ]
+}

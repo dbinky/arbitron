@@ -46,7 +46,10 @@
 #              files (mode 100644, as publication requires): no executable,
 #              symlink, subdirectory or other file.
 #              The directory holds at most 130 entries.
-#   history    HEAD does not descend from the base, or a commit since it that
+#   merged_changed  a slice already merged (state.json) whose plan path or
+#              SHA-256 changed: restore it; new work takes a new slice id.
+#   history    HEAD does not descend from the base, the plans change nothing
+#              against it, or a commit since it that
 #              publication would refuse (trust.sh arb_plans_history: a merge, a
 #              path outside docs/slices/<epic>/, a non-100644 file, even one
 #              later fixed): rewrite the commits on the base.
@@ -483,6 +486,21 @@ jq '.slices' "$TMP/epic.json" > "$TMP/slices.json" && jq '.viol' "$TMP/epic.json
 if [ "$(jq 'length' "$TMP/viol.json")" -gt 0 ]; then
   emit reject "$TMP/slices.json" "$TMP/viol.json"
 fi
+# A slice already merged keeps the plan it was built against: changed
+# requirements are new work under a new slice id (the merged one is skipped).
+_st="$TR/epics/$EPIC/state.json"
+if [ -f "$_st" ] && [ ! -L "$_st" ] && arb_strict_json "$_st"; then
+  jq -c --slurpfile st "$_st" '
+    ((($st[0].retired // {}) + ($st[0].slices // {})) | if type == "object" then with_entries(select((.value | type) == "object"
+       and .value.status == "merged")) else {} end) as $m
+    | [.[] | select($m[.id] != null and ($m[.id].plan_sha256 != .plan_sha256 or $m[.id].file != .file))
+      | {slice: .id, rule: "merged_changed", detail: "slice \(.id) is already merged against another version of its plan; restore that plan, and put new work in a new slice id"}]' \
+    "$TMP/slices.json" > "$TMP/mviol.json" || fail "cannot compare the merged slices' plans"
+  [ "$(jq 'length' "$TMP/mviol.json")" -eq 0 ] || emit reject "$TMP/slices.json" "$TMP/mviol.json"
+elif [ -e "$_st" ] || [ -L "$_st" ]; then
+  fail "the epic's state.json is unreadable"
+fi
+
 # Every commit since the base, by publication's rule (trust.sh
 # arb_plans_history): a commit that ever touched a path outside the epic's
 # slice directory, or added an executable plan, is rewritten before approval.

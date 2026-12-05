@@ -2296,7 +2296,7 @@ S
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 2}}' > "$ER/requests/rp1.json"
   cyc
-  [ "$(j .reason)" = replan_pending ]
+  [ "$(j .reason)" != superseded_plans_closed ]
   ! grep -q '^PATCH' "$T/gh.log" || false
 }
 
@@ -2397,4 +2397,23 @@ S
   cyc
   [ "$(j .action)" != start ]
   [ "$(sj '.slices.S01.status')" != launching ]
+}
+
+
+@test "a replan pending with a superseded plans PR open: no close, and a lost slice merge is still reconciled" {
+  approved
+  cyc
+  jq --arg h "$HEADF" '.generation = 2 | .approval = "plans/g2.json"
+     | .slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 70, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/70" '{}'
+  pr 70 "$PCOMMIT" arb/ep-plans-g1 open
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 2}}' > "$ER/requests/rp1.json"
+  cyc
+  ! grep -q '^PATCH' "$T/gh.log" || false
+  [ "$(sj '.slices.S01.status')" = merged ] || { echo "$output" >&3; false; }
 }

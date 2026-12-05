@@ -385,6 +385,12 @@ arb_plans_history() {
     1) echo "the plans commit does not descend from the recorded base; rebuild the plan commits on it"; return 1 ;;
     *) echo "cannot compare the plans commit with the base"; return 2 ;;
   esac
+  _ph_rc=0; "$_ph_g" diff --quiet "$_ph_b" "$_ph_h" -- 2>/dev/null || _ph_rc=$?
+  case "$_ph_rc" in
+    0) echo "the plans change nothing against the base"; return 1 ;;
+    1) ;;
+    *) echo "cannot compare the plans with the base"; return 2 ;;
+  esac
   "$_ph_g" rev-list --min-parents=2 "$_ph_b..$_ph_h" > "$_ph_t/ph-merges" 2>/dev/null || { echo "cannot list the commits"; return 2; }
   [ ! -s "$_ph_t/ph-merges" ] || { echo "a merge commit lies between the epic branch and the plans"; return 1; }
   "$_ph_g" rev-list "$_ph_b..$_ph_h" > "$_ph_t/ph-commits" 2>/dev/null || { echo "cannot list the commits"; return 2; }
