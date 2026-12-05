@@ -109,7 +109,13 @@ type Command struct {
 type CompositeFunc func(ctx context.Context, rc *RunContext, args []string) error
 
 // commandSources lists the per-noun registration functions in table order.
-var commandSources = []func() []Command{workflowCommands, instanceCommands, adminCommands, cliOnlyCommands}
+// Initialize after variable declarations: the inventory command reads this
+// same table, so a variable initializer would create an initialization cycle.
+var commandSources []func() []Command
+
+func init() {
+	commandSources = []func() []Command{workflowCommands, instanceCommands, adminCommands, cliOnlyCommands}
+}
 
 // CommandTable returns every arb command: workflowCommands(),
 // instanceCommands(), adminCommands() and cliOnlyCommands(), concatenated.
