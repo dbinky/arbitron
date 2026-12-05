@@ -423,15 +423,38 @@ arb_plans_history() {
   return 0
 }
 
-# arb_epic_draining [state file]: (stdin without one) true while the generation still has work in
-# flight that a replan would cut loose: a slice launching, running or approved
-# (its PR may yet merge), or a sent merge intent for the plans or a slice (an
-# unsent one reached nothing: the intent is saved sent before the call). A replan is applied only once this is false; until then the cycle
-# reconciles and finishes merges but starts nothing (wait replan_draining).
-# Settled slices (pending, merged, failed, blocked, ci_failed, needs_sync,
-# halted, contract) do not hold it: their open PRs, if any, are left behind.
+# arb_epic_draining <state file>: 0 while the generation still has work in
+# flight that a replan would cut loose: a slice launching, running or
+# approved (its PR may yet merge), or a sent merge intent for the plans or a
+# slice (an unsent one reached nothing: the intent is saved sent before the
+# call). 1 when drained. 2 when the state cannot be read that way (a merge
+# intent that is neither null nor an object): never taken as drained. A
+# replan is applied only once this is 1; until then the cycle reconciles and
+# finishes merges but starts nothing (wait replan_draining). Settled slices
+# (pending, merged, failed, blocked, ci_failed, needs_sync) do not hold it.
 arb_epic_draining() {
-  jq -e '((.plans // {}) | .merging // {} | .sent) == true
-         or any((.slices // {})[]; ((.merging // {}) | .sent) == true or (.status | IN("launching", "running", "approved")))' \
-    ${1:+"$1"} >/dev/null 2>&1
+  jq -e 'def sent: if . == null then false elif type == "object" then .sent == true
+                   else error("a merge intent is neither null nor an object") end;
+         if type != "object" or ((.plans // {}) | type) != "object" or ((.slices // {}) | type) != "object"
+         then error("bad state") else . end
+         | ((.plans // {}) | .merging | sent)
+           or any((.slices // {})[]; (.merging | sent) or (.status | IN("launching", "running", "approved")))' \
+    "$1" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
+# arb_epic_held <state file> <admission record>: 0 when admission holds an
+# unbound reservation (run null) for a slice's launch token or its review
+# token, as after a crash between admission and the saved reserved flag. No
+# child can release it: the replan waits until the orchestrator does
+# (arb-admission.sh --release), and the launch record is kept meanwhile.
+# 1 when none (or no record). 2 when the record cannot be read: never
+# taken as none.
+arb_epic_held() {
+  [ -e "$2" ] || [ -L "$2" ] || return 1
+  [ -f "$2" ] && [ ! -L "$2" ] && arb_strict_json "$2" || return 2
+  jq -e --slurpfile st "$1" '[.reservations[] | select(.run == null) | .token] as $h
+      | any(($st[0].slices // {})[]; ((.launch // {}) | .token // null) as $t
+            | ($t | type) == "string" and any($h[]; . == $t or . == ($t + "/review")))' "$2" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }

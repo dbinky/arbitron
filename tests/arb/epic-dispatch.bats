@@ -911,10 +911,12 @@ route() { run_lib epic-dispatch.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $
 route_state() {
   mkdir -p "$ER/plans"; : > "$ER/state.lock"
   if [ -n "${2:-}" ]; then
-    jq -nc --argjson g "$1" '{generation: $g, approval: "plans/g\($g).json", slices: {}, consumed: []}' > "$ER/state.json"
+    jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, approval: "plans/g\($g).json", slices: {}, consumed: [],
+      identity: {repo: "file:///nonexistent.git", epic_branch: $b}}' > "$ER/state.json"
     printf '%s' "$2" > "$ER/plans/g$1.json"
   else
-    jq -nc --argjson g "$1" '{generation: $g, approval: null, slices: {}, consumed: []}' > "$ER/state.json"
+    jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, approval: null, slices: {}, consumed: []}
+      | if $g > 1 then .identity = {repo: "file:///nonexistent.git", epic_branch: $b} else . end' > "$ER/state.json"
   fi
 }
 good_approval() {
@@ -1537,4 +1539,65 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
     route
     [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$f" >&3; false; }
   done
+}
+
+
+@test "identity: an existing state past the first open generation must carry it; route and approve refuse one without" {
+  for st in 2 approved; do
+    rm -rf "$ER"
+    if [ "$st" = approved ]; then route_state 1 "$(good_approval 1)"; else route_state 2; fi
+    jq 'del(.identity)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$st route" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  rm -rf "$ER"; route_state 2
+  jq 'del(.identity)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  check
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+  [ ! -e "$ER/plans/g2.json" ]
+}
+
+@test "route: a malformed merge intent is an error, never a drained generation" {
+  for f in '.plans = {status: "open", merging: "sent"}' '.slices.S01 = {status: "running", attempt: 1, merging: 7}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f | .slices.S02 = {status: \"running\", attempt: 1}" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f $output" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: an unbound admission hold for a slice's launch token holds the replan until released" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1", reserved: false}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+  for tok in 'slice:ep-s01-a1' 'slice:ep-s01-a1/review'; do
+    jq -nc --arg t "$tok" '{reservations: [{token: $t, run: null}], spent: []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+    route
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ] || { echo "$tok $output" >&3; false; }
+  done
+  # Bound to a run, the hold releases itself when the run ends: it does not hold the replan.
+  jq -nc '{reservations: [{token: "slice:ep-s01-a1", run: "ffffffff-ffff-4fff-8fff-ffffffffffff"}], spent: []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+  route
+  [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ]
+}
+
+@test "route: an unreadable admission record never counts as no holds" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+  printf '{"reservations": [], "reservations": []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
 }

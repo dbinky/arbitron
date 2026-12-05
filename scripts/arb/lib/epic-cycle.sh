@@ -942,7 +942,12 @@ tok_held() {
 }
 # replan_drain_out: the result while a replan waits and nothing may start.
 replan_drain_out() {
-  if arb_epic_draining "$TMP/st.json"; then out wait replan_draining; fi
+  _rc=0; arb_epic_draining "$TMP/st.json" || _rc=$?
+  [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
+  [ "$_rc" -ne 0 ] || out wait replan_draining
+  _rc=0; arb_epic_held "$TMP/st.json" "$TR/arb-admission.json" || _rc=$?
+  [ "$_rc" -ne 2 ] || unreachable "the admission record"
+  [ "$_rc" -ne 0 ] || out stuck replan_held
   out stuck replan_pending
 }
 # replan_hold <slice>: the late check before a reservation. A launch whose
@@ -955,7 +960,8 @@ replan_hold() {
 }
 REPLAN_DRAIN=""
 if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then
-  arb_epic_draining "$TMP/st.json" || out stuck replan_pending
+  _rc=0; arb_epic_draining "$TMP/st.json" || _rc=$?
+  [ "$_rc" -eq 0 ] || replan_drain_out
   REPLAN_DRAIN=1
 fi
 

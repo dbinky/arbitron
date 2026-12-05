@@ -192,16 +192,19 @@ stok() {
          and all((.slices, (.retired // {}))[]; type == "object" and ((.status // "") | type) == "string"
                  and (.attempt | type == "number" and . >= 0 and . == floor and . < 1000000
                       and tostring == (floor | tostring))
-                 and ((.attempt_prefix // "") | type) == "string")
+                 and ((.attempt_prefix // "") | type) == "string"
+                 and ((.merging // null) | . == null or type == "object"))
+         and ((.plans // null) | . == null or (type == "object" and ((.merging // null) | . == null or type == "object")))
          and ((.identity // null) == null or ((.identity | type) == "object" and (.identity | keys) == ["epic_branch", "repo"]
               and (.identity.repo | type) == "string" and (.identity.epic_branch | type) == "string"))
          and all((.attempts // {})[]; type == "number" and . >= 0 and . == floor and . < 1000000 and tostring == (floor | tostring))' >/dev/null 2>&1
 }
 # idok <state on stdin>: the epic's identity (repository and epic branch,
-# recorded by the first approval and kept across generations) is this run's,
-# or not yet recorded.
+# recorded by the first approval and kept across generations) is this run's;
+# only the first generation, never approved, has none yet.
 idok() {
-  jq -e --arg r "$INIT_REPO" --arg b "$INIT_TARGET" '(.identity // null) == null or .identity == {repo: $r, epic_branch: $b}' \
+  jq -e --arg r "$INIT_REPO" --arg b "$INIT_TARGET" '.identity == {repo: $r, epic_branch: $b}
+         or ((.identity // null) == null and .generation == 1 and .approval == null)' \
     >/dev/null 2>&1
 }
 # committed <state on stdin>: the committed generation's approval, checked
@@ -285,7 +288,14 @@ if [ "$MODE" = route ]; then
       # While the generation drains (trust.sh arb_epic_draining), the replan
       # waits unconsumed: a new approval keeps only merged slices and would
       # cut loose work in flight or a merge intent.
-      printf '%s' "$ST" | arb_epic_draining && continue
+      # So does an unbound admission hold for a slice's launch (trust.sh
+      # arb_epic_held). Neither is ever taken as clear when unreadable.
+      _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
+      [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
+      [ "$_rc" -ne 0 ] || continue
+      _rc=0; printf '%s' "$ST" | arb_epic_held /dev/stdin "$TR/arb-admission.json" || _rc=$?
+      [ "$_rc" -ne 2 ] || fail "the admission record is unreadable"
+      [ "$_rc" -ne 0 ] || continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '

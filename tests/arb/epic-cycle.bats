@@ -2548,3 +2548,30 @@ S
   [ "$(sj '.slices.S01.launch.token // "none"')" = "slice:ep-s01-a1" ] || { echo "$output $stderr" >&3; false; }
   grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
 }
+
+
+@test "a replan pending, a successor finds an orphaned launch whose reservations admission holds: stuck replan_held, the launch kept" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  jq '.slices.S01.launch.spawner = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_held" ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked reservation_orphaned" ]
+  # Released by the orchestrator, the replan is no longer held.
+  jq '.reservations = []' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_pending" ]
+}
