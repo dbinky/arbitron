@@ -115,6 +115,9 @@ type mockInstanceRepo struct {
 	// lock: it models an independent reader (the queue evaluator) acting on
 	// the committed row before Create's caller continues.
 	onCreate func(inst *instance.Instance)
+	// beforeGet, when set, runs at the start of Get, before the row is read.
+	// Tests use it to hold a lookup open while another goroutine acts.
+	beforeGet func(id uuid.UUID)
 }
 
 func newMockInstanceRepo() *mockInstanceRepo {
@@ -133,6 +136,9 @@ func (r *mockInstanceRepo) Create(_ context.Context, inst *instance.Instance) er
 }
 
 func (r *mockInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+	if hook := r.beforeGet; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.getErr != nil {

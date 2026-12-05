@@ -152,13 +152,13 @@ it does today).
 
 ## Task 1: Retry refuses while held
 
-- [ ] Add `TestRetry_MaintenanceHold` in `domain/engine/retry_hold_test.go`, with a fake hold that answers a script of reads. See it fail.
-- [ ] Case: held from the start, with non-empty variable edits: `errors.Is(err, ErrMaintenanceHold)`; row, variables and dismissals unchanged; the executor never runs.
-- [ ] Case: the hold raised while authorization's lookup is blocked (channel), then the lookup released: the same result.
-- [ ] Case: while held, an unauthorized caller, a hidden instance and a non-failed instance get their existing errors.
-- [ ] Case: clear, or no hold set: the retry proceeds as today.
-- [ ] Add `ErrMaintenanceHold`, `SetMaintenanceHold` and the locked section with its helper; make it and every `domain/engine` test pass.
-- [ ] Run `go test ./domain/engine/` and `gofmt -l domain/engine`.
+- [x] Add `TestRetry_MaintenanceHold` in `domain/engine/retry_hold_test.go`, with a fake hold that answers a script of reads. See it fail.
+- [x] Case: held from the start, with non-empty variable edits: `errors.Is(err, ErrMaintenanceHold)`; row, variables and dismissals unchanged; the executor never runs.
+- [x] Case: the hold raised while authorization's lookup is blocked (channel), then the lookup released: the same result.
+- [x] Case: while held, an unauthorized caller, a hidden instance and a non-failed instance get their existing errors.
+- [x] Case: clear, or no hold set: the retry proceeds as today.
+- [x] Add `ErrMaintenanceHold`, `SetMaintenanceHold` and the locked section with its helper; make it and every `domain/engine` test pass.
+- [x] Run `go test ./domain/engine/` and `gofmt -l domain/engine`.
 
 ## Task 2: An interactive send refuses while held
 

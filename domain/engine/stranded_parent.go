@@ -15,6 +15,13 @@ import (
 func (e *Engine) enterRunning(ctx context.Context, id uuid.UUID) (context.Context, error) {
 	e.walkersMu.Lock()
 	defer e.walkersMu.Unlock()
+	return e.enterRunningLocked(ctx, id)
+}
+
+// enterRunningLocked is enterRunning for a caller that already holds
+// e.walkersMu and is making the running transition part of a larger atomic
+// section (Retry). It must never lock walkersMu itself.
+func (e *Engine) enterRunningLocked(ctx context.Context, id uuid.UUID) (context.Context, error) {
 	if err := e.instances.UpdateState(ctx, id, instance.StateRunning); err != nil {
 		return nil, err
 	}

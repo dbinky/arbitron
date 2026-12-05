@@ -16,6 +16,7 @@ import (
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/queue"
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
@@ -24,16 +25,20 @@ import (
 // Engine is the core workflow execution engine. It orchestrates the loading,
 // validation, and step-by-step execution of workflow graphs.
 type Engine struct {
-	workflows        workflow.Repository
-	instances        instance.InstanceRepository
-	nodeExecutions   instance.NodeExecutionRepository
-	snapshots        instance.VariableSnapshotRepository
-	users            instance.UserRepository
-	executors        map[workflow.NodeType]NodeExecutor
-	eventBus         EventBus
-	queueManager     QueueManager
-	queueRepo        instance.QueueRepository
-	scheduler        TimerScheduler
+	workflows      workflow.Repository
+	instances      instance.InstanceRepository
+	nodeExecutions instance.NodeExecutionRepository
+	snapshots      instance.VariableSnapshotRepository
+	users          instance.UserRepository
+	executors      map[workflow.NodeType]NodeExecutor
+	eventBus       EventBus
+	queueManager   QueueManager
+	queueRepo      instance.QueueRepository
+	scheduler      TimerScheduler
+	// maintenanceHold gates work started by hand (Retry, interactive sends) while
+	// the server is held. Guarded by walkersMu, so a read is atomic with the
+	// walker registration that follows it. Nil means no hold.
+	maintenanceHold  queue.Hold
 	webhookRegistry  WebhookRegistrar
 	notifications    notification.Repository
 	dismissals       instance.DismissalRepository
@@ -2186,6 +2191,62 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
+// retryTransitionLocked performs Retry's hold check and every write the retry
+// makes, ending with the running transition and walker registration. The whole
+// section is atomic with respect to e.walkersMu: no admission that passed the
+// hold read can be observed without its walker, and a hold raised before the
+// read refuses the retry with nothing written.
+func (e *Engine) retryTransitionLocked(
+	ctx context.Context,
+	instanceID uuid.UUID,
+	inst *instance.Instance,
+	variableEdits map[string]any,
+) (context.Context, error) {
+	e.walkersMu.Lock()
+	defer e.walkersMu.Unlock()
+
+	if e.maintenanceHold != nil && e.maintenanceHold.Held(ctx) {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
+	}
+
+	// Apply variable edits.
+	if variableEdits != nil {
+		for k, v := range variableEdits {
+			inst.Variables[k] = v
+		}
+		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
+			return nil, fmt.Errorf("failed to update variables: %w", err)
+		}
+	}
+
+	// Set the instance to running, keeping the current node as the failed node.
+	if inst.FailedNodeID != nil {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
+			return nil, fmt.Errorf("failed to update current node: %w", err)
+		}
+	}
+
+	// Resurface on a new outcome: clear this instance's dismissals for every
+	// user so the now-running item reappears in Active and, when it reaches a
+	// fresh terminal state, in Completed/Failed. A new result is new information
+	// the user should see. This MUST run before flipping the instance to running:
+	// if the clear fails after the state flip, the instance would be stranded in
+	// running with no run goroutine (an unrecoverable stuck-running window). By
+	// clearing first, a clear failure aborts the retry while the instance is
+	// still failed and retryable.
+	if e.dismissals != nil {
+		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
+			return nil, fmt.Errorf("failed to clear dismissals on retry: %w", err)
+		}
+	}
+
+	runCtx, err := e.enterRunningLocked(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update state: %w", err)
+	}
+	return runCtx, nil
+}
+
 // Retry resumes a failed instance from the failed node, optionally
 // applying variable edits.
 func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error {
@@ -2203,40 +2264,13 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 		return fmt.Errorf("group task %s has an immutable terminal outcome: %w", instanceID, instance.ErrCannotRetry)
 	}
 
-	// Apply variable edits.
-	if variableEdits != nil {
-		for k, v := range variableEdits {
-			inst.Variables[k] = v
-		}
-		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
-			return fmt.Errorf("failed to update variables: %w", err)
-		}
-	}
-
-	// Set the instance to running, keeping the current node as the failed node.
-	if inst.FailedNodeID != nil {
-		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
-			return fmt.Errorf("failed to update current node: %w", err)
-		}
-	}
-
-	// Resurface on a new outcome: clear this instance's dismissals for every
-	// user so the now-running item reappears in Active and, when it reaches a
-	// fresh terminal state, in Completed/Failed. A new result is new information
-	// the user should see. This MUST run before flipping the instance to running:
-	// if the clear fails after the state flip, the instance would be stranded in
-	// running with no run goroutine (an unrecoverable stuck-running window). By
-	// clearing first, a clear failure aborts the retry while the instance is
-	// still failed and retryable.
-	if e.dismissals != nil {
-		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
-			return fmt.Errorf("failed to clear dismissals on retry: %w", err)
-		}
-	}
-
-	runCtx, err := e.enterRunning(ctx, instanceID)
+	// From the live hold read through the running transition and walker
+	// registration, one walkersMu section: a hold raised before the read refuses
+	// with nothing written, and one raised after it cannot stop a retry whose
+	// walker the report can already see.
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
 	if err != nil {
-		return fmt.Errorf("failed to update state: %w", err)
+		return err
 	}
 
 	e.eventBus.Publish(instanceID, Event{
