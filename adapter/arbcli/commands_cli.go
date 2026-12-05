@@ -30,6 +30,7 @@ func cliOnlyCommands() []Command {
 			Run: runCommandsCommand,
 		},
 		instanceWatchCommand(),
+		systemWatchCommand(),
 	}
 }
 
