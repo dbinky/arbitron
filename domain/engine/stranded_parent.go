@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
@@ -28,15 +29,24 @@ func (e *Engine) enterRunningLocked(ctx context.Context, id uuid.UUID) (context.
 	return e.registerWalkerLocked(id), nil
 }
 
-// walkerReg is one walker's registration in e.contexts. Its pointer identity
-// is what lets a walker remove only its OWN entry: a successor registered under
-// the same instance id (Resume, Retry) is a different *walkerReg.
+// walkerReg is one walker's registration. Its pointer identity is what lets a
+// walker remove only its OWN entry: a successor registered under the same
+// instance id (Resume, Retry) is a different *walkerReg. e.contexts maps each id
+// to its CURRENT registration (the one a Resume/Cancel handoff or a stranded-
+// parent check consults); e.registrations holds every live registration by
+// identity, so two walkers under one id are both reported.
 //
-// e.contexts and every state write that must stay atomic with it are guarded by
-// Engine.walkersMu (see its doc); executor and group configuration stays on
-// Engine.mu, which no walkersMu holder may take.
+// e.contexts, e.registrations and every state write that must stay atomic with
+// them are guarded by Engine.walkersMu (see its doc); executor and group
+// configuration stays on Engine.mu, which no walkersMu holder may take.
 type walkerReg struct {
-	cancel context.CancelFunc
+	cancel     context.CancelFunc
+	instanceID uuid.UUID
+	since      time.Time
+	// nodeID and nodeType name the node this walker is executing; both are
+	// empty between nodes. Guarded by walkersMu.
+	nodeID   string
+	nodeType string
 }
 
 type walkerRegKey struct{}
@@ -45,18 +55,26 @@ type walkerRegKey struct{}
 // context, which carries the registration. Callers hold e.walkersMu.
 func (e *Engine) registerWalkerLocked(id uuid.UUID) context.Context {
 	runCtx, cancel := context.WithCancel(context.Background())
-	reg := &walkerReg{cancel: cancel}
+	reg := &walkerReg{cancel: cancel, instanceID: id, since: time.Now()}
 	e.contexts[id] = reg
+	e.registrations[reg] = struct{}{}
 	return context.WithValue(runCtx, walkerRegKey{}, reg)
 }
 
-// deregisterWalkerLocked removes id's registration only if it is the one
-// carried by runCtx (the calling walker's own). Callers hold e.walkersMu.
+// deregisterWalkerLocked removes the calling walker's registration. Callers
+// hold e.walkersMu. It removes the id's entry only if that entry is the one
+// carried by runCtx; the registration itself is always removed by identity, so
+// a predecessor's exit never hides a live successor and a successor's exit
+// never hides its predecessor.
 func (e *Engine) deregisterWalkerLocked(runCtx context.Context, id uuid.UUID) {
 	mine, _ := runCtx.Value(walkerRegKey{}).(*walkerReg)
-	if mine != nil && e.contexts[id] == mine {
+	if mine == nil {
+		return
+	}
+	if e.contexts[id] == mine {
 		delete(e.contexts, id)
 	}
+	delete(e.registrations, mine)
 }
 
 // AdoptStrandedParent rescues a parent left in `running` at the awaited spawn

@@ -118,6 +118,13 @@ type mockInstanceRepo struct {
 	// beforeGet, when set, runs at the start of Get, before the row is read.
 	// Tests use it to hold a lookup open while another goroutine acts.
 	beforeGet func(id uuid.UUID)
+	// beforeSetFailed, when set, runs at the start of SetFailed, before the
+	// terminal write commits. Tests use it to hold the write open while the
+	// failing walker is still inside failInstance.
+	beforeSetFailed func(id uuid.UUID)
+	// beforeUpdateVariables, when set, runs at the start of UpdateVariables,
+	// before the write commits.
+	beforeUpdateVariables func(id uuid.UUID)
 }
 
 func newMockInstanceRepo() *mockInstanceRepo {
@@ -246,6 +253,9 @@ func (r *mockInstanceRepo) UpdateState(_ context.Context, id uuid.UUID, state in
 }
 
 func (r *mockInstanceRepo) UpdateVariables(_ context.Context, id uuid.UUID, variables map[string]any) error {
+	if hook := r.beforeUpdateVariables; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inst, ok := r.instances[id]
@@ -270,6 +280,9 @@ func (r *mockInstanceRepo) UpdateCurrentNode(_ context.Context, id uuid.UUID, no
 }
 
 func (r *mockInstanceRepo) SetFailed(_ context.Context, id uuid.UUID, failedNodeID string) error {
+	if hook := r.beforeSetFailed; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	inst, ok := r.instances[id]
 	if !ok {

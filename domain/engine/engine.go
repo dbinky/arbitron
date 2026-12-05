@@ -83,13 +83,18 @@ type Engine struct {
 	// groupHandler, groupSupport). Every node dispatch reads executors through
 	// it, so nothing that touches storage may hold it.
 	mu sync.Mutex
-	// walkersMu guards the walker registry (contexts) and every state write that
-	// must be atomic with a registration change: start, retry, resume, park,
-	// cancel and stranded-parent adoption. It is deliberately NOT mu, so a slow
-	// storage write in a lifecycle transition cannot stall unrelated node
-	// dispatch. Never acquire mu while holding walkersMu, or the reverse.
+	// walkersMu guards the walker registry (contexts, registrations) and every
+	// state write that must be atomic with a registration change: start, retry,
+	// resume, park, cancel and stranded-parent adoption. It is deliberately NOT
+	// mu, so a slow storage write in a lifecycle transition cannot stall
+	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
+	// reverse.
 	walkersMu sync.Mutex
-	contexts  map[uuid.UUID]*walkerReg
+	// contexts maps each instance id to its current registration.
+	contexts map[uuid.UUID]*walkerReg
+	// registrations holds every live walker registration by identity, so two
+	// walkers under one instance id are both reported by Walkers.
+	registrations map[*walkerReg]struct{}
 	// spawnWaits is the repository AdoptStrandedParent suspends through. Guarded
 	// by walkersMu; set once by the composition root via SetSpawnWaits.
 	spawnWaits instance.SpawnWaitRepository
@@ -121,6 +126,7 @@ func NewEngine(
 		queueRepo:           queueRepo,
 		defaultAgentBackend: defaultAgentBackend,
 		contexts:            make(map[uuid.UUID]*walkerReg),
+		registrations:       make(map[*walkerReg]struct{}),
 		// Non-nil from birth so cascadeCancel never has to nil-check a
 		// containment control. The composition root overwrites this with the real
 		// repository via SetSpawnLinks.
@@ -1062,6 +1068,17 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 	// reads it via closure so notifications carry the correct workflow name.
 	var workflowName string
 
+	// The walker removes only its OWN registration on exit: by then a Resume or
+	// Retry may have registered a successor under the same id, and deleting
+	// that would make the live successor look stranded (AdoptStrandedParent).
+	// Registered FIRST so it runs LAST: a registration ends only after panic
+	// recovery and the terminal write it performs have finished.
+	defer func() {
+		e.walkersMu.Lock()
+		e.deregisterWalkerLocked(ctx, instanceID)
+		e.walkersMu.Unlock()
+	}()
+
 	defer func() {
 		if r := recover(); r != nil {
 			// A panic in the run loop should not crash the process.
@@ -1079,14 +1096,6 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		if !capacityFreed {
 			e.queueManager.NotifyCapacityFreed(context.Background())
 		}
-	}()
-	// The walker removes only its OWN registration on exit: by then a Resume or
-	// Retry may have registered a successor under the same id, and deleting
-	// that would make the live successor look stranded (AdoptStrandedParent).
-	defer func() {
-		e.walkersMu.Lock()
-		e.deregisterWalkerLocked(ctx, instanceID)
-		e.walkersMu.Unlock()
 	}()
 
 	inst, err := e.instances.Get(ctx, instanceID)
@@ -1271,8 +1280,12 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		})
 
 		// Execute the node with retry logic. Each attempt is individually recorded.
+		// The registration names the node while it runs, so the report shows what
+		// this walker is doing; it is cleared before the next node starts.
 		lastNodeID = currentNodeID
+		e.setWalkerNode(ctx, currentNodeID, string(node.Type))
 		result, nodeExec, execErr := e.executeWithRetry(execCtx, instanceID, node, vars, *wf)
+		e.clearWalkerNode(ctx)
 
 		if execErr != nil {
 			nextNodeID, halt := e.handleNodeError(ctx, instanceID, workflowName, currentNodeID, node, *wf, nodeExec, execErr, vars, adj)

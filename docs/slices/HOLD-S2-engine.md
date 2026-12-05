@@ -173,15 +173,15 @@ it does today).
 
 ## Task 3: The walker report and the queue barrier
 
-- [ ] Add `TestWalkers` in `domain/engine/walkers_test.go`, with a fake executor that blocks on a channel. See it fail.
-- [ ] Case: a walker inside a script node is listed with instance id, node id, node type and a non-zero `Since`; after the run ends it is not.
-- [ ] Case: `Pause` and `Cancel` of a walker blocked inside a spawn node leave it listed until the node returns; a parked walker is not listed.
-- [ ] Case: two registrations under one instance id (the first blocked in a spawn node, the second run to completion): the first stays listed until it returns.
-- [ ] Case: a node that panics while `SetFailed` is blocked on a channel: the walker stays listed until the terminal write finishes.
-- [ ] Case: a retry admitted on a clear read whose write is blocked (channel); the hold raised; `Walkers()` waits for the section and then lists the walker; only then is the executor released.
-- [ ] Add `TestAdmissionBarrier` in `domain/queue/admission_barrier_test.go`: a starter delayed (channel) after the final clear read makes `AdmissionBarrier` wait until it returns.
-- [ ] Track registrations by identity with their current node, move deregistration last, implement `Walkers` and `AdmissionBarrier`; make both pass with `-race`.
-- [ ] Run `go test -race ./domain/engine/ ./domain/queue/`.
+- [x] Add `TestWalkers` in `domain/engine/walkers_test.go`, with a fake executor that blocks on a channel. See it fail.
+- [x] Case: a walker inside a script node is listed with instance id, node id, node type and a non-zero `Since`; after the run ends it is not.
+- [x] Case: `Pause` and `Cancel` of a walker blocked inside a spawn node leave it listed until the node returns; a parked walker is not listed.
+- [x] Case: two registrations under one instance id (the first blocked in a spawn node, the second run to completion): the first stays listed until it returns.
+- [x] Case: a node that panics while `SetFailed` is blocked on a channel: the walker stays listed until the terminal write finishes.
+- [x] Case: a retry admitted on a clear read whose write is blocked (channel); the hold raised; `Walkers()` waits for the section and then lists the walker; only then is the executor released.
+- [x] Add `TestAdmissionBarrier` in `domain/queue/admission_barrier_test.go`: a starter delayed (channel) after the final clear read makes `AdmissionBarrier` wait until it returns.
+- [x] Track registrations by identity with their current node, move deregistration last, implement `Walkers` and `AdmissionBarrier`; make both pass with `-race`.
+- [x] Run `go test -race ./domain/engine/ ./domain/queue/`.
 
 ## Task 4: The activity clock
 
