@@ -1199,7 +1199,9 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ] && 
       _rc=0; ghr "$TMP/br.json" "repos/$REPO/git/ref/heads/arb/$_pre$_n" || _rc=$?
       [ "$_rc" -eq 4 ] && break
     done
-    _slug="$_pre$_n"; _tok="slice:$_slug"
+    # The launch token is unique per launch across every epic (the design,
+    # W1): never derived from the epic or slice names.
+    _slug="$_pre$_n"; _u="$(arb_new_uuid)" || fail "cannot make a launch token"; _tok="arb:$_u"
     spawner_room
     jq -n --arg s "$_s" --arg slug "$_slug" --arg f "$EL_FILE" --arg d "docs/slices/$EPIC" --arg t "$EPIC: $EL_TITLE" \
       --arg e "$EPIC" --arg run "$INIT_RUN" --arg tok "$_tok" --arg psha "$EL_PSHA" --arg anc "$EL_ANC" '
@@ -1207,13 +1209,16 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ] && 
        pr_title: $t, pr_body: "Slice \($s) of epic \($e), dispatched by ARB-epic run \($run).",
        arb_launch: $tok, expect_plan_sha256: $psha, expect_plan_path: $f, expect_ancestors: $anc, expect_fresh: "true"}' \
       > "$TMP/inputs.json" || fail "cannot build the start"
+    # prev_hw is the prefix's high-water mark read from the state's own
+    # attempts, before it is raised (withdraw restores it).
     st --arg s "$_s" --slurpfile i "$TMP/inputs.json" --arg sp "$SELF" --arg n "$NOW" --arg p "$_pre" \
        --argjson k "$_n" --argjson pv "$_prev" '
-      .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
+      (.attempts[$p] // 0) as $hw
+      | .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
                       | .checks = null | .checks_for = null
                       | .launch = {slug: $i[0].slug, token: $i[0].arb_launch, spawner: $sp, at: $n,
-                                   reserved: false, prev_attempt: $pv, prev_hw: (.attempts[$p] // 0), inputs: $i[0]})
-      | .attempts[$p] = ([.attempts[$p] // 0, $k] | max)'
+                                   reserved: false, prev_attempt: $pv, prev_hw: $hw, inputs: $i[0]})
+      | .attempts[$p] = ([$hw, $k] | max)'
     save
     reserve_and_start "$_s"
     break

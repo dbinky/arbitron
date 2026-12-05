@@ -511,3 +511,11 @@ arb_epic_held() {
   _aeh="$(jq -c '[(.slices // {})[] | (.launch // {}) | .token // empty | strings]' "$1" 2>/dev/null)" || return 2
   arb_adm_holds "$2" "$_aeh" unbound
 }
+
+# arb_new_uuid: prints a fresh random UUID, lower case (uuidgen, else the
+# kernel's); 1 when neither gives a well-formed one.
+arb_new_uuid() {
+  _u="$( { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null; } | tr 'A-F' 'a-f' | head -n 1)"
+  printf '%s\n' "$_u" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' || return 1
+  printf '%s\n' "$_u"
+}

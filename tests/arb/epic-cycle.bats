@@ -29,6 +29,13 @@ setup() {
   TIP=1111111111111111111111111111111111111111
   PCOMMIT=2222222222222222222222222222222222222222
   PMERGE=3333333333333333333333333333333333333333
+  # Launch tokens: arb:<uuid>, deterministic here (the Nth launch's uuid).
+  cat > "$T/stubs/uuidgen" <<S
+#!/bin/sh
+n=\$(( \$(cat "$T/uuid.n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/uuid.n"
+printf '00000000-0000-4000-8000-%012d\\n' "\$n"
+S
+  chmod +x "$T/stubs/uuidgen"
   cat > "$T/stubs/gh" <<'S'
 #!/bin/sh
 [ "$1" = api ] || { echo "stub gh: only api" >&2; exit 2; }
@@ -378,13 +385,13 @@ plans_merged() {
   [ "$(j .action)" = start ]
   [ "$(j .start.slice)" = S01 ]
   [ "$(j '.start.inputs | [.slug, .arb_launch, .expect_fresh, .expect_ancestors, .plan_path] | join(" ")')" = \
-    "ep-s01-a1 slice:ep-s01-a1 true $PMERGE docs/slices/ep/S01.md" ]
+    "ep-s01-a1 arb:00000000-0000-4000-8000-000000000001 true $PMERGE docs/slices/ep/S01.md" ]
   # The start check takes the plan's hash and its path together.
   [ "$(j '.start.inputs | [.expect_plan_path, (.expect_plan_sha256 | length)] | map(tostring) | join(" ")')" = "docs/slices/ep/S01.md 64" ]
   [ "$(j .start.inputs.expect_plan_sha256)" = "$H1" ]
   [ "$(j .start.inputs.pr_title)" = "ep: Runner registry" ]
   [ "$(sj '.slices.S01 | [.status, .attempt, .launch.slug, .launch.spawner, .launch.reserved] | map(tostring) | join(" ")')" = "launching 1 ep-s01-a1 $SELF true" ]
-  [ "$(jq -r '[.reservations[].token] | join(",")' "$TR/arb-admission.json")" = "slice:ep-s01-a1,slice:ep-s01-a1/review" ]
+  [ "$(jq -r '[.reservations[].token] | join(",")' "$TR/arb-admission.json")" = "arb:00000000-0000-4000-8000-000000000001,arb:00000000-0000-4000-8000-000000000001/review" ]
   [ "$(jq -r '.reservations[0].parent' "$TR/arb-admission.json")" = "$SELF" ]
 }
 
@@ -443,6 +450,16 @@ self_kids() {
   [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 2 ]
 }
 
+@test "a capacity refusal restores the prefix's high-water mark to what it was, not to zero" {
+  plans_merged
+  jq '.attempts = {"ep-s01-a": 3}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  MAXF=3
+  for t in a b; do sh "$LIB/arb-admission.sh" --reserve --workflow ARB-fix --token "h-$t" --limit 6 >/dev/null; done
+  cyc
+  [ "$(j .reason)" = capacity ]
+  [ "$(sj '[.slices.S01.status, .slices.S01.attempt, .attempts["ep-s01-a"]] | map(tostring) | join(" ")')" = "pending 0 3" ]
+}
+
 @test "the maintenance flag appearing between selection and mutation stops the start" {
   plans_merged
   mkdir -p "$HOME/.arbitron"
@@ -488,7 +505,7 @@ contract_s02() {
 
 launching() {
   jq --arg sp "$SELF" '.slices.S01 |= (.status = "launching" | .attempt = 1
-     | .launch = {slug: "ep-s01-a1", token: "slice:ep-s01-a1", spawner: $sp, at: "2026-12-04T10:00:00Z"})' \
+     | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-000000000001", spawner: $sp, at: "2026-12-04T10:00:00Z"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
 }
 C=cccccccc-cccc-4ccc-8ccc-cccccccccccc
@@ -1348,10 +1365,10 @@ S
   cyc
   rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
   kids "$SELF"
-  jq '.reservations |= map(if .token == "slice:ep-s01-a1" then .run = "ffffffff-ffff-4fff-8fff-ffffffffffff" else . end)' \
+  jq '.reservations |= map(if .token == "arb:00000000-0000-4000-8000-000000000001" then .run = "ffffffff-ffff-4fff-8fff-ffffffffffff" else . end)' \
     "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
   inst ffffffff-ffff-4fff-8fff-ffffffffffff ARB-slice running
-  vars ffffffff-ffff-4fff-8fff-ffffffffffff '{"arb_launch": "slice:ep-s01-a1"}'
+  vars ffffffff-ffff-4fff-8fff-ffffffffffff '{"arb_launch": "arb:00000000-0000-4000-8000-000000000001"}'
   cyc
   [ "$(j '.start // "none"')" = none ]
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked reservation_bound" ]
@@ -1589,7 +1606,7 @@ S
 
 @test "a reservation token already spent is a conflict: blocked reservation_conflict, nothing started" {
   plans_merged
-  jq -n '{version: 1, reservations: [], spent: [{token: "slice:ep-s01-a1", run: "ffffffff-ffff-4fff-8fff-ffffffffffff", gen: 1}]}' > "$TR/arb-admission.json"
+  jq -n '{version: 1, reservations: [], spent: [{token: "arb:00000000-0000-4000-8000-000000000001", run: "ffffffff-ffff-4fff-8fff-ffffffffffff", gen: 1}]}' > "$TR/arb-admission.json"
   cyc
   [ "$(j '.start // "none"')" = none ]
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked reservation_conflict" ]
@@ -2379,7 +2396,7 @@ S
   [ "$(cat "$T/scan.n")" = 4 ]
   [ "$(sj '.slices.S01.status')" = launching ]
   # Nothing reached the shared admission record.
-  ! grep -q 'slice:ep-s01-a1' "$ARB_TRUSTED_ROOT/arb-admission.json" 2>/dev/null || false
+  ! grep -q 'arb:00000000-0000-4000-8000-000000000001' "$ARB_TRUSTED_ROOT/arb-admission.json" 2>/dev/null || false
 }
 
 @test "a sent merge whose answer was lost is reconciled before a pending replan stops the cycle" {
@@ -2483,7 +2500,7 @@ S
 @test "draining with a replan pending: no launch preparation at all for an eligible slice" {
   jq '.slices[1].depends_on = []' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
   plans_merged
-  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "slice:ep-s01-a1"})' \
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-000000000001"})' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   inst "$C" ARB-slice running
   vars "$C" '{"slug": "ep-s01-a1", "outcome": "running"}'
@@ -2509,7 +2526,7 @@ S
   cyc
   rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
   [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
-  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
+  grep -q '"arb:00000000-0000-4000-8000-000000000001"' "$TR/arb-admission.json"
   kids "$SELF"
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
@@ -2540,13 +2557,13 @@ S
   chmod +x "$T/stubs/flock"
   cyc
   rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
-  jq '.reservations |= map(select(.token != "slice:ep-s01-a1/review"))' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
+  jq '.reservations |= map(select(.token != "arb:00000000-0000-4000-8000-000000000001/review"))' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
   kids "$SELF"
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
   cyc
-  [ "$(sj '.slices.S01.launch.token // "none"')" = "slice:ep-s01-a1" ] || { echo "$output $stderr" >&3; false; }
-  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
+  [ "$(sj '.slices.S01.launch.token // "none"')" = "arb:00000000-0000-4000-8000-000000000001" ] || { echo "$output $stderr" >&3; false; }
+  grep -q '"arb:00000000-0000-4000-8000-000000000001"' "$TR/arb-admission.json"
 }
 
 
@@ -2567,8 +2584,8 @@ S
   echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_held" ] || { echo "$output $stderr" >&3; false; }
-  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
-  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
+  [ "$(sj '.slices.S01.launch.token')" = "arb:00000000-0000-4000-8000-000000000001" ]
+  grep -q '"arb:00000000-0000-4000-8000-000000000001"' "$TR/arb-admission.json"
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked reservation_orphaned" ]
   # Released by the orchestrator, the replan is no longer held.
   jq '.reservations = []' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
@@ -2595,20 +2612,20 @@ S
   echo '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/rt1.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "stuck replan_held" ] || { echo "$output $stderr" >&3; false; }
-  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+  [ "$(sj '.slices.S01.launch.token')" = "arb:00000000-0000-4000-8000-000000000001" ]
   [ "$(sj '[.consumed[].id] | index("rt1") // "none"')" = none ]
   # Without a replan the retry still waits for the release.
   rm "$ER/requests/rp1.json"
   cyc
   [ "$(sj '[.consumed[].id] | index("rt1") // "none"')" = none ]
-  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+  [ "$(sj '.slices.S01.launch.token')" = "arb:00000000-0000-4000-8000-000000000001" ]
 }
 
 @test "an admission record of the wrong shape is unreachable for the cycle's hold check, never no holds" {
   plans_merged
   mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
-  jq '.slices.S01 = (.slices.S01 + {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.slices.S01 = (.slices.S01 + {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-000000000001"}})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   echo '{"version": 1, "reservations": {}, "spent": []}' > "$TR/arb-admission.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
@@ -2631,5 +2648,5 @@ S
   jq '.reservations = {}' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
   cyc
   [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output $stderr" >&3; false; }
-  [ "$(sj '.slices.S01.launch.token')" = "slice:ep-s01-a1" ]
+  [ "$(sj '.slices.S01.launch.token')" = "arb:00000000-0000-4000-8000-000000000001" ]
 }
