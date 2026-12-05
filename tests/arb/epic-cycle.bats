@@ -2378,3 +2378,23 @@ S
   # Nothing reached the shared admission record.
   ! grep -q 'slice:ep-s01-a1' "$ARB_TRUSTED_ROOT/arb-admission.json" 2>/dev/null || false
 }
+
+@test "a sent merge whose answer was lost is reconciled before a pending replan stops the cycle" {
+  approved
+  cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(sj '.slices.S01.status')" = merged ]
+  [ "$(j .reason)" = replan_pending ]
+}
+
+@test "a slice whose depends_on cannot be read is never launched" {
+  jq '.slices[0].depends_on = null' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  plans_merged
+  cyc
+  [ "$(j .action)" != start ]
+  [ "$(sj '.slices.S01.status')" != launching ]
+}

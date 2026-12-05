@@ -371,13 +371,20 @@ arb_replan_pending() {
 # arb_plans_history <git function> <base> <head> <epic> <tmp dir>: the rule
 # publication applies to every commit in base..head of a plans branch, shared
 # with the plan check so a violation gets a correction round before approval.
-# No merge commit; at least one commit; each commit changes only the trees
+# head descends from base; no merge commit; at least one commit; each commit
+# changes only the trees
 # docs, docs/slices, docs/slices/<epic> (trees or absent on both sides) and
 # files directly under the last (mode 100644 or absent on both sides: a
 # change made and reverted counts). Prints the reason (no path names);
 # returns 0 clean, 1 a violation, 2 git failed.
 arb_plans_history() {
   _ph_g="$1"; _ph_b="$2"; _ph_h="$3"; _ph_e="$4"; _ph_t="$5"
+  _ph_rc=0; "$_ph_g" merge-base --is-ancestor "$_ph_b" "$_ph_h" 2>/dev/null || _ph_rc=$?
+  case "$_ph_rc" in
+    0) ;;
+    1) echo "the plans commit does not descend from the recorded base; rebuild the plan commits on it"; return 1 ;;
+    *) echo "cannot compare the plans commit with the base"; return 2 ;;
+  esac
   "$_ph_g" rev-list --min-parents=2 "$_ph_b..$_ph_h" > "$_ph_t/ph-merges" 2>/dev/null || { echo "cannot list the commits"; return 2; }
   [ ! -s "$_ph_t/ph-merges" ] || { echo "a merge commit lies between the epic branch and the plans"; return 1; }
   "$_ph_g" rev-list "$_ph_b..$_ph_h" > "$_ph_t/ph-commits" 2>/dev/null || { echo "cannot list the commits"; return 2; }

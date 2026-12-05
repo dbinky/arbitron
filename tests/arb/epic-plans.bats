@@ -119,6 +119,7 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
     [ "$(j .verdict)" = reject ]
     [ "$(viol)" = index ]
     [[ "$(j '.violations[0].detail')" == *"mode 100644"* ]]
+    [[ "$(j '.violations[0].detail')" == *"rewrite the local commits"* ]]
   done
 }
 
@@ -1252,4 +1253,16 @@ hide() {
   ep
   [ "$(j .verdict)" = reject ]
   [ "$(viol)" = history ]
+}
+
+@test "history: plans that do not descend from the recorded base are a history reject" {
+  git -C "$WORK" checkout -qb other "$BASE"
+  printf 'z\n' > "$WORK/other.txt"; git -C "$WORK" add -A; git -C "$WORK" commit -qm other
+  NEWBASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -
+  BASE="$NEWBASE"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"does not descend from the recorded base"* ]]
 }

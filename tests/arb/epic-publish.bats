@@ -906,7 +906,7 @@ S
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
-  maint_on_scan 2 "$T/wrap"; PATH="$T/wrap:$PATH"
+  maint_on_scan 1 "$T/wrap"; PATH="$T/wrap:$PATH"
   publish
   [ "$status" -eq 3 ]
   [ "$(origin_ref arb/ep-plans-g1)" = "" ]
@@ -916,8 +916,20 @@ S
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
   echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
-  maint_on_scan 3 "$T/wrap"; PATH="$T/wrap:$PATH"
+  maint_on_scan 2 "$T/wrap"; PATH="$T/wrap:$PATH"
   publish
   [ "$status" -eq 3 ]
   ! calls gh | grep -q 'pr create' || false
+}
+
+@test "a replan pending once the plans PR exists: publication adopts it (no new write), so the cycle can reconcile" {
+  approved
+  publish
+  [ "$(j .published)" = true ]
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  pr_list OPEN
+  publish
+  [ "$(j .published)" = true ] || { echo "$output" >&3; false; }
+  [ "$(j .action)" = adopted ]
 }

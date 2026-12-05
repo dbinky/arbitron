@@ -153,14 +153,15 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
-# A replan for this generation waits: nothing is published for it. Checked
-# here and again right before the push and the PR call.
+# A replan for this generation waits: nothing new is published for it
+# (checked right before the push and the PR call). An existing plans PR is
+# still adopted, so the cycle can reconcile what this generation sent before
+# it stops replan_pending.
 replan_stop() {
   if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then
     stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
   fi
 }
-replan_stop
 BRANCH="arb/$EPIC-plans-g$GEN"
 
 # --- checks in the epic's trusted repo ------------------------------------------

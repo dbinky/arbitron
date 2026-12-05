@@ -46,9 +46,10 @@
 #              files (mode 100644, as publication requires): no executable,
 #              symlink, subdirectory or other file.
 #              The directory holds at most 130 entries.
-#   history    a commit since the base that publication would refuse (trust.sh
-#              arb_plans_history: a merge, a path outside docs/slices/<epic>/,
-#              a non-100644 file, even one later fixed): rewrite the commits.
+#   history    HEAD does not descend from the base, or a commit since it that
+#              publication would refuse (trust.sh arb_plans_history: a merge, a
+#              path outside docs/slices/<epic>/, a non-100644 file, even one
+#              later fixed): rewrite the commits on the base.
 #   size       a plan over 2 MiB (checked before anything parses it); more
 #              than 512 consumed names across the epic, or more than 2048
 #              producer lookups (each slice's consumed names times its direct
@@ -286,12 +287,12 @@ while read -r _mode _type _oid _name; do
     index.json)
       case "$_mode $_type" in
         "100644 blob") INDEX_OID="$_oid" ;;
-        "100755 blob") reject_now index "index.json is executable; commit it as mode 100644 (git update-index --chmod=-x)" ;;
+        "100755 blob") reject_now index "index.json is executable: publication needs mode 100644 in every commit, so a new commit cannot fix it; rewrite the local commits since the base so that none adds it executable" ;;
         *) reject_now index "index.json is not a regular file" ;;
       esac ;;
     *.md)
       case "$_mode $_type" in
-        "100755 blob") reject_now index "$_name is executable; commit it as mode 100644 (git update-index --chmod=-x)" ;;
+        "100755 blob") reject_now index "$_name is executable: publication needs mode 100644 in every commit, so a new commit cannot fix it; rewrite the local commits since the base so that none adds it executable" ;;
         "100644 blob")
           _psz="$(tg cat-file -s "$_oid" 2>/dev/null)" || fail "cannot read the size of $_name at HEAD"
           case "$_psz" in ''|*[!0-9]*) fail "cannot read the size of $_name at HEAD" ;; esac

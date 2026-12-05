@@ -1015,7 +1015,12 @@ plan_blob() {
 # is unmerged (nothing recorded).
 eligible() {
   EL_ANC="$(jq -r .plans.merge_commit "$TMP/st.json")"
-  for _d in $(jq -r --arg s "$1" '.slices[] | select(.id == $s) | .depends_on[]' "$TMP/g.json"); do
+  # The dependency list, read whole: a list that cannot be read fails the
+  # cycle (never an empty loop that would start the slice).
+  _deps="$(jq -r --arg s "$1" '[.slices[] | select(.id == $s)] | if length == 1 and (.[0].depends_on | type) == "array"
+            and all(.[0].depends_on[]; type == "string") then .[0].depends_on[] else error("bad") end' "$TMP/g.json")" ||
+    fail "cannot read the dependencies of slice $1"
+  for _d in $_deps; do
     [ "$(sf "$_d" '.status')" = merged ] || return 2
     EL_ANC="$EL_ANC,$(sf "$_d" .merge_commit)"
   done

@@ -920,7 +920,7 @@ route_state() {
 good_approval() {
   jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b,
     commit: "1111111111111111111111111111111111111111", base_sha: "2222222222222222222222222222222222222222",
-    slices: [{id: "S01", contract: false, file: "docs/slices/ep/S01.md",
+    slices: [{id: "S01", contract: false, depends_on: [], file: "docs/slices/ep/S01.md",
               plan_sha256: "3333333333333333333333333333333333333333333333333333333333333333"}]}'
 }
 
@@ -1048,7 +1048,7 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
 
 @test "route: a replan for the approved generation opens the next one, once, atomically with its id" {
   route_state 3 "$(good_approval 3)"
-  jq '.slices = {S01: {status: "merged"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.slices = {S01: {status: "merged", attempt: 1}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   replan rp1 '{"action": "replan", "expect": {"generation": 3}}'
   route
   [ "$status" -eq 0 ]
@@ -1410,6 +1410,39 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: a slice with a missing, null or false attempt, or a fractional unreachable count, fails" {
+  for f in '.slices.S01 = {status: "pending", attempt_prefix: "ep-s01-a"}' '.slices.S01 = {status: "pending", attempt: null}' \
+           '.slices.S01 = {status: "pending", attempt: false}' '.unreachable = 1.5' '.retired = {S09: {status: "merged"}}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: a committed slice whose depends_on is missing, not a list, or names an unknown slice fails" {
+  for f in 'del(.slices[0].depends_on)' '.slices[0].depends_on = null' '.slices[0].depends_on = "S01"' \
+           '.slices[0].depends_on = [1]' '.slices[0].depends_on = ["S99"]'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: a replan waits, unconsumed, while a sent merge is unresolved; the committed generation is answered" {
+  for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {pr: 81, head: "x", sent: true}}' \
+           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan w1 '{"action": "replan", "expect": {"generation": 3}}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ]
     cmp "$T/before" "$ER/state.json"
   done
 }

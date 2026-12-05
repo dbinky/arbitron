@@ -190,7 +190,7 @@ stok() {
          and (.slices | type) == "object" and (.consumed | type) == "array"
          and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"
          and all((.slices, (.retired // {}))[]; type == "object" and ((.status // "") | type) == "string"
-                 and ((.attempt // 0) | type == "number" and . >= 0 and . == floor and . < 1000000
+                 and (.attempt | type == "number" and . >= 0 and . == floor and . < 1000000
                       and tostring == (floor | tostring))
                  and ((.attempt_prefix // "") | type) == "string")
          and all((.attempts // {})[]; type == "number" and . >= 0 and . == floor and . < 1000000 and tostring == (floor | tostring))' >/dev/null 2>&1
@@ -200,7 +200,8 @@ stok() {
 # state's unreachable count; prints the commit.
 committed() {
   _cs="$(cat)"; _cg="$(printf '%s' "$_cs" | jq -r .generation)"
-  printf '%s' "$_cs" | jq -e '((.unreachable // 0) | type) == "number"' >/dev/null 2>&1 || fail "state.json is unreadable"
+  printf '%s' "$_cs" | jq -e '(.unreachable // 0) | type == "number" and . >= 0 and . == floor and . < 1000000
+                             and tostring == (floor | tostring)' >/dev/null 2>&1 || fail "state.json is unreadable"
   isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
   _ap="$ER/plans/g$_cg.json"
   [ -f "$_ap" ] && [ ! -L "$_ap" ] || fail "the committed approval plans/g$_cg.json is missing or not a regular file"
@@ -210,6 +211,9 @@ committed() {
        and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
        and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
        and (.slices | type) == "array" and (.slices | length) > 0
+       and ([.slices[].id] as $ids
+            | all(.slices[]; (.depends_on | type) == "array"
+                  and all(.depends_on[]; type == "string" and (. as $d | $ids | index([$d])) != null)))
        and all(.slices[]; (.id | type) == "string" and (.contract | type) == "boolean"
                and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
                     and (split("/") | all(. != "" and . != ".." and . != ".")))
@@ -266,6 +270,10 @@ if [ "$MODE" = route ]; then
       _id="${_f##*/}"; _id="${_id%.json}"
       arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
+      # A merge sent and not yet resolved belongs to this generation: the
+      # replan waits, unconsumed, until the cycle has reconciled it (a new
+      # approval keeps only merged slices, and would lose that intent).
+      printf '%s' "$ST" | jq -e '[(.plans // {}), (.slices[])] | any(.[]; (.merging // {}) | .sent == true)' >/dev/null && continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
