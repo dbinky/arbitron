@@ -53,6 +53,7 @@ var classTable = []classRule{
 	rule(notification.ErrNotFound, http.StatusNotFound, "NOT_FOUND"),
 	rule(identity.ErrInvalidLabel, http.StatusBadRequest, "INVALID_LABEL"),
 	rule(instance.ErrInvalidRole, http.StatusBadRequest, "INVALID_ROLE"),
+	rule(instance.ErrInvalidPriority, http.StatusBadRequest, "BAD_REQUEST"),
 	rule(settings.ErrInvalid, http.StatusBadRequest, "INVALID_SETTINGS"),
 	rule(workflow.ErrInvalidVisibility, http.StatusBadRequest, "BAD_REQUEST"),
 	rule(workflow.ErrInvalidStatsRange, http.StatusBadRequest, "BAD_REQUEST"),

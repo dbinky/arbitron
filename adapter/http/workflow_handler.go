@@ -374,6 +374,11 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
+		if errors.Is(err, instance.ErrInvalidPriority) {
+			classification := apimap.Classify(err)
+			WriteError(w, classification.Status, classification.Code, err.Error())
+			return
+		}
 		if errors.Is(err, engine.ErrInvalidDepartmentOverride) {
 			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 			return

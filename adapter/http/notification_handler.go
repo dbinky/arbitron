@@ -12,7 +12,6 @@ import (
 	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
-	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/notification"
 )
 
@@ -33,17 +32,9 @@ func (h *NotificationHandler) SetEventBus(bus engine.EventBus) {
 	h.eventBus = bus
 }
 
-// notifOwnerID returns the owner restriction for the calling identity:
-// nil for admins (see all), &userID for non-admins (see own only).
-// When no identity is in context (local mode) nil is returned so local mode
-// remains frictionless and every notification is visible.
+// notifOwnerID applies the shared fail-closed notification scope.
 func notifOwnerID(r *http.Request) *uuid.UUID {
-	id, ok := identity.FromContext(r.Context())
-	if !ok || id.IsAdmin() {
-		return nil
-	}
-	uid := id.UserID
-	return &uid
+	return notification.OwnerScope(r.Context())
 }
 
 // List handles GET /api/v1/notifications.
