@@ -84,9 +84,9 @@ allowed by design. Do not change `domain/engine`.
 
 ## Task 1: The hold port and the queue gate
 
-- [ ] Add `TestManager_Hold_EnqueueStaysQueued`, `TestManager_Hold_RunningRowStillTrue`, `TestManager_Hold_EvaluateStartsNothing`, `TestManager_Hold_RaisedMidDrain` and `TestManager_Hold_RaisedDuringLookup` in `domain/queue/manager_hold_test.go`: with a fake hold returning true, `Enqueue` of a queued row returns `(false, nil)`, the starter is never called and the row stays queued; an already-running row still returns `true`; `Evaluate` with eligible rows starts none; with two eligible rows and the hold raised by the fake starter after the first start, the second is not started; the hold raised inside the fake repository's `CountRunning`, inside `CountRunningByOwner` (both before returning spare capacity, through `Enqueue`) and inside `NextEligible` (before returning an eligible row, through `Evaluate`) gives zero starts, a queued row and `heldSeq` above `ackSeq`; with the hold false everything starts as today. See them fail to compile.
-- [ ] Add `Hold`, `SetHold` and the pending-drain flag in `domain/queue`, gate `Enqueue` and `evaluateLocked` as the contract says; make the tests and every existing `domain/queue` test pass.
-- [ ] Run `go test ./domain/queue/` and `gofmt -l domain/queue`.
+- [x] Add `TestManager_Hold_EnqueueStaysQueued`, `TestManager_Hold_RunningRowStillTrue`, `TestManager_Hold_EvaluateStartsNothing`, `TestManager_Hold_RaisedMidDrain` and `TestManager_Hold_RaisedDuringLookup` in `domain/queue/manager_hold_test.go`: with a fake hold returning true, `Enqueue` of a queued row returns `(false, nil)`, the starter is never called and the row stays queued; an already-running row still returns `true`; `Evaluate` with eligible rows starts none; with two eligible rows and the hold raised by the fake starter after the first start, the second is not started; the hold raised inside the fake repository's `CountRunning`, inside `CountRunningByOwner` (both before returning spare capacity, through `Enqueue`) and inside `NextEligible` (before returning an eligible row, through `Evaluate`) gives zero starts, a queued row and `heldSeq` above `ackSeq`; with the hold false everything starts as today. See them fail to compile.
+- [x] Add `Hold`, `SetHold` and the pending-drain flag in `domain/queue`, gate `Enqueue` and `evaluateLocked` as the contract says; make the tests and every existing `domain/queue` test pass.
+- [x] Run `go test ./domain/queue/` and `gofmt -l domain/queue`.
 
 ## Task 2: The watcher
 
