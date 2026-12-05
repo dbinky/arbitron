@@ -106,6 +106,23 @@ func TestInteractiveTurnResult_ReplyIsCopied(t *testing.T) {
 	assert.Equal(t, "original", *got.Reply)
 }
 
+func TestInteractiveTurnResult_EmptyReply(t *testing.T) {
+	for _, output := range []map[string]any{nil, {}} {
+		reply := ""
+		got := apimap.InteractiveTurnResult(instance.InteractiveTurn{Status: instance.TurnCompleted, Reply: &reply, SessionCompleted: true, Output: output})
+		require.NotNil(t, got.Reply)
+		assert.Equal(t, "", *got.Reply)
+		b, err := json.Marshal(got)
+		require.NoError(t, err)
+		var wire map[string]any
+		require.NoError(t, json.Unmarshal(b, &wire))
+		assert.Equal(t, "", wire["reply"])
+		assert.Equal(t, "completed", wire["status"])
+		assert.Equal(t, true, wire["sessionCompleted"])
+		assert.NotContains(t, wire, "output", "nil and empty completion output is omitted")
+	}
+}
+
 func TestInteractiveHistory_Shape(t *testing.T) {
 	id := uuid.New()
 	conv := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}

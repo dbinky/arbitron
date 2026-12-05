@@ -172,6 +172,8 @@ type RouterDeps struct {
 	// AuditSvc backs GET /workflows/{name}/audit (admin gate in the service).
 	// Nil keeps the route registered and answering 503 UNAVAILABLE.
 	AuditSvc *audit.Service
+	// InteractiveTurns serves detached sends, durable results and history. Nil disables the routes.
+	InteractiveTurns engine.InteractiveTurnService
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -429,6 +431,12 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 			if interactiveHandler != nil {
 				r.Post("/{id}/interact/end", interactiveHandler.EndSession)
 				r.Post("/{id}/interactive/abandon", interactiveHandler.AbandonSession)
+			}
+			if d.InteractiveTurns != nil {
+				turnHandler := NewInteractiveTurnHandler(d.InteractiveTurns)
+				r.Post("/{id}/interact/messages", turnHandler.Send)
+				r.Get("/{id}/interact/turns/{turnId}", turnHandler.Turn)
+				r.Get("/{id}/interact/history", turnHandler.History)
 			}
 		})
 
