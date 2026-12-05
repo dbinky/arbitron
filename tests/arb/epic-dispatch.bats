@@ -127,12 +127,17 @@ erepo() { git -C "$ER/repo" "$@"; }
   check
   approve
   jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
-      | .consumed = [{id: "r1", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+      | .consumed = [{id: "r1", result: "applied"}]
+      | .fences = [{slice: "S02", generation: 1, attempt: 1, slug: "ep-s02-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true}]
+      | .leftovers = [{generation: 1, slice: "S03", status: "ci_failed", pr: 9}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
   commit revised
   check
   GENX=2 approve
   [ "$status" -eq 0 ]
+  # Fences and leftovers outlive the generation.
+  [ "$(jq -r '[(.fences | map("\(.slice) \(.open)")), (.leftovers | map(.slice))] | flatten | join(",")' "$ER/state.json")" = "S02 true,S03" ]
   [ "$(j .generation)" = 2 ]
   [ "$(erepo rev-parse refs/arb/plans/g2)" = "$HEAD_SHA" ]
   [ -f "$ER/plans/g1.json" ]

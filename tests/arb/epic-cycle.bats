@@ -2684,10 +2684,12 @@ S
   plans_merged
   jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 0, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
        reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
-     | .slices.S01 |= (.status = "blocked" | .blocker = "fence_open")' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+     | .slices.S01 |= (.status = "blocked" | .blocker = "fence_open" | .attempt = 1
+                      | .launch = {slug: "ep-s01-a1", token: $t, spawner: $sp, reserved: true, at: "2026-01-01T00:00:00Z"})' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   kids "$SELF" "$C:ARB-slice"
   vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
   cyc
+  # Even with the same launch on the slice, an older generation's child never attaches.
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked fence_open" ]
   [ "$(sj '.leftovers | map("\(.generation) \(.slice) \(.child)") | join(",")')" = "0 S01 $C" ]
   [ "$(fence_of S01 .open)" = false ]
@@ -2827,4 +2829,49 @@ unresolved_slice() {
   cyc
   [ "$(j .reason)" = plans_merge_abandoned ]
   ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a late child of an own-generation fence whose slice has since launched again goes to leftovers" {
+  plans_merged
+  jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
+     | .slices.S01 |= (.status = "blocked" | .blocker = "launch_stalled" | .attempt = 2
+                      | .launch = {slug: "ep-s01-a2", token: "arb:other", spawner: $sp, reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF" "$C:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker, (.child // "none")] | join(" ")')" = "blocked launch_stalled none" ]
+  [ "$(sj '.leftovers | map("\(.generation) \(.slice) \(.child)") | join(",")')" = "1 S01 $C" ]
+}
+
+@test "S10: a retry waits, unconsumed, while admission holds an unbound reservation for the slice's launch token" {
+  plans_merged; crash_after_w2
+  jq '.slices.S01 |= (.status = "blocked" | .blocker = "reservation_orphaned")' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/rt1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "rt1")] | length')" = 0 ]
+  [ "$(sj '.slices.S01 | [.status, .attempt] | map(tostring) | join(" ")')" = "blocked 1" ]
+}
+
+@test "resolve_merge not_merged is stale when GitHub shows the PR merged by the time it is checked" {
+  unresolved_slice
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-1\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  # GitHub's record changes between the cycle's reconcile read and the check.
+  echo 0 > "$T/n81"
+  cat > "$T/ghhook" <<S
+#!/bin/sh
+[ "\$2" = repos_o_r_pulls_81 ] || exit 0
+n=\$(( \$(cat "$T/n81") + 1 )); echo "\$n" > "$T/n81"
+[ "\$n" -eq 2 ] && jq '.merged_at = "2026-12-05T00:00:00Z"' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/p81" && mv "$T/p81" "$T/gh/GET_repos_o_r_pulls_81.json"
+exit 0
+S
+  chmod +x "$T/ghhook"
+  cyc
+  [ "$(cat "$T/n81")" -ge 2 ]
+  [ "$(sj '[.consumed[] | select(.id == "rm1") | .result] | join(",")')" = stale ]
+  [ "$(sj '.slices.S01.blocker')" = merge_unresolved ]
 }

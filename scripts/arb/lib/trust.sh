@@ -501,17 +501,6 @@ arb_adm_holds() {
   case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 
-# arb_epic_held <state file> <admission record>: 0 when admission holds an
-# unbound reservation (run null) for a slice's launch token or its review
-# token, as after a crash between admission and the saved reserved flag. No
-# child can release it: the replan waits until the orchestrator does (the
-# design's release for a launch that never returned start), and the launch
-# record is kept meanwhile. 1 when none. 2 when unreadable: never none.
-arb_epic_held() {
-  _aeh="$(jq -c '[(.slices // {})[] | (.launch // {}) | .token // empty | strings]' "$1" 2>/dev/null)" || return 2
-  arb_adm_holds "$2" "$_aeh" unbound
-}
-
 # arb_new_uuid: prints a fresh random UUID, lower case (uuidgen, else the
 # kernel's); 1 when neither gives a well-formed one.
 arb_new_uuid() {

@@ -42,16 +42,22 @@
 #    pending for this generation (trust.sh arb_replan_pending) is stuck
 #    replan_pending after reconciliation, before any mutation.
 #
-# LAUNCHES. A start is recorded as `launching` with launch.reserved false
+# LAUNCHES (the design's state model, DR-007). A start is recorded as
+# `launching` (launch: slug, arb:<uuid> token, spawner, reserved false, at)
 # BEFORE its admission reservation, and launch.reserved turns true, durably,
-# before `start` is returned. So reserved=false proves no start was ever
-# returned for that attempt: the same instance resumes it (admission's
-# `already` then means its own earlier reservation of that attempt's unique
-# token). Once reserved, a launch intent with no child is never relaunched
-# automatically (the design): it is reported (blocker no_child) and moved only
-# by an orchestrator request, which uses the next attempt. An instance with
-# 400 children starts nothing (decision 0011): stuck spawner_full, any intent
-# kept, for a successor instance to adopt.
+# before `start` is returned. reserved=false proves no start was returned:
+# the same spawner, with no replan pending, resumes it (admission's
+# `already` then means its own reservation of that unique token). Every
+# other way out of launching without a known child opens a fence
+# (state.fences): another spawner or a pending replan (reservation_orphaned),
+# a reserved launch with no child after 30 minutes or once its spawner has
+# ended (launch_stalled, and the run stops stuck), an ambiguous child, a
+# reservation conflict, a failed recheck. A fenced launch is never resumed
+# or adopted; each cycle looks for its late child, which attaches only in
+# the fence's own generation (later ones record it in leftovers), and the
+# orchestrator closes it (close_fence) before the slice is retried. An
+# instance with 400 children starts nothing (decision 0011): stuck
+# spawner_full; its successor fences what it left launching.
 #
 # OWNER MERGES (--merges owner, decision 0009). The owner_merge blocker is a hint,
 # re-derived each cycle: a read error drops it (unreachable). Until doers cannot edit pull
@@ -1235,7 +1241,8 @@ eligible() {
 
 # spawner_room: this epic instance may spawn another child. At 400 children
 # (decision 0011) it starts nothing and is stuck spawner_full; the
-# orchestrator ends it and starts a successor, which adopts the children.
+# orchestrator ends it and starts a successor, which fences any launch it
+# left and attaches the children it started (by slug and token).
 # Admission binds a reservation by reading one page of 500 children, so the
 # cap keeps every binding within that page.
 spawner_room() {
