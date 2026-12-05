@@ -1,0 +1,280 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/arbitron/arbitron/adapter/apiparity"
+	adapthttp "github.com/arbitron/arbitron/adapter/http"
+)
+
+// checkRefsStack is the real started composition root, served through
+// NewRouterFromDeps behind a recorder of every request line.
+type checkRefsStack struct {
+	ds        *domainStack
+	srv       *httptest.Server
+	workspace string
+	mu        sync.Mutex
+	requests  []string
+}
+
+func (s *checkRefsStack) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests...)
+}
+
+// bootCheckRefsStack lets seed write workflow and library content into the
+// workspace BEFORE the domain starts, then serves the real router.
+func bootCheckRefsStack(t *testing.T, seed func(workspace string)) *checkRefsStack {
+	t.Helper()
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspaces")
+	require.NoError(t, os.MkdirAll(workspace, 0o700))
+	seed(workspace)
+	configPath := filepath.Join(root, "config.yaml")
+	cfg := "" +
+		"server:\n  host: \"127.0.0.1\"\n  port: 0\n" +
+		"auth:\n  mode: \"local\"\n" +
+		"database:\n  path: " + yamlQuote(filepath.Join(root, "arbitron.db")) + "\n" +
+		"workspace:\n  path: " + yamlQuote(workspace) + "\n" +
+		"samples:\n  seed: false\n  sourcedir: \"\"\n" +
+		"logging:\n  level: \"error\"\n  file: " + yamlQuote(filepath.Join(root, "arbitron.log")) + "\n" +
+		"queue:\n  globalcap: 5\n  perusercap: 5\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
+	ds, err := initStartedDomain(context.Background(), configPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(context.Background()) })
+
+	st := &checkRefsStack{ds: ds, workspace: workspace}
+	router := adapthttp.NewRouterFromDeps(ds.httpDeps())
+	st.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st.mu.Lock()
+		st.requests = append(st.requests, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		st.mu.Unlock()
+		router.ServeHTTP(w, r)
+	}))
+	t.Cleanup(st.srv.Close)
+	return st
+}
+
+func crWrite(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func crPrivate(workspace string, parts ...string) string {
+	return filepath.Join(append([]string{workspace, "users", localDefaultUser.String()}, parts...)...)
+}
+
+func crShared(workspace string, parts ...string) string {
+	return filepath.Join(append([]string{workspace, "shared"}, parts...)...)
+}
+
+func crE2EManifest(name string) string {
+	return fmt.Sprintf(`{"name":%q,"nodes":[{"id":"n1","type":"transform","entrypoint":true,"config":{"operations":[]}}],"edges":[]}`, name)
+}
+
+type crE2EFinding struct {
+	Kind       string `json:"kind"`
+	Workflow   string `json:"workflow"`
+	Scope      string `json:"scope"`
+	File       string `json:"file"`
+	Line       int    `json:"line"`
+	Tool       string `json:"tool"`
+	Token      string `json:"token"`
+	Confidence string `json:"confidence"`
+}
+
+func crFindings(t *testing.T, stdout string) []crE2EFinding {
+	t.Helper()
+	var out []crE2EFinding
+	for _, l := range strings.Split(stdout, "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		var f crE2EFinding
+		dec := json.NewDecoder(strings.NewReader(l))
+		dec.DisallowUnknownFields()
+		require.NoError(t, dec.Decode(&f), "finding line: %q", l)
+		out = append(out, f)
+	}
+	return out
+}
+
+type crE2EMeta struct {
+	CheckRefs *struct {
+		Complete  bool `json:"complete"`
+		Workflows []struct {
+			Name  string `json:"name"`
+			Scope string `json:"scope"`
+		} `json:"workflows"`
+		Library struct {
+			Private int `json:"private"`
+			Shared  int `json:"shared"`
+		} `json:"library"`
+		Coverage string `json:"coverage"`
+	} `json:"checkRefs"`
+}
+
+func crE2EMetaFrom(t *testing.T, stderr string) crE2EMeta {
+	t.Helper()
+	for _, l := range strings.Split(stderr, "\n") {
+		var m crE2EMeta
+		if json.Unmarshal([]byte(l), &m) == nil && m.CheckRefs != nil {
+			return m
+		}
+	}
+	t.Fatalf("no checkRefs coverage line on stderr: %q", stderr)
+	return crE2EMeta{}
+}
+
+// crKey mirrors the scanner's documented key rule: the last "."/"/" segment
+// of a compatibility path, "$" and any "[...]" suffix stripped.
+func crKey(path string) string {
+	segs := strings.FieldsFunc(path, func(r rune) bool { return r == '.' || r == '/' })
+	if len(segs) == 0 {
+		return ""
+	}
+	k := strings.TrimPrefix(segs[len(segs)-1], "$")
+	k, _, _ = strings.Cut(k, "[")
+	return k
+}
+
+func TestArbCheckRefsE2E_CleanServerExits0WithCoverageOnStderr(t *testing.T) {
+	manifest := crE2EManifest("clean-wf")
+	words := map[string]bool{}
+	for _, w := range regexp.MustCompile(`[A-Za-z0-9_]+`).FindAllString(manifest, -1) {
+		words[w] = true
+	}
+	for _, r := range apiparity.CompatibilityRules() {
+		require.False(t, words[crKey(r.Path)] || words[r.Tool], "compatibility rule %+v matches a word of the minimal manifest, so it would flag every workflow: stop and escalate under DEP-CHECK-RULES", r)
+	}
+	st := bootCheckRefsStack(t, func(ws string) {
+		crWrite(t, crPrivate(ws, "clean-wf", "workflow.json"), manifest)
+	})
+
+	stdout, stderr, code := runArb(t, st.srv.URL, "", nil, "workflow", "check-refs")
+
+	require.Equal(t, 0, code, "stderr: %s", stderr)
+	assert.Empty(t, stdout)
+	meta := crE2EMetaFrom(t, stderr)
+	assert.True(t, meta.CheckRefs.Complete)
+	require.Len(t, meta.CheckRefs.Workflows, 1)
+	assert.Equal(t, "clean-wf", meta.CheckRefs.Workflows[0].Name)
+	assert.Equal(t, "private", meta.CheckRefs.Workflows[0].Scope)
+	assert.Contains(t, meta.CheckRefs.Coverage, "DEP-SCAN-SCOPE")
+}
+
+func TestArbCheckRefsE2E_SeededRemovedToolsInBothScopesAndLibrariesExit5(t *testing.T) {
+	seeded := map[string]string{}
+	st := bootCheckRefsStack(t, func(ws string) {
+		seeded[crPrivate(ws, "refs-wf", "workflow.json")] = crE2EManifest("refs-wf")
+		seeded[crPrivate(ws, "refs-wf", "prompts", "review.md")] = "Watch it.\nThen call mcp__arbitron__instance_subscribe for progress.\n"
+		seeded[crShared(ws, "refs-wf", "workflow.json")] = crE2EManifest("refs-wf")
+		seeded[crShared(ws, "refs-wf", "scripts", "follow.sh")] = "#!/bin/sh\n# legacy: system_unsubscribe\n"
+		seeded[crPrivate(ws, "_lib", "prompts", "private.md")] = "instance_unsubscribe\n"
+		seeded[crShared(ws, "_lib", "notes", "shared.md")] = "a\nb\nsystem_subscribe here\n"
+		for p, c := range seeded {
+			crWrite(t, p, c)
+		}
+	})
+	// Startup migrates manifests lacking stable workflow IDs. Snapshot the
+	// started stack, so this assertion measures the scan rather than boot.
+	for p := range seeded {
+		before, err := os.ReadFile(p)
+		require.NoError(t, err)
+		seeded[p] = string(before)
+	}
+
+	stdout, stderr, code := runArb(t, st.srv.URL, "", nil, "workflow", "check-refs")
+
+	require.Equal(t, 5, code, "stderr: %s", stderr)
+	assert.Equal(t, "FINDINGS", arbStderrCode(t, stderr))
+	var removed []crE2EFinding
+	for _, f := range crFindings(t, stdout) {
+		if f.Kind == "removed_tool" {
+			removed = append(removed, f)
+		}
+	}
+	assert.ElementsMatch(t, []crE2EFinding{
+		{"removed_tool", "refs-wf", "private", "prompts/review.md", 2, "instance_subscribe", "instance_subscribe", "confirmed"},
+		{"removed_tool", "refs-wf", "shared", "scripts/follow.sh", 2, "system_unsubscribe", "system_unsubscribe", "confirmed"},
+		{"removed_tool", "@lib", "private", "prompts/private.md", 1, "instance_unsubscribe", "instance_unsubscribe", "confirmed"},
+		{"removed_tool", "@lib", "shared", "notes/shared.md", 3, "system_subscribe", "system_subscribe", "confirmed"},
+	}, removed, "same-name private and shared workflows and both library scopes are scanned")
+	assert.NotContains(t, stdout, "progress", "never echo source lines")
+
+	meta := crE2EMetaFrom(t, stderr)
+	assert.True(t, meta.CheckRefs.Complete)
+	var scopes []string
+	for _, w := range meta.CheckRefs.Workflows {
+		scopes = append(scopes, w.Name+"/"+w.Scope)
+	}
+	assert.ElementsMatch(t, []string{"refs-wf/private", "refs-wf/shared"}, scopes)
+	assert.Equal(t, 1, meta.CheckRefs.Library.Private)
+	assert.Equal(t, 1, meta.CheckRefs.Library.Shared)
+
+	var lists int
+	for _, line := range st.seen() {
+		assert.True(t, strings.HasPrefix(line, "GET "), "check-refs is read-only: %s", line)
+		if strings.HasPrefix(line, "GET /api/v1/workflows?") {
+			lists++
+			assert.Contains(t, line, "limit=100")
+			assert.Contains(t, line, "offset=0")
+		}
+	}
+	assert.Equal(t, 1, lists, "one short page ends the real paged walk")
+	for p, c := range seeded {
+		got, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, c, string(got), "no writes: %s", p)
+	}
+}
+
+func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t *testing.T) {
+	var keyRule, changedRule *apiparity.CompatRule
+	for _, r := range apiparity.CompatibilityRules() {
+		switch r.Kind {
+		case "removed_key", "renamed_key":
+			if keyRule == nil {
+				keyRule = &r
+			}
+		case "changed_value", "changed_envelope":
+			if changedRule == nil {
+				changedRule = &r
+			}
+		}
+	}
+	require.NotNil(t, keyRule, "the frozen rules must contain an obsolete-key rule")
+	require.NotNil(t, changedRule, "the frozen rules must contain a changed-response rule")
+	key := crKey(keyRule.Path)
+	st := bootCheckRefsStack(t, func(ws string) {
+		crWrite(t, crPrivate(ws, "rules-wf", "workflow.json"), crE2EManifest("rules-wf"))
+		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "keys.md"), key+"\nsee "+keyRule.Tool+"\n")
+		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "orphan.md"), key+"\n")
+		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "changed.md"), "uses mcp__arbitron__"+changedRule.Tool+"\n")
+	})
+
+	stdout, stderr, code := runArb(t, st.srv.URL, "", nil, "workflow", "check-refs")
+
+	require.Equal(t, 5, code, "stderr: %s", stderr)
+	got := crFindings(t, stdout)
+	assert.Contains(t, got, crE2EFinding{"obsolete_field", "rules-wf", "private", "prompts/keys.md", 1, keyRule.Tool, key, "confirmed"})
+	assert.Contains(t, got, crE2EFinding{"obsolete_field", "rules-wf", "private", "prompts/orphan.md", 1, keyRule.Tool, key, "candidate"},
+		"the key without its tool in the same file stays visible as a candidate")
+	assert.Contains(t, got, crE2EFinding{"changed_response", "rules-wf", "private", "prompts/changed.md", 1, changedRule.Tool, changedRule.Tool, "candidate"})
+}

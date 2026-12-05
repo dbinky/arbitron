@@ -31,6 +31,7 @@ func cliOnlyCommands() []Command {
 		},
 		instanceWatchCommand(),
 		systemWatchCommand(),
+		checkRefsCommand(),
 	}
 }
 
