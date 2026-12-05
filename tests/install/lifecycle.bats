@@ -28,6 +28,8 @@ _stage_installed() {
   mkdir -p "$(layout_bin)"
   printf '#!/bin/sh\n' >"$(layout_bin)/arbitron"
   chmod 0755 "$(layout_bin)/arbitron"
+  printf '#!/bin/sh\necho old-arb\n' >"$(layout_bin)/arb"
+  chmod 0755 "$(layout_bin)/arb"
   render_systemd_unit
 }
 
@@ -59,13 +61,15 @@ _stage_installed() {
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_9.9.9_linux_amd64\n" "$(printf NEW | sha256sum | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf NEW | sha256sum | cut -d" " -f1)"; printf "%s  arbitron_9.9.9_linux_amd64\n%s  arb_9.9.9_linux_amd64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "NEW" > "$dest" ;;
       *)            echo 200 ;;
     esac
   '
   run run_upgrade
   [ "$status" -eq 0 ]
+  [ "$(cat "$(layout_bin)/arbitron")" = "NEW" ]
+  [ "$(cat "$(layout_bin)/arb")" = "NEW" ]
   # binary restarted
   grep -q "systemctl --user restart arbitron" "$MOCK_LOG"
   # config + secrets unchanged
@@ -91,7 +95,7 @@ _stage_installed() {
     echo "curl $*" >> "$MOCK_LOG"
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_9.9.9_linux_amd64\n" "$(printf NEW | sha256sum | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf NEW | sha256sum | cut -d" " -f1)"; printf "%s  arbitron_9.9.9_linux_amd64\n%s  arb_9.9.9_linux_amd64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "NEW" > "$dest" ;;
       *)            echo 200 ;;
     esac
@@ -109,6 +113,7 @@ _stage_installed() {
   _stage_installed
   local bin_before
   bin_before="$(cat "$(layout_bin)/arbitron")"
+  local arb_before; arb_before="$(cat "$(layout_bin)/arb")"
 
   # curl always fails for the release binary (simulates network error or
   # checksum mismatch via download_binary calling verify_download internally).
@@ -125,6 +130,7 @@ _stage_installed() {
   [ "$status" -ne 0 ]
   # Original binary must be unchanged.
   [ "$(cat "$(layout_bin)/arbitron")" = "$bin_before" ]
+  [ "$(cat "$(layout_bin)/arb")" = "$arb_before" ]
   # Service must NOT have been restarted (no restart call in mock log).
   ! grep -q "systemctl --user restart arbitron" "$MOCK_LOG"
 }
@@ -139,7 +145,7 @@ _stage_installed() {
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_9.9.9_darwin_arm64\n" "$(printf NEW | shasum -a 256 | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf NEW | shasum -a 256 | cut -d" " -f1)"; printf "%s  arbitron_9.9.9_darwin_arm64\n%s  arb_9.9.9_darwin_arm64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "NEW" > "$dest" ;;
       *)            echo 200 ;;
     esac
@@ -198,6 +204,7 @@ _stage_installed() {
   [ "$status" -eq 0 ]
   grep -q "systemctl --user disable --now arbitron" "$MOCK_LOG"
   [ ! -f "$(layout_bin)/arbitron" ]
+  [ ! -f "$(layout_bin)/arb" ]
   [ ! -f "$(layout_config)" ]
   [ ! -f "$HOME/.config/systemd/user/arbitron.service" ]
   # data kept
