@@ -2367,7 +2367,7 @@ S
 #!/bin/sh
 case "\$*" in *expect.generation*)
   n=\$(( \$(cat "$T/scan.n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/scan.n"
-  [ "\$n" -ne 2 ] || { mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"; } ;;
+  [ "\$n" -ne 4 ] || { mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"; } ;;
 esac
 exec "$real" "\$@"
 S
@@ -2375,7 +2375,9 @@ S
   cyc
   [ "$(j .reason)" = maintenance ]
   [ "$(sj '.slices.S01.launch.reserved // false')" = false ]
-  [ "$(cat "$T/scan.n")" = 2 ]
+  # Scan 4 is the late check before the reservation (1 sweep, 2 step 3, 3 the launch gate).
+  [ "$(cat "$T/scan.n")" = 4 ]
+  [ "$(sj '.slices.S01.status')" = launching ]
   # Nothing reached the shared admission record.
   ! grep -q 'slice:ep-s01-a1' "$ARB_TRUSTED_ROOT/arb-admission.json" 2>/dev/null || false
 }
@@ -2475,4 +2477,74 @@ S
   cyc
   [ "$status" -eq 1 ]
   ! grep -q '^PUT\|^POST' "$T/gh.log" || false
+}
+
+
+@test "draining with a replan pending: no launch preparation at all for an eligible slice" {
+  jq '.slices[1].depends_on = []' "$ER/plans/g1.json" > "$T/g" && mv "$T/g" "$ER/plans/g1.json"
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .launch = {slug: "ep-s01-a1", token: "slice:ep-s01-a1"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst "$C" ARB-slice running
+  vars "$C" '{"slug": "ep-s01-a1", "outcome": "running"}'
+  kids "$SELF" "$C:ARB-slice"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cp "$ER/state.json" "$T/before"
+  cyc
+  [ "$(j '[.action, .reason] | join(" ")')" = "wait replan_draining" ] || { echo "$output $stderr" >&3; false; }
+  ! grep -q 'git/ref/heads/arb/ep-s02' "$T/gh.log" || false
+  [ "$(sj '[.slices.S02.status, .slices.S02.attempt, (.attempts["ep-s02-a"] // 0)] | map(tostring) | join(" ")')" = "pending 0 0" ]
+}
+
+@test "a replan pending after a crash between admission and reserved=true: the launch resumes, nothing orphaned" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
+  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
+  kids "$SELF"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(j .action)" = start ] || { echo "$output $stderr" >&3; false; }
+  [ "$(j .start.slice)" = S01 ]
+  [ "$(sj '.slices.S01.launch.reserved')" = true ]
+}
+
+@test "a replan pending with an unreserved launch admission does not hold: withdrawn, attempt and high-water restored" {
+  plans_merged
+  jq '.attempts = {"ep-s01-a": 0}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/st0"
+  replan_on_read "git/ref/heads/arb/ep-s01-a1"
+  cyc
+  [ "$(j .reason)" = replan_pending ]
+  [ "$(sj '[.slices.S01.status, .slices.S01.attempt, .attempts["ep-s01-a"], (.slices.S01.launch // "none")] | map(tostring) | join(" ")')" = "pending 0 0 none" ]
+}
+
+@test "a replan pending, the launch's own reservation held without its review: never withdrawn (no orphan)" {
+  plans_merged
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/flock" <<S
+#!/bin/sh
+case "\$*" in *8*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/flock") "\$@"
+S
+  chmod +x "$T/stubs/flock"
+  cyc
+  rm "$T/stubs/flock" "$HOME/.arbitron/maintenance"
+  jq '.reservations |= map(select(.token != "slice:ep-s01-a1/review"))' "$TR/arb-admission.json" > "$T/x" && cp "$T/x" "$TR/arb-admission.json"
+  kids "$SELF"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  cyc
+  [ "$(sj '.slices.S01.launch.token // "none"')" = "slice:ep-s01-a1" ] || { echo "$output $stderr" >&3; false; }
+  grep -q '"slice:ep-s01-a1"' "$TR/arb-admission.json"
 }

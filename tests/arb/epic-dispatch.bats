@@ -1436,7 +1436,6 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
 @test "route: a replan waits, unconsumed, while the generation drains (work in flight or any merge intent)" {
   for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {pr: 81, head: "x", sent: true}}' \
            '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}' \
-           '.plans = {status: "open", merging: {pr: 70, head: "x", sent: false}}' \
            '.slices.S01 = {status: "launching", attempt: 1}' '.slices.S01 = {status: "running", attempt: 1}' \
            '.slices.S01 = {status: "approved", attempt: 1}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
@@ -1524,5 +1523,18 @@ replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
     [ "$status" -eq 1 ]
     cmp "$T/before" "$ER/state.json"
     [ ! -e "$ER/plans/g2.json" ]
+  done
+}
+
+
+@test "route: an unsent merge intent (nothing reached GitHub) never holds the drain" {
+  for f in '.plans = {status: "open", merging: {pr: 70, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "blocked", attempt: 1, merging: {pr: 81, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "ci_failed", attempt: 1, merging: {pr: 81, head: "x", sent: false}}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+    route
+    [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$f" >&3; false; }
   done
 }

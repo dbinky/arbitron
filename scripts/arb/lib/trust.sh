@@ -425,13 +425,13 @@ arb_plans_history() {
 
 # arb_epic_draining [state file]: (stdin without one) true while the generation still has work in
 # flight that a replan would cut loose: a slice launching, running or approved
-# (its PR may yet merge), or any merge intent, sent or not, for the plans or a
-# slice. A replan is applied only once this is false; until then the cycle
+# (its PR may yet merge), or a sent merge intent for the plans or a slice (an
+# unsent one reached nothing: the intent is saved sent before the call). A replan is applied only once this is false; until then the cycle
 # reconciles and finishes merges but starts nothing (wait replan_draining).
 # Settled slices (pending, merged, failed, blocked, ci_failed, needs_sync,
 # halted, contract) do not hold it: their open PRs, if any, are left behind.
 arb_epic_draining() {
-  jq -e '((.plans // {}) | .merging // null) != null
-         or any((.slices // {})[]; (.merging // null) != null or (.status | IN("launching", "running", "approved")))' \
+  jq -e '((.plans // {}) | .merging // {} | .sent) == true
+         or any((.slices // {})[]; ((.merging // {}) | .sent) == true or (.status | IN("launching", "running", "approved")))' \
     ${1:+"$1"} >/dev/null 2>&1
 }

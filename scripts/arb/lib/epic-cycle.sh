@@ -922,15 +922,36 @@ if [ -n "$RESUME" ] && [ "$(sf "$RESUME" '.status')" != launching ]; then RESUME
 # still go on but nothing starts (replan_hold at the launch); once it has
 # drained the cycle stops, and the next run's route step applies the replan.
 # replan_hold: no new start while a replan waits.
-# A launch intent not yet reserved is withdrawn first (it started nothing),
-# so it never holds the drain.
-replan_hold() {
-  arb_replan_pending "$ER" "$GEN" "$TMP/st.json" || return 0
-  st --arg s "$1" --arg n "$NOW" '.slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
-                                                  | .launch = null | .blocker = null | .changed_at = $n)'
-  save
+# withdraw <slice>: an unreserved launch intent goes, its attempt and the
+# prefix's high-water mark back to what they were before it.
+withdraw() {
+  st --arg s "$1" --arg n "$NOW" '
+    (.slices[$s].launch // {}) as $l
+    | (if ($l.prev_hw | type) == "number" then .attempts[.slices[$s].attempt_prefix] = $l.prev_hw else . end)
+    | .slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
+                      | .launch = null | .blocker = null | .changed_at = $n)'
+}
+# tok_held <token>: admission holds a reservation for the token or its review
+# (a crash between admission and reserved=true): such a launch is resumed,
+# never withdrawn, so no reservation is orphaned.
+tok_held() {
+  [ -e "$TR/arb-admission.json" ] || [ -L "$TR/arb-admission.json" ] || return 1
+  cp "$TR/arb-admission.json" "$TMP/admrec.json" 2>/dev/null && arb_strict_json "$TMP/admrec.json" ||
+    unreachable "the admission record"
+  jq -e --arg t "$1" 'any(.reservations[]?; .token == $t or .token == ($t + "/review"))' "$TMP/admrec.json" >/dev/null 2>&1
+}
+# replan_drain_out: the result while a replan waits and nothing may start.
+replan_drain_out() {
   if arb_epic_draining "$TMP/st.json"; then out wait replan_draining; fi
   out stuck replan_pending
+}
+# replan_hold <slice>: the late check before a reservation. A launch whose
+# token admission already holds goes on; any other intent is withdrawn.
+replan_hold() {
+  arb_replan_pending "$ER" "$GEN" "$TMP/st.json" || return 0
+  ! tok_held "$(sf "$1" .launch.token)" || return 0
+  withdraw "$1"; save
+  replan_drain_out
 }
 REPLAN_DRAIN=""
 if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then
@@ -1119,8 +1140,7 @@ reserve_and_start() {
       fail "cannot build the start"
     out start "$1"
   fi
-  st --arg s "$1" --arg n "$NOW" '.slices[$s] |= (.status = "pending" | .attempt = .launch.prev_attempt
-                                                  | .launch = null | .blocker = null | .changed_at = $n)'
+  withdraw "$1"
   CAPACITY=true
 }
 
@@ -1129,6 +1149,17 @@ reserve_and_start() {
 # then the first ready slice. Contract slices are never started here, and
 # while one is unmerged nothing starts.
 CAPACITY=false
+# While a replan waits nothing new is prepared: a launch of this instance
+# whose token admission already holds is resumed (RESUME_ONLY); one it does
+# not hold is withdrawn; then the drain result, before any launch read.
+RESUME_ONLY=""
+if arb_replan_pending "$ER" "$GEN" "$TMP/st.json"; then
+  if [ -n "$RESUME" ] && tok_held "$(sf "$RESUME" .launch.token)"; then RESUME_ONLY=1
+  else
+    if [ -n "$RESUME" ]; then withdraw "$RESUME"; save; fi
+    replan_drain_out
+  fi
+fi
 # A fresh tip for the start: the plan bytes and ancestry checked are those of
 # the branch now, not of the cycle's first read.
 [ "$TIP_READS" -lt 8 ] || unreachable "the epic branch tip keeps moving"
@@ -1145,7 +1176,7 @@ if [ "$CONTRACT_OPEN" -eq 0 ] && [ -n "$RESUME" ]; then
     set_slice "$RESUME" blocked deps_unmerged
   fi
 fi
-if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; then
+if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ] && [ -z "$RESUME_ONLY" ]; then
   for _s in $IDS; do
     [ "$(sf "$_s" '.status')" = pending ] || continue
     _rc=0; eligible "$_s" || _rc=$?
@@ -1171,7 +1202,7 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ]; th
       .slices[$s] |= (.status = "launching" | .attempt = $k | .blocker = null | .changed_at = $n
                       | .checks = null | .checks_for = null
                       | .launch = {slug: $i[0].slug, token: $i[0].arb_launch, spawner: $sp, at: $n,
-                                   reserved: false, prev_attempt: $pv, inputs: $i[0]})
+                                   reserved: false, prev_attempt: $pv, prev_hw: (.attempts[$p] // 0), inputs: $i[0]})
       | .attempts[$p] = ([.attempts[$p] // 0, $k] | max)'
     save
     reserve_and_start "$_s"
