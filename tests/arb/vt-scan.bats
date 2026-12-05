@@ -58,3 +58,17 @@ const x: number = 'a'")" = suppresses ]
   [ "$status" -eq 2 ]
   [ -z "$output" ]
 }
+
+@test "the fails option in an options object is an expected failure" {
+  [ "$(sc a.test.ts "it('x', { fails: true }, () => {})")" = expected_fail ]
+  [ "$(sc a.test.ts "const fails = true; it('x', { fails }, () => {})")" = expected_fail ]
+  [ "$(sc a.test.ts "it('x', { 'fails': true }, () => {})")" = expected_fail ]
+}
+
+@test "a test hook named anywhere is flagged hooks" {
+  for src in "beforeEach(() => {})" "afterAll(() => {})" "import { beforeAll as b } from 'vitest'" \
+             "vi.hoisted(() => {}); const h = { onTestFailed }" "const k = 'beforeEach'"; do
+    [ "$(sc a.test.ts "$src")" = hooks ] || { echo "$src" >&3; false; }
+  done
+  [ "$(sc a.test.ts "it('runs before each render', () => {})")" = "" ]
+}

@@ -660,3 +660,20 @@ consumes: [existingTs]'
   check
   [ "$(rules)" = 1 ]
 }
+
+@test "entry_module: recorded when given, null when absent; anything but a dashboard/src .ts/.tsx path rejects" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$(j .entry_module)" = null ]
+  write_plan "$GOOD_FM
+entry_module: dashboard/src/routes/QueueView.tsx"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .entry_module)" = dashboard/src/routes/QueueView.tsx ]
+  for m in adapter/x.go dashboard/src/../x.ts dashboard/src/a.js /dashboard/src/a.ts "[dashboard/src/a.ts, dashboard/src/b.ts]" dashboard/src//a.ts; do
+    write_plan "$GOOD_FM
+entry_module: $m"
+    check
+    [ "$(j .verdict)" != pass ] || { echo "$m" >&3; false; }
+  done
+}

@@ -429,6 +429,17 @@ else
   fi
 fi
 
+# Rule 1 (continued): entry_module, optional, is one dashboard/src .ts or
+# .tsx path (the module that declares the entry point; wiring binds to it).
+_emt="$(jq -r '.entry_module // "" | if type == "array" then "@list" else . end' "$TMP/fm.json")"
+if [ -n "$_emt" ]; then
+  if [ "$_emt" = "@list" ] || [ "${#_emt}" -gt 200 ] ||
+     ! printf '%s\n' "$_emt" | grep -qxE 'dashboard/src/[A-Za-z0-9._/-]+\.tsx?' ||
+     printf '%s\n' "$_emt" | tr '/' '\n' | grep -qxE '|\.|\.\.'; then
+    viol 1 "entry_module is not one dashboard/src .ts or .tsx path: $_emt"
+  fi
+fi
+
 # Rule 4: real steps.
 [ "$TASKS" -gt 0 ] || viol 4 "no tasks: a slice plan needs '## Task' sections with '- [ ]' steps"
 jq -Rn '
@@ -459,6 +470,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     depends_on: l("depends_on"),
     root_tests: ($roots | split("\n") | map(select(. != "") | split("\t") | {dir: .[0], name: .[1]})),
     entry_point: (if $entry == "" then null else $entry end),
+    entry_module: ($fm[0].entry_module // null | if type == "string" then . else null end),
     plan_file: $plan,
     plan_hash: $ph,
     plan_sha256: $psha,

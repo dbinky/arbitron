@@ -820,8 +820,10 @@ no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | 
 # and wiring treat null as no evidence.
 dt_scan() {
   echo null > "$TMP/dt-flags.json"
-  tg ls-tree -r --name-only "$H" -- dashboard/src 2>/dev/null |
-    grep -E '\.(ts|tsx|js|jsx|mjs|cjs)$' | sed 's|^dashboard/||' > "$TMP/scanlist" || true
+  # A failed listing, or a name with a control character, leaves no scan.
+  tg ls-tree -r -z --name-only "$H" -- dashboard/src > "$TMP/scanlist.z" 2>/dev/null || return 0
+  [ "$(tr -d '\000' < "$TMP/scanlist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -eq 0 ] || return 0
+  tr '\000' '\n' < "$TMP/scanlist.z" | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$' | sed 's|^dashboard/||' > "$TMP/scanlist" || true
   fresh "$H" "$SNAP"
   deps_link "$D" || return 0
   rm -f "$D/.arb-vt-scan.cjs" "$D/.arb-vt-scan.list"
@@ -860,7 +862,9 @@ dt_uses() {
     rm -f "$D/.arb-vt-uses.cjs"
     cp "$HERE/vt-uses.cjs" "$D/.arb-vt-uses.cjs"
     set +e
-    run_in "$SNAP" "$D" node .arb-vt-uses.cjs "${_d#dashboard/}/$_f" "$_n" ${_q:+"$_q"} > "$TMP/u.out" 2> "$LOGS/vt-uses.log"
+    _em="$(jq -r '.entry_module // "" | tostring' "$TMP/plan.json")"
+    case "$_em" in ''|dashboard/src/*) ;; *) _em="@invalid" ;; esac
+    run_in "$SNAP" "$D" node .arb-vt-uses.cjs "${_d#dashboard/}/$_f" "$_n" ${_q:+"$_q"} ${_em:+--module "${_em#dashboard/}"} > "$TMP/u.out" 2> "$LOGS/vt-uses.log"
     _urc=$?
     set -e
     _res=error
@@ -951,6 +955,25 @@ vitest_files() {
           | map({key: .[0].n, value: (if length > 1 then "duplicate" else .[0].s end)}) | from_entries)})
       | from_entries' "$_r" > "$TMP/dt-cases.new" 2>/dev/null &&
       mv "$TMP/dt-cases.new" "$TMP/dt-cases.json"
+    # The trusted reporter's record of each case's effective fails option:
+    # such a case is "expected_fail", never a failure or a pass (Vitest
+    # inverts its result). Without that record nothing is read.
+    _k="$_sr/dashboard/.arb-vt-tasks.json"
+    if [ ! -L "$_k" ] && [ -f "$_k" ] && jq --slurpfile k "$_k" --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+         ($k[0] | if type == "object" and .v == 1 and (.cases | type) == "array"
+                     and all(.cases[]; (.file | type) == "string" and (.titles | type) == "array"
+                             and all(.titles[]; type == "string") and (.fails | type) == "boolean")
+                  then . else error("bad") end) as $t
+         | reduce ($t.cases[] | select(.fails)
+                   | (if (.file | startswith($p2)) then (.file | ltrimstr($p2))
+                      elif (.file | startswith($p1)) then (.file | ltrimstr($p1)) else null end) as $f
+                   | select($f != null) | {f: $f, n: (.titles | tojson)}) as $x
+             (.; if has($x.f) then .[$x.f][$x.n] = "expected_fail" else . end)' \
+         "$TMP/dt-cases.json" > "$TMP/dt-cases.new" 2>/dev/null; then
+      mv "$TMP/dt-cases.new" "$TMP/dt-cases.json"
+    else
+      printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; DT_REPORT=invalid
+    fi
   else
     DT_REPORT=invalid
   fi
@@ -990,11 +1013,12 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           fresh "$H" "$SNAP"
           deps_link "$D" || { derr="cannot link the dependencies"; break; }
           set +e
-          rm -f "$D/.arb-vitest.json"
+          rm -f "$D/.arb-vitest.json" "$D/.arb-vt-tasks.json" "$D/.arb-vt-reporter.mjs"
           case "$chk" in
             tsc) run_in "$SNAP" "$D" npx tsc --noEmit --listFiles > "$LOGS/tsc.log" 2>&1 ;;
-            vitest) run_in "$SNAP" "$D" npx vitest run --reporter=default --reporter=json \
-                      --outputFile=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
+            vitest) cp "$HERE/vt-reporter.mjs" "$D/.arb-vt-reporter.mjs"
+                    run_in "$SNAP" "$D" npx vitest run --reporter=default --reporter=json \
+                      --reporter=./.arb-vt-reporter.mjs --outputFile.json=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
           esac
           rc=$?
           set -e

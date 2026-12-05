@@ -894,3 +894,77 @@ S
     [ "$(j '.touched | join(",")')" = adapter/dashboard/dist/assets/index.js ]
   done
 }
+
+@test "vitest not red: a hook in the root or in a test file the reproduction changed; an unchanged file's hooks are fine" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.flags = {"dashboard/src/routes/Queue.test.tsx": ["hooks"]}'
+  red
+  [ "$(j '.reasons | join(",")')" = test_hooks_in_reproduction ]
+  commit_file "$WORK" dashboard/src/routes/fixtures/rows.ts 'export const rows = []'
+  vev '.dashboard_tests.flags = {"dashboard/src/routes/fixtures/rows.ts": ["hooks"]}'
+  red
+  [ "$(j '.reasons | join(",")')" = test_hooks_in_reproduction ]
+  vev '.dashboard_tests.flags = {"dashboard/src/graph/Other.test.tsx": ["hooks"]}'
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+@test "vitest kept: the red commit itself, rerun green (a flake), is not a fix" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+  # A rebuilt bundle alone is no fix either.
+  commit_file "$WORK" adapter/dashboard/dist/assets/index.js 'bundle'
+  vgreen '.gates["embedded-dist"] = {status: "pass"}'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+}
+
+@test "vitest kept: a file added after red that shadows a frozen directory index is touched" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/fixtures/index.ts 'export const rows = [1]'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/routes/fixtures.ts 'export const rows = [2]'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/fixtures.ts ]
+}
+
+@test "vitest kept: a same-stem sibling added after red is touched and no fix" {
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 1'
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.ts 'export const q = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/Queue.ts ]
+  [ "$(j '.reasons | join(",")')" = "test_changed,no_fix_change" ]
+}
+
+@test "vitest kept: a new unrelated source file with the fix is kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/QueueHelpers.ts 'export const h = 1'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}

@@ -226,6 +226,8 @@ if [ "$MODE" = red ]; then
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
         (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
         (if ($vroots | any(. as $f | (($dt.flags // {})[$f] // []) | index(["suppresses"]))) then "root_suppresses_type_checking" else empty end),
+        (if ($vroots | length) > 0 and ($files | any(. as $f | (($dt.flags // {})[$f] // []) | index(["hooks"])))
+         then "test_hooks_in_reproduction" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
             | (if index(["expected_fail"]) then "expected_fail_in_dashboard" else empty end),
               (if index(["file_snapshot"]) then "file_snapshot_in_dashboard" else empty end),
@@ -260,9 +262,31 @@ tg cat-file -e "$RED^{commit}" 2>/dev/null || refuse "the red commit $RED is not
 if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+  : > "$TMP/fixsrc"
   while IFS= read -r p; do
-    if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || ! arb_is_fix_source "$p"; }; }; then printf '%s\n' "$p"; fi
+    if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || ! arb_is_fix_source "$p"; }; }; then printf '%s\n' "$p"
+    else printf '%s\n' "$p" >> "$TMP/fixsrc"; fi
   done < "$TMP/since" > "$TMP/touched"
+  # A script file added after red that another module path resolves to
+  # instead (a sibling with the same stem and another extension, or a file
+  # beside a directory of that name, whose index it shadows) changes what a
+  # frozen import loads: it counts as touched.
+  if [ "$HAS_VT" = true ]; then
+    arb_names "$TMP/added" --no-renames --diff-filter=A "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+    while IFS= read -r p; do
+      case "$p" in dashboard/*.ts|dashboard/*.tsx|dashboard/*.js|dashboard/*.jsx|dashboard/*.mjs|dashboard/*.cjs|dashboard/*.mts|dashboard/*.cts) ;; *) continue ;; esac
+      stem="${p%.*}"; shadow=false
+      tg cat-file -e "$RED:$stem" 2>/dev/null && shadow=true
+      for e in ts tsx js jsx mjs cjs mts cts; do
+        [ "$stem.$e" = "$p" ] && continue
+        if tg cat-file -e "$RED:$stem.$e" 2>/dev/null; then shadow=true; fi
+      done
+      if [ "$shadow" = true ]; then
+        grep -qxF "$p" "$TMP/touched" || printf '%s\n' "$p" >> "$TMP/touched"
+        grep -vxF "$p" "$TMP/fixsrc" > "$TMP/fixsrc.n" || true; mv "$TMP/fixsrc.n" "$TMP/fixsrc"
+      fi
+    done < "$TMP/added"
+  fi
 else
   DESC=false
 fi
@@ -277,7 +301,9 @@ if [ "$HAS_VT" = true ]; then
     cp "$HS" "$TMP/hsum"; HEV=present
   else HEV=missing; fi
 fi
+[ -f "$TMP/fixsrc" ] || : > "$TMP/fixsrc"
 jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" \
+   --argjson vt "$HAS_VT" --argjson fx "$(lines_json "$TMP/fixsrc")" \
    --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
   ($rec[0].failed_cases // {}) as $fc
   | ($hs[0].dashboard_tests.cases // {}) as $hc
@@ -290,6 +316,9 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(line
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
       (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end),
+      # A Vitest fix needs a fix: a source change after red (a rerun of the
+      # red commit that passes is a flake, not a fix).
+      (if $vt and $d and ($fx | length) == 0 then "no_fix_change" else empty end),
       (if $hev == "present" and ($hf | index(["expected_fail"])) then "expected_fail_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["file_snapshot"])) then "file_snapshot_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["unreadable"])) then "dashboard_scan_incomplete" else empty end) ] as $reasons

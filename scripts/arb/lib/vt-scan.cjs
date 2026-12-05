@@ -16,6 +16,10 @@
 //                  inverts such a case before its report is written.
 //   file_snapshot  toMatchFileSnapshot, anywhere: its target is an ordinary
 //                  file, and adding it turns a failing case green.
+//   hooks          the file names a test hook (beforeEach, afterEach,
+//                  beforeAll, afterAll, aroundEach, aroundAll, onTestFailed,
+//                  onTestFinished) as an identifier or property: a failing
+//                  hook fails a case whose body never ran.
 //   unreadable     the file could not be read.
 'use strict';
 const fs = require('fs');
@@ -41,6 +45,7 @@ for (const file of files) {
   if (sf.commentDirectives && sf.commentDirectives.length > 0) flags.add('suppresses');
   if (/toMatchFileSnapshot/.test(text)) flags.add('file_snapshot');
   const named = (n) => n === 'fails';
+  const hook = /^(beforeEach|afterEach|beforeAll|afterAll|aroundEach|aroundAll|onTestFailed|onTestFinished)$/;
   const visit = (x) => {
     if (ts.isPropertyAccessExpression(x) && named(x.name.text)) flags.add('expected_fail');
     if (ts.isElementAccessExpression(x) && x.argumentExpression &&
@@ -48,6 +53,10 @@ for (const file of files) {
     if (ts.isElementAccessExpression(x) && x.argumentExpression && !ts.isStringLiteralLike(x.argumentExpression) &&
         !ts.isNumericLiteral(x.argumentExpression) && ts.isIdentifier(x.expression) &&
         /^(it|test|describe|suite|bench)$/.test(x.expression.text)) flags.add('expected_fail');
+    if (ts.isIdentifier(x) && hook.test(x.text)) flags.add('hooks');
+    if (ts.isStringLiteralLike(x) && hook.test(x.text)) flags.add('hooks');
+    if ((ts.isPropertyAssignment(x) || ts.isShorthandPropertyAssignment(x) || ts.isMethodDeclaration(x)) && x.name &&
+        (ts.isIdentifier(x.name) || ts.isStringLiteralLike(x.name)) && named(x.name.text)) flags.add('expected_fail');
     if (ts.isBindingElement(x) && named(((x.propertyName || x.name) && (x.propertyName || x.name).text) || '')) flags.add('expected_fail');
     ts.forEachChild(x, visit);
   };

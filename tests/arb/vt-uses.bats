@@ -18,17 +18,19 @@ mkdash() {
   ln -s "$DASH/node_modules" "$T/d/node_modules"
   printf 'export function QueueView() { return null }\n' > "$T/d/src/QueueView.tsx"
   printf 'export async function fetchQueue(n?: number) { return n }\nexport const other = 1\n' > "$T/d/src/api.ts"
-  printf 'export function fetchQueue() { return 2 }\n' > "$T/d/src/other.ts"
+  printf 'export function fetchOther() { return 2 }\n' > "$T/d/src/other.ts"
+  printf 'function Board() { return null }\nexport default Board\n' > "$T/d/src/Board.tsx"
   printf 'export { QueueView } from "../QueueView"\n' > "$T/d/src/views/index.ts"
   printf 'export function QueueView() { return 1 }\n' > "$T/d/src/fixtures/fake.tsx"
   printf 'export type QueueView = { a: 1 }\n' > "$T/d/src/typesOnly.ts"
 }
 
-# u <file name> <source> <Name> [qual]: prints "uses reason".
+# u <file name> <source> <Name> [qual]: prints "uses reason". UMOD, when
+# set, is passed as --module.
 u() {
   [ -d "$T/d" ] || mkdash
   printf '%s\n' "$2" > "$T/d/src/$1"
-  (cd "$T/d" && node "$SCRIPT" "src/$1" "$3" ${4:+"$4"}) | jq -r '"\(.uses) \(.reason)"'
+  (cd "$T/d" && node "$SCRIPT" "src/$1" "$3" ${4:+"$4"} ${UMOD:+--module "$UMOD"}) | jq -r '"\(.uses) \(.reason)"'
 }
 
 @test "a rendered or called import is a use" {
@@ -110,7 +112,48 @@ it('x', () => { render(<QueueView />) " QueueView)" = "false parse_error" ]
   [ "$(u q.test.ts "import { other as fetchQueue } from './api'
 it('x', () => { fetchQueue() })" fetchQueue)" = "false not_imported" ]
   [ "$(u q.test.tsx "import QueueView from './QueueView'
-it('x', () => { render(<QueueView/>) })" QueueView)" = "false not_imported" ]
+it('x', () => { render(<QueueView/>) })" QueueView)" = "false not_exported" ]
+}
+
+@test "a default import counts when the module's default export is the declaration of that name" {
+  [ "$(u q.test.tsx "import Board from './Board'
+it('x', () => { render(<Board />) })" Board)" = "true uses" ]
+  printf 'export default function Board() { return 1 }\n' > "$T/d/src/Board.tsx"
+  [ "$(u q.test.tsx "import Board from './Board'
+it('x', () => { render(<Board />) })" Board)" = "true uses" ]
+  printf 'function Other() { return 1 }\nexport default Other\nexport function Board() { return 2 }\n' > "$T/d/src/Board.tsx"
+  [ "$(u q.test.tsx "import Board from './Board'
+it('x', () => { render(<Board />) })" Board)" = "false not_exported" ]
+}
+
+@test "two production modules declaring the name: ambiguous, unless the plan names the module" {
+  mkdash
+  printf 'export function fetchQueue() { return 3 }\n' > "$T/d/src/other.ts"
+  [ "$(u q.test.ts "import { fetchQueue } from './api'
+it('x', () => { fetchQueue() })" fetchQueue)" = "false ambiguous_entry" ]
+  [ "$(UMOD=src/api.ts u q.test.ts "import { fetchQueue } from './api'
+it('x', () => { fetchQueue() })" fetchQueue)" = "true uses" ]
+  [ "$(UMOD=src/api.ts u q.test.ts "import { fetchQueue } from './other'
+it('x', () => { fetchQueue() })" fetchQueue)" = "false not_entry_module" ]
+  # A re-export is the same declaration, never a second one.
+  rm "$T/d/src/other.ts"
+  [ "$(u q.test.tsx "import { QueueView } from './views'
+it('x', () => { render(<QueueView />) })" QueueView)" = "true uses" ]
+}
+
+@test "imports resolve as Vite does: a file before a directory index; a mock naming the file with its extension is the same module" {
+  mkdash
+  mkdir -p "$T/d/src/q"
+  printf 'export function QueueView() { return 2 }\n' > "$T/d/src/q/index.ts"
+  printf 'export { QueueView } from "./QueueView"\n' > "$T/d/src/q.ts"
+  rm "$T/d/src/views/index.ts"
+  [ "$(u x.test.tsx "import { QueueView } from './q'
+it('x', () => { render(<QueueView />) })" QueueView)" = "false ambiguous_entry" ]
+  [ "$(UMOD=src/QueueView.tsx u x.test.tsx "import { QueueView } from './q'
+it('x', () => { render(<QueueView />) })" QueueView)" = "true uses" ]
+  [ "$(UMOD=src/QueueView.tsx u x.test.tsx "import { QueueView } from './QueueView'
+vi.mock('./QueueView.tsx')
+it('x', () => { render(<QueueView />) })" QueueView)" = "false mocked" ]
 }
 
 @test "the module must be a production source file that exports the name" {

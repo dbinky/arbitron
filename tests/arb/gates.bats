@@ -85,7 +85,12 @@ esac'
   tsc) if [ -n "${TSC_LIST:-}" ]; then printf "%s\n" $TSC_LIST | sed "s|@D@|$PWD|g"
        else find "$PWD/src" -type f \( -name "*.ts" -o -name "*.tsx" \) ! -path "*/.*" 2>/dev/null; fi
        exit "${TSC_RC:-$NPX_RC}" ;;
-  vitest) if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json; fi
+  vitest) if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json
+            if [ -n "${VITEST_TASKS:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_TASKS" > .arb-vt-tasks.json
+            elif [ -z "${VITEST_NO_TASKS:-}" ]; then
+              jq "{v: 1, cases: [.testResults[] | .name as \$f | .assertionResults[]? | {file: \$f, titles: (((.ancestorTitles // []) | map(tostring)) + [(.title // \"\" | tostring)]), fails: false}]}" .arb-vitest.json > .arb-vt-tasks.json 2>/dev/null || true
+            fi
+          fi
           [ -z "${VITEST_HOOK:-}" ] || sh -c "$VITEST_HOOK"
           exit "${VITEST_RC:-$NPX_RC}" ;;
 esac
@@ -118,8 +123,8 @@ pass_all() {
 # written (approve_plan) from $T/plan.md with $SCOPE, $ROOTS and $ENTRY.
 snap() {
   local ph
-  ph="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --argjson sc "$SCOPE" --argjson roots "$ROOTS" --arg e "$ENTRY" \
-    '{scope_paths:$sc, root_tests:$roots, entry_point:(if $e == "" then null else $e end)}')")"
+  ph="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --argjson sc "$SCOPE" --argjson roots "$ROOTS" --arg e "$ENTRY" --arg em "${EMOD:-}" \
+    '{scope_paths:$sc, root_tests:$roots, entry_point:(if $e == "" then null else $e end)} + (if $em == "" then {} else {entry_module: $em} end)')")"
   if [ -n "${REC:-}" ]; then
     jq "$REC" "$T/trusted/evidence/run-0001/plan/$ph.json" > "$T/rec.new" && mv "$T/rec.new" "$T/trusted/evidence/run-0001/plan/$ph.json"
   fi
@@ -375,7 +380,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
   gates
   [ "$(gs dashboard)" = pass ]
-  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --reporter=default --reporter=json --outputFile=.arb-vitest.json;" ]
+  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --outputFile.json=.arb-vitest.json;" ]
   [ "$(calls npm | head -1)" = "ci --ignore-scripts --offline" ]
 }
 
@@ -1783,4 +1788,59 @@ it('x', () => { render(<QueueView />) })"
   printf '// @TS-NOCHECK\nexport const u = 1\n' > "$WORK/dashboard/src/u.ts"; change
   VITEST_REPORT="$T/vr.json" gates
   [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/helper.ts":["expected_fail"],"dashboard/src/u.ts":["suppresses"]}' ]
+}
+
+@test "wiring: the plan's entry_module is the entry's identity" {
+  vroot "import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView />) })"
+  printf 'export function QueueView() { return 2 }\n' > "$WORK/dashboard/src/Other.tsx"; change
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"(ambiguous_entry:"* ]]
+  EMOD=dashboard/src/QueueView.tsx VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+  EMOD=dashboard/src/Other.tsx VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"(not_entry_module:"* ]]
+}
+
+@test "dashboard tests: a case the trusted reporter records as fails is expected_fail, never failed or passed" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed",
+            assertionResults: [{title: "a", ancestorTitles: ["s"], status: "failed"}, {title: "b", ancestorTitles: ["s"], status: "passed"}]}]}' > "$T/vr.json"
+  jq -n '{v: 1, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "a"], fails: true}, {file: "@D@/src/q.test.tsx", titles: ["s", "b"], fails: false}]}' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = present ]
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.cases["dashboard/src/q.test.tsx"]')" = '{"[\"s\",\"a\"]":"expected_fail","[\"s\",\"b\"]":"passed"}' ]
+}
+
+@test "dashboard tests: without the trusted reporter's record, or with a malformed one, the report is invalid and nothing is read" {
+  dash_tests; vreport "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_NO_TASKS=1 VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = invalid ]
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.files)" = '{}' ]
+  printf '{"v": 1, "cases": [{"file": "x", "titles": ["a"], "fails": "yes"}]}\n' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = invalid ]
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.cases)" = '{}' ]
+}
+
+@test "dashboard tests: the vitest run carries the trusted reporter, copied in fresh" {
+  dash_tests; vreport "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_HOOK='cmp .arb-vt-reporter.mjs "'"$LIB"'/vt-reporter.mjs" || exit 9' VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.vitest)" = fail ]
+  [ "$(j .dashboard_tests.report)" = present ]
+}
+
+@test "dashboard: the scan reads .mts and .cts files; a failed tree listing leaves no scan" {
+  vroot "import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView />) })"
+  printf 'export const t = it.fails\n' > "$WORK/dashboard/src/h.mts"
+  printf 'beforeEach(() => {})\n' > "$WORK/dashboard/src/h2.cts"; change
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/h.mts":["expected_fail"],"dashboard/src/h2.cts":["hooks"]}' ]
+  real="$(command -v git)"; mkdir -p "$T/gw"
+  printf '#!/bin/sh\ncase "$*" in *"ls-tree -r -z --name-only"*"dashboard/src"*) exit 128 ;; esac\nexec %s "$@"\n' "$real" > "$T/gw/git"; chmod +x "$T/gw/git"
+  PATH="$T/gw:$PATH" VITEST_REPORT="$T/vr.json" gates
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = null ]
 }
