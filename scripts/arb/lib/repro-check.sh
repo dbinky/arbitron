@@ -149,7 +149,7 @@ if [ "$MODE" = red ]; then
     jq -e '(.gates.dashboard.status == "pass" or .gates.dashboard.status == "fail")
            and (.dashboard_tests | type == "object")
            and ([.dashboard_tests.tsc, .dashboard_tests.vitest] | all(. == "pass" or . == "fail" or . == "not_run"))
-           and (.dashboard_tests.files | type == "object")' "$SUM" >/dev/null 2>&1 ||
+           and (.dashboard_tests.files | type == "object") and (.dashboard_tests.typed | type == "array")' "$SUM" >/dev/null 2>&1 ||
       refuse "the dashboard gate must have run with test results for a Vitest root test (gates.sh --only dashboard at least)"
   fi
 
@@ -221,6 +221,7 @@ if [ "$MODE" = red ]; then
          then empty else "root_test_not_failing" end),
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
         (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
+        (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
         (if ($failed | to_entries | all(.value | length > 0)) then empty else "root_test_not_failing" end)
       ] as $reasons
@@ -251,7 +252,7 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   while IFS= read -r p; do
-    if is_test "$p" || { [ "$HAS_VT" = true ] && arb_is_vitest_env_file "$p"; }; then printf '%s\n' "$p"; fi
+    if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || arb_is_dash_data_file "$p"; }; }; then printf '%s\n' "$p"; fi
   done < "$TMP/since" > "$TMP/touched"
 else
   DESC=false

@@ -343,7 +343,7 @@ vev() {
      dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
                       files:{"dashboard/src/routes/Queue.test.tsx":"fail"},
                       cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
-    jq "${1:-.}" > "$T/trusted/evidence/run-0001/$h/summary.json"
+    jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys)' > "$T/trusted/evidence/run-0001/$h/summary.json"
 }
 
 # vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
@@ -748,4 +748,38 @@ vred() {
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueFixtures.mjs ]
+}
+
+@test "vitest not red: a root tsc did not check (typed lacks it)" {
+
+  vplan '{"root_tests":[{"dir":"dashboard/src/bower_components","name":"Q.test.ts"}]}'
+  commit_file "$WORK" dashboard/src/bower_components/Q.test.ts "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/src/bower_components/Q.test.ts": "fail"} | .dashboard_tests.typed = []
+       | .dashboard_tests.cases = {"dashboard/src/bower_components/Q.test.ts": {"[\"q\",\"bug\"]": "failed"}}'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_not_type_checked ]
+}
+
+@test "vitest: an ordinary file under a .test. directory is not a test file" {
+  ( . "$LIB/trust.sh"; ! arb_is_dash_test_file dashboard/src/network.test.compat/client.ts &&
+    arb_is_dash_test_file dashboard/src/network.test.compat/client.test.ts )
+}
+
+@test "vitest kept: an expected output file (toMatchFileSnapshot) changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/expected/queue.txt 'rows: 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/expected/queue.txt ]
+}
+
+@test "vitest kept: a production source or style change after red is kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/QueueView.module.css '.a { color: red }'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
 }

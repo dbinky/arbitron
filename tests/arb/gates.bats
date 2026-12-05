@@ -12,7 +12,8 @@ load helpers
 #
 # Stub knobs (env): GO_BUILD_RC GO_VET_RC GO_TEST_RC GO_LIST_RC NPX_RC NPM_RC
 # SHELLCHECK_RC BATS_RC, and for npx TSC_RC VITEST_RC (default NPX_RC),
-# VITEST_REPORT (a JSON report copied to .arb-vitest.json with @D@ replaced
+# TSC_LIST (the files tsc lists, @D@ the dashboard directory; by default
+# every non-hidden .ts/.tsx under src), VITEST_REPORT (a JSON report copied to .arb-vitest.json with @D@ replaced
 # by the dashboard directory) and VITEST_HOOK. GO_TEST_RC=auto (default) exits 1 when the printed
 # events hold a fail. go test prints $T/head.json, or $T/base.json in a
 # snapshot of base (a dir named snap-base); with -race $T/race.json or
@@ -77,7 +78,9 @@ case "$1" in
 esac'
   stub gofmt '[ -z "${GOFMT_HOOK:-}" ] || sh -c "$GOFMT_HOOK"; cat "'"$T"'/gofmt.out"'
   stub npx 'case "$1" in
-  tsc) exit "${TSC_RC:-$NPX_RC}" ;;
+  tsc) if [ -n "${TSC_LIST:-}" ]; then printf "%s\n" $TSC_LIST | sed "s|@D@|$PWD|g"
+       else find "$PWD/src" -type f \( -name "*.ts" -o -name "*.tsx" \) ! -path "*/.*" 2>/dev/null; fi
+       exit "${TSC_RC:-$NPX_RC}" ;;
   vitest) if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json; fi
           [ -z "${VITEST_HOOK:-}" ] || sh -c "$VITEST_HOOK"
           exit "${VITEST_RC:-$NPX_RC}" ;;
@@ -367,7 +370,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
   gates
   [ "$(gs dashboard)" = pass ]
-  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit;vitest run --reporter=default --reporter=json --outputFile=.arb-vitest.json;" ]
+  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --reporter=default --reporter=json --outputFile=.arb-vitest.json;" ]
   [ "$(calls npm | head -1)" = "ci --ignore-scripts --offline" ]
 }
 
@@ -1643,4 +1646,43 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   VITEST_REPORT="$T/vr.json" gates
   [ "$(gs wiring)" = fail ]
   [[ "$(gd wiring)" == *"same-stem"* ]]
+}
+
+@test "dashboard tests: typed lists the committed test files a passing tsc checked, none when it failed" {
+  dash_tests; vreport "$T/vr.json"
+  TSC_LIST="@D@/src/q.test.tsx @D@/src/a.ts /elsewhere/dashboard/src/p.test.tsx" VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j '.dashboard_tests.typed | join(",")')" = dashboard/src/q.test.tsx ]
+  TSC_RC=2 TSC_LIST="@D@/src/q.test.tsx" gates
+  [ "$(j '.dashboard_tests.typed | length')" = 0 ]
+}
+
+@test "wiring: a root tsc did not check earns no wiring" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  TSC_LIST="@D@/src/a.ts" VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "wiring: an interface, type alias or declare signature is not a call" {
+  vroot "export interface Routes { QueueView(): void }
+it('x', () => { expect(1).toBe(1) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  vroot "type R = { QueueView(): void; other: number }
+declare function QueueView(): void;
+it('x', () => { expect(1).toBe(1) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  vroot "interface R { a: number }
+it('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+}
+
+@test "wiring: in a .ts root, <QueueView>value is a type assertion, not a render" {
+  ROOTS='[{"dir":"dashboard/src","name":"q.test.ts"}]'; ENTRY=QueueView
+  printf '%s\n' "it('x', () => { const v = (<QueueView>value) })" > "$WORK/dashboard/src/q.test.ts"
+  change
+  jq -n '{testResults: [{name: "@D@/src/q.test.ts", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
 }

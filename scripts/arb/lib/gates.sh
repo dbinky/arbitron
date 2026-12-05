@@ -568,9 +568,10 @@ WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 # (decision 0032), for the summary's dashboard_tests: tsc pass|fail|not_run;
 # vitest pass|fail (exit 1: tests failed, reporters finished)|error (any
 # other exit)|not_run; report present|missing|invalid; files {path: status};
-# cases {path: {fullName: status|"duplicate"}}.
+# cases {path: {key: status|"duplicate"}}; typed [path], the committed
+# dashboard test files a passing tsc checked (its --listFiles).
 DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
-printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"
+printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; echo '[]' > "$TMP/dt-typed.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -811,6 +812,22 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
+# tsc_files: the committed dashboard test files in a passing tsc's file list
+# ($LOGS/tsc.log, --listFiles: one absolute path a line), matched exactly
+# under the snapshot (as given, or resolved). A root TypeScript never
+# checked (an unimported file it excludes, which Vitest still collects)
+# earns neither red nor wiring.
+tsc_files() {
+  _sr="$(cd "$SNAP" && pwd -P)" || return 0
+  tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
+    if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
+  done > "$TMP/dt-committed"
+  jq -Rn --arg p1 "$SNAP/" --arg p2 "$_sr/" --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" '
+    [ inputs | (if startswith($p2) then ltrimstr($p2) elif startswith($p1) then ltrimstr($p1) else null end)
+      | . as $x | select($x != null and ($c | index([$x])) != null) ] | unique' < "$LOGS/tsc.log" > "$TMP/dt-typed.json" 2>/dev/null ||
+    echo '[]' > "$TMP/dt-typed.json"
+}
+
 # vitest_files <dashboard-dir>: reads the Vitest JSON report this run wrote
 # into $TMP/dt-files.json. The report must resolve to exactly
 # <snapshot>/dashboard/.arb-vitest.json (no link anywhere on the path; the
@@ -914,7 +931,7 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           set +e
           rm -f "$D/.arb-vitest.json"
           case "$chk" in
-            tsc) run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1 ;;
+            tsc) run_in "$SNAP" "$D" npx tsc --noEmit --listFiles > "$LOGS/tsc.log" 2>&1 ;;
             vitest) run_in "$SNAP" "$D" npx vitest run --reporter=default --reporter=json \
                       --outputFile=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
           esac
@@ -926,10 +943,11 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           if [ "$chk" = vitest ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then _o=error; fi
           # Only a run that ended as Vitest ends (0 or 1) has its report read;
           # after any other exit the file and case maps stay empty.
-          case "$chk" in tsc) DT_TSC="$_o" ;; vitest) DT_VITEST="$_o"; [ "$_o" = error ] || vitest_files "$D" ;; esac
+          case "$chk" in tsc) DT_TSC="$_o"; [ "$_o" != pass ] || tsc_files ;; vitest) DT_VITEST="$_o"; [ "$_o" = error ] || vitest_files "$D" ;; esac
           if [ "$rc" -ne 0 ]; then
             case "$chk" in
-              tsc) derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")" ;;
+              tsc) grep -v '^/' "$LOGS/tsc.log" > "$LOGS/tsc.errors" || true
+                   derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.errors")" ;;
               vitest) derr="npx vitest run: $(why "$rc" "$LOGS/vitest.log")" ;;
             esac
             break
@@ -1188,7 +1206,8 @@ uses_entry() {
 # call or tag must be <qualifier>.<name>. An import, a property read
 # (<name>.x) or another object's method of the same name does not count.
 uses_entry_js() {
-  tg show "$H:$1" | awk -v n="$2" -v q="${3:-}" -v sq="'" -v bq='`' '
+  _tsx=0; case "$1" in *.tsx) _tsx=1 ;; esac
+  tg show "$H:$1" | awk -v n="$2" -v q="${3:-}" -v tsx="$_tsx" -v sq="'" -v bq='`' '
     {
       line = $0; out = ""; i = 1; L = length(line)
       while (i <= L) {
@@ -1208,13 +1227,26 @@ uses_entry_js() {
       body = body " " out
     }
     END {
+      # Type-only declarations are erased: an interface, a type alias or a
+      # declare statement, braces balanced, never counts as a use (one with
+      # no ";" or "{" of its own takes more with it: never a false use).
+      while (match(body, /(^|[^A-Za-z0-9_$.])(interface[ \t]|declare[ \t]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*(<[^=]*>)?[ \t]*=)[^{;]*[{;]/)) {
+        s = RSTART; e = RSTART + RLENGTH - 1
+        if (substr(body, e, 1) == "{") {
+          depth = 1; k = e + 1; BL = length(body)
+          while (k <= BL && depth > 0) { ch = substr(body, k, 1); if (ch == "{") depth++; else if (ch == "}") depth--; k++ }
+          e = k - 1
+        }
+        body = substr(body, 1, s) " " substr(body, e + 1)
+      }
       # A JSX "<" follows (past any spaces) neither a name nor ".", ")" or "]"
       # (that is a type argument: f<T>(), f <T>()), except after a keyword
       # that ends an expression context (return <X/>).
       pre = "((^|[^]A-Za-z0-9_$.) \t])|(^|[^A-Za-z0-9_$.])(return|yield|await|case|default|else|do|in|of))[ \t]*<[ \t]*"
       if (q != "") { call = "(^|[^A-Za-z0-9_$.])" q "[ \t]*\\.[ \t]*" n "[ \t]*\\("; jsx = pre q "\\." n "([^A-Za-z0-9_$]|$)" }
       else { call = "(^|[^A-Za-z0-9_$.])" n "[ \t]*\\("; jsx = pre n "([^A-Za-z0-9_$.]|$)" }
-      exit (body ~ call || body ~ jsx) ? 0 : 1
+      # JSX exists only in a .tsx file; in a .ts file <X>v is a type assertion.
+      exit (body ~ call || (tsx == 1 && body ~ jsx)) ? 0 : 1
     }'
 }
 
@@ -1245,6 +1277,9 @@ if want wiring; then
         if arb_is_vitest_root "$d" "$n"; then
           st="$(jq -r --arg f "$d/$n" '.[$f] // "absent"' "$TMP/dt-files.json")"
           if [ "$st" != pass ]; then werr="$werr $d:$n $st in the dashboard tests;"; continue; fi
+          if ! jq -e --arg f "$d/$n" 'index([$f]) != null' "$TMP/dt-typed.json" >/dev/null; then
+            werr="$werr $d:$n was not type-checked by tsc;"; continue
+          fi
           if tg cat-file -e "$H:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
             werr="$werr $d:$n has a same-stem .ts/.tsx sibling (TypeScript checks only one);"; continue
           fi
@@ -1335,7 +1370,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
   --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" \
-  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" '
+  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" --slurpfile DTY "$TMP/dt-typed.json" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -1347,7 +1382,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
-      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0]},
+      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0], typed: $DTY[0]},
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

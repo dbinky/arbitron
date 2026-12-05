@@ -354,13 +354,27 @@ arb_is_go_test_file() {
 # depth, src/ itself included). The test setup, mocks and config are not test files (see
 # arb_is_vitest_env_file).
 arb_is_dash_test_file() {
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
   case "$1" in
-    dashboard/src/*.test.*|dashboard/src/*.spec.*) return 0 ;;
-    dashboard/src/*.fixtures.*|dashboard/src/*Fixtures.*) return 0 ;;
     dashboard/src/fixtures/*|dashboard/src/__snapshots__/*) return 0 ;;
     dashboard/src/*/fixtures/*|dashboard/src/*/__snapshots__/*) return 0 ;;
   esac
+  # The name patterns apply to the file's own name, never a directory's.
+  case "${1##*/}" in *.test.*|*.spec.*|*.fixtures.*|*Fixtures.*) return 0 ;; esac
   return 1
+}
+
+# arb_is_dash_data_file <path>: a dashboard file that is neither source nor
+# style (by extension: .ts .tsx .js .jsx .mjs .cjs .css .scss .html): data,
+# text, images, expected outputs. A test can read any of them as its
+# expectation (toMatchFileSnapshot, a fixture file), so after red a fix may
+# not change them (kept).
+arb_is_dash_data_file() {
+  case "$1" in dashboard/*) ;; *) return 1 ;; esac
+  case "${1##*/}" in
+    *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.css|*.scss|*.html) return 1 ;;
+  esac
+  return 0
 }
 
 # arb_vitest_root_sibling <dir/name>: the same-stem file with the other
