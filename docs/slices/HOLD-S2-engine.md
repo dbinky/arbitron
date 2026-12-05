@@ -185,14 +185,14 @@ it does today).
 
 ## Task 4: The activity clock
 
-- [ ] Declare `ActivityClock` in `domain/engine`. Add `TestInstanceRepo_LatestInstanceUpdate` in `adapter/sqlite/instance_activity_test.go`. See it fail.
-- [ ] Case: an empty table gives the zero time.
-- [ ] Case: two rows with seeded, distinct `updated_at`: the later one; seeding the other later changes the result.
-- [ ] Implement `LatestInstanceUpdate` in `adapter/sqlite/instance_activity.go`; make it pass.
-- [ ] Add `TestInstanceRepo_StampsAtWrite` in `adapter/sqlite/instance_repo_stamp_test.go`, one subtest each for `SetWaiting` (with and without a deadline), `SetWebhookFields` and `SetWebhookReceived`.
-- [ ] In each subtest: hold the single connection (an open transaction) until the setter is seen waiting and a second boundary has passed; record the time just before releasing; the persisted `updated_at` is not earlier than that time truncated to the second.
-- [ ] See it fail, then stamp at execution in `instance_repo.go`; run `go test ./adapter/sqlite -run 'LatestInstanceUpdate|StampsAtWrite'`; make it pass.
-- [ ] Run `go test ./adapter/sqlite/ -run LatestInstanceUpdate`.
+- [x] Declare `ActivityClock` in `domain/engine`. Add `TestInstanceRepo_LatestInstanceUpdate` in `adapter/sqlite/instance_activity_test.go`. See it fail.
+- [x] Case: an empty table gives the zero time.
+- [x] Case: two rows with seeded, distinct `updated_at`: the later one; seeding the other later changes the result.
+- [x] Implement `LatestInstanceUpdate` in `adapter/sqlite/instance_activity.go`; make it pass.
+- [x] Add `TestInstanceRepo_StampsAtWrite` in `adapter/sqlite/instance_repo_stamp_test.go`, one subtest each for `SetWaiting` (with and without a deadline), `SetWebhookFields` and `SetWebhookReceived`.
+- [x] In each subtest: hold the single connection (an open transaction) until the setter is seen waiting and a second boundary has passed; record the time just before releasing; the persisted `updated_at` is not earlier than that time truncated to the second.
+- [x] See it fail, then stamp at execution in `instance_repo.go`; run `go test ./adapter/sqlite -run 'LatestInstanceUpdate|StampsAtWrite'`; make it pass.
+- [x] Run `go test ./adapter/sqlite/ -run LatestInstanceUpdate`.
 
 ## Task 5: The report and its endpoints
 

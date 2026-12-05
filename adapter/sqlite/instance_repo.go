@@ -482,55 +482,48 @@ func (r *InstanceRepo) UpdatePriority(ctx context.Context, id uuid.UUID, priorit
 	return nil
 }
 
+// updatedAtOnWrite is the SQL stamp for instances.updated_at on the updates
+// written below. It is evaluated by SQLite when the statement runs, not in Go
+// before the write queues behind the single connection: a write delayed in the
+// pool would otherwise land with a timestamp older than the write itself, and
+// ActivityClock would report the server as quieter than it is. The format is
+// the one timeToString produces (fixed-width UTC RFC3339), so stored stamps
+// stay comparable as strings. The same expression is what the generated
+// queries use (see UpdateInstanceCurrentNode).
+const updatedAtOnWrite = `strftime('%Y-%m-%dT%H:%M:%SZ')`
+
+// SetWaiting stamps updated_at when the statement executes (hand-written for
+// that reason; see updatedAtOnWrite).
 func (r *InstanceRepo) SetWaiting(ctx context.Context, id uuid.UUID, waitingUntil *time.Time) error {
-	now := timeToString(time.Now().UTC())
 	idStr := uuidToString(id)
 	if waitingUntil != nil {
-		err := r.queries.SetWaitingWithTimer(ctx, generated.SetWaitingWithTimerParams{
-			WaitingUntil: timeToNullString(waitingUntil),
-			UpdatedAt:    now,
-			ID:           idStr,
-		})
-		if err != nil {
+		q := `UPDATE instances SET state = 'waiting', waiting_until = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+		if _, err := r.db.ExecContext(ctx, q, timeToNullString(waitingUntil), idStr); err != nil {
 			return fmt.Errorf("setting instance waiting: %w", err)
 		}
-	} else {
-		// When clearing waiting_until, we intentionally do NOT change the state.
-		// The caller is responsible for state transitions (e.g. back to 'running').
-		// This matches the Postgres adapter behavior.
-		err := r.queries.ClearWaitingUntil(ctx, generated.ClearWaitingUntilParams{
-			UpdatedAt: now,
-			ID:        idStr,
-		})
-		if err != nil {
-			return fmt.Errorf("clearing waiting_until: %w", err)
-		}
+		return nil
+	}
+	// When clearing waiting_until, we intentionally do NOT change the state.
+	// The caller is responsible for state transitions (e.g. back to 'running').
+	// This matches the Postgres adapter behavior.
+	q := `UPDATE instances SET waiting_until = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, idStr); err != nil {
+		return fmt.Errorf("clearing waiting_until: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookFields(ctx context.Context, id uuid.UUID, token *string, secretHash *string) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookFields(ctx, generated.SetWebhookFieldsParams{
-		WebhookToken:      ptrToNullString(token),
-		WebhookSecretHash: ptrToNullString(secretHash),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_token = ?, webhook_secret_hash = ?, webhook_received_at = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, ptrToNullString(token), ptrToNullString(secretHash), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook fields: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookReceived(ctx context.Context, id uuid.UUID, receivedAt time.Time) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookReceived(ctx, generated.SetWebhookReceivedParams{
-		WebhookReceivedAt: stringToNullString(timeToString(receivedAt)),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_received_at = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, stringToNullString(timeToString(receivedAt)), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook received: %w", err)
 	}
 	return nil
