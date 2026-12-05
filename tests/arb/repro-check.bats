@@ -324,3 +324,214 @@ failing_git() {
   [ "$status" -eq 3 ]
   [[ "$stderr" == *"cannot inspect"* ]]
 }
+
+# --- Vitest roots (decision 0032): a dashboard test file as the root test
+
+VROOT='{"root_tests":[{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}]}'
+VSRC="import { it, expect } from 'vitest'
+it('reaches the 101st task', () => { expect(1).toBe(2) })"
+
+# vev [jq-filter]: a summary for HEAD: the dashboard gate failed with tsc
+# passing and the root file failing; the Go gates skipped.
+vev() {
+  local h; h="$(head_sha)"
+  mkdir -p "$T/trusted/evidence/run-0001/$h"
+  jq -n --arg h "$h" --arg b "$BASE" '
+    {verdict:"fail", partial:true, base_sha:$b, head_sha:$h, run_id:"run-0001", runner:"container",
+     gates:{build:{status:"skipped"}, "go-tests":{status:"skipped"}, dashboard:{status:"fail"}},
+     new_failures:[],
+     dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
+                      files:{"dashboard/src/routes/Queue.test.tsx":"fail"}}}' |
+    jq "${1:-.}" > "$T/trusted/evidence/run-0001/$h/summary.json"
+}
+
+vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
+
+@test "vitest red: a dashboard test-only commit whose root file fails, tsc passing" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+  [ "$(j '.root_tests | join(",")')" = "dashboard/src/routes/Queue.test.tsx" ]
+  [ "$(j '.reasons | length')" = 0 ]
+  [ -f "$T/trusted/evidence/run-0001/repro/$(head_sha).json" ]
+}
+
+@test "vitest red: the Go gates are not required for a Vitest-only plan" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev 'del(.gates.build) | del(.gates["go-tests"])'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+}
+
+@test "vitest not red: the root file passes" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: a file that errors without a failed assertion is not a reproduction" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "error"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: the root file is absent from the results" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/src/routes/Other.test.tsx":"fail"}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: tsc failing (a test that does not type-check reproduces nothing)" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.tsc = "fail"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *tsc_not_passing* ]]
+}
+
+@test "vitest not red: vitest passing" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.vitest = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *dashboard_not_failing* ]]
+}
+
+@test "vitest not red: a dashboard source change is not a test change" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 1'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.non_test_files | join(",")')" = "dashboard/src/routes/Queue.tsx" ]
+}
+
+@test "vitest not red: the test setup file is not a test file" {
+  vplan
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *non_test_change* ]]
+}
+
+@test "vitest not red: a *.test.ts outside dashboard/ is not a test file" {
+  vplan
+  commit_file "$WORK" scripts/x.test.ts 'export {}'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *non_test_change* ]]
+}
+
+@test "vitest not red: the root file does not exist at HEAD" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Other.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_defined* ]]
+}
+
+@test "vitest red refused: the dashboard gate did not run" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.gates.dashboard.status = "skipped"'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: no dashboard test results in the evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev 'del(.dashboard_tests)'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: a Go root still needs build and go-tests" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "mixed red: both a Go root and a Vitest root must fail" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = ["example.com/m/pkg/a TestBug"]'
+  red
+  [ "$(j .verdict)" = red ]
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = []'
+  red
+  [ "$(j .verdict)" = not_red ]
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = ["example.com/m/pkg/a TestBug"] | .dashboard_tests.files = {}'
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "vitest kept: a dashboard test file changed after red is not kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/graph/G.test.ts 'export {}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = "dashboard/src/graph/G.test.ts" ]
+}
+
+@test "vitest kept: a dashboard source fix alone is kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest: a *.test.ts root outside dashboard/ is a Go root (refused without the Go gates)" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"a.test.ts"}]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  vev
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: dashboard test results of the wrong shape" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files = ["dashboard/src/routes/Queue.test.tsx"]'
+  red
+  [ "$status" -eq 3 ]
+  vev '.dashboard_tests.tsc = true'
+  red
+  [ "$status" -eq 3 ]
+}

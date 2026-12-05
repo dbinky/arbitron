@@ -602,3 +602,53 @@ NOTE: a non-blocking observation'
   printf 'tampered\n' >> "$T/plan.md"
   [ "$(sha256 "$(PLANREC)/$h.md")" = "$h" ]
 }
+
+# --- Vitest root tests (decision 0032)
+
+VFM='slice: FIX-queue
+root_test: dashboard/src/routes:QueueView.test.tsx
+entry_point: existingTs
+scope_paths: [dashboard/src/routes/]
+produces: []
+consumes: [existingTs]'
+
+@test "rule 1: a dashboard test file is a root test" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/src/routes:QueueView.test.tsx fail on the bug'
+  write_plan "$VFM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"dashboard/src/routes","name":"QueueView.test.tsx"}]' ]
+}
+
+@test "rule 1: a .test.ts root test outside dashboard/ rejects" {
+  BODY='## Task 1: reproduce
+- [ ] make scripts/x:QueueView.test.ts fail'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^root_test: .*|root_test: scripts/x:QueueView.test.ts|; s|^scope_paths: .*|scope_paths: [scripts/]|')"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a dashboard root test that is not a test file name rejects" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/src/routes:QueueView.tsx fail'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^root_test: .*|root_test: dashboard/src/routes:QueueView.tsx|')"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a dashboard test file outside scope_paths rejects" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/src/graph:G.test.ts fail'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^root_test: .*|root_test: dashboard/src/graph:G.test.ts|')"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "rule 1: a dashboard root test with a traversal component rejects" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/../x:Q.test.ts fail'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^root_test: .*|root_test: dashboard/../x:Q.test.ts|; s|^scope_paths: .*|scope_paths: [dashboard/]|')"
+  check
+  [ "$(rules)" = 1 ]
+}

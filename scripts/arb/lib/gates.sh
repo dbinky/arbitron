@@ -564,6 +564,10 @@ selected() { [ -z "$ONLY" ] || case ",$ONLY," in *",$1,"*) return 0 ;; *) return
 want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not selected (--only)"; return 1; }
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
+# The dashboard's per-check outcomes and per-file Vitest results (decision
+# 0032), for the summary's dashboard_tests.
+DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
+printf '{}\n' > "$TMP/dt-files.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -804,6 +808,36 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
+# vitest_files <dashboard-dir>: reads the Vitest JSON report the run left
+# (a regular file, never a link) into $TMP/dt-files.json: each committed
+# dashboard test file (arb_is_test_file) whose path ends a result's name maps
+# to fail (a failed assertion), error (failed without one), pass, or other.
+# Results naming no committed test file are dropped. DT_REPORT is present,
+# missing or invalid; with no usable report the files are {}.
+vitest_files() {
+  _r="$1/.arb-vitest.json"
+  printf '{}\n' > "$TMP/dt-files.json"
+  if [ -L "$_r" ] || [ ! -f "$_r" ]; then DT_REPORT=missing; return 0; fi
+  cp "$_r" "$LOGS/vitest.json" 2>/dev/null || true
+  tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
+    if arb_is_test_file "$_f"; then printf '%s\n' "$_f"; fi
+  done > "$TMP/dt-committed"
+  if jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" '
+      [ .testResults[] | . as $r
+        | ($c | map(select(. as $f | ($r.name | type == "string") and ($r.name | endswith("/" + $f)))) | max_by(length)) as $f
+        | select($f != null)
+        | {key: $f, value: (
+            if ([$r.assertionResults[]? | select(.status == "failed")] | length) > 0 then "fail"
+            elif $r.status == "failed" then "error"
+            elif $r.status == "passed" then "pass"
+            else "other" end)} ]
+      | sort_by(.key) | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
+    mv "$TMP/dt-files.new" "$TMP/dt-files.json"; DT_REPORT=present
+  else
+    DT_REPORT=invalid
+  fi
+}
+
 DASH_SEL=false; DIST_SEL=false
 selected dashboard && DASH_SEL=true
 selected embedded-dist && DIST_SEL=true
@@ -840,10 +874,13 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           set +e
           case "$chk" in
             tsc) run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1 ;;
-            vitest) run_in "$SNAP" "$D" npx vitest run > "$LOGS/vitest.log" 2>&1 ;;
+            vitest) run_in "$SNAP" "$D" npx vitest run --reporter=default --reporter=json \
+                      --outputFile=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
           esac
           rc=$?
           set -e
+          if [ "$rc" -eq 0 ]; then _o=pass; else _o=fail; fi
+          case "$chk" in tsc) DT_TSC="$_o" ;; vitest) DT_VITEST="$_o"; vitest_files "$D" ;; esac
           if [ "$rc" -ne 0 ]; then
             case "$chk" in
               tsc) derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")" ;;
@@ -1098,6 +1135,38 @@ uses_entry() {
     }'
 }
 
+# uses_entry_js <file-at-H> <name>: the Vitest file, with comments and
+# string and template literals removed, calls <name> (followed by "(", "."
+# or "[", not preceded by an identifier character) or renders it as JSX
+# (<name followed by a non-identifier character). An import alone does not
+# count. A qualified entry point is matched by its last component.
+uses_entry_js() {
+  tg show "$H:$1" | awk -v n="$2" -v sq="'" -v bq='`' '
+    {
+      line = $0; out = ""; i = 1; L = length(line)
+      while (i <= L) {
+        if (inblk) { j = index(substr(line, i), "*/"); if (j == 0) { i = L + 1 } else { i += j + 1; inblk = 0; out = out " " }; continue }
+        if (intpl) { j = index(substr(line, i), bq); if (j == 0) { i = L + 1 } else { i += j; intpl = 0; out = out "\"\"" }; continue }
+        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        if (c2 == "//") break
+        if (c2 == "/*") { inblk = 1; i += 2; continue }
+        if (c == bq) { intpl = 1; i++; continue }
+        if (c == "\"" || c == sq) {
+          k = i + 1
+          while (k <= L) { d = substr(line, k, 1); if (d == "\\") { k += 2; continue }; if (d == c) break; k++ }
+          out = out "\"\""; i = k + 1; continue
+        }
+        out = out c; i++
+      }
+      body = body " " out
+    }
+    END {
+      call = "(^|[^A-Za-z0-9_$])" n "[ \t]*[(.[]"
+      jsx = "<[ \t]*" n "([^A-Za-z0-9_$]|$)"
+      exit (body ~ call || body ~ jsx) ? 0 : 1
+    }'
+}
+
 if want wiring; then
   if [ -z "$SLICE_KEY" ]; then
     skip_gate wiring not_a_slice "no --slice-key (not a slice run)"
@@ -1118,14 +1187,20 @@ if want wiring; then
     elif ! printf '%s\n' "$EP" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' ||
          { [ -n "$EQ" ] && ! printf '%s\n' "$EQ" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
       werr="the entry_point is not Name or pkg.Name: $ENTRY"
-    elif [ "$HEAD_OK" != true ]; then
-      werr="no Go test results: $HEAD_ERR"
-    elif [ -z "$MOD" ]; then
-      werr="no module path in go.mod"
     else
       while IFS="$(printf '\t')" read -r d n; do
         d="${d#./}"; d="${d%/}"
         if [ -z "$d" ] || [ -z "$n" ]; then werr="$werr root test without its package: $n;"; continue; fi
+        if arb_is_vitest_root "$d" "$n"; then
+          st="$(jq -r --arg f "$d/$n" '.[$f] // "absent"' "$TMP/dt-files.json")"
+          if [ "$st" != pass ]; then werr="$werr $d:$n $st in the dashboard tests;"; continue; fi
+          if ! uses_entry_js "$d/$n" "$EP"; then
+            werr="$werr $d:$n does not use the entry point $EP (outside comments, strings and imports);"
+          fi
+          continue
+        fi
+        if [ "$HEAD_OK" != true ]; then werr="$werr $d:$n: no Go test results: $HEAD_ERR;"; continue; fi
+        if [ -z "$MOD" ]; then werr="$werr $d:$n: no module path in go.mod;"; continue; fi
         if ! printf '%s\n' "$n" | grep -qE '^Test[A-Za-z0-9_]*$'; then werr="$werr $d:$n is not a Go test name;"; continue; fi
         if [ "$d" = . ]; then pkg="$MOD"; else pkg="$MOD/$d"; fi
         st="$(jq -r --arg p "$pkg" --arg n "$n" '(.tests[$p] // {})[$n] // "absent"' "$TMP/go-test.res")"
@@ -1205,7 +1280,8 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --argjson judge "$JUDGE" --arg blp "$BL_PATH" --argjson blr "$BL_RECORDED" --argjson bln "$NEED_BASE" \
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
-  --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" '
+  --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" \
+  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -1217,6 +1293,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
+      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0]},
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

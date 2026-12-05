@@ -11,7 +11,9 @@ load helpers
 # and the approved slice (key "slice").
 #
 # Stub knobs (env): GO_BUILD_RC GO_VET_RC GO_TEST_RC GO_LIST_RC NPX_RC NPM_RC
-# SHELLCHECK_RC BATS_RC. GO_TEST_RC=auto (default) exits 1 when the printed
+# SHELLCHECK_RC BATS_RC, and for npx TSC_RC VITEST_RC (default NPX_RC),
+# VITEST_REPORT (a JSON report copied to .arb-vitest.json with @D@ replaced
+# by the dashboard directory) and VITEST_HOOK. GO_TEST_RC=auto (default) exits 1 when the printed
 # events hold a fail. go test prints $T/head.json, or $T/base.json in a
 # snapshot of base (a dir named snap-base); with -race $T/race.json or
 # $T/race-base.json. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
@@ -74,7 +76,13 @@ case "$1" in
         case "$*" in *Deps*) cat "'"$T"'/list.txt" ;; *) cat "'"$T"'/pkgs.txt" ;; esac ;;
 esac'
   stub gofmt '[ -z "${GOFMT_HOOK:-}" ] || sh -c "$GOFMT_HOOK"; cat "'"$T"'/gofmt.out"'
-  stub npx 'exit "$NPX_RC"'
+  stub npx 'case "$1" in
+  tsc) exit "${TSC_RC:-$NPX_RC}" ;;
+  vitest) if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json; fi
+          [ -z "${VITEST_HOOK:-}" ] || sh -c "$VITEST_HOOK"
+          exit "${VITEST_RC:-$NPX_RC}" ;;
+esac
+exit "$NPX_RC"'
   stub npm '[ "$1" = ci ] && mkdir -p node_modules
 [ "$1 $2" = "run build" ] && [ -z "${NPM_BUILD_NOTHING:-}" ] && { mkdir -p dist; cp -R "'"$T"'/built/." dist/; }
 [ "$1 $2" = "run build" ] && [ -n "${NPM_BUILD_WRITES_EMBEDDED:-}" ] && cp -R "'"$T"'/built/." ../adapter/dashboard/dist/
@@ -359,7 +367,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
   gates
   [ "$(gs dashboard)" = pass ]
-  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit;vitest run;" ]
+  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit;vitest run --reporter=default --reporter=json --outputFile=.arb-vitest.json;" ]
   [ "$(calls npm | head -1)" = "ci --ignore-scripts --offline" ]
 }
 
@@ -1402,4 +1410,131 @@ esac'
   kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
   [ "$status" -ne 0 ]
   [[ "$stderr" == *"evidence"*"lock"* ]]
+}
+
+# --- dashboard test results (decision 0032)
+
+# vreport <file>: a Vitest JSON report: Q failing an assertion, E erroring
+# without one, P passing, and a result outside the committed test files.
+vreport() {
+  jq -n '{numFailedTests: 1, testResults: [
+    {name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{status: "passed"}, {status: "failed"}]},
+    {name: "@D@/src/e.test.ts", status: "failed", assertionResults: []},
+    {name: "@D@/src/p.test.tsx", status: "passed", assertionResults: [{status: "passed"}]},
+    {name: "@D@/src/gone.test.tsx", status: "failed", assertionResults: [{status: "failed"}]}]}' > "$1"
+}
+dash_tests() {
+  for f in q.test.tsx e.test.ts p.test.tsx; do printf 'export {}\n' > "$WORK/dashboard/src/$f"; done
+  change
+}
+
+@test "dashboard tests: per-file results are recorded from the Vitest report" {
+  dash_tests; vreport "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(gs dashboard)" = fail ]
+  [ "$(j .dashboard_tests.tsc)" = pass ]
+  [ "$(j .dashboard_tests.vitest)" = fail ]
+  [ "$(j .dashboard_tests.report)" = present ]
+  [ "$(j '.dashboard_tests.files | to_entries | map("\(.key)=\(.value)") | join(",")')" = \
+    "dashboard/src/e.test.ts=error,dashboard/src/p.test.tsx=pass,dashboard/src/q.test.tsx=fail" ]
+}
+
+@test "dashboard tests: tsc failing leaves vitest not run" {
+  dash_tests
+  TSC_RC=2 gates
+  [ "$(j .dashboard_tests.tsc)" = fail ]
+  [ "$(j .dashboard_tests.vitest)" = not_run ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: no report is recorded as missing with no files" {
+  dash_tests
+  VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.vitest)" = fail ]
+  [ "$(j .dashboard_tests.report)" = missing ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: an unreadable report is recorded as invalid with no files" {
+  dash_tests; printf '{not json' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = invalid ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: a symlinked report is not followed" {
+  dash_tests; vreport "$T/vr.json"; sed "s|@D@|x|g" "$T/vr.json" > "$T/elsewhere.json"
+  VITEST_HOOK="ln -s '$T/elsewhere.json' .arb-vitest.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = missing ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
+}
+
+@test "dashboard tests: not run when dashboard/ did not change" {
+  touch_go
+  gates
+  [ "$(j .dashboard_tests.tsc)" = not_run ]
+  [ "$(j .dashboard_tests.vitest)" = not_run ]
+  [ "$(j .dashboard_tests.report)" = missing ]
+}
+
+# --- wiring with a Vitest root
+
+vroot() {
+  ROOTS='[{"dir":"dashboard/src","name":"q.test.tsx"}]'; ENTRY=QueueView
+  printf '%s\n' "$1" > "$WORK/dashboard/src/q.test.tsx"
+  printf 'export const a = 3\n' > "$WORK/dashboard/src/a.ts"
+  change
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+}
+
+@test "wiring: a Vitest root passes when its file passed and renders the entry point" {
+  vroot "import { QueueView } from './QueueView'
+it('x', () => { render(<QueueView tasks={[]} />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+}
+
+@test "wiring: a Vitest root may call the entry point" {
+  vroot "it('x', () => { QueueView({}) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+}
+
+@test "wiring: a Vitest root that did not pass fails wiring" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  jq '.testResults[0].status = "failed" | .testResults[0].assertionResults[0].status = "failed"' "$T/vr.json" > "$T/vr2.json"
+  VITEST_REPORT="$T/vr2.json" VITEST_RC=1 gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"dashboard/src:q.test.tsx fail"* ]]
+}
+
+@test "wiring: a Vitest root absent from the results fails wiring" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"dashboard/src:q.test.tsx absent"* ]]
+}
+
+@test "wiring: a Vitest root naming the entry point only in comments, strings and imports fails" {
+  vroot "import { QueueView } from './QueueView'
+// QueueView(x)
+/* <QueueView /> */
+it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"does not use the entry point"* ]]
+}
+
+@test "wiring: a longer identifier is not the entry point" {
+  vroot "it('x', () => { render(<QueueViewer />); MyQueueView() })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "dashboard tests: a result whose path only ends like a committed file is not that file" {
+  dash_tests
+  jq -n '{testResults: [{name: "/elsewhere/mydashboard/src/q.test.tsx", status: "failed", assertionResults: [{status: "failed"}]}]}' > "$T/vr.json"
+  VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
+  [ "$(j .dashboard_tests.report)" = present ]
+  [ "$(j '.dashboard_tests.files | length')" = 0 ]
 }

@@ -45,7 +45,9 @@
 #   title: Dispatch a node               optional
 #   depends_on: [S01-registry]           slices that must merge first
 #   root_test: adapter/runner:TestDispatch_Root   <package dir>:<TestName>,
-#                                        one or a list (rule 1)
+#                                        or a dashboard test file
+#                                        <dashboard dir>:<File>.test.ts(x)
+#                                        (decision 0032); one or a list (rule 1)
 #   entry_point: Dispatcher              the real entry point it drives
 #   scope_paths: [adapter/runner/, cmd/arbitron/]   fixed scope; path prefixes
 #   produces: [Dispatcher, NewDispatcher]           names this slice defines
@@ -275,9 +277,11 @@ if [ ! -s "$TMP/roots" ]; then
 fi
 sed -n 's/^S	//p' "$TMP/tasks.tsv" > "$TMP/steps"
 while IFS= read -r rt; do
-  if ! printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
+  if ! { printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
+         { printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:[A-Za-z0-9_.-]+$' &&
+           arb_is_vitest_root "${rt%%:*}" "${rt#*:}"; }; } ||
      printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
-    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root): $rt"
+    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root), or a dashboard test file <dashboard dir>:<File>.test.ts(x): $rt"
     continue
   fi
   printf '%s\t%s\n' "${rt%%:*}" "${rt#*:}" >> "$TMP/roots.ok"

@@ -16,16 +16,23 @@
 # target). It needs gates.sh's summary for HEAD (run with at least build and
 # go-tests): <trusted root>/evidence/<run_id>/<HEAD>/summary.json, for this
 # run and base, from the gate container. HEAD is red when:
-#   - base..HEAD changes something, and only test files: *_test.go, or a
-#     path with a testdata/ directory;
-#   - the build gate passed (a test that does not compile reproduces nothing);
-#   - the go-tests gate failed, and every root test of the plan
-#     ("<module>/<dir> <Name>", the module read from go.mod at HEAD) is in
-#     the summary's new_failures;
-#   - every root test is defined ("func <Name>(") in a *_test.go file of its
-#     own directory at HEAD.
-# Both gates must have run: a summary with build or go-tests absent or
-# skipped is refused, not judged.
+#   - base..HEAD changes something, and only test files: *_test.go, a path
+#     with a testdata/ directory, or a dashboard/ file named *.test.ts or
+#     *.test.tsx;
+#   - for Go root tests ("<dir>:Test..."): the build gate passed (a test
+#     that does not compile reproduces nothing); the go-tests gate failed,
+#     and every Go root test ("<module>/<dir> <Name>", the module read from
+#     go.mod at HEAD) is in the summary's new_failures; each is defined
+#     ("func <Name>(") in a *_test.go file of its own directory at HEAD;
+#   - for Vitest root tests (decision 0032: a dir under dashboard/ and a
+#     file name *.test.ts or *.test.tsx; the root test is the file): the
+#     summary's dashboard_tests show tsc passing and vitest failing, and
+#     each root file "fail" (at least one failed assertion; a file that
+#     errored without one is "error", not a reproduction); each file exists
+#     at HEAD.
+# The gates a plan's roots need must have run: build and go-tests for a Go
+# root, the dashboard gate with dashboard_tests for a Vitest root. A summary
+# missing them is refused, not judged.
 #
 # WHAT RED PROVES. Branch code produced the evidence, so a test can make
 # itself fail on purpose, or print a failure event. Neither gets further than
@@ -36,13 +43,13 @@
 # A red verdict is recorded at <trusted root>/evidence/<run_id>/repro/<HEAD>.json.
 # stdout: {verdict: red|not_red, red_sha, base_sha, root_tests, files,
 #   non_test_files, reasons}. reasons: no_change, non_test_change,
-#   build_not_passing, go_tests_not_failing, root_test_not_failing,
-#   root_test_not_defined.
+#   build_not_passing, go_tests_not_failing, tsc_not_passing,
+#   dashboard_not_failing, root_test_not_failing, root_test_not_defined.
 #
 # KEPT judges HEAD against the red commit the node at --red-key names
 # (red_sha), which counts only through its red record. HEAD is kept when it
 # descends from the red commit and red..HEAD changes no test file at all
-# (*_test.go or testdata/): every test change belongs in the reproducing
+# (the same test files as red): every test change belongs in the reproducing
 # commit, where red judged it, so the fix cannot weaken the root test or a
 # helper or fixture it relies on.
 # stdout: {verdict: kept|not_kept, red_sha, head_sha, touched, reasons}.
@@ -100,53 +107,79 @@ if [ "$MODE" = red ]; then
   jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" '
     .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")' \
     "$SUM" >/dev/null 2>&1 || refuse "the gate evidence is not for this commit, base, run and the gate container"
-  jq -e '[.gates.build.status, .gates["go-tests"].status] | all(. == "pass" or . == "fail")' "$SUM" >/dev/null 2>&1 ||
-    refuse "build and go-tests must both have run (gates.sh --only build,go-tests at least)"
+  # The plan's roots, by kind: dir<TAB>name in roots.go and roots.vt.
+  jq -r '.root_tests // [] | .[] | [(.dir | sub("/+$"; "") | if . == "" then "." else . end), .name] | @tsv' "$TMP/plan.json" > "$TMP/rootdirs"
+  [ -s "$TMP/rootdirs" ] || refuse "the approved plan names no root test"
+  : > "$TMP/roots.go"; : > "$TMP/roots.vt"
+  while IFS="$(printf '\t')" read -r d n; do
+    if arb_is_vitest_root "$d" "$n"; then printf '%s\t%s\n' "$d" "$n" >> "$TMP/roots.vt"
+    else printf '%s\t%s\n' "$d" "$n" >> "$TMP/roots.go"; fi
+  done < "$TMP/rootdirs"
+  if [ -s "$TMP/roots.go" ]; then
+    jq -e '[.gates.build.status, .gates["go-tests"].status] | all(. == "pass" or . == "fail")' "$SUM" >/dev/null 2>&1 ||
+      refuse "build and go-tests must both have run for a Go root test (gates.sh --only build,go-tests at least)"
+  fi
+  if [ -s "$TMP/roots.vt" ]; then
+    jq -e '(.gates.dashboard.status == "pass" or .gates.dashboard.status == "fail")
+           and (.dashboard_tests | type == "object")
+           and ([.dashboard_tests.tsc, .dashboard_tests.vitest] | all(. == "pass" or . == "fail" or . == "not_run"))
+           and (.dashboard_tests.files | type == "object")' "$SUM" >/dev/null 2>&1 ||
+      refuse "the dashboard gate must have run with test results for a Vitest root test (gates.sh --only dashboard at least)"
+  fi
 
   arb_names "$TMP/files" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   : > "$TMP/nontest"
   while IFS= read -r p; do
-    case "$p" in
-      *_test.go|testdata/*|*/testdata/*) ;;
-      *) printf '%s\n' "$p" >> "$TMP/nontest" ;;
-    esac
+    arb_is_test_file "$p" || printf '%s\n' "$p" >> "$TMP/nontest"
   done < "$TMP/files"
 
-  MOD="$(tg show "$ARB_HEAD:go.mod" 2>/dev/null | sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' | head -n 1)"
-  [ -n "$MOD" ] || refuse "no module path in go.mod at $ARB_HEAD"
-  jq -r --arg m "$MOD" '.root_tests // [] | .[] |
-      (if .dir == "." or .dir == "" then $m else $m + "/" + (.dir | sub("/+$"; "")) end) + " " + .name' \
-    "$TMP/plan.json" > "$TMP/roots"
-  [ -s "$TMP/roots" ] || refuse "the approved plan names no root test"
-  # Each root test must be defined in a *_test.go file directly in its own
-  # directory (not a subdirectory: that is another package).
-  : > "$TMP/undefined"
-  jq -r '.root_tests // [] | .[] | [(.dir | sub("/+$"; "") | if . == "" then "." else . end), .name] | @tsv' "$TMP/plan.json" > "$TMP/rootdirs"
+  : > "$TMP/roots"; : > "$TMP/undefined"; : > "$TMP/vroots"
+  if [ -s "$TMP/roots.go" ]; then
+    MOD="$(tg show "$ARB_HEAD:go.mod" 2>/dev/null | sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' | head -n 1)"
+    [ -n "$MOD" ] || refuse "no module path in go.mod at $ARB_HEAD"
+    # Each Go root test must be defined in a *_test.go file directly in its
+    # own directory (not a subdirectory: that is another package).
+    while IFS="$(printf '\t')" read -r d n; do
+      if [ "$d" = . ]; then printf '%s %s\n' "$MOD" "$n" >> "$TMP/roots"; spec=""
+      else printf '%s/%s %s\n' "$MOD" "$d" "$n" >> "$TMP/roots"; spec="$d/"; fi
+      found=""
+      if [ -z "$spec" ]; then tg ls-tree --name-only "$ARB_HEAD" > "$TMP/ls" 2>/dev/null || true
+      else tg ls-tree --name-only "$ARB_HEAD" -- "$spec" > "$TMP/ls" 2>/dev/null || true; fi
+      while IFS= read -r f; do
+        case "$f" in *_test.go) ;; *) continue ;; esac
+        rest="${f#"$spec"}"
+        case "$rest" in */*) continue ;; esac
+        if tg show "$ARB_HEAD:$f" 2>/dev/null | grep -qE "^func $n\\("; then found=1; break; fi
+      done < "$TMP/ls"
+      [ -n "$found" ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
+    done < "$TMP/roots.go"
+  fi
+  # Each Vitest root test is a test file that must exist at HEAD.
   while IFS="$(printf '\t')" read -r d n; do
-    if [ "$d" = . ]; then spec=""; else spec="$d/"; fi
-    found=""
-    if [ -z "$spec" ]; then tg ls-tree --name-only "$ARB_HEAD" > "$TMP/ls" 2>/dev/null || true
-    else tg ls-tree --name-only "$ARB_HEAD" -- "$spec" > "$TMP/ls" 2>/dev/null || true; fi
-    while IFS= read -r f; do
-      case "$f" in *_test.go) ;; *) continue ;; esac
-      rest="${f#"$spec"}"
-      case "$rest" in */*) continue ;; esac
-      if tg show "$ARB_HEAD:$f" 2>/dev/null | grep -qE "^func $n\\("; then found=1; break; fi
-    done < "$TMP/ls"
-    [ -n "$found" ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
-  done < "$TMP/rootdirs"
+    printf '%s/%s\n' "$d" "$n" >> "$TMP/vroots"
+    [ "$(tg cat-file -t "$ARB_HEAD:$d/$n" 2>/dev/null)" = blob ] || printf '%s\n' "$d:$n" >> "$TMP/undefined"
+  done < "$TMP/roots.vt"
+  cat "$TMP/vroots" >> "$TMP/roots"
 
   jq -n --slurpfile s "$SUM" --argjson files "$(lines_json "$TMP/files")" \
      --argjson nontest "$(lines_json "$TMP/nontest")" --argjson roots "$(lines_json "$TMP/roots")" \
+     --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
+     --argjson vroots "$(lines_json "$TMP/vroots")" \
      --argjson undef "$(lines_json "$TMP/undefined")" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
     $s[0] as $sum
     | ($sum.new_failures // []) as $nf
+    | ($roots - $vroots) as $groots
+    | ($sum.dashboard_tests // {}) as $dt
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
-        (if $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
-        (if $sum.gates["go-tests"].status != "fail" then "go_tests_not_failing" else empty end),
-        (if ($roots | all(. as $r | $nf | index([$r]))) then empty else "root_test_not_failing" end),
+        (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
+        (if $goroots > 0 and $sum.gates["go-tests"].status != "fail" then "go_tests_not_failing" else empty end),
+        (if ($vroots | length) > 0 and $dt.tsc != "pass" then "tsc_not_passing" else empty end),
+        (if ($vroots | length) > 0 and $dt.vitest != "fail" then "dashboard_not_failing" else empty end),
+        (if ($groots | all(. as $r | $nf | index([$r])))
+            and ($vroots | all(. as $f | ($dt.files // {})[$f] == "fail"))
+         then empty else "root_test_not_failing" end),
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end)
       ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
@@ -176,7 +209,7 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   DESC=true
   arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
   while IFS= read -r p; do
-    case "$p" in *_test.go|testdata/*|*/testdata/*) printf '%s\n' "$p" ;; esac
+    if arb_is_test_file "$p"; then printf '%s\n' "$p"; fi
   done < "$TMP/since" > "$TMP/touched"
 else
   DESC=false
