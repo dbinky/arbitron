@@ -162,14 +162,14 @@ it does today).
 
 ## Task 2: An interactive send refuses while held
 
-- [ ] Add `TestHandleMessage_MaintenanceHold` in `domain/engine/conversation_hold_test.go`, with a counting fake streaming provider. See it fail.
-- [ ] Case: an authorized send to a waiting session while held returns `ErrMaintenanceHold`; nothing persisted, no state change, no provider call.
-- [ ] Case: while held, a hidden caller and a viewing peer get their existing errors.
-- [ ] Case: a turn admitted while clear and blocked in the provider is in `ActiveTurns()` until the provider returns, also after the hold is raised.
-- [ ] Case: an `ActiveTurns()` snapshot racing a send paused at its clear read (channel) either sees the turn or the send is refused.
-- [ ] Case: clear, the send behaves as today; the existing `EndSession` concurrency tests still pass.
-- [ ] Give the concrete handler the hold, the check under the turn lock, and `ActiveTurns`; make it pass.
-- [ ] Run `go test ./domain/engine/ -run 'HandleMessage|Conversation|EndSession|Abandon'`.
+- [x] Add `TestHandleMessage_MaintenanceHold` in `domain/engine/conversation_hold_test.go`, with a counting fake streaming provider. See it fail.
+- [x] Case: an authorized send to a waiting session while held returns `ErrMaintenanceHold`; nothing persisted, no state change, no provider call.
+- [x] Case: while held, a hidden caller and a viewing peer get their existing errors.
+- [x] Case: a turn admitted while clear and blocked in the provider is in `ActiveTurns()` until the provider returns, also after the hold is raised.
+- [x] Case: an `ActiveTurns()` snapshot racing a send paused at its clear read (channel) either sees the turn or the send is refused.
+- [x] Case: clear, the send behaves as today; the existing `EndSession` concurrency tests still pass.
+- [x] Give the concrete handler the hold, the check under the turn lock, and `ActiveTurns`; make it pass.
+- [x] Run `go test ./domain/engine/ -run 'HandleMessage|Conversation|EndSession|Abandon'`.
 
 ## Task 3: The walker report and the queue barrier
 
