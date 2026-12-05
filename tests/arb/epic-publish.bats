@@ -856,11 +856,11 @@ W
 @test "a replan pending for the approved generation stops publication (replan_pending); a stale or consumed one does not" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/rp1.json"
   publish
   stopped replan_pending
   [ "$(origin_ref arb/ep-plans-g1)" = "" ]
-  echo '{"action": "replan", "expect": {"generation": 7}}' > "$ER/requests/rp1.json"
+  echo '{"action": "replan", "generation": 7}' > "$ER/requests/rp1.json"
   publish
   [ "$(j .published)" = true ]
 }
@@ -869,7 +869,7 @@ W
 @test "a replan request whose file name holds a newline does not stop publication" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
   publish
   [ "$(j .published)" = true ]
 }
@@ -879,7 +879,7 @@ W
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"
   real="$(command -v git)"; mkdir -p "$T/wrap"
-  printf '#!/bin/sh\nfor a; do case "$a" in ls-remote) mkdir -p "%s/requests"; echo "{\\"action\\": \\"replan\\", \\"expect\\": {\\"generation\\": 1}}" > "%s/requests/late1.json" ;; esac; done\nexec %s "$@"\n' "$ER" "$ER" "$real" > "$T/wrap/git"
+  printf '#!/bin/sh\nfor a; do case "$a" in ls-remote) mkdir -p "%s/requests"; echo "{\\"action\\": \\"replan\\", \\"generation\\": 1}" > "%s/requests/late1.json" ;; esac; done\nexec %s "$@"\n' "$ER" "$ER" "$real" > "$T/wrap/git"
   chmod +x "$T/wrap/git"; PATH="$T/wrap:$PATH"
   publish
   stopped replan_pending
@@ -893,7 +893,7 @@ maint_on_scan() {
   local real; real="$(command -v jq)"; mkdir -p "$2"
   cat > "$2/jq" <<S
 #!/bin/sh
-case "\$*" in *expect.generation*)
+case "\$*" in *'action == "replan"'*)
   n=\$(( \$(cat "$T/scan.n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/scan.n"
   [ "\$n" -ne $1 ] || { mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"; } ;;
 esac
@@ -905,7 +905,7 @@ S
 @test "maintenance raised during the replan scan before the push: nothing pushed" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
+  echo '{"action": "replan", "generation": 9}' > "$ER/requests/other1.json"
   maint_on_scan 1 "$T/wrap"; PATH="$T/wrap:$PATH"
   publish
   [ "$status" -eq 3 ]
@@ -915,7 +915,7 @@ S
 @test "maintenance raised during the replan scan before the PR call: no PR created" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "expect": {"generation": 9}}' > "$ER/requests/other1.json"
+  echo '{"action": "replan", "generation": 9}' > "$ER/requests/other1.json"
   maint_on_scan 2 "$T/wrap"; PATH="$T/wrap:$PATH"
   publish
   [ "$status" -eq 3 ]
@@ -927,7 +927,7 @@ S
   publish
   [ "$(j .published)" = true ]
   ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
-  echo '{"action": "replan", "expect": {"generation": 1}}' > "$ER/requests/rp1.json"
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/rp1.json"
   pr_list OPEN
   publish
   [ "$(j .published)" = true ] || { echo "$output" >&3; false; }

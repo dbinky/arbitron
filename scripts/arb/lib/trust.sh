@@ -348,10 +348,10 @@ arb_isx() {
   printf '%s' "$1" | grep -qxE "$2"
 }
 
-# arb_replan_pending <epic dir> <generation> <state file>: true when a replan
+# arb_replan_pending <dir> <generation> <state file>: true when a replan
 # request for that (approved) generation waits unconsumed in <epic
 # dir>/requests: a regular file with a valid id, strict JSON, {action:
-# replan, expect: {generation: <generation>}}. The run that sees one takes no
+# replan, generation: <generation>} (<dir> is the epic directory, or a cycle's request batch). The run that sees one takes no
 # new action: the next run's route step applies it (epic-dispatch.sh --route).
 arb_replan_pending() {
   [ -d "$1/requests" ] && [ ! -L "$1/requests" ] || return 1
@@ -361,8 +361,8 @@ arb_replan_pending() {
     arb_isx "$_rp_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_rp_id" 'any(.consumed[]?; (if type == "object" then .id else . end) == $i)' "$3" >/dev/null 2>&1 && continue
     arb_strict_json "$_rp_f" || continue
-    jq -e --arg g "$2" 'type == "object" and .action == "replan" and (.expect | type) == "object"
-                        and (.expect.generation | type) == "number" and (.expect.generation | tostring) == $g' "$_rp_f" >/dev/null 2>&1 &&
+    jq -e --arg g "$2" 'type == "object" and .action == "replan"
+                        and (.generation | type) == "number" and (.generation | tostring) == $g' "$_rp_f" >/dev/null 2>&1 &&
       return 0
   done
   return 1
@@ -518,4 +518,40 @@ arb_new_uuid() {
   _u="$( { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null; } | tr 'A-F' 'a-f' | head -n 1)"
   printf '%s\n' "$_u" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' || return 1
   printf '%s\n' "$_u"
+}
+
+# arb_epic_state_ok <file>: the one validator of an epic's state.json (the
+# design, S9): every writer runs it on what it loads and on what it is about
+# to write. ARB_ERR names the first failing part. Statuses come from the
+# design's slice table; a launching slice carries its whole launch record;
+# fences and leftovers have their recorded shapes.
+# shellcheck disable=SC2016 # a jq program
+ARB_EPIC_STATE_JQ='
+def int: type == "number" and . == floor and . >= 0 and . < 1000000;
+def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
+def str: type == "string";
+def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
+               "blocked", "ci_failed", "needs_sync"];
+def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
+  and (.status != "launching" or ((.launch | type) == "object" and (.launch.slug | str) and (.launch.token | str)
+       and (.launch.spawner | uuid) and (.launch.reserved | type == "boolean") and (.launch.at | ts)))
+  and (.status != "running" or (.child | uuid));
+def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
+  and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
+  and (.child == null or (.child | uuid)) and (.at | ts);
+def leftover: type == "object" and (.generation | int) and (.slice | str);
+if type != "object" then "not an object"
+elif (.generation | int and . >= 1) | not then "generation"
+elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
+elif (.slices | type) != "object" then "slices"
+elif ((.slices | to_entries | map(select(.value | slice | not)) | .[0].key) // null) as $k | $k != null then "slice \((.slices | to_entries | map(select(.value | slice | not)) | .[0].key))"
+elif (.consumed | type) != "array" then "consumed"
+elif ((.fences // []) | type == "array" and all(.[]; fence)) | not then "fences"
+elif ((.leftovers // []) | type == "array" and all(.[]; leftover)) | not then "leftovers"
+else "ok" end'
+arb_epic_state_ok() {
+  ARB_ERR="$(jq -r "$ARB_EPIC_STATE_JQ" "$1" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
+  [ "$ARB_ERR" = ok ] && { ARB_ERR=""; return 0; }
+  ARB_ERR="state.json: $ARB_ERR is not valid"; return 1
 }

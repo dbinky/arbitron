@@ -184,7 +184,9 @@ apleaf() {
 }
 # stok: --approve's state checks (on stdin).
 stok() {
-  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+  _sk="$(cat)" || return 1
+  printf '%s' "$_sk" | arb_epic_state_ok /dev/stdin || return 1
+  printf '%s' "$_sk" | jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
          and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
          and (.approval == null or .approval == "plans/g\(.generation).json")
          and (.slices | type) == "object" and (.consumed | type) == "array"
@@ -271,12 +273,17 @@ if [ "$MODE" = route ]; then
   ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
   # The committed state is checked before any replan can change it.
   if printf '%s' "$ST" | jq -e '.approval != null' >/dev/null; then printf '%s' "$ST" | committed > /dev/null; fi
-  # REPLAN (design, "Recovery"): requests/<id>.json {action: replan, expect:
-  # {generation: g}}, in id order, each id consumed once. One whose g is the
-  # approved generation moves it to g+1 with no approval: plans/g<g>.json
-  # stays. Any other replan is consumed stale; one with no integer g, invalid.
-  # Other requests, bad ids and unreadable files are left for the cycle. The
-  # state is fed to jq on stdin (it may exceed one argument's size limit).
+  # REPLAN (design, "State model"): requests/<id>.json {action: replan,
+  # generation: g}, read once, in id order, each id consumed once. One whose
+  # g is the approved generation moves it to g+1 with no approval:
+  # plans/g<g>.json stays, and so do the fences and leftovers. At the last
+  # supported generation (999999) it is consumed generation_exhausted and the
+  # approval kept. Any other replan is consumed stale; one with no integer g,
+  # invalid. The open PRs and children of the settled slices are recorded in
+  # leftovers (R3, R4) and printed. Route decides from state.json, the
+  # approval and the requests alone (L3): never the admission record. Other
+  # requests, bad ids and unreadable files are left for the cycle. The state
+  # is fed to jq on stdin (it may exceed one argument's size limit).
   _changed=""
   if [ -e "$ER/requests" ] || [ -L "$ER/requests" ]; then
     isdir "$ER/requests" || :
@@ -287,24 +294,27 @@ if [ "$MODE" = route ]; then
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
       # While the generation drains (trust.sh arb_epic_draining), the replan
       # waits unconsumed: a new approval keeps only merged slices and would
-      # cut loose work in flight or a merge intent.
-      # So does an unbound admission hold for a slice's launch (trust.sh
-      # arb_epic_held). Neither is ever taken as clear when unreadable.
+      # cut loose work in flight or a merge intent. Never taken as clear
+      # when unreadable.
       _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
       [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
-      [ "$_rc" -ne 0 ] || continue
-      _rc=0; printf '%s' "$ST" | arb_epic_held /dev/stdin "$TR/arb-admission.json" || _rc=$?
-      [ "$_rc" -ne 2 ] || fail "the admission record is unreadable"
       [ "$_rc" -ne 0 ] || continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
         $q[0] as $q
-        | (if ($q.expect | type) != "object" or ($q.expect.generation | type) != "number"
-              or ($q.expect.generation | tostring) != ($q.expect.generation | floor | tostring) then "invalid"
-           elif $q.expect.generation == .generation and .approval != null then "applied"
+        | (if ($q.generation | type) != "number"
+              or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
+           elif $q.generation == .generation and .approval != null and .generation >= 999999 then "generation_exhausted"
+           elif $q.generation == .generation and .approval != null then "applied"
            else "stale" end) as $r
-        | (if $r == "applied" then .generation += 1 | .approval = null else . end)
+        | (if $r == "applied" then
+             .generation as $g
+             | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
+                 | select(.value.status != "merged" and ((.value.pr // null) != null or (.value.child // null) != null))
+                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // null), child: (.value.child // null)}])
+             | .generation += 1 | .approval = null
+           else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
       _changed=1
     done
@@ -328,10 +338,10 @@ if [ "$MODE" = route ]; then
   fi
   if printf '%s' "$ST" | jq -e '.approval == null' >/dev/null; then
     apleaf "$_g"
-    jq -nc --argjson g "$_g" '{generation: $g, approved: false}'; exit 0
+    printf '%s' "$ST" | jq -c '{generation: .generation, approved: false, leftovers: (.leftovers // [])}'; exit 0
   fi
   _c="$(printf '%s' "$ST" | committed)"
-  jq -nc --argjson g "$_g" --arg c "$_c" '{generation: $g, approved: true, commit: $c}'
+  printf '%s' "$ST" | jq -c --arg c "$_c" '{generation: .generation, approved: true, commit: $c, leftovers: (.leftovers // [])}'
   exit 0
 fi
 [ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"
@@ -587,7 +597,9 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      attempts: $hw,
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed,
+     fences: ($old.fences // []), leftovers: ($old.leftovers // []),
      identity: ($old.identity // {repo: $repo, epic_branch: $t})}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
+arb_epic_state_ok "$TMP/state.json" || fail "the new state.json would not be valid: $ARB_ERR"
 maint
 STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
 w cp "$TMP/state.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"

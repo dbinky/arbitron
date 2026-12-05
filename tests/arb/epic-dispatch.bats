@@ -1060,7 +1060,7 @@ adm_rec() {
 @test "route: a replan for the approved generation opens the next one, once, atomically with its id" {
   route_state 3 "$(good_approval 3)"
   jq '.slices = {S01: {status: "merged", attempt: 1}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  replan rp1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan rp1 '{"action": "replan", "generation": 3}'
   route
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":4,"approved":false}' ]
@@ -1075,9 +1075,9 @@ adm_rec() {
 
 @test "route: a replan whose expect does not match is consumed stale; a malformed one invalid; nothing moves" {
   route_state 3 "$(good_approval 3)"
-  replan a1 '{"action": "replan", "expect": {"generation": 2}}'
+  replan a1 '{"action": "replan", "generation": 2}'
   replan a2 '{"action": "replan"}'
-  replan a3 '{"action": "replan", "expect": {"generation": 3.0}}'
+  replan a3 '{"action": "replan", "generation": 3.0}'
   route
   [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":3,"approved":true}' ]
   [ "$(jq -c '[.generation, .approval, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[3,"plans/g3.json","a1=stale,a2=invalid,a3=invalid"]' ]
@@ -1085,7 +1085,7 @@ adm_rec() {
 
 @test "route: a replan for an open generation is stale (nothing to supersede)" {
   route_state 2
-  replan b1 '{"action": "replan", "expect": {"generation": 2}}'
+  replan b1 '{"action": "replan", "generation": 2}'
   route
   [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
   [ "$(jq -c '.consumed' "$ER/state.json")" = '[{"id":"b1","result":"stale"}]' ]
@@ -1093,17 +1093,17 @@ adm_rec() {
 
 @test "route: two replans for the same generation apply once; the second is stale" {
   route_state 3 "$(good_approval 3)"
-  replan c1 '{"action": "replan", "expect": {"generation": 3}}'
-  replan c2 '{"action": "replan", "expect": {"generation": 3}}'
+  replan c1 '{"action": "replan", "generation": 3}'
+  replan c2 '{"action": "replan", "generation": 3}'
   route
   [ "$(jq -c '[.generation, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[4,"c1=applied,c2=stale"]' ]
 }
 
 @test "route: other requests, bad ids and unreadable files are left for the cycle" {
   route_state 3 "$(good_approval 3)"
-  replan d1 '{"action": "retry", "slice": "S01", "expect": {"attempt": 1, "status": "failed"}}'
+  replan d1 '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "failed"}}'
   replan d2 'not json'
-  replan Bad_Id '{"action": "replan", "expect": {"generation": 3}}'
+  replan Bad_Id '{"action": "replan", "generation": 3}'
   cp "$ER/state.json" "$T/before"
   route
   [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
@@ -1115,7 +1115,7 @@ adm_rec() {
   mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
   route
   [ "$status" -eq 0 ]
-  replan e1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan e1 '{"action": "replan", "generation": 3}'
   cp "$ER/state.json" "$T/before"
   route
   [ "$status" -eq 3 ]
@@ -1165,7 +1165,7 @@ adm_rec() {
 
 @test "route: a replan against a committed state route would refuse (another branch, a missing approval) changes nothing" {
   route_state 3 "$(good_approval 3 | jq -c '.epic_branch = "epic/other"')"
-  replan f1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan f1 '{"action": "replan", "generation": 3}'
   cp "$ER/state.json" "$T/before"
   route
   [ "$status" -eq 1 ]
@@ -1176,15 +1176,16 @@ adm_rec() {
   cmp "$T/before" "$ER/state.json"
 }
 
-@test "route: a replan whose next generation cannot be routed (out of range, a bad approval path) changes nothing" {
+@test "route: at the last generation a replan is consumed generation_exhausted and the approval kept; a bad next approval path changes nothing" {
   route_state 999999 "$(good_approval 999999)"
-  replan g1 '{"action": "replan", "expect": {"generation": 999999}}'
-  cp "$ER/state.json" "$T/before"
+  replan g1 '{"action": "replan", "generation": 999999}'
   route
-  [ "$status" -eq 1 ]
-  cmp "$T/before" "$ER/state.json"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved] | map(tostring) | join(" ")')" = "999999 true" ]
+  [ "$(jq -r '[.consumed[] | select(.id == "g1") | .result] | join(",")' "$ER/state.json")" = generation_exhausted ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g999999.json ]
   rm -rf "$ER"; route_state 3 "$(good_approval 3)"
-  replan g1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan g1 '{"action": "replan", "generation": 3}'
   mkdir "$ER/plans/g4.json"
   cp "$ER/state.json" "$T/before"
   route
@@ -1209,7 +1210,7 @@ adm_rec() {
   route_state 3 "$(good_approval 3)"
   jq -c '.consumed = [range(0; 9000) | {id: "old-request-\(.)", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   [ "$(wc -c < "$ER/state.json")" -gt 200000 ]
-  replan h1 '{"action": "replan", "expect": {"generation": 3}}'
+  replan h1 '{"action": "replan", "generation": 3}'
   route
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.generation, (.consumed | length), .consumed[-1].id]' "$ER/state.json")" = '[4,9001,"h1"]' ]
@@ -1219,7 +1220,7 @@ adm_rec() {
 @test "route: an approval publication would refuse (no base_sha, no slices) fails, before a replan can change state" {
   for ap in "$(good_approval 3 | jq -c 'del(.base_sha)')" "$(good_approval 3 | jq -c '.slices = []')" "$(good_approval 3 | jq -c '.base_sha = "x"')"; do
     rm -rf "$ER"; route_state 3 "$ap"
-    replan k1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan k1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ]
@@ -1254,7 +1255,7 @@ adm_rec() {
 @test "route: a request file whose name holds a newline is never read as a valid id" {
   route_state 3 "$(good_approval 3)"
   mkdir -p "$ER/requests"
-  printf '{"action": "replan", "expect": {"generation": 3}}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  printf '{"action": "replan", "generation": 3}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
   cp "$ER/state.json" "$T/before"
   route
   [ "$status" -eq 0 ]
@@ -1275,7 +1276,7 @@ adm_rec() {
 @test "route: a committed slice with no file, a bad file or a bad plan_sha256 fails, before a replan can change state" {
   for f in 'del(.slices[0].file)' '.slices[0].file = ""' '.slices[0].file = "/abs"' '.slices[0].file = "docs/../x"' '.slices[0].file = "docs//x"' 'del(.slices[0].plan_sha256)' '.slices[0].plan_sha256 = "x"'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
-    replan m1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan m1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
@@ -1315,7 +1316,7 @@ adm_rec() {
 @test "route: a committed slice file that is another epic's, nested, or not Markdown fails; a matching replan stays unconsumed" {
   for f in '.slices[0].file = "docs/slices/other/S01.md"' '.slices[0].file = "docs/slices/ep/sub/S01.md"' '.slices[0].file = "docs/slices/ep/S01.txt"' '.slices[0].file = "docs/slices/ep/.md"'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
-    replan n1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan n1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
@@ -1326,8 +1327,8 @@ adm_rec() {
 @test "route: a consumed id held as a string, before an object entry, is never replayed" {
   route_state 3 "$(good_approval 3)"
   jq -c '.consumed = ["rp1", {id: "rp2", result: "stale"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  replan rp1 '{"action": "replan", "expect": {"generation": 3}}'
-  replan rp2 '{"action": "replan", "expect": {"generation": 3}}'
+  replan rp1 '{"action": "replan", "generation": 3}'
+  replan rp2 '{"action": "replan", "generation": 3}'
   cp "$ER/state.json" "$T/before"
   route
   [ "$status" -eq 0 ]
@@ -1399,7 +1400,7 @@ adm_rec() {
   for f in '.slices = {"S01": "bad"}' '.retired = {"S09": 3}' '.slices.S01 = {status: "pending", attempt: "1"}' '.attempts = {"ep-s01-a": "2"}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan b1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan b1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
@@ -1417,7 +1418,7 @@ adm_rec() {
   for f in '.slices.S01 = {status: "pending", attempt: 1.5, attempt_prefix: "ep-s01-a"}' '.attempts = {"ep-s01-a": 2.5}' '.attempts = {"ep-s01-a": -1}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan f1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan f1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
@@ -1447,11 +1448,12 @@ adm_rec() {
 @test "route: a replan waits, unconsumed, while the generation drains (work in flight or any merge intent)" {
   for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {pr: 81, head: "x", sent: true}}' \
            '.plans = {status: "open", merging: {pr: 70, head: "x", sent: true}}' \
-           '.slices.S01 = {status: "launching", attempt: 1}' '.slices.S01 = {status: "running", attempt: 1}' \
+           '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"}}' \
+           '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' \
            '.slices.S01 = {status: "approved", attempt: 1}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan w1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan w1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 0 ]
@@ -1462,7 +1464,7 @@ adm_rec() {
   for st in failed blocked ci_failed needs_sync merged pending; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c --arg st "$st" '.slices.S01 = {status: $st, attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan w1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan w1 '{"action": "replan", "generation": 3}'
     route
     [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$st" >&3; false; }
   done
@@ -1544,7 +1546,7 @@ adm_rec() {
            '.slices.S01 = {status: "ci_failed", attempt: 1, merging: {pr: 81, head: "x", sent: false}}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan u1 '{"action": "replan", "generation": 3}'
     route
     [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$f" >&3; false; }
   done
@@ -1575,7 +1577,7 @@ adm_rec() {
   for f in '.plans = {status: "open", merging: "sent"}' '.slices.S01 = {status: "running", attempt: 1, merging: 7}'; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f | .slices.S02 = {status: \"running\", attempt: 1}" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
+    replan u1 '{"action": "replan", "generation": 3}'
     cp "$ER/state.json" "$T/before"
     route
     [ "$status" -eq 1 ] || { echo "$f $output" >&3; false; }
@@ -1583,53 +1585,35 @@ adm_rec() {
   done
 }
 
-@test "route: an unbound admission hold for a slice's launch token holds the replan until released" {
+@test "route: a drained replan applies whatever admission holds, and never reads the admission record (L3)" {
   route_state 3 "$(good_approval 3)"
-  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1", reserved: false}}' \
+  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "arb:x", reserved: false}}
+      | .fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    reserved: false, at: "2026-01-01T00:00:00Z", blocker: "reservation_orphaned", holds_possible: true, open: true, child: null}]' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  replan u1 '{"action": "replan", "expect": {"generation": 3}}'
-  adm_rec slice:ep-s01-a1 null
-  route
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ]
-  # Only the review's hold left (unbound): still held.
-  jq '.reservations |= map(select(.token | endswith("/review")))
-      | .spent = [{token: "slice:ep-s01-a1", run: null, gen: 1}]' "$ARB_TRUSTED_ROOT/arb-admission.json" > "$T/a" && mv "$T/a" "$ARB_TRUSTED_ROOT/arb-admission.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  printf 'not json' > "$ARB_TRUSTED_ROOT/arb-admission.json"
   route
   [ "$status" -eq 0 ] || { echo "$output" >&3; false; }
-  [ "$(printf '%s' "$output" | jq -r .generation)" = 3 ]
-  # Released by the orchestrator: the replan applies.
-  jq -nc '{version: 1, reservations: [], spent: [{token: "slice:ep-s01-a1", run: null, gen: 1}, {token: "slice:ep-s01-a1/review", run: null, gen: 1}]}' \
-    > "$ARB_TRUSTED_ROOT/arb-admission.json"
-  route
   [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ]
+  # The fence is kept across the generation.
+  [ "$(jq -r '.fences | map("\(.slice) \(.open)") | join(",")' "$ER/state.json")" = "S01 true" ]
 }
 
-@test "route: an unreadable admission record never counts as no holds" {
+@test "route: a replan records the settled slices' open PRs and children in leftovers (R3, R4)" {
   route_state 3 "$(good_approval 3)"
-  jq '.slices.S01 = {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-  replan u1 '{"action": "replan", "expect": {"generation": 3}}'
-  printf '{"reservations": [], "reservations": []}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
-  cp "$ER/state.json" "$T/before"
+  jq '.slices.S01 = {status: "ci_failed", attempt: 1, pr: 81, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.leftovers | map("\(.generation) \(.slice) \(.status) \(.pr)") | join(",")')" = "3 S01 ci_failed 81" ]
+  [ "$(jq -r '.leftovers | length' "$ER/state.json")" = 1 ]
+}
+
+
+@test "route: a state the shared validator refuses (a launching slice without its launch record) is an error naming it" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "launching", attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   route
   [ "$status" -eq 1 ]
-  cmp "$T/before" "$ER/state.json"
-}
-
-
-@test "route: an admission record the admission script would refuse (shape, symlink, not a file) holds the replan as an error" {
-  for bad in shape symlink dir; do
-    rm -rf "$ER" "$ARB_TRUSTED_ROOT/arb-admission.json"; route_state 3 "$(good_approval 3)"
-    jq '.slices.S01 = {status: "blocked", attempt: 1, launch: {slug: "ep-s01-a1", token: "slice:ep-s01-a1"}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
-    replan u1 '{"action": "replan", "expect": {"generation": 3}}'
-    case "$bad" in
-      shape) echo '{"version": 1, "reservations": {}, "spent": []}' > "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
-      symlink) adm_rec slice:other null; mv "$ARB_TRUSTED_ROOT/arb-admission.json" "$T/real.json"; ln -s "$T/real.json" "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
-      dir) mkdir "$ARB_TRUSTED_ROOT/arb-admission.json" ;;
-    esac
-    cp "$ER/state.json" "$T/before"
-    route
-    [ "$status" -eq 1 ] || { echo "$bad $output" >&3; false; }
-    cmp "$T/before" "$ER/state.json"
-  done
 }
