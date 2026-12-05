@@ -270,25 +270,30 @@ type domainStack struct {
 	// IdentityPolicy is the persisted, admin-editable D2 identity policy. Its
 	// mutation gate is injected with the shared ExecutionGate (B4/B12); until
 	// then updates fail closed.
-	IdentityPolicy      *modelidentity.PolicyService
-	layout              *layoutStack
-	cfg                 *config.Config
-	settings            *config.SettingsStore
-	logger              *slog.Logger
-	logCloser           io.Closer
-	db                  *sql.DB
-	eng                 *engine.Engine
-	workflowRepo        workflow.Repository
-	workflowSvc         *workflow.Service
-	auditSvc            *audit.Service
-	publishedRepo       *adaptsqlite.PublishedWorkflowRepo
-	instanceRepo        instance.InstanceRepository
-	nodeExecRepo        instance.NodeExecutionRepository
-	snapshotRepo        instance.VariableSnapshotRepository
-	fileReader          engine.FileReader
-	bus                 engine.EventBus
-	queueMgr            *queue.Manager
-	queueRepo           instance.QueueRepository
+	IdentityPolicy *modelidentity.PolicyService
+	layout         *layoutStack
+	cfg            *config.Config
+	settings       *config.SettingsStore
+	logger         *slog.Logger
+	logCloser      io.Closer
+	db             *sql.DB
+	eng            *engine.Engine
+	workflowRepo   workflow.Repository
+	workflowSvc    *workflow.Service
+	auditSvc       *audit.Service
+	publishedRepo  *adaptsqlite.PublishedWorkflowRepo
+	instanceRepo   instance.InstanceRepository
+	nodeExecRepo   instance.NodeExecutionRepository
+	snapshotRepo   instance.VariableSnapshotRepository
+	fileReader     engine.FileReader
+	bus            engine.EventBus
+	queueMgr       *queue.Manager
+	queueRepo      instance.QueueRepository
+	// queueHold is the shared maintenance flag-file hold. initDomain wires it
+	// into the queue manager before any admission; Start later gives it to the
+	// watcher that drains work once the flag clears.
+	queueHold           queue.Hold
+	holdWatcher         *queue.HoldWatcher
 	scheduler           *queue.Scheduler
 	schedulerCancel     context.CancelFunc
 	scheduleEval        *schedule.Evaluator
@@ -377,6 +382,11 @@ func (ds *domainStack) close(ctx context.Context) {
 		ds.modelRefresh.stop()
 	}
 	ds.background.Wait()
+	// Join the hold watcher before any other queue producer stops, so no drain
+	// evaluation runs while the scheduler, engine or database are shutting down.
+	if ds.holdWatcher != nil {
+		ds.holdWatcher.Close()
+	}
 	// Stop the schedule evaluator FIRST (org-readiness Phase 3): no new scheduled
 	// triggers must be created once shutdown begins, so it stops before the engine
 	// drains in-flight instances.
@@ -1116,8 +1126,16 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	instanceEnricher := engine.NewInstanceEnricher(instanceRepo, nodeExecRepo, userRepo, engine.NoopQueuePositionProvider{}, cfg.LLM.DefaultAgentBackend)
 	eng.SetInstanceEnricher(instanceEnricher)
 
-	// 12. Create the queue manager and wire it to the engine.
+	// 12. Create the queue manager and wire it to the engine. The maintenance
+	// hold is installed before any recovery or admission, so a restart with the
+	// flag present admits nothing; an empty path leaves today's behaviour.
 	queueMgr := queue.NewManager(queueRepo, instanceRepo, cfg, eng)
+	var queueHold queue.Hold
+	if cfg.Queue.HoldFlagPath != "" {
+		flagHold := filesystem.NewFlagFileHold(cfg.Queue.HoldFlagPath)
+		queueMgr.SetHold(flagHold)
+		queueHold = flagHold
+	}
 	eng.SetQueueManager(queueMgr)
 
 	// 12-pos. Wire the queue manager as the enricher's queue-position provider
@@ -1564,6 +1582,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		bus:                   bus,
 		queueMgr:              queueMgr,
 		queueRepo:             queueRepo,
+		queueHold:             queueHold,
 		scheduler:             scheduler,
 		groupRunRepo:          groupRunRepo,
 		groupCoord:            groupCoord,
