@@ -18,12 +18,12 @@ Updated 2026-12-05. Overwritten on every bookkeeping pass.
 | `@lib/arb` | Merged (#22, #32, #35, #40, #48); installed on prod (private library) |
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
-| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap merged (#73); owner-merge hold merged (#76). The workflow is built on prod (private, not yet smoke-tested). Its route and evidence script changes did not converge in review (16 and 14 GPT rounds); a holistic review (Fable 5.2, checked by Astra 6.2) produced a state model and a rework plan; DR-007 answered, rework in progress. ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 answered. ARB-contract and ARB-workflow not started |
-| Server maintenance hold, `promote-prod.sh`, dev dry run | Hold mapped into three ARB-slice slices. The queue slice (plan #79) is running as an ARB-slice run; the report and write-fence slices are next (DR-008 answered). `promote-prod.sh` not started |
+| Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap merged (#73); owner-merge hold merged (#76). The workflow is built on prod (private, not yet smoke-tested). Its route and evidence script changes did not converge in review (16 and 14 GPT rounds); a holistic review (Fable 5.2, checked by Astra 6.2) produced a state model and a rework plan; DR-007 answered. The state model, invariants and exit table (in the design note) were approved by Astra 6.2 after 8 rounds, once automatic adoption of an orphaned launch was cut in favour of fences the orchestrator closes. Its code (fences, one request batch, generation-scoped requests, merge intent ids and `resolve_merge`, a shared state validator) is written and under mutation check, then review. ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 answered. ARB-contract and ARB-workflow not started |
+| Server maintenance hold, `promote-prod.sh`, dev dry run | Hold mapped into three ARB-slice slices. The queue slice merged (#81, from its ARB-slice run). The engine slice's plan merged (#83, 8 Astra 6.2 rounds) and is running as an ARB-slice run; the write-fence slice is next. `promote-prod.sh` not started |
 
 ## In flight
 
-No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
+One `ARB-*` run: ARB-slice for HOLD-S2-engine. See [inflight.md](inflight.md).
 
 ## Blocked
 
@@ -42,6 +42,6 @@ No `ARB-*` pipeline runs. See [inflight.md](inflight.md).
 
 ## Next 3 actions
 
-1. The dispatcher rework (records 0022–0028): the state model, invariants and exit table in the ARB-epic design note, a shared state validator and table-driven crash tests, then the reservation coupling removed; judged by Astra 6.2 against those invariants.
-2. The server hold: the queue slice's run to merge; then the report and write-fence slices (records 0029–0031); then `promote-prod.sh` and its dev dry run.
-3. The Vitest reproduce check for ARB-fix (record 0032), then ARB-fix runs for the three dashboard flakes.
+1. The dispatcher rework (records 0022–0028): finish its mutation check, open the PR (design note plus code), Astra 6.2 review against the invariants.
+2. The server hold: the engine slice's run to merge, then the write-fence slice; then `promote-prod.sh` and its dev dry run.
+3. The Vitest reproduce check for ARB-fix (record 0032, PR #82, in Astra 6.2 round 3), then ARB-fix runs for the three dashboard flakes.
