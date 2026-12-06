@@ -75,15 +75,19 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       cannot prove that the call runs; dead code would satisfy it.
     - Vitest (decision 0033): the gate reruns the root alone with the plan's
       `entry_module` declaration probed, and wiring needs a passing case
-      during which that declaration ran. The probe, the setup file and the
-      reporter are the gate's own copies, but they run inside the branch's
-      Vitest and config. Code written to forge a hit (calling the recorder
+      during which that declaration ran (its beforeEach hooks or callback,
+      in its only attempt; a retried or concurrent case gives no evidence).
+      The probe, the runner and the reporter are the gate's own copies, but
+      they run inside the branch's Vitest and config. Code written to forge a hit (calling the recorder
       by name, or rewriting the gate's files at run time) is outside the
       threat model; a reserved-name scan refuses the obvious spellings, and
       the cross-family judge reviews the rest.
     - A Vitest reproduction counts a failure only with a stack frame in the
-      case's own callback, and a kept test refuses changes to non-script
-      modules only the tests load. A production script module the root
+      case's own callback, among the errors the case had when its callback
+      ended, and only in a case that did not already fail at base. A kept
+      test refuses changes to what the tests load as data (a ?raw, ?url or
+      ?inline import, or a non-script module only tests load), as the red
+      run or the kept run saw it. A production script module the root
       imports directly is code under test: a change to it cannot be told
       apart from a fix by any script, so the judge reviews it.
 12. **The secrets gate is pattern-based.** It catches the credential shapes

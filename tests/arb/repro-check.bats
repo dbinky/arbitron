@@ -344,7 +344,9 @@ vev() {
                       files:{"dashboard/src/routes/Queue.test.tsx":"fail"},
                       cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
     jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys) | .dashboard_tests.flags //= {}
-                       | if .dashboard_tests | has("inputs") then . else .dashboard_tests.inputs = [] end' > "$T/trusted/evidence/run-0001/$h/summary.json"
+                       | if .dashboard_tests | has("inputs") then . else .dashboard_tests.inputs = [] end
+                       | if .dashboard_tests | has("reach") then . else .dashboard_tests.reach = {} end
+                       | if .dashboard_tests | has("base") then . else .dashboard_tests.base = ((.dashboard_tests.files // {}) | map_values({})) end' > "$T/trusted/evidence/run-0001/$h/summary.json"
 }
 
 # vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
@@ -1030,4 +1032,96 @@ S
   vgreen '.dashboard_tests.flags = {"dashboard/src/graph/Other.test.tsx": ["reserved"]}'
   kept "$(with_red)"
   [ "$(j '.reasons | join(",")')" = reserved_name_in_dashboard ]
+}
+
+@test "vitest not red: a dynamic input or cleanup hook in an unchanged helper the root reaches; unknown reach is no evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for fl in fs glob cleanup_hooks; do
+    vev ".dashboard_tests.flags = {\"dashboard/src/test-utils/load.ts\": [\"$fl\"]}
+         | .dashboard_tests.reach = {\"dashboard/src/routes/Queue.test.tsx\": [\"dashboard/src/routes/Queue.test.tsx\", \"dashboard/src/test-utils/load.ts\"]}"
+    red
+    [ "$(j .verdict)" = not_red ] || { echo "$fl: $output" >&3; false; }
+  done
+  # Not reached: not this reproduction's business.
+  vev '.dashboard_tests.flags = {"dashboard/src/test-utils/load.ts": ["fs"]}
+       | .dashboard_tests.reach = {"dashboard/src/routes/Queue.test.tsx": ["dashboard/src/routes/Queue.test.tsx"]}'
+  red
+  [ "$(j .verdict)" = red ]
+  vev '.dashboard_tests.reach = null'
+  red
+  [ "$(j '.reasons | join(",")')" = test_inputs_unknown ]
+}
+
+@test "vitest not red: a case that already failed at base is no reproduction; an unknown base run is no evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"reaches the 101st task": "failed"}}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = no_new_failure ]
+  # A new failing case beside the old one reproduces, and only it is recorded.
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"reaches the 101st task": "failed", "new": "passed"}}
+       | .dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["new"] = "failed"'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(printf '%s' "$output" | jq -c '.failed_cases["dashboard/src/routes/Queue.test.tsx"]')" = '["new"]' ]
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": null}'
+  red
+  [ "$(j '.reasons | join(",")')" = base_run_unknown ]
+  vev '.dashboard_tests.base = {}'
+  red
+  [ "$(j '.reasons | join(",")')" = base_run_unknown ]
+}
+
+@test "vitest kept: an input of the red run is frozen though the head run no longer loads it" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.inputs = ["dashboard/src/routes/queueText.ts"]'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/routes/queueText.ts"]' ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/routes/queueText.ts 'export const t = 2'
+  # (a .ts file a test loads ?raw: a fix source by name, frozen as an input)
+  vgreen '.dashboard_tests.inputs = []'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = test_input_changed ]
+  [[ "$(j '.touched | join(",")')" == *dashboard/src/routes/queueText.ts* ]]
+}
+
+@test "kept: a failed blob lookup is an error, never a content change" {
+  vred
+  real="$(command -v git)"; mkdir -p "$T/gitwrap"
+  cat > "$T/gitwrap/git" <<S
+#!/bin/sh
+case "\$*" in *"ls-tree $RED -- dashboard/src/routes/Queue.tsx"*) exit 128 ;; esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/gitwrap/git"
+  vgreen
+  PATH="$T/gitwrap:$PATH" kept "$(with_red)"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot read dashboard/src/routes/Queue.tsx in $RED"* ]]
+}
+
+@test "kept: a large change set goes through files, not arguments" {
+  red_commit
+  for i in $(seq 1 3000); do mkdir -p "$WORK/pkg/big/d$i"; printf 'package d // %s\n' "$(head -c 200 /dev/zero | tr '\0' x)" > "$WORK/pkg/big/d$i/f_with_a_rather_long_name_$i.go"; done
+  git -C "$WORK" add -A; git -C "$WORK" commit -qm big
+  kept "$(with_red)"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "red: a large test change goes through files, not arguments" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  for i in $(seq 1 3000); do mkdir -p "$WORK/pkg/big/d$i"; printf 'package d\n' > "$WORK/pkg/big/d$i/f_with_a_rather_long_name_${i}_test.go"; done
+  git -C "$WORK" add -A; git -C "$WORK" commit -qm big
+  ev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
 }

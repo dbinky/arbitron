@@ -1,22 +1,24 @@
 // vt-config.mjs: the Vitest config the gates run the dashboard with
 // (decision 0033). Copied into the snapshot's dashboard/ as
 // .arb-vt-config.mjs after the snapshot is written, beside
-// .arb-vt-setup.mjs and .arb-vt-reporter.mjs, so HEAD's tree cannot replace
+// .arb-vt-runner.mjs and .arb-vt-reporter.mjs, so HEAD's tree cannot replace
 // any of them. It loads the repository's own config, found as Vitest finds
 // it (vitest.config.* before vite.config.*, each in Vitest's extension
 // order), evaluates it as Vitest would for `vitest run`, and adds:
 //
-//   arb-graph  every module edge the run resolves ([importer, id], ids
-//              without their query) and every module whose source calls
-//              import.meta.glob, kept in this (main) process for the reporter;
+//   arb-graph  every module edge the run resolves ([importer, id, query],
+//              the id without its query, the query without its "?") and
+//              every module whose source calls import.meta.glob or imports a
+//              computed specifier (import(`...${x}`), import(x)), kept in
+//              this (main) process for the reporter;
 //   arb-probe  with ARB_ENTRY (a dashboard-relative module path) and
-//              ARB_ENTRY_NAME set: a call to the setup file's recorder at the
+//              ARB_ENTRY_NAME set: a call to the runner's recorder at the
 //              start of the body of the one top-level declaration of that
 //              name in that module (a function declaration, or a const
 //              arrow function or function expression). None, or more than
 //              one, fails the run. No newline is inserted, so line numbers
 //              hold. Hits go to .arb-vt-hits.jsonl in the working directory;
-//   the setup file, after the repository's own.
+//   the runner (vt-runner.mjs), replacing any the repository sets.
 //
 // The repository's plugins and setup files run first (mergeConfig appends).
 import fs from 'node:fs'
@@ -42,17 +44,19 @@ if (baseFile) {
 }
 
 const strip = (id) => id.split('?')[0]
+const query = (id) => (id.includes('?') ? id.slice(id.indexOf('?') + 1) : '')
 const G = (globalThis.__arbGate ??= { edges: [], globs: new Set(), probed: 0 })
 const graph = {
   name: 'arb-graph',
   enforce: 'pre',
   async resolveId(source, importer, opts) {
     const r = await this.resolve(source, importer, { ...opts, skipSelf: true })
-    if (r && importer && typeof r.id === 'string') G.edges.push([strip(importer), strip(r.id)])
+    if (r && importer && typeof r.id === 'string') G.edges.push([strip(importer), strip(r.id), query(r.id)])
     return r
   },
   transform(code, id) {
-    if (!id.includes('/node_modules/') && /import\.meta\.glob/.test(code)) G.globs.add(strip(id))
+    if (!id.includes('/node_modules/') &&
+        (/import\.meta\.glob/.test(code) || /\bimport\s*\(\s*(?!['"]\S*['"]\s*[,)])/.test(code))) G.globs.add(strip(id))
     return null
   },
 }
@@ -61,6 +65,7 @@ const ENTRY = process.env.ARB_ENTRY ? path.resolve(ROOT, process.env.ARB_ENTRY) 
 // Hits from an earlier run never count in this one (task ids repeat across
 // runs of the same file).
 if (ENTRY) fs.rmSync(path.join(ROOT, '.arb-vt-hits.jsonl'), { force: true })
+fs.rmSync(path.join(ROOT, '.arb-vt-runs.jsonl'), { force: true })
 const NAME = process.env.ARB_ENTRY_NAME || ''
 const HIT = 'globalThis.__arbGateHit?.();'
 const probe = {
@@ -104,7 +109,7 @@ const probe = {
 export default mergeConfig(base, {
   plugins: [graph, probe],
   test: {
-    setupFiles: [path.join(ROOT, '.arb-vt-setup.mjs')],
+    runner: path.join(ROOT, '.arb-vt-runner.mjs'),
     env: ENTRY ? { ARB_HITS: path.join(ROOT, '.arb-vt-hits.jsonl') } : {},
   },
 })

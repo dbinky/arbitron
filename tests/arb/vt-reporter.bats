@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# The gates' Vitest config, setup file and reporter (vt-config.mjs,
-# vt-setup.mjs, vt-reporter.mjs; decision 0033) with the dashboard's own
+# The gates' Vitest config, runner and reporter (vt-config.mjs,
+# vt-runner.mjs, vt-reporter.mjs; decision 0033) with the dashboard's own
 # Vitest: each case's effective fails option, whether a failure came from the
 # case's own body, which passing case ran the probed entry declaration, and
 # the run's module graph. Needs dashboard/node_modules (the scripts gate
@@ -18,7 +18,7 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({ plugins: [react()], test: { environment: 'jsdom', setupFiles: ['./src/repo-setup.ts'] } })
 S
   printf "(globalThis as any).repoSetupRan = true\n" > "$T/d/src/repo-setup.ts"
-  for f in config setup reporter; do cp "$ROOT/scripts/arb/lib/vt-$f.mjs" "$T/d/.arb-vt-$f.mjs"; done
+  for f in config runner reporter; do cp "$ROOT/scripts/arb/lib/vt-$f.mjs" "$T/d/.arb-vt-$f.mjs"; done
 }
 teardown() { rm -rf "$T"; }
 
@@ -59,7 +59,7 @@ S
   printf "throw new Error('boom')\n" > "$T/d/src/c.test.ts"
   vt -- src/c.test.ts
   [ "$(jq -c '.cases' "$T/d/.arb-vt-tasks.json")" = '[]' ]
-  [ "$(jq -r '.v' "$T/d/.arb-vt-tasks.json")" = 3 ]
+  [ "$(jq -r '.v' "$T/d/.arb-vt-tasks.json")" = 4 ]
 }
 
 @test "a failure counts as the body's only with a frame inside the case's own callback" {
@@ -133,4 +133,86 @@ S
   vt -- src/g.test.ts
   [ "$(jq -c '.globs' "$T/d/.arb-vt-tasks.json")" = '["src/g.test.ts"]' ]
   jq -e '[.edges[] | select(.[0] == "src/g.test.ts") | .[1]] | index("src/q.css") != null and index("src/expected/a.txt") != null' "$T/d/.arb-vt-tasks.json" >/dev/null
+}
+
+@test "an afterEach, cleanup or onTestFinished error after a passing body is not the body's" {
+  cat > "$T/d/src/t.test.ts" <<'S'
+import { test, expect, afterEach, onTestFinished } from 'vitest'
+let n = 0
+afterEach(() => { n++; if (n === 1) throw new Error('teardown') })
+test('after each', () => {
+  expect(1).toBe(1)
+})
+test('cleanup', () => {
+  onTestFinished(() => { throw new Error('finished') })
+  expect(1).toBe(1)
+})
+test('body then teardown', () => {
+  expect(1).toBe(2)
+})
+S
+  vt -- src/t.test.ts
+  [ "$(cases '[.titles[-1], .state, .body, .attempts]')" = '[["after each","failed",false,1],["cleanup","failed",false,1],["body then teardown","failed",true,1]]' ]
+}
+
+@test "a case retried by its own retry option records every attempt; a hit counts for the last attempt only" {
+  cat > "$T/d/src/Comp.ts" <<'S'
+export function comp() { return 1 }
+S
+  cat > "$T/d/src/r.test.ts" <<'S'
+import { test, expect } from 'vitest'
+import { comp } from './Comp'
+let k = 0
+test('retried', { retry: 2 }, () => {
+  k++
+  if (k === 1) { comp(); throw new Error('first') }
+  expect(1).toBe(1)
+})
+test('once', () => { expect(comp()).toBe(1) })
+S
+  vt ARB_ENTRY=src/Comp.ts ARB_ENTRY_NAME=comp -- src/r.test.ts
+  [ "$(cases '[.titles[-1], .state, .attempts, .hit]')" = '[["retried","passed",2,false],["once","passed",1,true]]' ]
+}
+
+@test "a concurrent case is recorded as such" {
+  cat > "$T/d/src/k.test.ts" <<'S'
+import { test, describe } from 'vitest'
+test.concurrent('a', async () => {})
+describe.concurrent('s', () => { test('b', async () => {}) })
+test('c', () => {})
+S
+  vt -- src/k.test.ts
+  [ "$(cases '[.titles[-1], .concurrent]')" = '[["a",true],["b",true],["c",false]]' ]
+  # The config's sequence.concurrent sets every case's option too.
+  sed -i "s/setupFiles:/sequence: { concurrent: true }, setupFiles:/" "$T/d/vitest.config.ts"
+  vt -- src/k.test.ts
+  [ "$(cases '.concurrent')" = '[true,true,true]' ]
+}
+
+@test "a raw import of a script module is an edge with its query" {
+  mkdir -p "$T/d/src/expected"; printf 'export const g = 1\n' > "$T/d/src/expected/gen.ts"
+  cat > "$T/d/src/w.test.ts" <<'S'
+import { test, expect } from 'vitest'
+import gen from './expected/gen.ts?raw'
+test('raw', () => { expect(gen).toContain('g = 1') })
+S
+  vt -- src/w.test.ts
+  [ "$(cat "$T/rc")" = 0 ]
+  jq -e '[.edges[] | select(.[0] == "src/w.test.ts" and .[1] == "src/expected/gen.ts")] | any(.[2] == "raw")' "$T/d/.arb-vt-tasks.json" >/dev/null
+  jq -e 'all(.edges[]; length == 3)' "$T/d/.arb-vt-tasks.json" >/dev/null
+}
+
+@test "a computed dynamic import marks its module like a glob; a literal one does not" {
+  printf 'export const v = 1\n' > "$T/d/src/m1.ts"
+  cat > "$T/d/src/d.test.ts" <<'S'
+import { test, expect } from 'vitest'
+const name = 'm1'
+test('computed', async () => { const m = await import(`./${name}.ts`).catch(() => ({ v: 1 })); expect(m.v).toBe(1) })
+S
+  cat > "$T/d/src/l.test.ts" <<'S'
+import { test, expect } from 'vitest'
+test('literal', async () => { const m = await import('./m1'); expect(m.v).toBe(1) })
+S
+  vt -- src/d.test.ts src/l.test.ts
+  [ "$(jq -c '.globs' "$T/d/.arb-vt-tasks.json")" = '["src/d.test.ts"]' ]
 }

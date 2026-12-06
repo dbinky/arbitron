@@ -214,19 +214,30 @@ if [ "$MODE" = red ]; then
   done < "$TMP/roots.vt"
   cat "$TMP/vroots" >> "$TMP/roots"
 
-  jq -n --slurpfile s "$SUM" --argjson files "$(lines_json "$TMP/files")" \
-     --argjson nontest "$(lines_json "$TMP/nontest")" --argjson roots "$(lines_json "$TMP/roots")" \
+  # Path lists go through files, never arguments (a large change would
+  # exceed one argument's size limit).
+  for _l in files nontest roots vroots undefined vsame; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
+  jq -n --slurpfile s "$SUM" --slurpfile F "$TMP/files.json" \
+     --slurpfile NT "$TMP/nontest.json" --slurpfile R "$TMP/roots.json" \
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
-     --argjson vroots "$(lines_json "$TMP/vroots")" \
-     --argjson undef "$(lines_json "$TMP/undefined")" \
-     --argjson vsame "$(lines_json "$TMP/vsame")" \
+     --slurpfile VR "$TMP/vroots.json" --slurpfile U "$TMP/undefined.json" --slurpfile VS "$TMP/vsame.json" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
-    $s[0] as $sum
+    $F[0] as $files | $NT[0] as $nontest | $R[0] as $roots | $VR[0] as $vroots | $U[0] as $undef | $VS[0] as $vsame
+    | $s[0] as $sum
     | ($sum.new_failures // []) as $nf
     | ($roots - $vroots) as $groots
     | ($sum.dashboard_tests // {}) as $dt
     | ($vroots | map({key: ., value: (($dt.cases // {})[.] // {})}) | from_entries) as $vc
-    | ($vc | map_values([to_entries[] | select(.value == "failed") | .key])) as $failed
+    # Reproduced: a case failing now that did not already fail at base
+    # (gates.sh dt_base: {} for a root new since base, null when the base
+    # run gave no record). An old failure never stands for a new one.
+    | ($dt.base // {}) as $bc
+    | ($vc | to_entries | map(.key as $f | {key: $f, value: [.value | to_entries[]
+        | select(.value == "failed" and ((($bc[$f] // {})[.key]) != "failed")) | .key]}) | from_entries) as $failed
+    | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null))) as $bunk
+    # What the reproduction reaches (the root, the test files the commit
+    # changed, and every non-production module the root loads).
+    | (($files + $vroots + [$vroots[] as $r | (($dt.reach // {})[$r] // [])[]]) | unique) as $scope
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
@@ -242,10 +253,13 @@ if [ "$MODE" = red ]; then
         # What the reporter cannot tell apart from a body failure, or what
         # reads inputs the module graph does not show, has no place in a
         # reproduction (the root, or a test file it changed).
-        (if ($vroots | length) > 0 and (($files + $vroots) | any(. as $f | (($dt.flags // {})[$f] // []) | index(["cleanup_hooks"])))
+        (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | index(["cleanup_hooks"])))
          then "cleanup_hook_in_reproduction" else empty end),
-        (if ($vroots | length) > 0 and (($files + $vroots) | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]))))
+        (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]))))
          then "dynamic_inputs_in_reproduction" else empty end),
+        (if ($vroots | length) > 0 and (($dt.reach | type) != "object" or ($dt.inputs | type) != "array")
+         then "test_inputs_unknown" else empty end),
+        (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
             | (if index(["expected_fail"]) then "expected_fail_in_dashboard" else empty end),
               (if index(["file_snapshot"]) then "file_snapshot_in_dashboard" else empty end),
@@ -253,11 +267,14 @@ if [ "$MODE" = red ]; then
               (if index(["unreadable"]) then "dashboard_scan_incomplete" else empty end)) else empty end),
         (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
-        (if ($failed | to_entries | all(.value | length > 0)) then empty else "root_test_not_failing" end)
+        (if ($failed | to_entries | all(.value | length > 0)) then empty
+         elif ($vc | to_entries | all(.value | to_entries | any(.value == "failed"))) then "no_new_failure"
+         else "root_test_not_failing" end)
       ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
        red_sha: $h, base_sha: $b, root_tests: $roots, files: $files,
-       non_test_files: $nontest, failed_cases: $failed, reasons: ($reasons | unique)}' > "$TMP/out"
+       non_test_files: $nontest, failed_cases: $failed, inputs: (if ($dt.inputs | type) == "array" then $dt.inputs else [] end),
+       reasons: ($reasons | unique)}' > "$TMP/out"
   if jq -e '.verdict == "red"' "$TMP/out" >/dev/null; then
     mkdir -p "$RDIR"
     jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" '. + {run_id: $r, plan_sha256: $p}' "$TMP/out" > "$RDIR/.$ARB_HEAD.tmp"
@@ -284,14 +301,16 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   : > "$TMP/fixsrc"
   while IFS= read -r p; do
     if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || ! arb_is_fix_source "$p"; }; }; then printf '%s\n' "$p"
-    else
+    elif [ "$HAS_VT" = true ]; then
       # A fix source counts only when its content changed: a mode-only
       # change leaves the same blob at red and at the head.
       # It counts toward the fix only inside the approved scope_paths: a
       # comment in an unrelated file is no fix of the flaky case.
-      _rb="$(tg rev-parse -q --verify "$RED:$p" 2>/dev/null)" || _rb=""
-      _hb="$(tg rev-parse -q --verify "$ARB_HEAD:$p" 2>/dev/null)" || _hb=""
-      if { [ -z "$_rb" ] || [ "$_rb" != "$_hb" ]; } && in_plan_scope "$p"; then printf '%s\n' "$p" >> "$TMP/fixsrc"; fi
+      # A failed lookup is an error, never an absent file.
+      _rb="$(tg ls-tree "$RED" -- "$p")" || fail "cannot read $p in $RED"
+      _hb="$(tg ls-tree "$ARB_HEAD" -- "$p")" || fail "cannot read $p in $ARB_HEAD"
+      _rb="$(printf '%s\n' "$_rb" | awk 'NF {print $3}')"; _hb="$(printf '%s\n' "$_hb" | awk 'NF {print $3}')"
+      if [ "$_rb" != "$_hb" ] && in_plan_scope "$p"; then printf '%s\n' "$p" >> "$TMP/fixsrc"; fi
     fi
   done < "$TMP/since" > "$TMP/touched"
   # A script file added after red that another module path resolves to
@@ -330,10 +349,14 @@ if [ "$HAS_VT" = true ]; then
 fi
 [ -f "$TMP/fixsrc" ] || : > "$TMP/fixsrc"
 [ -f "$TMP/since" ] || : > "$TMP/since"
-jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" \
-   --argjson vt "$HAS_VT" --argjson fx "$(lines_json "$TMP/fixsrc")" --argjson since "$(lines_json "$TMP/since")" \
+# Path lists go through files, never arguments (a large change would exceed
+# one argument's size limit).
+lines_json "$TMP/touched" > "$TMP/t.json"; lines_json "$TMP/fixsrc" > "$TMP/fx.json"; lines_json "$TMP/since" > "$TMP/since.json"
+jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP/t.json" \
+   --argjson vt "$HAS_VT" --slurpfile FX "$TMP/fx.json" --slurpfile SI "$TMP/since.json" \
    --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
-  ($rec[0].failed_cases // {}) as $fc
+  $T[0] as $t | $FX[0] as $fx | $SI[0] as $since
+  | ($rec[0].failed_cases // {}) as $fc
   | ($hs[0].dashboard_tests.cases // {}) as $hc
   # The generated bundle may change with the fix when the HEAD
   # embedded-dist gate proved it is exactly a fresh build of it.
@@ -342,9 +365,12 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(line
   | (($hs[0].dashboard_tests.flags // {}) | [.[][]] | unique) as $hf
   | [ $fc | to_entries[] | .key as $f | .value[] | select((($hc[$f] // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
   # Test inputs (what only tests, fixtures or setup files load, from the
-  # module graph of the run) are frozen like the tests themselves.
+  # module graph of the run) are frozen like the tests themselves: those of
+  # the red run (recorded with red) and those of this run, so an input that
+  # disappeared since red stays frozen.
   | ($hs[0].dashboard_tests.inputs) as $inp
-  | (if ($inp | type) == "array" then [$since[] | select(. as $p | $inp | index([$p]))] else [] end) as $ti
+  | ((if ($inp | type) == "array" then $inp else [] end) + ($rec[0].inputs // [])) as $all
+  | [$since[] | select(. as $p | $all | index([$p]))] as $ti
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
       (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end),
