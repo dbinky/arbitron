@@ -1022,12 +1022,11 @@ good_approval() {
   [ "$status" -eq 1 ]
 }
 
-@test "route: an open generation with a non-numeric unreachable count routes (approve replaces that state)" {
+@test "route: a non-numeric unreachable count fails route, as the cycle and publication refuse it (S9)" {
   route_state 2
   jq '.unreachable = "bad"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   route
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+  [ "$status" -eq 1 ]
 }
 
 @test "an approval path for the open generation that is a symlink or a directory fails route and approve" {
@@ -1729,4 +1728,34 @@ adm_rec() {
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"would not be valid"* ]]
   [ ! -e "$ER/state.json" ]
+}
+
+@test "route: a request replaced after it was classified is applied as classified (one read)" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan old '{"action": "replan", "generation": 2}'
+  real="$(command -v jq)"; mkdir -p "$T/wrap"
+  {
+    printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$real"
+    printf 'case "$*" in *"-r --argjson q"*) printf %%s %s > "%s" ;; esac\n' "'{\"action\": \"replan\", \"generation\": 3}'" "$ER/requests/old.json"
+    printf 'exit $rc\n'
+  } > "$T/wrap/jq"
+  chmod +x "$T/wrap/jq"
+  PATH="$T/wrap:$PATH" route
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .generation "$ER/requests/old.json")" = 3 ]
+  [ "$(jq -c '[.generation, .slices.S01.status, [.consumed[] | "\(.id):\(.result)"]]' "$ER/state.json")" = '[3,"running",["old:stale"]]' ]
+}
+
+@test "route: an ambiguous fence's observed PRs go into its leftover" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+      prs: [{child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", pr: 81}]}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | .prs[].pr]' "$ER/state.json")" = '[81]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.leftovers[]? | .prs[]?.pr]')" = '[81]' ]
 }

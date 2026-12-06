@@ -2117,6 +2117,10 @@ lost_then() {
   cyc
   [ "$(sj '.slices.S01 | [.status, .blocker, (.merging // "none"), .foreign.merge_commit, .foreign.answered] | map(tostring) | join(" ")')" = \
     "blocked foreign_merge none 9999999999999999999999999999999999999999 $SMERGE" ]
+  # Archived with its intent in merge_history, which every approval keeps.
+  [ "$(sj '.merge_history | map("\(.generation) \(.target) \(.outcome) \(.merge_commit) \(.answered)") | join(",")')" = \
+    "1 S01 foreign_merge 9999999999999999999999999999999999999999 $SMERGE" ]
+  jq -e '.merge_history[0].id | test("^m-[0-9a-f-]{36}$")' "$ER/state.json" >/dev/null
   mkdir -p "$ER/requests"
   echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
   cyc
@@ -3110,6 +3114,9 @@ S
   cyc
   [ "$(j .reason)" = plans_foreign_merge ]
   [ "$(sj '.plans | [.blocker, .merge_commit, .merge_answer, (.merging // "none")] | map(tostring) | join(" ")')" = "foreign_merge 9999999999999999999999999999999999999999 $PMERGE none" ]
+  # Archived in merge_history (every approval keeps it): both SHAs and the intent's id.
+  [ "$(sj '.merge_history | map("\(.generation) \(.target) \(.outcome) \(.merge_commit) \(.answered) \(.id != null)") | join(",")')" = \
+    "1 plans foreign_merge 9999999999999999999999999999999999999999 $PMERGE true" ]
 }
 
 @test "a sibling's stalled launch stops the cycle only after sent merges are observed" {
@@ -3140,4 +3147,178 @@ S
   cyc
   [ "$(j .reason)" = plans_merge_abandoned ]
   [ "$(sj '.fences[0] | [.open, .child] | map(tostring) | join(" ")')" = "false $C" ]
+}
+
+@test "a launch record whose directory sync failed is never reserved until it is durable (W1 before W2)" {
+  plans_merged
+  cat > "$T/stubs/sync" <<S
+#!/bin/sh
+case "\$1" in "$ER") exit 1 ;; esac
+exec $SYNC "\$@"
+S
+  chmod +x "$T/stubs/sync"
+  cyc
+  [ "$status" -ne 0 ]
+  [ "$(sj '.slices.S01 | [.status, .launch.reserved] | map(tostring) | join(" ")')" = "launching false" ]
+  # The same spawner, the sync still failing: nothing reaches admission.
+  kids "$SELF"
+  cyc
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"not known durable; nothing reserved"* ]]
+  [ ! -e "$TR/arb-admission.json" ] || [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+  rm "$T/stubs/sync"
+  cyc
+  [ "$(j .action)" = start ]
+  [ "$(j .start.inputs.slug)" = ep-s01-a1 ]
+}
+
+@test "the next attempt passes the prefix's high-water mark (an attempt number is never reused)" {
+  plans_merged
+  jq '.attempts = {"ep-s01-a": 3}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(j .action)" = start ]
+  [ "$(j .start.inputs.slug)" = ep-s01-a4 ]
+  [ "$(sj '[.slices.S01.attempt, .attempts["ep-s01-a"]] | map(tostring) | join(" ")')" = "4 4" ]
+}
+
+@test "a prefix high-water mark of 99 exhausts the slice's attempts" {
+  plans_merged
+  jq '.attempts = {"ep-s01-a": 99}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cyc
+  [ "$(sj '[.slices.S01.status, .slices.S01.blocker] | join(" ")')" = "blocked attempts_exhausted" ]
+  [ ! -e "$TR/arb-admission.json" ] || [ "$(jq -r '.reservations | length' "$TR/arb-admission.json")" = 0 ]
+}
+
+@test "a landing first seen by the merge pass's read is adopted before its checks: never ci_failed (replan pending)" {
+  approved
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  cp "$T/gh/GET_repos_o_r_pulls_81.json" "$T/merged81.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 open
+  green 81 "$HEADF" arb/ep-s01-a1 failure
+  # The owner merges right after 2e's read.
+  printf '#!/bin/sh\ncp "%s" "%s"\nrm -f "$0"\n' "$T/merged81.json" "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/gh/GET_repos_o_r_pulls_81.after"
+  chmod +x "$T/gh/GET_repos_o_r_pulls_81.after"
+  mkdir -p "$ER/requests"
+  echo '{"action": "replan", "generation": 1}' > "$ER/requests/rp.json"
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .merge_commit] | join(" ")')" = "merged $SMERGE" ]
+}
+
+@test "a cycle that ends at the superseded-plans close restarts every sent slice merge's streak (six consecutive observations)" {
+  approved
+  cyc
+  [ "$(sj .slices.S01.status)" = approved ]
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  jq --arg h "$HEADF" '.generation = 2 | .approval = "plans/g2.json"
+     | .slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T09:00:00Z", head: $h, pr: 81, sent: true, text: "x", waits: 5}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" "$(jq -nc --arg b "$EBR" '[
+    {number: 73, state: "open", head: {ref: "arb/ep-plans-g1", repo: {full_name: "o/r"}}, base: {ref: $b}}]')"
+  ghj PATCH "repos/o/r/pulls/73" '{}'
+  pr 73 "$PCOMMIT" arb/ep-plans-g1 open
+  cyc
+  [ "$(j .reason)" = superseded_plans_closed ]
+  [ "$(sj '[.slices.S01.merging.waits, .slices.S01.merging.nonopen] | map(tostring) | join(" ")')" = "0 0" ]
+  # The next cycle sees the PR open once: one observation, never six.
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-plans-g1&state=open&per_page=100" '[]'
+  cyc
+  [ "$(sj '.slices.S01.merging.waits')" = 1 ]
+  [ "$(sj '.slices.S01.merging.sent')" = true ]
+}
+
+@test "a carried fence closes by its close_fence request even while the current plans stop the cycle (plans_merge_abandoned)" {
+  jq '.generation = 2' "$ER/plans/g1.json" > "$ER/plans/g2.json"
+  jq --arg t "$TOK1" --arg sp "$SELF" '.generation = 2 | .approval = "plans/g2.json"
+     | .plans = {number: 70, head: "2222222222222222222222222222222222222222", status: "merge_abandoned"}
+     | .fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: false, at: "2026-01-01T00:00:00Z", blocker: "reservation_orphaned", holds_possible: true, open: true, child: null}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"close_fence\", \"generation\": 1, \"slice\": \"S01\", \"attempt\": 1, \"token\": \"$TOK1\"}" > "$ER/requests/f1.json"
+  cyc
+  [ "$(j .reason)" = plans_merge_abandoned ]
+  [ "$(fence_of S01 '[.open, .closed_by] | map(tostring) | join(" ")')" = "false f1" ]
+  [ "$(sj '[.consumed[] | "\(.id)=\(.result)"] | join(",")')" = "f1=applied" ]
+  # Never applied twice.
+  cyc
+  [ "$(sj '.consumed | length')" = 1 ]
+}
+
+@test "an ambiguous launch keeps the PRs its children already report, each with its child (R3)" {
+  plans_merged; launching
+  D=dddddddd-dddd-4ddd-8ddd-dddddddddddd
+  kids "$SELF" "$C:ARB-slice" "$D:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"finalize\": {\"pr_number\": 81}}"
+  vars "$D" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"finalize\": {\"pr_number\": 1000000000}}"
+  cyc
+  [ "$(sj '.slices.S01.blocker')" = ambiguous_child ]
+  [ "$(fence_of S01 '.prs' | jq -c .)" = "[{\"child\":\"$C\",\"pr\":81}]" ]
+}
+
+@test "a late child reporting an out-of-range PR number closes its fence with no PR; the state stays valid" {
+  plans_merged; launching
+  jq '.slices.S01.launch.at = "2026-01-01T00:00:00Z"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(sj .slices.S01.blocker)" = launch_stalled ]
+  kids "$SELF" "$C:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"outcome\": \"running\", \"finalize\": {\"pr_number\": 1000000000}}"
+  inst "$C" ARB-slice running
+  cyc
+  [ "$status" -eq 0 ]
+  [ "$(fence_of S01 '[.open, .child, .pr] | map(tostring) | join(" ")')" = "false $C null" ]
+}
+
+@test "S9: the unreachable count saturates at the stuck threshold, so a read error never writes a count route refuses" {
+  jq '.unreachable = 999999' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghe GET "repos/o/r/git/ref/heads/$EBR" "gh: Server Error (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ]
+  [ "$(sj .unreachable)" = 6 ]
+  jq '.unreachable = 1000000' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  cyc
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"unreachable is not valid"* ]]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "S2: the flag raised while the start result is being built: the result is maintenance, never start" {
+  plans_merged
+  kids "$SELF"
+  mkdir -p "$HOME/.arbitron"
+  cat > "$T/stubs/jq" <<S
+#!/bin/sh
+case "\$*" in *"--slurpfile s "*"start.json"*) : > "$HOME/.arbitron/maintenance" ;; esac
+exec $(readlink -f "$T/bin/jq") "\$@"
+S
+  chmod +x "$T/stubs/jq"
+  cyc
+  [ "$(j .action)" = wait ]; [ "$(j .reason)" = maintenance ]
+  [ "$(j '.start // "none"')" = none ]
+}
+
+@test "an open fence that later finds two children keeps the PRs they report (R3)" {
+  plans_merged; launching
+  jq '.slices.S01.launch.at = "2026-01-01T00:00:00Z"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF"
+  cyc
+  [ "$(sj .slices.S01.blocker)" = launch_stalled ]
+  D=dddddddd-dddd-4ddd-8ddd-dddddddddddd
+  kids "$SELF" "$C:ARB-slice" "$D:ARB-slice"
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"finalize\": {\"pr_number\": 81}}"
+  vars "$D" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
+  cyc
+  [ "$(fence_of S01 .open)" = true ]
+  [ "$(fence_of S01 '.prs' | jq -c .)" = "[{\"child\":\"$C\",\"pr\":81}]" ]
+}
+
+@test "a foreign landing first seen in 2e (no merge sent) keeps its evidence in merge_history" {
+  approved
+  pr 81 "$HEADF" arb/ep-s01-a1 merged 9999999999999999999999999999999999999999; anc 9999999999999999999999999999999999999999 behind
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .blocker, .foreign.merge_commit] | join(" ")')" = "blocked foreign_merge 9999999999999999999999999999999999999999" ]
+  [ "$(sj '.merge_history | map("\(.target) \(.outcome) \(.merge_commit)") | join(",")')" = "S01 foreign_merge 9999999999999999999999999999999999999999" ]
 }

@@ -111,6 +111,23 @@ arb_loopback_api() {
 # arb_strict_json <file>: 0 when the file is exactly one strict JSON value:
 # UTF-8, no NaN/Infinity, no non-standard numbers, no trailing data and no
 # duplicate key in any object (python3).
+# arb_strict_print <file>: reads <file> once, parses it as arb_strict_json
+# does, and prints it as canonical JSON; 1 when it is not strict JSON. Needs
+# no temporary file (callers that must work with no TMPDIR use it).
+arb_strict_print() {
+  python3 -I -c '
+import json, sys
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+with open(sys.argv[1], "rb") as f: b = f.read()
+sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, object_pairs_hook=pairs)))
+' "$1" 2>/dev/null
+}
 arb_strict_json() {
   python3 -I -c '
 import json, sys
@@ -523,6 +540,7 @@ def opt($k; f): (has($k) | not) or (.[$k] | f);
 def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
 def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
 def str: type == "string";
+def prs: type == "array" and all(.[]; type == "object" and (.child | uuid) and (.pr | prn));
 def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
                "blocked", "ci_failed", "needs_sync"];
 def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
@@ -542,9 +560,9 @@ def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
 def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
   and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
   and (.child == null or (.child | uuid)) and (.at | ts) and opt("pr"; . == null or prn)
-  and opt("children"; type == "array" and all(.[]; uuid));
+  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
 def leftover: type == "object" and (.generation | int) and (.slice | str) and opt("pr"; . == null or prn)
-  and opt("children"; type == "array" and all(.[]; uuid));
+  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
 if type != "object" then "not an object"
 elif (.generation | int and . >= 1) | not then "generation"
 elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
@@ -558,11 +576,16 @@ elif (opt("identity"; . == null or (type == "object" and keys == ["epic_branch",
         and (.repo | str) and (.epic_branch | str)))) | not then "identity"
 elif ((.slices | to_entries | map(select(.value | slice | not)) | .[0].key) // null) as $k | $k != null then "slice \((.slices | to_entries | map(select(.value | slice | not)) | .[0].key))"
 elif (.consumed | type) != "array" then "consumed"
+elif (opt("unreachable"; int)) | not then "unreachable"
 elif (opt("fences"; type == "array" and all(.[]; fence))) | not then "fences"
 elif (opt("leftovers"; type == "array" and all(.[]; leftover))) | not then "leftovers"
 else "ok" end'
 arb_epic_state_ok() {
-  ARB_ERR="$(jq -r "$ARB_EPIC_STATE_JQ" "$1" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
+  # One read of the bytes (the argument may be a pipe), parsed strictly
+  # (no duplicate keys, NaN or invalid UTF-8) and then checked: every entry
+  # point gives the same answer for the same bytes.
+  _esv="$(arb_strict_print "$1")" || { ARB_ERR="state.json is malformed"; return 1; }
+  ARB_ERR="$(printf '%s' "$_esv" | jq -r "$ARB_EPIC_STATE_JQ" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
   [ "$ARB_ERR" = ok ] && { ARB_ERR=""; return 0; }
   ARB_ERR="state.json: $ARB_ERR is not valid"; return 1
 }

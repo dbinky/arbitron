@@ -263,17 +263,18 @@ if [ "$MODE" = route ]; then
       _id="${_f##*/}"; _id="${_id%.json}"
       arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
-      arb_strict_json "$_f" || continue
-      jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
+      # One read of the request: its classification, the drain decision and
+      # the change all use this copy (the file may be replaced meanwhile).
+      _q="$(arb_strict_print "$_f")" || continue
+      printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
       # Classified first, from this batch's value: a stale or invalid replan
       # is consumed at once, whatever the generation is doing. Only a valid
       # replan for the approved generation waits, unconsumed, while that
       # generation drains (trust.sh arb_epic_draining): a new approval keeps
       # only merged slices and would cut loose work in flight or a merge
       # intent. Never taken as clear when unreadable.
-      _cls="$(printf '%s' "$ST" | jq -r --slurpfile q "$_f" '
-        $q[0] as $q
-        | if ($q.generation | type) != "number"
+      _cls="$(printf '%s' "$ST" | jq -r --argjson q "$_q" '
+        if ($q.generation | type) != "number"
              or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
           elif $q.generation == .generation and .approval != null then "current"
           else "stale" end')" || fail "cannot read request $_id"
@@ -282,9 +283,8 @@ if [ "$MODE" = route ]; then
         [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
         [ "$_rc" -ne 0 ] || continue
       fi
-      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
-        $q[0] as $q
-        | (if ($q.generation | type) != "number"
+      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --argjson q "$_q" '
+        (if ($q.generation | type) != "number"
               or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
            elif $q.generation == .generation and .approval != null and .generation >= 999999 then "generation_exhausted"
            elif $q.generation == .generation and .approval != null then "applied"
@@ -301,7 +301,7 @@ if [ "$MODE" = route ]; then
                     | [(.fences // [])[] | select(((.children // []) | length) > 1)
                        | . as $f | select([$lo[] | select(.status == "fenced" and .token == $f.token)] | length == 0)
                        | {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
-                          children: $f.children, token: $f.token}]))
+                          children: $f.children, prs: ($f.prs // []), token: $f.token}]))
              | .generation += 1 | .approval = null
            else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"

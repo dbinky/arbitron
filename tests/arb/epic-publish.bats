@@ -1000,3 +1000,13 @@ S
   [[ "$stderr$output" == *"or is incomplete"* ]]
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
+
+@test "S9: publication refuses a state with a duplicate key, as route and the cycle do, pushing nothing" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  sed 's/^{/{"generation": 1, /' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ! python3 -c 'import json,sys; json.load(open(sys.argv[1]), object_pairs_hook=lambda p: (_ for _ in ()).throw(ValueError()) if len(p) != len(dict(p)) else dict(p))' "$ER/state.json" 2>/dev/null
+  publish
+  [ "$status" -eq 1 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+}
