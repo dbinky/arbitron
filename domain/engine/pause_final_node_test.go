@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/arbitron/arbitron/domain/engine"
@@ -12,13 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A pause that lands while the FINAL node is in flight must survive that
-// node's completion. The run loop only re-reads the state at the top of an
-// iteration, and after the last node there is no next iteration: without a
-// check before the terminal write the pause is silently swallowed and the run
-// completes. Shutdown makes the observation deterministic instead of racing
-// the run goroutine.
-func TestEngine_PauseDuringFinalNodeStaysPaused(t *testing.T) {
+// A pause that lands while the FINAL node is in flight must not leave the run
+// parked with current_node_id naming the node that already finished: Resume
+// restarts at current_node_id, so that would run the node a second time and
+// repeat its side effects. There is no next iteration to park before either,
+// so the run completes. The node must run exactly once, and a Resume of the
+// completed run is a no-op error.
+func TestEngine_PauseDuringFinalNodeCompletesWithoutRerun(t *testing.T) {
 	f := newTestFixtures()
 	f.workflowRepo.add(&workflow.Workflow{
 		Name: "pause-final-wf",
@@ -29,9 +30,11 @@ func TestEngine_PauseDuringFinalNodeStaysPaused(t *testing.T) {
 		Edges: []workflow.Edge{{Source: "A", Target: "B"}},
 	})
 
+	var bCalls atomic.Int32
 	bStarted := make(chan struct{})
 	bDone := make(chan struct{})
 	f.executor.onNode("B", func(ctx context.Context, _ workflow.Node, _ *variable.VariableStore) (*engine.NodeResult, error) {
+		bCalls.Add(1)
 		close(bStarted)
 		select {
 		case <-ctx.Done():
@@ -51,6 +54,10 @@ func TestEngine_PauseDuringFinalNodeStaysPaused(t *testing.T) {
 
 	inst, err := f.instanceRepo.Get(context.Background(), id)
 	require.NoError(t, err)
-	assert.Equal(t, instance.StatePaused, inst.State,
-		"a pause that lands during the final node must not be overwritten by completion")
+	assert.Equal(t, instance.StateCompleted, inst.State,
+		"a pause that lands during the final node must not be parked for Resume to re-run it")
+	assert.Equal(t, int32(1), bCalls.Load(), "the final node must run exactly once")
+
+	err = f.engine.Resume(bgAdmin(), id)
+	assert.ErrorIs(t, err, instance.ErrNotPaused, "the completed run must not be resumable into a second execution")
 }

@@ -1280,15 +1280,6 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		}
 	}
 
-	// The loop re-reads the run's state only at the top of an iteration. After
-	// the last node there is no next iteration, so a pause or cancel that landed
-	// while that node was in flight must be honoured before the terminal write.
-	// lastNodeID is the node the row already records, so a pause parks here
-	// without rewriting current_node_id.
-	if e.stopForPauseOrCancel(ctx, instanceID, lastNodeID, &capacityFreed) == walkerStop {
-		return
-	}
-
 	// Finalize group files before publishing success or removing the workspace.
 	if !e.finalizeGroupTask(ctx, inst, workflowName, lastNodeID) {
 		return
@@ -2054,8 +2045,7 @@ const (
 
 // stopForPauseOrCancel re-reads the run's state and stops the walker when a
 // pause or cancel landed while its node was in flight. The run loop calls it at
-// the top of each iteration, where nextNodeID names the node about to run, and
-// again after the last node, where the row already names the node that finished.
+// the top of each iteration, where nextNodeID names the node about to run.
 //
 // walkerRecheck means the pause was lifted while this walker was finishing its
 // node: Resume handed the run back to this walker instead of starting a second
@@ -2074,8 +2064,7 @@ func (e *Engine) stopForPauseOrCancel(ctx context.Context, instanceID uuid.UUID,
 	*capacityFreed = true
 	// Pause lets the in-flight node finish, so nextNodeID is now the NEXT node.
 	// Record it: Resume restarts at current_node_id, and a stale value would run
-	// the finished node a second time. After the last node there is no successor
-	// to record, and the row already names the node that finished.
+	// the finished node a second time.
 	if freshInst.State == instance.StatePaused &&
 		(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != nextNodeID) {
 		if err := e.instances.UpdateCurrentNode(ctx, instanceID, nextNodeID); err != nil {

@@ -1703,7 +1703,8 @@ func TestEngine_RerunCompleted(t *testing.T) {
 func TestEngine_RerunNonTerminalFails(t *testing.T) {
 	f := newTestFixtures()
 
-	// Use a two-node workflow so pause can be detected between nodes.
+	// Use a three-node workflow so B is not the final node: the pause has a
+	// next-node parking point and cannot race the terminal write.
 	wf := &workflow.Workflow{
 		Name: "rerun-nonterminal-wf",
 		Inputs: []workflow.InputField{
@@ -1712,9 +1713,11 @@ func TestEngine_RerunNonTerminalFails(t *testing.T) {
 		Nodes: []workflow.Node{
 			{ID: "A", Type: workflow.NodeTypeScript, Entrypoint: true},
 			{ID: "B", Type: workflow.NodeTypeScript},
+			{ID: "C", Type: workflow.NodeTypeScript},
 		},
 		Edges: []workflow.Edge{
 			{Source: "A", Target: "B"},
+			{Source: "B", Target: "C"},
 		},
 	}
 	f.workflowRepo.add(wf)
