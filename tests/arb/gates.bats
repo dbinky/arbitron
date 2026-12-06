@@ -112,7 +112,9 @@ esac'
             jq -e "all(.cases[]; .state == \"passed\")" .arb-vt-tasks.json > /dev/null 2>&1 || exit 1
             exit 0 ;;
         esac
-          [ -z "${VITEST_HOOK:-}" ] || sh -c "$VITEST_HOOK"
+          # A failing hook is the run'"'"'s exit status: a hook that checks
+          # something can fail its test.
+          if [ -n "${VITEST_HOOK:-}" ]; then sh -c "$VITEST_HOOK" || exit "$?"; fi
           exit "${VITEST_RC:-$NPX_RC}" ;;
 esac
 exit "$NPX_RC"'
@@ -1843,12 +1845,15 @@ it('x', () => { render(<QueueView />) })"
   [[ "$(gd wiring)" == *"flagged (reserved)"* ]]
 }
 
-@test "dashboard: the gates' config, setup file and reporter are copied in fresh, over any committed copy" {
+@test "dashboard: the gates' config, runner and reporter are copied in fresh, over any committed copy" {
   vroot "it('x', () => { render(<QueueView />) })"
-  for f in config setup reporter; do printf 'evil\n' > "$WORK/dashboard/.arb-vt-$f.mjs"; done
+  for f in config runner reporter; do printf 'evil\n' > "$WORK/dashboard/.arb-vt-$f.mjs"; done
   change
-  VITEST_REPORT="$T/vr.json" VITEST_HOOK='for f in config setup reporter; do cmp .arb-vt-$f.mjs "'"$LIB"'/vt-$f.mjs" || exit 9; done' gates
+  VITEST_REPORT="$T/vr.json" VITEST_HOOK='for f in config runner reporter; do cmp -s .arb-vt-$f.mjs "'"$LIB"'/vt-$f.mjs" || exit 9; done' gates
   [ "$(j .dashboard_tests.vitest)" = pass ]
+  # The hook's check reaches the verdict: a stale copy fails the run.
+  VITEST_REPORT="$T/vr.json" VITEST_HOOK='exit 9' gates
+  [ "$(j .dashboard_tests.vitest)" != pass ]
 }
 
 @test "dashboard tests: a failure with no frame in its own test body is failed_outside_body, and its file no failure" {
@@ -1872,16 +1877,24 @@ it('x', () => { render(<QueueView />) })"
                   ["index.html", "src/q.test.tsx", ""], ["src/q.test.tsx", "../node_modules/x/y.css", ""],
                   ["src/q.test.tsx", "src/expected/gen.ts", "raw"], ["src/gen.ts", "src/expected/gen.ts", ""],
                   ["src/q.test.tsx", "src/QueueView.css", "raw"],
-                  ["src/q.test.tsx", "src/fixtures/rows.ts", ""], ["src/fixtures/rows.ts", "src/fixtures/read.ts", ""], ["src/fixtures/read.ts", "src/QueueView.tsx", ""]],
+                  ["src/q.test.tsx", "src/fixtures/rows.ts", ""], ["src/fixtures/rows.ts", "src/fixtures/read.ts", ""], ["src/fixtures/read.ts", "src/QueueView.tsx", ""],
+                  ["src/QueueView.tsx", "src/panel.css", "inline"],
+                  ["src/q.test.tsx", "src/test-utils/load.ts", ""],
+                  ["src/q.test.tsx", "test-utils/load.ts", ""], ["test-utils/load.ts", "test-utils/golden.css", "raw"]],
           globs: ["src/q.test.tsx"], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
   # A module a test loads as data (?raw) is an input whatever its extension,
   # even when production code imports the same path (as code, or as a style
   # it applies).
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/setup.css"]' ]
-  # What the root reaches short of production code (which ends the walk).
+  # A stylesheet only production loads (?inline included) is code under
+  # test, never an input; a helper outside src/ loading a golden file as data
+  # gives an input there too.
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/setup.css","dashboard/test-utils/golden.css"]' ]
+  # Everything the root reaches: production code (a helper the classifier
+  # takes for production, under src/test-utils, included) and helpers outside
+  # src/; node_modules and paths outside dashboard/ are left out.
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.reach["dashboard/src/q.test.tsx"]')" = \
-    '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/fixtures/read.ts","dashboard/src/fixtures/rows.ts","dashboard/src/q.test.tsx","dashboard/src/shared.json"]' ]
+    '["dashboard/src/QueueView.css","dashboard/src/QueueView.tsx","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/fixtures/read.ts","dashboard/src/fixtures/rows.ts","dashboard/src/panel.css","dashboard/src/q.test.tsx","dashboard/src/shared.json","dashboard/src/test-utils/load.ts","dashboard/test-utils/golden.css","dashboard/test-utils/load.ts"]' ]
   [[ "$(printf '%s' "$output" | jq -c '.dashboard_tests.flags["dashboard/src/q.test.tsx"]')" == *'"glob"'* ]]
   # No valid record: inputs unknown (null), never an empty list.
   VITEST_REPORT="$T/vr.json" VITEST_NO_TASKS=1 gates
@@ -1970,5 +1983,10 @@ it('x', () => { render(<QueueView />) })"
   VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b.json" VITEST_BASE_RC=2 gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ]
   VITEST_REPORT="$T/vr.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ]
+  # A root present at base that collected no case (exit 1, a valid record
+  # with no case of it) is unknown, never a root new since base.
+  jq '.cases = [.cases[1]]' "$T/b.json" > "$T/b3.json"
+  VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b3.json" VITEST_BASE_RC=1 gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ]
 }

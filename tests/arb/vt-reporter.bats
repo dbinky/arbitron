@@ -174,6 +174,68 @@ S
   [ "$(cases '[.titles[-1], .state, .attempts, .hit]')" = '[["retried","passed",2,false],["once","passed",1,true]]' ]
 }
 
+@test "a delayed retry after a finished case: the join waits for the run's end, so the failed attempt's hit never counts" {
+  cat > "$T/d/src/Comp.ts" <<'S'
+export function comp() { return 1 }
+S
+  cat > "$T/d/src/dr.test.ts" <<'S'
+import { test, expect } from 'vitest'
+import { comp } from './Comp'
+test('smoke', () => { expect(1).toBe(1) })
+let k = 0
+test('late', { retry: 1 }, async () => {
+  k++
+  if (k === 1) { comp(); await new Promise((r) => setTimeout(r, 350)); throw new Error('first') }
+  expect(1).toBe(1)
+})
+test('slow', async () => { await new Promise((r) => setTimeout(r, 350)); expect(comp()).toBe(1) })
+S
+  vt ARB_ENTRY=src/Comp.ts ARB_ENTRY_NAME=comp -- src/dr.test.ts
+  [ "$(cases '[.titles[-1], .state, .attempts, .hit]')" = '[["smoke","passed",1,false],["late","passed",2,false],["slow","passed",1,true]]' ]
+}
+
+@test "an attempt that failed in an aroundEach hook before the runner saw it still makes the case retried" {
+  cat > "$T/d/src/ae.test.ts" <<'S'
+import { test, expect, aroundEach } from 'vitest'
+let k = 0
+aroundEach(async (run) => { k++; if (k === 1) throw new Error('setup'); await run() })
+test('a', { retry: 1 }, () => { expect(1).toBe(1) })
+S
+  vt -- src/ae.test.ts
+  [ "$(cases '[.titles[-1], .state, (.attempts >= 2)]')" = '[["a","passed",true]]' ]
+}
+
+@test "a sequential case inside a concurrent suite is recorded concurrent" {
+  cat > "$T/d/src/cs.test.ts" <<'S'
+import { test, describe } from 'vitest'
+describe.concurrent('outer', () => { describe('inner', () => { test.sequential('a', async () => {}) }) })
+test('b', () => {})
+S
+  vt -- src/cs.test.ts
+  [ "$(cases '[.titles[-1], .concurrent]')" = '[["a",true],["b",false]]' ]
+}
+
+@test "an assertion-count failure leaves the body unknown; a failed assertion is the body's" {
+  cat > "$T/d/src/ha.test.ts" <<'S'
+import { test, expect } from 'vitest'
+function check(x: number) { expect(x).toBe(1) }
+test('forgot', () => { expect.hasAssertions(); const f = () => check(1); void f })
+test('real', () => { expect(2).toBe(1) })
+S
+  vt -- src/ha.test.ts
+  [ "$(cases '[.titles[-1], .state, .body]')" = '[["forgot","failed",null],["real","failed",true]]' ]
+}
+
+@test "an unreadable attempt log leaves every case with no attempts" {
+  cat > "$T/d/src/u.test.ts" <<'S'
+import { test, expect } from 'vitest'
+import fs from 'node:fs'
+test('a', () => { fs.appendFileSync('.arb-vt-runs.jsonl', 'garbage\n'); expect(1).toBe(1) })
+S
+  vt -- src/u.test.ts
+  [ "$(cases '[.titles[-1], .attempts]')" = '[["a",0]]' ]
+}
+
 @test "a concurrent case is recorded as such" {
   cat > "$T/d/src/k.test.ts" <<'S'
 import { test, describe } from 'vitest'

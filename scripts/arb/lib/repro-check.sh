@@ -128,6 +128,16 @@ in_plan_scope() {
 
 # lines_json <file>: a JSON array of its lines.
 lines_json() { jq -Rn '[inputs | select(. != "")]' < "$1"; }
+# dash_links: SYML is true when the commit judged has a symbolic link under
+# dashboard/. Vite resolves a link before the module graph sees it, so a
+# test input reached through one (a golden file repointed) is invisible to
+# the frozen-input comparison: evidence is refused while any exists. An
+# unreadable tree fails.
+SYML=false
+dash_links() {
+  tg ls-tree -r "$ARB_HEAD" -- dashboard/ > "$TMP/dl" || fail "cannot read dashboard/ in $ARB_HEAD"
+  if awk '$1 == "120000" { f = 1 } END { exit !f }' "$TMP/dl"; then SYML=true; else SYML=false; fi
+}
 
 # HAS_VT: the plan has a Vitest root. Only then are dashboard test files test
 # files here (decision 0032); a Go-only plan keeps the Go-only policy.
@@ -214,6 +224,7 @@ if [ "$MODE" = red ]; then
   done < "$TMP/roots.vt"
   cat "$TMP/vroots" >> "$TMP/roots"
 
+  dash_links
   # Path lists go through files, never arguments (a large change would
   # exceed one argument's size limit).
   for _l in files nontest roots vroots undefined vsame; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
@@ -221,20 +232,25 @@ if [ "$MODE" = red ]; then
      --slurpfile NT "$TMP/nontest.json" --slurpfile R "$TMP/roots.json" \
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --slurpfile VR "$TMP/vroots.json" --slurpfile U "$TMP/undefined.json" --slurpfile VS "$TMP/vsame.json" \
-     --arg h "$ARB_HEAD" --arg b "$INIT_BASE" '
+     --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --argjson syml "$SYML" '
     $F[0] as $files | $NT[0] as $nontest | $R[0] as $roots | $VR[0] as $vroots | $U[0] as $undef | $VS[0] as $vsame
     | $s[0] as $sum
     | ($sum.new_failures // []) as $nf
     | ($roots - $vroots) as $groots
     | ($sum.dashboard_tests // {}) as $dt
     | ($vroots | map({key: ., value: (($dt.cases // {})[.] // {})}) | from_entries) as $vc
-    # Reproduced: a case failing now that did not already fail at base
-    # (gates.sh dt_base: {} for a root new since base, null when the base
-    # run gave no record). An old failure never stands for a new one.
+    # Reproduced: a case failing now that a complete base run shows absent
+    # or passing (gates.sh dt_base: {} for a root new since base, null when
+    # the base run gave no record or collected nothing). An old failure never
+    # stands for a new one, and a base state that proves neither (unverified:
+    # retried or duplicated; skipped; todo) leaves the base unknown.
     | ($dt.base // {}) as $bc
     | ($vc | to_entries | map(.key as $f | {key: $f, value: [.value | to_entries[]
-        | select(.value == "failed" and ((($bc[$f] // {})[.key]) != "failed")) | .key]}) | from_entries) as $failed
-    | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null))) as $bunk
+        | . as $e | select($e.value == "failed" and (($bc[$f] // {}) | (has($e.key) | not) or .[$e.key] == "passed")) | .key]})
+        | from_entries) as $failed
+    | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null
+        or (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key))
+                                                 and ($bc[$r][$e.key] | IN("passed", "failed") | not)))))) as $bunk
     # What the reproduction reaches (the root, the test files the commit
     # changed, and every non-production module the root loads).
     | (($files + $vroots + [$vroots[] as $r | (($dt.reach // {})[$r] // [])[]]) | unique) as $scope
@@ -259,7 +275,12 @@ if [ "$MODE" = red ]; then
          then "dynamic_inputs_in_reproduction" else empty end),
         (if ($vroots | length) > 0 and (($dt.reach | type) != "object" or ($dt.inputs | type) != "array")
          then "test_inputs_unknown" else empty end),
+        # A module the root reaches outside dashboard/src was never scanned:
+        # what it reads cannot be established.
+        (if ($vroots | length) > 0 and ([$vroots[] as $r | (($dt.reach // {})[$r] // [])[]] | any(startswith("dashboard/src/") | not))
+         then "helper_not_scanned" else empty end),
         (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
+        (if ($vroots | length) > 0 and $syml then "symlink_in_dashboard" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
             | (if index(["expected_fail"]) then "expected_fail_in_dashboard" else empty end),
               (if index(["file_snapshot"]) then "file_snapshot_in_dashboard" else empty end),
@@ -349,10 +370,11 @@ if [ "$HAS_VT" = true ]; then
 fi
 [ -f "$TMP/fixsrc" ] || : > "$TMP/fixsrc"
 [ -f "$TMP/since" ] || : > "$TMP/since"
+dash_links
 # Path lists go through files, never arguments (a large change would exceed
 # one argument's size limit).
 lines_json "$TMP/touched" > "$TMP/t.json"; lines_json "$TMP/fixsrc" > "$TMP/fx.json"; lines_json "$TMP/since" > "$TMP/since.json"
-jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP/t.json" \
+jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP/t.json" --argjson syml "$SYML" --argjson hasvt "$HAS_VT" \
    --argjson vt "$HAS_VT" --slurpfile FX "$TMP/fx.json" --slurpfile SI "$TMP/since.json" \
    --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
   $T[0] as $t | $FX[0] as $fx | $SI[0] as $since
@@ -369,7 +391,7 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
   # the red run (recorded with red) and those of this run, so an input that
   # disappeared since red stays frozen.
   | ($hs[0].dashboard_tests.inputs) as $inp
-  | ((if ($inp | type) == "array" then $inp else [] end) + ($rec[0].inputs // [])) as $all
+  | ((if ($inp | type) == "array" then $inp else [] end) + (if ($rec[0].inputs | type) == "array" then $rec[0].inputs else [] end)) as $all
   | [$since[] | select(. as $p | $all | index([$p]))] as $ti
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
@@ -381,7 +403,11 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
       (if $hev == "present" and ($hf | index(["file_snapshot"])) then "file_snapshot_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["reserved"])) then "reserved_name_in_dashboard" else empty end),
       (if $hev == "present" and ($inp | type) != "array" then "test_inputs_unknown" else empty end),
+      # The inputs of the red run must be on its record: without them an input that
+      # disappeared since red could change unseen.
+      (if $hasvt and ($rec[0].inputs | type) != "array" then "red_inputs_unknown" else empty end),
       (if ($ti | length) > 0 then "test_input_changed" else empty end),
-      (if $hev == "present" and ($hf | index(["unreadable"])) then "dashboard_scan_incomplete" else empty end) ] as $reasons
+      (if $hev == "present" and ($hf | index(["unreadable"])) then "dashboard_scan_incomplete" else empty end),
+      (if $hasvt and $syml then "symlink_in_dashboard" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
      red_sha: $r, head_sha: $h, touched: (($t + $ti) | unique), cases_not_passing: $np, reasons: $reasons}'

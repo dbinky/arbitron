@@ -888,23 +888,28 @@ vt_tasks_ok() {
           and (.probed | type) == "number")' "$1" >/dev/null 2>&1
 }
 # dt_inputs <tasks>: from the run's module graph (vt-config.mjs):
-#   $TMP/dt-inputs.json  the test inputs under dashboard/src: every module a
+#   $TMP/dt-inputs.json  the test inputs under dashboard/: every module a
 #     non-production module (a test, fixture, setup file or the like) loads
 #     as data, that is with a ?raw, ?url or ?inline query (whatever its
 #     extension), or a non-script module (CSS, JSON, text...) that no
-#     production module loads;
+#     production module loads. A module only production loads, with or
+#     without a query, is code under test, never an input;
 #   $TMP/dt-globs.json   the modules whose source calls import.meta.glob or
 #     imports a computed specifier;
 #   $TMP/dt-reach.json   for each non-production module the run loaded under
-#     dashboard/src, the non-production modules it reaches through the graph
-#     without passing through production code (helpers, fixtures, data).
-# repro-check freezes the inputs between red and kept, and refuses dynamic
-# inputs anywhere a reproducing root reaches.
+#     dashboard/, every dashboard module it reaches through the graph,
+#     production code included (a helper the classifier takes for production,
+#     under src/test-utils say, still reads what it reads), and helpers
+#     outside src/ (which vt-scan never reads: repro-check refuses them).
+# Graph paths are relative to dashboard/; node_modules and anything outside
+# dashboard/ are left out. repro-check freezes the inputs between red and
+# kept, and refuses dynamic inputs anywhere a reproducing root reaches.
 dt_inputs() {
   echo null > "$TMP/dt-inputs.json"; echo '[]' > "$TMP/dt-globs.json"; echo null > "$TMP/dt-reach.json"
   jq -c '[.globs[] | select(startswith("src/")) | "dashboard/" + .] | unique' "$1" > "$TMP/dt-globs.n" 2>/dev/null &&
     mv "$TMP/dt-globs.n" "$TMP/dt-globs.json"
-  jq -r '.edges[] | select((.[0] | startswith("src/")) and (.[1] | startswith("src/"))) | @tsv' "$1" > "$TMP/edges.tsv" 2>/dev/null || return 0
+  jq -r 'def local: (startswith("node_modules/") or contains("/node_modules/") or startswith("../") or startswith("/") or . == "..") | not;
+    .edges[] | select((.[0] | local) and (.[1] | local)) | @tsv' "$1" > "$TMP/edges.tsv" 2>/dev/null || return 0
   : > "$TMP/inp.tsv"
   while IFS="$(printf '\t')" read -r _i _m _q; do
     if arb_is_dash_production "dashboard/$_i"; then _p=1; else _p=0; fi
@@ -915,21 +920,23 @@ dt_inputs() {
     fi
     printf 'dashboard/%s\t%s\t%s\n' "$_m" "$_p" "$_kd" >> "$TMP/inp.tsv"
   done < "$TMP/edges.tsv"
-  awk -F'\t' '{ if ($3 == "q" && $2 == 0) q[$1] = 1; seen[$1] = 1; if ($3 == "x" && $2 == 1) prod[$1] = 1 }
-       END { for (m in seen) if ((m in q) || !(m in prod)) print m }' "$TMP/inp.tsv" |
+  # q: loaded as data by a non-production module; x: a non-script module;
+  # prod: loaded by production code, by any edge.
+  awk -F'\t' '{ if ($3 == "q" && $2 == 0) q[$1] = 1; if ($3 == "x") x[$1] = 1; if ($2 == 1) prod[$1] = 1; seen[$1] = 1 }
+       END { for (m in seen) if ((m in q) || ((m in x) && !(m in prod))) print m }' "$TMP/inp.tsv" |
     LC_ALL=C sort | jq -Rn '[inputs | select(. != "")]' > "$TMP/dt-inputs.json" || echo null > "$TMP/dt-inputs.json"
-  # Production modules (code under test) end the walk and are left out.
-  jq -r '.edges[] | select((.[0] | startswith("src/")) and (.[1] | startswith("src/"))) | .[0], .[1]' "$1" 2>/dev/null |
+  # Non-production starting points; the walk itself goes everywhere local.
+  jq -r 'def local: (startswith("node_modules/") or contains("/node_modules/") or startswith("../") or startswith("/") or . == "..") | not;
+    .edges[] | select((.[0] | local) and (.[1] | local)) | .[0]' "$1" 2>/dev/null |
     LC_ALL=C sort -u | while IFS= read -r _m; do
-      if arb_is_dash_production "dashboard/$_m"; then printf 'dashboard/%s\n' "$_m"; fi
-    done | jq -Rn '[inputs | select(. != "")]' > "$TMP/dt-prod.json" || { echo null > "$TMP/dt-reach.json"; return 0; }
-  jq -c --slurpfile p "$TMP/dt-prod.json" '$p[0] as $prod
-    | [.edges[] | select((.[0] | startswith("src/")) and (.[1] | startswith("src/"))) | ["dashboard/" + .[0], "dashboard/" + .[1]]]
+      if ! arb_is_dash_production "dashboard/$_m"; then printf 'dashboard/%s\n' "$_m"; fi
+    done | jq -Rn '[inputs | select(. != "")]' > "$TMP/dt-from.json" || { echo null > "$TMP/dt-reach.json"; return 0; }
+  jq -c --slurpfile fr "$TMP/dt-from.json" 'def local: (startswith("node_modules/") or contains("/node_modules/") or startswith("../") or startswith("/") or . == "..") | not;
+    [.edges[] | select((.[0] | local) and (.[1] | local)) | ["dashboard/" + .[0], "dashboard/" + .[1]]]
     | (reduce .[] as $e ({}; .[$e[0]] += [$e[1]])) as $g
-    | [$g | keys[] | select(. as $m | $prod | index([$m]) | not)] as $from
-    | reduce $from[] as $f ({}; .[$f] = ({seen: [$f], todo: [$f]}
+    | reduce $fr[0][] as $f ({}; .[$f] = ({seen: [$f], todo: [$f]}
         | until((.todo | length) == 0; .todo[0] as $x | .todo = .todo[1:]
-            | reduce (($g[$x] // [])[] | select(. as $y | $prod | index([$y]) | not)) as $y
+            | reduce (($g[$x] // [])[]) as $y
                 (.; if (.seen | index([$y])) then . else .seen += [$y] | .todo += [$y] end))
         | .seen | unique))' "$1" > "$TMP/dt-reach.json" 2>/dev/null || echo null > "$TMP/dt-reach.json"
 }
@@ -1031,9 +1038,13 @@ dt_base() {
           _k="$D/.arb-vt-tasks.json"
           if { [ "$_brc" -eq 0 ] || [ "$_brc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k"; then
             _v="$(jq -c --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '
-              [.cases[] | select(.file == $r1 or .file == $r2)] | group_by(.titles | tojson)
-              | map({key: (.[0].titles | tojson), value: (if length != 1 or .[0].attempts != 1 then "unverified" else .[0].state end)})
-              | from_entries' "$_k" 2>/dev/null)" || _v=null
+              [.cases[] | select(.file == $r1 or .file == $r2)]
+              # A root present at the base that yields no case (it failed to
+              # collect) proves nothing about any case: unknown.
+              | if length == 0 then null else
+                  group_by(.titles | tojson)
+                  | map({key: (.[0].titles | tojson), value: (if length != 1 or .[0].attempts != 1 then "unverified" else .[0].state end)})
+                  | from_entries end' "$_k" 2>/dev/null)" || _v=null
             [ -n "$_v" ] || _v=null
           fi
         fi
@@ -1053,9 +1064,10 @@ tsc_files() {
   tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
     if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
   done > "$TMP/dt-committed"
-  jq -Rn --arg p1 "$SNAP/" --arg p2 "$_sr/" --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" '
+  jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed" > "$TMP/dt-committed.json" 2>/dev/null || echo '[]' > "$TMP/dt-committed.json"
+  jq -Rn --arg p1 "$SNAP/" --arg p2 "$_sr/" --slurpfile c "$TMP/dt-committed.json" '
     [ inputs | (if startswith($p2) then ltrimstr($p2) elif startswith($p1) then ltrimstr($p1) else null end)
-      | . as $x | select($x != null and ($c | index([$x])) != null) ] | unique' < "$LOGS/tsc.log" > "$TMP/dt-typed.json" 2>/dev/null ||
+      | . as $x | select($x != null and ($c[0] | index([$x])) != null) ] | unique' < "$LOGS/tsc.log" > "$TMP/dt-typed.json" 2>/dev/null ||
     echo '[]' > "$TMP/dt-typed.json"
 }
 
@@ -1083,7 +1095,8 @@ vitest_files() {
   tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
     if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
   done > "$TMP/dt-committed"
-  if jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" \
+  jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed" > "$TMP/dt-committed.json" 2>/dev/null || echo '[]' > "$TMP/dt-committed.json"
+  if jq --slurpfile c "$TMP/dt-committed.json" \
         --arg p1 "$SNAP/" --arg p2 "$_sr/" '
       def rank: {"fail": 3, "error": 2, "other": 1, "pass": 0}[.];
       [ .testResults[] | . as $r
@@ -1091,7 +1104,7 @@ vitest_files() {
         | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
            elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
            else null end) as $f
-        | select($f != null and ($c | index([$f])) != null)
+        | select($f != null and ($c[0] | index([$f])) != null)
         | ([$r.assertionResults[]?] ) as $a
         | {key: $f, value: (
             if ([$a[] | select(.status == "failed")] | length) > 0 then "fail"
@@ -1106,14 +1119,14 @@ vitest_files() {
     # cases can share one); a key seen more than once in a file (or in two
     # reports of it) is "duplicate", so it cannot stand for the case red
     # recorded.
-    jq --argjson c "$(jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed")" \
+    jq --slurpfile c "$TMP/dt-committed.json" \
        --arg p1 "$SNAP/" --arg p2 "$_sr/" '
       [ .testResults[] | . as $r
         | select(($r.name | type) == "string")
         | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
            elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
            else null end) as $f
-        | select($f != null and ($c | index([$f])) != null)
+        | select($f != null and ($c[0] | index([$f])) != null)
         | $r.assertionResults[]? | select((.title | type) == "string")
         | {f: $f, n: (((.ancestorTitles // []) | map(tostring)) + [.title] | tojson), s: (.status | tostring)} ]
       | group_by(.f)

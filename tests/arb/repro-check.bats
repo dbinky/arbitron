@@ -520,6 +520,29 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   [ "$(j '.touched | join(",")')" = "dashboard/src/graph/G.test.ts" ]
 }
 
+@test "vitest kept: a red record without its inputs is not kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  vgreen
+  r="$(with_red)"
+  for v in del null '"x"'; do
+    if [ "$v" = del ]; then f='del(.inputs)'; else f=".inputs = $v"; fi
+    rf="$(find "$ARB_TRUSTED_ROOT" -name "$RED.json" | head -1)"
+    [ -n "$rf" ] || { echo "no red record" >&3; false; }
+    cp "$rf" "$rf.bak"; jq "$f" "$rf.bak" > "$rf"
+    kept "$r"
+    [ "$(j .verdict)" = not_kept ] || { echo "$v: st=$status rf=$rf out=$output err=${stderr:-}" >&3; false; }
+    [[ "$(j '.reasons | join(",")')" == *red_inputs_unknown* ]] || { echo "$v: $output" >&3; false; }
+    mv "$rf.bak" "$rf"
+  done
+  kept "$r"
+  [ "$(j .verdict)" = kept ]
+}
+
 @test "vitest kept: a dashboard source fix alone is kept" {
   vplan
   commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
@@ -530,6 +553,30 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   vgreen
   kept "$(with_red)"
   [ "$(j .verdict)" = kept ]
+}
+
+# commit_link <repo> <path> <target>: a symbolic link, committed.
+commit_link() { mkdir -p "$(dirname "$1/$2")"; ln -sfn "$3" "$1/$2"; git -C "$1" add "$2"; git -C "$1" commit -qm "link $2"; }
+
+@test "vitest red and kept refuse while dashboard/ holds a symbolic link (an input reached through one is not frozen)" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  commit_link "$WORK" dashboard/src/routes/golden.css v1.css
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(",")')" == *symlink_in_dashboard* ]] || { echo "$output" >&3; false; }
+  git -C "$WORK" rm -q dashboard/src/routes/golden.css; git -C "$WORK" commit -qm unlink
+  vev
+  red
+  [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_link "$WORK" dashboard/src/routes/golden.css v2.css
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [[ "$(j '.reasons | join(",")')" == *symlink_in_dashboard* ]] || { echo "$output" >&3; false; }
 }
 
 @test "vitest: a *.test.ts root outside dashboard/ is a Go root (refused without the Go gates)" {
@@ -1051,6 +1098,10 @@ S
   vev '.dashboard_tests.reach = null'
   red
   [ "$(j '.reasons | join(",")')" = test_inputs_unknown ]
+  # A helper outside dashboard/src is never scanned: what it reads is unknown.
+  vev '.dashboard_tests.reach = {"dashboard/src/routes/Queue.test.tsx": ["dashboard/src/routes/Queue.test.tsx", "dashboard/test-utils/load.ts"]}'
+  red
+  [ "$(j '.reasons | join(",")')" = helper_not_scanned ] || { echo "$output" >&3; false; }
 }
 
 @test "vitest not red: a case that already failed at base is no reproduction; an unknown base run is no evidence" {
@@ -1072,6 +1123,15 @@ S
   vev '.dashboard_tests.base = {}'
   red
   [ "$(j '.reasons | join(",")')" = base_run_unknown ]
+  # A case unverified at base (it was retried there) or skipped there proves
+  # nothing: its failure now is not credited, and the base is unknown.
+  for s in unverified skipped; do
+    vev ".dashboard_tests.base = {\"dashboard/src/routes/Queue.test.tsx\": {\"reaches the 101st task\": \"$s\"}}"
+    red
+    [ "$(j .verdict)" = not_red ]
+    [[ "$(j '.reasons | join(",")')" == *base_run_unknown* ]] || { echo "$s: $output" >&3; false; }
+    [ "$(printf '%s' "$output" | jq -c '.failed_cases["dashboard/src/routes/Queue.test.tsx"]')" = '[]' ] || { echo "$s: $output" >&3; false; }
+  done
 }
 
 @test "vitest kept: an input of the red run is frozen though the head run no longer loads it" {

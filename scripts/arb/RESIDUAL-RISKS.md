@@ -84,12 +84,39 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       the cross-family judge reviews the rest.
     - A Vitest reproduction counts a failure only with a stack frame in the
       case's own callback, among the errors the case had when its callback
-      ended, and only in a case that did not already fail at base. A kept
-      test refuses changes to what the tests load as data (a ?raw, ?url or
-      ?inline import, or a non-script module only tests load), as the red
-      run or the kept run saw it. A production script module the root
-      imports directly is code under test: a change to it cannot be told
-      apart from a fix by any script, so the judge reviews it.
+      ended, and only in a case that a complete base run shows absent or
+      passing. A kept test refuses changes to what the tests load as data (a
+      ?raw, ?url or ?inline import from non-production code, or a non-script
+      module no production module loads), as the red run or the kept run saw
+      it. A production script module the root imports directly is code under
+      test: a change to it cannot be told apart from a fix by any script, so
+      the judge reviews it.
+    - Where the evidence cannot be established, the check fails closed
+      rather than guess (decision 0034):
+      - attempts come from the gate's runner log and Vitest's own retry and
+        repeat counts; an unreadable log, or any sign of a retry, leaves the
+        case with no single-attempt evidence;
+      - a case in a concurrent suite, at any depth, is concurrent;
+      - an assertion-count failure (`expect.assertions`,
+        `expect.hasAssertions`) is never the body's;
+      - a base case that was retried, duplicated, skipped or todo, or a root
+        present at base that collected no case, leaves the base unknown;
+      - the root's reach is every dashboard module the run loaded from it,
+        production code included; a reached helper outside `dashboard/src`
+        (which the scan never reads) is refused, as is a reached module the
+        scan flags for a glob, a computed import or a filesystem read;
+      - any symbolic link under `dashboard/` refuses red and kept, since Vite
+        resolves links before the graph records a path;
+      - a red record without its inputs is never kept.
+    - What remains, for a fallible doer:
+      - the module graph is the run's: an input loaded only on a path the run
+        did not take, or read by a dependency under `node_modules`, is not
+        frozen;
+      - the assertion-count check reads Vitest's message; a custom error that
+        reads the same is treated the same (fail closed);
+      - the scan's flags are textual: a filesystem read reached through an
+        alias it does not know escapes them, and the judge reviews the rest.
+
 12. **The secrets gate is pattern-based.** It catches the credential shapes
     that leak in practice, not every encoding of one.
 13. **A baseline is shared by every run on the same base.** The first recorder
