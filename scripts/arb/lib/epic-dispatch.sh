@@ -3,16 +3,30 @@
 # state.json (docs/designs/2026-12-03-arb-epic.md, "State").
 #
 #   epic-dispatch.sh --critic-pack --init-key <key> --epic <slug> --check-key <key>
+#   epic-dispatch.sh --route --init-key <key> --epic <slug>
 #   epic-dispatch.sh --cycle --init-key <key> --epic <slug> --max-in-flight <3-6>
 #                    --merges <owner|auto>
 #   epic-dispatch.sh --approve --init-key <key> --epic <slug> \
 #                    --generation-key <key> --check-key <key> \
 #                    --verdict-key <key> --judge-family <f>
 #
+# --route (a run's first step): under the state lock, applies any pending
+# replan request (REPLAN, at the mode's code), then prints {generation,
+# approved, commit (when approved)}: the open generation (1 with no
+# state.json, else state.json's generation) and whether it is approved. The
+# workflow passes this output as --approve's --generation-key, so an approval
+# is only ever made for the generation the run routed on. It writes only to
+# apply a replan (one atomic replacement of state.json, the request id in
+# consumed); with one to apply under maintenance it defers (exit 3). It
+# applies --approve's state checks and, for a committed generation, --cycle's
+# approval checks with the epic branch bound to this run's target, and
+# refuses a symlink anywhere on the epic's path.
+#
 # --cycle (Stage 5): one dispatcher cycle; epic-cycle.sh, sourced, has its
 # contract. The rest of this header is about --approve and --critic-pack.
 #
-# --critic-pack (before Stage 3): the critic's input. The plans exactly as
+# --critic-pack (before Stage 3): the critic's input; it writes nothing and so
+# runs under maintenance too. The plans exactly as
 # the plan check read them: each plan's blob is read from the run's trusted
 # repo (replacement objects off; a checkout's refs/replace, grafts and
 # alternates are never consulted there), checked against the record's blob
@@ -119,6 +133,7 @@ while [ $# -gt 0 ]; do
     --approve) once "$MODE" "$1"; MODE=approve ;;
     --critic-pack) once "$MODE" "$1"; MODE=pack ;;
     --cycle) once "$MODE" "$1"; MODE=cycle ;;
+    --route) once "$MODE" "$1"; MODE=route ;;
     --merges) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_MG" "$1"; MERGES="$2"; HAVE_MG=1; shift ;;
     --max-in-flight) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_M" "$1"; MAXF="$2"; HAVE_M=1; shift ;;
     --init-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_IK" "$1"; INIT_KEY="$2"; HAVE_IK=1; shift ;;
@@ -154,6 +169,181 @@ if [ "$MODE" = cycle ]; then
   # shellcheck disable=SC2317 # reached only if the cycle returns without its own exit
   exit 1
 fi
+# --- shared checks (route and approve) ---------------------------------------------
+# isdir <path>: an existing directory, never a symlink; absent returns 1.
+isdir() {
+  [ ! -L "$1" ] || fail "$1 is a symlink"
+  [ -e "$1" ] || return 1
+  [ -d "$1" ] || fail "$1 is not a directory"
+}
+# apleaf <g>: plans/g<g>.json is absent or a regular file, never a link or a directory.
+apleaf() {
+  if [ -L "$ER/plans/g$1.json" ] || { [ -e "$ER/plans/g$1.json" ] && [ ! -f "$ER/plans/g$1.json" ]; }; then
+    fail "plans/g$1.json is not a regular file"
+  fi
+}
+# stok: the state on stdin passes the one shared validator (S9).
+stok() {
+  _sk="$(cat)" || return 1
+  printf '%s' "$_sk" | arb_epic_state_ok /dev/stdin
+}
+# idok <state on stdin>: the epic's identity (repository and epic branch,
+# recorded by the first approval and kept across generations) is this run's;
+# only the first generation, never approved, has none yet.
+idok() {
+  jq -e --arg r "$INIT_REPO" --arg b "$INIT_TARGET" '.identity == {repo: $r, epic_branch: $b}
+         or ((.identity // null) == null and .generation == 1 and .approval == null)' \
+    >/dev/null 2>&1
+}
+# committed <state on stdin>: the committed generation's approval, checked
+# as --cycle does (the epic branch bound to this run's target), and the
+# state's unreachable count; prints the commit.
+committed() {
+  _cs="$(cat)"; _cg="$(printf '%s' "$_cs" | jq -r .generation)"
+  printf '%s' "$_cs" | jq -e '(.unreachable // 0) | type == "number" and . >= 0 and . == floor and . < 1000000
+                             and tostring == (floor | tostring)' >/dev/null 2>&1 || fail "state.json is unreadable"
+  isdir "$ER/plans" || fail "the committed approval plans/g$_cg.json is missing"
+  _ap="$ER/plans/g$_cg.json"
+  arb_epic_approval_ok "$_ap" "$_cg" "$EPIC" "$INIT_REPO" "$INIT_TARGET" ||
+    fail "the committed approval plans/g$_cg.json: $ARB_ERR"
+  # S9: the same committed-state check as the cycle and publication.
+  printf '%s' "$_cs" | arb_epic_committed_ok /dev/stdin "$_ap" "$INIT_REPO" "$INIT_TARGET" || fail "$ARB_ERR"
+  jq -r .commit "$_ap"
+}
+
+if [ "$MODE" = route ]; then
+  [ -z "$HAVE_G$HAVE_C$HAVE_V$HAVE_F$HAVE_M$HAVE_MG" ] || die "--route takes only --init-key and --epic"
+  IN="$(tr '\000' '\001')"
+  printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 ||
+    die "stdin is not exactly one JSON object"
+  arb_trusted_root || fail "$ARB_ERR"
+  arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
+  # gen1: generation 1 with no state yet; its approval path, if anything is
+  # there, must be a regular file (an uncommitted leftover --approve replaces).
+  gen1() { apleaf 1; jq -nc '{generation: 1, approved: false}'; exit 0; }
+  ER="$TR/epics/$EPIC"
+  isdir "$TR/epics" || gen1
+  isdir "$ER" || gen1
+  # plans/ is where --approve writes: never a symlink, whatever the state.
+  isdir "$ER/plans" || :
+  # Every writer opens (creating) the lock before it writes state.json, so a
+  # state with no lock is not one a writer made. A first writer may create
+  # both between the two probes: the lock is looked for again.
+  if [ ! -e "$ER/state.lock" ] && [ ! -L "$ER/state.lock" ]; then
+    if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
+    [ -e "$ER/state.lock" ] || [ -L "$ER/state.lock" ] || fail "state.json exists without its state lock"
+  fi
+  [ -f "$ER/state.lock" ] && [ ! -L "$ER/state.lock" ] || fail "the state lock is not a regular file"
+  # Exclusive: a pending replan is applied before anything is reported.
+  command exec 7<"$ER/state.lock" || fail "cannot open the state lock"
+  flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7 || fail "epic_busy: the state lock is held"
+  isdir "$ER/plans" || :
+  if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then gen1; fi
+  [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
+  arb_strict_json "$ER/state.json" || fail "state.json is malformed"
+  stok < "$ER/state.json" || fail "state.json is unreadable"
+  idok < "$ER/state.json" || fail "the epic belongs to another repository or epic branch"
+  ST="$(cat "$ER/state.json")" || fail "cannot read state.json"
+  # The committed state is checked before any replan can change it.
+  if printf '%s' "$ST" | jq -e '.approval != null' >/dev/null; then printf '%s' "$ST" | committed > /dev/null; fi
+  # REPLAN (design, "State model"): requests/<id>.json {action: replan,
+  # generation: g}, read once, in id order, each id consumed once. One whose
+  # g is the approved generation moves it to g+1 with no approval:
+  # plans/g<g>.json stays, and so do the fences and leftovers. At the last
+  # supported generation (999999) it is consumed generation_exhausted and the
+  # approval kept. Any other replan is consumed stale; one with no integer g,
+  # invalid. The open PRs and children of the settled slices are recorded in
+  # leftovers (R3, R4) and printed. Route decides from state.json, the
+  # approval and the requests alone (L3): never the admission record. Other
+  # requests, bad ids and unreadable files are left for the cycle. The state
+  # is fed to jq on stdin (it may exceed one argument's size limit).
+  _changed=""
+  if [ -e "$ER/requests" ] || [ -L "$ER/requests" ]; then
+    isdir "$ER/requests" || :
+    for _f in "$ER/requests"/*.json; do
+      [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+      _id="${_f##*/}"; _id="${_id%.json}"
+      arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
+      printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
+      # One read of the request: its classification, the drain decision and
+      # the change all use this copy (the file may be replaced meanwhile).
+      # A replan with a number that is not an integer literal (1e0, 3.0) has
+      # no generation: invalid here, and never pending for the cycle or
+      # publication (trust.sh arb_req_print).
+      if ! _q="$(arb_req_print "$_f")"; then
+        _q="$(arb_strict_print "$_f")" || continue
+        printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
+        _q='{"action": "replan", "generation": null}'
+      fi
+      printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
+      # Classified first, from this batch's value: a stale or invalid replan
+      # is consumed at once, whatever the generation is doing. Only a valid
+      # replan for the approved generation waits, unconsumed, while that
+      # generation drains (trust.sh arb_epic_draining): a new approval keeps
+      # only merged slices and would cut loose work in flight or a merge
+      # intent. Never taken as clear when unreadable.
+      _cls="$(printf '%s' "$ST" | jq -r --argjson q "$_q" '
+        if ($q.generation | type) != "number"
+             or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
+          elif $q.generation == .generation and .approval != null then "current"
+          else "stale" end')" || fail "cannot read request $_id"
+      if [ "$_cls" = current ]; then
+        _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
+        [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
+        [ "$_rc" -ne 0 ] || continue
+      fi
+      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --argjson q "$_q" '
+        (if ($q.generation | type) != "number"
+              or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
+           elif $q.generation == .generation and .approval != null and .generation >= 999999 then "generation_exhausted"
+           elif $q.generation == .generation and .approval != null then "applied"
+           else "stale" end) as $r
+        | (if $r == "applied" then
+             .generation as $g
+             | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
+                 | select(.value.status != "merged" and ((.value.pr // .value.observed_pr // null) != null or (.value.child // null) != null))
+                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // .value.observed_pr // null), child: (.value.child // null)}]
+                 )
+             # Fences of any generation with more than one matching child
+             # (ambiguous), one leftover each (by its token), tagged with the
+             # generation of the fence: added once, then brought up to date
+             # with the evidence of the fence (children, PRs) at every replan.
+             | reduce ((.fences // [])[] | select(((.children // []) | length) > 1)) as $f (.;
+                 {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
+                  children: $f.children, prs: ($f.prs // []), token: $f.token} as $e
+                 | ([.leftovers | to_entries[] | select(.value.status == "fenced" and .value.token == $f.token) | .key] | first) as $i
+                 | if $i == null then .leftovers += [$e] else .leftovers[$i] = $e end)
+             | .generation += 1 | .approval = null
+           else . end)
+        | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
+      _changed=1
+    done
+  fi
+  _g="$(printf '%s' "$ST" | jq -r .generation)"
+  if [ -n "$_changed" ]; then
+    # The new state must be one route and --approve accept, its approval path
+    # clear, before it replaces the old one.
+    printf '%s' "$ST" | stok || fail "a replan would move the epic to a generation that cannot be approved"
+    apleaf "$_g"
+    MAINT="${HOME:-}/.arbitron/maintenance"
+    [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
+    _stage="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
+    trap 'rm -f "$_stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$ST" > "$_stage" && sync "$_stage" || fail "cannot write state.json durably"
+    [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
+    mv -fT -- "$_stage" "$ER/state.json" || fail "cannot write state.json"
+    trap - EXIT
+    sync "$ER" || fail "state.json was replaced but is not known durable"
+  fi
+  if printf '%s' "$ST" | jq -e '.approval == null' >/dev/null; then
+    apleaf "$_g"
+    printf '%s' "$ST" | jq -c '{generation: .generation, approved: false, leftovers: (.leftovers // [])}'; exit 0
+  fi
+  _c="$(printf '%s' "$ST" | committed)"
+  printf '%s' "$ST" | jq -c --arg c "$_c" '{generation: .generation, approved: true, commit: $c, leftovers: (.leftovers // [])}'
+  exit 0
+fi
 [ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"
 [ -n "$CHECK_KEY" ] || die "--check-key not given"
 case "$EPIC" in ''|*[!a-z0-9-]*) die "--epic must be [a-z0-9-]{1,30}" ;; esac
@@ -185,7 +375,7 @@ maint() { [ ! -e "$MAINT" ] || defer; }
 # w <command...>: a write, run only after a maintenance check.
 w() { maint; "$@"; }
 arb_trusted_root || fail "$ARB_ERR"
-maint
+[ "$MODE" = pack ] || maint
 arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
 
 # The check output's commit, validated as a whole JSON string before it is
@@ -208,9 +398,15 @@ trap 'exit 1' HUP INT TERM
 load_record() {
   cp "$ER/checks/$INIT_RUN/$COMMIT.json" "$TMP/rec.json" 2>/dev/null ||
     fail "no plan-check record for $COMMIT in this run"
+  arb_strict_json "$TMP/rec.json" || fail "the plan-check record for $COMMIT is malformed"
   jq -e --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" \
     '.verdict == "pass" and .epic == $e and .commit == $c and .run_id == $r and (.slices | type) == "array" and (.slices | length) > 0' \
     "$TMP/rec.json" >/dev/null 2>&1 || fail "the plan-check record for $COMMIT is not a pass of this epic and run"
+  # The record must say what the check node said: a record changed after the
+  # check (by anything that can write the trusted root) is refused.
+  arb_getpath "$IN" "$CHECK_KEY" > "$TMP/chk.json" 2>/dev/null || fail "cannot read the check at $CHECK_KEY"
+  jq -e --slurpfile c "$TMP/chk.json" '.slices == $c[0].slices and .violations == $c[0].violations' "$TMP/rec.json" >/dev/null 2>&1 ||
+    fail "the plan-check record for $COMMIT differs from the check node's output"
   [ -d "$TREPO/.git" ] || fail "the run's trusted repo is missing"
   GIT_NO_REPLACE_OBJECTS=1 tg cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
     fail "the checked commit $COMMIT is not in the run's trusted repo"
@@ -241,8 +437,15 @@ EXPECT="$(arb_getpath "$IN" "$GEN_KEY" |
   jq -r 'if type == "number" and . >= 1 and . == floor and . < 1000000 then tostring else "" end' 2>/dev/null)" || EXPECT=""
 [ -n "$EXPECT" ] || fail "no generation at $GEN_KEY"
 
+# Nothing on the epic's path is a symlink: what is written lands in the trusted root.
+for _p in "$TR/epics" "$ER" "$ER/plans"; do [ ! -L "$_p" ] || fail "$_p is a symlink"; done
 w mkdir -p "$ER" || fail "cannot create $ER"
 maint
+# The lock is a regular file or absent: a symlink (dangling or not) would
+# have the open create or lock something outside the trusted root.
+if [ -L "$ER/state.lock" ] || { [ -e "$ER/state.lock" ] && [ ! -f "$ER/state.lock" ]; }; then
+  fail "the state lock is not a regular file"
+fi
 # command: a failed redirection on exec must not end the shell before fail.
 command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
 if ! flock -w "${ARB_STATE_LOCK_WAIT:-30}" 7; then
@@ -279,18 +482,16 @@ drop_incoming() {
 
 # --- the current state ---------------------------------------------------------
 STATE="$ER/state.json"
+if [ -L "$STATE" ] || { [ -e "$STATE" ] && [ ! -f "$STATE" ]; }; then fail "state.json is not a regular file"; fi
 if [ -e "$STATE" ]; then
   cp "$STATE" "$TMP/old.json" 2>/dev/null || fail "cannot read state.json"
-  jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and (.approval == null or .approval == "plans/g\(.generation).json")
-         and (.slices | type) == "object" and (.consumed | type) == "array"
-         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"' "$TMP/old.json" >/dev/null 2>&1 ||
-    fail "state.json is unreadable; it is never replaced blind"
+  arb_strict_json "$TMP/old.json" || fail "state.json is malformed; it is never replaced blind"
+  stok < "$TMP/old.json" || fail "state.json is unreadable; it is never replaced blind"
+  idok < "$TMP/old.json" || fail "the epic belongs to another repository or epic branch"
   GEN="$(jq -r .generation "$TMP/old.json")"
   if [ "$(jq -r '.approval // ""' "$TMP/old.json")" != "" ]; then
-    _prev="$(jq -r --argjson g "$GEN" 'if .generation == $g and (.commit | type) == "string" then .commit else "" end' \
-      "$ER/plans/g$GEN.json" 2>/dev/null)" || _prev=""
-    [ -n "$_prev" ] || fail "the committed approval plans/g$GEN.json is missing or unreadable"
+    # Adopted only from a committed state and approval route would accept.
+    _prev="$(committed < "$TMP/old.json")" || exit 1
     [ "$_prev" = "$COMMIT" ] || fail "generation $GEN is already approved at $_prev; a new approval needs a replan request"
     [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the state is at $GEN"
     _pin="$(er rev-parse --verify -q "refs/arb/plans/g$GEN" 2>/dev/null)" || _pin=""
@@ -306,11 +507,29 @@ else
   GEN=1
 fi
 [ "$GEN" = "$EXPECT" ] || fail "generation_moved: this run routed on generation $EXPECT, the open generation is $GEN"
+# The approval's destination, before the repo or the pin is touched.
+isdir "$ER/plans" || :
+apleaf "$GEN"
+# A merged slice keeps its id only with the plan it was built against (new
+# work is a new slice id); the plan check says so first, this is the backstop.
+_chg="$(jq -r --slurpfile o "$TMP/old.json" '
+  ((($o[0].retired // {}) + ($o[0].slices // {})) | with_entries(select(.value.status == "merged"))) as $m
+  | [.slices[] | select($m[.id] != null and ($m[.id].plan_sha256 != .plan_sha256 or $m[.id].file != .file)) | .id] | join(" ")' \
+  "$TMP/rec.json")" || fail "cannot compare the merged slices' plans"
+[ -z "$_chg" ] || fail "slice(s) $_chg were merged against another plan; keep their plans or use a new slice id"
 
 # --- 1. the pin ------------------------------------------------------------------
+# Every field from a trusted input; only the slices come from the record, and
+# load_record has bound them to the check node's output.
 jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks/$INIT_RUN/$COMMIT.json" \
-  '{generation: $g, epic, commit, run_id, base_sha, epic_branch: $t, epic_scope, final_target,
+   --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" --arg b "$INIT_BASE" --arg repo "$INIT_REPO" \
+  '{generation: $g, epic: $e, commit: $c, run_id: $r, base_sha: $b, epic_branch: $t, repo: $repo,
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
+# The approval route, the cycle and publication will read must pass their
+# one shared check before anything is installed (S9): a record a later run
+# would refuse never becomes the committed generation.
+arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" "$INIT_TARGET" ||
+  fail "the generated approval would not be valid: $ARB_ERR"
 
 if [ ! -d "$EREPO" ]; then
   maint
@@ -350,12 +569,13 @@ drop_incoming
 # --- 2. the approval file (uncommitted until step 3) -----------------------------
 w mkdir -p "$ER/plans" || fail "cannot create $ER/plans"
 GFILE="$ER/plans/g$GEN.json"
-if ! jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; then
+if [ -L "$GFILE" ] || { [ -e "$GFILE" ] && [ ! -f "$GFILE" ]; }; then fail "plans/g$GEN.json is not a regular file"; fi
+if ! { arb_strict_json "$GFILE" && jq -e --slurpfile n "$TMP/g.json" '. == $n[0]' "$GFILE" >/dev/null 2>&1; }; then
   [ ! -e "$GFILE" ] || echo "epic-dispatch: replaced the uncommitted plans/g$GEN.json" >&2
   maint
   STAGE="$(mktemp "$ER/plans/.g.XXXXXX")" || fail "cannot write the approval"
   w cp "$TMP/g.json" "$STAGE" || fail "cannot write the approval"
-  w mv -f "$STAGE" "$GFILE" || fail "cannot write the approval"
+  w mv -fT -- "$STAGE" "$GFILE" || fail "cannot write the approval"
   STAGE=""
 fi
 # Also when an equal leftover was kept: it may predate a crash.
@@ -363,7 +583,8 @@ sync "$GFILE" "$ER/plans" || fail "cannot make the approval durable; state.json 
 
 # --- 3. state.json, atomically: the commit point --------------------------------
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.json" '
+jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.json" \
+   --arg repo "$INIT_REPO" --arg t "$INIT_TARGET" '
   . as $old
   | ($a[0].slices | map(.id)) as $ids
   | (reduce ((($old.slices // {}) + ($old.retired // {})) | to_entries[] | .value
@@ -375,17 +596,20 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
        (if $merged[$s.id] then $merged[$s.id]
         else {status: (if $s.status == "halted" then "halted" elif $s.status == "blocked" then "blocked"
                        elif $s.contract then "contract" else "pending" end),
-              attempt_prefix: $s.attempt_prefix,
+              attempt_prefix: $s.attempt_prefix, file: $s.file, plan_sha256: $s.plan_sha256,
               attempt: ($hw[$s.attempt_prefix] // 0), child: null, pr: null, head: null, outcome: null, changed_at: $now} end)})
        | from_entries),
      attempts: $hw,
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
-     consumed: $old.consumed}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
+     consumed: $old.consumed,
+     fences: ($old.fences // []), leftovers: ($old.leftovers // []), merge_history: ($old.merge_history // []),
+     identity: ($old.identity // {repo: $repo, epic_branch: $t})}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
+arb_epic_state_ok "$TMP/state.json" || fail "the new state.json would not be valid: $ARB_ERR"
 maint
 STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
 w cp "$TMP/state.json" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
 sync -f "$EREPO" "$ER" || fail "cannot make the pin and approval durable; state.json is not published"
-w mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
+w mv -fT -- "$STAGE" "$STATE" || fail "cannot write state.json"
 STAGE=""
 sync "$ER" || fail "cannot make state.json durable"
 

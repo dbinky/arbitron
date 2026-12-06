@@ -127,12 +127,17 @@ erepo() { git -C "$ER/repo" "$@"; }
   check
   approve
   jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
-      | .consumed = [{id: "r1", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+      | .consumed = [{id: "r1", result: "applied"}]
+      | .fences = [{slice: "S02", generation: 1, attempt: 1, slug: "ep-s02-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true}]
+      | .leftovers = [{generation: 1, slice: "S03", status: "ci_failed", pr: 9}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
   commit revised
   check
   GENX=2 approve
   [ "$status" -eq 0 ]
+  # Fences and leftovers outlive the generation.
+  [ "$(jq -r '[(.fences | map("\(.slice) \(.open)")), (.leftovers | map(.slice))] | flatten | join(",")' "$ER/state.json")" = "S02 true,S03" ]
   [ "$(j .generation)" = 2 ]
   [ "$(erepo rev-parse refs/arb/plans/g2)" = "$HEAD_SHA" ]
   [ -f "$ER/plans/g1.json" ]
@@ -243,7 +248,7 @@ erepo() { git -C "$ER/repo" "$@"; }
   rm "$ER/plans/g1.json"
   approve
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"missing or unreadable"* ]]
+  [[ "$stderr" == *"missing or not a regular file"* ]]
 }
 
 @test "an uncommitted g1.json left by a stopped step is replaced, then committed" {
@@ -749,6 +754,8 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   check
   R="$ER/checks/run-0001/$HEAD_SHA.json"
   jq '.slices[0].plan_sha256 = ("0" * 64)' "$R" > "$T/r" && mv "$T/r" "$R"
+  # The check node's output says the same: only the bytes can catch it.
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.slices[0].plan_sha256 = ("0" * 64)')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"SHA-256"* ]]
@@ -758,6 +765,8 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   check
   R="$ER/checks/run-0001/$HEAD_SHA.json"
   jq '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256' "$R" > "$T/r" && mv "$T/r" "$R"
+  # The check node's output says the same: only the bytes can catch it.
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.slices[0].plan_hash = .slices[1].plan_hash | .slices[0].plan_sha256 = .slices[1].plan_sha256')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"not the blob the plan check read"* ]]
@@ -767,7 +776,13 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
   plan S01 '[]' 'adapter/runner/' Registry "$(head -c 600000 /dev/zero | tr '\0' 'a')"
   commit big
   check
-  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = pass ]
+  # The plan check refuses it first (a size reject); the pack's own cap is
+  # the backstop, reached here by turning both the record and the check
+  # node's output into a pass.
+  [ "$(printf '%s' "$CHECK" | jq -r .verdict)" = reject ]
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.verdict = "pass" | .violations = []' "$R" > "$T/r" && mv "$T/r" "$R"
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.verdict = "pass" | .violations = []')"
   pack
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"512 KiB"* ]]
@@ -862,4 +877,920 @@ pack() { run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic
     [ "$status" -eq 2 ]
     [ -z "$output" ]
   done
+}
+
+# --- --route: the generation a run routes on --------------------------------------------
+
+route() { fill_launch "$ER/state.json"; run_lib epic-dispatch.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --route --init-key init --epic "$EPIC" "$@"; }
+
+@test "route: no state yet is generation 1, not approved, and nothing is created" {
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":1,"approved":false}' ]
+  [ ! -e "$ER" ]
+}
+
+@test "route: an approved generation is reported approved, with its commit, and the state is unchanged" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved, .commit] | map(tostring) | join(" ")')" = "1 true $HEAD_SHA" ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a generation a replan opened is not approved, and approve accepts exactly it" {
+  check; approve
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+  GENX=1 approve
+  [ "$status" -eq 1 ]
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+}
+
+# route_state <generation> [approval json]: a committed state at generation g,
+# its lock, and (when given) its approval file.
+route_state() {
+  mkdir -p "$ER/plans"; : > "$ER/state.lock"
+  if [ -n "${2:-}" ]; then
+    # The slices are the approval's ids, as --approve writes them.
+    jq -nc --argjson g "$1" --arg b "$TARGET" --arg a "$2" '{generation: $g, approval: "plans/g\($g).json",
+      slices: (try ($a | fromjson | .slices | map({key: .id, value: {status: "pending", attempt: 0}}) | from_entries) catch {}),
+      consumed: [], identity: {repo: "file:///nonexistent.git", epic_branch: $b}}' > "$ER/state.json"
+    printf '%s' "$2" > "$ER/plans/g$1.json"
+  else
+    jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, approval: null, slices: {}, consumed: []}
+      | if $g > 1 then .identity = {repo: "file:///nonexistent.git", epic_branch: $b} else . end' > "$ER/state.json"
+  fi
+}
+good_approval() {
+  jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, epic: "ep", epic_branch: $b, repo: "file:///nonexistent.git",
+    commit: "1111111111111111111111111111111111111111", base_sha: "2222222222222222222222222222222222222222",
+    slices: [{id: "S01", contract: false, depends_on: [], file: "docs/slices/ep/S01.md",
+              plan_sha256: "3333333333333333333333333333333333333333333333333333333333333333"}]}'
+}
+
+@test "route: a complete committed approval routes approved" {
+  route_state 3 "$(good_approval 3)"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved, .commit] | map(tostring) | join(" ")')" = \
+    "3 true 1111111111111111111111111111111111111111" ]
+}
+
+@test "route: a state or approval that --approve or --cycle would refuse fails, never routes" {
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  for st in '{"generation": "x"}' '{"generation": 2, "approval": null}' '{"generation": 2, "approval": null, "slices": {}, "consumed": {}}' \
+            '{"generation": 2, "approval": "plans/g1.json", "slices": {}, "consumed": []}' \
+            '{"generation": 2, "approval": null, "slices": {}, "consumed": [], "attempts": []}' '{"generation": 2} {"generation": 3}'; do
+    printf '%s' "$st" > "$ER/state.json"
+    route
+    [ "$status" -eq 1 ]
+  done
+  for ap in "$(good_approval 3 | jq -c '.epic = "other"')" "$(good_approval 3 | jq -c '.epic_branch = "epic/other"')" \
+            "$(good_approval 3 | jq -c 'del(.commit)')" "$(good_approval 3 | jq -c '.generation = 2')" \
+            "$(good_approval 3 | jq -c '.slices = [{id: 1, contract: false}]')" "$(good_approval 3 | jq -c '.slices = {}')" \
+            "$(good_approval 3 | jq -c '.slices = [{id: "S01"}]')" '{"generation": 3,'; do
+    route_state 3 "$ap"
+    route
+    [ "$status" -eq 1 ]
+  done
+  route_state 3
+  rm "$ER/plans/g3.json" 2>/dev/null || true
+  jq '.approval = "plans/g3.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "route: waits for a writer holding the state lock, even before state.json exists, and fails when it stays held" {
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  flock "$ER/state.lock" sleep 5 &
+  sleep 0.5
+  ARB_STATE_LOCK_WAIT=1 route
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  wait
+}
+
+@test "route: a state.json with no lock file fails; no lock and no state is generation 1, and nothing is created" {
+  route_state 2
+  rm "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.lock" ]
+  rm "$ER/state.json"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":1,"approved":false}' ]
+  [ ! -e "$ER/state.lock" ]
+}
+
+@test "route: a symlink on the epic path fails and nothing is created at its target" {
+  mkdir -p "$T/elsewhere/ep/plans"
+  route_state 3 "$(good_approval 3)"
+  cp -r "$ER/." "$T/elsewhere/ep/"
+  # the epics directory, the epic directory, plans/, state.lock, state.json, the approval
+  rm -rf "$ARB_TRUSTED_ROOT/epics"; ln -s "$T/elsewhere" "$ARB_TRUSTED_ROOT/epics"
+  route; [ "$status" -eq 1 ]
+  rm "$ARB_TRUSTED_ROOT/epics"; mkdir -p "$ARB_TRUSTED_ROOT/epics"; ln -s "$T/elsewhere/ep" "$ER"
+  route; [ "$status" -eq 1 ]
+  rm "$ER"
+  for leaf in plans state.lock state.json plans/g3.json; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    rm -rf "${ER:?}/$leaf"; ln -s "$T/elsewhere/ep/$leaf" "$ER/$leaf"
+    route
+    [ "$status" -eq 1 ]
+  done
+  rm -rf "$ER"; mkdir -p "$ER"; ln -s "$T/elsewhere/new.lock" "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/elsewhere/new.lock" ]
+}
+
+@test "route: takes only --init-key and --epic" {
+  for a in "--check-key check" "--generation-key g" "--max-in-flight 6" "--merges owner" "--judge-family gpt"; do
+    # shellcheck disable=SC2086 # split on purpose
+    route $a
+    [ "$status" -eq 2 ]
+  done
+}
+
+@test "route: a committed state with a non-numeric unreachable count fails" {
+  route_state 3 "$(good_approval 3)"
+  jq '.unreachable = "bad"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "route: a non-numeric unreachable count fails route, as the cycle and publication refuse it (S9)" {
+  route_state 2
+  jq '.unreachable = "bad"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "an approval path for the open generation that is a symlink or a directory fails route and approve" {
+  for kind in dirlink filelink dir; do
+    rm -rf "$ER" "$T/elsewhere"; mkdir -p "$T/elsewhere/d"
+    check
+    route_state 1
+    case $kind in
+      dirlink) ln -s "$T/elsewhere/d" "$ER/plans/g1.json" ;;
+      filelink) printf '{}' > "$T/elsewhere/f"; ln -s "$T/elsewhere/f" "$ER/plans/g1.json" ;;
+      dir) mkdir "$ER/plans/g1.json" ;;
+    esac
+    route
+    [ "$status" -eq 1 ]
+    approve
+    [ "$status" -eq 1 ]
+    [ -z "$(ls -A "$T/elsewhere/d")" ]
+    [ "$(jq -r .approval "$ER/state.json")" = null ]
+  done
+}
+
+# --- route applies a pending replan before it answers (design, "Recovery") -------------
+
+replan() { mkdir -p "$ER/requests"; printf '%s' "$2" > "$ER/requests/$1.json"; }
+# adm_rec <token> <run|null>: a valid admission record holding that slice
+# reservation (and its review's, unbound).
+adm_rec() {
+  jq -nc --arg t "$1" --argjson r "$2" '{version: 1, spent: [], reservations: [
+    {token: $t, workflow: "ARB-slice", parent: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", parent_token: null, parent_run: null,
+     run: $r, written_at: "2026-12-04T10:00:00Z", retry_pending: null, gen: 1},
+    {token: ($t + "/review"), workflow: "ARB-review", parent: null, parent_token: $t, parent_run: null,
+     run: null, written_at: "2026-12-04T10:00:00Z", retry_pending: null, gen: 1}]}' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+}
+
+@test "route: a replan for the approved generation opens the next one, once, atomically with its id" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices = {S01: {status: "merged", attempt: 1}}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan rp1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":4,"approved":false}' ]
+  [ "$(jq -c '[.generation, .approval, .slices.S01.status, .consumed]' "$ER/state.json")" = '[4,null,"merged",[{"id":"rp1","result":"applied"}]]' ]
+  [ -f "$ER/plans/g3.json" ]
+  cp "$ER/state.json" "$T/after"
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":4,"approved":false}' ]
+  cmp "$T/after" "$ER/state.json"
+  [ -z "$(find "$ER" -name '.state.*')" ]
+}
+
+@test "route: a replan whose expect does not match is consumed stale; a malformed one invalid; nothing moves" {
+  route_state 3 "$(good_approval 3)"
+  replan a1 '{"action": "replan", "generation": 2}'
+  replan a2 '{"action": "replan"}'
+  replan a3 '{"action": "replan", "generation": 3.0}'
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":3,"approved":true}' ]
+  [ "$(jq -c '[.generation, .approval, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[3,"plans/g3.json","a1=stale,a2=invalid,a3=invalid"]' ]
+}
+
+@test "route: a replan for an open generation is stale (nothing to supersede)" {
+  route_state 2
+  replan b1 '{"action": "replan", "generation": 2}'
+  route
+  [ "$(printf '%s' "$output" | jq -c '{generation, approved}')" = '{"generation":2,"approved":false}' ]
+  [ "$(jq -c '.consumed' "$ER/state.json")" = '[{"id":"b1","result":"stale"}]' ]
+}
+
+@test "route: two replans for the same generation apply once; the second is stale" {
+  route_state 3 "$(good_approval 3)"
+  replan c1 '{"action": "replan", "generation": 3}'
+  replan c2 '{"action": "replan", "generation": 3}'
+  route
+  [ "$(jq -c '[.generation, (.consumed | map("\(.id)=\(.result)") | join(","))]' "$ER/state.json")" = '[4,"c1=applied,c2=stale"]' ]
+}
+
+@test "route: other requests, bad ids and unreadable files are left for the cycle" {
+  route_state 3 "$(good_approval 3)"
+  replan d1 '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "failed"}}'
+  replan d2 'not json'
+  replan Bad_Id '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a pending replan under maintenance defers (exit 3) and writes nothing; with none to apply it answers" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
+  route
+  [ "$status" -eq 0 ]
+  replan e1 '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 3 ]
+  [ -z "$output" ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: a symlinked requests directory fails" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$T/elsewhere"; ln -s "$T/elsewhere" "$ER/requests"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "a generation not written as a canonical integer (2.0) fails in route and in approve" {
+  route_state 2
+  sed -i 's/"generation":2/"generation":2.0/' "$ER/state.json"
+  grep -q '"generation":2.0' "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+  check
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+}
+
+@test "a symlinked plans directory fails route with nothing approved yet, and approve before it publishes" {
+  mkdir -p "$T/elsewhere" "$ER"
+  ln -s "$T/elsewhere" "$ER/plans"
+  route
+  [ "$status" -eq 1 ]
+  : > "$ER/state.lock"
+  route
+  [ "$status" -eq 1 ]
+  check
+  approve
+  [ "$status" -eq 1 ]
+  [ -z "$(ls -A "$T/elsewhere")" ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "route needs no temporary directory: it routes with an unwritable TMPDIR" {
+  route_state 3 "$(good_approval 3)"
+  TMPDIR="$T/nonexistent" route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+}
+
+@test "route: a replan against a committed state route would refuse (another branch, a missing approval) changes nothing" {
+  route_state 3 "$(good_approval 3 | jq -c '.epic_branch = "epic/other"')"
+  replan f1 '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+  rm "$ER/plans/g3.json"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: at the last generation a replan is consumed generation_exhausted and the approval kept; a bad next approval path changes nothing" {
+  route_state 999999 "$(good_approval 999999)"
+  replan g1 '{"action": "replan", "generation": 999999}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '[.generation, .approved] | map(tostring) | join(" ")')" = "999999 true" ]
+  [ "$(jq -r '[.consumed[] | select(.id == "g1") | .result] | join(",")' "$ER/state.json")" = generation_exhausted ]
+  [ "$(jq -r .approval "$ER/state.json")" = plans/g999999.json ]
+  rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+  replan g1 '{"action": "replan", "generation": 3}'
+  mkdir "$ER/plans/g4.json"
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "route: generation 1 with no state, lock or not, fails on a symlink or directory at plans/g1.json" {
+  for lock in no yes; do
+    rm -rf "$ER"; mkdir -p "$ER/plans" "$T/elsewhere"
+    [ $lock = no ] || : > "$ER/state.lock"
+    ln -s "$T/elsewhere" "$ER/plans/g1.json"
+    route
+    [ "$status" -eq 1 ]
+    rm "$ER/plans/g1.json"; mkdir "$ER/plans/g1.json"
+    route
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "route: a replan applies to a state larger than one command-line argument" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.consumed = [range(0; 9000) | {id: "old-request-\(.)", result: "applied"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  [ "$(wc -c < "$ER/state.json")" -gt 200000 ]
+  replan h1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.generation, (.consumed | length), .consumed[-1].id]' "$ER/state.json")" = '[4,9001,"h1"]' ]
+}
+
+
+@test "route: an approval publication would refuse (no base_sha, no slices) fails, before a replan can change state" {
+  for ap in "$(good_approval 3 | jq -c 'del(.base_sha)')" "$(good_approval 3 | jq -c '.slices = []')" "$(good_approval 3 | jq -c '.base_sha = "x"')"; do
+    rm -rf "$ER"; route_state 3 "$ap"
+    replan k1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ]
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "approve: a leftover approval holding the expected object twice is replaced, and route accepts the result" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"
+  rm "$ER/state.json"
+  { cat "$T/g1"; cat "$T/g1"; } > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 0 ]
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+}
+
+@test "approve and critic-pack: a plan-check record that differs from the check node's output fails" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.slices[0].status = "halted"' "$f" > "$T/r" && mv "$T/r" "$f"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+  run_lib epic-dispatch.sh "$(snap)" --critic-pack --init-key init --epic "$EPIC" --check-key check
+  [ "$status" -eq 1 ]
+}
+
+@test "route: a request file whose name holds a newline is never read as a valid id" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$ER/requests"
+  printf '{"action": "replan", "generation": 3}' > "$ER/requests/$(printf 'rp1\nBAD!')".json
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "critic pack: read-only, so it runs under maintenance too" {
+  check
+  mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
+  pack
+  [ "$status" -eq 0 ]
+  approve
+  [ "$status" -eq 3 ]
+}
+
+
+@test "route: a committed slice with no file, a bad file or a bad plan_sha256 fails, before a replan can change state" {
+  for f in 'del(.slices[0].file)' '.slices[0].file = ""' '.slices[0].file = "/abs"' '.slices[0].file = "docs/../x"' '.slices[0].file = "docs//x"' 'del(.slices[0].plan_sha256)' '.slices[0].plan_sha256 = "x"'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    replan m1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "approve: a state.json with duplicate keys is refused and left as it was" {
+  check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 2, "generation": 1, "approval": null, "slices": {}, "consumed": []}' > "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  approve
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "approve: a plan-check record holding two JSON values fails, nothing published" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  cp "$f" "$T/r"; { cat "$T/r"; cat "$T/r"; } > "$f"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "approve: the approval's base, run and epic come from the trusted inputs, never from the check record" {
+  check
+  f="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.base_sha = "4444444444444444444444444444444444444444" | .run_id = "run-0001" | .epic_scope = "x/"' "$f" > "$T/r" && mv "$T/r" "$f"
+  approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .base_sha "$ER/plans/g1.json")" = "$BASE" ]
+  [ "$(jq -r 'has("epic_scope") or has("final_target")' "$ER/plans/g1.json")" = false ]
+}
+
+@test "route: a committed slice file that is another epic's, nested, or not Markdown fails; a matching replan stays unconsumed" {
+  for f in '.slices[0].file = "docs/slices/other/S01.md"' '.slices[0].file = "docs/slices/ep/sub/S01.md"' '.slices[0].file = "docs/slices/ep/S01.txt"' '.slices[0].file = "docs/slices/ep/.md"'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    replan n1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: a consumed id held as a string, before an object entry, is never replayed" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.consumed = ["rp1", {id: "rp2", result: "stale"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan rp1 '{"action": "replan", "generation": 3}'
+  replan rp2 '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r .approved)" = true ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "approve: an already-approved generation is adopted only from a regular, strict, matching approval" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"
+  jq -c '. + {generation: .generation}' "$T/g1" | sed 's/^{/{"epic": "zz", /' > "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  rm "$ER/plans/g1.json"; ln -s "$T/g1" "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  rm "$ER/plans/g1.json"; cp "$T/g1" "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+
+@test "approve: a dangling symlink at the state lock fails and creates nothing at its target" {
+  check
+  mkdir -p "$ER"; ln -s "$T/outside.lock" "$ER/state.lock"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/outside.lock" ]
+}
+
+@test "approve: a symlinked state.json, even to a valid open state, fails" {
+  check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 1, "approval": null, "slices": {}, "consumed": []}' > "$T/st.json"
+  ln -s "$T/st.json" "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/plans/g1.json" ]
+}
+
+@test "approve: adoption refuses a committed approval or state route would refuse" {
+  check; approve
+  [ "$status" -eq 0 ]
+  cp "$ER/plans/g1.json" "$T/g1"; cp "$ER/state.json" "$T/st"
+  for f in 'del(.base_sha)' '.slices = []'; do
+    jq "$f" "$T/g1" > "$ER/plans/g1.json"
+    approve
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+  cp "$T/g1" "$ER/plans/g1.json"
+  jq '.unreachable = "x"' "$T/st" > "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  cp "$T/st" "$ER/state.json"
+  approve
+  [ "$status" -eq 0 ]
+}
+
+@test "approve: a bad approval destination fails before the epic repo or the pin is touched" {
+  check
+  mkdir -p "$ER/plans/g1.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/repo" ]
+}
+
+@test "route and approve: state entries approve reads must be objects with typed fields; a replan over bad ones stays unconsumed" {
+  for f in '.slices = {"S01": "bad"}' '.retired = {"S09": 3}' '.slices.S01 = {status: "pending", attempt: "1"}' '.attempts = {"ep-s01-a": "2"}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan b1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  rm -rf "$ER"; check
+  mkdir -p "$ER"; : > "$ER/state.lock"
+  printf '{"generation": 1, "approval": null, "slices": {"S01": "bad"}, "consumed": []}' > "$ER/state.json"
+  approve
+  [ "$status" -eq 1 ]
+  [ ! -e "$ER/plans/g1.json" ]
+}
+
+@test "route: fractional or negative attempt counters fail, before a replan can change state" {
+  for f in '.slices.S01 = {status: "pending", attempt: 1.5, attempt_prefix: "ep-s01-a"}' '.attempts = {"ep-s01-a": 2.5}' '.attempts = {"ep-s01-a": -1}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan f1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: a slice with a missing, null or false attempt, or a fractional unreachable count, fails" {
+  for f in '.slices.S01 = {status: "pending", attempt_prefix: "ep-s01-a"}' '.slices.S01 = {status: "pending", attempt: null}' \
+           '.slices.S01 = {status: "pending", attempt: false}' '.unreachable = 1.5' '.retired = {S09: {status: "merged"}}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: a committed slice whose depends_on is missing, not a list, or names an unknown slice fails" {
+  for f in 'del(.slices[0].depends_on)' '.slices[0].depends_on = null' '.slices[0].depends_on = "S01"' \
+           '.slices[0].depends_on = [1]' '.slices[0].depends_on = ["S99"]'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: a replan waits, unconsumed, while the generation drains (work in flight or any merge intent)" {
+  for f in '.slices.S01 = {status: "approved", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: true}}' \
+           '.plans = {status: "open", merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 70, head: "x", sent: true}}' \
+           '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"}}' \
+           '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' \
+           '.slices.S01 = {status: "approved", attempt: 1}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"; fill_launch "$ER/state.json"
+    replan w1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ] || { echo "$f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  # Settled work does not hold it: failed, blocked, ci_failed, needs_sync, merged.
+  for st in failed blocked ci_failed needs_sync merged pending; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c --arg st "$st" '.slices.S01 = {status: $st, attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan w1 '{"action": "replan", "generation": 3}'
+    route
+    [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$st" >&3; false; }
+  done
+}
+
+
+@test "route: committed slice ids must be distinct whole ids (no whitespace), as the plan check requires" {
+  for f in '.slices[0].id = "A B" | .slices[0].depends_on = []' '.slices += [.slices[0]]' \
+           '.slices += [(.slices[0] | .id = "S02" | .depends_on = ["S0 1"])]'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3 | jq -c "$f")"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+  done
+}
+
+@test "route: an approval for another repository fails; approve records the repository" {
+  route_state 3 "$(good_approval 3 | jq -c '.repo = "https://example.com/fork/r.git"')"
+  route
+  [ "$status" -eq 1 ]
+  rm -rf "$ER"; check; approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .repo "$ER/plans/g1.json")" = "file:///nonexistent.git" ]
+}
+
+@test "approve: a merged slice whose plan changed in the new generation fails; its entry records the plan" {
+  check
+  approve
+  [ "$(jq -r '.slices.S01 | [.file, (.plan_sha256 | length)] | map(tostring) | join(" ")' "$ER/state.json")" = "docs/slices/ep/S01.md 64" ]
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  plan S01 '[]' 'adapter/runner/' Registry 'New requirements under the same id.'
+  commit changed-merged
+  run_lib epic-plans.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --init-key init --epic "$EPIC" \
+    --epic-scope "$SCOPE" --final-target main
+  # The plan check refuses it first; approve is the backstop, reached by
+  # turning both the record and the check node's output into a pass.
+  [ "$(printf '%s' "$output" | jq -r '.violations[0].rule')" = merged_changed ]
+  CHECK="$(printf '%s' "$output" | jq -c '.verdict = "pass" | .violations = []')"
+  R="$ER/checks/run-0001/$HEAD_SHA.json"
+  jq '.verdict = "pass" | .violations = []' "$R" > "$T/r" && mv "$T/r" "$R"
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"S01"* ]]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "identity: approve records the epic's repository and branch in state.json and keeps them across generations" {
+  check; approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .identity "$ER/state.json")" = "$(jq -nc --arg b "$TARGET" '{repo: "file:///nonexistent.git", epic_branch: $b}')" ]
+  jq '.generation = 2 | .approval = null' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More.'
+  commit g2
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .identity.repo "$ER/state.json")" = "file:///nonexistent.git" ]
+}
+
+@test "identity: an open generation of another repository or branch is neither routed nor approved" {
+  for f in '.identity = {repo: "https://example.com/fork/r.git", epic_branch: "'"$TARGET"'"}' '.identity = {repo: "file:///nonexistent.git", epic_branch: "epic/other"}'; do
+    rm -rf "$ER"; route_state 2
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f" >&3; false; }
+    check
+    GENX=2 approve
+    [ "$status" -eq 1 ]
+    cmp "$T/before" "$ER/state.json"
+    [ ! -e "$ER/plans/g2.json" ]
+  done
+}
+
+
+@test "route: an unsent merge intent (nothing reached GitHub) never holds the drain" {
+  for f in '.plans = {status: "open", merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 70, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "blocked", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: false}}' \
+           '.slices.S01 = {status: "ci_failed", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-0000000000f0", at: "2026-12-04T10:00:00Z", text: "x", pr: 81, head: "x", sent: false}}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan u1 '{"action": "replan", "generation": 3}'
+    route
+    [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ] || { echo "$f" >&3; false; }
+  done
+}
+
+
+@test "identity: an existing state past the first open generation must carry it; route and approve refuse one without" {
+  for st in 2 approved; do
+    rm -rf "$ER"
+    if [ "$st" = approved ]; then route_state 1 "$(good_approval 1)"; else route_state 2; fi
+    jq 'del(.identity)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$st route" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  rm -rf "$ER"; route_state 2
+  jq 'del(.identity)' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cp "$ER/state.json" "$T/before"
+  check
+  GENX=2 approve
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+  [ ! -e "$ER/plans/g2.json" ]
+}
+
+@test "route: a malformed merge intent is an error, never a drained generation" {
+  for f in '.plans = {status: "open", merging: "sent"}' '.slices.S01 = {status: "running", attempt: 1, merging: 7}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f | .slices.S02 = {status: \"running\", attempt: 1}" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    replan u1 '{"action": "replan", "generation": 3}'
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -eq 1 ] || { echo "$f $output" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+}
+
+@test "route: a drained replan applies whatever admission holds, and never reads the admission record (L3)" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "blocked", attempt: 1, blocker: "reservation_orphaned", launch: {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: false, at: "2026-01-01T00:00:00Z"}}
+      | .fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    reserved: false, at: "2026-01-01T00:00:00Z", blocker: "reservation_orphaned", holds_possible: true, open: true, child: null}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  printf 'not json' > "$ARB_TRUSTED_ROOT/arb-admission.json"
+  route
+  [ "$status" -eq 0 ] || { echo "$output" >&3; false; }
+  [ "$(printf '%s' "$output" | jq -r .generation)" = 4 ]
+  # The fence is kept across the generation.
+  [ "$(jq -r '.fences | map("\(.slice) \(.open)") | join(",")' "$ER/state.json")" = "S01 true" ]
+}
+
+@test "route: a replan records the settled slices' open PRs and children in leftovers (R3, R4)" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "ci_failed", attempt: 1, pr: 81, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.leftovers | map("\(.generation) \(.slice) \(.status) \(.pr)") | join(",")')" = "3 S01 ci_failed 81" ]
+  [ "$(jq -r '.leftovers | length' "$ER/state.json")" = 1 ]
+}
+
+
+@test "route: a state the shared validator refuses (a launching slice without its launch record) is an error naming it" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "launching", attempt: 1}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "S9: route refuses an intent whose sent is not a boolean, even with every slice settled" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.S01 = {status: "approved", attempt: 1, merging: {id: "m-00000000-0000-4000-8000-000000000001", at: "2026-01-01T00:00:00Z", head: "x", pr: 81, sent: "true", text: "x"}}' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan u1 '{"action": "replan", "generation": 3}'
+  cp "$ER/state.json" "$T/before"
+  route
+  [ "$status" -eq 1 ]
+  cmp "$T/before" "$ER/state.json"
+}
+
+@test "S9: a state with a slice named plans is refused" {
+  route_state 3 "$(good_approval 3)"
+  jq '.slices.plans = {status: "pending", attempt: 0}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 1 ]
+}
+
+@test "approve carries merge_history into the next generation" {
+  check
+  approve
+  jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
+      | .merge_history = [{id: "m-00000000-0000-4000-8000-000000000001", generation: 1, target: "S02", outcome: "not_merged"}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
+  commit revised
+  check
+  GENX=2 approve
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.merge_history | map("\(.generation) \(.target) \(.outcome)") | join(",")' "$ER/state.json")" = "1 S02 not_merged" ]
+}
+
+# --- review round 2 (DR-007/0008 state model) ---------------------------------------
+
+@test "route: a stale or invalid replan is consumed at once while the generation drains; a valid one waits" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan old '{"action": "replan", "generation": 2}'
+  replan bad '{"action": "replan", "generation": 3.5}'
+  replan now '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.consumed[] | "\(.id):\(.result)"] | sort' "$ER/state.json")" = '["bad:invalid","old:stale"]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.generation, .approved]')" = '[3,true]' ]
+}
+
+@test "route: an ambiguous fence of an older generation is exported once at a replan, tagged with its own generation" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"]}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | [.generation, .slice, (.children | length)]]' "$ER/state.json")" = '[[1,"S01",2]]' ]
+  # The next generation's replan never exports it again.
+  printf '%s' "$(good_approval 4)" > "$ER/plans/g4.json"
+  jq -c '.approval = "plans/g4.json"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w2 '{"action": "replan", "generation": 4}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq '[.leftovers[] | select(.status == "fenced")] | length' "$ER/state.json")" = 1 ]
+}
+
+@test "route: a failed slice's observed PR goes into leftovers at a replan" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "failed", attempt: 1, observed_pr: 81}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | [.slice, .pr]]' "$ER/state.json")" = '[["S01",81]]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.leftovers[]? | .pr]')" = '[81]' ]
+}
+
+@test "the shared validator: a malformed launch record, fences: false, a ten-digit PR or a plans key fail route alike" {
+  for f in '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:x", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z", prev_attempt: 0, prev_hw: 0, inputs: {slug: "ep-s01-a1", arb_launch: "arb:x"}}}' \
+           '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z", prev_attempt: 0, prev_hw: 0, inputs: {slug: "ep-s01-a1", arb_launch: "arb:00000000-0000-4000-8000-0000000000bb"}}}' \
+           '.slices.S01 = {status: "launching", attempt: 1, launch: {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z", prev_attempt: "0", prev_hw: 0, inputs: {slug: "ep-s01-a1", arb_launch: "arb:00000000-0000-4000-8000-0000000000aa"}}}' \
+           '.fences = false' '.leftovers = false' \
+           '.slices.S01 = {status: "approved", attempt: 1, pr: 1000000000}' \
+           '.slices.PLANS = {status: "pending", attempt: 0}'; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -ne 0 ] || { echo "routed: $f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  # A nine-digit PR is a PR.
+  rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "approved", attempt: 1, pr: 999999999}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  route
+  [ "$status" -eq 0 ]
+}
+
+@test "approve: a generated approval the shared validator would refuse is never committed" {
+  check
+  rec="$(ls "$ER"/checks/*/*.json | head -1)"
+  # A dependency on a slice the approval does not hold: only the approval
+  # validator (the one --cycle and --route use) sees it.
+  jq -c '.slices[0].depends_on = ["S99"]' "$rec" > "$T/r" && mv "$T/r" "$rec"
+  CHECK="$(printf '%s' "$CHECK" | jq -c '.slices[0].depends_on = ["S99"]')"
+  approve
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"would not be valid"* ]]
+  [ ! -e "$ER/state.json" ]
+}
+
+@test "route: a request replaced after it was classified is applied as classified (one read)" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "running", attempt: 1, child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan old '{"action": "replan", "generation": 2}'
+  real="$(command -v jq)"; mkdir -p "$T/wrap"
+  {
+    printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$real"
+    printf 'case "$*" in *"-r --argjson q"*) printf %%s %s > "%s" ;; esac\n' "'{\"action\": \"replan\", \"generation\": 3}'" "$ER/requests/old.json"
+    printf 'exit $rc\n'
+  } > "$T/wrap/jq"
+  chmod +x "$T/wrap/jq"
+  PATH="$T/wrap:$PATH" route
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .generation "$ER/requests/old.json")" = 3 ]
+  [ "$(jq -c '[.generation, .slices.S01.status, [.consumed[] | "\(.id):\(.result)"]]' "$ER/state.json")" = '[3,"running",["old:stale"]]' ]
+}
+
+@test "route: an ambiguous fence's observed PRs go into its leftover" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+      prs: [{child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", pr: 81}]}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | .prs[].pr]' "$ER/state.json")" = '[81]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.leftovers[]? | .prs[]?.pr]')" = '[81]' ]
+}
+
+@test "route: a fenced leftover is brought up to date at the next replan with the evidence its fence gained (R3)" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"], prs: []}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | .prs]' "$ER/state.json")" = '[[]]' ]
+  # Generation 4 is approved; the cycle then saw child C open PR 81.
+  good_approval 4 > "$ER/plans/g4.json"
+  jq -c '.approval = "plans/g4.json" | .slices = {S01: {status: "pending", attempt: 0}}
+         | .fences[0].prs = [{child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", pr: 81}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w2 '{"action": "replan", "generation": 4}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | [.generation, .token, (.prs | map(.pr))]]' "$ER/state.json")" = \
+    '[[3,"arb:00000000-0000-4000-8000-0000000000aa",[81]]]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.leftovers[] | select(.status == "fenced") | .prs[].pr]')" = '[81]' ]
+}
+
+@test "route: S9, a committed state without its identity, or whose slices are not the approval's, fails" {
+  route_state 3 "$(good_approval 3)"
+  cp "$ER/state.json" "$T/good"
+  for f in 'del(.identity)' '.slices = {}' '.slices.S02 = .slices.S01'; do
+    jq -c "$f" "$T/good" > "$ER/state.json"
+    route
+    [ "$status" -ne 0 ] || { echo "$f: $output" >&3; false; }
+  done
+  cp "$T/good" "$ER/state.json"
+  route
+  [ "$status" -eq 0 ]
 }

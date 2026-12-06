@@ -56,8 +56,10 @@
 #
 # stdout: {published: true, action: created|adopted, generation, commit,
 #          branch, pr_number, pr_url, pr_state: open|merged}
+#      or {published: true, action: merge_sent, generation, commit, branch,
+#          pr_number} (a plans merge sent and unresolved: the cycle settles it)
 #      or {published: false, stop: <code>, detail} (exit 0; the workflow
-#          routes it), code one of no_approval, epic_branch_mismatch,
+#          routes it), code one of no_approval, replan_pending, epic_branch_mismatch,
 #          pin_mismatch, plan_hash_mismatch, plans_base_moved, plans_scope,
 #          redaction, branch_conflict, plans_pr_changed.
 # Exit 0 published or stopped; 2 bad input (nothing printed); 3 deferred;
@@ -137,15 +139,19 @@ en() {
 if [ ! -e "$ER/state.json" ] && [ ! -L "$ER/state.json" ]; then stop no_approval "the epic has no state.json"; fi
 [ -f "$ER/state.json" ] && [ ! -L "$ER/state.json" ] || fail "state.json is not a regular file"
 cp "$ER/state.json" "$TMP/state.json" 2>/dev/null || fail "cannot read state.json"
+# S9: the one state validator, as route and the cycle.
+arb_epic_state_ok "$TMP/state.json" || fail "$ARB_ERR"
 jq -se 'length == 1 and (.[0] | type == "object" and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
        and (.approval == null or .approval == "plans/g\(.generation).json"))' "$TMP/state.json" >/dev/null 2>&1 ||
   fail "state.json is malformed"
 GEN="$(jq -r '.generation | tostring' "$TMP/state.json")" || fail "cannot read state.json"
 [ "$(jq -r '.approval // ""' "$TMP/state.json")" != "" ] || stop no_approval "generation $GEN has no approval yet"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "cannot read plans/g$GEN.json"
-jq -se 'length == 1 and (.[0] | type) == "object"' "$TMP/g.json" >/dev/null 2>&1 || fail "plans/g$GEN.json is malformed"
-COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" '
-  if .generation == $g and .epic == $e and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
+# S9: the same approval check as route and the cycle (the branch is checked
+# below, as a stop).
+arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" || fail "plans/g$GEN.json: $ARB_ERR"
+COMMIT="$(jq -r --argjson g "$GEN" --arg e "$EPIC" --arg r "$INIT_REPO" '
+  if .generation == $g and .epic == $e and .repo == $r and (.commit | type) == "string" and (.commit | test("\\A[0-9a-f]{40}\\z"))
      and (.base_sha | type) == "string" and (.base_sha | test("\\A[0-9a-f]{40}\\z"))
      and (.slices | type) == "array" and (.slices | length) > 0 then .commit else "" end' "$TMP/g.json" 2>/dev/null)" || COMMIT=""
 [ -n "$COMMIT" ] || fail "plans/g$GEN.json is malformed"
@@ -153,6 +159,27 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
+# S9: the same committed-state check as route and the cycle.
+arb_epic_committed_ok "$TMP/state.json" "$TMP/g.json" "$INIT_REPO" "$INIT_TARGET" || fail "$ARB_ERR"
+# A replan for this generation waits: nothing new is published for it. The
+# requests are read once (S8: one batch per invocation, under the
+# publication lock), and that answer holds for both the push and the PR
+# call; a replan written later is for the next run. An existing plans PR is
+# still adopted, so the cycle can reconcile what this generation sent before
+# it stops replan_pending.
+# A plans merge already sent and not resolved: nothing is published or
+# adopted; the cycle reconciles it by its PR number, whatever the PR is now.
+if jq -e '(.plans // {}) | (.merging // {}) | .sent == true' "$TMP/state.json" >/dev/null 2>&1; then
+  jq -nc --argjson g "$GEN" --arg c "$COMMIT" --arg br "arb/$EPIC-plans-g$GEN" \
+    --argjson n "$(jq '.plans.merging.pr | if type == "number" then . else null end' "$TMP/state.json")" \
+    '{published: true, action: "merge_sent", generation: $g, commit: $c, branch: $br, pr_number: $n}'
+  exit 0
+fi
+REPLAN_P=false
+if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then REPLAN_P=true; fi
+replan_stop() {
+  [ "$REPLAN_P" = false ] || stop replan_pending "a replan request for generation $GEN is pending; a new run applies it"
+}
 BRANCH="arb/$EPIC-plans-g$GEN"
 
 # --- checks in the epic's trusted repo ------------------------------------------
@@ -245,35 +272,8 @@ TIP="$(en rev-parse --verify -q 'refs/arb/epic-tip^{commit}')" || fail "cannot r
 [ "$TIP" = "$ABASE" ] || stop plans_base_moved "the epic branch moved since the plans were cut; a replan is needed"
 _rc=0; en merge-base --is-ancestor "$ABASE" "$COMMIT" 2>/dev/null || _rc=$?
 case "$_rc" in 0) ;; 1) stop plans_base_moved "the plans commit does not descend from the epic branch" ;; *) fail "git merge-base failed" ;; esac
-en rev-list --min-parents=2 "$ABASE..$COMMIT" > "$TMP/merges" || fail "cannot list the outgoing commits"
-[ ! -s "$TMP/merges" ] || stop plans_scope "a merge commit lies between the epic branch and the plans"
-en rev-list "$ABASE..$COMMIT" > "$TMP/commits" || fail "cannot list the outgoing commits"
-[ -s "$TMP/commits" ] || stop plans_scope "the plans commit adds nothing to the epic branch"
-while IFS= read -r _c; do
-  # Raw records keep both sides' modes: the ancestors may only ever be trees
-  # (or absent), the plans dir's entries only regular files (or absent).
-  en diff-tree -r -t -z --raw --no-commit-id --no-renames "$_c" > "$TMP/paths.z" ||
-    fail "cannot list the paths of commit $_c"
-  # shellcheck disable=SC2016 # a Perl program
-  _n="$(perl -e '
-    local $/ = "\0"; my $e = shift; my $bad = 0;
-    while (defined(my $h = <STDIN>)) {
-      chomp $h; my $p = <STDIN>;
-      if (!defined $p) { $bad++; last }
-      chomp $p;
-      if ($p =~ /[\x00-\x1f\x7f]/) { $bad++; next }
-      my ($om, $nm) = $h =~ /\A:([0-7]{6}) ([0-7]{6}) /;
-      if (!defined $nm) { $bad++; next }
-      my %tree = ("040000" => 1, "000000" => 1); my %file = ("100644" => 1, "000000" => 1);
-      if ($p eq "docs" || $p eq "docs/slices" || $p eq "docs/slices/$e") {
-        $bad++ unless $tree{$om} && $tree{$nm};
-      } elsif ($p =~ m{\Adocs/slices/\Q$e\E/[^/]+\z}) {
-        $bad++ unless $file{$om} && $file{$nm};
-      } else { $bad++ }
-    }
-    print $bad;' "$EPIC" < "$TMP/paths.z")" || fail "cannot check the paths of commit $_c"
-  [ "$_n" -eq 0 ] || stop plans_scope "commit $_c changes $_n path(s) a plans commit may not (outside docs/slices/$EPIC/, or of the wrong type; names not shown)"
-done < "$TMP/commits"
+_rc=0; _why="$(arb_plans_history en "$ABASE" "$COMMIT" "$EPIC" "$TMP")" || _rc=$?
+case "$_rc" in 0) ;; 1) stop plans_scope "$_why" ;; *) fail "cannot check the outgoing commits: $_why" ;; esac
 # Every outgoing object, fsck-checked strictly: diff-tree canonicalises tree
 # modes, so a non-canonical mode (outside the plans dir too) would otherwise
 # never show. Any fsck warning counts.
@@ -329,6 +329,7 @@ remote_sha() {
 }
 _rsha="$(remote_sha)"
 if [ -z "$_rsha" ]; then
+  replan_stop
   maint
   if ! en -c push.followTags=false push --quiet --no-verify --no-follow-tags --force-with-lease="refs/heads/$BRANCH:" "$INIT_REPO" "$COMMIT:refs/heads/$BRANCH" 1>&2; then
     _rsha="$(remote_sha)"
@@ -339,6 +340,7 @@ fi
 
 _rsha="$(remote_sha)"
 [ "$_rsha" = "$COMMIT" ] || stop branch_conflict "the plans branch moved before the PR was opened"
+replan_stop
 maint
 OUT="$( (cd "$TMP" && gh pr create --repo "$REPO" --base "$EBRANCH" --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md") )" ||
   fail "gh pr create failed"

@@ -111,6 +111,42 @@ arb_loopback_api() {
 # arb_strict_json <file>: 0 when the file is exactly one strict JSON value:
 # UTF-8, no NaN/Infinity, no non-standard numbers, no trailing data and no
 # duplicate key in any object (python3).
+# arb_strict_print <file>: reads <file> once, parses it as arb_strict_json
+# does, and prints it as canonical JSON; 1 when it is not strict JSON. Needs
+# no temporary file (callers that must work with no TMPDIR use it).
+arb_strict_print() {
+  python3 -I -c '
+import json, sys
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+with open(sys.argv[1], "rb") as f: b = f.read()
+sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, object_pairs_hook=pairs)))
+' "$1" 2>/dev/null
+}
+# arb_req_print <file>: a request, read once: arb_strict_print, and no number
+# that is not an integer literal (a request has none: 1e0 or 1.0 for a
+# generation is refused, never read as 1 by one reader and 1.0 by another).
+# Every reader of a request (route, the cycle, publication) classifies the
+# canonical text this prints, never the file again.
+arb_req_print() {
+  python3 -I -c '
+import json, sys
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+with open(sys.argv[1], "rb") as f: b = f.read()
+sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, parse_float=bad, object_pairs_hook=pairs)))
+' "$1" 2>/dev/null
+}
 arb_strict_json() {
   python3 -I -c '
 import json, sys
@@ -338,4 +374,280 @@ arb_shared_gate() {
     *) ARB_ERR="the shared gate must be an absolute path or @target: $1"; return 1 ;;
   esac
   return 0
+}
+
+# arb_isx <value> <ERE>: the WHOLE value matches (grep -x alone accepts any
+# one matching line of a multi-line value).
+arb_isx() {
+  case "$1" in *"
+"*) return 1 ;; esac
+  printf '%s' "$1" | grep -qxE "$2"
+}
+
+# arb_replan_pending <dir> <generation> <state file>: true when a replan
+# request for that (approved) generation waits unconsumed in <epic
+# dir>/requests: a regular file with a valid id, strict JSON, {action:
+# replan, generation: <generation>} (<dir> is the epic directory, or a cycle's request batch). The run that sees one takes no
+# new action: the next run's route step applies it (epic-dispatch.sh --route).
+arb_replan_pending() {
+  [ -d "$1/requests" ] && [ ! -L "$1/requests" ] || return 1
+  for _rp_f in "$1/requests"/*.json; do
+    [ -f "$_rp_f" ] && [ ! -L "$_rp_f" ] || continue
+    _rp_id="${_rp_f##*/}"; _rp_id="${_rp_id%.json}"
+    arb_isx "$_rp_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
+    jq -e --arg i "$_rp_id" 'any(.consumed[]?; (if type == "object" then .id else . end) == $i)' "$3" >/dev/null 2>&1 && continue
+    # One read: the check and the classification use the same bytes.
+    _rp_q="$(arb_req_print "$_rp_f")" || continue
+    printf '%s' "$_rp_q" | jq -e --arg g "$2" 'type == "object" and .action == "replan"
+                        and (.generation | type) == "number" and (.generation | tostring) == $g' >/dev/null 2>&1 &&
+      return 0
+  done
+  return 1
+}
+
+# arb_plans_history <git function> <base> <head> <epic> <tmp dir>: the rule
+# publication applies to every commit in base..head of a plans branch, shared
+# with the plan check so a violation gets a correction round before approval.
+# head descends from base; no merge commit; at least one commit; each commit
+# changes only the trees
+# docs, docs/slices, docs/slices/<epic> (trees or absent on both sides) and
+# files directly under the last (mode 100644 or absent on both sides: a
+# change made and reverted counts). Prints the reason (no path names);
+# returns 0 clean, 1 a violation, 2 git failed.
+arb_plans_history() {
+  _ph_g="$1"; _ph_b="$2"; _ph_h="$3"; _ph_e="$4"; _ph_t="$5"
+  _ph_rc=0; "$_ph_g" merge-base --is-ancestor "$_ph_b" "$_ph_h" 2>/dev/null || _ph_rc=$?
+  case "$_ph_rc" in
+    0) ;;
+    1) echo "the plans commit does not descend from the recorded base; rebuild the plan commits on it"; return 1 ;;
+    *) echo "cannot compare the plans commit with the base"; return 2 ;;
+  esac
+  _ph_rc=0; "$_ph_g" diff --quiet "$_ph_b" "$_ph_h" -- 2>/dev/null || _ph_rc=$?
+  case "$_ph_rc" in
+    0) echo "the plans change nothing against the base"; return 1 ;;
+    1) ;;
+    *) echo "cannot compare the plans with the base"; return 2 ;;
+  esac
+  "$_ph_g" rev-list --min-parents=2 "$_ph_b..$_ph_h" > "$_ph_t/ph-merges" 2>/dev/null || { echo "cannot list the commits"; return 2; }
+  [ ! -s "$_ph_t/ph-merges" ] || { echo "a merge commit lies between the epic branch and the plans"; return 1; }
+  "$_ph_g" rev-list "$_ph_b..$_ph_h" > "$_ph_t/ph-commits" 2>/dev/null || { echo "cannot list the commits"; return 2; }
+  [ -s "$_ph_t/ph-commits" ] || { echo "the plans commit adds nothing to the epic branch"; return 1; }
+  while IFS= read -r _ph_c; do
+    "$_ph_g" diff-tree -r -t -z --raw --no-commit-id --no-renames "$_ph_c" > "$_ph_t/ph-paths.z" 2>/dev/null ||
+      { echo "cannot list the paths of commit $_ph_c"; return 2; }
+    # shellcheck disable=SC2016 # a Perl program
+    _ph_n="$(perl -e '
+      local $/ = "\0"; my $e = shift; my $bad = 0;
+      while (defined(my $h = <STDIN>)) {
+        chomp $h; my $p = <STDIN>;
+        if (!defined $p) { $bad++; last }
+        chomp $p;
+        if ($p =~ /[\x00-\x1f\x7f]/) { $bad++; next }
+        my ($om, $nm) = $h =~ /\A:([0-7]{6}) ([0-7]{6}) /;
+        if (!defined $nm) { $bad++; next }
+        my %tree = ("040000" => 1, "000000" => 1); my %file = ("100644" => 1, "000000" => 1);
+        if ($p eq "docs" || $p eq "docs/slices" || $p eq "docs/slices/$e") {
+          $bad++ unless $tree{$om} && $tree{$nm};
+        } elsif ($p =~ m{\Adocs/slices/\Q$e\E/[^/]+\z}) {
+          $bad++ unless $file{$om} && $file{$nm};
+        } else { $bad++ }
+      }
+      print $bad;' -- "$_ph_e" < "$_ph_t/ph-paths.z")" || { echo "cannot check the paths of commit $_ph_c"; return 2; }
+    [ "$_ph_n" -eq 0 ] || {
+      echo "commit $_ph_c changes $_ph_n path(s) a plans commit may not (outside docs/slices/$_ph_e/, or not mode 100644; names not shown)"
+      return 1; }
+  done < "$_ph_t/ph-commits"
+  return 0
+}
+
+# arb_epic_draining <state file>: 0 while the generation still has work in
+# flight that a replan would cut loose: a slice launching, running or
+# approved (its PR may yet merge), or a sent merge intent for the plans or a
+# slice (an unsent one reached nothing: the intent is saved sent before the
+# call). 1 when drained. 2 when the state cannot be read that way (a merge
+# intent that is neither null nor an object): never taken as drained. A
+# replan is applied only once this is 1; until then the cycle reconciles and
+# finishes merges but starts nothing (wait replan_draining). Settled slices
+# (pending, merged, failed, blocked, ci_failed, needs_sync) do not hold it.
+arb_epic_draining() {
+  jq -e 'def sent: if . == null then false elif type == "object" then .sent == true
+                   else error("a merge intent is neither null nor an object") end;
+         if type != "object" or ((.plans // {}) | type) != "object" or ((.slices // {}) | type) != "object"
+         then error("bad state") else . end
+         | ((.plans // {}) | .merging | sent)
+           or any((.slices // {})[]; (.merging | sent) or (.status | IN("launching", "running", "approved")))' \
+    "$1" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
+# ARB_ADM_JQDEFS: the admission record's exact shape (arb-admission.sh owns
+# the record; every reader checks it with these definitions: `record`).
+# shellcheck disable=SC2016 # jq definitions, not shell
+ARB_ADM_JQDEFS='
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+        and ((try (fromdateiso8601 | todate) catch "") == .);
+def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def tok: type == "string" and test("\\A[A-Za-z0-9._:/-]{1,200}\\z");
+def nul(f): . == null or f;
+def res: type == "object"
+  and (keys == ["gen", "parent", "parent_run", "parent_token", "retry_pending", "run", "token", "workflow", "written_at"])
+  and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)
+  and ((.token | endswith("/review")) == (.parent_token != null))
+  and (.parent_token == null or (.workflow == "ARB-review" and .token == .parent_token + "/review"))
+  and (.token | tok) and (.workflow | type == "string" and test("\\AARB-[A-Za-z0-9-]{1,40}\\z"))
+  and (.parent | nul(uuid)) and (.parent_token | nul(tok and (endswith("/review") | not))) and (.parent_run | nul(uuid))
+  and (.run | nul(uuid)) and (.written_at | ts) and (.retry_pending | nul(ts))
+  and (.retry_pending == null or .run != null)
+  and (.parent == null or .parent_token == null)
+  and (.parent_run == null or .parent_token != null);
+def record: type == "object" and (keys == ["reservations", "spent", "version"]) and .version == 1
+  and (.reservations | type == "array" and all(.[]; res))
+  and (.spent | type == "array" and all(.[]; type == "object" and (keys == ["gen", "run", "token"])
+                                             and (.token | tok) and (.run | nul(uuid))
+                                             and (.gen | type == "number" and . >= 1 and . == floor and . < 1000000000)))
+  and ([.reservations[].token] | length == (unique | length))
+  and ([.spent[].token] | length == (unique | length))
+  and ([.reservations[].token] as $h | all(.spent[]; .token as $s | ($h | index([$s])) == null))
+  and (([.reservations[], .spent[] | select(.run != null) | {key: .token, value: .run}] | from_entries) as $runs
+       | all(.reservations[]; .parent_run == null or ($runs[.parent_token] == .parent_run))
+         and all(.reservations[] | select(.run != null and .parent_token != null);
+                 .parent_run != null and $runs[.parent_token] == .parent_run))
+  and ([.reservations[].run, .spent[].run | select(. != null)] | length == (unique | length))
+  and ([.reservations[], .spent[] | select(.run != null) | .token] as $bound
+       | all(.spent[] | select((.token | endswith("/review")) and .run != null);
+             (.token | rtrimstr("/review")) as $b | ($bound | index([$b])) != null))
+  and ([.reservations[].token, .spent[].token] as $all
+       | all(.reservations[] | select(.parent_token != null); .parent_token as $pt | ($all | index([$pt])) != null)
+         and all(.spent[] | select(.token | endswith("/review"));
+                 (.token | rtrimstr("/review")) as $b
+                 | ($b | endswith("/review") | not) and ($all | index([$b])) != null));
+'
+
+# arb_adm_holds <admission record> <tokens JSON array> <any|unbound>: 0 when
+# the record holds a reservation for one of the tokens or its review token
+# (unbound: only those with no run, which no child can release). 1 when none,
+# or no record. 2 when the record is not a regular file, not strict JSON, or
+# not exactly the shape arb-admission.sh writes: never taken as none.
+arb_adm_holds() {
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || return 2
+  arb_strict_json "$1" || return 2
+  jq -se "$ARB_ADM_JQDEFS"' length == 1 and (.[0] | record)' "$1" >/dev/null 2>&1 || return 2
+  jq -e --argjson ts "$2" --arg m "$3" '[.reservations[] | select($m == "any" or .run == null) | .token] as $h
+      | any($ts[]; . as $t | any($h[]; . == $t or . == ($t + "/review")))' "$1" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
+# arb_new_uuid: prints a fresh random UUID, lower case (uuidgen, else the
+# kernel's); 1 when neither gives a well-formed one.
+arb_new_uuid() {
+  _u="$( { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null; } | tr 'A-F' 'a-f' | head -n 1)"
+  printf '%s\n' "$_u" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' || return 1
+  printf '%s\n' "$_u"
+}
+
+# arb_epic_state_ok <file>: the one validator of an epic's state.json (the
+# design, S9): every writer runs it on what it loads and on what it is about
+# to write. ARB_ERR names the first failing part. Statuses come from the
+# design's slice table; a launching slice carries its whole launch record;
+# fences and leftovers have their recorded shapes.
+# shellcheck disable=SC2016 # a jq program
+ARB_EPIC_STATE_JQ='
+def int: type == "number" and . == floor and . >= 0 and . < 1000000 and tostring == (floor | tostring);
+def prn: type == "number" and . == floor and . >= 1 and . < 1000000000 and tostring == (floor | tostring);
+def tok: type == "string" and test("\\Aarb:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def opt($k; f): (has($k) | not) or (.[$k] | f);
+def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
+def str: type == "string";
+def prs: type == "array" and all(.[]; type == "object" and (.child | uuid) and (.pr | prn));
+def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
+               "blocked", "ci_failed", "needs_sync"];
+def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | prn)
+  and (.sent | type == "boolean") and (.text | str)
+  and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str))
+  and opt("unsettled"; . == null or IN("unresolved", "unconfirmed")));
+def launch: . == null or (. as $p | type == "object" and (.slug | str) and (.token | tok) and (.spawner | uuid)
+  and (.reserved | type == "boolean") and (.at | ts)
+  and (.prev_attempt | int) and (.prev_hw | int)
+  and (.inputs | type == "object" and .arb_launch == $p.token and .slug == $p.slug));
+def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
+  and opt("attempt_prefix"; str)
+  and opt("merging"; intent) and opt("launch"; launch)
+  and opt("pr"; . == null or prn) and opt("observed_pr"; . == null or prn) and opt("child"; . == null or uuid)
+  and (.status != "launching" or ((.launch | type) == "object"))
+  and (.status != "running" or (.child | uuid));
+def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
+  and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
+  and (.child == null or (.child | uuid)) and (.at | ts) and opt("pr"; . == null or prn)
+  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
+def leftover: type == "object" and (.generation | int) and (.slice | str) and opt("pr"; . == null or prn)
+  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
+if type != "object" then "not an object"
+elif (.generation | int and . >= 1) | not then "generation"
+elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
+elif (.slices | type) != "object" then "slices"
+elif (.slices | keys | any(ascii_downcase == "plans")) then "slices (a slice named plans)"
+elif (opt("plans"; type == "object" and opt("merging"; intent))) | not then "plans"
+elif (opt("merge_history"; type == "array" and all(.[]; type == "object"))) | not then "merge_history"
+elif (opt("attempts"; type == "object" and all(.[]; int))) | not then "attempts"
+elif (opt("retired"; type == "object" and all(.[]; type == "object" and (.attempt | int) and opt("status"; str)))) | not then "retired"
+elif (opt("identity"; . == null or (type == "object" and keys == ["epic_branch", "repo"]
+        and (.repo | str) and (.epic_branch | str)))) | not then "identity"
+elif ((.slices | to_entries | map(select(.value | slice | not)) | .[0].key) // null) as $k | $k != null then "slice \((.slices | to_entries | map(select(.value | slice | not)) | .[0].key))"
+elif (.consumed | type) != "array" then "consumed"
+elif (opt("unreachable"; int)) | not then "unreachable"
+elif (opt("fences"; type == "array" and all(.[]; fence))) | not then "fences"
+elif (opt("leftovers"; type == "array" and all(.[]; leftover))) | not then "leftovers"
+else "ok" end'
+arb_epic_state_ok() {
+  # One read of the bytes (the argument may be a pipe), parsed strictly
+  # (no duplicate keys, NaN or invalid UTF-8) and then checked: every entry
+  # point gives the same answer for the same bytes.
+  _esv="$(arb_strict_print "$1")" || { ARB_ERR="state.json is malformed"; return 1; }
+  ARB_ERR="$(printf '%s' "$_esv" | jq -r "$ARB_EPIC_STATE_JQ" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
+  [ "$ARB_ERR" = ok ] && { ARB_ERR=""; return 0; }
+  ARB_ERR="state.json: $ARB_ERR is not valid"; return 1
+}
+
+# arb_epic_committed_ok <state> <approval> <repo> <epic branch>: a state with
+# a committed approval (both already checked by arb_epic_state_ok and
+# arb_epic_approval_ok) belongs to them and to this run: its identity is
+# exactly the run's repository and epic branch, and its slices are exactly
+# the approval's ids (approve writes both). Route, the cycle and publication
+# run it before any side effect. ARB_ERR on failure.
+arb_epic_committed_ok() {
+  jq -e --slurpfile a "$2" --arg r "$3" --arg b "$4" '.approval != null
+      and .identity == {repo: $r, epic_branch: $b}
+      and (.slices | keys) == ([$a[0].slices[].id] | sort)' "$1" >/dev/null 2>&1 ||
+    { ARB_ERR="state.json does not match its approval and this run (identity, or the approved slices)"; return 1; }
+}
+
+# arb_epic_approval_ok <file> <generation> <epic> <repo> [<epic branch>]:
+# the one check of a committed approval (S9), for route, the cycle and
+# publication: the generation, epic and repository (and the epic branch when
+# given), a full commit and base, 1 to 64 distinct slice ids (never
+# "plans"), each with its contract flag, its file under docs/slices/<epic>/,
+# its plan_sha256 and a depends_on list of known ids. ARB_ERR on failure.
+arb_epic_approval_ok() {
+  [ -f "$1" ] && [ ! -L "$1" ] || { ARB_ERR="the approval is missing or not a regular file"; return 1; }
+  arb_strict_json "$1" || { ARB_ERR="the approval is malformed"; return 1; }
+  jq -e --argjson g "$2" --arg e "$3" --arg r "$4" --arg b "${5:-}" '
+    .generation == $g and .epic == $e and .repo == $r and ($b == "" or .epic_branch == $b)
+    and (.epic_branch | type) == "string"
+    and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+    and (.base_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+    and (.slices | type) == "array" and (.slices | length) > 0 and (.slices | length) <= 64
+    and all(.slices[]; type == "object" and (.id | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z")
+                                              and ascii_downcase != "plans"))
+    and ([.slices[].id] | unique | length) == (.slices | length)
+    and ([.slices[].id] as $ids
+         | all(.slices[]; (.depends_on | type) == "array"
+               and all(.depends_on[]; type == "string" and (. as $d | $ids | index([$d])) != null)))
+    and all(.slices[]; (.contract | type) == "boolean"
+            and (.file | type == "string" and test("\\Adocs/slices/" + $e + "/[A-Za-z0-9._-]+\\.md\\z")
+                 and (split("/") | all(. != "" and . != ".." and . != ".")))
+            and (.plan_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z")))' "$1" >/dev/null 2>&1 ||
+    { ARB_ERR="the approval does not belong to this epic, repository and branch, or is incomplete"; return 1; }
 }

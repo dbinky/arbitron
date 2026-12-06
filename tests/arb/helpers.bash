@@ -83,3 +83,21 @@ approve_plan() {
     '{verdict: "pass"} + . + {plan_sha256: $h, run_id: "run-0001", base_sha: $b}' > "$d/$h.json"
   printf '%s' "$h"
 }
+
+# fill_launch <state.json>: complete each slice's launch record the way W1
+# writes it (prev_attempt, prev_hw, inputs naming its slug and token), only
+# for keys a fixture leaves out, so a test that sets one keeps it.
+fill_launch() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
+  # Only a single, well-formed object whose launch records lack a key:
+  # anything else (malformed on purpose, or already complete) is untouched.
+  [ "$(jq -s 'length' "$1" 2>/dev/null)" = 1 ] || return 0
+  jq -e 'type == "object" and ((.slices // {}) | type) == "object"
+         and any((.slices // {})[]; type == "object" and (.launch | type) == "object"
+                 and ((.launch | has("prev_attempt") and has("prev_hw") and has("inputs")) | not))' "$1" >/dev/null 2>&1 || return 0
+  jq '(.slices // {}) |= map_values(if (.launch | type) == "object" then
+        .launch |= ((if has("prev_attempt") then . else .prev_attempt = 0 end)
+                    | (if has("prev_hw") then . else .prev_hw = 0 end)
+                    | (if has("inputs") then . else .inputs = {slug: .slug, arb_launch: .token} end))
+      else . end)' "$1" > "$1.fill" && mv "$1.fill" "$1"
+}
