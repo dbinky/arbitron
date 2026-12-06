@@ -124,6 +124,19 @@
       "finished_at": "2026-12-05T06:30:58Z",
       "instance_id": "4667c309-c2ab-4510-b2d7-0899444ee36b",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 Task 5 (workflow check-refs) blocked: the plan's compatibility rules conflict with the scanner contracts, and a missing split point blocks Phase 5; the pass changed no code and only committed blocker evidence (598d581); 35 tasks remaining.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "598d581e9c9f988955b1cedb4deac88092d20188",
+      "finished_at": "2026-12-06T14:51:29Z",
+      "instance_id": "ba9b11cb-c609-4960-a403-9d4250d949ec",
+      "workflow": "implement"
     }
   ]
 }
