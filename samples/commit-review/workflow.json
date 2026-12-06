@@ -155,10 +155,10 @@
       "type": "agent_call",
       "config": {
         "templateFile": "commit-review.md",
-        "model_profile": "reviewer-GLM",
+        "model_profile": "reviewer-LR-GLM",
         "timeoutSeconds": 3600
       },
-      "label": "Review: GLM 5.2 (Ollama Cloud, opencode)",
+      "label": "Review: GLM 5.3 (LunaRoute, pi)",
       "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
       "errorBehavior": {},
       "position": {
@@ -171,10 +171,10 @@
       "type": "agent_call",
       "config": {
         "templateFile": "commit-review.md",
-        "model_profile": "reviewer-ds4-pro",
+        "model_profile": "reviewer-LR-deepseek",
         "timeoutSeconds": 3600
       },
-      "label": "Review: DeepSeek V4 Pro (Ollama Cloud, opencode)",
+      "label": "Review: DeepSeek 4.1 Flash (LunaRoute, pi)",
       "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
       "errorBehavior": {},
       "position": {
