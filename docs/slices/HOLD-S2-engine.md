@@ -206,16 +206,16 @@ it does today).
 
 ## Task 6: Wiring, through the real stack
 
-- [ ] Add the root test `cmd/arbitron:TestMaintenanceHold_EngineRefusesAndReports_Root` in `cmd/arbitron/maintenance_hold_engine_test.go`. See it fail.
-- [ ] Setup: call `initDomain` in the test body with a temporary config (database, workspace, `queue.holdflagpath`), register `ds.Close` at once, call `ds.Start`, and build the router with `ds.routerDeps(nil, nil, nil, nil)` and `NewRouterFromDeps` as `layout_http_e2e_test.go` does. A cleanup always releases every blocked script and turn.
-- [ ] Case retry: flag absent, the report says `configured: true, held: false`; run `fail.sh` (`exit 1`) to `failed`; create the flag; the report says `held: true`; the retry answers 503 `MAINTENANCE_HOLD` and the row stays `failed`; remove the flag; the report says `held: false` and the retry is accepted.
-- [ ] Case walker: flag absent, start `wait.sh` (prints `{}` once a release file exists); the report lists its instance with the script node's id and type `script`, `quiet: false`; release it; poll with a deadline until the row is `completed` and no walker is listed.
-- [ ] Case activity: set every instance's `updated_at` to a known time 20 s ago (direct SQL in the test); the report's `last_instance_update` equals it and `quiet` is true while no walker or turn exists.
-- [ ] Case turn: build a second stack with `initDomainWithModelDependencies`, blocking the follow-up stream through `ModelDependencies.ProviderTransport`; drive an interactive node to a waiting session and wait until its walker is gone; set `updated_at` 20 s back; send a follow-up; raise the flag; the report shows no walkers, exactly that instance in `turns`, and `quiet: false`; a second send is refused with `ErrMaintenanceHold`; release the turn and poll until `turns` is empty.
-- [ ] Case unset: with no path configured, the report says `held: false, configured: false`.
-- [ ] Case settled: with the flag raised, no walker or turn, and `updated_at` set 20 s back, the report says `held: true`, empty `walkers` and `turns`, the seeded `last_instance_update` and `quiet: true`.
-- [ ] Factor the reporter construction `initDomain` uses into one function in `cmd/arbitron`.
-- [ ] Add `TestHoldReporterWiring` in `cmd/arbitron/maintenance_hold_reporter_test.go`: that function with a real `queue.Manager` whose starter is held on a channel after S1's final clear read; raise the hold; a report stays pending while the starter is held.
-- [ ] Same test: release the starter, which registers a walker kept alive on a channel; the report completes and lists that instance; a no-op barrier fails the pending assertion (assert it).
-- [ ] Wire the hold into the engine and the conversation handler, the barrier and the reporter into `domainStack.httpDeps`; make the root test and every `cmd/arbitron` test pass.
-- [ ] Run `go test ./cmd/arbitron/` and `gofmt -l cmd/arbitron domain adapter`.
+- [x] Add the root test `cmd/arbitron:TestMaintenanceHold_EngineRefusesAndReports_Root` in `cmd/arbitron/maintenance_hold_engine_test.go`. See it fail.
+- [x] Setup: call `initDomain` in the test body with a temporary config (database, workspace, `queue.holdflagpath`), register `ds.Close` at once, call `ds.Start`, and build the router with `ds.routerDeps(nil, nil, nil, nil)` and `NewRouterFromDeps` as `layout_http_e2e_test.go` does. A cleanup always releases every blocked script and turn.
+- [x] Case retry: flag absent, the report says `configured: true, held: false`; run `fail.sh` (`exit 1`) to `failed`; create the flag; the report says `held: true`; the retry answers 503 `MAINTENANCE_HOLD` and the row stays `failed`; remove the flag; the report says `held: false` and the retry is accepted.
+- [x] Case walker: flag absent, start `wait.sh` (prints `{}` once a release file exists); the report lists its instance with the script node's id and type `script`, `quiet: false`; release it; poll with a deadline until the row is `completed` and no walker is listed.
+- [x] Case activity: set every instance's `updated_at` to a known time 20 s ago (direct SQL in the test); the report's `last_instance_update` equals it and `quiet` is true while no walker or turn exists.
+- [x] Case turn: build a second stack with `initDomainWithModelDependencies`, blocking the follow-up stream through `ModelDependencies.ProviderTransport`; drive an interactive node to a waiting session and wait until its walker is gone; set `updated_at` 20 s back; send a follow-up; raise the flag; the report shows no walkers, exactly that instance in `turns`, and `quiet: false`; a second send is refused with `ErrMaintenanceHold`; release the turn and poll until `turns` is empty.
+- [x] Case unset: with no path configured, the report says `held: false, configured: false`.
+- [x] Case settled: with the flag raised, no walker or turn, and `updated_at` set 20 s back, the report says `held: true`, empty `walkers` and `turns`, the seeded `last_instance_update` and `quiet: true`.
+- [x] Factor the reporter construction `initDomain` uses into one function in `cmd/arbitron`.
+- [x] Add `TestHoldReporterWiring` in `cmd/arbitron/maintenance_hold_reporter_test.go`: that function with a real `queue.Manager` whose starter is held on a channel after S1's final clear read; raise the hold; a report stays pending while the starter is held.
+- [x] Same test: release the starter, which registers a walker kept alive on a channel; the report completes and lists that instance; a no-op barrier fails the pending assertion (assert it).
+- [x] Wire the hold into the engine and the conversation handler, the barrier and the reporter into `domainStack.httpDeps`; make the root test and every `cmd/arbitron` test pass.
+- [x] Run `go test ./cmd/arbitron/` and `gofmt -l cmd/arbitron domain adapter`.

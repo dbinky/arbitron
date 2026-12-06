@@ -148,16 +148,19 @@ func (h *conversationHandler) ActiveTurns() []uuid.UUID {
 // beginTurn registers an interactive operation for the instance under turnMu.
 // A send (refuseHeld) reads the hold in the same critical section: held, it
 // returns ErrMaintenanceHold with nothing registered; clear, it registers the
-// turn. EndSession and AbandonSession pass refuseHeld=false and keep their
-// existing in-flight-only behaviour.
+// turn. The hold read comes before the in-flight check, so while the server is
+// held a send is refused for the hold even if an admitted turn is still
+// streaming (the root report must describe that turn, not a second one).
+// EndSession and AbandonSession pass refuseHeld=false and keep their existing
+// in-flight-only behaviour.
 func (h *conversationHandler) beginTurn(ctx context.Context, instanceID uuid.UUID, refuseHeld bool) error {
 	h.turnMu.Lock()
 	defer h.turnMu.Unlock()
-	if _, inFlight := h.turnInProgress[instanceID]; inFlight {
-		return fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
-	}
 	if refuseHeld && h.maintenanceHold != nil && h.maintenanceHold.Held(ctx) {
 		return fmt.Errorf("conversation: instance %s: %w", instanceID, ErrMaintenanceHold)
+	}
+	if _, inFlight := h.turnInProgress[instanceID]; inFlight {
+		return fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
 	}
 	if h.turnInProgress == nil {
 		h.turnInProgress = make(map[uuid.UUID]struct{})
