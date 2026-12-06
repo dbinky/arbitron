@@ -196,13 +196,13 @@ it does today).
 
 ## Task 5: The report and its endpoints
 
-- [ ] Add `TestHoldReporter` in `domain/engine/hold_report_test.go`, table-driven. See it fail.
-- [ ] Rows: no identity (`ErrUnauthenticated`) and a non-admin identity (`ErrForbidden`), each with every collaborator a fake that fails the test if called; nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
-- [ ] Rows: the order of calls is hold, barrier (only when held), now, walkers, turns, clock; a fake clock advanced 11 s between the walker sample and the clock read still gives `quiet: false` for a recent update; concurrent reports are race-free under `-race`.
-- [ ] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403 (from `requireAdmin`); a reporter returning `identity.ErrUnauthenticated` 401 and `identity.ErrForbidden` 403 (mapped with `errors.Is`, so the service check holds even if the route check is removed); any other report error 500.
-- [ ] Add tests that a retry refused for the hold answers 503 `MAINTENANCE_HOLD`, and that an `interactive.send` over the real WebSocket handler gets the `interactive.error` frame with that code, keeping `sourceInstanceId` on a subtree stream.
-- [ ] Implement the reporter, `GetHold`, the route, the `RouterDeps` field and both refusals; make them pass.
-- [ ] Run `go test -race ./domain/engine/ -run HoldReporter` and `go test ./adapter/http/`.
+- [x] Add `TestHoldReporter` in `domain/engine/hold_report_test.go`, table-driven. See it fail.
+- [x] Rows: no identity (`ErrUnauthenticated`) and a non-admin identity (`ErrForbidden`), each with every collaborator a fake that fails the test if called; nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
+- [x] Rows: the order of calls is hold, barrier (only when held), now, walkers, turns, clock; a fake clock advanced 11 s between the walker sample and the clock read still gives `quiet: false` for a recent update; concurrent reports are race-free under `-race`.
+- [x] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403 (from `requireAdmin`); a reporter returning `identity.ErrUnauthenticated` 401 and `identity.ErrForbidden` 403 (mapped with `errors.Is`, so the service check holds even if the route check is removed); any other report error 500.
+- [x] Add tests that a retry refused for the hold answers 503 `MAINTENANCE_HOLD`, and that an `interactive.send` over the real WebSocket handler gets the `interactive.error` frame with that code, keeping `sourceInstanceId` on a subtree stream.
+- [x] Implement the reporter, `GetHold`, the route, the `RouterDeps` field and both refusals; make them pass.
+- [x] Run `go test -race ./domain/engine/ -run HoldReporter` and `go test ./adapter/http/`.
 
 ## Task 6: Wiring, through the real stack
 

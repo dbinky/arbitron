@@ -52,6 +52,13 @@ type QueueManagerPort interface {
 	Evaluate(ctx context.Context) error
 }
 
+// HoldReportService is the domain service behind GET /system/hold. The report is
+// authorized INSIDE the service (engine.HoldReporter), so the handler only maps
+// its sentinels; the route's admin gate is a second, transport-level check.
+type HoldReportService interface {
+	Report(ctx context.Context) (engine.HoldReport, error)
+}
+
 // RouterDeps bundles all dependencies required by NewRouter, replacing
 // the previous 14-parameter function signature.
 type RouterDeps struct {
@@ -135,6 +142,10 @@ type RouterDeps struct {
 	// outlives any single request and the probe forks at most once per TTL. Nil
 	// omits the backends list (legacy/tests).
 	BackendHealth BackendHealthChecker
+	// HoldReporter powers GET /system/hold, the maintenance report promotion's
+	// drain and the stalled-launch procedure read. The route stays registered
+	// when nil and reports itself unavailable (legacy/tests).
+	HoldReporter HoldReportService
 	// Layouts supplies authorized revision-scoped status/retry and the instance layout block.
 	// Routes remain registered when nil, reporting explicit unavailability.
 	Layouts LayoutQueryService
@@ -243,7 +254,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 	if settings == nil {
 		settings = config.NewSettingsStore(&d.Config.Notifications.Teams)
 	}
-	sysHandler := &SystemHandler{config: d.Config, settings: settings, systemSettings: d.SystemSettings, queueManager: d.QueueManager, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth}
+	sysHandler := &SystemHandler{config: d.Config, settings: settings, systemSettings: d.SystemSettings, queueManager: d.QueueManager, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth, holdReporter: d.HoldReporter}
 
 	var interactiveHandler *InteractiveHandler
 	if d.ConversationHandler != nil {
@@ -281,6 +292,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		r.Get("/system/config", sysHandler.GetConfig)
 		r.Put("/system/config/queue", sysHandler.UpdateQueueConfig)
 		r.Put("/system/config/teams", sysHandler.UpdateTeamsConfig)
+		r.Get("/system/hold", sysHandler.GetHold)
 
 		// Department dashboard stats (Phase 4). Inside the auth group so the
 		// service reads the caller identity from context for the department clamp.
@@ -500,6 +512,10 @@ type SystemHandler struct {
 	// from the composition root. When nil, the handler omits the backends list
 	// (legacy/tests) rather than forking an uncached probe per request.
 	backendHealth BackendHealthChecker
+	// holdReporter powers GET /system/hold. When nil the route reports itself
+	// unavailable rather than inventing a report (legacy/tests only: production
+	// always builds one, with a nil hold when no flag file is configured).
+	holdReporter HoldReportService
 }
 
 // requireAdmin refuses a server-wide write from anyone but an admin: 401 with
@@ -622,6 +638,77 @@ func (h *SystemHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	if h.backendHealth != nil {
 		resp.Backends = h.backendHealth.Backends(r.Context())
 	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+// holdReportResponse is the wire shape of GET /system/hold. The lists are
+// always present ([] never null) and the clock is RFC 3339 or null, because the
+// drain and the stalled-launch procedure parse them rather than treat an absent
+// key as zero.
+type holdReportResponse struct {
+	Held               bool             `json:"held"`
+	Configured         bool             `json:"configured"`
+	Walkers            []holdWalkerJSON `json:"walkers"`
+	Turns              []uuid.UUID      `json:"turns"`
+	LastInstanceUpdate *string          `json:"last_instance_update"`
+	QuietSeconds       int64            `json:"quiet_seconds"`
+	Quiet              bool             `json:"quiet"`
+}
+
+// holdWalkerJSON is one live walker registration in the hold report.
+type holdWalkerJSON struct {
+	InstanceID uuid.UUID `json:"instance_id"`
+	NodeID     string    `json:"node_id"`
+	NodeType   string    `json:"node_type"`
+	Since      string    `json:"since"`
+}
+
+// GetHold handles GET /system/hold: whether the server is held, the walkers and
+// interactive turns it is driving, and when an instance last changed. Admin
+// only. The service re-checks the caller, so the authorization boundary does not
+// depend on this gate.
+func (h *SystemHandler) GetHold(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if h.holdReporter == nil {
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "maintenance report unavailable")
+		return
+	}
+	report, err := h.holdReporter.Report(r.Context())
+	if err != nil {
+		switch {
+		case errors.Is(err, identity.ErrUnauthenticated):
+			writeSystemSettingsError(w, identity.ErrUnauthenticated)
+		case errors.Is(err, identity.ErrForbidden):
+			writeSystemSettingsError(w, identity.ErrForbidden)
+		default:
+			slog.Error("system hold report failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "INTERNAL", "maintenance report unavailable")
+		}
+		return
+	}
+	resp := holdReportResponse{
+		Held:         report.Held,
+		Configured:   report.Configured,
+		Walkers:      make([]holdWalkerJSON, 0, len(report.Walkers)),
+		Turns:        make([]uuid.UUID, 0, len(report.Turns)),
+		QuietSeconds: report.QuietSeconds,
+		Quiet:        report.Quiet,
+	}
+	if !report.LastInstanceUpdate.IsZero() {
+		at := report.LastInstanceUpdate.UTC().Format(APITimeFormat)
+		resp.LastInstanceUpdate = &at
+	}
+	for _, walker := range report.Walkers {
+		resp.Walkers = append(resp.Walkers, holdWalkerJSON{
+			InstanceID: walker.InstanceID,
+			NodeID:     walker.NodeID,
+			NodeType:   walker.NodeType,
+			Since:      walker.Since.UTC().Format(APITimeFormat),
+		})
+	}
+	resp.Turns = append(resp.Turns, report.Turns...)
 	WriteJSON(w, http.StatusOK, resp)
 }
 

@@ -28,12 +28,15 @@ type inboundMessage struct {
 }
 
 // interactiveErrorEvent is sent back to the client when an interactive
-// operation fails. SourceInstanceID is set only on subtree streams.
+// operation fails. SourceInstanceID is set only on subtree streams. Code is set
+// only when the failure has a machine-readable reason the client acts on (today:
+// MAINTENANCE_HOLD); it is absent otherwise, keeping the existing frame shape.
 type interactiveErrorEvent struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	Data      struct {
 		Message string `json:"message"`
+		Code    string `json:"code,omitempty"`
 	} `json:"data"`
 	SourceInstanceID *uuid.UUID `json:"sourceInstanceId,omitempty"`
 }
@@ -258,7 +261,10 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 	if handlerErr != nil {
 		// Map domain errors to generic client-safe messages. Internal details
 		// (DB errors, state machine internals) are logged server-side only.
-		var clientMsg string
+		var (
+			clientMsg  string
+			clientCode string
+		)
 		switch {
 		case errors.Is(handlerErr, instance.ErrNotFound):
 			clientMsg = "Session not found"
@@ -266,6 +272,11 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 			clientMsg = "No active interactive session"
 		case errors.Is(handlerErr, engine.ErrNotResolutionSession):
 			clientMsg = "Only a gather conflict-resolution session can be abandoned."
+		case errors.Is(handlerErr, engine.ErrMaintenanceHold):
+			// Work started by hand is refused while the server is held. The code
+			// lets the client distinguish a temporary hold from a real failure.
+			clientMsg = "The server is held for maintenance; try again after it is released."
+			clientCode = "MAINTENANCE_HOLD"
 		case errors.Is(handlerErr, instance.ErrInteractiveTurnInProgress):
 			clientMsg = "A turn is already in progress; wait for the current response before sending again."
 			// Not a server fault — a benign double-send/retry. Log at Warn (never
@@ -281,18 +292,20 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "error", handlerErr)
 		}
 
-		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, source)
+		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, clientCode, source)
 	}
 }
 
-// writeInteractiveError sends an interactive.error frame under writeMu.
-func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg string, source *uuid.UUID) {
+// writeInteractiveError sends an interactive.error frame under writeMu. code is
+// empty for failures the client has no machine-readable reason for.
+func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg, code string, source *uuid.UUID) {
 	errEvt := interactiveErrorEvent{
 		Type:             engine.EventTypeInteractiveError,
 		Timestamp:        time.Now().UTC(),
 		SourceInstanceID: source,
 	}
 	errEvt.Data.Message = clientMsg
+	errEvt.Data.Code = code
 	errData, err := json.Marshal(errEvt)
 	if err != nil {
 		slog.Error("stream: failed to marshal interactive.error", "error", err)
