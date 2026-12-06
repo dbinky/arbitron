@@ -602,7 +602,7 @@ Candidates only; nothing here is decided or built by this slice.
 - [ ] Rows, keys, each `(true, uuid.Nil)`: `token_id` twice with ids A then B; twice with B then A; twice with the same id; `TOKEN_ID` alone with a valid id; `Token_Id` alone; `token_id` valid beside `TOKEN_ID`. A `token_id` nested inside another field's object does not count: with no top-level one the answer is `(true, uuid.Nil)`.
 - [ ] Rows, size: a valid flag padded with trailing spaces to exactly 65536 bytes names the writer; the same padded to 65537 bytes gives `(true, uuid.Nil)`.
 - [ ] Rows, file type, each `(true, uuid.Nil)`: a directory; a dangling symlink; a symlink to a valid flag file; a path whose parent is a regular file.
-- [ ] Row, FIFO: `syscall.Mkfifo` at the path with no writer (skip the row when it returns an error); `FenceWriter` through the real read returns `(true, uuid.Nil)` within 2 seconds, measured in a goroutine so a blocked open fails the test instead of hanging it.
+- [ ] Row, FIFO: `syscall.Mkfifo` at the path with no writer (a setup error fails the test: the gates run on Linux, where it succeeds); `FenceWriter` through the real read returns `(true, uuid.Nil)` within 2 seconds, measured in a goroutine so a blocked open fails the test instead of hanging it.
 - [ ] Row, unreadable: a read seam that returns a permission error gives `(true, uuid.Nil)` (the seam, because a test running as root can read any mode).
 - [ ] Row: an absent path gives `(false, uuid.Nil)` and the read seam is never called.
 - [ ] Row, removed mid-call: a read seam that deletes the flag and returns a not-exist error gives `(true, uuid.Nil)`; the next call gives `(false, uuid.Nil)`.
