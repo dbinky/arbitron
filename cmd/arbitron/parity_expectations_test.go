@@ -20,6 +20,7 @@ type parityExpectedDifference struct {
 type parityExpectation struct {
 	Status      int
 	Code, Reply string
+	NodeID      string
 	Raw         *string
 	Differences []parityExpectedDifference
 }
@@ -71,16 +72,9 @@ func parityExpected(tool, label string) *parityExpectation {
 	}
 	if tool == "interactive_send_message" {
 		e.Reply = "fixture reply"
+		e.NodeID = "work" // fx-chat manifest; non-terminal turn from newTurnUpstream
 	}
-	if tool == "instance_list" {
-		const source = "adapter/mcp/tools_instance.go:instanceListHandler serializes domain/instance/instance.go:EnrichedInstanceSummary; adapter/apimap/instance.go:EnrichedSummary projects adapter/apidto/instance.go:EnrichedInstanceSummary (optional camelCase fields)"
-		for _, pair := range [][2]string{{"RunName", "runName"}, {"FriendlyStep", "friendlyStep"}, {"RetryCount", "retryCount"}, {"NodeType", "nodeType"}} {
-			e.Differences = append(e.Differences, parityExpectedDifference{Source: source, Rule: apiparity.CompatRule{Tool: tool, Kind: apiparity.KindRenamedKey, Path: "$[]." + pair[0], Replacement: "$[]." + pair[1]}})
-		}
-		for _, field := range []string{"Submitter", "Model", "Effort", "Backend", "Provider", "NodeType", "GitRef", "QueuePosition", "FailedNodeID", "ChildCount"} {
-			e.Differences = append(e.Differences, parityExpectedDifference{Source: source, Rule: apiparity.CompatRule{Tool: tool, Kind: apiparity.KindRemovedKey, Path: "$[]." + field}})
-		}
-	}
+	e.Differences = parityDifferenceExpectations(tool, label, e.Status)
 	return e
 }
 
@@ -169,10 +163,23 @@ func validateParityExpected(c parityCase, in caseInput, cp parityCapture) []stri
 		}
 		return problems
 	}
+	problems = append(problems, validateParityChangedValues(c, cp)...)
 	if cp.Accepted {
-		var result struct{ InstanceID, Status, Reply string }
+		var result struct {
+			InstanceID, NodeID, Status, Reply string
+			SessionCompleted                  *bool
+		}
 		if e.Reply == "" || decodeParityValue(cp.RESTBody, &result) != nil || result.InstanceID != in.Path["id"] || result.Status != "completed" || result.Reply != e.Reply {
 			problems = append(problems, "accepted turn has wrong correlated reply/output")
+		}
+		if e.NodeID != "" {
+			var body map[string]any
+			_ = decodeParityValue(cp.RESTBody, &body)
+			_, hasOutput := body["output"]
+			_, hasError := body["error"]
+			if result.NodeID != e.NodeID || result.SessionCompleted == nil || *result.SessionCompleted || hasOutput || hasError {
+				problems = append(problems, "accepted turn has wrong node/completion/output/error")
+			}
 		}
 	}
 	if e.Raw != nil {

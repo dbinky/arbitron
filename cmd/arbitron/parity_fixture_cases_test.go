@@ -89,14 +89,14 @@ func restHasNoSecrets(t *testing.T, cp parityCapture) {
 const (
 	fxNewManifest     = `{"name":"fx-new","description":"created","inputs":[],"nodes":[{"id":"start","type":"transform","entrypoint":true,"config":{"operations":[{"variable":"done","operation":"set","value":true}]}}],"edges":[]}`
 	fxUpdatedManifest = `{"name":"fx-basic","description":"updated","inputs":[],"nodes":[{"id":"start","type":"transform","entrypoint":true,"config":{"operations":[{"variable":"done","operation":"set","value":true}]}}],"edges":[]}`
-	fxGroupDocument   = `{"nodeId":"fan","config":{"form":"workflows","tasks":[{"key":"a","workflow":"fx-basic"}],"completionRule":"all_succeed","unfinishedBehavior":"cancel_unfinished","gatherMode":"results"},"successTarget":"done","failureTarget":"failed"}`
+	fxGroupDocument   = `{"nodeId":"fan","config":{"form":"workflows","tasks":[{"key":"a","workflow":"fx-basic"},{"key":"b","workflow":"fx-basic"}],"completionRule":"all_succeed","unfinishedBehavior":"cancel_unfinished","gatherMode":"results"},"successTarget":"done","failureTarget":"failed"}`
 )
 
 // parityCases lists every fixture. Labels name the design §3.7 categories:
 // defaults, window, as-user, redacted, empty, legacy-raw, legacy-no-content,
 // stale-revision (both layout retries), accept-completion.
 func parityCases() []parityCase {
-	return append(paritySuccessCases(), []parityCase{
+	return append(append(paritySuccessCases(), parityWindowCases()...), []parityCase{
 		// --- connections ---------------------------------------------------
 		parityMut("connection_create", "success", func(t *testing.T, w *parityWorld) caseInput {
 			return caseInput{

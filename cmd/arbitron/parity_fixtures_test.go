@@ -38,14 +38,15 @@ var requiredCompatRules = []apiparity.CompatRule{
 
 // parityCapture is both full responses of one fixture.
 type parityCapture struct {
-	MCPError   bool
-	MCPText    string
-	RESTStatus int
-	RESTType   string
-	RESTBody   []byte
-	SameWorld  bool
-	Accepted   bool
-	LegacyKind apiparity.ResultKind
+	MCPError                bool
+	MCPText                 string
+	RESTStatus              int
+	RESTType                string
+	RESTBody                []byte
+	SameWorld               bool
+	Accepted                bool
+	LegacyKind              apiparity.ResultKind
+	MCPAliases, RESTAliases parityAliases
 }
 
 func TestParityFixtures(t *testing.T) {
@@ -56,10 +57,12 @@ func TestParityFixtures(t *testing.T) {
 
 	var mu sync.Mutex
 	var derived []apiparity.CompatRule
+	omissions := map[string][]any{}
 	runOne := func(t *testing.T, c parityCase, mw, rw *parityWorld) {
 		in, cp := runParityCase(t, c, mw, rw)
 		require.Empty(t, validateParityExpected(c, in, cp), "%s: independently authored expectation failed", c.Name)
-		rules, problems := deriveRules(c.Tool, in, cp)
+		observedOmissions := map[string][]any{}
+		rules, problems := deriveRulesObserved(c.Tool, in, cp, observedOmissions)
 		for _, p := range problems {
 			if c.Tool == "token_create" {
 				t.Errorf("%s: %s (one-time token response withheld)", c.Name, p)
@@ -75,6 +78,9 @@ func TestParityFixtures(t *testing.T) {
 		}
 		mu.Lock()
 		derived = append(derived, rules...)
+		for key, values := range observedOmissions {
+			omissions[key] = append(omissions[key], values...)
+		}
 		mu.Unlock()
 	}
 	t.Run("read", func(t *testing.T) {
@@ -104,7 +110,7 @@ func TestParityFixtures(t *testing.T) {
 		t.Fatal("fixture failures above: compat_rules.json was neither checked nor regenerated")
 	}
 
-	merged, problems := mergeRules(derived)
+	merged, problems := mergeRules(resolveConditionalRenames(derived, omissions))
 	require.Empty(t, problems)
 	for _, want := range requiredCompatRules {
 		assert.Contains(t, merged, want, "required compatibility rule not derived")
@@ -144,6 +150,10 @@ func decodeParityValue(raw []byte, dst any) error {
 }
 
 func deriveRules(tool string, in caseInput, cp parityCapture) ([]apiparity.CompatRule, []string) {
+	return deriveRulesObserved(tool, in, cp, map[string][]any{})
+}
+
+func deriveRulesObserved(tool string, in caseInput, cp parityCapture, omissions map[string][]any) ([]apiparity.CompatRule, []string) {
 	var problems []string
 	restFailed := cp.RESTStatus >= 400
 	if cp.MCPError != restFailed {
@@ -197,7 +207,12 @@ func deriveRules(tool string, in caseInput, cp parityCapture) ([]apiparity.Compa
 			rules = append(rules, apiparity.CompatRule{Tool: tool, Kind: apiparity.KindChangedEnvelope, Path: "$", Note: parityRawTextNote})
 			break
 		}
-		d := &parityDiffer{tool: tool, values: true}
+		var mProblems, rProblems []string
+		mv, mProblems = normalizeParityValue(mv, "$", cp.MCPAliases)
+		rv, rProblems = normalizeParityValue(rv, "$", cp.RESTAliases)
+		problems = append(problems, mProblems...)
+		problems = append(problems, rProblems...)
+		d := &parityDiffer{tool: tool, values: true, omissions: omissions}
 		d.diff(mv, rv, "$", false)
 		rules = append(rules, d.rules...)
 		problems = append(problems, d.problems...)
@@ -208,7 +223,7 @@ func deriveRules(tool string, in caseInput, cp parityCapture) ([]apiparity.Compa
 		rules = append(rules, d.rules...)
 		problems = append(problems, d.problems...)
 	}
-	return rules, problems
+	return resolveConditionalRenames(rules, omissions), problems
 }
 
 func contains(list []string, s string) bool {
@@ -268,15 +283,16 @@ func roundTripJSON(v any) map[string]any {
 }
 
 type parityDiffer struct {
-	tool     string
-	values   bool
-	problems []string
-	seen     map[string]bool
-	rules    []apiparity.CompatRule
+	tool      string
+	values    bool
+	problems  []string
+	seen      map[string]bool
+	rules     []apiparity.CompatRule
+	omissions map[string][]any
 }
 
 func (d *parityDiffer) add(kind, path, replacement string) {
-	key := kind + "\x00" + path
+	key := kind + "\x00" + path + "\x00" + replacement
 	if d.seen == nil {
 		d.seen = map[string]bool{}
 	}
@@ -336,6 +352,10 @@ func (d *parityDiffer) diff(a, b any, path string, inArray bool) {
 				continue
 			}
 			d.add(apiparity.KindRemovedKey, child, "")
+			if d.omissions != nil {
+				key := d.tool + " " + child
+				d.omissions[key] = append(d.omissions[key], ma[k])
+			}
 		}
 	case "array":
 		ea, eb := a.([]any), b.([]any)

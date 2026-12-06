@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// This characterizes the plan-contract blocker, not an exception to the live
-// guard. TestParityFixtures must still reject the incompatible rule set.
+// Owner decision DEP-CONDITIONAL-RENAME resolves this real mixed-row conflict
+// only because omitted NodeType values are zero and the REST DTO is omitempty.
 func TestParityFixtures_ConditionalKeyRulesConflict(t *testing.T) {
 	pinSinkRootEnv(t)
 	c := parityFixtureNamed(t, "instance_list/defaults")
@@ -49,7 +49,7 @@ func TestParityFixtures_ConditionalKeyRulesConflict(t *testing.T) {
 	rules, problems := deriveRules(c.Tool, in, cp)
 	require.Empty(t, problems)
 	assert.Contains(t, rules, apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRenamedKey, Path: "$[].NodeType", Replacement: "$[].nodeType"})
-	assert.Contains(t, rules, apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRemovedKey, Path: "$[].NodeType"})
+	assert.NotContains(t, rules, apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRemovedKey, Path: "$[].NodeType"})
 	_, problems = mergeRules(rules)
-	assert.Contains(t, problems, "instance_list $[].NodeType is both removed and renamed")
+	assert.Empty(t, problems)
 }

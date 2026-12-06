@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/arbitron/arbitron/adapter/apidto"
-	"github.com/arbitron/arbitron/adapter/apiparity"
-	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,6 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apiparity"
+	"github.com/stretchr/testify/require"
 )
 
 // runParityCase issues the case to MCP on mw and to REST on rw.
@@ -28,11 +29,26 @@ func runParityCase(t *testing.T, c parityCase, mw, rw *parityWorld) (caseInput, 
 	if c.AsUser {
 		ctx, base = mw.userCtx, rw.userURL
 	}
+	var mRead, rRead func() []string
+	if !c.Mutates {
+		mRead = parityReadObserver(t, c, mw)
+		rRead = parityReadObserver(t, c, rw)
+	}
+	mStarted := time.Now()
 	res := callMCPTool(t, mw.mcp, ctx, c.Tool, mIn.Args)
+	mEnded := time.Now()
 	cp := parityCapture{MCPError: res.IsError, MCPText: mcpText(t, res), SameWorld: rw == mw}
+	if c.Tool == "interactive_send_message" && !cp.MCPError {
+		var sent struct{ Status, InstanceID string }
+		require.NoError(t, decodeParityValue([]byte(cp.MCPText), &sent))
+		require.Equal(t, "sent", sent.Status)
+		require.Equal(t, mIn.Path["id"], sent.InstanceID)
+	}
 	if c.Mutates {
 		require.NotNil(t, mIn.Observe, "%s: mutating MCP fixture requires durable observer", c.Name)
 		mIn.Observe(t, mw)
+	} else {
+		require.Empty(t, mRead())
 	}
 
 	b, err := pickParityBinding(c.Tool, rIn.Role, rIn.Path)
@@ -68,12 +84,17 @@ func runParityCase(t *testing.T, c parityCase, mw, rw *parityWorld) (caseInput, 
 		require.NoError(t, err)
 		contentType = "application/json"
 	}
+	rStarted := time.Now()
 	cp.RESTStatus, cp.RESTType, cp.RESTBody = doParityRequest(t, b.Method, target, body, contentType)
+	rEnded := time.Now()
 
 	if b.Role == "accept" && cp.RESTStatus == http.StatusAccepted {
 		cp.Accepted = true
 		var receipt apidto.InteractiveTurnReceipt
 		require.NoError(t, json.Unmarshal(cp.RESTBody, &receipt))
+		require.True(t, receipt.Accepted)
+		require.Equal(t, rIn.Path["id"], receipt.InstanceID)
+		require.NotEmpty(t, receipt.TurnID)
 		params := map[string]string{"id": receipt.InstanceID, "turnId": receipt.TurnID}
 		rb, err := pickParityBinding(c.Tool, "result", params)
 		require.NoError(t, err)
@@ -88,6 +109,8 @@ func runParityCase(t *testing.T, c parityCase, mw, rw *parityWorld) (caseInput, 
 			cp.RESTStatus, cp.RESTType, cp.RESTBody = status, ctype, raw
 			return true
 		}, 30*time.Second, 50*time.Millisecond, "%s: accepted turn never finished", c.Name)
+		require.Equal(t, receipt.InstanceID, result.InstanceID)
+		require.Equal(t, receipt.TurnID, result.TurnID)
 		if result.Status == "failed" && result.Error != nil {
 			cp.RESTStatus = result.Error.Status
 		}
@@ -95,6 +118,13 @@ func runParityCase(t *testing.T, c parityCase, mw, rw *parityWorld) (caseInput, 
 	if c.Mutates {
 		require.NotNil(t, rIn.Observe, "%s: mutating REST fixture requires durable observer", c.Name)
 		rIn.Observe(t, rw)
+	} else {
+		require.Empty(t, rRead())
+	}
+	require.Empty(t, validateParityExpected(c, rIn, cp), "%s: raw output expectations", c.Name)
+	if !cp.MCPError {
+		cp.MCPAliases = captureAliases(t, c, mIn, mw, []byte(cp.MCPText), mStarted, mEnded)
+		cp.RESTAliases = captureAliases(t, c, rIn, rw, cp.RESTBody, rStarted, rEnded)
 	}
 	return rIn, cp
 }

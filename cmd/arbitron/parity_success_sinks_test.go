@@ -237,6 +237,56 @@ func parityWorkflowSink(t *testing.T, tool string, in caseInput, w *parityWorld)
 	args := in.Args
 	s := func(key string) string { v, _ := args[key].(string); return v }
 	name := s("name")
+	var expectedDefinition *workflow.Workflow
+	var transferDefinition []byte
+	destination, destinationOwner, shared := name, localDefaultUser, false
+	switch tool {
+	case "workflow_create", "workflow_update":
+		expectedDefinition = new(workflow.Workflow)
+		require.NoError(t, json.Unmarshal([]byte(s("manifest")), expectedDefinition))
+		destination = expectedDefinition.Name
+	case "workflow_transfer_ownership":
+		var err error
+		transferDefinition, err = os.ReadFile(filepath.Join(w.ds.cfg.Workspace.Path, "users", localDefaultUser.String(), name, "workflow.json"))
+		require.NoError(t, err)
+	case "workflow_copy", "workflow_duplicate", "workflow_rename", "workflow_publish":
+		var err error
+		expectedDefinition, err = w.ds.workflowSvc.Load(w.admin, name)
+		require.NoError(t, err)
+		if tool == "workflow_publish" {
+			destination, shared = s("publishedName"), true
+		} else {
+			destination = s("newName")
+		}
+		expectedDefinition.Name = destination
+	case "workflow_group_upsert", "workflow_group_delete":
+		expectedDefinition = new(workflow.Workflow)
+		require.NoError(t, json.Unmarshal([]byte(parityManifests["fx-group"]), expectedDefinition))
+		if tool == "workflow_group_upsert" {
+			var up workflow.GroupUpsert
+			require.NoError(t, json.Unmarshal([]byte(s("group")), &up))
+			expectedDefinition.Nodes[0].Config.Group = &up.Config
+		} else {
+			expectedDefinition.Nodes = expectedDefinition.Nodes[1:]
+			expectedDefinition.Edges = []workflow.Edge{}
+		}
+	}
+	if expectedDefinition != nil {
+		reason := map[string]workflow.SaveReason{
+			"workflow_create": workflow.SaveReasonCreate, "workflow_update": workflow.SaveReasonUpdate,
+			"workflow_copy": workflow.SaveReasonCopy, "workflow_duplicate": workflow.SaveReasonDuplicate,
+			"workflow_rename": workflow.SaveReasonRename, "workflow_publish": workflow.SaveReasonPublish,
+			"workflow_group_upsert": workflow.SaveReasonUpdate, "workflow_group_delete": workflow.SaveReasonUpdate,
+		}[tool]
+		scope, owner := workflow.ScopeLabelPrivate, localDefaultUser
+		if shared {
+			scope, owner = workflow.ScopeLabelShared, uuid.Nil
+		}
+		expectedDefinition.Presentation = &workflow.Presentation{Reason: reason, Scope: scope, OwnerID: owner, Name: destination, Retained: workflow.RetainedLayout{Source: workflow.RetainedNone}}
+		if tool == "workflow_copy" || tool == "workflow_duplicate" || tool == "workflow_publish" {
+			expectedDefinition.ID = uuid.Nil
+		}
+	}
 	beforeAudit := int(0)
 	require.NoError(t, w.ds.db.QueryRow("SELECT COUNT(*) FROM audit_events").Scan(&beforeAudit))
 	return func(w *parityWorld) []string {
@@ -308,7 +358,7 @@ func parityWorkflowSink(t *testing.T, tool string, in caseInput, w *parityWorld)
 		case "workflow_transfer_ownership":
 			owner := uuid.MustParse(s("newOwner"))
 			data, err := os.ReadFile(filepath.Join(w.ds.cfg.Workspace.Path, "users", owner.String(), name, "workflow.json"))
-			expect(err == nil && len(data) > 0, "transferred definition missing at new owner")
+			expect(err == nil && bytes.Equal(data, transferDefinition), "transferred definition bytes differ at new owner")
 			_, err = w.ds.workflowSvc.LoadAs(w.admin, owner, name)
 			expect(err == nil, "new owner cannot load definition")
 			_, err = os.Stat(filepath.Join(w.ds.cfg.Workspace.Path, "users", localDefaultUser.String(), name))
@@ -328,6 +378,19 @@ func parityWorkflowSink(t *testing.T, tool string, in caseInput, w *parityWorld)
 			}
 		default:
 			return []string{"missing explicit workflow sink for " + tool}
+		}
+		if expectedDefinition != nil {
+			path := filepath.Join(w.ds.cfg.Workspace.Path, "users", destinationOwner.String(), destination, "workflow.json")
+			if shared {
+				path = filepath.Join(w.ds.cfg.Workspace.Path, "shared", destination, "workflow.json")
+			}
+			data, err := os.ReadFile(path)
+			expect(err == nil, "destination definition bytes missing")
+			if err == nil {
+				var got workflow.Workflow
+				require.NoError(t, json.Unmarshal(data, &got))
+				problems = append(problems, parityDefinitionProblems(path, *expectedDefinition, &got)...)
+			}
 		}
 		var afterAudit int
 		require.NoError(t, w.ds.db.QueryRow("SELECT COUNT(*) FROM audit_events").Scan(&afterAudit))
