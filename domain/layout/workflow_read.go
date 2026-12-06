@@ -1,8 +1,11 @@
 package layout
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -11,6 +14,13 @@ import (
 type WorkflowReadAccess interface {
 	Load(context.Context, string) (*workflow.Workflow, error)
 	LoadExact(context.Context, workflow.Scope, string) (*workflow.Workflow, error)
+}
+
+// WorkflowManifestReader supplies an authorized manifest snapshot. Persistent
+// sources implement this so canonical reads preserve exact numeric lexemes
+// without changing the workflow values used by execution.
+type WorkflowManifestReader interface {
+	ReadManifest(context.Context, string, *workflow.Scope) (*workflow.Workflow, []byte, error)
 }
 
 // WorkflowLayoutReader queries arrangement for the same authorized scope.
@@ -33,6 +43,24 @@ func NewWorkflowReadService(w WorkflowReadAccess, l WorkflowLayoutReader) *Workf
 // race; if the revision keeps changing, return a safe revision-keyed fallback.
 func (s *WorkflowReadService) Read(ctx context.Context, name string, scope *workflow.Scope) (*workflow.Workflow, View, error) {
 	load := func() (*workflow.Workflow, error) {
+		if source, ok := s.workflows.(WorkflowManifestReader); ok {
+			wf, data, err := source.ReadManifest(ctx, name, scope)
+			if err != nil {
+				return nil, err
+			}
+			if wf == nil {
+				return nil, workflow.ErrNotFound
+			}
+			var exact workflow.Workflow
+			dec := json.NewDecoder(bytes.NewReader(data))
+			dec.UseNumber()
+			if err := dec.Decode(&exact); err != nil {
+				return nil, fmt.Errorf("reading workflow manifest: %w", err)
+			}
+			// Load may allocate an in-memory ID for an id-less legacy manifest.
+			exact.ID = wf.ID
+			return &exact, nil
+		}
 		if scope != nil {
 			return s.workflows.LoadExact(ctx, *scope, name)
 		}

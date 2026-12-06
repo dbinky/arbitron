@@ -55,6 +55,10 @@ func (s *Service) exactScopeVisible(ctx context.Context, id identity.Identity, s
 // same-name private one is reachable. Like Load it is a pure query: an id-less
 // legacy definition gets an in-memory id, nothing is persisted.
 func (s *Service) LoadExact(ctx context.Context, scope Scope, name string) (*Workflow, error) {
+	return s.loadExact(ctx, scope, name, s.repo)
+}
+
+func (s *Service) loadExact(ctx context.Context, scope Scope, name string, repo Repository) (*Workflow, error) {
 	id, err := caller(ctx)
 	if err != nil {
 		return nil, err
@@ -62,7 +66,7 @@ func (s *Service) LoadExact(ctx context.Context, scope Scope, name string) (*Wor
 	if err := s.exactScopeVisible(ctx, id, scope, name); err != nil {
 		return nil, err
 	}
-	wf, err := s.repo.Load(ctx, scope, name)
+	wf, err := repo.Load(ctx, scope, name)
 	if err != nil {
 		return nil, err
 	}

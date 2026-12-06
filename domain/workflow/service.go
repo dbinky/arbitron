@@ -474,11 +474,15 @@ func (s *Service) auditingFilter(id identity.Identity) SharedVisibilityFilter {
 // (a SQLite write-contention hotspot). The DURABLE write is owned by the startup
 // BackfillRegistry, which registers and persists the id once.
 func (s *Service) Load(ctx context.Context, name string) (*Workflow, error) {
+	return s.load(ctx, name, s.repo)
+}
+
+func (s *Service) load(ctx context.Context, name string, repo Repository) (*Workflow, error) {
 	id, err := caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	wf, _, err := LoadVisibleFiltered(ctx, s.repo, id.UserID, name, s.auditingFilter(id))
+	wf, _, err := LoadVisibleFiltered(ctx, repo, id.UserID, name, s.auditingFilter(id))
 	if err != nil {
 		return nil, err
 	}
