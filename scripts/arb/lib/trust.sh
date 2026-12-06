@@ -131,11 +131,17 @@ sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, ob
 # arb_req_print <file>: a request, read once: arb_strict_print, and no number
 # that is not an integer literal (a request has none: 1e0 or 1.0 for a
 # generation is refused, never read as 1 by one reader and 1.0 by another).
-# Every reader of a request (route, the cycle, publication) classifies the
-# canonical text this prints, never the file again.
+# A replan holding such a number prints as {"action": "replan",
+# "generation": null}, from this same read, so its reader consumes it
+# invalid without opening the file again (another reader could see a
+# replacement). A string or key holding a control character (a newline the
+# shell would strip, so "retry\n" would act as retry) is refused: requests
+# carry none. Every reader of a request (route, the cycle, publication)
+# classifies the canonical text this prints, never the file again.
 arb_req_print() {
   python3 -I -c '
 import json, sys
+class Flt: pass
 def bad(x): raise ValueError(x)
 def pairs(ps):
     d = {}
@@ -143,8 +149,22 @@ def pairs(ps):
         if k in d: raise ValueError("duplicate key")
         d[k] = v
     return d
+def ctl(s): return any(ord(c) < 0x20 or ord(c) == 0x7f for c in s)
+def has_flt(v):
+    if isinstance(v, str) and ctl(v): raise ValueError("control character")
+    if isinstance(v, dict) and any(ctl(k) for k in v): raise ValueError("control character")
+    if isinstance(v, Flt): return True
+    if isinstance(v, dict): return any(has_flt(x) for x in v.values())
+    if isinstance(v, list): return any(has_flt(x) for x in v)
+    return False
 with open(sys.argv[1], "rb") as f: b = f.read()
-sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, parse_float=bad, object_pairs_hook=pairs)))
+v = json.loads(b.decode("utf-8"), parse_constant=bad, parse_float=lambda s: Flt(), object_pairs_hook=pairs)
+if has_flt(v):
+    if isinstance(v, dict) and v.get("action") == "replan":
+        v = {"action": "replan", "generation": None}
+    else:
+        raise ValueError("float")
+sys.stdout.write(json.dumps(v))
 ' "$1" 2>/dev/null
 }
 arb_strict_json() {
@@ -567,7 +587,8 @@ def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | prn)
   and (.sent | type == "boolean") and (.text | str)
   and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str))
-  and opt("unsettled"; . == null or IN("unresolved", "unconfirmed")));
+  and opt("unsettled"; . == null or IN("unresolved", "unconfirmed"))
+  and opt("answered"; . == null or type == "boolean"));
 def launch: . == null or (. as $p | type == "object" and (.slug | str) and (.token | tok) and (.spawner | uuid)
   and (.reserved | type == "boolean") and (.at | ts)
   and (.prev_attempt | int) and (.prev_hw | int)
@@ -581,6 +602,7 @@ def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
 def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
   and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
   and (.child == null or (.child | uuid)) and (.at | ts) and opt("pr"; . == null or prn)
+  and opt("pr_final"; type == "boolean")
   and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
 def leftover: type == "object" and (.generation | int) and (.slice | str) and opt("pr"; . == null or prn)
   and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);

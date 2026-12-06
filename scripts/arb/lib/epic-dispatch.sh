@@ -267,14 +267,10 @@ if [ "$MODE" = route ]; then
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
       # One read of the request: its classification, the drain decision and
       # the change all use this copy (the file may be replaced meanwhile).
-      # A replan with a number that is not an integer literal (1e0, 3.0) has
-      # no generation: invalid here, and never pending for the cycle or
-      # publication (trust.sh arb_req_print).
-      if ! _q="$(arb_req_print "$_f")"; then
-        _q="$(arb_strict_print "$_f")" || continue
-        printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
-        _q='{"action": "replan", "generation": null}'
-      fi
+      # A replan with a number that is not an integer literal (1e0, 3.0)
+      # prints with a null generation from that same read: invalid here, and
+      # never pending for the cycle or publication (trust.sh arb_req_print).
+      _q="$(arb_req_print "$_f")" || continue
       printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
       # Classified first, from this batch's value: a stale or invalid replan
       # is consumed at once, whatever the generation is doing. Only a valid

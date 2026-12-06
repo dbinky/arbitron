@@ -146,6 +146,10 @@ jq -se 'length == 1 and (.[0] | type == "object" and (.generation | type) == "nu
   fail "state.json is malformed"
 GEN="$(jq -r '.generation | tostring' "$TMP/state.json")" || fail "cannot read state.json"
 [ "$(jq -r '.approval // ""' "$TMP/state.json")" != "" ] || stop no_approval "generation $GEN has no approval yet"
+# The committed source is checked as route checks it (S9), before the copy:
+# a link (to a valid approval or not) is refused, never followed.
+[ -d "$ER/plans" ] && [ ! -L "$ER/plans" ] && [ -f "$ER/plans/g$GEN.json" ] && [ ! -L "$ER/plans/g$GEN.json" ] ||
+  fail "plans/g$GEN.json is missing or not a regular file"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "cannot read plans/g$GEN.json"
 # S9: the same approval check as route and the cycle (the branch is checked
 # below, as a stop).
@@ -174,6 +178,11 @@ if jq -e '(.plans // {}) | (.merging // {}) | .sent == true' "$TMP/state.json" >
     --argjson n "$(jq '.plans.merging.pr | if type == "number" then . else null end' "$TMP/state.json")" \
     '{published: true, action: "merge_sent", generation: $g, commit: $c, branch: $br, pr_number: $n}'
   exit 0
+fi
+# Abandoned by a resolve_merge: this generation is never published again;
+# only a replan moves on (the cycle stops plans_merge_abandoned too).
+if jq -e '(.plans // {}) | .status == "merge_abandoned"' "$TMP/state.json" >/dev/null 2>&1; then
+  stop plans_merge_abandoned "generation $GEN's plans merge was abandoned; a replan moves on"
 fi
 REPLAN_P=false
 if arb_replan_pending "$ER" "$GEN" "$TMP/state.json"; then REPLAN_P=true; fi

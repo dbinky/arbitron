@@ -135,6 +135,36 @@ stopped() { [ "$status" -eq 0 ] && [ "$(j .published)" = false ] && [ "$(j .stop
   calls gh | grep -q -- "pr create --repo $ORIGIN --base epic/x --head arb/ep-plans-g1"
 }
 
+@test "plans whose merge was abandoned are never published again: no push, no create" {
+  approved
+  f="$ARB_TRUSTED_ROOT/epics/ep/state.json"
+  jq '.plans = {number: 42, head: "'"$HEAD_SHA"'", status: "merge_abandoned"}' "$f" > "$T/s" && mv "$T/s" "$f"
+  publish
+  stopped plans_merge_abandoned
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create' || false
+}
+
+@test "S9: an approval that is a link to a valid approval is refused before anything is published" {
+  approved
+  d="$ARB_TRUSTED_ROOT/epics/ep/plans"
+  mv "$d/g1.json" "$T/g1-real.json"; ln -s "$T/g1-real.json" "$d/g1.json"
+  publish
+  [ "$status" -ne 0 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create' || false
+}
+
+@test "S9: a plans directory that is a link to valid approvals is refused before anything is published" {
+  approved
+  d="$ARB_TRUSTED_ROOT/epics/ep/plans"
+  mv "$d" "$T/plans-real"; ln -s "$T/plans-real" "$d"
+  publish
+  [ "$status" -ne 0 ]
+  [ -z "$(origin_ref arb/ep-plans-g1)" ]
+  ! calls gh | grep -q 'pr create' || false
+}
+
 @test "the remote is the trigger's repo_url; the work tree's remotes play no part" {
   approved
   git -C "$WORK" remote set-url origin "file://$T/elsewhere.git"
