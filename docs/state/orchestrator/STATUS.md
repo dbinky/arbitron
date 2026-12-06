@@ -1,6 +1,6 @@
 # ARB orchestrator status
 
-Updated 2026-12-05. Overwritten on every bookkeeping pass.
+Updated 2026-12-06. Overwritten on every bookkeeping pass.
 
 ## Epics
 
@@ -19,11 +19,11 @@ Updated 2026-12-05. Overwritten on every bookkeeping pass.
 | ARB profiles, each proven with `ARB-smoke` | Done: all six passed |
 | Baseline and gate-semaphore sizing | Done: baseline recorded; limit 2 (decision 0008) |
 | Workflows, in the design's order | ARB-fix, ARB-review, ARB-docfix and ARB-slice built and smoke-tested. ARB-epic: design note (#52); scripts merged (#55-#60, #62); dispatcher cycle merged (#66, owner's decision after 12 GPT rounds); 400-attempt cap merged (#73); owner-merge hold merged (#76). The workflow is built on prod (private, not yet smoke-tested). Its route and evidence script changes did not converge in review (16 and 14 GPT rounds); a holistic review (Fable 5.2, checked by Astra 6.2) produced a state model and a rework plan; DR-007 answered. The state model, invariants and exit table (in the design note) were approved by Astra 6.2 after 8 rounds, once automatic adoption of an orphaned launch was cut in favour of fences the orchestrator closes. Its code (fences, one request batch, generation-scoped requests, merge intent ids and `resolve_merge`, a shared state validator) is written and under mutation check, then review. ARB-sync (#71) and ARB-canary (#72) design notes merged as drafts (owner's decision), open findings carried to implementation; DR-005 answered. ARB-contract and ARB-workflow not started |
-| Server maintenance hold, `promote-prod.sh`, dev dry run | Hold mapped into three ARB-slice slices. The queue slice merged (#81, from its ARB-slice run). The engine slice's plan merged (#83, 8 Astra 6.2 rounds) and is running as an ARB-slice run; the write-fence slice is next. `promote-prod.sh` not started |
+| Server maintenance hold, `promote-prod.sh`, dev dry run | Hold mapped into three ARB-slice slices. The queue slice merged (#81) and the engine slice merged (#88), each from its ARB-slice run. The write-fence slice's plan is in review (Astra 6.2 round 2). `promote-prod.sh` not started |
 
 ## In flight
 
-One `ARB-*` run: ARB-slice for HOLD-S2-engine. See [inflight.md](inflight.md).
+No `ARB-*` runs. See [inflight.md](inflight.md).
 
 ## Blocked
 
@@ -38,6 +38,7 @@ One `ARB-*` run: ARB-slice for HOLD-S2-engine. See [inflight.md](inflight.md).
 - DR-005: answered 7 × A (records 0015-0021).
 - DR-008: answered 2026-12-05 (all recommendations); [records 0029–0032](../../decisions/). The hold's report and write-fence slices and the Vitest reproduce check follow.
 - DR-007: answered 2026-12-05 (all recommendations); [records 0022–0028](../../decisions/). The dispatcher rework starts with the design note's model and invariants.
+- Owner decisions in session, 2026-12-06: Vitest evidence comes from the run ([0033](../../decisions/0033-vitest-evidence-from-the-run.md)); evidence gates defend against a fallible doer ([0034](../../decisions/0034-evidence-gates-assume-a-fallible-doer.md)).
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
