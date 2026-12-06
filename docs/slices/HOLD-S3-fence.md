@@ -531,21 +531,21 @@ Candidates only; nothing here is decided or built by this slice.
 
 ## Task 1: A request carries its token's id
 
-- [ ] Add `TestIdentity_TokenIDDefaultsNil` in `domain/identity/identity_test.go`: `BuildIdentity` and `LocalAdminIdentity` return a nil `TokenID`; `WithIdentity` then `FromContext` round-trips a set one. See it fail to compile.
-- [ ] Add the `TokenID` field with its doc comment; run `go test ./domain/identity/`.
-- [ ] Add `TestAuthMiddleware_Local_Bearer` in `adapter/http/auth_middleware_token_id_test.go`, table-driven over the package's fake user and token repositories, with a probe handler that records the identity. See it fail.
-- [ ] Row: a valid token of the default user gives 200 and the token's id as `TokenID`; `UserID`, `Username`, `Role` and `Departments` equal those of a request with no header.
-- [ ] Rows, each 200 with the local admin and a nil `TokenID`: no header; `Basic x`; `Bearer` with nothing after it; `Bearer not-a-token`; a token-shaped value the repository does not know; a token created then deleted (revoked); a token whose `UserID` is another user; a repository that returns a plain error; a nil repository.
-- [ ] Row: with a real fake repository, a value that is not token-shaped (`Bearer not-a-token`) makes zero `GetByHash` calls; a token-shaped one, known or unknown, makes exactly one. No row calls `TouchLastUsed`.
-- [ ] Row, one middleware instance, four requests in order: bearer A gives A's id; no header gives nil (the cached local admin was not changed); A is deleted from the repository; bearer A gives nil. All four are 200 with the same `UserID` and `Role`.
-- [ ] Row: a browser navigation (`GET /`, `Accept: text/html`) with a revoked bearer is 200, not a redirect and not 401.
-- [ ] Row: the default user cannot be resolved: 500 as today, with zero token lookups, even with a valid bearer.
-- [ ] Rewrite the subtest `local mode ignores bearer` of `TestAuthMiddleware_Bearer_Security` in `adapter/http/auth_middleware_test.go` (line 711) as `local mode looks up a token-shaped bearer`: the same request (`Bearer arb_whatever_bogus`, a real fake repository) is 200 with role admin, a nil `TokenID` and exactly one `GetByHash` call, where it required zero.
-- [ ] Extend `TestAuthMiddleware_Local_IgnoresBearerToken` and `TestAuthMiddleware_Local_NeverReadsCookie` in the same file to assert a nil `TokenID`, and correct their comments and the `NewAuthMiddleware` doc comment (local mode now reads a bearer); their assertions otherwise pass unchanged.
-- [ ] Add `TestAuthMiddleware_Org_TokenID` in the new file: an org bearer request carries the token's id; a session-cookie request carries nil; a valid cookie sent with a valid bearer carries the cookie's user, a nil `TokenID` and zero `GetByHash` calls; an invalid org bearer is still 401. See it fail.
-- [ ] Add `TestAuthMiddleware_Edge_TokenID` in the new file, with `newEdgeMW` and the fake verifier of `auth_middleware_edge_test.go`: a valid edge header sent with `Authorization: Bearer` and a token-shaped value is 200 with the edge user and a nil `TokenID`.
-- [ ] Implement: keep the repository in local mode, the lookup in `resolve`, and `TokenID` in the org bearer branch. Make them and every `adapter/http` test pass.
-- [ ] Run `go test ./domain/identity/ ./adapter/http/` and `gofmt -l domain/identity adapter/http`.
+- [x] Add `TestIdentity_TokenIDDefaultsNil` in `domain/identity/identity_test.go`: `BuildIdentity` and `LocalAdminIdentity` return a nil `TokenID`; `WithIdentity` then `FromContext` round-trips a set one. See it fail to compile.
+- [x] Add the `TokenID` field with its doc comment; run `go test ./domain/identity/`.
+- [x] Add `TestAuthMiddleware_Local_Bearer` in `adapter/http/auth_middleware_token_id_test.go`, table-driven over the package's fake user and token repositories, with a probe handler that records the identity. See it fail.
+- [x] Row: a valid token of the default user gives 200 and the token's id as `TokenID`; `UserID`, `Username`, `Role` and `Departments` equal those of a request with no header.
+- [x] Rows, each 200 with the local admin and a nil `TokenID`: no header; `Basic x`; `Bearer` with nothing after it; `Bearer not-a-token`; a token-shaped value the repository does not know; a token created then deleted (revoked); a token whose `UserID` is another user; a repository that returns a plain error; a nil repository.
+- [x] Row: with a real fake repository, a value that is not token-shaped (`Bearer not-a-token`) makes zero `GetByHash` calls; a token-shaped one, known or unknown, makes exactly one. No row calls `TouchLastUsed`.
+- [x] Row, one middleware instance, four requests in order: bearer A gives A's id; no header gives nil (the cached local admin was not changed); A is deleted from the repository; bearer A gives nil. All four are 200 with the same `UserID` and `Role`.
+- [x] Row: a browser navigation (`GET /`, `Accept: text/html`) with a revoked bearer is 200, not a redirect and not 401.
+- [x] Row: the default user cannot be resolved: 500 as today, with zero token lookups, even with a valid bearer.
+- [x] Rewrite the subtest `local mode ignores bearer` of `TestAuthMiddleware_Bearer_Security` in `adapter/http/auth_middleware_test.go` (line 711) as `local mode looks up a token-shaped bearer`: the same request (`Bearer arb_whatever_bogus`, a real fake repository) is 200 with role admin, a nil `TokenID` and exactly one `GetByHash` call, where it required zero.
+- [x] Extend `TestAuthMiddleware_Local_IgnoresBearerToken` and `TestAuthMiddleware_Local_NeverReadsCookie` in the same file to assert a nil `TokenID`, and correct their comments and the `NewAuthMiddleware` doc comment (local mode now reads a bearer); their assertions otherwise pass unchanged.
+- [x] Add `TestAuthMiddleware_Org_TokenID` in the new file: an org bearer request carries the token's id; a session-cookie request carries nil; a valid cookie sent with a valid bearer carries the cookie's user, a nil `TokenID` and zero `GetByHash` calls; an invalid org bearer is still 401. See it fail.
+- [x] Add `TestAuthMiddleware_Edge_TokenID` in the new file, with `newEdgeMW` and the fake verifier of `auth_middleware_edge_test.go`: a valid edge header sent with `Authorization: Bearer` and a token-shaped value is 200 with the edge user and a nil `TokenID`.
+- [x] Implement: keep the repository in local mode, the lookup in `resolve`, and `TokenID` in the org bearer branch. Make them and every `adapter/http` test pass.
+- [x] Run `go test ./domain/identity/ ./adapter/http/` and `gofmt -l domain/identity adapter/http`.
 
 ## Task 2: The fence in the workflow service
 

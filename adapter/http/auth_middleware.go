@@ -13,6 +13,7 @@ import (
 
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/google/uuid"
 )
 
 // errNoCredential signals that the request carried no usable credential, so the
@@ -66,6 +67,11 @@ type localDeps struct {
 	once sync.Once
 	id   identity.Identity
 	err  error
+	// tokens is the personal API-token repository. Local mode reads a bearer
+	// only to stamp identity.TokenID (the maintenance write fence compares it
+	// with the id the flag file names); it never authenticates a different
+	// caller and never answers 401. Nil is legal and disables the lookup.
+	tokens identity.TokenRepository
 }
 
 // AuthMiddleware enforces authentication for every request surface. It is the
@@ -114,9 +120,11 @@ func (m *AuthMiddleware) assertModeWired() {
 	}
 }
 
-// NewAuthMiddleware builds the middleware. In local mode sessions/tokens may be
-// nil (the bearer branch is org-mode only). tokens powers the
-// "Authorization: Bearer arb_..." branch for browserless clients.
+// NewAuthMiddleware builds the middleware. In org mode sessions and tokens drive
+// authentication; in local mode sessions are unused and tokens (which may be
+// nil) is read only to stamp identity.TokenID, never to answer 401. tokens powers
+// the "Authorization: Bearer arb_..." branch for browserless clients in org mode
+// and names the writer in local mode.
 func NewAuthMiddleware(mode identity.Mode, cookieName string, sessions identity.SessionRepository, tokens identity.TokenRepository, users instance.UserRepository, groups identity.GroupConfig) *AuthMiddleware {
 	m := &AuthMiddleware{mode: mode, users: users, groups: groups}
 	switch mode {
@@ -128,7 +136,7 @@ func NewAuthMiddleware(mode identity.Mode, cookieName string, sessions identity.
 		}
 		m.org = od
 	case identity.ModeLocal:
-		m.local = &localDeps{}
+		m.local = &localDeps{tokens: tokens}
 	}
 	m.assertModeWired()
 	return m
@@ -238,7 +246,12 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 			// Server-state failure, NOT a missing-credential 401.
 			return identity.Identity{}, m.local.err
 		}
-		return m.local.id, nil
+		// The local admin is established first; a bearer can only add its token's
+		// id to a copy of it. A request with no usable bearer (or one that names
+		// another user's or a revoked token) gets the unchanged local admin.
+		id := m.local.id
+		id.TokenID = m.localTokenID(r, id.UserID)
+		return id, nil
 	}
 
 	// org mode. Credentials are evaluated in order: a present-and-valid session
@@ -272,7 +285,11 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 					if m.org.toucher != nil {
 						m.org.toucher.touch(tok.ID)
 					}
-					return m.enrich(r.Context(), user), nil
+					id := m.enrich(r.Context(), user)
+					// The token that authenticated this request, for the maintenance
+					// write fence. A session cookie leaves it nil.
+					id.TokenID = tok.ID
+					return id, nil
 				}
 			}
 		}
@@ -281,6 +298,41 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 	}
 
 	return identity.Identity{}, errNoCredential
+}
+
+// localTokenID returns the id of the API token that authenticated this
+// local-mode request, or uuid.Nil when the request carried no usable one. It
+// never fails the request and never changes the caller: local mode always
+// answers as the local admin. A value that is not token-shaped never reaches
+// the repository, and a token-shaped one costs exactly one lookup whether or
+// not it is known. Local mode records no last use.
+func (m *AuthMiddleware) localTokenID(r *http.Request, localAdmin uuid.UUID) uuid.UUID {
+	if m.local.tokens == nil {
+		return uuid.Nil
+	}
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return uuid.Nil
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	// Same cheap pre-filter as the org branch: only arb_<prefix>_<secret> shapes
+	// are ours, so an arbitrary header never hits the store.
+	if _, ok := identity.ParsePrefix(raw); !ok {
+		return uuid.Nil
+	}
+	tok, err := m.local.tokens.GetByHash(r.Context(), identity.HashToken(raw))
+	if err != nil {
+		// An unknown or revoked token is ErrNotFound and ordinary; anything else
+		// is a store fault worth one warning. Never log the header value.
+		if !errors.Is(err, identity.ErrNotFound) {
+			slog.Warn("auth: could not look up a local-mode bearer token", "error", err)
+		}
+		return uuid.Nil
+	}
+	if tok == nil || tok.UserID != localAdmin {
+		return uuid.Nil
+	}
+	return tok.ID
 }
 
 // reject writes 401 for API/MCP/WS callers and redirects browser navigations to

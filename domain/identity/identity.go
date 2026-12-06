@@ -43,6 +43,13 @@ type Identity struct {
 	// not persisted). Empty in local mode. A lead may intervene on any instance in
 	// these departments and publish their workflows to public.
 	LedDepartments []string
+	// TokenID is the id of the API token that authenticated this request, or
+	// uuid.Nil when the request was not authenticated by a token (a session
+	// cookie, edge SSO, the local admin, the stdio transport). Only the HTTP
+	// auth middleware sets it; BuildIdentity and LocalAdminIdentity leave it
+	// nil. It grants nothing by itself: no predicate reads it. The maintenance
+	// write fence compares it with the token id the flag file names.
+	TokenID uuid.UUID
 }
 
 // IsAdmin reports whether the identity has the admin role.

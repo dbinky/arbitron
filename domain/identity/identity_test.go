@@ -79,3 +79,29 @@ func TestWithIdentity_Override(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, idA, got, "parent context must be unaffected by child override")
 }
+
+// TestIdentity_TokenIDDefaultsNil pins the contract that the shared identity
+// builders leave TokenID nil: only the HTTP auth middleware sets it, from the
+// API token that authenticated the request. It also proves the field survives
+// the context round-trip.
+func TestIdentity_TokenIDDefaultsNil(t *testing.T) {
+	uid := uuid.New()
+	groups := identity.GroupConfig{DefaultGroup: "default"}
+
+	built := identity.BuildIdentity(identity.UserIdentityInput{
+		UserID:   uid,
+		Username: "alice",
+		Role:     identity.RoleAdmin,
+	}, groups)
+	assert.Equal(t, uuid.Nil, built.TokenID, "BuildIdentity must leave TokenID nil")
+
+	local := identity.LocalAdminIdentity(uid, groups)
+	assert.Equal(t, uuid.Nil, local.TokenID, "LocalAdminIdentity must leave TokenID nil")
+
+	tokenID := uuid.New()
+	built.TokenID = tokenID
+	ctx := identity.WithIdentity(context.Background(), built)
+	got, ok := identity.FromContext(ctx)
+	require.True(t, ok)
+	assert.Equal(t, tokenID, got.TokenID, "WithIdentity/FromContext must round-trip TokenID")
+}

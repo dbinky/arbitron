@@ -455,14 +455,16 @@ func TestAuthMiddleware_Local_NeverReadsCookie(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	require.True(t, probe.called)
 	assert.Equal(t, identity.RoleAdmin, probe.id.Role, "local mode ignores cookies entirely")
+	assert.Equal(t, uuid.Nil, probe.id.TokenID, "a cookie never names a token")
 }
 
-// Local mode ignores a bearer token and authenticates as the local admin
-// regardless. The early return in resolve() means the bearer branch is never
-// reached, preventing an accidental auth bypass or token downgrade.
+// Local mode still authenticates as the local admin whatever bearer is sent. A
+// token-shaped value is looked up only to stamp identity.TokenID; an unknown one
+// leaves it nil, so the request is not upgraded, downgraded or rejected.
 func TestAuthMiddleware_Local_IgnoresBearerToken(t *testing.T) {
 	users := newFakeUserRepo()
-	mw := NewAuthMiddleware(identity.ModeLocal, "arbitron_session", nil, nil, users, identity.GroupConfig{DefaultGroup: "default"})
+	tokens := newFakeTokenRepo()
+	mw := NewAuthMiddleware(identity.ModeLocal, "arbitron_session", nil, tokens, users, identity.GroupConfig{DefaultGroup: "default"})
 	probe := &identityProbe{}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/instances", nil)
@@ -474,6 +476,7 @@ func TestAuthMiddleware_Local_IgnoresBearerToken(t *testing.T) {
 	require.True(t, probe.called)
 	assert.Equal(t, identity.RoleAdmin, probe.id.Role,
 		"local mode must inject the local admin regardless of any bearer token")
+	assert.Equal(t, uuid.Nil, probe.id.TokenID, "an unknown token names nothing")
 }
 
 // Stop is a no-op when the middleware was constructed in local or edge mode
@@ -687,8 +690,9 @@ func TestAuthMiddleware_Bearer_Boundary(t *testing.T) {
 }
 
 // Isolation/security: a revoked token (removed from the repo) → 401 immediately;
-// in local mode a bogus bearer header is ignored (default admin, no repo call);
-// REST/MCP/WS all behave identically under bearer.
+// in local mode a token-shaped bearer header costs one lookup and still yields
+// the default admin (with no TokenID for an unknown token); REST/MCP/WS all
+// behave identically under bearer.
 func TestAuthMiddleware_Bearer_Security(t *testing.T) {
 	t.Run("revoked token -> 401", func(t *testing.T) {
 		users := newFakeUserRepo()
@@ -708,7 +712,7 @@ func TestAuthMiddleware_Bearer_Security(t *testing.T) {
 		assert.False(t, probe.called)
 	})
 
-	t.Run("local mode ignores bearer", func(t *testing.T) {
+	t.Run("local mode looks up a token-shaped bearer", func(t *testing.T) {
 		users := newFakeUserRepo()
 		tokens := newFakeTokenRepo()
 		mw := NewAuthMiddleware(identity.ModeLocal, "arbitron_session", nil, tokens, users, identity.GroupConfig{DefaultGroup: "default"})
@@ -721,7 +725,8 @@ func TestAuthMiddleware_Bearer_Security(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, identity.RoleAdmin, probe.id.Role)
-		assert.Equal(t, 0, tokens.getByHashN, "local mode never consults the token repo")
+		assert.Equal(t, uuid.Nil, probe.id.TokenID, "an unknown token names nothing")
+		assert.Equal(t, 1, tokens.getByHashN, "a token-shaped value costs exactly one lookup in local mode")
 	})
 
 	t.Run("REST/MCP/WS identical under bearer", func(t *testing.T) {
