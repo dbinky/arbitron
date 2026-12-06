@@ -51,13 +51,18 @@ var ErrGroupNotFound = errors.New("parallel group not found")
 // non-group codes, which the group write gate does not block on.
 var ErrGroupUpsertInvalid = errors.New("invalid parallel group upsert")
 
-// UpsertGroup creates or revises one parallel_group node. It loads the
-// caller-visible workflow, rewrites the node and ALL its outgoing edges in one
+// UpsertGroup creates or revises one parallel_group node. Admission runs
+// before it loads the caller-visible workflow, so a fenced caller gets
+// ErrWriteFenced without a read, a publication lookup or an admin.override
+// audit record. Then it rewrites the node and ALL its outgoing edges in one
 // in-memory replacement (task edges in author order, then success, then
-// failure), and persists through Update — so authorization (private first,
-// admin shared-in-place) and group validation apply, and a rejected upsert
-// persists nothing.
+// failure), and persists through the lease-only helper around update — so
+// authorization (private first, admin shared-in-place) and group validation
+// apply, the fence is read once, and a rejected upsert persists nothing.
 func (s *Service) UpsertGroup(ctx context.Context, workflowName string, up GroupUpsert) (*GroupView, error) {
+	if err := s.admitWrite(ctx); err != nil {
+		return nil, err
+	}
 	loaded, err := s.Load(ctx, workflowName)
 	if err != nil {
 		return nil, err
@@ -70,7 +75,12 @@ func (s *Service) UpsertGroup(ctx context.Context, workflowName string, up Group
 	if err := applyGroupUpsert(wf, up); err != nil {
 		return nil, err
 	}
-	findings, err := s.updateWithGroupFindings(ctx, workflowName, wf)
+	var findings []ValidationError
+	err = s.withMutationLease(ctx, func(ctx context.Context) error {
+		var err error
+		findings, err = s.update(ctx, workflowName, wf)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +130,16 @@ func (s *Service) ListGroups(ctx context.Context, workflowName string) ([]GroupV
 }
 
 // DeleteGroup removes the group node and every edge incident to it, then
-// persists through Update. When the remaining workflow still contains groups
-// and any of them is now invalid (e.g. it lost a continuation), the write is
-// rejected with *GroupValidationError and nothing is persisted.
+// persists through the lease-only helper around update. Admission runs before
+// the load, so a fenced caller gets ErrWriteFenced without a read, a
+// publication lookup or an admin.override audit record. When the remaining
+// workflow still contains groups and any of them is now invalid (e.g. it lost
+// a continuation), the write is rejected with *GroupValidationError and
+// nothing is persisted.
 func (s *Service) DeleteGroup(ctx context.Context, workflowName, nodeID string) (*GroupDeleteResult, error) {
+	if err := s.admitWrite(ctx); err != nil {
+		return nil, err
+	}
 	loaded, err := s.Load(ctx, workflowName)
 	if err != nil {
 		return nil, err
@@ -155,7 +171,10 @@ func (s *Service) DeleteGroup(ctx context.Context, workflowName, nodeID string) 
 	}
 	wf.Edges = edges
 
-	if err := s.Update(ctx, workflowName, wf); err != nil {
+	if err := s.withMutationLease(ctx, func(ctx context.Context) error {
+		_, err := s.update(ctx, workflowName, wf)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return &GroupDeleteResult{NodeID: nodeID, RetainedNodes: retained}, nil

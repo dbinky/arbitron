@@ -568,15 +568,15 @@ Candidates only; nothing here is decided or built by this slice.
 
 ## Task 3: Group operations are admitted before they load
 
-- [ ] Add `TestService_WriteFence_Groups` in `domain/workflow/write_fence_group_test.go`, with Task 2's fake fence and gate, a repository that counts loads, a publisher lookup that counts `PublicationOf` calls and a recording audit service. See it fail.
-- [ ] Case, refused (held for A; callers with no token and with token B), for `UpsertGroup` and `DeleteGroup` on an existing workflow with a group: `ErrWriteFenced`, zero repository loads and writes, zero `PublicationOf` calls, zero audit records, zero leases, one fence read.
-- [ ] Case, refused whatever the target: a missing workflow, a missing group, and an upsert whose arguments are invalid (an empty node id; an unknown continuation target) each return `ErrWriteFenced`, not `ErrNotFound`, `ErrGroupNotFound` or `ErrGroupUpsertInvalid`.
-- [ ] Case, no override audit: a shared workflow published to a department the admin caller is not in (so `Load` would record `admin.override`); a refused `UpsertGroup` and `DeleteGroup` leave the audit recorder empty. With no fence set the same calls do record it (this proves the fixture bites).
-- [ ] Case, the token: the caller with token A gets `ErrNotFound` for a missing workflow, `ErrGroupNotFound` for a missing group, `ErrGroupUpsertInvalid` for invalid arguments, and for a valid upsert and delete the same view and stored workflow as with no fence set, with exactly one fence read and one lease each.
-- [ ] Case, no identity while held: both return `identity.ErrUnauthenticated` with zero fence reads, loads and leases.
-- [ ] Case, read once: a valid upsert admitted on token A whose repository update blocks (channel) completes after the fake turns to a nil writer.
-- [ ] In `group_ops.go` call `admitWrite` first in `UpsertGroup` and `DeleteGroup` and persist through the lease-only helper; make it, the existing group tests (unchanged) and every `domain/workflow` test pass.
-- [ ] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
+- [x] Add `TestService_WriteFence_Groups` in `domain/workflow/write_fence_group_test.go`, with Task 2's fake fence and gate, a repository that counts loads, a publisher lookup that counts `PublicationOf` calls and a recording audit service. See it fail.
+- [x] Case, refused (held for A; callers with no token and with token B), for `UpsertGroup` and `DeleteGroup` on an existing workflow with a group: `ErrWriteFenced`, zero repository loads and writes, zero `PublicationOf` calls, zero audit records, zero leases, one fence read.
+- [x] Case, refused whatever the target: a missing workflow, a missing group, and an upsert whose arguments are invalid (an empty node id; an unknown continuation target) each return `ErrWriteFenced`, not `ErrNotFound`, `ErrGroupNotFound` or `ErrGroupUpsertInvalid`.
+- [x] Case, no override audit: a shared workflow published to a department the admin caller is not in (so `Load` would record `admin.override`); a refused `UpsertGroup` and `DeleteGroup` leave the audit recorder empty. With no fence set the same calls do record it (this proves the fixture bites).
+- [x] Case, the token: the caller with token A gets `ErrNotFound` for a missing workflow, `ErrGroupNotFound` for a missing group, `ErrGroupUpsertInvalid` for invalid arguments, and for a valid upsert and delete the same view and stored workflow as with no fence set, with exactly one fence read and one lease each.
+- [x] Case, no identity while held: both return `identity.ErrUnauthenticated` with zero fence reads, loads and leases.
+- [x] Case, read once: a valid upsert admitted on token A whose repository update blocks (channel) completes after the fake turns to a nil writer.
+- [x] In `group_ops.go` call `admitWrite` first in `UpsertGroup` and `DeleteGroup` and persist through the lease-only helper; make it, the existing group tests (unchanged) and every `domain/workflow` test pass.
+- [x] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
 
 ## Task 4: A held backfill registers without rewriting
 
