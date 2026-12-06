@@ -324,3 +324,804 @@ failing_git() {
   [ "$status" -eq 3 ]
   [[ "$stderr" == *"cannot inspect"* ]]
 }
+
+# --- Vitest roots (decision 0032): a dashboard test file as the root test
+
+VROOT='{"root_tests":[{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}],"scope_paths":["dashboard/src/","adapter/dashboard/dist/"]}'
+VSRC="import { it, expect } from 'vitest'
+it('reaches the 101st task', () => { expect(1).toBe(2) })"
+
+# vev [jq-filter]: a summary for HEAD: the dashboard gate failed with tsc
+# passing and the root file failing; the Go gates skipped.
+vev() {
+  local h; h="$(head_sha)"
+  mkdir -p "$T/trusted/evidence/run-0001/$h"
+  jq -n --arg h "$h" --arg b "$BASE" '
+    {verdict:"fail", partial:true, base_sha:$b, head_sha:$h, run_id:"run-0001", runner:"container",
+     gates:{build:{status:"skipped"}, "go-tests":{status:"skipped"}, dashboard:{status:"fail"}},
+     new_failures:[],
+     dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
+                      files:{"dashboard/src/routes/Queue.test.tsx":"fail"},
+                      cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
+    jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys) | .dashboard_tests.flags //= {}
+                       | if .dashboard_tests | has("inputs") then . else .dashboard_tests.inputs = [] end
+                       | if .dashboard_tests | has("reach") then . else .dashboard_tests.reach = {} end
+                       | if .dashboard_tests | has("base") then . else .dashboard_tests.base = ((.dashboard_tests.files // {}) | map_values({})) end' > "$T/trusted/evidence/run-0001/$h/summary.json"
+}
+
+# vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
+# file and its red case passed.
+vgreen() {
+  vev '.verdict = "pass" | .gates.dashboard.status = "pass" | .dashboard_tests.vitest = "pass"
+       | .dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "pass"
+       | .dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["reaches the 101st task"] = "passed"'
+  [ -z "${1:-}" ] || { local f="$T/trusted/evidence/run-0001/$(head_sha)/summary.json"; jq "$1" "$f" > "$f.n" && mv "$f.n" "$f"; }
+}
+
+vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
+
+@test "vitest red: a dashboard test-only commit whose root file fails, tsc passing" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+  [ "$(j '.root_tests | join(",")')" = "dashboard/src/routes/Queue.test.tsx" ]
+  [ "$(j '.reasons | length')" = 0 ]
+  [ -f "$T/trusted/evidence/run-0001/repro/$(head_sha).json" ]
+}
+
+@test "vitest red: the Go gates are not required for a Vitest-only plan" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev 'del(.gates.build) | del(.gates["go-tests"])'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+}
+
+@test "vitest not red: the root file passes" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: a file that errors without a failed assertion is not a reproduction" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files["dashboard/src/routes/Queue.test.tsx"] = "error"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: the root file is absent from the results" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/src/routes/Other.test.tsx":"fail"}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_failing* ]]
+}
+
+@test "vitest not red: tsc failing (a test that does not type-check reproduces nothing)" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.tsc = "fail"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *tsc_not_passing* ]]
+}
+
+@test "vitest not red: vitest passing" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.vitest = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *dashboard_not_failing* ]]
+}
+
+@test "vitest not red: a dashboard source change is not a test change" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 1'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.non_test_files | join(",")')" = "dashboard/src/routes/Queue.tsx" ]
+}
+
+@test "vitest not red: the test setup file is not a test file" {
+  vplan
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *non_test_change* ]]
+}
+
+@test "vitest not red: a *.test.ts outside dashboard/ is not a test file" {
+  vplan
+  commit_file "$WORK" scripts/x.test.ts 'export {}'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *non_test_change* ]]
+}
+
+@test "vitest not red: the root file does not exist at HEAD" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Other.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(" ")')" == *root_test_not_defined* ]]
+}
+
+@test "vitest red refused: the dashboard gate did not run" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.gates.dashboard.status = "skipped"'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: no dashboard test results in the evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev 'del(.dashboard_tests)'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: a Go root still needs build and go-tests" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}],"scope_paths":["dashboard/src/","pkg/"]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "mixed red: both a Go root and a Vitest root must fail" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"TestBug"},{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}],"scope_paths":["dashboard/src/","pkg/"]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = ["example.com/m/pkg/a TestBug"]'
+  red
+  [ "$(j .verdict)" = red ]
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = []'
+  red
+  [ "$(j .verdict)" = not_red ]
+  vev '.gates.build.status = "pass" | .gates["go-tests"].status = "fail" | .new_failures = ["example.com/m/pkg/a TestBug"] | .dashboard_tests.files = {}'
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "vitest kept: a dashboard test file changed after red is not kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/graph/G.test.ts 'export {}'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = "dashboard/src/graph/G.test.ts" ]
+}
+
+@test "vitest kept: a dashboard source fix alone is kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest: a *.test.ts root outside dashboard/ is a Go root (refused without the Go gates)" {
+  vplan '{"root_tests":[{"dir":"pkg/a","name":"a.test.ts"}]}'
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  vev
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red refused: dashboard test results of the wrong shape" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files = ["dashboard/src/routes/Queue.test.tsx"]'
+  red
+  [ "$status" -eq 3 ]
+  vev '.dashboard_tests.tsc = true'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest not red: an untouched root file that fails, beside an unrelated test change" {
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/graph/G.test.ts 'export {}'
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_changed ]
+}
+
+@test "vitest kept: a test setup, config, mock or package change after red is not kept" {
+  for f in dashboard/src/test-setup.ts dashboard/vitest.config.ts dashboard/src/api/__mocks__/client.ts dashboard/package.json; do
+    git -C "$WORK" checkout -q -B arb/fix-x "$BASE"
+    vplan
+    commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+    vev
+    red
+    [ "$(j .verdict)" = red ]
+    RED="$(head_sha)"
+    commit_file "$WORK" "$f" 'export {}'
+    vgreen
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ]
+    [ "$(j '.touched | join(",")')" = "$f" ]
+  done
+}
+
+@test "go-only red: a dashboard test file is not a test file without a Vitest root" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  ev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = non_test_change ]
+}
+
+@test "go-only kept: a dashboard test change after red is a code change, kept" {
+  red_commit
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest: a root under dashboard/ but outside src is not a Vitest root" {
+  vplan '{"root_tests":[{"dir":"dashboard/tests","name":"Q.test.ts"}]}'
+  commit_file "$WORK" dashboard/tests/Q.test.ts "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/tests/Q.test.ts": "fail"}'
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "vitest red: records the failing cases of each root file" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["smoke"] = "passed"'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(j '.failed_cases | tojson')" = '{"dashboard/src/routes/Queue.test.tsx":["reaches the 101st task"]}' ]
+}
+
+@test "vitest not red: a root file with no failed case name" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases = {}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_failing ]
+}
+
+@test "vitest not red: a case name reported twice is ambiguous" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["dup"] = "duplicate"'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_case_ambiguous ]
+}
+
+@test "vitest not red: a mode-only change of an existing root file" {
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  chmod +x "$WORK/dashboard/src/routes/Queue.test.tsx"
+  git -C "$WORK" commit -qam mode
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "vitest not red: a root file with a same-stem sibling" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.ts "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_defined ]
+}
+
+@test "vitest red: a fixture beside the root test may change with it" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.ts 'export const w = 1'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+vred() {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+}
+
+@test "vitest kept: a fixture changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.ts 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueWorld.fixtures.ts ]
+}
+
+@test "vitest kept: a red case that did not pass at HEAD is not kept" {
+  vred
+  vgreen '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["reaches the 101st task"] = "skipped"'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = red_case_not_passing ]
+  [ "$(j '.cases_not_passing | join(",")')" = "dashboard/src/routes/Queue.test.tsx > reaches the 101st task" ]
+}
+
+@test "vitest kept: a red case missing at HEAD (no longer collected) is not kept" {
+  vred
+  vgreen '.dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"] = {"smoke": "passed"}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = red_case_not_passing ]
+}
+
+@test "vitest kept: no gate evidence for HEAD is not kept" {
+  vred
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = no_gate_evidence ]
+}
+
+@test "vitest: a root in a hidden directory, or a hidden root file, is not a Vitest root" {
+  for p in "dashboard/src/.cases Q.test.ts" "dashboard/src/a/.b Q.test.ts" "dashboard/src .Q.test.ts"; do
+    set -- $p
+    vplan "{\"root_tests\":[{\"dir\":\"$1\",\"name\":\"$2\"}]}"
+    commit_file "$WORK" "$1/$2" "$VSRC"
+    vev ".dashboard_tests.files = {\"$1/$2\": \"fail\"}"
+    red
+    [ "$status" -eq 3 ] || { echo "$p" >&3; false; }
+  done
+}
+
+@test "vitest kept: dashboard/src/__snapshots__/Q.test.ts.snap changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/__snapshots__/Q.test.ts.snap 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/__snapshots__/Q.test.ts.snap ]
+}
+
+@test "vitest kept: dashboard/src/fixtures/w.ts changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/fixtures/w.ts 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/fixtures/w.ts ]
+}
+
+@test "vitest kept: dashboard/src/routes/queueWorld.fixtures.js changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueWorld.fixtures.js 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueWorld.fixtures.js ]
+}
+
+@test "vitest kept: dashboard/src/routes/queueFixtures.mjs changed after red is not kept (frozen with the tests)" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/queueFixtures.mjs 'export const w = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/queueFixtures.mjs ]
+}
+
+@test "vitest not red: a root tsc did not check (typed lacks it)" {
+
+  vplan '{"root_tests":[{"dir":"dashboard/src/bower_components","name":"Q.test.ts"}]}'
+  commit_file "$WORK" dashboard/src/bower_components/Q.test.ts "$VSRC"
+  vev '.dashboard_tests.files = {"dashboard/src/bower_components/Q.test.ts": "fail"} | .dashboard_tests.typed = []
+       | .dashboard_tests.cases = {"dashboard/src/bower_components/Q.test.ts": {"[\"q\",\"bug\"]": "failed"}}'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_not_type_checked ]
+}
+
+@test "vitest: an ordinary file under a .test. directory is not a test file" {
+  ( . "$LIB/trust.sh"; ! arb_is_dash_test_file dashboard/src/network.test.compat/client.ts &&
+    arb_is_dash_test_file dashboard/src/network.test.compat/client.test.ts )
+}
+
+@test "vitest kept: an expected output file (toMatchFileSnapshot) changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/expected/queue.txt 'rows: 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/expected/queue.txt ]
+}
+
+@test "vitest kept: a production source or style change after red is kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/QueueView.module.css '.a { color: red }'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest kept: an HTML expectation, or a data file outside dashboard/, changed after red is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/expected/queue.html '<ul><li>101</li></ul>'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/expected/queue.html ]
+}
+
+@test "vitest kept: a repository file outside dashboard/ that is not Go source changed after red is not kept" {
+  vred
+  commit_file "$WORK" testdata/queue-expected.txt 'rows: 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = testdata/queue-expected.txt ]
+}
+
+@test "vitest kept: the test setup changed after red is not kept, though it is a .ts file under src" {
+  vred
+  commit_file "$WORK" dashboard/src/test-setup.ts 'export {}'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+}
+
+@test "vitest not red: a root that suppresses type checking" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "// @ts-nocheck
+$VSRC"
+  vev '.dashboard_tests.flags = {"dashboard/src/routes/Queue.test.tsx": ["suppresses"]}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = root_suppresses_type_checking ]
+}
+
+@test "vitest red: a failed base-tree lookup is an error, never an absent file" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  real="$(command -v git)"; mkdir -p "$T/gitwrap"
+  cat > "$T/gitwrap/git" <<S
+#!/bin/sh
+case "\$*" in *"ls-tree $BASE -- dashboard/src/routes/Queue.test.tsx"*) exit 128 ;; esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/gitwrap/git"
+  PATH="$T/gitwrap:$PATH" red
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot read dashboard/src/routes/Queue.test.tsx in the base"* ]] || [[ "${stderr:-}" == *"in the base"* ]]
+}
+
+@test "vitest kept: a dashboard script outside src changed after red is not kept (a test can import any file)" {
+  vred
+  commit_file "$WORK" dashboard/tools/expected.js 'export const rows = 101'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/tools/expected.js ]
+}
+
+@test "vitest not red: an expected failure or a file snapshot anywhere in the dashboard; a failed scan" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for f in expected_fail file_snapshot unreadable; do
+    vev ".dashboard_tests.flags = {\"dashboard/src/helper.ts\": [\"$f\"]}"
+    red
+    [ "$(j .verdict)" = not_red ] || { echo "$f" >&3; false; }
+  done
+  [ "$(j '.reasons | join(",")')" = dashboard_scan_incomplete ]
+  # Another file's suppression does not touch the root.
+  vev '.dashboard_tests.flags = {"dashboard/src/graph/x.test.tsx": ["suppresses"]}'
+  red
+  [ "$(j .verdict)" = red ]
+}
+
+@test "vitest red refuses gate evidence without scan flags" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.flags = "none"'
+  red
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"the dashboard gate must have run with test results"* ]]
+}
+
+@test "vitest kept: an expected failure at HEAD, or evidence without flags, is not kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const fixed = 1'
+  vgreen '.dashboard_tests.flags = {"dashboard/src/helper.ts": ["expected_fail"]}'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = expected_fail_in_dashboard ]
+  vgreen '.dashboard_tests.flags = "none"'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_gate_evidence ]
+}
+
+@test "vitest kept: the rebuilt bundle may change with the fix only when HEAD's embedded-dist gate passed" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const fixed = 1'
+  commit_file "$WORK" adapter/dashboard/dist/assets/index.js 'bundle'
+  vgreen '.gates["embedded-dist"] = {status: "pass"}'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  for st in fail skipped; do
+    vgreen ".gates[\"embedded-dist\"] = {status: \"$st\"}"
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ]
+    [ "$(j '.touched | join(",")')" = adapter/dashboard/dist/assets/index.js ]
+  done
+}
+
+@test "vitest not red: a cleanup hook, a glob or an fs read in the root or a test file it changed; a reserved name anywhere" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for row in "cleanup_hooks:cleanup_hook_in_reproduction" "glob:dynamic_inputs_in_reproduction" "fs:dynamic_inputs_in_reproduction"; do
+    vev ".dashboard_tests.flags = {\"dashboard/src/routes/Queue.test.tsx\": [\"${row%%:*}\"]}"
+    red
+    [ "$(j '.reasons | join(",")')" = "${row#*:}" ] || { echo "$row: $output" >&3; false; }
+  done
+  commit_file "$WORK" dashboard/src/routes/fixtures/rows.ts 'export const rows = []'
+  vev '.dashboard_tests.flags = {"dashboard/src/routes/fixtures/rows.ts": ["fs"]}'
+  red
+  [ "$(j '.reasons | join(",")')" = dynamic_inputs_in_reproduction ]
+  # In an unrelated, unchanged file: not this reproduction's business.
+  vev '.dashboard_tests.flags = {"dashboard/src/graph/Other.test.tsx": ["fs", "glob", "cleanup_hooks"]}'
+  red
+  [ "$(j .verdict)" = red ]
+  vev '.dashboard_tests.flags = {"dashboard/src/graph/Other.test.tsx": ["reserved"]}'
+  red
+  [ "$(j '.reasons | join(",")')" = reserved_name_in_dashboard ]
+}
+
+@test "vitest kept: the red commit itself, rerun green (a flake), is not a fix" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+  # A rebuilt bundle alone is no fix either.
+  commit_file "$WORK" adapter/dashboard/dist/assets/index.js 'bundle'
+  vgreen '.gates["embedded-dist"] = {status: "pass"}'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+}
+
+@test "vitest kept: a file added after red that shadows a frozen directory index is touched" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/fixtures/index.ts 'export const rows = [1]'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/routes/fixtures.ts 'export const rows = [2]'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/fixtures.ts ]
+}
+
+@test "vitest kept: a same-stem sibling added after red is touched and no fix" {
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 1'
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.ts 'export const q = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j '.touched | join(",")')" = dashboard/src/routes/Queue.ts ]
+  [ "$(j '.reasons | join(",")')" = "test_changed,no_fix_change" ]
+}
+
+@test "vitest kept: a new unrelated source file with the fix is kept" {
+  vred
+  commit_file "$WORK" dashboard/src/routes/QueueHelpers.ts 'export const h = 1'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest kept: a mode-only change to a production file is no fix; a content change is" {
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 1'
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  chmod +x "$WORK/dashboard/src/routes/Queue.tsx"
+  git -C "$WORK" add -A; git -C "$WORK" commit -q -m mode
+  vgreen
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "vitest kept: a test input changed since red (what only tests load) is touched; unknown inputs are no evidence" {
+  vred
+  vgreen '.dashboard_tests.inputs = ["dashboard/src/routes/expected/queue.css"]'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  commit_file "$WORK" dashboard/src/routes/expected/queue.css '.q{}'
+  vgreen '.dashboard_tests.inputs = ["dashboard/src/routes/expected/queue.css"]'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = test_input_changed ]
+  [[ "$(j '.touched | join(",")')" == *dashboard/src/routes/expected/queue.css* ]]
+  vgreen '.dashboard_tests.inputs = null'
+  kept "$(with_red)"
+  [[ "$(j '.reasons | join(",")')" == *test_inputs_unknown* ]]
+}
+
+@test "vitest kept: a fix outside the approved scope_paths is no fix; a reserved name is refused" {
+  vplan '{"root_tests":[{"dir":"dashboard/src/routes","name":"Queue.test.tsx"}],"scope_paths":["dashboard/src/routes/Queue.tsx"]}'
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev
+  red
+  [ "$(j .verdict)" = red ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/graph/Other.ts 'export const o = 1 // tidy'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = no_fix_change ]
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 3'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  vgreen '.dashboard_tests.flags = {"dashboard/src/graph/Other.test.tsx": ["reserved"]}'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = reserved_name_in_dashboard ]
+}
+
+@test "vitest not red: a dynamic input or cleanup hook in an unchanged helper the root reaches; unknown reach is no evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for fl in fs glob cleanup_hooks; do
+    vev ".dashboard_tests.flags = {\"dashboard/src/test-utils/load.ts\": [\"$fl\"]}
+         | .dashboard_tests.reach = {\"dashboard/src/routes/Queue.test.tsx\": [\"dashboard/src/routes/Queue.test.tsx\", \"dashboard/src/test-utils/load.ts\"]}"
+    red
+    [ "$(j .verdict)" = not_red ] || { echo "$fl: $output" >&3; false; }
+  done
+  # Not reached: not this reproduction's business.
+  vev '.dashboard_tests.flags = {"dashboard/src/test-utils/load.ts": ["fs"]}
+       | .dashboard_tests.reach = {"dashboard/src/routes/Queue.test.tsx": ["dashboard/src/routes/Queue.test.tsx"]}'
+  red
+  [ "$(j .verdict)" = red ]
+  vev '.dashboard_tests.reach = null'
+  red
+  [ "$(j '.reasons | join(",")')" = test_inputs_unknown ]
+}
+
+@test "vitest not red: a case that already failed at base is no reproduction; an unknown base run is no evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"reaches the 101st task": "failed"}}'
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = no_new_failure ]
+  # A new failing case beside the old one reproduces, and only it is recorded.
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"reaches the 101st task": "failed", "new": "passed"}}
+       | .dashboard_tests.cases["dashboard/src/routes/Queue.test.tsx"]["new"] = "failed"'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(printf '%s' "$output" | jq -c '.failed_cases["dashboard/src/routes/Queue.test.tsx"]')" = '["new"]' ]
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": null}'
+  red
+  [ "$(j '.reasons | join(",")')" = base_run_unknown ]
+  vev '.dashboard_tests.base = {}'
+  red
+  [ "$(j '.reasons | join(",")')" = base_run_unknown ]
+}
+
+@test "vitest kept: an input of the red run is frozen though the head run no longer loads it" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.inputs = ["dashboard/src/routes/queueText.ts"]'
+  red
+  [ "$(j .verdict)" = red ]
+  [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/routes/queueText.ts"]' ]
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  commit_file "$WORK" dashboard/src/routes/queueText.ts 'export const t = 2'
+  # (a .ts file a test loads ?raw: a fix source by name, frozen as an input)
+  vgreen '.dashboard_tests.inputs = []'
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = test_input_changed ]
+  [[ "$(j '.touched | join(",")')" == *dashboard/src/routes/queueText.ts* ]]
+}
+
+@test "kept: a failed blob lookup is an error, never a content change" {
+  vred
+  real="$(command -v git)"; mkdir -p "$T/gitwrap"
+  cat > "$T/gitwrap/git" <<S
+#!/bin/sh
+case "\$*" in *"ls-tree $RED -- dashboard/src/routes/Queue.tsx"*) exit 128 ;; esac
+exec "$real" "\$@"
+S
+  chmod +x "$T/gitwrap/git"
+  vgreen
+  PATH="$T/gitwrap:$PATH" kept "$(with_red)"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot read dashboard/src/routes/Queue.tsx in $RED"* ]]
+}
+
+@test "kept: a large change set goes through files, not arguments" {
+  red_commit
+  for i in $(seq 1 3000); do mkdir -p "$WORK/pkg/big/d$i"; printf 'package d // %s\n' "$(head -c 200 /dev/zero | tr '\0' x)" > "$WORK/pkg/big/d$i/f_with_a_rather_long_name_$i.go"; done
+  git -C "$WORK" add -A; git -C "$WORK" commit -qm big
+  kept "$(with_red)"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "red: a large test change goes through files, not arguments" {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  for i in $(seq 1 3000); do mkdir -p "$WORK/pkg/big/d$i"; printf 'package d\n' > "$WORK/pkg/big/d$i/f_with_a_rather_long_name_${i}_test.go"; done
+  git -C "$WORK" add -A; git -C "$WORK" commit -qm big
+  ev
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+}

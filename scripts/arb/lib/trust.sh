@@ -339,3 +339,90 @@ arb_shared_gate() {
   esac
   return 0
 }
+
+# arb_is_go_test_file <path>: a Go test file for the reproduce-first rule:
+# *_test.go or a path in a testdata/ directory.
+arb_is_go_test_file() {
+  case "$1" in *_test.go|testdata/*|*/testdata/*) return 0 ;; esac
+  return 1
+}
+
+# arb_is_dash_test_file <path>: a dashboard test file (decision 0032): a
+# dashboard/src/ file named *.test.* or *.spec.*, or a test fixture there
+# (*.fixtures.*, *Fixtures.*, any extension, since an extensionless import
+# resolves .js before .ts; a fixtures/ or __snapshots__/ directory at any
+# depth, src/ itself included). The test setup, mocks and config are not test files (see
+# arb_is_vitest_env_file).
+arb_is_dash_test_file() {
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
+  case "$1" in
+    dashboard/src/fixtures/*|dashboard/src/__snapshots__/*) return 0 ;;
+    dashboard/src/*/fixtures/*|dashboard/src/*/__snapshots__/*) return 0 ;;
+  esac
+  # The name patterns apply to the file's own name, never a directory's.
+  case "${1##*/}" in *.test.*|*.spec.*|*.fixtures.*|*Fixtures.*) return 0 ;; esac
+  return 1
+}
+
+# arb_is_fix_source <path>: a production source file a fix may change after
+# red when the plan has a Vitest root: a Go file that is not a test, or a
+# dashboard/src source or style file (.ts .tsx .js .jsx .mjs .cjs .css
+# .scss) that is not a dashboard test file. Anything else (data, text,
+# markup, images, expected outputs anywhere in the repository, which a test
+# can read as its expectation) is frozen with the tests.
+arb_is_fix_source() {
+  case "$1" in *_test.go) return 1 ;; *.go) return 0 ;; esac
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
+  arb_is_dash_test_file "$1" && return 1
+  case "${1##*/}" in *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.css|*.scss) return 0 ;; esac
+  return 1
+}
+
+# arb_is_dash_production <path>: a dashboard production script module: under
+# dashboard/src, no hidden component, a script extension, and neither a
+# dashboard test file (tests, fixtures, snapshots) nor a test environment
+# file (setup files, mocks). A plan's entry_module must be one; the gates
+# treat what only such modules import as test inputs.
+arb_is_dash_production() {
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
+  case "/$1/" in */./*|*/../*|*//*|*/.[!/]*) return 1 ;; esac
+  case "${1##*/}" in *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts) ;; *) return 1 ;; esac
+  arb_is_dash_test_file "$1" && return 1
+  arb_is_vitest_env_file "$1" && return 1
+  return 0
+}
+
+# arb_vitest_root_sibling <dir/name>: the same-stem file with the other
+# extension (Q.test.ts <-> Q.test.tsx). When both exist, TypeScript checks
+# only one of them, so a root with a sibling is refused.
+arb_vitest_root_sibling() {
+  case "$1" in *.tsx) printf '%s\n' "${1%x}" ;; *.ts) printf '%sx\n' "$1" ;; esac
+}
+
+# arb_is_test_file <path>: either kind.
+arb_is_test_file() { arb_is_go_test_file "$1" || arb_is_dash_test_file "$1"; }
+
+# arb_is_vitest_env_file <path>: a file that shapes how a dashboard test
+# runs without being one: the Vite and Vitest config, the test setup, mocks
+# and fixtures, and the dashboard's package manifest and lock. A fix must
+# not change these after red (kept), or the frozen reproducer could pass
+# with the bug intact.
+arb_is_vitest_env_file() {
+  case "$1" in
+    dashboard/vitest.config.*|dashboard/vite.config.*|dashboard/vitest.setup.*) return 0 ;;
+    dashboard/src/test-setup.*|dashboard/src/setupTests.*) return 0 ;;
+    dashboard/*/__mocks__/*|dashboard/__mocks__/*|dashboard/*/__fixtures__/*) return 0 ;;
+    dashboard/package.json|dashboard/package-lock.json) return 0 ;;
+  esac
+  return 1
+}
+
+# arb_is_vitest_root <dir> <name>: a plan root test that is a Vitest file: a
+# dir under dashboard/src (the TypeScript program tsc checks), no part of it
+# hidden (tsc skips a dot directory Vitest still collects), and a file name
+# *.test.ts or *.test.tsx that is not hidden either.
+arb_is_vitest_root() {
+  case "$1" in dashboard/src|dashboard/src/*) ;; *) return 1 ;; esac
+  case "$1/" in */.*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9_][A-Za-z0-9_.-]*\.test\.tsx?$'
+}

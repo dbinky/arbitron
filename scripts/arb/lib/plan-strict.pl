@@ -40,6 +40,9 @@
 #   scope_paths  1 to 32 entries of [A-Za-z0-9._/-]{1,200}, each a normalised
 #                relative path (no leading "/"; no empty, "." or ".."
 #                component; a trailing "/" is allowed)
+#   entry_module optional: the dashboard module that declares the entry
+#                point, dashboard/src/<path>.ts or .tsx, a normalised relative
+#                path of [A-Za-z0-9._/-], at most 200 characters
 #   produces     names as entry_point, at most 64
 #   consumes     names as entry_point, at most 64 (the epic bounds the total)
 #   contract     bare true or false (unquoted); absent is "absent"
@@ -130,7 +133,7 @@ my $fmbytes = 0;
 $fmbytes += length(Encode::encode('UTF-8', $lines[$_])) + 1 for 0 .. $close;
 bad("the front matter is over 16 KiB") if $fmbytes > 16384;
 
-my %KEYS = map { $_ => 1 } qw(slice title depends_on root_test entry_point scope_paths produces consumes contract);
+my %KEYS = map { $_ => 1 } qw(slice title depends_on root_test entry_point entry_module scope_paths produces consumes contract);
 my %raw;      # key => scalar string or array ref
 my %bare;     # key => 1 when its scalar was unquoted
 my $block;    # key whose block list is being read
@@ -231,6 +234,12 @@ for my $s (@$scope) {
 
 my $entry = scalar_of('entry_point');
 bad("entry_point is not a name") if defined $entry && $entry !~ $NAME;
+my $emod = scalar_of('entry_module');
+if (defined $emod) {
+  bad("entry_module is not a dashboard/src .ts or .tsx path")
+    unless length($emod) <= 200 && $emod =~ m{\Adashboard/src/[A-Za-z0-9._/-]+\.tsx?\z}
+      && !grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{/}, $emod, -1;
+}
 
 my $produces = list_of('produces', 64, $NAME, 'a name');
 my $consumes = list_of('consumes', 64, $NAME, 'a name');
@@ -306,6 +315,6 @@ bad("more than 32 GAP: or DECISION: lines") if $halts > 32;
 
 print $J->encode({
   ok => JSON::PP::true, slice => $slice, depends_on => $deps, scope_paths => $scope,
-  entry_point => $entry, produces => $produces, consumes => $consumes, contract => $contract,
+  entry_point => $entry, entry_module => $emod, produces => $produces, consumes => $consumes, contract => $contract,
 }), "\n";
 exit 0;

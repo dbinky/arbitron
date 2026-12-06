@@ -45,7 +45,9 @@
 #   title: Dispatch a node               optional
 #   depends_on: [S01-registry]           slices that must merge first
 #   root_test: adapter/runner:TestDispatch_Root   <package dir>:<TestName>,
-#                                        one or a list (rule 1)
+#                                        or a dashboard test file
+#                                        <dir under dashboard/src>:<File>.test.ts(x)
+#                                        (decision 0032); one or a list (rule 1)
 #   entry_point: Dispatcher              the real entry point it drives
 #   scope_paths: [adapter/runner/, cmd/arbitron/]   fixed scope; path prefixes
 #   produces: [Dispatcher, NewDispatcher]           names this slice defines
@@ -275,13 +277,19 @@ if [ ! -s "$TMP/roots" ]; then
 fi
 sed -n 's/^S	//p' "$TMP/tasks.tsv" > "$TMP/steps"
 while IFS= read -r rt; do
-  if ! printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
+  if ! { printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
+         { printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:[A-Za-z0-9_.-]+$' &&
+           arb_is_vitest_root "${rt%%:*}" "${rt#*:}"; }; } ||
      printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
-    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root): $rt"
+    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root), or a dashboard test file <dir under dashboard/src>:<File>.test.ts(x): $rt"
     continue
   fi
   printf '%s\t%s\n' "${rt%%:*}" "${rt#*:}" >> "$TMP/roots.ok"
-  if [ -s "$TMP/scope" ] && ! in_scope "${rt%%:*}"; then
+  # A Go root's package directory, or a Vitest root's file itself (a scope
+  # may name the exact file).
+  _rs="${rt%%:*}"
+  if arb_is_vitest_root "${rt%%:*}" "${rt#*:}" 2>/dev/null && file_in_scope "${rt%%:*}/${rt#*:}"; then _rs=""; fi
+  if [ -s "$TMP/scope" ] && [ -n "$_rs" ] && ! in_scope "$_rs"; then
     viol 1 "root_test package is outside scope_paths: $rt"
   fi
   if ! awk -v n="$rt" '
@@ -425,6 +433,29 @@ else
   fi
 fi
 
+# Rule 1 (continued): entry_module, optional, is one dashboard/src .ts or
+# .tsx path (the module that declares the entry point; wiring binds to it).
+_emt="$(jq -r '.entry_module // "" | if type == "array" then "@list" else . end' "$TMP/fm.json")"
+if [ -n "$_emt" ]; then
+  if [ "$_emt" = "@list" ] || [ "${#_emt}" -gt 200 ] ||
+     ! printf '%s\n' "$_emt" | grep -qxE 'dashboard/src/[A-Za-z0-9._/-]+\.tsx?' ||
+     printf '%s\n' "$_emt" | tr '/' '\n' | grep -qxE '|\.|\.\.'; then
+    viol 1 "entry_module is not one dashboard/src .ts or .tsx path: $_emt"
+  elif ! arb_is_dash_production "$_emt"; then
+    viol 1 "entry_module must be a production module (not a test, fixture, snapshot, setup file, mock or hidden path): $_emt"
+  fi
+fi
+# A Vitest root's wiring probes the entry declaration in entry_module
+# (decision 0033), so a plan with one names it.
+if [ -s "$TMP/roots.ok" ] && [ -z "$_emt" ]; then
+  while IFS="$(printf '\t')" read -r _rd _rn; do
+    if arb_is_vitest_root "$_rd" "$_rn"; then
+      viol 1 "a Vitest root needs entry_module: the dashboard/src module that declares $(jq -r '.entry_point // "the entry point"' "$TMP/fm.json")"
+      break
+    fi
+  done < "$TMP/roots.ok"
+fi
+
 # Rule 4: real steps.
 [ "$TASKS" -gt 0 ] || viol 4 "no tasks: a slice plan needs '## Task' sections with '- [ ]' steps"
 jq -Rn '
@@ -455,6 +486,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     depends_on: l("depends_on"),
     root_tests: ($roots | split("\n") | map(select(. != "") | split("\t") | {dir: .[0], name: .[1]})),
     entry_point: (if $entry == "" then null else $entry end),
+    entry_module: ($fm[0].entry_module // null | if type == "string" then . else null end),
     plan_file: $plan,
     plan_hash: $ph,
     plan_sha256: $psha,
