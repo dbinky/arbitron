@@ -152,70 +152,70 @@ it does today).
 
 ## Task 1: Retry refuses while held
 
-- [ ] Add `TestRetry_MaintenanceHold` in `domain/engine/retry_hold_test.go`, with a fake hold that answers a script of reads. See it fail.
-- [ ] Case: held from the start, with non-empty variable edits: `errors.Is(err, ErrMaintenanceHold)`; row, variables and dismissals unchanged; the executor never runs.
-- [ ] Case: the hold raised while authorization's lookup is blocked (channel), then the lookup released: the same result.
-- [ ] Case: while held, an unauthorized caller, a hidden instance and a non-failed instance get their existing errors.
-- [ ] Case: clear, or no hold set: the retry proceeds as today.
-- [ ] Add `ErrMaintenanceHold`, `SetMaintenanceHold` and the locked section with its helper; make it and every `domain/engine` test pass.
-- [ ] Run `go test ./domain/engine/` and `gofmt -l domain/engine`.
+- [x] Add `TestRetry_MaintenanceHold` in `domain/engine/retry_hold_test.go`, with a fake hold that answers a script of reads. See it fail.
+- [x] Case: held from the start, with non-empty variable edits: `errors.Is(err, ErrMaintenanceHold)`; row, variables and dismissals unchanged; the executor never runs.
+- [x] Case: the hold raised while authorization's lookup is blocked (channel), then the lookup released: the same result.
+- [x] Case: while held, an unauthorized caller, a hidden instance and a non-failed instance get their existing errors.
+- [x] Case: clear, or no hold set: the retry proceeds as today.
+- [x] Add `ErrMaintenanceHold`, `SetMaintenanceHold` and the locked section with its helper; make it and every `domain/engine` test pass.
+- [x] Run `go test ./domain/engine/` and `gofmt -l domain/engine`.
 
 ## Task 2: An interactive send refuses while held
 
-- [ ] Add `TestHandleMessage_MaintenanceHold` in `domain/engine/conversation_hold_test.go`, with a counting fake streaming provider. See it fail.
-- [ ] Case: an authorized send to a waiting session while held returns `ErrMaintenanceHold`; nothing persisted, no state change, no provider call.
-- [ ] Case: while held, a hidden caller and a viewing peer get their existing errors.
-- [ ] Case: a turn admitted while clear and blocked in the provider is in `ActiveTurns()` until the provider returns, also after the hold is raised.
-- [ ] Case: an `ActiveTurns()` snapshot racing a send paused at its clear read (channel) either sees the turn or the send is refused.
-- [ ] Case: clear, the send behaves as today; the existing `EndSession` concurrency tests still pass.
-- [ ] Give the concrete handler the hold, the check under the turn lock, and `ActiveTurns`; make it pass.
-- [ ] Run `go test ./domain/engine/ -run 'HandleMessage|Conversation|EndSession|Abandon'`.
+- [x] Add `TestHandleMessage_MaintenanceHold` in `domain/engine/conversation_hold_test.go`, with a counting fake streaming provider. See it fail.
+- [x] Case: an authorized send to a waiting session while held returns `ErrMaintenanceHold`; nothing persisted, no state change, no provider call.
+- [x] Case: while held, a hidden caller and a viewing peer get their existing errors.
+- [x] Case: a turn admitted while clear and blocked in the provider is in `ActiveTurns()` until the provider returns, also after the hold is raised.
+- [x] Case: an `ActiveTurns()` snapshot racing a send paused at its clear read (channel) either sees the turn or the send is refused.
+- [x] Case: clear, the send behaves as today; the existing `EndSession` concurrency tests still pass.
+- [x] Give the concrete handler the hold, the check under the turn lock, and `ActiveTurns`; make it pass.
+- [x] Run `go test ./domain/engine/ -run 'HandleMessage|Conversation|EndSession|Abandon'`.
 
 ## Task 3: The walker report and the queue barrier
 
-- [ ] Add `TestWalkers` in `domain/engine/walkers_test.go`, with a fake executor that blocks on a channel. See it fail.
-- [ ] Case: a walker inside a script node is listed with instance id, node id, node type and a non-zero `Since`; after the run ends it is not.
-- [ ] Case: `Pause` and `Cancel` of a walker blocked inside a spawn node leave it listed until the node returns; a parked walker is not listed.
-- [ ] Case: two registrations under one instance id (the first blocked in a spawn node, the second run to completion): the first stays listed until it returns.
-- [ ] Case: a node that panics while `SetFailed` is blocked on a channel: the walker stays listed until the terminal write finishes.
-- [ ] Case: a retry admitted on a clear read whose write is blocked (channel); the hold raised; `Walkers()` waits for the section and then lists the walker; only then is the executor released.
-- [ ] Add `TestAdmissionBarrier` in `domain/queue/admission_barrier_test.go`: a starter delayed (channel) after the final clear read makes `AdmissionBarrier` wait until it returns.
-- [ ] Track registrations by identity with their current node, move deregistration last, implement `Walkers` and `AdmissionBarrier`; make both pass with `-race`.
-- [ ] Run `go test -race ./domain/engine/ ./domain/queue/`.
+- [x] Add `TestWalkers` in `domain/engine/walkers_test.go`, with a fake executor that blocks on a channel. See it fail.
+- [x] Case: a walker inside a script node is listed with instance id, node id, node type and a non-zero `Since`; after the run ends it is not.
+- [x] Case: `Pause` and `Cancel` of a walker blocked inside a spawn node leave it listed until the node returns; a parked walker is not listed.
+- [x] Case: two registrations under one instance id (the first blocked in a spawn node, the second run to completion): the first stays listed until it returns.
+- [x] Case: a node that panics while `SetFailed` is blocked on a channel: the walker stays listed until the terminal write finishes.
+- [x] Case: a retry admitted on a clear read whose write is blocked (channel); the hold raised; `Walkers()` waits for the section and then lists the walker; only then is the executor released.
+- [x] Add `TestAdmissionBarrier` in `domain/queue/admission_barrier_test.go`: a starter delayed (channel) after the final clear read makes `AdmissionBarrier` wait until it returns.
+- [x] Track registrations by identity with their current node, move deregistration last, implement `Walkers` and `AdmissionBarrier`; make both pass with `-race`.
+- [x] Run `go test -race ./domain/engine/ ./domain/queue/`.
 
 ## Task 4: The activity clock
 
-- [ ] Declare `ActivityClock` in `domain/engine`. Add `TestInstanceRepo_LatestInstanceUpdate` in `adapter/sqlite/instance_activity_test.go`. See it fail.
-- [ ] Case: an empty table gives the zero time.
-- [ ] Case: two rows with seeded, distinct `updated_at`: the later one; seeding the other later changes the result.
-- [ ] Implement `LatestInstanceUpdate` in `adapter/sqlite/instance_activity.go`; make it pass.
-- [ ] Add `TestInstanceRepo_StampsAtWrite` in `adapter/sqlite/instance_repo_stamp_test.go`, one subtest each for `SetWaiting` (with and without a deadline), `SetWebhookFields` and `SetWebhookReceived`.
-- [ ] In each subtest: hold the single connection (an open transaction) until the setter is seen waiting and a second boundary has passed; record the time just before releasing; the persisted `updated_at` is not earlier than that time truncated to the second.
-- [ ] See it fail, then stamp at execution in `instance_repo.go`; run `go test ./adapter/sqlite -run 'LatestInstanceUpdate|StampsAtWrite'`; make it pass.
-- [ ] Run `go test ./adapter/sqlite/ -run LatestInstanceUpdate`.
+- [x] Declare `ActivityClock` in `domain/engine`. Add `TestInstanceRepo_LatestInstanceUpdate` in `adapter/sqlite/instance_activity_test.go`. See it fail.
+- [x] Case: an empty table gives the zero time.
+- [x] Case: two rows with seeded, distinct `updated_at`: the later one; seeding the other later changes the result.
+- [x] Implement `LatestInstanceUpdate` in `adapter/sqlite/instance_activity.go`; make it pass.
+- [x] Add `TestInstanceRepo_StampsAtWrite` in `adapter/sqlite/instance_repo_stamp_test.go`, one subtest each for `SetWaiting` (with and without a deadline), `SetWebhookFields` and `SetWebhookReceived`.
+- [x] In each subtest: hold the single connection (an open transaction) until the setter is seen waiting and a second boundary has passed; record the time just before releasing; the persisted `updated_at` is not earlier than that time truncated to the second.
+- [x] See it fail, then stamp at execution in `instance_repo.go`; run `go test ./adapter/sqlite -run 'LatestInstanceUpdate|StampsAtWrite'`; make it pass.
+- [x] Run `go test ./adapter/sqlite/ -run LatestInstanceUpdate`.
 
 ## Task 5: The report and its endpoints
 
-- [ ] Add `TestHoldReporter` in `domain/engine/hold_report_test.go`, table-driven. See it fail.
-- [ ] Rows: no identity (`ErrUnauthenticated`) and a non-admin identity (`ErrForbidden`), each with every collaborator a fake that fails the test if called; nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
-- [ ] Rows: the order of calls is hold, barrier (only when held), now, walkers, turns, clock; a fake clock advanced 11 s between the walker sample and the clock read still gives `quiet: false` for a recent update; concurrent reports are race-free under `-race`.
-- [ ] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403 (from `requireAdmin`); a reporter returning `identity.ErrUnauthenticated` 401 and `identity.ErrForbidden` 403 (mapped with `errors.Is`, so the service check holds even if the route check is removed); any other report error 500.
-- [ ] Add tests that a retry refused for the hold answers 503 `MAINTENANCE_HOLD`, and that an `interactive.send` over the real WebSocket handler gets the `interactive.error` frame with that code, keeping `sourceInstanceId` on a subtree stream.
-- [ ] Implement the reporter, `GetHold`, the route, the `RouterDeps` field and both refusals; make them pass.
-- [ ] Run `go test -race ./domain/engine/ -run HoldReporter` and `go test ./adapter/http/`.
+- [x] Add `TestHoldReporter` in `domain/engine/hold_report_test.go`, table-driven. See it fail.
+- [x] Rows: no identity (`ErrUnauthenticated`) and a non-admin identity (`ErrForbidden`), each with every collaborator a fake that fails the test if called; nil hold; held; a walker; a turn; stored update 10.0 s and 10.9 s before now (not quiet) and 11 s (quiet); a future update; an empty table first seen 9 s, then 10 s ago; an empty table that gains a row; a clock error.
+- [x] Rows: the order of calls is hold, barrier (only when held), now, walkers, turns, clock; a fake clock advanced 11 s between the walker sample and the clock read still gives `quiet: false` for a recent update; concurrent reports are race-free under `-race`.
+- [x] Add `TestSystemHandler_GetHold` in `adapter/http/system_hold_test.go`: admin 200 with the exact keys and `[]` lists; non-admin 403 (from `requireAdmin`); a reporter returning `identity.ErrUnauthenticated` 401 and `identity.ErrForbidden` 403 (mapped with `errors.Is`, so the service check holds even if the route check is removed); any other report error 500.
+- [x] Add tests that a retry refused for the hold answers 503 `MAINTENANCE_HOLD`, and that an `interactive.send` over the real WebSocket handler gets the `interactive.error` frame with that code, keeping `sourceInstanceId` on a subtree stream.
+- [x] Implement the reporter, `GetHold`, the route, the `RouterDeps` field and both refusals; make them pass.
+- [x] Run `go test -race ./domain/engine/ -run HoldReporter` and `go test ./adapter/http/`.
 
 ## Task 6: Wiring, through the real stack
 
-- [ ] Add the root test `cmd/arbitron:TestMaintenanceHold_EngineRefusesAndReports_Root` in `cmd/arbitron/maintenance_hold_engine_test.go`. See it fail.
-- [ ] Setup: call `initDomain` in the test body with a temporary config (database, workspace, `queue.holdflagpath`), register `ds.Close` at once, call `ds.Start`, and build the router with `ds.routerDeps(nil, nil, nil, nil)` and `NewRouterFromDeps` as `layout_http_e2e_test.go` does. A cleanup always releases every blocked script and turn.
-- [ ] Case retry: flag absent, the report says `configured: true, held: false`; run `fail.sh` (`exit 1`) to `failed`; create the flag; the report says `held: true`; the retry answers 503 `MAINTENANCE_HOLD` and the row stays `failed`; remove the flag; the report says `held: false` and the retry is accepted.
-- [ ] Case walker: flag absent, start `wait.sh` (prints `{}` once a release file exists); the report lists its instance with the script node's id and type `script`, `quiet: false`; release it; poll with a deadline until the row is `completed` and no walker is listed.
-- [ ] Case activity: set every instance's `updated_at` to a known time 20 s ago (direct SQL in the test); the report's `last_instance_update` equals it and `quiet` is true while no walker or turn exists.
-- [ ] Case turn: build a second stack with `initDomainWithModelDependencies`, blocking the follow-up stream through `ModelDependencies.ProviderTransport`; drive an interactive node to a waiting session and wait until its walker is gone; set `updated_at` 20 s back; send a follow-up; raise the flag; the report shows no walkers, exactly that instance in `turns`, and `quiet: false`; a second send is refused with `ErrMaintenanceHold`; release the turn and poll until `turns` is empty.
-- [ ] Case unset: with no path configured, the report says `held: false, configured: false`.
-- [ ] Case settled: with the flag raised, no walker or turn, and `updated_at` set 20 s back, the report says `held: true`, empty `walkers` and `turns`, the seeded `last_instance_update` and `quiet: true`.
-- [ ] Factor the reporter construction `initDomain` uses into one function in `cmd/arbitron`.
-- [ ] Add `TestHoldReporterWiring` in `cmd/arbitron/maintenance_hold_reporter_test.go`: that function with a real `queue.Manager` whose starter is held on a channel after S1's final clear read; raise the hold; a report stays pending while the starter is held.
-- [ ] Same test: release the starter, which registers a walker kept alive on a channel; the report completes and lists that instance; a no-op barrier fails the pending assertion (assert it).
-- [ ] Wire the hold into the engine and the conversation handler, the barrier and the reporter into `domainStack.httpDeps`; make the root test and every `cmd/arbitron` test pass.
-- [ ] Run `go test ./cmd/arbitron/` and `gofmt -l cmd/arbitron domain adapter`.
+- [x] Add the root test `cmd/arbitron:TestMaintenanceHold_EngineRefusesAndReports_Root` in `cmd/arbitron/maintenance_hold_engine_test.go`. See it fail.
+- [x] Setup: call `initDomain` in the test body with a temporary config (database, workspace, `queue.holdflagpath`), register `ds.Close` at once, call `ds.Start`, and build the router with `ds.routerDeps(nil, nil, nil, nil)` and `NewRouterFromDeps` as `layout_http_e2e_test.go` does. A cleanup always releases every blocked script and turn.
+- [x] Case retry: flag absent, the report says `configured: true, held: false`; run `fail.sh` (`exit 1`) to `failed`; create the flag; the report says `held: true`; the retry answers 503 `MAINTENANCE_HOLD` and the row stays `failed`; remove the flag; the report says `held: false` and the retry is accepted.
+- [x] Case walker: flag absent, start `wait.sh` (prints `{}` once a release file exists); the report lists its instance with the script node's id and type `script`, `quiet: false`; release it; poll with a deadline until the row is `completed` and no walker is listed.
+- [x] Case activity: set every instance's `updated_at` to a known time 20 s ago (direct SQL in the test); the report's `last_instance_update` equals it and `quiet` is true while no walker or turn exists.
+- [x] Case turn: build a second stack with `initDomainWithModelDependencies`, blocking the follow-up stream through `ModelDependencies.ProviderTransport`; drive an interactive node to a waiting session and wait until its walker is gone; set `updated_at` 20 s back; send a follow-up; raise the flag; the report shows no walkers, exactly that instance in `turns`, and `quiet: false`; a second send is refused with `ErrMaintenanceHold`; release the turn and poll until `turns` is empty.
+- [x] Case unset: with no path configured, the report says `held: false, configured: false`.
+- [x] Case settled: with the flag raised, no walker or turn, and `updated_at` set 20 s back, the report says `held: true`, empty `walkers` and `turns`, the seeded `last_instance_update` and `quiet: true`.
+- [x] Factor the reporter construction `initDomain` uses into one function in `cmd/arbitron`.
+- [x] Add `TestHoldReporterWiring` in `cmd/arbitron/maintenance_hold_reporter_test.go`: that function with a real `queue.Manager` whose starter is held on a channel after S1's final clear read; raise the hold; a report stays pending while the starter is held.
+- [x] Same test: release the starter, which registers a walker kept alive on a channel; the report completes and lists that instance; a no-op barrier fails the pending assertion (assert it).
+- [x] Wire the hold into the engine and the conversation handler, the barrier and the reporter into `domainStack.httpDeps`; make the root test and every `cmd/arbitron` test pass.
+- [x] Run `go test ./cmd/arbitron/` and `gofmt -l cmd/arbitron domain adapter`.

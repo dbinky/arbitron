@@ -292,8 +292,13 @@ type domainStack struct {
 	// queueHold is the shared maintenance flag-file hold. initDomain wires it
 	// into the queue manager before any admission; Start later gives it to the
 	// watcher that drains work once the flag clears.
-	queueHold           queue.Hold
-	holdWatcher         *queue.HoldWatcher
+	queueHold   queue.Hold
+	holdWatcher *queue.HoldWatcher
+	// holdReporter powers GET /system/hold. It is built from the same live hold
+	// as the queue and the conversation handler, so the report, the refusals
+	// and the admission gate can never disagree about whether the server is
+	// held.
+	holdReporter        *engine.HoldReporter
 	scheduler           *queue.Scheduler
 	schedulerCancel     context.CancelFunc
 	scheduleEval        *schedule.Evaluator
@@ -514,6 +519,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		DashboardStats:      ds.dashboardSvc,
 		ScheduleHandler:     adapthttp.NewScheduleHandler(ds.scheduleSvc),
 		BackendHealth:       ds.backendHealth,
+		HoldReporter:        ds.holdReporter,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {
@@ -1137,6 +1143,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		queueHold = flagHold
 	}
 	eng.SetQueueManager(queueMgr)
+	// The engine's Retry refusal reads the same live hold as the queue. Nil
+	// (no flag path) preserves today's behaviour.
+	eng.SetMaintenanceHold(queueHold)
 
 	// 12-pos. Wire the queue manager as the enricher's queue-position provider
 	// so queued rows carry their priority-aware position (Phase 2). The manager
@@ -1469,6 +1478,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	conversationHandler := engine.NewConversationHandler(
 		instanceRepo, nodeExecRepo, interactiveStreamSel, interactiveResolver, bus, queueMgr,
 	)
+	// The concrete handler reads the same live hold before it registers an
+	// interactive turn. The ConversationHandler interface stays unchanged.
+	holdSetter, ok := conversationHandler.(interface{ SetMaintenanceHold(queue.Hold) })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot accept the maintenance hold")
+	}
+	holdSetter.SetMaintenanceHold(queueHold)
 	// Wire the intervention repo so admin participation in another user's
 	// interactive session is attributed. The setter lives on the concrete type.
 	if s, ok := conversationHandler.(interface {
@@ -1493,6 +1509,21 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	}); ok {
 		s.SetAuditRecorder(auditSvc)
 	}
+	// The maintenance report samples the queue's admission barrier, the
+	// engine's live walkers and this handler's active turns. It is built even
+	// when no flag path is configured (a nil hold reports configured=false), so
+	// GET /system/hold always answers from the real stack.
+	activeTurns, ok := conversationHandler.(interface{ ActiveTurns() []uuid.UUID })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot report active turns")
+	}
+	holdReporter := newMaintenanceHoldReporter(
+		queueHold,
+		queueMgr.AdmissionBarrier,
+		eng.Walkers,
+		activeTurns.ActiveTurns,
+		instanceRepo,
+	)
 
 	// 12d-group-files. The bridge uses the same run-scoped pinning resolver,
 	// profile selector, file reader, notifier and node-addressed queue as
@@ -1594,6 +1625,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		notifRepo:             notifRepo,
 		dismissalRepo:         dismissalRepo,
 		conversationHandler:   conversationHandler,
+		holdReporter:          holdReporter,
 		pinLookup:             pinLookup,
 		profileChecker:        profileChecker,
 		profileResolver:       profileResolver,

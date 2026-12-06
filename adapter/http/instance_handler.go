@@ -337,6 +337,11 @@ func parseInstanceID(r *http.Request) (uuid.UUID, error) {
 
 // mapEngineError maps an engine error to the appropriate HTTP status code.
 func mapEngineError(err error) int {
+	// A held server is temporarily unable to start work: 503 tells the client to
+	// come back after the release, where a conflict would look permanent.
+	if errors.Is(err, engine.ErrMaintenanceHold) {
+		return http.StatusServiceUnavailable
+	}
 	if errors.Is(err, instance.ErrNotFound) {
 		return http.StatusNotFound
 	}
@@ -358,6 +363,9 @@ func mapEngineError(err error) int {
 
 // mapEngineErrorCode maps an engine error to an error code string.
 func mapEngineErrorCode(err error) string {
+	if errors.Is(err, engine.ErrMaintenanceHold) {
+		return "MAINTENANCE_HOLD"
+	}
 	status := mapEngineError(err)
 	switch status {
 	case http.StatusNotFound:
