@@ -113,6 +113,19 @@ arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$ARB_HEAD" || refuse "$ARB_ERR"
 RDIR="$TR/evidence/$INIT_RUN/repro"
 
+# in_plan_scope <path>: under a "dir/" entry of the approved scope_paths by
+# prefix, or equal to (or under) an entry without a slash.
+jq -r '.scope_paths // [] | .[] | strings' "$TMP/plan.json" > "$TMP/pscope" 2>/dev/null || : > "$TMP/pscope"
+in_plan_scope() {
+  while IFS= read -r _s; do
+    _s="${_s#./}"
+    case "$_s" in */) case "$1" in "$_s"*) return 0 ;; esac ;;
+      *) [ "$1" = "$_s" ] && return 0; case "$1" in "$_s"/*) return 0 ;; esac ;;
+    esac
+  done < "$TMP/pscope"
+  return 1
+}
+
 # lines_json <file>: a JSON array of its lines.
 lines_json() { jq -Rn '[inputs | select(. != "")]' < "$1"; }
 
@@ -226,11 +239,17 @@ if [ "$MODE" = red ]; then
         (if ($undef | length) > 0 then "root_test_not_defined" else empty end),
         (if ($vsame | length) == 0 then empty else "root_test_not_changed" end),
         (if ($vroots | any(. as $f | (($dt.flags // {})[$f] // []) | index(["suppresses"]))) then "root_suppresses_type_checking" else empty end),
-        (if ($vroots | length) > 0 and ($files | any(. as $f | (($dt.flags // {})[$f] // []) | index(["hooks"])))
-         then "test_hooks_in_reproduction" else empty end),
+        # What the reporter cannot tell apart from a body failure, or what
+        # reads inputs the module graph does not show, has no place in a
+        # reproduction (the root, or a test file it changed).
+        (if ($vroots | length) > 0 and (($files + $vroots) | any(. as $f | (($dt.flags // {})[$f] // []) | index(["cleanup_hooks"])))
+         then "cleanup_hook_in_reproduction" else empty end),
+        (if ($vroots | length) > 0 and (($files + $vroots) | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]))))
+         then "dynamic_inputs_in_reproduction" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
             | (if index(["expected_fail"]) then "expected_fail_in_dashboard" else empty end),
               (if index(["file_snapshot"]) then "file_snapshot_in_dashboard" else empty end),
+              (if index(["reserved"]) then "reserved_name_in_dashboard" else empty end),
               (if index(["unreadable"]) then "dashboard_scan_incomplete" else empty end)) else empty end),
         (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
@@ -265,7 +284,15 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
   : > "$TMP/fixsrc"
   while IFS= read -r p; do
     if is_test "$p" || { [ "$HAS_VT" = true ] && { arb_is_vitest_env_file "$p" || ! arb_is_fix_source "$p"; }; }; then printf '%s\n' "$p"
-    else printf '%s\n' "$p" >> "$TMP/fixsrc"; fi
+    else
+      # A fix source counts only when its content changed: a mode-only
+      # change leaves the same blob at red and at the head.
+      # It counts toward the fix only inside the approved scope_paths: a
+      # comment in an unrelated file is no fix of the flaky case.
+      _rb="$(tg rev-parse -q --verify "$RED:$p" 2>/dev/null)" || _rb=""
+      _hb="$(tg rev-parse -q --verify "$ARB_HEAD:$p" 2>/dev/null)" || _hb=""
+      if { [ -z "$_rb" ] || [ "$_rb" != "$_hb" ]; } && in_plan_scope "$p"; then printf '%s\n' "$p" >> "$TMP/fixsrc"; fi
+    fi
   done < "$TMP/since" > "$TMP/touched"
   # A script file added after red that another module path resolves to
   # instead (a sibling with the same stem and another extension, or a file
@@ -302,8 +329,9 @@ if [ "$HAS_VT" = true ]; then
   else HEV=missing; fi
 fi
 [ -f "$TMP/fixsrc" ] || : > "$TMP/fixsrc"
+[ -f "$TMP/since" ] || : > "$TMP/since"
 jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" \
-   --argjson vt "$HAS_VT" --argjson fx "$(lines_json "$TMP/fixsrc")" \
+   --argjson vt "$HAS_VT" --argjson fx "$(lines_json "$TMP/fixsrc")" --argjson since "$(lines_json "$TMP/since")" \
    --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
   ($rec[0].failed_cases // {}) as $fc
   | ($hs[0].dashboard_tests.cases // {}) as $hc
@@ -313,6 +341,10 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(line
      then [$t[] | select(startswith("adapter/dashboard/dist/") | not)] else $t end) as $t
   | (($hs[0].dashboard_tests.flags // {}) | [.[][]] | unique) as $hf
   | [ $fc | to_entries[] | .key as $f | .value[] | select((($hc[$f] // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
+  # Test inputs (what only tests, fixtures or setup files load, from the
+  # module graph of the run) are frozen like the tests themselves.
+  | ($hs[0].dashboard_tests.inputs) as $inp
+  | (if ($inp | type) == "array" then [$since[] | select(. as $p | $inp | index([$p]))] else [] end) as $ti
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
       (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end),
@@ -321,6 +353,9 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(line
       (if $vt and $d and ($fx | length) == 0 then "no_fix_change" else empty end),
       (if $hev == "present" and ($hf | index(["expected_fail"])) then "expected_fail_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["file_snapshot"])) then "file_snapshot_in_dashboard" else empty end),
+      (if $hev == "present" and ($hf | index(["reserved"])) then "reserved_name_in_dashboard" else empty end),
+      (if $hev == "present" and ($inp | type) != "array" then "test_inputs_unknown" else empty end),
+      (if ($ti | length) > 0 then "test_input_changed" else empty end),
       (if $hev == "present" and ($hf | index(["unreadable"])) then "dashboard_scan_incomplete" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
-     red_sha: $r, head_sha: $h, touched: $t, cases_not_passing: $np, reasons: $reasons}'
+     red_sha: $r, head_sha: $h, touched: (($t + $ti) | unique), cases_not_passing: $np, reasons: $reasons}'

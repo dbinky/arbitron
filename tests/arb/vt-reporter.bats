@@ -1,21 +1,37 @@
 #!/usr/bin/env bats
-# vt-reporter.mjs with the dashboard's own Vitest: each case's effective
-# fails option, whatever spelling produced it.
-# needs dashboard/node_modules (the scripts gate links them).
+# The gates' Vitest config, setup file and reporter (vt-config.mjs,
+# vt-setup.mjs, vt-reporter.mjs; decision 0033) with the dashboard's own
+# Vitest: each case's effective fails option, whether a failure came from the
+# case's own body, which passing case ran the probed entry declaration, and
+# the run's module graph. Needs dashboard/node_modules (the scripts gate
+# links them).
 
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   DASH="$ROOT/dashboard"
   [ -e "$DASH/node_modules/vitest/vitest.mjs" ] || { echo "no dashboard/node_modules/vitest" >&2; return 1; }
   T="$(mktemp -d)"; mkdir -p "$T/d/src"; ln -s "$DASH/node_modules" "$T/d/node_modules"
-  cp "$ROOT/scripts/arb/lib/vt-reporter.mjs" "$T/d/.arb-vt-reporter.mjs"
+  printf '{"name": "t", "private": true, "type": "module"}\n' > "$T/d/package.json"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+import react from '@vitejs/plugin-react'
+export default defineConfig({ plugins: [react()], test: { environment: 'jsdom', setupFiles: ['./src/repo-setup.ts'] } })
+S
+  printf "(globalThis as any).repoSetupRan = true\n" > "$T/d/src/repo-setup.ts"
+  for f in config setup reporter; do cp "$ROOT/scripts/arb/lib/vt-$f.mjs" "$T/d/.arb-vt-$f.mjs"; done
 }
 teardown() { rm -rf "$T"; }
 
+# vt [env...] -- <files>: the gates' run (CI=1), as gates.sh starts it.
 vt() {
-  (cd "$T/d" && timeout 120 node node_modules/vitest/vitest.mjs run --root . --reporter=json \
-     --reporter=./.arb-vt-reporter.mjs --outputFile.json=.arb-vitest.json "$@" >/dev/null 2>&1) || true
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  (cd "$T/d" && env CI=1 "${envs[@]}" timeout 120 node node_modules/vitest/vitest.mjs run --config ./.arb-vt-config.mjs \
+     --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1 \
+     --outputFile.json=.arb-vitest.json "$@" > "$T/out.log" 2>&1) && echo 0 > "$T/rc" || echo $? > "$T/rc"
 }
+cases() { jq -c "[.cases[] | $1]" "$T/d/.arb-vt-tasks.json"; }
 
 @test "fails in every spelling is recorded; a plain case is not" {
   cat > "$T/d/src/a.test.ts" <<'S'
@@ -26,7 +42,7 @@ t('opt', { fails: true }, () => {})
 it('plain', () => {})
 describe('sf', { fails: true }, () => { it('in a failing suite', () => { expect(1).toBe(2) }) })
 S
-  vt src/a.test.ts
+  vt -- src/a.test.ts
   [ "$(jq -c '[.cases[] | [(.titles | join(">")), .fails]]' "$T/d/.arb-vt-tasks.json")" = \
     '[["outer>inner>f1",true],["opt",true],["plain",false],["sf>in a failing suite",true]]' ]
   [[ "$(jq -r '.cases[0].file' "$T/d/.arb-vt-tasks.json")" == */src/a.test.ts ]]
@@ -34,13 +50,87 @@ S
 
 @test "Vitest inverts a fails case before its JSON report: the report alone says failed for a passing assertion" {
   printf "import { it, expect } from 'vitest'\nit('x', { fails: true }, () => { expect(1).toBe(1) })\n" > "$T/d/src/b.test.ts"
-  vt src/b.test.ts
+  vt -- src/b.test.ts
   [ "$(jq -r '.testResults[0].assertionResults[0].status' "$T/d/.arb-vitest.json")" = failed ]
   [ "$(jq -r '.cases[0].fails' "$T/d/.arb-vt-tasks.json")" = true ]
 }
 
 @test "the record is written even when a file fails to collect" {
   printf "throw new Error('boom')\n" > "$T/d/src/c.test.ts"
-  vt src/c.test.ts
+  vt -- src/c.test.ts
   [ "$(jq -c '.cases' "$T/d/.arb-vt-tasks.json")" = '[]' ]
+  [ "$(jq -r '.v' "$T/d/.arb-vt-tasks.json")" = 3 ]
+}
+
+@test "a failure counts as the body's only with a frame inside the case's own callback" {
+  cat > "$T/d/src/b.test.ts" <<'S'
+import { test, expect, beforeEach, describe } from 'vitest'
+const fx = test.extend<{ v: number }>({ v: async ({}, use) => { throw new Error('fixture'); await use(1) } })
+test('body', () => {
+  expect(1).toBe(2)
+})
+fx('fixture', ({ v }) => { expect(v).toBe(1) })
+describe('hook', () => { beforeEach(() => { throw new Error('hook') }); test('same line', () => { expect(1).toBe(1) }) })
+test('awaited', async () => {
+  await new Promise((r) => setTimeout(r, 1))
+  expect(1).toBe(2)
+})
+test('passes', () => {})
+S
+  vt -- src/b.test.ts
+  [ "$(cases '[.titles[-1], .state, .body]')" = '[["body","failed",true],["fixture","failed",false],["same line","failed",false],["awaited","failed",true],["passes","passed",null]]' ]
+}
+
+@test "a focused test under CI, failed without running, has no record" {
+  printf "import { it, expect } from 'vitest'\nit.only('focused', () => { expect(1).toBe(1) })\nit('other', () => {})\n" > "$T/d/src/f.test.ts"
+  vt -- src/f.test.ts
+  [ "$(jq -r '[.testResults[0].assertionResults[] | select(.title == "focused") | .status] | join(",")' "$T/d/.arb-vitest.json")" = failed ]
+  [ "$(cases 'select(.titles[-1] == "focused")')" = '[]' ]
+}
+
+@test "the probe records only a passing case that ran the entry declaration in its own lifetime" {
+  cat > "$T/d/src/Comp.tsx" <<'S'
+export function Comp({ n }: { n: number }) { return <span>{n + 1}</span> }
+export const Arrow = (n: number) => n * 2
+S
+  cat > "$T/d/src/c.test.tsx" <<'S'
+import { test, expect, afterAll } from 'vitest'
+import { render } from '@testing-library/react'
+import { Comp, Arrow } from './Comp'
+test('renders', () => { render(<Comp n={1} />); expect((globalThis as any).repoSetupRan).toBe(true) })
+test('returns only', () => <Comp n={1} />)
+function helper() { return render(<Comp n={5} />) }
+test('helper unused', () => { expect(typeof helper).toBe('function'); expect(Arrow(1)).toBe(2) })
+afterAll(() => { render(<Comp n={9} />) })
+S
+  vt ARB_ENTRY=src/Comp.tsx ARB_ENTRY_NAME=Comp -- src/c.test.tsx
+  [ "$(cat "$T/rc")" = 0 ]
+  [ "$(cases '[.titles[-1], .state, .hit]')" = '[["renders","passed",true],["returns only","passed",false],["helper unused","passed",false]]' ]
+  [ "$(jq .probed "$T/d/.arb-vt-tasks.json")" -ge 1 ]
+  # An expression-bodied arrow is probed too.
+  vt ARB_ENTRY=src/Comp.tsx ARB_ENTRY_NAME=Arrow -- src/c.test.tsx
+  [ "$(cases 'select(.hit) | .titles[-1]')" = '["helper unused"]' ]
+}
+
+@test "a probe that finds no one top-level function of the name fails the run" {
+  printf "export const Comp = 1\nexport function Two() { return 2 }\n" > "$T/d/src/m.ts"
+  printf "import { it, expect } from 'vitest'\nimport { Comp } from './m'\nit('x', () => { expect(Comp).toBe(1) })\n" > "$T/d/src/m.test.ts"
+  for n in Comp Missing; do
+    vt ARB_ENTRY=src/m.ts ARB_ENTRY_NAME=$n -- src/m.test.ts
+    [ "$(cat "$T/rc")" != 0 ] || { echo "$n" >&3; false; }
+    grep -q 'arb-probe:' "$T/out.log"
+  done
+}
+
+@test "the module graph records what each module loads, a glob's user, and a raw import" {
+  mkdir -p "$T/d/src/expected"; printf 'two\n' > "$T/d/src/expected/a.txt"; printf '.q{}\n' > "$T/d/src/q.css"
+  cat > "$T/d/src/g.test.ts" <<'S'
+import { test, expect } from 'vitest'
+import './q.css'
+const exp = import.meta.glob('./expected/*.txt', { eager: true, query: '?raw', import: 'default' })
+test('glob', () => { expect(Object.keys(exp).length).toBe(1) })
+S
+  vt -- src/g.test.ts
+  [ "$(jq -c '.globs' "$T/d/.arb-vt-tasks.json")" = '["src/g.test.ts"]' ]
+  jq -e '[.edges[] | select(.[0] == "src/g.test.ts") | .[1]] | index("src/q.css") != null and index("src/expected/a.txt") != null' "$T/d/.arb-vt-tasks.json" >/dev/null
 }

@@ -65,10 +65,28 @@ const x: number = 'a'")" = suppresses ]
   [ "$(sc a.test.ts "it('x', { 'fails': true }, () => {})")" = expected_fail ]
 }
 
-@test "a test hook named anywhere is flagged hooks" {
-  for src in "beforeEach(() => {})" "afterAll(() => {})" "import { beforeAll as b } from 'vitest'" \
-             "vi.hoisted(() => {}); const h = { onTestFailed }" "const k = 'beforeEach'"; do
-    [ "$(sc a.test.ts "$src")" = hooks ] || { echo "$src" >&3; false; }
+@test "a cleanup hook named anywhere is flagged cleanup_hooks; setup hooks are not flagged" {
+  for src in "it('x', () => { onTestFinished(() => {}) })" "import { onTestFailed as f } from 'vitest'" \
+             "const h = { onTestFailed }" "const k = 'onTestFinished'"; do
+    [ "$(sc a.test.ts "$src")" = cleanup_hooks ] || { echo "$src" >&3; false; }
   done
-  [ "$(sc a.test.ts "it('runs before each render', () => {})")" = "" ]
+  for src in "beforeEach(() => {})" "afterAll(() => {})" "import { beforeAll as b } from 'vitest'"; do
+    [ "$(sc a.test.ts "$src")" = "" ] || { echo "$src" >&3; false; }
+  done
+}
+
+@test "a file that loads fs is flagged fs, however it loads it" {
+  for src in "import fs from 'fs'" "import { readFileSync } from 'node:fs'" "import * as p from 'fs/promises'" \
+             "export { readFile } from 'node:fs/promises'" "const fs = require('fs')" "const fs = await import('node:fs')" \
+             "import fs = require('fs')"; do
+    [ "$(sc a.test.ts "$src")" = fs ] || { echo "$src" >&3; false; }
+  done
+  [ "$(sc a.test.ts "import path from 'node:path'; const f = 'fs'")" = "" ]
+}
+
+@test "a file that mentions a name reserved for the gates is flagged reserved" {
+  for src in "globalThis.__arbGateHit?.()" "const f = '.arb-vt-hits.jsonl'" "// __arb"; do
+    [ "$(sc a.test.ts "$src")" = reserved ] || { echo "$src" >&3; false; }
+  done
+  [ "$(sc a.test.ts "const arbitron = 1")" = "" ]
 }

@@ -608,6 +608,7 @@ NOTE: a non-blocking observation'
 VFM='slice: FIX-queue
 root_test: dashboard/src/routes:QueueView.test.tsx
 entry_point: existingTs
+entry_module: dashboard/src/routes/QueueView.tsx
 scope_paths: [dashboard/src/routes/]
 produces: []
 consumes: [existingTs]'
@@ -676,4 +677,32 @@ entry_module: $m"
     check
     [ "$(j .verdict)" != pass ] || { echo "$m" >&3; false; }
   done
+}
+
+@test "rule 1: a scope naming the exact Vitest root file holds the root; a sibling file does not" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/src/routes:QueueView.test.tsx fail on the bug'
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^scope_paths: .*|scope_paths: [dashboard/src/routes/QueueView.test.tsx, dashboard/src/routes/QueueView.tsx]|')"
+  check
+  [[ "$(j '[.violations[].detail] | join(";")')" != *"outside scope_paths"* ]] || { j .violations >&3; false; }
+  write_plan "$(printf '%s\n' "$VFM" | sed 's|^scope_paths: .*|scope_paths: [dashboard/src/routes/QueueView.tsx]|')"
+  check
+  [[ "$(j '[.violations[].detail] | join(";")')" == *"root_test package is outside scope_paths"* ]]
+}
+
+@test "rule 1: a Vitest root needs entry_module, and it must be a production module" {
+  BODY='## Task 1: reproduce
+- [ ] make dashboard/src/routes:QueueView.test.tsx fail on the bug'
+  write_plan "$(printf '%s\n' "$VFM" | grep -v '^entry_module:')"
+  check
+  [[ "$(j '[.violations[].detail] | join(";")')" == *"a Vitest root needs entry_module"* ]]
+  for m in dashboard/src/routes/QueueView.test.tsx dashboard/src/routes/fixtures/rows.ts dashboard/src/test-setup.ts \
+           dashboard/src/__mocks__/api.ts dashboard/src/routes/Queue.fixtures.ts; do
+    write_plan "$(printf '%s\n' "$VFM" | sed "s|^entry_module: .*|entry_module: $m|")"
+    check
+    [[ "$(j '[.violations[].detail] | join(";")')" == *"entry_module must be a production module"* ]] || { echo "$m" >&3; false; }
+  done
+  write_plan "$VFM"
+  check
+  [ "$(j .verdict)" = pass ]
 }

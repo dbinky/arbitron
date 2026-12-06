@@ -16,10 +16,16 @@
 //                  inverts such a case before its report is written.
 //   file_snapshot  toMatchFileSnapshot, anywhere: its target is an ordinary
 //                  file, and adding it turns a failing case green.
-//   hooks          the file names a test hook (beforeEach, afterEach,
-//                  beforeAll, afterAll, aroundEach, aroundAll, onTestFailed,
-//                  onTestFinished) as an identifier or property: a failing
-//                  hook fails a case whose body never ran.
+//   cleanup_hooks  the file names onTestFailed or onTestFinished (as an
+//                  identifier, property or string): a cleanup registered in
+//                  a test body that throws fails the case after its body
+//                  passed, with a frame inside the body. Other hooks fail
+//                  outside the body, which the reporter already tells apart.
+//   fs             the file loads fs (fs, fs/promises, with or without
+//                  node:): its reads are inputs the run's module graph does
+//                  not show.
+//   reserved       the file mentions a name reserved for the gates (__arb,
+//                  .arb-): evidence only the gates may write (decision 0034).
 //   unreadable     the file could not be read.
 'use strict';
 const fs = require('fs');
@@ -44,8 +50,10 @@ for (const file of files) {
   if (sf.pragmas && sf.pragmas.has('ts-nocheck')) flags.add('suppresses');
   if (sf.commentDirectives && sf.commentDirectives.length > 0) flags.add('suppresses');
   if (/toMatchFileSnapshot/.test(text)) flags.add('file_snapshot');
+  if (/__arb|\.arb-/.test(text)) flags.add('reserved');
+  const fsMod = (t) => /^(node:)?fs(\/promises)?$/.test(t);
   const named = (n) => n === 'fails';
-  const hook = /^(beforeEach|afterEach|beforeAll|afterAll|aroundEach|aroundAll|onTestFailed|onTestFinished)$/;
+  const hook = /^(onTestFailed|onTestFinished)$/;
   const visit = (x) => {
     if (ts.isPropertyAccessExpression(x) && named(x.name.text)) flags.add('expected_fail');
     if (ts.isElementAccessExpression(x) && x.argumentExpression &&
@@ -53,8 +61,14 @@ for (const file of files) {
     if (ts.isElementAccessExpression(x) && x.argumentExpression && !ts.isStringLiteralLike(x.argumentExpression) &&
         !ts.isNumericLiteral(x.argumentExpression) && ts.isIdentifier(x.expression) &&
         /^(it|test|describe|suite|bench)$/.test(x.expression.text)) flags.add('expected_fail');
-    if (ts.isIdentifier(x) && hook.test(x.text)) flags.add('hooks');
-    if (ts.isStringLiteralLike(x) && hook.test(x.text)) flags.add('hooks');
+    if (ts.isIdentifier(x) && hook.test(x.text)) flags.add('cleanup_hooks');
+    if (ts.isStringLiteralLike(x) && hook.test(x.text)) flags.add('cleanup_hooks');
+    if ((ts.isImportDeclaration(x) || ts.isExportDeclaration(x)) && x.moduleSpecifier &&
+        ts.isStringLiteralLike(x.moduleSpecifier) && fsMod(x.moduleSpecifier.text)) flags.add('fs');
+    if (ts.isImportEqualsDeclaration(x) && ts.isExternalModuleReference(x.moduleReference) &&
+        ts.isStringLiteralLike(x.moduleReference.expression) && fsMod(x.moduleReference.expression.text)) flags.add('fs');
+    if (ts.isCallExpression(x) && x.arguments.length > 0 && ts.isStringLiteralLike(x.arguments[0]) && fsMod(x.arguments[0].text) &&
+        (x.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(x.expression) && x.expression.text === 'require'))) flags.add('fs');
     if ((ts.isPropertyAssignment(x) || ts.isShorthandPropertyAssignment(x) || ts.isMethodDeclaration(x)) && x.name &&
         (ts.isIdentifier(x.name) || ts.isStringLiteralLike(x.name)) && named(x.name.text)) flags.add('expected_fail');
     if (ts.isBindingElement(x) && named(((x.propertyName || x.name) && (x.propertyName || x.name).text) || '')) flags.add('expected_fail');

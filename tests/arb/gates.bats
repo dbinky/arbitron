@@ -19,7 +19,7 @@ load helpers
 # snapshot of base (a dir named snap-base); with -race $T/race.json or
 # $T/race-base.json. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
 # The dashboard's real TypeScript, linked into the stubbed npm ci's tree so
-# wiring's parser (vt-uses.cjs) runs for real (npm ci --prefix dashboard).
+# the dashboard scanner (vt-scan.cjs) runs for real (npm ci --prefix dashboard).
 TSMOD="$(cd "$BATS_TEST_DIRNAME/../../dashboard/node_modules/typescript" 2>/dev/null && pwd)"
 NODE_BIN="$(command -v node)"
 setup() {
@@ -85,12 +85,27 @@ esac'
   tsc) if [ -n "${TSC_LIST:-}" ]; then printf "%s\n" $TSC_LIST | sed "s|@D@|$PWD|g"
        else find "$PWD/src" -type f \( -name "*.ts" -o -name "*.tsx" \) ! -path "*/.*" 2>/dev/null; fi
        exit "${TSC_RC:-$NPX_RC}" ;;
-  vitest) if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json
-            if [ -n "${VITEST_TASKS:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_TASKS" > .arb-vt-tasks.json
-            elif [ -z "${VITEST_NO_TASKS:-}" ]; then
-              jq "{v: 1, cases: [.testResults[] | .name as \$f | .assertionResults[]? | {file: \$f, titles: (((.ancestorTitles // []) | map(tostring)) + [(.title // \"\" | tostring)]), fails: false}]}" .arb-vitest.json > .arb-vt-tasks.json 2>/dev/null || true
+  vitest) case " $* " in
+          *" --outputFile.json="*)
+            if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json
+              if [ -n "${VITEST_TASKS:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_TASKS" > .arb-vt-tasks.json
+              elif [ -z "${VITEST_NO_TASKS:-}" ]; then
+                jq --slurpfile e "${VITEST_EDGES:-/dev/null}" "{v: 3, cases: [.testResults[] | .name as \$f | .assertionResults[]? | {file: \$f, titles: (((.ancestorTitles // []) | map(tostring)) + [(.title // \"\" | tostring)]), fails: false, state: (.status | tostring)} | . + {id: (.file + \"#\" + (.titles | join(\"/\"))), body: (if .state == \"failed\" then true else null end), hit: false}], edges: (\$e[0] // []), globs: [], probed: 0}" .arb-vitest.json > .arb-vt-tasks.json 2>/dev/null || true
+              fi
+            fi ;;
+          *)
+            # The wiring run of one root, probed: what it saw is recorded.
+            printf "%s %s\n" "${ARB_ENTRY:-}" "${ARB_ENTRY_NAME:-}" > "'"$T"'/probe.env"
+            [ -z "${VITEST_PROBE_FAIL:-}" ] || { echo "Error: arb-probe: QueueView is not one top-level function in src/QueueView.tsx"; exit 1; }
+            r="$PWD/$3"
+            if [ -n "${VITEST_WIRING:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_WIRING" > .arb-vt-tasks.json
+            elif [ -n "${VITEST_REPORT:-}" ]; then
+              sed "s|@D@|$PWD|g" "$VITEST_REPORT" | jq --arg r "$r" --argjson hit "${VITEST_WIRING_HIT:-true}" "{v: 3, cases: [.testResults[] | select(.name == \$r) | .name as \$f | .assertionResults[]? | {file: \$f, titles: (((.ancestorTitles // []) | map(tostring)) + [(.title // \"\" | tostring)]), fails: false, state: (.status | tostring)} | . + {id: (.file + \"#\" + (.titles | join(\"/\"))), body: null, hit: (\$hit and .state == \"passed\")}], edges: [], globs: [], probed: 1}" > .arb-vt-tasks.json 2>/dev/null || true
             fi
-          fi
+            if [ -n "${VITEST_WIRING_RC:-}" ]; then exit "$VITEST_WIRING_RC"; fi
+            jq -e "all(.cases[]; .state == \"passed\")" .arb-vt-tasks.json > /dev/null 2>&1 || exit 1
+            exit 0 ;;
+        esac
           [ -z "${VITEST_HOOK:-}" ] || sh -c "$VITEST_HOOK"
           exit "${VITEST_RC:-$NPX_RC}" ;;
 esac
@@ -380,7 +395,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
   gates
   [ "$(gs dashboard)" = pass ]
-  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --outputFile.json=.arb-vitest.json;" ]
+  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --config ./.arb-vt-config.mjs --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --outputFile.json=.arb-vitest.json;" ]
   [ "$(calls npm | head -1)" = "ci --ignore-scripts --offline" ]
 }
 
@@ -1431,10 +1446,10 @@ esac'
 # without one, P passing, and a result outside the committed test files.
 vreport() {
   jq -n '{numFailedTests: 1, testResults: [
-    {name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{status: "passed"}, {status: "failed"}]},
+    {name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{title: "ok", status: "passed"}, {title: "bug", status: "failed"}]},
     {name: "@D@/src/e.test.ts", status: "failed", assertionResults: []},
-    {name: "@D@/src/p.test.tsx", status: "passed", assertionResults: [{status: "passed"}]},
-    {name: "@D@/src/gone.test.tsx", status: "failed", assertionResults: [{status: "failed"}]}]}' > "$1"
+    {name: "@D@/src/p.test.tsx", status: "passed", assertionResults: [{title: "ok", status: "passed"}]},
+    {name: "@D@/src/gone.test.tsx", status: "failed", assertionResults: [{title: "x", status: "failed"}]}]}' > "$1"
 }
 dash_tests() {
   for f in q.test.tsx e.test.ts p.test.tsx; do printf 'export {}\n' > "$WORK/dashboard/src/$f"; done
@@ -1494,8 +1509,9 @@ dash_tests() {
 
 vroot() {
   ROOTS='[{"dir":"dashboard/src","name":"q.test.tsx"}]'; ENTRY=QueueView
-  # A root with no import of its own imports the entry points the tests use
-  # (vt-uses.cjs requires a value import; its own tests cover the rest).
+  EMOD="${EMOD-dashboard/src/QueueView.tsx}"
+  # The root's source matters only to the scan; whether it runs the entry is
+  # what the probed wiring run records (the npx stub: VITEST_WIRING_HIT).
   case "$1" in
     *import*) printf '%s\n' "$1" ;;
     *) printf '%s\n' "import { QueueView } from './QueueView'" "import * as api from './api'" "$1" ;;
@@ -1504,7 +1520,7 @@ vroot() {
   printf 'export function QueueView() { return null }\n' > "$WORK/dashboard/src/QueueView.tsx"
   printf 'export function fetchQueue() { return 1 }\n' > "$WORK/dashboard/src/api.ts"
   change
-  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "x", status: "passed"}]}]}' > "$T/vr.json"
 }
 
 @test "wiring: a Vitest root passes when its file passed and renders the entry point" {
@@ -1535,22 +1551,6 @@ it('x', () => { render(<QueueView tasks={[]} />) })"
   [[ "$(gd wiring)" == *"dashboard/src:q.test.tsx absent"* ]]
 }
 
-@test "wiring: a Vitest root naming the entry point only in comments, strings and imports fails" {
-  vroot "import { QueueView } from './QueueView'
-// QueueView(x)
-/* <QueueView /> */
-it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"does not use the entry point"* ]]
-}
-
-@test "wiring: a longer identifier is not the entry point" {
-  vroot "it('x', () => { render(<QueueViewer />); MyQueueView() })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-}
-
 @test "dashboard tests: a result whose path only ends like a committed file is not that file" {
   dash_tests
   jq -n '{testResults: [{name: "/elsewhere/mydashboard/src/q.test.tsx", status: "failed", assertionResults: [{status: "failed"}]}]}' > "$T/vr.json"
@@ -1567,15 +1567,15 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   [ "$(j '.dashboard_tests.files | length')" = 0 ]
 }
 
-@test "dashboard tests: a file reported twice takes the worse outcome, in either order" {
+@test "dashboard tests: a file reported twice is neither a failure nor a pass, in either order" {
   dash_tests
-  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{status: "failed"}]},
-                        {name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{title: "a", status: "failed"}]},
+                        {name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "a", status: "passed"}]}]}' > "$T/vr.json"
   VITEST_REPORT="$T/vr.json" VITEST_RC=1 gates
-  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = fail ]
+  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = other ]
   jq '.testResults |= reverse' "$T/vr.json" > "$T/vr2.json"
   VITEST_REPORT="$T/vr2.json" VITEST_RC=1 gates
-  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = fail ]
+  [ "$(j '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = other ]
 }
 
 @test "dashboard tests: a file with a skipped or todo case, or no case, is not a pass" {
@@ -1605,23 +1605,6 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   [ "$(j '.dashboard_tests.files | length')" = 0 ]
 }
 
-@test "wiring: a property read of the entry point is not a use" {
-  vroot "it('x', () => { expect(QueueView.name).toBe('QueueView'); expect(QueueView['length']).toBe(1) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-}
-
-@test "wiring: a qualified entry point needs its qualifier" {
-  vroot "it('x', () => { other.fetchQueue() })"
-  ENTRY=api.fetchQueue
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  vroot "it('x', () => { api.fetchQueue() })"
-  ENTRY=api.fetchQueue
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = pass ]
-}
-
 @test "dashboard tests: per-case results keyed by suite titles and title; a key seen twice is duplicate; fullName collisions stay apart" {
   dash_tests
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [
@@ -1639,21 +1622,6 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   [ "$(gs dashboard)" = fail ]
   # Its report is never read: no file or case outcome for red, wiring or kept.
   [ "$(j '[.dashboard_tests.files, .dashboard_tests.cases] | tojson')" = '[{},{}]' ]
-}
-
-@test "wiring: a TypeScript type argument is not a render" {
-  vroot "it('x', () => { expectTypeOf<QueueView>().toBeObject(); const a: Array<QueueView> = [] })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  vroot "it('x', () => { expectTypeOf <QueueView>().toBeObject(); const b = (f as any) <QueueView>(); const c = g[0]  <QueueView>() })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  for r in "return <QueueView />" "return  ( <QueueView /> )" "x ? <QueueView /> : null" "render( <QueueView /> )" "cond &&
-<QueueView />"; do
-    vroot "it('x', () => { $r })"
-    VITEST_REPORT="$T/vr.json" gates
-    [ "$(gs wiring)" = pass ] || { echo "$r" >&3; false; }
-  done
 }
 
 @test "wiring: a Vitest root with a same-stem sibling fails" {
@@ -1679,40 +1647,6 @@ it('renders <QueueView />', () => { expect(\"QueueView(\").toBe(\`QueueView(\`) 
   [ "$(gs wiring)" = fail ]
 }
 
-@test "wiring: an interface, type alias or declare signature is not a call" {
-  vroot "export interface Routes { QueueView(): void }
-it('x', () => { expect(1).toBe(1) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  vroot "type R = { QueueView(): void; other: number }
-declare function QueueView(): void;
-it('x', () => { expect(1).toBe(1) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  vroot "interface R { a: number }
-it('x', () => { render(<QueueView />) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = pass ]
-}
-
-@test "wiring: in a .ts root, <QueueView>value is a type assertion, not a render" {
-  ROOTS='[{"dir":"dashboard/src","name":"q.test.ts"}]'; ENTRY=QueueView
-  printf '%s\n' "it('x', () => { const v = (<QueueView>value) })" > "$WORK/dashboard/src/q.test.ts"
-  change
-  jq -n '{testResults: [{name: "@D@/src/q.test.ts", status: "passed", assertionResults: [{status: "passed"}]}]}' > "$T/vr.json"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-}
-
-@test "wiring: a method signature in a later arm of a union type is not a call (parsed, not matched)" {
-  vroot "import { QueueView } from './QueueView'
-export type R = { a: 1 } | { QueueView(): void }
-it('x', () => { expect(1).toBe(1) })"
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"(no_use:"* ]]
-}
-
 @test "wiring: a root that suppresses type checking fails, even when it renders the entry point" {
   for s in "// @ts-nocheck" "// @ts-ignore" "// @ts-expect-error" "// @TS-NOCHECK" "/* @Ts-Ignore */"; do
     vroot "$s
@@ -1722,28 +1656,6 @@ it('x', () => { render(<QueueView />) })"
     [ "$(gs wiring)" = fail ] || { echo "$s" >&3; false; }
     [[ "$(gd wiring)" == *"flagged (suppresses)"* ]]
   done
-}
-
-@test "wiring: a parser that fails or prints anything else is an error, never a use" {
-  vroot "it('x', () => { render(<QueueView />) })"
-  stub node "case \"\$*\" in *vt-scan*) exec '$NODE_BIN' \"\$@\" ;; esac; "'echo "{\"uses\": true, \"reason\": \"uses\"}"; echo'
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"(error:"* ]]
-  stub node "case \"\$*\" in *vt-scan*) exec '$NODE_BIN' \"\$@\" ;; esac; "'echo "{\"uses\": false, \"reason\": \"uses\"}"'
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  stub node 'echo "{\"uses\": true, \"reason\": \"uses\"}"; exit 3'
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-}
-
-@test "wiring: a parser script committed in the tree is replaced by the trusted one" {
-  vroot "it('x', () => { expect(1).toBe(1) })"
-  printf '%s\n' 'process.stdout.write(JSON.stringify({uses: true, reason: "uses"}) + "\n")' > "$WORK/dashboard/.arb-vt-uses.cjs"
-  change
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
 }
 
 @test "scripts: a suite that uses dashboard/node_modules runs with HEAD's dependencies linked into its fresh snapshot" {
@@ -1763,7 +1675,7 @@ it('x', () => { render(<QueueView />) })"
   [ "$(gs scripts)" = fail ]
 }
 
-@test "wiring: a root that expects a failure or matches a file snapshot fails" {
+@test "wiring: a root that expects a failure fails" {
   vroot "import { QueueView } from './QueueView'
 it.fails('x', () => { render(<QueueView />) })"
   VITEST_REPORT="$T/vr.json" gates
@@ -1790,25 +1702,11 @@ it('x', () => { render(<QueueView />) })"
   [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/helper.ts":["expected_fail"],"dashboard/src/u.ts":["suppresses"]}' ]
 }
 
-@test "wiring: the plan's entry_module is the entry's identity" {
-  vroot "import { QueueView } from './QueueView'
-it('x', () => { render(<QueueView />) })"
-  printf 'export function QueueView() { return 2 }\n' > "$WORK/dashboard/src/Other.tsx"; change
-  VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"(ambiguous_entry:"* ]]
-  EMOD=dashboard/src/QueueView.tsx VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = pass ]
-  EMOD=dashboard/src/Other.tsx VITEST_REPORT="$T/vr.json" gates
-  [ "$(gs wiring)" = fail ]
-  [[ "$(gd wiring)" == *"(not_entry_module:"* ]]
-}
-
 @test "dashboard tests: a case the trusted reporter records as fails is expected_fail, never failed or passed" {
   dash_tests
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed",
             assertionResults: [{title: "a", ancestorTitles: ["s"], status: "failed"}, {title: "b", ancestorTitles: ["s"], status: "passed"}]}]}' > "$T/vr.json"
-  jq -n '{v: 1, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "a"], fails: true}, {file: "@D@/src/q.test.tsx", titles: ["s", "b"], fails: false}]}' > "$T/vt.json"
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "a"], id: "a", fails: true, state: "failed", body: true, hit: false}, {file: "@D@/src/q.test.tsx", titles: ["s", "b"], id: "b", fails: false, state: "passed", body: null, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
   [ "$(j .dashboard_tests.report)" = present ]
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.cases["dashboard/src/q.test.tsx"]')" = '{"[\"s\",\"a\"]":"expected_fail","[\"s\",\"b\"]":"passed"}' ]
@@ -1819,10 +1717,42 @@ it('x', () => { render(<QueueView />) })"
   VITEST_REPORT="$T/vr.json" VITEST_NO_TASKS=1 VITEST_RC=1 gates
   [ "$(j .dashboard_tests.report)" = invalid ]
   [ "$(printf '%s' "$output" | jq -c .dashboard_tests.files)" = '{}' ]
-  printf '{"v": 1, "cases": [{"file": "x", "titles": ["a"], "fails": "yes"}]}\n' > "$T/vt.json"
+  for bad in '{"v": 2, "cases": [{"file": "x", "titles": ["a"], "fails": "yes", "state": "passed"}]}' \
+             '{"v": 2, "cases": [{"file": "x", "titles": ["a"], "fails": false}]}' \
+             '{"v": 1, "cases": [{"file": "x", "titles": ["a"], "fails": false, "state": "passed"}]}'; do
+    printf '%s\n' "$bad" > "$T/vt.json"
+    VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+    [ "$(j .dashboard_tests.report)" = invalid ] || { echo "$bad" >&3; false; }
+    [ "$(printf '%s' "$output" | jq -c .dashboard_tests.cases)" = '{}' ]
+  done
+}
+
+@test "dashboard tests: a case without exactly one agreeing reporter record (a focused test Vitest failed unrun) is unverified, and its file is no failure" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed",
+            assertionResults: [{title: "a", ancestorTitles: ["s"], status: "failed"}, {title: "b", ancestorTitles: ["s"], status: "passed"}]}]}' > "$T/vr.json"
+  # No record for "a" (Vitest failed it without running it).
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "b"], id: "b", fails: false, state: "passed", body: null, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
-  [ "$(j .dashboard_tests.report)" = invalid ]
-  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.cases)" = '{}' ]
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.cases["dashboard/src/q.test.tsx"]')" = '{"[\"s\",\"a\"]":"unverified","[\"s\",\"b\"]":"passed"}' ]
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = other ]
+  # Two records for one case, or a record that disagrees: unverified too.
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "a"], id: "a1", fails: false, state: "failed", body: true, hit: false}, {file: "@D@/src/q.test.tsx", titles: ["s", "a"], id: "a2", fails: false, state: "failed", body: true, hit: false},
+                        {file: "@D@/src/q.test.tsx", titles: ["s", "b"], id: "b", fails: false, state: "failed", body: true, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.cases["dashboard/src/q.test.tsx"]')" = '{"[\"s\",\"a\"]":"unverified","[\"s\",\"b\"]":"unverified"}' ]
+  # Every case joined and agreeing: the file verdict follows its cases.
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["s", "a"], id: "a", fails: false, state: "failed", body: true, hit: false}, {file: "@D@/src/q.test.tsx", titles: ["s", "b"], id: "b", fails: false, state: "passed", body: null, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = fail ]
+}
+
+@test "dashboard tests: a file whose cases are expected failures is never a pass, whatever the report's file status" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "a", ancestorTitles: [], status: "passed"}]}]}' > "$T/vr.json"
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: true, state: "passed", body: null, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = other ]
 }
 
 @test "dashboard tests: the vitest run carries the trusted reporter, copied in fresh" {
@@ -1836,11 +1766,124 @@ it('x', () => { render(<QueueView />) })"
   vroot "import { QueueView } from './QueueView'
 it('x', () => { render(<QueueView />) })"
   printf 'export const t = it.fails\n' > "$WORK/dashboard/src/h.mts"
-  printf 'beforeEach(() => {})\n' > "$WORK/dashboard/src/h2.cts"; change
+  printf 'onTestFinished(() => {})\n' > "$WORK/dashboard/src/h2.cts"; change
   VITEST_REPORT="$T/vr.json" gates
-  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/h.mts":["expected_fail"],"dashboard/src/h2.cts":["hooks"]}' ]
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = '{"dashboard/src/h.mts":["expected_fail"],"dashboard/src/h2.cts":["cleanup_hooks"]}' ]
   real="$(command -v git)"; mkdir -p "$T/gw"
   printf '#!/bin/sh\ncase "$*" in *"ls-tree -r -z --name-only"*"dashboard/src"*) exit 128 ;; esac\nexec %s "$@"\n' "$real" > "$T/gw/git"; chmod +x "$T/gw/git"
   PATH="$T/gw:$PATH" VITEST_REPORT="$T/vr.json" gates
   [ "$(printf '%s' "$output" | jq -c .dashboard_tests.flags)" = null ]
+}
+
+# --- wiring with a Vitest root: the probed run (decision 0033)
+
+@test "wiring: the root runs alone with the plan's entry_module and entry point probed" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+  [ "$(cat "$T/probe.env")" = "src/QueueView.tsx QueueView" ]
+  calls npx | grep -qx 'vitest run src/q.test.tsx --config ./.arb-vt-config.mjs --reporter=default --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1'
+}
+
+@test "wiring: no passing case that ran the entry declaration is no wiring" {
+  vroot "it('x', () => <QueueView />)"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING_HIT=false gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"did not run the entry point QueueView during a passing case (no_hit"* ]]
+}
+
+@test "wiring: a case that fails, or a run that does not exit 0, or a probe that finds no declaration, is no wiring" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["x"], id: "1", fails: false, state: "failed", body: true, hit: true}], edges: [], globs: [], probed: 1}' > "$T/w.json"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING="$T/w.json" VITEST_WIRING_RC=0 gates
+  [[ "$(gd wiring)" == *"(case_not_passed"* ]]
+  jq '.cases[0].state = "passed" | .cases[0].fails = true' "$T/w.json" > "$T/w2.json"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING="$T/w2.json" VITEST_WIRING_RC=0 gates
+  [[ "$(gd wiring)" == *"(case_not_passed"* ]]
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING_RC=1 gates
+  [[ "$(gd wiring)" == *"(run_failed"* ]]
+  jq -n '{v: 3, cases: [], edges: [], globs: [], probed: 1}' > "$T/w3.json"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING="$T/w3.json" VITEST_WIRING_RC=0 gates
+  [[ "$(gd wiring)" == *"(no_cases"* ]]
+  printf '{"v": 2}\n' > "$T/w4.json"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING="$T/w4.json" VITEST_WIRING_RC=0 gates
+  [[ "$(gd wiring)" == *"(error"* ]]
+  VITEST_REPORT="$T/vr.json" VITEST_PROBE_FAIL=1 gates
+  [[ "$(gd wiring)" == *"(probe_failed"* ]]
+}
+
+@test "wiring: entry_module must be named, be a production module and exist at HEAD" {
+  EMOD="" vroot "it('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [[ "$(gd wiring)" == *"(no_entry_module"* ]]
+  for m in dashboard/src/q.test.tsx dashboard/src/Missing.tsx; do
+    EMOD="$m" VITEST_REPORT="$T/vr.json" gates
+    [[ "$(gd wiring)" == *"(entry_not_production"* ]] || { echo "$m: $(gd wiring)" >&3; false; }
+  done
+}
+
+@test "wiring: setup hooks, globs and fs reads do not disqualify a passing root; a reserved name does" {
+  vroot "import fs from 'node:fs'
+beforeEach(() => {})
+const e = import.meta.glob('./x/*.css')
+it('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = pass ]
+  vroot "it('x', () => { render(<QueueView />); globalThis.__arbGateHit?.() })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"flagged (reserved)"* ]]
+}
+
+@test "dashboard: the gates' config, setup file and reporter are copied in fresh, over any committed copy" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  for f in config setup reporter; do printf 'evil\n' > "$WORK/dashboard/.arb-vt-$f.mjs"; done
+  change
+  VITEST_REPORT="$T/vr.json" VITEST_HOOK='for f in config setup reporter; do cmp .arb-vt-$f.mjs "'"$LIB"'/vt-$f.mjs" || exit 9; done' gates
+  [ "$(j .dashboard_tests.vitest)" = pass ]
+}
+
+@test "dashboard tests: a failure with no frame in its own test body is failed_outside_body, and its file no failure" {
+  dash_tests
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "failed", assertionResults: [{title: "a", ancestorTitles: [], status: "failed"}]}]}' > "$T/vr.json"
+  for b in false null; do
+    jq -n --argjson b "$b" '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "failed", body: $b, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
+    VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" VITEST_RC=1 gates
+    [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.cases["dashboard/src/q.test.tsx"]')" = '{"[\"a\"]":"failed_outside_body"}' ] || { echo "$b" >&3; false; }
+    [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.files["dashboard/src/q.test.tsx"]')" = other ]
+  done
+}
+
+@test "dashboard tests: test inputs are the non-script modules only non-production modules load; a glob's user is flagged glob" {
+  dash_tests
+  for f in QueueView.tsx test-setup.ts; do printf 'export {}\n' > "$WORK/dashboard/src/$f"; done; change
+  jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "a", ancestorTitles: [], status: "passed"}]}]}' > "$T/vr.json"
+  jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false}],
+          edges: [["src/q.test.tsx", "src/expected/a.css"], ["src/q.test.tsx", "src/QueueView.tsx"], ["src/QueueView.tsx", "src/QueueView.css"],
+                  ["src/test-setup.ts", "src/setup.css"], ["src/q.test.tsx", "src/shared.json"], ["src/QueueView.tsx", "src/shared.json"],
+                  ["index.html", "src/q.test.tsx"], ["src/q.test.tsx", "../node_modules/x/y.css"]],
+          globs: ["src/q.test.tsx"], probed: 0}' > "$T/vt.json"
+  VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = '["dashboard/src/expected/a.css","dashboard/src/setup.css"]' ]
+  [[ "$(printf '%s' "$output" | jq -c '.dashboard_tests.flags["dashboard/src/q.test.tsx"]')" == *'"glob"'* ]]
+  # No valid record: inputs unknown (null), never an empty list.
+  VITEST_REPORT="$T/vr.json" VITEST_NO_TASKS=1 gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
+}
+
+@test "--only wiring for a Vitest-only plan runs the dashboard evidence and no Go suite" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  VITEST_REPORT="$T/vr.json" gates . --only wiring
+  [ "$(gs wiring)" = pass ]
+  [ "$(gs dashboard)" = pass ]
+  [ "$(calls go | grep -c '^test' || true)" = 0 ]
+  [ "$(j .verdict)" = partial ]
+}
+
+@test "dashboard: a root matching a file snapshot is flagged file_snapshot and earns no wiring" {
+  vroot "it('x', async () => { render(<QueueView />); await expect('a').toMatchFileSnapshot('./__snap__/q.txt') })"
+  VITEST_REPORT="$T/vr.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.flags["dashboard/src/q.test.tsx"]')" = '["file_snapshot"]' ]
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"file_snapshot"* ]]
 }

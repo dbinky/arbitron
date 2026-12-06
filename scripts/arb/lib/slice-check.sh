@@ -285,7 +285,11 @@ while IFS= read -r rt; do
     continue
   fi
   printf '%s\t%s\n' "${rt%%:*}" "${rt#*:}" >> "$TMP/roots.ok"
-  if [ -s "$TMP/scope" ] && ! in_scope "${rt%%:*}"; then
+  # A Go root's package directory, or a Vitest root's file itself (a scope
+  # may name the exact file).
+  _rs="${rt%%:*}"
+  if arb_is_vitest_root "${rt%%:*}" "${rt#*:}" 2>/dev/null && file_in_scope "${rt%%:*}/${rt#*:}"; then _rs=""; fi
+  if [ -s "$TMP/scope" ] && [ -n "$_rs" ] && ! in_scope "$_rs"; then
     viol 1 "root_test package is outside scope_paths: $rt"
   fi
   if ! awk -v n="$rt" '
@@ -437,7 +441,19 @@ if [ -n "$_emt" ]; then
      ! printf '%s\n' "$_emt" | grep -qxE 'dashboard/src/[A-Za-z0-9._/-]+\.tsx?' ||
      printf '%s\n' "$_emt" | tr '/' '\n' | grep -qxE '|\.|\.\.'; then
     viol 1 "entry_module is not one dashboard/src .ts or .tsx path: $_emt"
+  elif ! arb_is_dash_production "$_emt"; then
+    viol 1 "entry_module must be a production module (not a test, fixture, snapshot, setup file, mock or hidden path): $_emt"
   fi
+fi
+# A Vitest root's wiring probes the entry declaration in entry_module
+# (decision 0033), so a plan with one names it.
+if [ -s "$TMP/roots.ok" ] && [ -z "$_emt" ]; then
+  while IFS="$(printf '\t')" read -r _rd _rn; do
+    if arb_is_vitest_root "$_rd" "$_rn"; then
+      viol 1 "a Vitest root needs entry_module: the dashboard/src module that declares $(jq -r '.entry_point // "the entry point"' "$TMP/fm.json")"
+      break
+    fi
+  done < "$TMP/roots.ok"
 fi
 
 # Rule 4: real steps.

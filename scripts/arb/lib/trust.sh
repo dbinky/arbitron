@@ -378,6 +378,20 @@ arb_is_fix_source() {
   return 1
 }
 
+# arb_is_dash_production <path>: a dashboard production script module: under
+# dashboard/src, no hidden component, a script extension, and neither a
+# dashboard test file (tests, fixtures, snapshots) nor a test environment
+# file (setup files, mocks). A plan's entry_module must be one; the gates
+# treat what only such modules import as test inputs.
+arb_is_dash_production() {
+  case "$1" in dashboard/src/*) ;; *) return 1 ;; esac
+  case "/$1/" in */./*|*/../*|*//*|*/.[!/]*) return 1 ;; esac
+  case "${1##*/}" in *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts) ;; *) return 1 ;; esac
+  arb_is_dash_test_file "$1" && return 1
+  arb_is_vitest_env_file "$1" && return 1
+  return 0
+}
+
 # arb_vitest_root_sibling <dir/name>: the same-stem file with the other
 # extension (Q.test.ts <-> Q.test.tsx). When both exist, TypeScript checks
 # only one of them, so a root with a sibling is refused.

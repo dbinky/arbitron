@@ -68,9 +68,24 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     - a JS test whose end the scan cannot see.
 
     Settings outside any test are keyed by file.
-11. **The wiring check is textual.** It proves that the root test's body
-    contains a call-shaped use of the entry point, outside comments and
-    strings. It cannot prove that the call runs; dead code would satisfy it.
+11. **Wiring evidence differs by language, and assumes a fallible doer
+    (decision 0034).**
+    - Go: the check is textual. It proves that the root test's body contains a
+      call-shaped use of the entry point, outside comments and strings. It
+      cannot prove that the call runs; dead code would satisfy it.
+    - Vitest (decision 0033): the gate reruns the root alone with the plan's
+      `entry_module` declaration probed, and wiring needs a passing case
+      during which that declaration ran. The probe, the setup file and the
+      reporter are the gate's own copies, but they run inside the branch's
+      Vitest and config. Code written to forge a hit (calling the recorder
+      by name, or rewriting the gate's files at run time) is outside the
+      threat model; a reserved-name scan refuses the obvious spellings, and
+      the cross-family judge reviews the rest.
+    - A Vitest reproduction counts a failure only with a stack frame in the
+      case's own callback, and a kept test refuses changes to non-script
+      modules only the tests load. A production script module the root
+      imports directly is code under test: a change to it cannot be told
+      apart from a fix by any script, so the judge reviews it.
 12. **The secrets gate is pattern-based.** It catches the credential shapes
     that leak in practice, not every encoding of one.
 13. **A baseline is shared by every run on the same base.** The first recorder
