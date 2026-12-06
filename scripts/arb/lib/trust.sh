@@ -128,6 +128,25 @@ with open(sys.argv[1], "rb") as f: b = f.read()
 sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, object_pairs_hook=pairs)))
 ' "$1" 2>/dev/null
 }
+# arb_req_print <file>: a request, read once: arb_strict_print, and no number
+# that is not an integer literal (a request has none: 1e0 or 1.0 for a
+# generation is refused, never read as 1 by one reader and 1.0 by another).
+# Every reader of a request (route, the cycle, publication) classifies the
+# canonical text this prints, never the file again.
+arb_req_print() {
+  python3 -I -c '
+import json, sys
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+with open(sys.argv[1], "rb") as f: b = f.read()
+sys.stdout.write(json.dumps(json.loads(b.decode("utf-8"), parse_constant=bad, parse_float=bad, object_pairs_hook=pairs)))
+' "$1" 2>/dev/null
+}
 arb_strict_json() {
   python3 -I -c '
 import json, sys
@@ -377,9 +396,10 @@ arb_replan_pending() {
     _rp_id="${_rp_f##*/}"; _rp_id="${_rp_id%.json}"
     arb_isx "$_rp_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_rp_id" 'any(.consumed[]?; (if type == "object" then .id else . end) == $i)' "$3" >/dev/null 2>&1 && continue
-    arb_strict_json "$_rp_f" || continue
-    jq -e --arg g "$2" 'type == "object" and .action == "replan"
-                        and (.generation | type) == "number" and (.generation | tostring) == $g' "$_rp_f" >/dev/null 2>&1 &&
+    # One read: the check and the classification use the same bytes.
+    _rp_q="$(arb_req_print "$_rp_f")" || continue
+    printf '%s' "$_rp_q" | jq -e --arg g "$2" 'type == "object" and .action == "replan"
+                        and (.generation | type) == "number" and (.generation | tostring) == $g' >/dev/null 2>&1 &&
       return 0
   done
   return 1
@@ -546,7 +566,8 @@ def statuses: ["pending", "contract", "launching", "running", "approved", "merge
 def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
 def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | prn)
   and (.sent | type == "boolean") and (.text | str)
-  and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str)));
+  and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str))
+  and opt("unsettled"; . == null or IN("unresolved", "unconfirmed")));
 def launch: . == null or (. as $p | type == "object" and (.slug | str) and (.token | tok) and (.spawner | uuid)
   and (.reserved | type == "boolean") and (.at | ts)
   and (.prev_attempt | int) and (.prev_hw | int)
@@ -588,6 +609,19 @@ arb_epic_state_ok() {
   ARB_ERR="$(printf '%s' "$_esv" | jq -r "$ARB_EPIC_STATE_JQ" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }
   [ "$ARB_ERR" = ok ] && { ARB_ERR=""; return 0; }
   ARB_ERR="state.json: $ARB_ERR is not valid"; return 1
+}
+
+# arb_epic_committed_ok <state> <approval> <repo> <epic branch>: a state with
+# a committed approval (both already checked by arb_epic_state_ok and
+# arb_epic_approval_ok) belongs to them and to this run: its identity is
+# exactly the run's repository and epic branch, and its slices are exactly
+# the approval's ids (approve writes both). Route, the cycle and publication
+# run it before any side effect. ARB_ERR on failure.
+arb_epic_committed_ok() {
+  jq -e --slurpfile a "$2" --arg r "$3" --arg b "$4" '.approval != null
+      and .identity == {repo: $r, epic_branch: $b}
+      and (.slices | keys) == ([$a[0].slices[].id] | sort)' "$1" >/dev/null 2>&1 ||
+    { ARB_ERR="state.json does not match its approval and this run (identity, or the approved slices)"; return 1; }
 }
 
 # arb_epic_approval_ok <file> <generation> <epic> <repo> [<epic branch>]:

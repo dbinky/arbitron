@@ -159,6 +159,8 @@ EBRANCH="$(jq -r '.epic_branch // "" | tostring' "$TMP/g.json")" || fail "cannot
 ABASE="$(jq -r '.base_sha' "$TMP/g.json")" || fail "cannot read plans/g$GEN.json"
 [ "$EBRANCH" = "$INIT_TARGET" ] ||
   stop epic_branch_mismatch "the approval is for another epic branch than the trigger's target"
+# S9: the same committed-state check as route and the cycle.
+arb_epic_committed_ok "$TMP/state.json" "$TMP/g.json" "$INIT_REPO" "$INIT_TARGET" || fail "$ARB_ERR"
 # A replan for this generation waits: nothing new is published for it. The
 # requests are read once (S8: one batch per invocation, under the
 # publication lock), and that answer holds for both the push and the PR

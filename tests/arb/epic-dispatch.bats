@@ -916,8 +916,10 @@ route() { fill_launch "$ER/state.json"; run_lib epic-dispatch.sh "$(jq -nc --arg
 route_state() {
   mkdir -p "$ER/plans"; : > "$ER/state.lock"
   if [ -n "${2:-}" ]; then
-    jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, approval: "plans/g\($g).json", slices: {}, consumed: [],
-      identity: {repo: "file:///nonexistent.git", epic_branch: $b}}' > "$ER/state.json"
+    # The slices are the approval's ids, as --approve writes them.
+    jq -nc --argjson g "$1" --arg b "$TARGET" --arg a "$2" '{generation: $g, approval: "plans/g\($g).json",
+      slices: (try ($a | fromjson | .slices | map({key: .id, value: {status: "pending", attempt: 0}}) | from_entries) catch {}),
+      consumed: [], identity: {repo: "file:///nonexistent.git", epic_branch: $b}}' > "$ER/state.json"
     printf '%s' "$2" > "$ER/plans/g$1.json"
   else
     jq -nc --argjson g "$1" --arg b "$TARGET" '{generation: $g, approval: null, slices: {}, consumed: []}
@@ -1758,4 +1760,37 @@ adm_rec() {
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | .prs[].pr]' "$ER/state.json")" = '[81]' ]
   [ "$(printf '%s' "$output" | jq -c '[.leftovers[]? | .prs[]?.pr]')" = '[81]' ]
+}
+
+@test "route: a fenced leftover is brought up to date at the next replan with the evidence its fence gained (R3)" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"], prs: []}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | .prs]' "$ER/state.json")" = '[[]]' ]
+  # Generation 4 is approved; the cycle then saw child C open PR 81.
+  good_approval 4 > "$ER/plans/g4.json"
+  jq -c '.approval = "plans/g4.json" | .slices = {S01: {status: "pending", attempt: 0}}
+         | .fences[0].prs = [{child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", pr: 81}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w2 '{"action": "replan", "generation": 4}'
+  route
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.leftovers[] | select(.status == "fenced") | [.generation, .token, (.prs | map(.pr))]]' "$ER/state.json")" = \
+    '[[3,"arb:00000000-0000-4000-8000-0000000000aa",[81]]]' ]
+  [ "$(printf '%s' "$output" | jq -c '[.leftovers[] | select(.status == "fenced") | .prs[].pr]')" = '[81]' ]
+}
+
+@test "route: S9, a committed state without its identity, or whose slices are not the approval's, fails" {
+  route_state 3 "$(good_approval 3)"
+  cp "$ER/state.json" "$T/good"
+  for f in 'del(.identity)' '.slices = {}' '.slices.S02 = .slices.S01'; do
+    jq -c "$f" "$T/good" > "$ER/state.json"
+    route
+    [ "$status" -ne 0 ] || { echo "$f: $output" >&3; false; }
+  done
+  cp "$T/good" "$ER/state.json"
+  route
+  [ "$status" -eq 0 ]
 }

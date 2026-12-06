@@ -1010,3 +1010,25 @@ S
   [ "$status" -eq 1 ]
   [ -z "$(origin_ref arb/ep-plans-g1)" ]
 }
+
+@test "S9: a committed state without its identity, or whose slices are not the approval's, is a failure; nothing published" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"
+  cp "$ER/state.json" "$T/good"
+  for f in 'del(.identity)' '.slices = {}' '.slices.S99 = {status: "pending", attempt: 0}'; do
+    jq "$f" "$T/good" > "$ER/state.json"
+    publish
+    [ "$status" -ne 0 ] || { echo "$f: $output" >&3; false; }
+    [ "$(origin_ref arb/ep-plans-g1)" = "" ]
+  done
+}
+
+@test "a replan whose generation is not an integer literal (1e0, 1.0) does not stop publication, as route and the cycle read it" {
+  approved
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER/requests"
+  for g in 1e0 1.0; do
+    printf '{"action": "replan", "generation": %s}\n' "$g" > "$ER/requests/rp1.json"
+    publish
+    [ "$(j .published)" = true ] || { echo "$g: $output $stderr" >&3; false; }
+  done
+}

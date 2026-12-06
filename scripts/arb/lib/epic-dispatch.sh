@@ -206,6 +206,8 @@ committed() {
   _ap="$ER/plans/g$_cg.json"
   arb_epic_approval_ok "$_ap" "$_cg" "$EPIC" "$INIT_REPO" "$INIT_TARGET" ||
     fail "the committed approval plans/g$_cg.json: $ARB_ERR"
+  # S9: the same committed-state check as the cycle and publication.
+  printf '%s' "$_cs" | arb_epic_committed_ok /dev/stdin "$_ap" "$INIT_REPO" "$INIT_TARGET" || fail "$ARB_ERR"
   jq -r .commit "$_ap"
 }
 
@@ -265,7 +267,14 @@ if [ "$MODE" = route ]; then
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
       # One read of the request: its classification, the drain decision and
       # the change all use this copy (the file may be replaced meanwhile).
-      _q="$(arb_strict_print "$_f")" || continue
+      # A replan with a number that is not an integer literal (1e0, 3.0) has
+      # no generation: invalid here, and never pending for the cycle or
+      # publication (trust.sh arb_req_print).
+      if ! _q="$(arb_req_print "$_f")"; then
+        _q="$(arb_strict_print "$_f")" || continue
+        printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
+        _q='{"action": "replan", "generation": null}'
+      fi
       printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
       # Classified first, from this batch's value: a stale or invalid replan
       # is consumed at once, whatever the generation is doing. Only a valid
@@ -294,14 +303,16 @@ if [ "$MODE" = route ]; then
              | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
                  | select(.value.status != "merged" and ((.value.pr // .value.observed_pr // null) != null or (.value.child // null) != null))
                  | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // .value.observed_pr // null), child: (.value.child // null)}]
-                 # Fences of any generation with more than one matching child
-                 # (ambiguous), each exported once (by its token), tagged with
-                 # the generation of the fence.
-                 + ((.leftovers // []) as $lo
-                    | [(.fences // [])[] | select(((.children // []) | length) > 1)
-                       | . as $f | select([$lo[] | select(.status == "fenced" and .token == $f.token)] | length == 0)
-                       | {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
-                          children: $f.children, prs: ($f.prs // []), token: $f.token}]))
+                 )
+             # Fences of any generation with more than one matching child
+             # (ambiguous), one leftover each (by its token), tagged with the
+             # generation of the fence: added once, then brought up to date
+             # with the evidence of the fence (children, PRs) at every replan.
+             | reduce ((.fences // [])[] | select(((.children // []) | length) > 1)) as $f (.;
+                 {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
+                  children: $f.children, prs: ($f.prs // []), token: $f.token} as $e
+                 | ([.leftovers | to_entries[] | select(.value.status == "fenced" and .value.token == $f.token) | .key] | first) as $i
+                 | if $i == null then .leftovers += [$e] else .leftovers[$i] = $e end)
              | .generation += 1 | .approval = null
            else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"

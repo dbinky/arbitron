@@ -104,9 +104,12 @@
 # Every result but unreachable (and the no-write maintenance and busy ones)
 # resets the read-error count first.
 out() {
+  # The exits that commit nothing are waits and stops by reason; a start's
+  # reason is a slice id, which may be spelled like one of them.
+  _bare=""; case "$1:$2" in wait:unreachable|wait:maintenance|stuck:unreachable|stuck:epic_busy) _bare=1 ;; esac
   if [ -z "${_OUTING:-}" ] && [ -f "$TMP/st0.json" ]; then
-    case "$2" in
-      unreachable|maintenance|epic_busy) ;;
+    case "$_bare" in
+      1) ;;
       *) _OUTING=1; st '.unreachable = 0'
          # A cycle that ends before 2d never observed the sent slice merges:
          # their streaks restart (decision 0012 counts consecutive cycles).
@@ -116,16 +119,15 @@ out() {
     esac
   fi
   # While a replan waits for the generation to drain, a wait says so.
-  if [ "$1" = wait ] && [ -n "${REPLAN_DRAIN:-}" ]; then
-    case "$2" in maintenance|unreachable|epic_busy) ;; *) set -- wait replan_draining ;; esac
-  fi
+  if [ "$1" = wait ] && [ -n "${REPLAN_DRAIN:-}" ] && [ -z "$_bare" ]; then set -- wait replan_draining; fi
+  _mx=""; [ "$1:$2" != wait:maintenance ] || _mx=1
   # The whole result is built first; the flag is checked last, with nothing
   # read after it (S2). Nothing is started, and no one is told to merge,
   # while the flag is set, whatever was saved first (a save with no change
   # never checks it); a maintenance result shows only what is committed, with
   # no owner_merge hint.
-  [ "$2" = maintenance ] || out_build "$1" "$2" > "$TMP/res.json" || fail "cannot print the result"
-  if [ "$2" = maintenance ] || { [ -e "$MAINT" ] && { [ "$1" = start ] || [ "$2" = plans_owner_merge ] ||
+  [ -n "$_mx" ] || out_build "$1" "$2" > "$TMP/res.json" || fail "cannot print the result"
+  if [ -n "$_mx" ] || { [ -e "$MAINT" ] && { [ "$1" = start ] || [ "$2" = plans_owner_merge ] ||
        jq -e 'any(.slices[]; .blocker == "owner_merge")' "$TMP/res.json" >/dev/null 2>&1; }; }; then
     [ ! -f "$TMP/st0.json" ] || cp "$TMP/st0.json" "$TMP/st.json" || fail "cannot print the result"
     out_build wait maintenance > "$TMP/res.json" || fail "cannot print the result"
@@ -140,9 +142,9 @@ out_build() {
      slices: ($st[0].slices | with_entries(.value |= {status, attempt, blocker: (.blocker // null)})
               # A maintenance result shows only what is committed, never an
               # owner_merge hint this cycle could not re-derive.
-              | if $r == "maintenance" then map_values(if .blocker == "owner_merge" then .blocker = null else . end) else . end)}
+              | if $a == "wait" and $r == "maintenance" then map_values(if .blocker == "owner_merge" then .blocker = null else . end) else . end)}
     + (if $a == "start" then {start: $s[0]} else {} end)
-    + (if ($ask[0] | length) > 0 and $r != "maintenance" then {ask: $ask[0]} else {} end)' -n
+    + (if ($ask[0] | length) > 0 and ($a != "wait" or $r != "maintenance") then {ask: $ask[0]} else {} end)' -n
 }
 # out_bare <action> <reason>: a result with no state read (maintenance, busy).
 out_bare() { jq -nc --arg a "$1" --arg r "$2" '{action: $a, reason: $r, slices: {}}' || fail "cannot print the result"; exit 0; }
@@ -191,6 +193,8 @@ GEN="$(jq -r .generation "$TMP/st.json")"
 cp "$ER/plans/g$GEN.json" "$TMP/g.json" 2>/dev/null || fail "the approval plans/g$GEN.json is missing"
 # S9: the same approval check as route and publication.
 arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" "$EBR" || fail "the approval plans/g$GEN.json: $ARB_ERR"
+# S9: the same committed-state check as route and publication.
+arb_epic_committed_ok "$TMP/st.json" "$TMP/g.json" "$INIT_REPO" "$EBR" || fail "$ARB_ERR"
 PCOMMIT="$(jq -r .commit "$TMP/g.json")"
 cp "$TMP/st.json" "$TMP/st0.json"
 
@@ -206,7 +210,12 @@ if [ -d "$ER/requests" ] && [ ! -L "$ER/requests" ]; then
     _id="${_f##*/}"; _id="${_id%.json}"
     arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
     jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' "$TMP/st.json" >/dev/null && continue
-    cp "$_f" "$TMP/batch/requests/$_id.json" 2>/dev/null ||
+    # One read, the canonical text every check below uses (trust.sh
+    # arb_req_print, as route and publication read requests). A request that
+    # is not one (malformed, or a number that is not an integer literal) is
+    # held as {} and consumed invalid.
+    if [ ! -r "$_f" ]; then echo "epic-dispatch: request $_id unreadable; read next time" >&2; continue; fi
+    { arb_req_print "$_f" || printf '{}'; } > "$TMP/batch/requests/$_id.json" ||
       { rm -f "$TMP/batch/requests/$_id.json"; echo "epic-dispatch: request $_id unreadable; read next time" >&2; }
   done
 fi
@@ -371,7 +380,7 @@ sent_wait() {
     if [ "$(jq -r '.unreachable // 0' "$TMP/st0.json")" -gt 0 ]; then
       st "$1.merging.waits = 0 | $1.merging.nonopen = 1"
     else
-      st "$1.merging.waits = 0 | $1.merging.nonopen = (($1.merging.nonopen // 0) + 1)"
+      st "$1.merging.waits = 0 | $1.merging.nonopen = ([($1.merging.nonopen // 0) + 1, 6] | min)"
     fi
     [ "$(jq -r "$1.merging.nonopen" "$TMP/st.json")" -ge 6 ] && return 3
     return 0
@@ -382,7 +391,7 @@ sent_wait() {
   if [ "$(jq -r '.unreachable // 0' "$TMP/st0.json")" -gt 0 ]; then
     st "$1.merging.waits = 1"
   else
-    st "$1.merging.waits = (($1.merging.waits // 0) + 1)"
+    st "$1.merging.waits = ([($1.merging.waits // 0) + 1, 6] | min)"
   fi
   [ "$(jq -r "$1.merging.waits" "$TMP/st.json")" -ge 6 ] || return 0
   [ "$(jq -r "$1.merging.merged // \"\"" "$TMP/st.json")" = "" ] || return 2
@@ -563,6 +572,20 @@ for _f in "$TMP/batch/requests"/*.json; do
   st --argjson k "$_k" --arg i "$_id" --arg n "$NOW" '
     .fences[$k] |= (.open = false | .closed_at = $n | .closed_by = $i) | .consumed += [{id: $i, result: "applied"}]'
 done
+# Requests of another generation than this one (retry, resolve_merge) are
+# stale whatever the plans are doing: classified here, before any plans stop
+# can end the cycle, so none waits unconsumed behind one (close_fence keeps
+# its fence's own generation, above; this generation's requests wait for
+# their reconciliation step below).
+for _f in "$TMP/batch/requests"/*.json; do
+  [ -f "$_f" ] || continue
+  _id="${_f##*/}"; _id="${_id%.json}"
+  jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' "$TMP/st.json" >/dev/null && continue
+  jq -e --argjson g "$GEN" 'type == "object" and (.action | IN("retry", "resolve_merge"))
+         and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
+         and .generation != $g' "$_f" >/dev/null 2>&1 || continue
+  consume "$_id" stale
+done
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
 # Abandoned by a resolve_merge: nothing for the plans until a replan.
@@ -581,6 +604,17 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ] && jq -e '.plan
     _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/ppr.json" || _ob=open
     _rc=0; sent_wait .plans "$_ob" || _rc=$?
     _swr="$_rc"
+    # Unresolved or unconfirmed, once reached, holds until GitHub settles the
+    # intent (merged, or six open reads): an observation streak a read error
+    # restarted never takes it back, so a matching resolve_merge is checked
+    # in every cycle that reaches here.
+    case "$_swr" in
+      2) st '.plans.merging.unsettled = "unconfirmed"' ;;
+      3) st '.plans.merging.unsettled = "unresolved"' ;;
+      0) case "$(jq -r '.plans.merging.unsettled // ""' "$TMP/st.json")" in
+           unconfirmed) _swr=2 ;; unresolved) _swr=3 ;;
+         esac ;;
+    esac
     # The plans intent stuck unresolved or unconfirmed: a resolve_merge for
     # the plans in the batch (target "plans", this generation) abandons it:
     # it moves to merge_history (top level, kept across generations) and the plans stop
@@ -632,6 +666,12 @@ while [ "$_k" -lt "$GEN" ]; do
     jq -e --arg b "arb/$EPIC-plans-g$_k" --arg e "$EBR" --arg r "$REPO" '.state == "open" and .merged_at == null
           and .head.ref == $b and .base.ref == $e and .head.repo.full_name == $r' "$TMP/old1.json" >/dev/null 2>&1 ||
       unreachable "plans PR $_old changed while being closed"
+    # This cycle ends here, before 2d observes the sent slice merges: their
+    # streaks restart (decision 0012 counts consecutive cycles), committed
+    # before the write, so a maintenance flag raised during it cannot leave
+    # them counting (out could not save them then).
+    st '.slices |= map_values(if (.merging.sent // false) == true then .merging.waits = 0 | .merging.nonopen = 0 else . end)'
+    save
     # Maintenance last, right before the write.
     [ ! -e "$MAINT" ] || out wait maintenance
     # Closing is idempotent: a lost answer is simply retried next cycle. Any
@@ -989,6 +1029,9 @@ merge_pr() {
     # and the next cycle reconciles.
     pr_view "$3" "$TMP/done.json" || unreachable "PR $3 after its merge"
     if jq -e '.merged_at == null' "$TMP/done.json" >/dev/null; then out wait merge_reconcile; fi
+    # A merged record without a well-formed merge commit is inconclusive (a
+    # read error, the answer kept), never evidence of a foreign merge.
+    isv "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")" "$SHA_ERE" || unreachable "PR $3 merge commit (missing)"
     if pr_is "$TMP/done.json" "$4" "$5" merged && [ "$(jq -r .merge_commit_sha "$TMP/done.json")" = "$MERGED" ] &&
        on_branch "$MERGED"; then
       # Detected, not prevented (see RESIDUAL): text edited after the last
@@ -1040,6 +1083,8 @@ for _s in $IDS; do
   _rc=0; pr_view "$_pr" "$TMP/spr.json" || _rc=$?
   if [ "$_rc" -eq 0 ] && jq -e '.merged_at != null' "$TMP/spr.json" >/dev/null; then
     _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
+    # Merged with no well-formed merge commit: inconclusive, the intent kept.
+    isv "$_mc" "$SHA_ERE" || unreachable "slice $_s PR merge commit (missing)"
     _cf="$(sf "$_s" '.merging.merged // ""')"
     if pr_is "$TMP/spr.json" "$_h" "$_hb" merged && isv "$_mc" "$SHA_ERE" && { [ -z "$_cf" ] || [ "$_cf" = "$_mc" ]; } &&
        on_branch "$_mc"; then
@@ -1067,6 +1112,7 @@ OBSERVED_2D=1
 # wherever the landing is first seen.
 landed() {
   _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/spr.json")"
+  isv "$_mc" "$SHA_ERE" || unreachable "slice $1 PR merge commit (missing)"
   _cf="$(sf "$1" '.merging.merged // ""')"
   if pr_is "$TMP/spr.json" "$2" "$3" merged && isv "$_mc" "$SHA_ERE" && { [ -z "$_cf" ] || [ "$_cf" = "$_mc" ]; } &&
      on_branch "$_mc"; then
@@ -1151,6 +1197,8 @@ resolve_merge() {
 }
 for _id in $(req_ids); do
   _f="$TMP/batch/requests/$_id.json"
+  # Already settled this cycle (a stale generation, above).
+  jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' "$TMP/st.json" >/dev/null && continue
   arb_strict_json "$_f" || { consume "$_id" invalid; continue; }
   _act="$(jq -r 'if type == "object" then (.action // "") | tostring else "" end' "$_f")"
   case "$_act" in
@@ -1491,6 +1539,14 @@ if [ "$CAPACITY" = false ] && [ "$CONTRACT_OPEN" -eq 0 ] && [ -z "$RESUME" ] && 
 fi
 
 # --- 4. the result (out commits it) -------------------------------------------------------
+# A waiting replan: the merges above may have drained the generation (the
+# owner merged its last slice between two reads); then the cycle stops for
+# it, whatever else the slices show.
+if [ -n "$REPLAN" ]; then
+  _rc=0; arb_epic_draining "$TMP/st.json" || _rc=$?
+  [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
+  [ "$_rc" -eq 0 ] || out stuck replan_pending
+fi
 jq -e 'all(.slices[]; .status == "merged")' "$TMP/st.json" >/dev/null && out "done" all_merged
 jq -e 'any(.slices[]; .status | IN("launching", "running", "approved"))' "$TMP/st.json" >/dev/null && out wait in_flight
 [ "$CAPACITY" = false ] || out wait capacity
