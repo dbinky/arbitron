@@ -209,6 +209,31 @@ func TestHoldReporter(t *testing.T) {
 		assert.True(t, ten.Quiet)
 	})
 
+	t.Run("an empty table whose clock steps backwards never goes negative", func(t *testing.T) {
+		in := &reportInputs{nowAt: base}
+		rep := in.reporter(in.hold())
+
+		_, err := rep.Report(bgAdmin())
+		require.NoError(t, err)
+
+		in.nowAt = base.Add(-5 * time.Second)
+		report, err := rep.Report(bgAdmin())
+		require.NoError(t, err)
+		assert.Zero(t, report.QuietSeconds, "a clock that steps back must not report negative quiet")
+		assert.False(t, report.Quiet)
+	})
+
+	t.Run("the report always returns non-nil sample lists", func(t *testing.T) {
+		in := &reportInputs{nowAt: base, last: base.Add(-time.Minute)}
+		report, err := in.reporter(in.hold()).Report(bgAdmin())
+
+		require.NoError(t, err)
+		assert.NotNil(t, report.Walkers, "walkers is never nil, even with no sample")
+		assert.NotNil(t, report.Turns, "turns is never nil, even with no sample")
+		assert.Empty(t, report.Walkers)
+		assert.Empty(t, report.Turns)
+	})
+
 	t.Run("an empty table that gains a row restarts from that row", func(t *testing.T) {
 		in := &reportInputs{nowAt: base}
 		rep := in.reporter(in.hold())

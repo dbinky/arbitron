@@ -56,4 +56,28 @@ func TestInstanceRepo_LatestInstanceUpdate(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, got.Equal(newest), "want the newest update %v, got %v", newest, got)
 	})
+
+	t.Run("a closed database returns the read error", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewInstanceRepo(db.DB)
+		require.NoError(t, db.DB.Close())
+
+		got, err := repo.LatestInstanceUpdate(ctx)
+		require.Error(t, err, "a failed read must not look like an idle clock")
+		assert.Contains(t, err.Error(), "reading latest instance update")
+		assert.True(t, got.IsZero())
+	})
+
+	t.Run("a malformed stored timestamp is an error, not silent zero", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewInstanceRepo(db.DB)
+		id := seedInstance(t, db, localUserID(t), "completed")
+		_, err := db.DB.Exec(`UPDATE instances SET updated_at = 'not-a-time' WHERE id = ?`, uuidToString(id))
+		require.NoError(t, err)
+
+		got, err := repo.LatestInstanceUpdate(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "reading latest instance update")
+		assert.True(t, got.IsZero())
+	})
 }

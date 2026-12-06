@@ -175,6 +175,32 @@ func TestRetry_MaintenanceHold(t *testing.T) {
 		assert.Equal(t, 0, hold.callCount(), "the hold is read only after the existing checks")
 	})
 
+	t.Run("a failing running transition leaves no walker and starts no run", func(t *testing.T) {
+		f := newTestFixtures()
+		wf := singleNodeWorkflow()
+		owner := uuid.New()
+		id := uuid.New()
+		seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+		boom := errors.New("database unavailable")
+		f.instanceRepo.mu.Lock()
+		f.instanceRepo.updateStateErr = boom
+		f.instanceRepo.mu.Unlock()
+
+		hold := &scriptedHold{reads: []bool{false}, fallback: true}
+		f.engine.SetMaintenanceHold(hold)
+
+		err := f.engine.Retry(adminCtx(owner), id, map[string]any{"name": "new"})
+		require.ErrorIs(t, err, boom)
+		assert.Equal(t, 1, hold.callCount(), "the clear read happened before the failed transition")
+
+		stored, gerr := f.instanceRepo.Get(context.Background(), id)
+		require.NoError(t, gerr)
+		assert.Equal(t, instance.StateFailed, stored.State, "a failed transition does not leave the row running")
+		assert.Empty(t, f.engine.Walkers(), "nothing is registered when the running transition fails")
+		assert.Empty(t, f.executor.getCalls(), "the executor never runs")
+	})
+
 	t.Run("a clear hold proceeds as today", func(t *testing.T) {
 		f := newTestFixtures()
 		wf := singleNodeWorkflow()

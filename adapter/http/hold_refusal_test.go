@@ -96,6 +96,33 @@ func TestStreamHandler_InteractiveSend_MaintenanceHold(t *testing.T) {
 	assert.NotContains(t, frame, "sourceInstanceId", "a per-instance frame keeps its shape")
 }
 
+// TestStreamHandler_InteractiveSend_NonHoldErrorKeepsFrameShape pins the other
+// half of the refusal contract: a failure with no machine-readable reason keeps
+// the existing interactive.error frame, without a code field, so clients that
+// predate the hold are unaffected.
+func TestStreamHandler_InteractiveSend_NonHoldErrorKeepsFrameShape(t *testing.T) {
+	instRepo := newMockInstanceRepo()
+	inst := testInstance(instance.StateRunning)
+	instRepo.instances[inst.ID] = inst
+
+	convo := &mockConversationHandler{
+		handleMessageFn: func(_ context.Context, _ uuid.UUID, _ string) error {
+			return fmt.Errorf("conversation: %w", instance.ErrNotInteractiveWait)
+		},
+	}
+	srv := newStreamTestServerWithConvo(instRepo, eventbus.New(), convo)
+	defer srv.Close()
+
+	frame := sendInteractive(t, srv, inst.ID)
+
+	assert.Equal(t, engine.EventTypeInteractiveError, frame["type"])
+	data, ok := frame["data"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "No active interactive session", data["message"])
+	_, hasCode := data["code"]
+	assert.False(t, hasCode, "a failure with no actionable reason keeps the existing frame shape")
+}
+
 // TestStreamSubtree_InteractiveSend_MaintenanceHold pins the same refusal on a
 // subtree stream, which must still name the target instance.
 func TestStreamSubtree_InteractiveSend_MaintenanceHold(t *testing.T) {

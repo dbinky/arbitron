@@ -174,9 +174,50 @@ func TestHandleMessage_MaintenanceHold(t *testing.T) {
 		hold.setHeld(true)
 		assert.Equal(t, []uuid.UUID{instanceID}, seam.ActiveTurns(), "raising the hold does not drop an admitted turn")
 
+		// The hold read comes before the in-flight check under the same lock, so a
+		// second send is refused for the hold rather than reported as an overlap.
+		refused := handler.HandleMessage(convoCtx(), instanceID, "second")
+		require.Error(t, refused)
+		assert.ErrorIs(t, refused, engine.ErrMaintenanceHold,
+			"a held send is refused for the hold even while an admitted turn streams")
+		assert.Equal(t, []uuid.UUID{instanceID}, seam.ActiveTurns(), "a refused send adds no turn")
+		assert.Len(t, llmProvider.getCapturedReqs(), 1, "a refused send never reaches the provider")
+
 		close(release)
 		require.NoError(t, <-errCh)
 		assert.Empty(t, seam.ActiveTurns(), "the turn ends when the provider returns")
+	})
+
+	t.Run("a held server still lets EndSession and AbandonSession through", func(t *testing.T) {
+		t.Run("EndSession", func(t *testing.T) {
+			instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr, instanceID := conversationTestSetup(t)
+			handler := buildConversationHandler(instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr)
+			seam := conversationHandlerSeam(t, handler)
+
+			hold := &scriptedHold{fallback: true}
+			seam.SetMaintenanceHold(hold)
+
+			_, err := handler.EndSession(convoCtx(), instanceID)
+			require.NoError(t, err, "EndSession is an operator escape hatch, not work started by hand")
+			assert.Zero(t, hold.callCount(), "EndSession must not consult the hold")
+
+			inst, gerr := instRepo.Get(context.Background(), instanceID)
+			require.NoError(t, gerr)
+			assert.Equal(t, instance.StateQueued, inst.State)
+		})
+
+		t.Run("AbandonSession", func(t *testing.T) {
+			f := newGroupConvoFixture(t, true, true)
+			seam := conversationHandlerSeam(t, f.handler)
+
+			hold := &scriptedHold{fallback: true}
+			seam.SetMaintenanceHold(hold)
+
+			require.NoError(t, f.handler.AbandonSession(convoCtx(), f.parentID),
+				"AbandonSession is an operator escape hatch, not work started by hand")
+			assert.Zero(t, hold.callCount(), "AbandonSession must not consult the hold")
+			assert.Equal(t, []completerCall{{instanceID: f.parentID, nodeID: "g1", abandoned: true}}, f.completer.all())
+		})
 	})
 
 	t.Run("a snapshot racing the clear read sees the turn or the send is refused", func(t *testing.T) {
