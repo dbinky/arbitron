@@ -116,6 +116,9 @@ func (s *Service) libraryMutate(ctx context.Context, scope Scope, rel, opName st
 	if scope.Kind == ScopeShared && !admin {
 		return fmt.Errorf("%w: only an administrator may change the shared library", ErrUnauthorized)
 	}
+	if err := s.admitWrite(ctx); err != nil {
+		return err
+	}
 	if err := ValidLibRel(rel); err != nil {
 		return err
 	}

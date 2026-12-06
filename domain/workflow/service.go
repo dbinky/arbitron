@@ -99,6 +99,9 @@ type Service struct {
 	// gate serializes execution-affecting writes with model advancement and
 	// run-snapshot capture. nil (unit tests) writes directly.
 	gate MutationGate
+	// fence refuses workflow and library writes while the maintenance hold is on,
+	// except from the token its flag file names. nil disables the check entirely.
+	fence WriteFence
 	// library backs the @lib methods (library_service.go). nil reports
 	// ErrLibraryUnavailable.
 	library LibraryStore
@@ -116,8 +119,19 @@ type MutationGate interface {
 // injects the stack's one gate.
 func (s *Service) SetMutationGate(g MutationGate) { s.gate = g }
 
-// mutate runs fn under the exclusive execution lease when a gate is injected.
+// mutate admits the write through the fence, then runs fn under the exclusive
+// execution lease when a gate is injected.
 func (s *Service) mutate(ctx context.Context, fn func(context.Context) error) error {
+	if err := s.admitWrite(ctx); err != nil {
+		return err
+	}
+	return s.withMutationLease(ctx, fn)
+}
+
+// withMutationLease is the lease-only half of mutate: it runs fn under the
+// exclusive execution lease when a gate is injected, without re-reading the
+// fence. Group operations admit once and persist through this helper.
+func (s *Service) withMutationLease(ctx context.Context, fn func(context.Context) error) error {
 	if s.gate == nil {
 		return fn(ctx)
 	}
@@ -893,6 +907,9 @@ func authorizePublish(id identity.Identity, visibility Visibility, department, o
 // admin; the target level is gated by the same rules as Publish (member→own
 // department, lead/admin→public). An unknown publication is ErrNotFound.
 func (s *Service) SetVisibility(ctx context.Context, publishedName string, visibility Visibility, department string) error {
+	if err := s.admitWrite(ctx); err != nil {
+		return err
+	}
 	target := MutationTarget{Scope: Shared(), Name: publishedName}
 	return s.withMutations(ctx, []MutationTarget{target}, func(ctx context.Context) error {
 		if _, err := caller(ctx); err != nil {

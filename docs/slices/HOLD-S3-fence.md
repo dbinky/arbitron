@@ -549,22 +549,22 @@ Candidates only; nothing here is decided or built by this slice.
 
 ## Task 2: The fence in the workflow service
 
-- [ ] Add `TestService_WriteFence` in `domain/workflow/write_fence_test.go`, with a fake fence that answers a script of reads and counts them, a counting mutation gate, and the package's existing service fixtures. See it fail to compile.
-- [ ] Table of operations for this task: Create, Update, WriteFile, DeleteFile, Delete, Publish, SetVisibility, Copy, Rename, Unpublish, Duplicate, Archive, Unarchive, TransferOwnership, LibraryWrite and LibraryDelete in the private scope, LibraryWrite and LibraryDelete in the shared scope. (The two group operations are Task 3.)
-- [ ] Case, every operation: held for token A, an admin caller with a nil `TokenID` gets `errors.Is(err, ErrWriteFenced)`; the repository, library, registry, publication store and audit recorder saw no call that writes and the gate gave no lease.
-- [ ] Case, every operation: held for token A, a caller with token B is refused the same way.
-- [ ] Case, every operation: held with a nil writer, a caller with a nil `TokenID` is refused, and so is a caller with token A (two nil ids must not match).
-- [ ] Case, every operation: held for token A, the caller with token A gets exactly the result the same call gives with no fence set (the same error or success, and the same write recorded).
-- [ ] Case, every operation: not held, and no fence set: callers with and without a token get today's result, and `TestService_ExecutionAffectingWritesRunUnderMutationGate` still passes unchanged.
-- [ ] Case, no identity while held: Rename, Duplicate, Archive, Unarchive, TransferOwnership, Delete and Unpublish return `ErrForbidden` (and not `identity.ErrUnauthenticated`); Create, Update, WriteFile, DeleteFile, Publish, Copy, SetVisibility and the four library calls return `identity.ErrUnauthenticated`. Every one: zero fence reads, zero leases.
-- [ ] Case, non-admin while held: the seven admin operations return `ErrForbidden` and a shared library write or delete returns `ErrUnauthorized`, not `ErrWriteFenced`; zero fence reads, zero leases.
-- [ ] Case, order: while held, a refused admin caller gets `ErrWriteFenced` (not invalid-name, not-found, already-exists, invalid-path or shared-read-only) for a reserved name on Create, a missing workflow, an existing name, an invalid library path and a shared-only workflow.
-- [ ] Case, the fence only refuses: held for token A, a non-admin caller with token A updating a shared-only workflow still gets `ErrSharedReadOnly`.
-- [ ] Case, read once: each operation that reaches the fence reads it exactly once and, on success, takes the leases it takes today. A write admitted on token A whose repository call blocks (channel) completes after the fake turns to a nil writer; one admitted while clear completes after the fake turns held.
-- [ ] Case, reads: while held with a nil writer, `Load`, `List`, `ListFiles`, `LoadForLayout`, `AuthorizeLayoutRetry`, `GetGroup`, `ListGroups`, `LibraryList` and `LibraryRead` succeed and never read the fence.
-- [ ] Case, text: `ErrWriteFenced.Error()` is exactly the contract's text.
-- [ ] Add `write_fence.go` (sentinel, port, setter, `admitWrite`); split `mutate` into the check and a lease-only helper; call the check in `SetVisibility` and `libraryMutate`. Make it and every `domain/workflow` test pass.
-- [ ] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
+- [x] Add `TestService_WriteFence` in `domain/workflow/write_fence_test.go`, with a fake fence that answers a script of reads and counts them, a counting mutation gate, and the package's existing service fixtures. See it fail to compile.
+- [x] Table of operations for this task: Create, Update, WriteFile, DeleteFile, Delete, Publish, SetVisibility, Copy, Rename, Unpublish, Duplicate, Archive, Unarchive, TransferOwnership, LibraryWrite and LibraryDelete in the private scope, LibraryWrite and LibraryDelete in the shared scope. (The two group operations are Task 3.)
+- [x] Case, every operation: held for token A, an admin caller with a nil `TokenID` gets `errors.Is(err, ErrWriteFenced)`; the repository, library, registry, publication store and audit recorder saw no call that writes and the gate gave no lease.
+- [x] Case, every operation: held for token A, a caller with token B is refused the same way.
+- [x] Case, every operation: held with a nil writer, a caller with a nil `TokenID` is refused, and so is a caller with token A (two nil ids must not match).
+- [x] Case, every operation: held for token A, the caller with token A gets exactly the result the same call gives with no fence set (the same error or success, and the same write recorded).
+- [x] Case, every operation: not held, and no fence set: callers with and without a token get today's result, and `TestService_ExecutionAffectingWritesRunUnderMutationGate` still passes unchanged.
+- [x] Case, no identity while held: Rename, Duplicate, Archive, Unarchive, TransferOwnership, Delete and Unpublish return `ErrForbidden` (and not `identity.ErrUnauthenticated`); Create, Update, WriteFile, DeleteFile, Publish, Copy, SetVisibility and the four library calls return `identity.ErrUnauthenticated`. Every one: zero fence reads, zero leases.
+- [x] Case, non-admin while held: the seven admin operations return `ErrForbidden` and a shared library write or delete returns `ErrUnauthorized`, not `ErrWriteFenced`; zero fence reads, zero leases.
+- [x] Case, order: while held, a refused admin caller gets `ErrWriteFenced` (not invalid-name, not-found, already-exists, invalid-path or shared-read-only) for a reserved name on Create, a missing workflow, an existing name, an invalid library path and a shared-only workflow.
+- [x] Case, the fence only refuses: held for token A, a non-admin caller with token A updating a shared-only workflow still gets `ErrSharedReadOnly`.
+- [x] Case, read once: each operation that reaches the fence reads it exactly once and, on success, takes the leases it takes today. A write admitted on token A whose repository call blocks (channel) completes after the fake turns to a nil writer; one admitted while clear completes after the fake turns held.
+- [x] Case, reads: while held with a nil writer, `Load`, `List`, `ListFiles`, `LoadForLayout`, `AuthorizeLayoutRetry`, `GetGroup`, `ListGroups`, `LibraryList` and `LibraryRead` succeed and never read the fence.
+- [x] Case, text: `ErrWriteFenced.Error()` is exactly the contract's text.
+- [x] Add `write_fence.go` (sentinel, port, setter, `admitWrite`); split `mutate` into the check and a lease-only helper; call the check in `SetVisibility` and `libraryMutate`. Make it and every `domain/workflow` test pass.
+- [x] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
 
 ## Task 3: Group operations are admitted before they load
 
