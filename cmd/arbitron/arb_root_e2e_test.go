@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
-	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -35,14 +33,16 @@ import (
 const (
 	arbRootSecret = "sk-test-SYNTHETIC-0001"
 	arbRootModel  = "deepseek-v4-flash"
+	arbRootURL    = "https://models.example.invalid/v1"
 
 	arbChatManifest = `{"name":"arb-chat","description":"root e2e interactive","inputs":[],
 "nodes":[{"id":"chat","type":"interactive_llm","entrypoint":true,
 "config":{"model_profile":"e2e-chat","templateFile":"templates/p.md","orchestrationFile":"templates/o.md"}}],"edges":[]}`
 	arbTimerManifest = `{"name":"arb-timer","description":"root e2e timer","inputs":[],
-"nodes":[{"id":"wait","type":"timer_delay","entrypoint":true,"config":{"durationSeconds":"3600"}},
+"nodes":[{"id":"start","type":"transform","entrypoint":true,"config":{"operations":[{"variable":"initialized","operation":"set","value":true}]}},
+{"id":"wait","type":"timer_delay","config":{"durationSeconds":"3600"}},
 {"id":"after","type":"transform","config":{"operations":[{"variable":"done","operation":"set","value":true}]}}],
-"edges":[{"source":"wait","target":"after"}]}`
+"edges":[{"source":"start","target":"wait"},{"source":"wait","target":"after"}]}`
 	arbFlakyManifest = `{"name":"arb-flaky","description":"root e2e retry","inputs":[],
 "nodes":[{"id":"gate","type":"script","entrypoint":true,"config":{"scriptFile":"scripts/gate.sh","interpreter":"/bin/sh","timeoutSeconds":30}}],"edges":[]}`
 	arbQuickManifest = `{"name":"arb-quick","description":"root e2e rerun and layout","inputs":[],
@@ -98,111 +98,6 @@ func bootArbRootStack(t *testing.T) (*domainStack, *httptest.Server, func() []st
 		defer mu.Unlock()
 		return append([]string(nil), hits...)
 	}
-}
-
-// fakeChatUpstream speaks the OpenAI-compatible streaming protocol the ollama
-// connection uses. The opening turn (its prompt carries the completion
-// sentinel instruction) is answered with a greeting and its nonce is captured;
-// a turn containing FINISH is answered with the nonce-bearing sentinel; any
-// other turn echoes the user's text.
-type fakeChatUpstream struct {
-	srv     *httptest.Server
-	mu      sync.Mutex
-	auths   []string
-	prompts []string
-	nonce   string
-}
-
-var arbNonceRE = regexp.MustCompile(`arbitron:result:([0-9a-f-]{36})`)
-
-func newFakeChatUpstream(t *testing.T) *fakeChatUpstream {
-	t.Helper()
-	f := &fakeChatUpstream{}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models"):
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"data":[{"id":%q}]}`, arbRootModel)
-			return
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/api/tags"):
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"models":[{"name":%q,"model":%q}]}`, arbRootModel, arbRootModel)
-			return
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions"):
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		var body struct {
-			Model    string `json:"model"`
-			Stream   bool   `json:"stream"`
-			Messages []struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.Stream || body.Model != arbRootModel {
-			http.Error(w, "expected a streaming chat request for the root fixture model", http.StatusBadRequest)
-			return
-		}
-		var all strings.Builder
-		last := ""
-		for _, m := range body.Messages {
-			var s string
-			if json.Unmarshal(m.Content, &s) != nil {
-				s = string(m.Content)
-			}
-			all.WriteString(s)
-			all.WriteString("\n")
-			if m.Role == "user" {
-				last = s
-			}
-		}
-		f.mu.Lock()
-		f.auths = append(f.auths, r.Header.Get("Authorization"))
-		f.prompts = append(f.prompts, last)
-		opening := arbNonceRE.FindStringSubmatch(all.String())
-		if opening != nil && f.nonce == "" {
-			f.nonce = opening[1]
-		}
-		firstTurn := len(f.prompts) == 1
-		nonce := f.nonce
-		f.mu.Unlock()
-
-		var reply string
-		switch {
-		case strings.Contains(last, "FINISH"):
-			reply = "Done. " + engine.SentinelOpenTag(nonce) + `{"summary":"done-e2e"}` + engine.SentinelCloseTag(nonce)
-		case opening != nil:
-			// The opening instruction persists in history: FINISH must win.
-			if firstTurn {
-				reply = "fake-opening: ready for instructions"
-			} else {
-				reply = "fake-reply: " + last
-			}
-		default:
-			reply = "fake-reply: " + last
-		}
-		frame, err := json.Marshal(map[string]any{
-			"model":   body.Model,
-			"choices": []any{map[string]any{"delta": map[string]any{"content": reply}}},
-		})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\n", frame)
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-func (f *fakeChatUpstream) snapshot() (auths, prompts []string, nonce string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.auths...), append([]string(nil), f.prompts...), f.nonce
 }
 
 // buildArbBinary builds the real arb from this checkout.
@@ -470,10 +365,10 @@ func arbWaitDBState(t *testing.T, ds *domainStack, id uuid.UUID, want string) {
 	}, 30*time.Second, 50*time.Millisecond, "instance %s never reached %s in SQLite", id, want)
 }
 
-// TestArbRootE2E drives design §3.11 steps 1–12 through the real arb binary.
+// TestArbRootE2E drives design §3.11 through the real arb binary. Per
+// DEP-E2E-PROVIDER, model profiles are exercised by CRUD, never execution.
 func TestArbRootE2E(t *testing.T) {
 	ds, srv, hits := bootArbRootStack(t)
-	upstream := newFakeChatUpstream(t)
 	bin := buildArbBinary(t)
 	ctx := adminCtxForLocalUser(t, ds)
 
@@ -502,15 +397,27 @@ func TestArbRootE2E(t *testing.T) {
 
 	// 1. Connection through --api-key-file - (secret on stdin only).
 	r.ok(arbRootSecret, inv.byTool(t, "connection_create").argv(t, []arbKV{
-		{"name", "e2e-llm"}, {"provider", "ollama"}, {"baseUrl|base_url|base-url", upstream.srv.URL},
+		{"name", "e2e-llm"}, {"provider", "ollama-cloud"}, {"baseUrl|base_url|base-url", arbRootURL},
 	}, "--api-key-file=-")...)
 	conn, err := ds.connSvc.Get(ctx, "e2e-llm")
 	require.NoError(t, err)
-	assert.Equal(t, "ollama", conn.Provider)
-	assert.Equal(t, upstream.srv.URL, conn.BaseURL)
-	got := r.ok("", inv.byTool(t, "connection_get").argv(t, []arbKV{{"name", "e2e-llm"}})...)
-	assert.Contains(t, got.stdout, "e2e-llm")
-	assert.NotContains(t, got.stdout, arbRootSecret)
+	assert.Equal(t, "ollama-cloud", conn.Provider)
+	assert.Equal(t, arbRootURL, conn.BaseURL)
+	got := r.okJSON("", inv.byTool(t, "connection_get").argv(t, []arbKV{{"name", "e2e-llm"}})...)
+	assert.Equal(t, map[string]any{"name": "e2e-llm", "provider": "ollama-cloud", "baseUrl": arbRootURL}, got)
+	const updatedURL = "https://models.example.invalid/v2"
+	r.ok("", inv.byTool(t, "connection_update").argv(t, []arbKV{
+		{"name", "e2e-llm"}, {"provider", "ollama-cloud"}, {"baseUrl|base_url|base-url", updatedURL},
+	})...)
+	conn, err = ds.connSvc.Get(ctx, "e2e-llm")
+	require.NoError(t, err)
+	assert.Equal(t, "ollama-cloud", conn.Provider)
+	assert.Equal(t, updatedURL, conn.BaseURL)
+	key, err := ds.connStore.Reveal(ctx, "e2e-llm")
+	require.NoError(t, err)
+	assert.Equal(t, arbRootSecret, key, "URL-only update must retain the sealed API key")
+	got = r.okJSON("", inv.byTool(t, "connection_get").argv(t, []arbKV{{"name", "e2e-llm"}})...)
+	assert.Equal(t, map[string]any{"name": "e2e-llm", "provider": "ollama-cloud", "baseUrl": updatedURL}, got)
 
 	// Credential-bearing URLs use stdin, independently of the API-key file.
 	keyFile := filepath.Join(t.TempDir(), "api-key")
@@ -558,6 +465,21 @@ func TestArbRootE2E(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "e2e-llm", prof.ConnectionRef)
 	assert.Equal(t, arbRootModel, prof.Model)
+	profileRead := r.okJSON("", inv.byTool(t, "profile_get").argv(t, []arbKV{{"alias", "e2e-chat"}})...)
+	assert.Equal(t, "e2e-chat", profileRead["alias"])
+	assert.Equal(t, "e2e-llm", profileRead["connectionRef"])
+	assert.Equal(t, arbRootModel, profileRead["model"])
+	require.NotEqual(t, provider.EffortHigh, prof.Effort)
+	r.ok("", inv.byTool(t, "profile_update").argv(t, []arbKV{{"alias", "e2e-chat"}, {"effort", "high"}})...)
+	updatedProfile, err := ds.profileSvc.Get(ctx, "e2e-chat")
+	require.NoError(t, err)
+	assert.Equal(t, provider.EffortHigh, updatedProfile.Effort)
+	assert.Greater(t, updatedProfile.Revision, prof.Revision)
+	assert.Equal(t, "e2e-llm", updatedProfile.ConnectionRef)
+	assert.Equal(t, arbRootModel, updatedProfile.Model)
+	profileRead = r.okJSON("", inv.byTool(t, "profile_get").argv(t, []arbKV{{"alias", "e2e-chat"}})...)
+	assert.Equal(t, "high", profileRead["effort"])
+	assert.EqualValues(t, updatedProfile.Revision, profileRead["revision"])
 
 	// 3. Workflows (manifest on stdin), then 4. files, then validate.
 	create := inv.byTool(t, "workflow_create")
@@ -628,41 +550,23 @@ func TestArbRootE2E(t *testing.T) {
 		}, 30*time.Second, 200*time.Millisecond, "arb instance get %s never reported %s", u, want)
 	}
 
-	// 5. Trigger the interactive workflow; the opening turn reaches the upstream.
-	chatID := start("arb-chat")
-	waitArbState(chatID, "waiting")
-	_, _, nonce := upstream.snapshot()
-	require.NotEmpty(t, nonce, "the opening prompt must carry the completion sentinel nonce")
-
-	// 6. interactive send waits for the reply; FINISH completes the session.
-	send := inv.byPath(t, "interactive", "send")
-	turn := r.okJSON("", send.argv(t, []arbKV{id(chatID.String()), {"content|message", "Please greet me"}}, "--timeout=60s")...)
-	assert.Equal(t, "completed", turn["status"])
-	assert.Equal(t, false, turn["sessionCompleted"])
-	reply, _ := turn["reply"].(string)
-	assert.Contains(t, reply, "fake-reply: ")
-	assert.Contains(t, reply, "Please greet me")
-	done := r.okJSON("", send.argv(t, []arbKV{id(chatID.String()), {"content|message", "FINISH now"}}, "--timeout=60s")...)
-	assert.Equal(t, true, done["sessionCompleted"])
-	hist := r.ok("", inv.byTool(t, "interactive_get_history").argv(t, []arbKV{id(chatID.String())})...)
-	assert.Contains(t, hist.stdout, "Please greet me")
-
-	// 7. Watch to completion → 0.
-	w := r.ok("", watch.argv(t, []arbKV{id(chatID.String())}, "--timeout=60s")...)
+	// 5–8. Execute the local transform, watch it complete, and compare trace
+	// and variables with SQLite. The cloud profile above is CRUD-only
+	// (DEP-E2E-PROVIDER); no command executes arb-chat or dials its endpoint.
+	quickID := start("arb-quick")
+	waitArbState(quickID, "completed")
+	w := r.ok("", watch.argv(t, []arbKV{id(quickID.String())}, "--timeout=60s")...)
 	assert.NotEmpty(t, strings.TrimSpace(w.stdout))
-	assert.Equal(t, "completed", arbDBState(t, ds, chatID))
-
-	// 8. Trace and variables, cross-checked with SQLite.
-	trace := r.ok("", inv.byTool(t, "trace_get").argv(t, []arbKV{id(chatID.String())})...)
-	assert.Contains(t, trace.stdout, `"chat"`)
-	varsOut := r.okJSON("", inv.byTool(t, "variables_get").argv(t, []arbKV{id(chatID.String())})...)
-	summary, ok := findJSONKey(varsOut, "summary")
-	require.True(t, ok, "variables must include chat.summary: %v", varsOut)
-	assert.Equal(t, "done-e2e", summary)
-	inst, err := ds.instanceRepo.Get(ctx, chatID)
+	assert.Equal(t, "completed", arbDBState(t, ds, quickID))
+	trace := r.ok("", inv.byTool(t, "trace_get").argv(t, []arbKV{id(quickID.String())})...)
+	assert.Contains(t, trace.stdout, `"set"`)
+	varsOut := r.okJSON("", inv.byTool(t, "variables_get").argv(t, []arbKV{id(quickID.String())})...)
+	done, ok := findJSONKey(varsOut, "done")
+	require.True(t, ok, "variables must include done: %v", varsOut)
+	assert.Equal(t, true, done)
+	inst, err := ds.instanceRepo.Get(ctx, quickID)
 	require.NoError(t, err)
-	chatVars, _ := inst.Variables["chat"].(map[string]any)
-	assert.Equal(t, "done-e2e", chatVars["summary"])
+	assert.Equal(t, true, inst.Variables["done"])
 
 	// 9a. Pause/resume/cancel on a controllably running (timer) fixture.
 	timerID := start("arb-timer")
@@ -686,8 +590,7 @@ func TestArbRootE2E(t *testing.T) {
 	r.ok("", watch.argv(t, []arbKV{id(flakyID.String())}, "--timeout=60s")...)
 	assert.Equal(t, "completed", arbDBState(t, ds, flakyID))
 
-	// 9c. Rerun on a terminal fixture.
-	quickID := start("arb-quick")
+	// 9c. Rerun on the terminal transform fixture.
 	arbWaitDBState(t, ds, quickID, "completed")
 	terminal := r.ok("", watch.argv(t, []arbKV{id(quickID.String())}, "--timeout=30s")...)
 	lines := strings.Split(strings.TrimSpace(terminal.stdout), "\n")
@@ -714,7 +617,7 @@ func TestArbRootE2E(t *testing.T) {
 	assert.Equal(t, "arb-quick", quietInst.WorkflowName)
 	assert.Equal(t, localDefaultUser, quietInst.OwnerID)
 	assert.Equal(t, instance.StateCompleted, quietInst.State)
-	assert.Equal(t, true, quietInst.Variables["set"].(map[string]any)["done"])
+	assert.Equal(t, true, quietInst.Variables["done"])
 
 	// 10. Schedule lifecycle, verified in the schedules table.
 	sched := r.ok("", inv.byTool(t, "schedule_create").argv(t, []arbKV{
@@ -841,6 +744,15 @@ func TestArbRootE2E(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, layout.IsActive(settled.DisplayStatus))
 
+	// Complete the CRUD-only cloud profile/connection lifecycle. No model
+	// request is needed to verify these mutations at their persisted sinks.
+	r.ok("", inv.byTool(t, "profile_delete").argv(t, []arbKV{{"alias", "e2e-chat"}})...)
+	_, err = ds.profileSvc.Get(ctx, "e2e-chat")
+	require.ErrorIs(t, err, provider.ErrProfileNotFound)
+	r.ok("", inv.byTool(t, "connection_delete").argv(t, []arbKV{{"name", "e2e-llm"}})...)
+	_, err = ds.connSvc.Get(ctx, "e2e-llm")
+	require.ErrorIs(t, err, provider.ErrConnectionNotFound)
+
 	// Error paths of the exit-code contract.
 	before = len(hits())
 	usage := r.run("", get.words...)
@@ -864,14 +776,9 @@ func TestArbRootE2E(t *testing.T) {
 	assert.Equal(t, "UNREACHABLE", envelope.Error.Code)
 	assert.Contains(t, envelope.Error.Message, dead)
 
-	// Final: no secret anywhere arb printed; the upstream got it as a bearer
-	// token on every chat request; nothing reached /mcp; no config was written.
+	// Final: no secret anywhere arb printed; nothing reached /mcp;
+	// no config was written.
 	assert.NotContains(t, r.transcript.String(), arbRootSecret)
-	auths, _, _ := upstream.snapshot()
-	require.NotEmpty(t, auths)
-	for _, a := range auths {
-		assert.Equal(t, "Bearer "+arbRootSecret, a)
-	}
 	for _, h := range hits() {
 		assert.Falsef(t, strings.Contains(h, " /mcp"), "arb reached the MCP endpoint: %s", h)
 	}
