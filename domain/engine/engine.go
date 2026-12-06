@@ -1197,35 +1197,13 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// and check the affected row count to detect concurrent state changes.
 
 		// Check for pause/cancel by re-reading instance state.
-		freshInst, err := e.instances.Get(ctx, instanceID)
-		if err != nil {
-			e.failInstance(ctx, instanceID, currentNodeID)
+		switch e.stopForPauseOrCancel(ctx, instanceID, currentNodeID, &capacityFreed) {
+		case walkerStop:
 			return
-		}
-
-		if freshInst.State == instance.StatePaused || freshInst.State == instance.StateCancelled {
-			// The instance was paused/cancelled externally. Stop execution.
-			// The caller already called NotifyCapacityFreed.
-			capacityFreed = true
-			// Pause lets the in-flight node finish, so currentNodeID is now the
-			// NEXT node. Record it: Resume restarts at current_node_id, and a
-			// stale value would run the finished node a second time.
-			if freshInst.State == instance.StatePaused &&
-				(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != currentNodeID) {
-				if err := e.instances.UpdateCurrentNode(ctx, instanceID, currentNodeID); err != nil {
-					slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", currentNodeID, "error", err)
-				}
-			}
-			if freshInst.State == instance.StatePaused {
-				if !e.parkWalker(ctx, instanceID) {
-					// Resumed while this walker was finishing its node: keep
-					// walking. Resume handed the run back to us instead of
-					// starting a second walker.
-					capacityFreed = false
-					continue
-				}
-			}
-			return
+		case walkerRecheck:
+			// Resumed while this walker was finishing its node: re-read at the
+			// top of the loop so a pause that landed in between is not missed.
+			continue
 		}
 
 		// Check context cancellation.
@@ -1300,6 +1278,15 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 			}
 			currentNodeID = nextNodeID
 		}
+	}
+
+	// The loop re-reads the run's state only at the top of an iteration. After
+	// the last node there is no next iteration, so a pause or cancel that landed
+	// while that node was in flight must be honoured before the terminal write.
+	// lastNodeID is the node the row already records, so a pause parks here
+	// without rewriting current_node_id.
+	if e.stopForPauseOrCancel(ctx, instanceID, lastNodeID, &capacityFreed) == walkerStop {
+		return
 	}
 
 	// Finalize group files before publishing success or removing the workspace.
@@ -2050,6 +2037,58 @@ func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) er
 	e.wg.Add(1)
 	go e.run(runCtx, instanceID)
 	return nil
+}
+
+// walkerStep is the action stopForPauseOrCancel asks the run loop to take.
+type walkerStep int
+
+const (
+	// walkerProceed: no pause or cancel is in force; run the next node.
+	walkerProceed walkerStep = iota
+	// walkerRecheck: a pause was lifted while this walker finished its node,
+	// so Resume handed the run back to it; re-read state at the loop top.
+	walkerRecheck
+	// walkerStop: the walker must return without a terminal write.
+	walkerStop
+)
+
+// stopForPauseOrCancel re-reads the run's state and stops the walker when a
+// pause or cancel landed while its node was in flight. The run loop calls it at
+// the top of each iteration, where nextNodeID names the node about to run, and
+// again after the last node, where the row already names the node that finished.
+//
+// walkerRecheck means the pause was lifted while this walker was finishing its
+// node: Resume handed the run back to this walker instead of starting a second
+// one, so it keeps walking.
+func (e *Engine) stopForPauseOrCancel(ctx context.Context, instanceID uuid.UUID, nextNodeID string, capacityFreed *bool) walkerStep {
+	freshInst, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		e.failInstance(ctx, instanceID, nextNodeID)
+		return walkerStop
+	}
+	if freshInst.State != instance.StatePaused && freshInst.State != instance.StateCancelled {
+		return walkerProceed
+	}
+	// The instance was paused/cancelled externally. The caller already called
+	// NotifyCapacityFreed.
+	*capacityFreed = true
+	// Pause lets the in-flight node finish, so nextNodeID is now the NEXT node.
+	// Record it: Resume restarts at current_node_id, and a stale value would run
+	// the finished node a second time. After the last node there is no successor
+	// to record, and the row already names the node that finished.
+	if freshInst.State == instance.StatePaused &&
+		(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != nextNodeID) {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, nextNodeID); err != nil {
+			slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", nextNodeID, "error", err)
+		}
+	}
+	if freshInst.State == instance.StatePaused {
+		if !e.parkWalker(ctx, instanceID) {
+			*capacityFreed = false
+			return walkerRecheck
+		}
+	}
+	return walkerStop
 }
 
 // parkWalker is the walker's half of the resume handoff (see
