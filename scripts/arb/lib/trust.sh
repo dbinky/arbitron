@@ -516,38 +516,50 @@ arb_new_uuid() {
 # fences and leftovers have their recorded shapes.
 # shellcheck disable=SC2016 # a jq program
 ARB_EPIC_STATE_JQ='
-def int: type == "number" and . == floor and . >= 0 and . < 1000000;
+def int: type == "number" and . == floor and . >= 0 and . < 1000000 and tostring == (floor | tostring);
+def prn: type == "number" and . == floor and . >= 1 and . < 1000000000 and tostring == (floor | tostring);
+def tok: type == "string" and test("\\Aarb:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+def opt($k; f): (has($k) | not) or (.[$k] | f);
 def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
 def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
 def str: type == "string";
 def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
                "blocked", "ci_failed", "needs_sync"];
 def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
-def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | int)
+def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.head | str) and (.pr | prn)
   and (.sent | type == "boolean") and (.text | str)
   and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str)));
-def launch: . == null or (type == "object" and (.slug | str) and (.token | str) and (.spawner | uuid)
-  and (.reserved | type == "boolean") and (.at | ts));
+def launch: . == null or (. as $p | type == "object" and (.slug | str) and (.token | tok) and (.spawner | uuid)
+  and (.reserved | type == "boolean") and (.at | ts)
+  and (.prev_attempt | int) and (.prev_hw | int)
+  and (.inputs | type == "object" and .arb_launch == $p.token and .slug == $p.slug));
 def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
-  and (.merging | intent) and (.launch | launch)
-  and (.status != "launching" or ((.launch | type) == "object" and (.launch.slug | str) and (.launch.token | str)
-       and (.launch.spawner | uuid) and (.launch.reserved | type == "boolean") and (.launch.at | ts)))
+  and opt("attempt_prefix"; str)
+  and opt("merging"; intent) and opt("launch"; launch)
+  and opt("pr"; . == null or prn) and opt("observed_pr"; . == null or prn) and opt("child"; . == null or uuid)
+  and (.status != "launching" or ((.launch | type) == "object"))
   and (.status != "running" or (.child | uuid));
 def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
   and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
-  and (.child == null or (.child | uuid)) and (.at | ts);
-def leftover: type == "object" and (.generation | int) and (.slice | str);
+  and (.child == null or (.child | uuid)) and (.at | ts) and opt("pr"; . == null or prn)
+  and opt("children"; type == "array" and all(.[]; uuid));
+def leftover: type == "object" and (.generation | int) and (.slice | str) and opt("pr"; . == null or prn)
+  and opt("children"; type == "array" and all(.[]; uuid));
 if type != "object" then "not an object"
 elif (.generation | int and . >= 1) | not then "generation"
 elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
 elif (.slices | type) != "object" then "slices"
-elif (.slices | has("plans")) then "slices (a slice named plans)"
-elif ((.plans // {}) | type) != "object" or ((.plans // {}).merging | intent | not) then "plans"
-elif ((.merge_history // []) | type) != "array" then "merge_history"
+elif (.slices | keys | any(ascii_downcase == "plans")) then "slices (a slice named plans)"
+elif (opt("plans"; type == "object" and opt("merging"; intent))) | not then "plans"
+elif (opt("merge_history"; type == "array" and all(.[]; type == "object"))) | not then "merge_history"
+elif (opt("attempts"; type == "object" and all(.[]; int))) | not then "attempts"
+elif (opt("retired"; type == "object" and all(.[]; type == "object" and (.attempt | int) and opt("status"; str)))) | not then "retired"
+elif (opt("identity"; . == null or (type == "object" and keys == ["epic_branch", "repo"]
+        and (.repo | str) and (.epic_branch | str)))) | not then "identity"
 elif ((.slices | to_entries | map(select(.value | slice | not)) | .[0].key) // null) as $k | $k != null then "slice \((.slices | to_entries | map(select(.value | slice | not)) | .[0].key))"
 elif (.consumed | type) != "array" then "consumed"
-elif ((.fences // []) | type == "array" and all(.[]; fence)) | not then "fences"
-elif ((.leftovers // []) | type == "array" and all(.[]; leftover)) | not then "leftovers"
+elif (opt("fences"; type == "array" and all(.[]; fence))) | not then "fences"
+elif (opt("leftovers"; type == "array" and all(.[]; leftover))) | not then "leftovers"
 else "ok" end'
 arb_epic_state_ok() {
   ARB_ERR="$(jq -r "$ARB_EPIC_STATE_JQ" "$1" 2>/dev/null)" || { ARB_ERR="state.json is unreadable"; return 1; }

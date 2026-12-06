@@ -182,24 +182,10 @@ apleaf() {
     fail "plans/g$1.json is not a regular file"
   fi
 }
-# stok: --approve's state checks (on stdin).
+# stok: the state on stdin passes the one shared validator (S9).
 stok() {
   _sk="$(cat)" || return 1
-  printf '%s' "$_sk" | arb_epic_state_ok /dev/stdin || return 1
-  printf '%s' "$_sk" | jq -e '(type == "object") and (.generation | type) == "number" and .generation >= 1 and .generation == (.generation | floor)
-         and .generation < 1000000 and (.generation | tostring) == (.generation | floor | tostring)
-         and (.approval == null or .approval == "plans/g\(.generation).json")
-         and (.slices | type) == "object" and (.consumed | type) == "array"
-         and ((.attempts // {}) | type) == "object" and ((.retired // {}) | type) == "object"
-         and all((.slices, (.retired // {}))[]; type == "object" and ((.status // "") | type) == "string"
-                 and (.attempt | type == "number" and . >= 0 and . == floor and . < 1000000
-                      and tostring == (floor | tostring))
-                 and ((.attempt_prefix // "") | type) == "string"
-                 and ((.merging // null) | . == null or type == "object"))
-         and ((.plans // null) | . == null or (type == "object" and ((.merging // null) | . == null or type == "object")))
-         and ((.identity // null) == null or ((.identity | type) == "object" and (.identity | keys) == ["epic_branch", "repo"]
-              and (.identity.repo | type) == "string" and (.identity.epic_branch | type) == "string"))
-         and all((.attempts // {})[]; type == "number" and . >= 0 and . == floor and . < 1000000 and tostring == (floor | tostring))' >/dev/null 2>&1
+  printf '%s' "$_sk" | arb_epic_state_ok /dev/stdin
 }
 # idok <state on stdin>: the epic's identity (repository and epic branch,
 # recorded by the first approval and kept across generations) is this run's;
@@ -277,15 +263,25 @@ if [ "$MODE" = route ]; then
       _id="${_f##*/}"; _id="${_id%.json}"
       arb_isx "$_id" '[a-z0-9][a-z0-9-]{0,63}' || continue
       printf '%s' "$ST" | jq -e --arg i "$_id" 'any(.consumed[]; (if type == "object" then .id else . end) == $i)' >/dev/null && continue
-      # While the generation drains (trust.sh arb_epic_draining), the replan
-      # waits unconsumed: a new approval keeps only merged slices and would
-      # cut loose work in flight or a merge intent. Never taken as clear
-      # when unreadable.
-      _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
-      [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
-      [ "$_rc" -ne 0 ] || continue
       arb_strict_json "$_f" || continue
       jq -e 'type == "object" and .action == "replan"' "$_f" >/dev/null 2>&1 || continue
+      # Classified first, from this batch's value: a stale or invalid replan
+      # is consumed at once, whatever the generation is doing. Only a valid
+      # replan for the approved generation waits, unconsumed, while that
+      # generation drains (trust.sh arb_epic_draining): a new approval keeps
+      # only merged slices and would cut loose work in flight or a merge
+      # intent. Never taken as clear when unreadable.
+      _cls="$(printf '%s' "$ST" | jq -r --slurpfile q "$_f" '
+        $q[0] as $q
+        | if ($q.generation | type) != "number"
+             or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
+          elif $q.generation == .generation and .approval != null then "current"
+          else "stale" end')" || fail "cannot read request $_id"
+      if [ "$_cls" = current ]; then
+        _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
+        [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
+        [ "$_rc" -ne 0 ] || continue
+      fi
       ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --slurpfile q "$_f" '
         $q[0] as $q
         | (if ($q.generation | type) != "number"
@@ -296,11 +292,16 @@ if [ "$MODE" = route ]; then
         | (if $r == "applied" then
              .generation as $g
              | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
-                 | select(.value.status != "merged" and ((.value.pr // null) != null or (.value.child // null) != null))
-                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // null), child: (.value.child // null)}]
-                 # This generation fences with more than one matching child (ambiguous).
-                 + [(.fences // [])[] | select(.generation == $g and ((.children // []) | length) > 1)
-                    | {generation: $g, slice: .slice, status: "fenced", pr: null, child: null, children: .children}])
+                 | select(.value.status != "merged" and ((.value.pr // .value.observed_pr // null) != null or (.value.child // null) != null))
+                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // .value.observed_pr // null), child: (.value.child // null)}]
+                 # Fences of any generation with more than one matching child
+                 # (ambiguous), each exported once (by its token), tagged with
+                 # the generation of the fence.
+                 + ((.leftovers // []) as $lo
+                    | [(.fences // [])[] | select(((.children // []) | length) > 1)
+                       | . as $f | select([$lo[] | select(.status == "fenced" and .token == $f.token)] | length == 0)
+                       | {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
+                          children: $f.children, token: $f.token}]))
              | .generation += 1 | .approval = null
            else . end)
         | .consumed += [{id: $i, result: $r}]')" || fail "cannot apply request $_id"
@@ -513,6 +514,11 @@ jq --argjson g "$GEN" --arg t "$INIT_TARGET" --arg f "$FAMILY" --arg rec "checks
    --arg e "$EPIC" --arg c "$COMMIT" --arg r "$INIT_RUN" --arg b "$INIT_BASE" --arg repo "$INIT_REPO" \
   '{generation: $g, epic: $e, commit: $c, run_id: $r, base_sha: $b, epic_branch: $t, repo: $repo,
     judge_family: $f, check_record: $rec, slices}' "$TMP/rec.json" > "$TMP/g.json" || fail "cannot build the approval"
+# The approval route, the cycle and publication will read must pass their
+# one shared check before anything is installed (S9): a record a later run
+# would refuse never becomes the committed generation.
+arb_epic_approval_ok "$TMP/g.json" "$GEN" "$EPIC" "$INIT_REPO" "$INIT_TARGET" ||
+  fail "the generated approval would not be valid: $ARB_ERR"
 
 if [ ! -d "$EREPO" ]; then
   maint

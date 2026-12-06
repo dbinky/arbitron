@@ -329,8 +329,11 @@ plans_scoped() {
 # the branch; the blocker is durable and only a new generation clears it.
 # [answered sha]: both kept when GitHub's merge answer and its record differ.
 foreign_plans() {
-  st --arg m "$1" --arg a "${2:-}" '.plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m
-     | (if $a != "" then .plans.merge_answer = $a else . end) | .plans.merging = null'
+  # The answer GitHub gave the send is kept whichever path found the
+  # landing: the argument when the caller has it, else the recorded intent's.
+  st --arg m "$1" --arg a "${2:-}" '(if $a != "" then $a else (.plans.merging.merged // "") end) as $ans
+     | .plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m
+     | (if $ans != "" then .plans.merge_answer = $ans else . end) | .plans.merging = null'
   save; out stuck plans_foreign_merge
 }
 # sent_wait <record path>: a sent intent whose PR GitHub still shows open
@@ -439,6 +442,74 @@ resolve_check() {
   esac
 }
 
+# --- 2a'. launch helpers, and the late children of open fences ----------------------
+# sf <id> <jq expr>: a field of a slice's state.
+sf() { jq -r --arg s "$1" ".slices[\$s] | $2" "$TMP/st.json"; }
+# tok_held <token> [any|unbound]: admission holds a reservation for the token or its review
+# (a crash between admission and reserved=true): such a launch is resumed,
+# never withdrawn, so no reservation is orphaned.
+tok_held() {
+  _rc=0; arb_adm_holds "$TR/arb-admission.json" "$(jq -nc --arg t "$1" '[$t]')" "${2:-any}" || _rc=$?
+  [ "$_rc" -ne 2 ] || unreachable "the admission record"
+  return "$_rc"
+}
+# kid_match <spawner> <slug> <token>: the ARB-slice children of the spawner
+# whose slug and arb_launch are the launch's: KM_N of them, the last KM_ID.
+kid_match() {
+  eng_kids "$1" "$TMP/kids.json"
+  KM_ID=""; KM_N=0; KM_IDS="[]"; KM_PR=null
+  for _c in $(jq -r '.[] | select(.workflowName == "ARB-slice") | .id' "$TMP/kids.json"); do
+    isv "$_c" "$UUID_ERE" || unreachable "a child id"
+    eng "/instances/$_c/variables" "$TMP/kv.json" || unreachable "child $_c variables"
+    if jq -e --arg s "$2" --arg t "$3" 'type == "object" and .slug == $s and .arb_launch == $t' "$TMP/kv.json" >/dev/null 2>&1; then
+      KM_ID="$_c"; KM_N=$((KM_N + 1)); KM_IDS="$(printf '%s' "$KM_IDS" | jq -c --arg c "$_c" '. + [$c]')"
+      KM_PR="$(jq -c 'if (.finalize.pr_number | type) == "number" then .finalize.pr_number else null end' "$TMP/kv.json")"
+    fi
+  done
+}
+# fence_launch <slice> <blocker>: the launch leaves `launching` without a
+# known child (the design, "fence"): its record goes into state.fences, open,
+# and the slice is blocked. A fence closes only when its child is known or by
+# a close_fence request; a retry or a reapproval never drops it.
+# [children JSON]: the matching children, when more than one (ambiguous).
+fence_launch() {
+  st --arg s "$1" --arg b "$2" --argjson g "$GEN" --arg n "$NOW" --argjson ch "${3:-[]}" '
+    (.slices[$s]) as $x
+    | .fences = ((.fences // []) + [{slice: $s, generation: $g, attempt: $x.attempt, slug: $x.launch.slug,
+                                      token: $x.launch.token, spawner: $x.launch.spawner, reserved: $x.launch.reserved,
+                                      at: $n, blocker: $b, holds_possible: true, open: true, child: null}
+                                     + (if ($ch | length) > 0 then {children: $ch} else {} end)])
+    | .slices[$s] |= (.status = "blocked" | .blocker = $b | .changed_at = $n)'
+}
+# spawner_ended <id>: the spawning instance is terminal (completed, failed or
+# cancelled); 1 when it is not, or when it cannot be read as one.
+spawner_ended() {
+  [ "$1" = "$SELF" ] && return 1
+  eng "/instances/$1" "$TMP/spi.json" || return 1
+  jq -e --arg i "$1" '.id == $i and (.state | IN("completed", "failed", "cancelled"))' "$TMP/spi.json" >/dev/null 2>&1
+}
+STALL_S=1800
+# Late children of open fences (the design, "fence"): each cycle looks for the
+# fence's child (its slug and token, under its recorded spawner). A unique one
+# closes the fence: in the fence's own generation, for the same launch, the
+# slice takes it (then reconciled as running below); otherwise the child is
+# recorded in the fence and in leftovers, and the current slice is untouched.
+# None, or more than one, keeps the fence open.
+for _k in $(jq -r '(.fences // []) | to_entries[] | select(.value.open == true) | .key' "$TMP/st.json"); do
+  _fsp="$(jq -r --argjson k "$_k" '.fences[$k].spawner' "$TMP/st.json")"
+  isv "$_fsp" "$UUID_ERE" || fail "fence $_k has no spawning instance"
+  kid_match "$_fsp" "$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" "$(jq -r --argjson k "$_k" '.fences[$k].token' "$TMP/st.json")"
+  # More than one: the fence stays open, every match recorded.
+  if [ "$KM_N" -gt 1 ]; then st --argjson k "$_k" --argjson ch "$KM_IDS" '.fences[$k].children = $ch'; continue; fi
+  [ "$KM_N" -eq 1 ] || continue
+  st --argjson k "$_k" --arg c "$KM_ID" --argjson g "$GEN" --arg n "$NOW" --argjson pr "$KM_PR" '
+    .fences[$k] as $f
+    | .fences[$k] |= (.open = false | .child = $c | .pr = $pr | .closed_at = $n | .closed_by = "late_child")
+    | if $f.generation == $g and (.slices[$f.slice] | . != null and .status == "blocked" and (.launch.token // "") == $f.token)
+      then .slices[$f.slice] |= (.status = "running" | .child = $c | .blocker = null | .changed_at = $n)
+      else .leftovers = ((.leftovers // []) + [{generation: $f.generation, slice: $f.slice, child: $c, pr: $pr, token: $f.token, at: $n}])
+      end'
+done
 # --- 2b. the plans PR -------------------------------------------------------------
 PBR="arb/$EPIC-plans-g$GEN"
 # Abandoned by a resolve_merge: nothing for the plans until a replan.
@@ -572,73 +643,6 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
 fi
 
 # --- 2c. launching and running slices -------------------------------------------------
-# sf <id> <jq expr>: a field of a slice's state.
-sf() { jq -r --arg s "$1" ".slices[\$s] | $2" "$TMP/st.json"; }
-# tok_held <token> [any|unbound]: admission holds a reservation for the token or its review
-# (a crash between admission and reserved=true): such a launch is resumed,
-# never withdrawn, so no reservation is orphaned.
-tok_held() {
-  _rc=0; arb_adm_holds "$TR/arb-admission.json" "$(jq -nc --arg t "$1" '[$t]')" "${2:-any}" || _rc=$?
-  [ "$_rc" -ne 2 ] || unreachable "the admission record"
-  return "$_rc"
-}
-# kid_match <spawner> <slug> <token>: the ARB-slice children of the spawner
-# whose slug and arb_launch are the launch's: KM_N of them, the last KM_ID.
-kid_match() {
-  eng_kids "$1" "$TMP/kids.json"
-  KM_ID=""; KM_N=0; KM_IDS="[]"; KM_PR=null
-  for _c in $(jq -r '.[] | select(.workflowName == "ARB-slice") | .id' "$TMP/kids.json"); do
-    isv "$_c" "$UUID_ERE" || unreachable "a child id"
-    eng "/instances/$_c/variables" "$TMP/kv.json" || unreachable "child $_c variables"
-    if jq -e --arg s "$2" --arg t "$3" 'type == "object" and .slug == $s and .arb_launch == $t' "$TMP/kv.json" >/dev/null 2>&1; then
-      KM_ID="$_c"; KM_N=$((KM_N + 1)); KM_IDS="$(printf '%s' "$KM_IDS" | jq -c --arg c "$_c" '. + [$c]')"
-      KM_PR="$(jq -c 'if (.finalize.pr_number | type) == "number" then .finalize.pr_number else null end' "$TMP/kv.json")"
-    fi
-  done
-}
-# fence_launch <slice> <blocker>: the launch leaves `launching` without a
-# known child (the design, "fence"): its record goes into state.fences, open,
-# and the slice is blocked. A fence closes only when its child is known or by
-# a close_fence request; a retry or a reapproval never drops it.
-# [children JSON]: the matching children, when more than one (ambiguous).
-fence_launch() {
-  st --arg s "$1" --arg b "$2" --argjson g "$GEN" --arg n "$NOW" --argjson ch "${3:-[]}" '
-    (.slices[$s]) as $x
-    | .fences = ((.fences // []) + [{slice: $s, generation: $g, attempt: $x.attempt, slug: $x.launch.slug,
-                                      token: $x.launch.token, spawner: $x.launch.spawner, reserved: $x.launch.reserved,
-                                      at: $n, blocker: $b, holds_possible: true, open: true, child: null}
-                                     + (if ($ch | length) > 0 then {children: $ch} else {} end)])
-    | .slices[$s] |= (.status = "blocked" | .blocker = $b | .changed_at = $n)'
-}
-# spawner_ended <id>: the spawning instance is terminal (completed, failed or
-# cancelled); 1 when it is not, or when it cannot be read as one.
-spawner_ended() {
-  [ "$1" = "$SELF" ] && return 1
-  eng "/instances/$1" "$TMP/spi.json" || return 1
-  jq -e --arg i "$1" '.id == $i and (.state | IN("completed", "failed", "cancelled"))' "$TMP/spi.json" >/dev/null 2>&1
-}
-STALL_S=1800
-# Late children of open fences (the design, "fence"): each cycle looks for the
-# fence's child (its slug and token, under its recorded spawner). A unique one
-# closes the fence: in the fence's own generation, for the same launch, the
-# slice takes it (then reconciled as running below); otherwise the child is
-# recorded in the fence and in leftovers, and the current slice is untouched.
-# None, or more than one, keeps the fence open.
-for _k in $(jq -r '(.fences // []) | to_entries[] | select(.value.open == true) | .key' "$TMP/st.json"); do
-  _fsp="$(jq -r --argjson k "$_k" '.fences[$k].spawner' "$TMP/st.json")"
-  isv "$_fsp" "$UUID_ERE" || fail "fence $_k has no spawning instance"
-  kid_match "$_fsp" "$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" "$(jq -r --argjson k "$_k" '.fences[$k].token' "$TMP/st.json")"
-  # More than one: the fence stays open, every match recorded.
-  if [ "$KM_N" -gt 1 ]; then st --argjson k "$_k" --argjson ch "$KM_IDS" '.fences[$k].children = $ch'; continue; fi
-  [ "$KM_N" -eq 1 ] || continue
-  st --argjson k "$_k" --arg c "$KM_ID" --argjson g "$GEN" --arg n "$NOW" --argjson pr "$KM_PR" '
-    .fences[$k] as $f
-    | .fences[$k] |= (.open = false | .child = $c | .pr = $pr | .closed_at = $n | .closed_by = "late_child")
-    | if $f.generation == $g and (.slices[$f.slice] | . != null and .status == "blocked" and (.launch.token // "") == $f.token)
-      then .slices[$f.slice] |= (.status = "running" | .child = $c | .blocker = null | .changed_at = $n)
-      else .leftovers = ((.leftovers // []) + [{generation: $f.generation, slice: $f.slice, child: $c, pr: $pr, token: $f.token, at: $n}])
-      end'
-done
 IDS="$(jq -r '.slices[].id' "$TMP/g.json")"
 RESUME=""; STALLED=""
 for _s in $IDS; do
@@ -663,7 +667,9 @@ for _s in $IDS; do
         fence_launch "$_s" launch_stalled; STALLED="$STALLED $_s"
         ask_add "$(jq -c --arg s "$_s" '.slices[$s] as $x | {slice: $s, kind: "launch_stalled", attempt: $x.attempt,
           token: $x.launch.token, spawner: $x.launch.spawner,
-          step: "the stalled-launch procedure: a walker report shows the spawner outside the spawn; release the token and its review hold; then close_fence, then retry"}' "$TMP/st.json")"
+          reserved: $x.launch.reserved,
+          step: (if $x.launch.reserved then "follow the stalled-launch procedure (docs/designs/2026-12-03-arb-epic.md) in full: release nothing until the spawner is terminal (a paused spawner is not; it is cancelled only once no other slice runs), a successful walker report from the same runtime lists no walker for it, and a fresh instance_list by parent finds no child with this token; then --sweep, release the review hold first, then the slice hold, then close_fence, then retry"
+                 else "follow the stalled-launch procedure (docs/designs/2026-12-03-arb-epic.md): no start was returned for this launch; its holds are released only with a walker report listing no walker for the spawner; then close_fence, then retry" end)}' "$TMP/st.json")"
       else
         st --arg s "$_s" '.slices[$s].blocker = "in_flight"'
       fi
@@ -681,6 +687,11 @@ for _s in $IDS; do
       { set_slice "$_s" blocked child_mismatch; continue; }
     _st="$(jq -r .state "$TMP/ci.json")"
     _oc="$(jq -r 'if (.outcome | type) == "string" then .outcome else "" end' "$TMP/cv.json")"
+    # The PR the child's finalize opened, whatever its outcome: recorded for
+    # reporting (leftovers), apart from the merge authorisation (.pr).
+    _fpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/cv.json" 2>/dev/null)" || _fpr=null
+    [ -n "$_fpr" ] || _fpr=null
+    [ "$_fpr" = null ] || st --arg s "$_s" --argjson p "$_fpr" '.slices[$s].observed_pr = $p'
     # The engine's state first: an active child is left alone whatever its
     # outcome variable says, and a cancelled one is failed.
     case "$_st" in
@@ -716,10 +727,6 @@ for _s in $IDS; do
     esac
   fi
 done
-# A launch that stalled this cycle stops it (the design, L3): the fence is
-# committed and the run ends stuck; a successor continues the epic and sees
-# the slice blocked launch_stalled until the stalled-launch procedure.
-if [ -n "$STALLED" ]; then save; out stuck launch_stalled; fi
 
 # --- the merge rule ------------------------------------------------------------------
 # checks <pr json> <head> <authorised_at>: sets CHK (eligible | wait | failed)
@@ -861,6 +868,14 @@ receipt() {
 # cycle ends) and 1.
 merge_pre() {
   pr_view "$3" "$TMP/pre.json" || unreachable "PR $3 before its merge"
+  # Merged since this cycle's reconciliation read it (an owner's merge of
+  # the authorised head, or another landing): nothing is sent, the state is
+  # left as it is, and the next cycle reconciles the landing (its identity,
+  # SHA and ancestry) as 2b and 2e do.
+  if jq -e '.merged_at != null' "$TMP/pre.json" >/dev/null 2>&1; then
+    if [ "$1" = plans ]; then out wait merge_reconcile; fi
+    return 1
+  fi
   if ! pr_is "$TMP/pre.json" "$4" "$5" open || [ "$(pr_text "$TMP/pre.json")" != "$CHK_TEXT" ]; then
     # Moved, retargeted, or its text edited since the redaction check judged it.
     if [ "$1" = plans ]; then st '.plans.status = "changed"'; out stuck plans_pr_changed; fi
@@ -1023,6 +1038,14 @@ for _s in $IDS; do
   pr_is "$TMP/spr.json" "$_h" "$_hb" open || set_slice "$_s" blocked pr_changed
 done
 
+# A launch that stalled this cycle stops it (the design, L3): the fence is
+# committed and the run ends stuck; a successor continues the epic and sees
+# the slice blocked launch_stalled until the stalled-launch procedure. The
+# stop comes after every sent merge and approved slice was reconciled (2d,
+# 2e), so a sibling's stall never skips an intent's observation and the
+# non-open streak stays consecutive (decision 0012).
+if [ -n "$STALLED" ]; then save; out stuck launch_stalled; fi
+
 # --- 2f. requests (after the children and merges are reconciled) -----------------
 # From this invocation's batch only (S8). Each request names its generation;
 # one for another generation is consumed as stale, except close_fence, which
@@ -1114,10 +1137,10 @@ for _id in $(req_ids); do
   # first (R3): a replan in the same batch must still find them.
   st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
     .slices[$s] as $o
-    | .leftovers = ((.leftovers // []) + (if ($o.pr // null) != null or ($o.child // null) != null
-        then [{generation: .generation, slice: $s, status: $o.status, attempt: $o.attempt, pr: ($o.pr // null),
+    | .leftovers = ((.leftovers // []) + (if ($o.pr // $o.observed_pr // null) != null or ($o.child // null) != null
+        then [{generation: .generation, slice: $s, status: $o.status, attempt: $o.attempt, pr: ($o.pr // $o.observed_pr // null),
                child: ($o.child // null), reason: "retried", at: $n}] else [] end))
-    | .slices[$s] |= (.status = $b | .child = null | .pr = null | .head = null | .outcome = null
+    | .slices[$s] |= (.status = $b | .child = null | .pr = null | .observed_pr = null | .head = null | .outcome = null
                     | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
                     | .checks = null | .checks_for = null | .changed_at = $n)
     | .consumed += [{id: $i, result: "applied"}]'

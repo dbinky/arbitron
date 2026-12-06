@@ -106,7 +106,7 @@ approved_unchecked() {
   LIB="$T/lib-pre"; approved; LIB="$keep"
 }
 
-publish() { export PUB_HEAD="$HEAD_SHA" PUB_BRANCH="arb/ep-plans-g${GENX:-1}"
+publish() { fill_launch "$ARB_TRUSTED_ROOT/epics/ep/state.json"; export PUB_HEAD="$HEAD_SHA" PUB_BRANCH="arb/ep-plans-g${GENX:-1}"
   run_lib epic-publish.sh "$(jq -nc --argjson i "$(init_obj)" '{init: $i}')" --plans --init-key init --epic "$EPIC" "$@"; }
 
 origin_ref() { git -C "$T/origin.git" rev-parse --verify -q "refs/heads/$1" || true; }
@@ -984,7 +984,7 @@ S
 @test "S9: publication refuses a state the shared validator refuses (a fence without its spawner), pushing nothing" {
   approved
   ER="$ARB_TRUSTED_ROOT/epics/ep"
-  jq '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: "arb:x", reserved: false, open: true, child: null, at: "2026-01-01T00:00:00Z"}]' \
+  jq '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", reserved: false, open: true, child: null, at: "2026-01-01T00:00:00Z"}]' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   publish
   [ "$status" -eq 1 ]

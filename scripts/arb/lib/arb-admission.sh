@@ -445,6 +445,7 @@ case "$MODE" in
     # whatever the run's state now (the retry may already be running).
     if jtest --arg t "$TOKEN" --arg r "$RUN" 'any(.reservations[]; .token == $t and .run == $r and .retry_pending != null)' \
          "$TMP/r.json"; then
+      sync "$REC" "$TR" || fail "uncertain commit: the record could not be made durable; re-read it with --sweep"
       result --arg t "$TOKEN" '{restored: false, already: true, admitted: false, tokens: [$t]}'
       exit 0
     fi
@@ -537,6 +538,10 @@ _cls="$(jq -r --argjson new "$NEW" '
 case "$_cls" in
   new) ;;
   same)
+    # A replay may follow a write whose rename landed but whose directory
+    # sync failed: the record and its directory are made durable, under the
+    # lock, before "already" lets the caller commit anything after it.
+    sync "$REC" "$TR" || fail "uncertain commit: the record could not be made durable; re-read it with --sweep"
     _held="$(jq '.reservations | length' "$TMP/r.json")" && whole "$_held" '[0-9]{1,4}' || fail "cannot count the record"
     result --argjson c "$_held" --argjson l "$LIM" --argjson new "$NEW" \
       '{admitted: false, already: true, count: $c, limit: $l, tokens: [$new[].token]}'
