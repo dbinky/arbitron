@@ -124,20 +124,6 @@
       "finished_at": "2026-12-05T06:30:58Z",
       "instance_id": "4667c309-c2ab-4510-b2d7-0899444ee36b",
       "workflow": "implement"
-    },
-    {
-      "stage": "ideate",
-      "status": "done",
-      "outputs": {
-        "slug": "arb-cli",
-        "branch": "dev-arb-cli-2026-12-04-c6e9ea51",
-        "idea_path": "docs/ideas/arbitron-cli.md",
-        "provided": true
-      },
-      "commit": "53fe1ea8d95343e915bb05377164df23272d0979",
-      "finished_at": "2026-12-05T19:46:26Z",
-      "instance_id": "550656dc-d9f0-45a6-ba9a-e110e6c65d81",
-      "workflow": "feature-pipeline"
     }
   ]
 }
