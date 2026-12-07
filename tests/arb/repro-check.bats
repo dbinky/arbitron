@@ -345,7 +345,7 @@ vev() {
                       cases:{"dashboard/src/routes/Queue.test.tsx":{"reaches the 101st task":"failed"}}}}' |
     jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys) | .dashboard_tests.flags //= {}
                        | if .dashboard_tests | has("inputs") then . else .dashboard_tests.inputs = [] end
-                       | if .dashboard_tests | has("reach") then . else .dashboard_tests.reach = {} end
+                       | if .dashboard_tests | has("alone") then . else .dashboard_tests.alone = ((.dashboard_tests.files // {}) | if type == "object" then with_entries(.value = {loaded: [.key], inputs: [], outside: []}) else {} end) end
                        | if .dashboard_tests | has("base") then . else .dashboard_tests.base = ((.dashboard_tests.files // {}) | map_values({})) end' > "$T/trusted/evidence/run-0001/$h/summary.json"
 }
 
@@ -577,6 +577,18 @@ commit_link() { mkdir -p "$(dirname "$1/$2")"; ln -sfn "$3" "$1/$2"; git -C "$1"
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [[ "$(j '.reasons | join(",")')" == *symlink_in_dashboard* ]] || { echo "$output" >&3; false; }
+}
+
+@test "a Go-only plan is not refused for a symbolic link under dashboard/ (only a Vitest plan freezes dashboard/)" {
+  commit_link "$WORK" dashboard/src/routes/golden.css v1.css
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"}]}')"
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  ev
+  red
+  [ "$(j .verdict)" = red ] || { echo "$status $output ${stderr:-}" >&3; false; }
+  [[ "$(j '.reasons | join(",")')" != *symlink_in_dashboard* ]]
 }
 
 @test "vitest: a *.test.ts root outside dashboard/ is a Go root (refused without the Go gates)" {
@@ -1081,27 +1093,66 @@ S
   [ "$(j '.reasons | join(",")')" = reserved_name_in_dashboard ]
 }
 
-@test "vitest not red: a dynamic input or cleanup hook in an unchanged helper the root reaches; unknown reach is no evidence" {
+@test "vitest not red: a dynamic input or cleanup hook anywhere the root's run loaded, setup files included; an unknown run is no evidence" {
   vplan
   commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
-  for fl in fs glob cleanup_hooks; do
-    vev ".dashboard_tests.flags = {\"dashboard/src/test-utils/load.ts\": [\"$fl\"]}
-         | .dashboard_tests.reach = {\"dashboard/src/routes/Queue.test.tsx\": [\"dashboard/src/routes/Queue.test.tsx\", \"dashboard/src/test-utils/load.ts\"]}"
-    red
-    [ "$(j .verdict)" = not_red ] || { echo "$fl: $output" >&3; false; }
+  Q=dashboard/src/routes/Queue.test.tsx
+  for m in dashboard/src/test-utils/load.ts dashboard/src/test-setup.ts; do
+    for fl in fs glob cleanup_hooks; do
+      vev ".dashboard_tests.flags = {\"$m\": [\"$fl\"]}
+           | .dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\", \"$m\"], inputs: [], outside: []}}"
+      red
+      [ "$(j .verdict)" = not_red ] || { echo "$m $fl: $output" >&3; false; }
+    done
   done
-  # Not reached: not this reproduction's business.
-  vev '.dashboard_tests.flags = {"dashboard/src/test-utils/load.ts": ["fs"]}
-       | .dashboard_tests.reach = {"dashboard/src/routes/Queue.test.tsx": ["dashboard/src/routes/Queue.test.tsx"]}'
+  # Not loaded by the run of the root: not this reproduction's business.
+  vev ".dashboard_tests.flags = {\"dashboard/src/test-utils/load.ts\": [\"fs\"]}
+       | .dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\"], inputs: [], outside: []}}"
   red
   [ "$(j .verdict)" = red ]
-  vev '.dashboard_tests.reach = null'
-  red
-  [ "$(j '.reasons | join(",")')" = test_inputs_unknown ]
-  # A helper outside dashboard/src is never scanned: what it reads is unknown.
-  vev '.dashboard_tests.reach = {"dashboard/src/routes/Queue.test.tsx": ["dashboard/src/routes/Queue.test.tsx", "dashboard/test-utils/load.ts"]}'
+  for a in null '{}' "{\"$Q\": null}"; do
+    vev ".dashboard_tests.alone = $a"
+    red
+    [ "$(j '.reasons | join(",")')" = test_inputs_unknown ] || { echo "$a: $output" >&3; false; }
+  done
+  # A script outside dashboard/src is never scanned.
+  vev ".dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\", \"dashboard/test-utils/load.ts\"], inputs: [], outside: []}}"
   red
   [ "$(j '.reasons | join(",")')" = helper_not_scanned ] || { echo "$output" >&3; false; }
+  # A data file outside src is an input, frozen, not a scan gap.
+  vev ".dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\", \"dashboard/test-data/rows.json\"], inputs: [\"dashboard/test-data/rows.json\"], outside: []}}
+       | .dashboard_tests.inputs = [\"dashboard/test-data/rows.json\"]"
+  red
+  [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
+  # Anything the run resolved outside dashboard/ is refused.
+  vev ".dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\"], inputs: [], outside: [\"../examples/preview.go\"]}}"
+  red
+  [ "$(j '.reasons | join(",")')" = input_outside_dashboard ] || { echo "$output" >&3; false; }
+}
+
+@test "vitest not red: a dashboard test file the commit deletes or moves could carry an old failure" {
+  commit_file "$WORK" dashboard/src/routes/Old.test.tsx "$VSRC"
+  BASE="$(head_sha)"; git -C "$WORK" push -q "$T/origin.git" HEAD:main 2>/dev/null || true
+  vplan
+  git -C "$WORK" mv dashboard/src/routes/Old.test.tsx dashboard/src/routes/Queue.test.tsx
+  git -C "$WORK" commit -qm "move"
+  vev
+  red
+  [ "$(j .verdict)" = not_red ]
+  [[ "$(j '.reasons | join(",")')" == *test_file_removed* ]] || { echo "$output" >&3; false; }
+}
+
+@test "vitest not red: a case that failed at base and is gone now (a describe renamed) leaves the base unknown" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"old name": "failed"}}'
+  red
+  [ "$(j .verdict)" = not_red ] || { echo "$output" >&3; false; }
+  [[ "$(j '.reasons | join(",")')" == *base_case_vanished* ]] || { echo "$output" >&3; false; }
+  # A case that passed at base and is gone is no such risk.
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"old name": "passed"}}'
+  red
+  [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
 }
 
 @test "vitest not red: a case that already failed at base is no reproduction; an unknown base run is no evidence" {

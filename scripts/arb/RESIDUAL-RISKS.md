@@ -91,6 +91,11 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       it. A production script module the root imports directly is code under
       test: a change to it cannot be told apart from a fix by any script, so
       the judge reviews it.
+    - What a root reads is judged on its own run (the root alone at HEAD,
+      its setup files included), whole: every module that run loads is in
+      scope, and every non-script module or data import (?raw, ?url,
+      ?inline) in it is frozen between red and kept, whoever imports it.
+      Nothing depends on telling test code from production code.
     - Where the evidence cannot be established, the check fails closed
       rather than guess (decision 0034):
       - attempts come from the gate's runner log and Vitest's own retry and
@@ -99,12 +104,17 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       - a case in a concurrent suite, at any depth, is concurrent;
       - an assertion-count failure (`expect.assertions`,
         `expect.hasAssertions`) is never the body's;
-      - a base case that was retried, duplicated, skipped or todo, or a root
-        present at base that collected no case, leaves the base unknown;
-      - the root's reach is every dashboard module the run loaded from it,
-        production code included; a reached helper outside `dashboard/src`
-        (which the scan never reads) is refused, as is a reached module the
-        scan flags for a glob, a computed import or a filesystem read;
+      - a base case that was retried, duplicated, skipped, todo or an
+        expected failure (`it.fails`), a base run whose cases disagree with
+        Vitest's own report, or a root present at base that collected no
+        case, leaves the base unknown; so does a case that failed at base and
+        is gone now (a renamed `describe`), and a commit that deletes or moves
+        a dashboard test file is refused;
+      - the run of the root alone gives no valid record: unknown; a script it
+        loaded outside `dashboard/src` (which the scan never reads), anything
+        it resolved outside `dashboard/` other than `node_modules`, and any
+        module it loaded that the scan flags for a glob, a computed import, a
+        filesystem read or a cleanup hook, refuse red;
       - any symbolic link under `dashboard/` refuses red and kept, since Vite
         resolves links before the graph records a path;
       - a red record without its inputs is never kept.
@@ -112,8 +122,17 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       - the module graph is the run's: an input loaded only on a path the run
         did not take, or read by a dependency under `node_modules`, is not
         frozen;
-      - the assertion-count check reads Vitest's message; a custom error that
-        reads the same is treated the same (fail closed);
+      - a root new since base has no base cases: a failing test copied (not
+        moved) from another file into it counts as new;
+      - wiring credits a probe hit to the case running when it fires: an
+        entry call that teardown defers (a debounced save scheduled in
+        `afterEach`) and that fires during the next sequential case is
+        credited to that case;
+      - the assertion-count check reads Vitest's two messages; a custom error
+        that reads the same is treated the same (fail closed);
+      - the cost of the whole-run freeze: a fix that has to change a
+        stylesheet or other data module the root's run loads is refused
+        (not kept), and goes to the judge or the owner;
       - the scan's flags are textual: a filesystem read reached through an
         alias it does not know escapes them, and the judge reviews the rest.
 

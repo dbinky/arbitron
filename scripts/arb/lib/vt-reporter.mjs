@@ -104,7 +104,9 @@ const lines = (f) => {
   }
   return { out, ok }
 }
-const COUNT = /expected (any number of|\d+) assertions?/i
+// The pinned Vitest's two assertion-count messages (expect.hasAssertions,
+// expect.assertions(n)), as its runner words them.
+const COUNT = /^expected (any number of assertion, but got none|number of assertions to be \d+, but got \d+)/
 
 export default class ArbTasks {
   constructor() { this.raw = [] }

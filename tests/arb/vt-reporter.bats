@@ -220,10 +220,11 @@ S
 import { test, expect } from 'vitest'
 function check(x: number) { expect(x).toBe(1) }
 test('forgot', () => { expect.hasAssertions(); const f = () => check(1); void f })
+test('counted', () => { expect.assertions(2); expect.soft(2).toBe(1) })
 test('real', () => { expect(2).toBe(1) })
 S
   vt -- src/ha.test.ts
-  [ "$(cases '[.titles[-1], .state, .body]')" = '[["forgot","failed",null],["real","failed",true]]' ]
+  [ "$(cases '[.titles[-1], .state, .body]')" = '[["forgot","failed",null],["counted","failed",null],["real","failed",true]]' ]
 }
 
 @test "an unreadable attempt log leaves every case with no attempts" {

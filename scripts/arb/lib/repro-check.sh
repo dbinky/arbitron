@@ -135,6 +135,8 @@ lines_json() { jq -Rn '[inputs | select(. != "")]' < "$1"; }
 # unreadable tree fails.
 SYML=false
 dash_links() {
+  SYML=false
+  [ "$HAS_VT" = true ] || return 0
   tg ls-tree -r "$ARB_HEAD" -- dashboard/ > "$TMP/dl" || fail "cannot read dashboard/ in $ARB_HEAD"
   if awk '$1 == "120000" { f = 1 } END { exit !f }' "$TMP/dl"; then SYML=true; else SYML=false; fi
 }
@@ -178,6 +180,15 @@ if [ "$MODE" = red ]; then
   fi
 
   arb_names "$TMP/files" --no-renames "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+  # A dashboard test file the commit deletes (or moves: --no-renames reports
+  # a move as a deletion) could carry an old failure to a new name.
+  arb_names "$TMP/deleted" --no-renames --diff-filter=D "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+  : > "$TMP/deltests"
+  if [ "$HAS_VT" = true ]; then
+    while IFS= read -r p; do
+      if arb_is_dash_test_file "$p"; then printf '%s\n' "$p" >> "$TMP/deltests"; fi
+    done < "$TMP/deleted"
+  fi
   : > "$TMP/nontest"
   while IFS= read -r p; do
     is_test "$p" || printf '%s\n' "$p" >> "$TMP/nontest"
@@ -227,13 +238,15 @@ if [ "$MODE" = red ]; then
   dash_links
   # Path lists go through files, never arguments (a large change would
   # exceed one argument's size limit).
-  for _l in files nontest roots vroots undefined vsame; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
+  for _l in files nontest roots vroots undefined vsame deltests; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
   jq -n --slurpfile s "$SUM" --slurpfile F "$TMP/files.json" \
      --slurpfile NT "$TMP/nontest.json" --slurpfile R "$TMP/roots.json" \
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --slurpfile VR "$TMP/vroots.json" --slurpfile U "$TMP/undefined.json" --slurpfile VS "$TMP/vsame.json" \
+     --slurpfile DL "$TMP/deltests.json" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --argjson syml "$SYML" '
     $F[0] as $files | $NT[0] as $nontest | $R[0] as $roots | $VR[0] as $vroots | $U[0] as $undef | $VS[0] as $vsame
+    | $DL[0] as $deltests
     | $s[0] as $sum
     | ($sum.new_failures // []) as $nf
     | ($roots - $vroots) as $groots
@@ -251,9 +264,16 @@ if [ "$MODE" = red ]; then
     | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null
         or (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key))
                                                  and ($bc[$r][$e.key] | IN("passed", "failed") | not)))))) as $bunk
-    # What the reproduction reaches (the root, the test files the commit
-    # changed, and every non-production module the root loads).
-    | (($files + $vroots + [$vroots[] as $r | (($dt.reach // {})[$r] // [])[]]) | unique) as $scope
+    # What the reproduction reads: the root, the test files the commit
+    # changed, and everything the run of the root alone loaded (gates.sh
+    # dt_alone: its setup files, helpers and data, whoever imports them).
+    | ($dt.alone // {}) as $al
+    | ($vroots | any(. as $r | ($al[$r] | type) != "object")) as $alunk
+    | (($files + $vroots + [$vroots[] as $r | (($al[$r] // {}).loaded // [])[]]) | unique) as $scope
+    # A case that failed at base and is gone now could be the same failure
+    # under a new name (a describe renamed): the base cannot tell.
+    | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
+        and ($bc[$r] | to_entries | any(. as $e | $e.value == "failed" and ((($vc[$r] // {}) | has($e.key)) | not))))) as $vanished
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
@@ -273,12 +293,19 @@ if [ "$MODE" = red ]; then
          then "cleanup_hook_in_reproduction" else empty end),
         (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]))))
          then "dynamic_inputs_in_reproduction" else empty end),
-        (if ($vroots | length) > 0 and (($dt.reach | type) != "object" or ($dt.inputs | type) != "array")
+        (if ($vroots | length) > 0 and ($alunk or ($dt.inputs | type) != "array")
          then "test_inputs_unknown" else empty end),
-        # A module the root reaches outside dashboard/src was never scanned:
-        # what it reads cannot be established.
-        (if ($vroots | length) > 0 and ([$vroots[] as $r | (($dt.reach // {})[$r] // [])[]] | any(startswith("dashboard/src/") | not))
+        # A script the run of the root loaded outside dashboard/src was never
+        # scanned: what it reads cannot be established.
+        (if ($vroots | length) > 0 and ([$vroots[] as $r | (($al[$r] // {}).loaded // [])[]]
+              | any(test("\\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$") and (startswith("dashboard/src/") | not)))
          then "helper_not_scanned" else empty end),
+        # Anything the run resolved outside dashboard/ (bar node_modules) is
+        # an input no freeze covers.
+        (if ($vroots | length) > 0 and ([$vroots[] as $r | (($al[$r] // {}).outside // [])[]] | length) > 0
+         then "input_outside_dashboard" else empty end),
+        (if ($vroots | length) > 0 and ($deltests | length) > 0 then "test_file_removed" else empty end),
+        (if $vanished then "base_case_vanished" else empty end),
         (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
         (if ($vroots | length) > 0 and $syml then "symlink_in_dashboard" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique

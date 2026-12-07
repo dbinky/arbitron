@@ -86,6 +86,15 @@ esac'
        else find "$PWD/src" -type f \( -name "*.ts" -o -name "*.tsx" \) ! -path "*/.*" 2>/dev/null; fi
        exit "${TSC_RC:-$NPX_RC}" ;;
   vitest) case " $* " in
+          *" --outputFile.json=.arb-vitest-base.json "*)
+            # The base run of a root that exists at base (no probe), with
+            # Vitest'"'"'s own JSON report beside the trusted record.
+            printf "%s\n" "$*" >> "'"$T"'/base.calls"
+            if [ -n "${VITEST_BASE:-}" ]; then
+              sed "s|@D@|$PWD|g" "$VITEST_BASE" > .arb-vt-tasks.json
+              jq --argjson drop "${VITEST_BASE_JSON_DROP:-0}" "{testResults: [.cases | group_by(.file)[] | {name: .[0].file, assertionResults: (.[\$drop:] | map({title: .titles[-1], ancestorTitles: .titles[:-1], status: .state}))}]}" .arb-vt-tasks.json > .arb-vitest-base.json
+            fi
+            exit "${VITEST_BASE_RC:-1}" ;;
           *" --outputFile.json="*)
             if [ -n "${VITEST_REPORT:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_REPORT" > .arb-vitest.json
               if [ -n "${VITEST_TASKS:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_TASKS" > .arb-vt-tasks.json
@@ -94,11 +103,12 @@ esac'
               fi
             fi ;;
           *)
-            # The base run of a root that exists at base (no probe).
+            # The run of one root alone at HEAD (no probe): what it loaded.
             if [ -z "${ARB_ENTRY:-}" ]; then
-              printf "%s\n" "$*" >> "'"$T"'/base.calls"
-              [ -z "${VITEST_BASE:-}" ] || sed "s|@D@|$PWD|g" "$VITEST_BASE" > .arb-vt-tasks.json
-              exit "${VITEST_BASE_RC:-1}"
+              printf "%s\n" "$*" >> "'"$T"'/alone.calls"
+              if [ -n "${VITEST_ALONE:-}" ]; then sed "s|@D@|$PWD|g" "$VITEST_ALONE" > .arb-vt-tasks.json
+              elif [ -z "${VITEST_ALONE_NONE:-}" ]; then printf "{\"v\": 4, \"cases\": [], \"edges\": [], \"globs\": [], \"probed\": 0}" > .arb-vt-tasks.json; fi
+              exit "${VITEST_ALONE_RC:-0}"
             fi
             # The wiring run of one root, probed: what it saw is recorded.
             printf "%s %s\n" "${ARB_ENTRY:-}" "${ARB_ENTRY_NAME:-}" > "'"$T"'/probe.env"
@@ -1867,38 +1877,43 @@ it('x', () => { render(<QueueView />) })"
   done
 }
 
-@test "dashboard tests: test inputs are the non-script modules only non-production modules load; a glob's user is flagged glob" {
+@test "dashboard tests: each root runs alone; everything that run loads is its scope, every data module its input, whoever imports it" {
+  vroot "it('x', () => { render(<QueueView />) })"
+  for f in test-setup.ts; do printf 'export {}\n' > "$WORK/dashboard/src/$f"; done; change
+  jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["x"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}],
+          edges: [["src/q.test.tsx", "src/expected/a.css", ""], ["src/q.test.tsx", "src/QueueView.tsx", ""], ["src/QueueView.tsx", "src/QueueView.css", ""],
+                  ["src/test-setup.ts", "src/setup.css", ""], ["src/QueueView.tsx", "src/panel.css", "inline"],
+                  ["src/q.test.tsx", "src/test-utils/load.ts", ""], ["src/test-utils/load.ts", "src/routes/expected/queue.css", "raw"],
+                  ["src/q.test.tsx", "src/expected/gen.ts", "raw"], ["src/q.test.tsx", "src/fixtures/rows.ts", ""],
+                  ["index.html", "src/q.test.tsx", ""], ["src/q.test.tsx", "../node_modules/x/y.css", ""], ["src/q.test.tsx", "node_modules/z/index.js", ""],
+                  ["src/q.test.tsx", "../examples/preview.go", "raw"]],
+          globs: [], probed: 0}' > "$T/alone.json"
+  VITEST_REPORT="$T/vr.json" VITEST_ALONE="$T/alone.json" gates
+  grep -qx 'vitest run src/q.test.tsx --config ./.arb-vt-config.mjs --reporter=default --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1' "$T/alone.calls"
+  a="$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')"
+  # Every module of the run (setup files and production code included);
+  # node_modules and paths outside dashboard/ are no module of it.
+  [ "$(printf '%s' "$a" | jq -c .loaded)" = '["dashboard/index.html","dashboard/src/QueueView.css","dashboard/src/QueueView.tsx","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/fixtures/rows.ts","dashboard/src/panel.css","dashboard/src/q.test.tsx","dashboard/src/routes/expected/queue.css","dashboard/src/setup.css","dashboard/src/test-setup.ts","dashboard/src/test-utils/load.ts"]' ] || { echo "$a" >&3; false; }
+  # Every non-script module and every module loaded as data, whoever loads
+  # it (a test-utils helper the classifier calls production included).
+  [ "$(printf '%s' "$a" | jq -c .inputs)" = '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/panel.css","dashboard/src/routes/expected/queue.css","dashboard/src/setup.css"]' ] || { echo "$a" >&3; false; }
+  [ "$(printf '%s' "$a" | jq -c .outside)" = '["../examples/preview.go"]' ]
+  [ "$(printf '%s' "$output" | jq -c .dashboard_tests.inputs)" = "$(printf '%s' "$a" | jq -c .inputs)" ]
+  # No valid record of the run: unknown (null), and so are the inputs.
+  VITEST_REPORT="$T/vr.json" VITEST_ALONE_NONE=1 gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')" = null ]
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
+  VITEST_REPORT="$T/vr.json" VITEST_ALONE="$T/alone.json" VITEST_ALONE_RC=2 gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')" = null ]
+}
+
+@test "dashboard tests: a glob's user is flagged glob" {
   dash_tests
-  for f in QueueView.tsx test-setup.ts; do printf 'export {}\n' > "$WORK/dashboard/src/$f"; done; change
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "a", ancestorTitles: [], status: "passed"}]}]}' > "$T/vr.json"
   jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}],
-          edges: [["src/q.test.tsx", "src/expected/a.css", ""], ["src/q.test.tsx", "src/QueueView.tsx", ""], ["src/QueueView.tsx", "src/QueueView.css", ""],
-                  ["src/test-setup.ts", "src/setup.css", ""], ["src/q.test.tsx", "src/shared.json", ""], ["src/QueueView.tsx", "src/shared.json", ""],
-                  ["index.html", "src/q.test.tsx", ""], ["src/q.test.tsx", "../node_modules/x/y.css", ""],
-                  ["src/q.test.tsx", "src/expected/gen.ts", "raw"], ["src/gen.ts", "src/expected/gen.ts", ""],
-                  ["src/q.test.tsx", "src/QueueView.css", "raw"],
-                  ["src/q.test.tsx", "src/fixtures/rows.ts", ""], ["src/fixtures/rows.ts", "src/fixtures/read.ts", ""], ["src/fixtures/read.ts", "src/QueueView.tsx", ""],
-                  ["src/QueueView.tsx", "src/panel.css", "inline"],
-                  ["src/q.test.tsx", "src/test-utils/load.ts", ""],
-                  ["src/q.test.tsx", "test-utils/load.ts", ""], ["test-utils/load.ts", "test-utils/golden.css", "raw"]],
-          globs: ["src/q.test.tsx"], probed: 0}' > "$T/vt.json"
+          edges: [], globs: ["src/q.test.tsx"], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-  # A module a test loads as data (?raw) is an input whatever its extension,
-  # even when production code imports the same path (as code, or as a style
-  # it applies).
-  # A stylesheet only production loads (?inline included) is code under
-  # test, never an input; a helper outside src/ loading a golden file as data
-  # gives an input there too.
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/setup.css","dashboard/test-utils/golden.css"]' ]
-  # Everything the root reaches: production code (a helper the classifier
-  # takes for production, under src/test-utils, included) and helpers outside
-  # src/; node_modules and paths outside dashboard/ are left out.
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.reach["dashboard/src/q.test.tsx"]')" = \
-    '["dashboard/src/QueueView.css","dashboard/src/QueueView.tsx","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/fixtures/read.ts","dashboard/src/fixtures/rows.ts","dashboard/src/panel.css","dashboard/src/q.test.tsx","dashboard/src/shared.json","dashboard/src/test-utils/load.ts","dashboard/test-utils/golden.css","dashboard/test-utils/load.ts"]' ]
   [[ "$(printf '%s' "$output" | jq -c '.dashboard_tests.flags["dashboard/src/q.test.tsx"]')" == *'"glob"'* ]]
-  # No valid record: inputs unknown (null), never an empty list.
-  VITEST_REPORT="$T/vr.json" VITEST_NO_TASKS=1 gates
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
 }
 
 @test "--only wiring for a Vitest-only plan runs the dashboard evidence and no Go suite" {
@@ -1945,23 +1960,23 @@ it('x', () => { render(<QueueView />) })"
   jq -n '{testResults: [{name: "@D@/src/q.test.tsx", status: "passed", assertionResults: [{title: "a", ancestorTitles: [], status: "passed"}]}]}' > "$T/vr.json"
   jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.report')" = invalid ]
   jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}], edges: [["src/q.test.tsx", "src/a.css"]], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.report')" = invalid ]
   for k in attempts concurrent; do
     jq -n --arg k "$k" '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false} | del(.[$k])], edges: [], globs: [], probed: 0}' > "$T/vt.json"
     VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-    [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ] || { echo "$k" >&3; false; }
+    [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.report')" = invalid ] || { echo "$k" >&3; false; }
   done
   # A v3 record is no record, whatever fields it carries.
   jq -n '{v: 3, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = null ]
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.report')" = invalid ]
   # The same record with every field: read.
   jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["a"], id: "a", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}], edges: [], globs: [], probed: 0}' > "$T/vt.json"
   VITEST_REPORT="$T/vr.json" VITEST_TASKS="$T/vt.json" gates
-  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.inputs')" = '[]' ]
+  [ "$(printf '%s' "$output" | jq -r '.dashboard_tests.report')" = present ]
 }
 
 @test "dashboard tests: a root that exists at base runs alone at base; its cases are recorded, a new root is {}" {
@@ -1975,7 +1990,7 @@ it('x', () => { render(<QueueView />) })"
                         {file: "@D@/src/other.test.tsx", titles: ["z"], id: "2", fails: false, state: "failed", body: true, hit: false, attempts: 1, concurrent: false}], edges: [], globs: [], probed: 0}' > "$T/b.json"
   VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b.json" gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":{"[\"x\"]":"failed"}}' ]
-  grep -qx 'vitest run src/q.test.tsx --config ./.arb-vt-config.mjs --reporter=default --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1' "$T/base.calls"
+  grep -qx 'vitest run src/q.test.tsx --config ./.arb-vt-config.mjs --reporter=default --reporter=json --outputFile.json=.arb-vitest-base.json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1' "$T/base.calls"
   # A retried case is unverified; a crashed or recordless run is unknown.
   jq '.cases[0].attempts = 2' "$T/b.json" > "$T/b2.json"
   VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b2.json" gates
@@ -1988,5 +2003,14 @@ it('x', () => { render(<QueueView />) })"
   # with no case of it) is unknown, never a root new since base.
   jq '.cases = [.cases[1]]' "$T/b.json" > "$T/b3.json"
   VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b3.json" VITEST_BASE_RC=1 gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ]
+  # An expected failure (it.fails) at base reports the inverse of its
+  # assertion: unverified.
+  jq '.cases[0].fails = true | .cases[0].state = "passed"' "$T/b.json" > "$T/b4.json"
+  VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b4.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":{"[\"x\"]":"unverified"}}' ]
+  # A case Vitest's own report holds that the trusted reporter did not
+  # record (or the reverse) leaves the base unknown.
+  VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b.json" VITEST_BASE_JSON_DROP=1 gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ]
 }
