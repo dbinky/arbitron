@@ -24,6 +24,10 @@
 //   fs             the file loads fs (fs, fs/promises, with or without
 //                  node:): its reads are inputs the run's module graph does
 //                  not show.
+//   native_load    the file loads Node's module loader (module or
+//                  node:module, for createRequire) or calls require on
+//                  anything but fs: what it loads that way never passes
+//                  through Vite, so the run's module graph does not show it.
 //   reserved       the file mentions a name reserved for the gates (__arb,
 //                  .arb-): evidence only the gates may write (decision 0034).
 //   unreadable     the file could not be read.
@@ -52,6 +56,7 @@ for (const file of files) {
   if (/toMatchFileSnapshot/.test(text)) flags.add('file_snapshot');
   if (/__arb|\.arb-/.test(text)) flags.add('reserved');
   const fsMod = (t) => /^(node:)?fs(\/promises)?$/.test(t);
+  const modMod = (t) => /^(node:)?module$/.test(t);
   const named = (n) => n === 'fails';
   const hook = /^(onTestFailed|onTestFinished)$/;
   const visit = (x) => {
@@ -67,6 +72,14 @@ for (const file of files) {
         ts.isStringLiteralLike(x.moduleSpecifier) && fsMod(x.moduleSpecifier.text)) flags.add('fs');
     if (ts.isImportEqualsDeclaration(x) && ts.isExternalModuleReference(x.moduleReference) &&
         ts.isStringLiteralLike(x.moduleReference.expression) && fsMod(x.moduleReference.expression.text)) flags.add('fs');
+    if ((ts.isImportDeclaration(x) || ts.isExportDeclaration(x)) && x.moduleSpecifier &&
+        ts.isStringLiteralLike(x.moduleSpecifier) && modMod(x.moduleSpecifier.text)) flags.add('native_load');
+    if (ts.isImportEqualsDeclaration(x) && ts.isExternalModuleReference(x.moduleReference) &&
+        ts.isStringLiteralLike(x.moduleReference.expression) && modMod(x.moduleReference.expression.text)) flags.add('native_load');
+    if (ts.isCallExpression(x) && x.expression.kind === ts.SyntaxKind.ImportKeyword && x.arguments.length > 0 &&
+        ts.isStringLiteralLike(x.arguments[0]) && modMod(x.arguments[0].text)) flags.add('native_load');
+    if (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === 'require' &&
+        !(x.arguments.length > 0 && ts.isStringLiteralLike(x.arguments[0]) && fsMod(x.arguments[0].text))) flags.add('native_load');
     if (ts.isCallExpression(x) && x.arguments.length > 0 && ts.isStringLiteralLike(x.arguments[0]) && fsMod(x.arguments[0].text) &&
         (x.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(x.expression) && x.expression.text === 'require'))) flags.add('fs');
     if ((ts.isPropertyAssignment(x) || ts.isShorthandPropertyAssignment(x) || ts.isMethodDeclaration(x)) && x.name &&

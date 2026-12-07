@@ -935,7 +935,7 @@ dt_probe() {
       if deps_link "$D"; then
         vt_trusted "$D"
         set +e
-        run_in "$SNAP" "$D" env ARB_ENTRY="${_em#dashboard/}" ARB_ENTRY_NAME="$_n" npx vitest run "${_d#dashboard/}/$_f" \
+        run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" ARB_ENTRY="${_em#dashboard/}" ARB_ENTRY_NAME="$_n" npx vitest run "${_d#dashboard/}/$_f" \
           --config ./.arb-vt-config.mjs --reporter=default --reporter=./.arb-vt-reporter.mjs \
           --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-wiring.log" 2>&1
         _urc=$?
@@ -987,7 +987,7 @@ dt_base() {
           vt_trusted "$D"
           set +e
           rm -f "$D/.arb-vitest-base.json"
-          run_in "$SNAP" "$D" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
+          run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
             --reporter=json --outputFile.json=.arb-vitest-base.json \
             --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-base.log" 2>&1
           _brc=$?
@@ -1043,22 +1043,16 @@ dt_alone() {
     if deps_link "$D"; then
       vt_trusted "$D"
       set +e
-      run_in "$SNAP" "$D" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
+      run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
         --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-alone.log" 2>&1
       _arc=$?
       set -e
       _k="$D/.arb-vt-tasks.json"
-      if { [ "$_arc" -eq 0 ] || [ "$_arc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k"; then
-        _v="$(jq -c '
-          def nm: (startswith("node_modules/") or contains("/node_modules/"));
-          def local: ((startswith("../") or startswith("/") or . == "..") | not) and (nm | not);
-          def script: test("\\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$");
-          [.edges[] | select(type == "array" and length >= 2)] as $e
-          | {loaded: ([$e[] | .[0], .[1] | select(type == "string" and local) | "dashboard/" + .] | unique),
-             inputs: ([$e[] | select((.[1] | type) == "string" and (.[1] | local))
-                       | select(((.[1] | script) | not) or ((.[2] // "") | tostring | test("(^|&)(raw|url|inline)(=|&|$)")))
-                       | "dashboard/" + .[1]] | unique),
-             outside: ([$e[] | .[1] | select(type == "string" and (local | not) and (nm | not))] | unique)}' "$_k" 2>/dev/null)" || _v=null
+      # The root itself ran: at least one case, every case from exactly
+      # that file (a collection failure records none).
+      if { [ "$_arc" -eq 0 ] || [ "$_arc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k" &&
+         jq -e --arg r "/$_d/$_f" '(.cases | length) > 0 and all(.cases[]; .file | endswith($r))' "$_k" >/dev/null 2>&1; then
+        _v="$(jq -c "$ARB_VT_ALONE_JQ" "$_k" 2>/dev/null)" || _v=null
         [ -n "$_v" ] || _v=null
       fi
     fi

@@ -421,6 +421,28 @@ arb_is_vitest_env_file() {
 # dir under dashboard/src (the TypeScript program tsc checks), no part of it
 # hidden (tsc skips a dot directory Vitest still collects), and a file name
 # *.test.ts or *.test.tsx that is not hidden either.
+# ARB_VT_ALONE_JQ: a root's alone run (the trusted reporter's tasks record)
+# reduced to what the run loaded: {loaded, inputs, outside}, paths
+# repository-relative. Only edge targets count as loaded (an importer is a
+# target of its own edge; the run's virtual importers, index.html and "",
+# are not modules). The gate's own copies (.arb-vt-config.mjs,
+# .arb-vt-runner.mjs, .arb-vt-reporter.mjs at the dashboard root) are the
+# gate's, never the repository's. inputs: every local module loaded that is
+# not a script, or loaded with a raw, url or inline query. outside: every
+# module outside dashboard/ that is not under node_modules.
+# shellcheck disable=SC2016 # a jq program, not shell
+ARB_VT_ALONE_JQ='
+def nm: (startswith("node_modules/") or contains("/node_modules/"));
+def local: ((startswith("../") or startswith("/") or . == ".." or . == "") | not) and (nm | not);
+def script: test("\\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$");
+def gate: IN(".arb-vt-config.mjs", ".arb-vt-runner.mjs", ".arb-vt-reporter.mjs");
+[.edges[] | select(type == "array" and length >= 2 and (.[1] | type) == "string" and (.[1] | gate | not))] as $e
+| {loaded: ([$e[] | .[1] | select(local) | "dashboard/" + .] | unique),
+   inputs: ([$e[] | select(.[1] | local)
+             | select(((.[1] | script) | not) or ((.[2] // "") | tostring | test("(^|&)(raw|url|inline)(=|&|$)")))
+             | "dashboard/" + .[1]] | unique),
+   outside: ([$e[] | .[1] | select((local | not) and (nm | not) and . != "")] | unique)}'
+
 arb_is_vitest_root() {
   case "$1" in dashboard/src|dashboard/src/*) ;; *) return 1 ;; esac
   case "$1/" in */.*) return 1 ;; esac

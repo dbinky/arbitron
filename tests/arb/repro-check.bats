@@ -336,8 +336,9 @@ it('reaches the 101st task', () => { expect(1).toBe(2) })"
 vev() {
   local h; h="$(head_sha)"
   mkdir -p "$T/trusted/evidence/run-0001/$h"
-  jq -n --arg h "$h" --arg b "$BASE" '
+  jq -n --arg h "$h" --arg b "$BASE" --arg p "${PSHA:-}" '
     {verdict:"fail", partial:true, base_sha:$b, head_sha:$h, run_id:"run-0001", runner:"container",
+     plan_sha256:(if $p == "" then null else $p end),
      gates:{build:{status:"skipped"}, "go-tests":{status:"skipped"}, dashboard:{status:"fail"}},
      new_failures:[],
      dashboard_tests:{tsc:"pass", vitest:"fail", report:"present",
@@ -518,6 +519,27 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
   kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.touched | join(",")')" = "dashboard/src/graph/G.test.ts" ]
+}
+
+@test "vitest kept: HEAD evidence taken without the slice key, for another plan, or without a root's alone record is no evidence" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev; red; [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
+  RED="$(head_sha)"
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ] || { echo "$output" >&3; false; }
+  for f in '.plan_sha256 = null' '.plan_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'; do
+    vgreen "$f"
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ] && [[ "$(j '.reasons | join(",")')" == *no_gate_evidence* ]] || { echo "[$f] $output" >&3; false; }
+  done
+  for f in '.dashboard_tests.alone = {}' '.dashboard_tests.alone["dashboard/src/routes/Queue.test.tsx"] = null'; do
+    vgreen "$f"
+    kept "$(with_red)"
+    [ "$(j .verdict)" = not_kept ] && [[ "$(j '.reasons | join(",")')" == *test_inputs_unknown* ]] || { echo "[$f] $output" >&3; false; }
+  done
 }
 
 @test "vitest kept: a red record without its inputs is not kept" {
@@ -960,7 +982,8 @@ S
 @test "vitest not red: a cleanup hook, a glob or an fs read in the root or a test file it changed; a reserved name anywhere" {
   vplan
   commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
-  for row in "cleanup_hooks:cleanup_hook_in_reproduction" "glob:dynamic_inputs_in_reproduction" "fs:dynamic_inputs_in_reproduction"; do
+  for row in "cleanup_hooks:cleanup_hook_in_reproduction" "glob:dynamic_inputs_in_reproduction" "fs:dynamic_inputs_in_reproduction" \
+             "native_load:dynamic_inputs_in_reproduction"; do
     vev ".dashboard_tests.flags = {\"dashboard/src/routes/Queue.test.tsx\": [\"${row%%:*}\"]}"
     red
     [ "$(j '.reasons | join(",")')" = "${row#*:}" ] || { echo "$row: $output" >&3; false; }
@@ -1128,6 +1151,34 @@ S
   vev ".dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\"], inputs: [], outside: [\"../examples/preview.go\"]}}"
   red
   [ "$(j '.reasons | join(",")')" = input_outside_dashboard ] || { echo "$output" >&3; false; }
+}
+
+@test "vitest not red: a case that did not pass at base (unverified, skipped, todo) and is gone now leaves the base unknown" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  for st in unverified skipped todo; do
+    vev ".dashboard_tests.base = {\"dashboard/src/routes/Queue.test.tsx\": {\"retried name\": \"$st\"}}"
+    red
+    [ "$(j .verdict)" = not_red ] && [[ "$(j '.reasons | join(",")')" == *base_case_vanished* ]] || { echo "$st: $output" >&3; false; }
+  done
+}
+
+@test "vitest not red: a new root beside a modified existing dashboard test file (a case moved out, the file kept)" {
+  commit_file "$WORK" dashboard/src/routes/Old.test.tsx "$VSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Old.test.tsx "import { it } from 'vitest'
+it('kept', () => {})"
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.files["dashboard/src/routes/Old.test.tsx"] = "pass"'
+  red
+  [ "$(j .verdict)" = not_red ] || { echo "$output" >&3; false; }
+  [[ "$(j '.reasons | join(",")')" == *ambiguous_test_move* ]] || { echo "$output" >&3; false; }
+  # A root that existed at base has its own base run: no such ambiguity.
+  vev '.dashboard_tests.files["dashboard/src/routes/Old.test.tsx"] = "pass" | .dashboard_tests.base["dashboard/src/routes/Queue.test.tsx"] = {"other": "passed"}'
+  red
+  [[ "$(j '.reasons | join(",")')" != *ambiguous_test_move* ]] || { echo "$output" >&3; false; }
 }
 
 @test "vitest not red: a dashboard test file the commit deletes or moves could carry an old failure" {

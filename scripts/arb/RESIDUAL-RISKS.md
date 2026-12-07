@@ -85,17 +85,16 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     - A Vitest reproduction counts a failure only with a stack frame in the
       case's own callback, among the errors the case had when its callback
       ended, and only in a case that a complete base run shows absent or
-      passing. A kept test refuses changes to what the tests load as data (a
-      ?raw, ?url or ?inline import from non-production code, or a non-script
-      module no production module loads), as the red run or the kept run saw
-      it. A production script module the root imports directly is code under
-      test: a change to it cannot be told apart from a fix by any script, so
-      the judge reviews it.
-    - What a root reads is judged on its own run (the root alone at HEAD,
-      its setup files included), whole: every module that run loads is in
-      scope, and every non-script module or data import (?raw, ?url,
-      ?inline) in it is frozen between red and kept, whoever imports it.
-      Nothing depends on telling test code from production code.
+      passing.
+    - What a root reads is judged on its own run (exactly that file, run
+      alone at HEAD, its setup files included), whole: every module that run
+      loads is in scope, and every non-script module or data import (?raw,
+      ?url, ?inline) in it is frozen between red and kept, whoever imports
+      it. Nothing depends on telling test code from production code. A
+      script module the run loads is code under test: a change to it cannot
+      be told apart from a fix by any script, so the judge reviews it. The
+      gate's own config, runner and reporter, and the run's virtual entry,
+      are never the repository's modules.
     - Where the evidence cannot be established, the check fails closed
       rather than guess (decision 0034):
       - attempts come from the gate's runner log and Vitest's own retry and
@@ -109,12 +108,19 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         Vitest's own report, or a root present at base that collected no
         case, leaves the base unknown; so does a case that failed at base and
         is gone now (a renamed `describe`), and a commit that deletes or moves
-        a dashboard test file is refused;
-      - the run of the root alone gives no valid record: unknown; a script it
+        a dashboard test file is refused; so is a case that did not pass at
+        base (unverified, skipped, todo) and is gone now, and a root new since
+        base beside a modified existing dashboard test file (a case moved
+        out of a file that keeps others);
+      - the run of the root alone gives no valid record, or records no case,
+        or a case from another file: unknown; a script it
         loaded outside `dashboard/src` (which the scan never reads), anything
         it resolved outside `dashboard/` other than `node_modules`, and any
         module it loaded that the scan flags for a glob, a computed import, a
-        filesystem read or a cleanup hook, refuse red;
+        filesystem read, Node's own module loader (`createRequire`, or
+        `require` of anything but fs) or a cleanup hook, refuse red;
+      - kept needs HEAD evidence taken for this plan (its hash) with a valid
+        record of every Vitest root run alone;
       - any symbolic link under `dashboard/` refuses red and kept, since Vite
         resolves links before the graph records a path;
       - a red record without its inputs is never kept.

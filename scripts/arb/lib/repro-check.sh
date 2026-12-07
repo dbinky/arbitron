@@ -143,9 +143,9 @@ dash_links() {
 
 # HAS_VT: the plan has a Vitest root. Only then are dashboard test files test
 # files here (decision 0032); a Go-only plan keeps the Go-only policy.
-HAS_VT=false
+HAS_VT=false; : > "$TMP/kvroots"
 while IFS="$(printf '\t')" read -r d n; do
-  if arb_is_vitest_root "$d" "$n"; then HAS_VT=true; fi
+  if arb_is_vitest_root "$d" "$n"; then HAS_VT=true; printf '%s/%s\n' "$d" "$n" >> "$TMP/kvroots"; fi
 done <<EOF_ROOTS
 $(jq -r '.root_tests // [] | .[] | [(.dir | sub("/+$"; "") | if . == "" then "." else . end), .name] | @tsv' "$TMP/plan.json" 2>/dev/null)
 EOF_ROOTS
@@ -188,6 +188,16 @@ if [ "$MODE" = red ]; then
     while IFS= read -r p; do
       if arb_is_dash_test_file "$p"; then printf '%s\n' "$p" >> "$TMP/deltests"; fi
     done < "$TMP/deleted"
+  fi
+  # An existing dashboard test file the commit modifies could have given a
+  # case to a new root (a case moved out, the file kept): a new root has no
+  # base run to show it, so it is refused beside one (ambiguous_test_move).
+  arb_names "$TMP/modified" --no-renames --diff-filter=M "$INIT_BASE" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+  : > "$TMP/modtests"
+  if [ "$HAS_VT" = true ]; then
+    while IFS= read -r p; do
+      if arb_is_dash_test_file "$p"; then printf '%s\n' "$p" >> "$TMP/modtests"; fi
+    done < "$TMP/modified"
   fi
   : > "$TMP/nontest"
   while IFS= read -r p; do
@@ -238,15 +248,15 @@ if [ "$MODE" = red ]; then
   dash_links
   # Path lists go through files, never arguments (a large change would
   # exceed one argument's size limit).
-  for _l in files nontest roots vroots undefined vsame deltests; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
+  for _l in files nontest roots vroots undefined vsame deltests modtests; do lines_json "$TMP/$_l" > "$TMP/$_l.json"; done
   jq -n --slurpfile s "$SUM" --slurpfile F "$TMP/files.json" \
      --slurpfile NT "$TMP/nontest.json" --slurpfile R "$TMP/roots.json" \
      --argjson goroots "$(wc -l < "$TMP/roots.go" | tr -d ' ')" \
      --slurpfile VR "$TMP/vroots.json" --slurpfile U "$TMP/undefined.json" --slurpfile VS "$TMP/vsame.json" \
-     --slurpfile DL "$TMP/deltests.json" \
+     --slurpfile DL "$TMP/deltests.json" --slurpfile ML "$TMP/modtests.json" \
      --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --argjson syml "$SYML" '
     $F[0] as $files | $NT[0] as $nontest | $R[0] as $roots | $VR[0] as $vroots | $U[0] as $undef | $VS[0] as $vsame
-    | $DL[0] as $deltests
+    | $DL[0] as $deltests | $ML[0] as $modtests
     | $s[0] as $sum
     | ($sum.new_failures // []) as $nf
     | ($roots - $vroots) as $groots
@@ -270,10 +280,12 @@ if [ "$MODE" = red ]; then
     | ($dt.alone // {}) as $al
     | ($vroots | any(. as $r | ($al[$r] | type) != "object")) as $alunk
     | (($files + $vroots + [$vroots[] as $r | (($al[$r] // {}).loaded // [])[]]) | unique) as $scope
-    # A case that failed at base and is gone now could be the same failure
-    # under a new name (a describe renamed): the base cannot tell.
+    # A case that did not pass at base (failed, or unverified, skipped or
+    # todo) and is gone now could be the same failure under a new name (a
+    # describe renamed, a retry removed): the base cannot tell.
     | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
-        and ($bc[$r] | to_entries | any(. as $e | $e.value == "failed" and ((($vc[$r] // {}) | has($e.key)) | not))))) as $vanished
+        and ($bc[$r] | to_entries | any(. as $e | $e.value != "passed" and ((($vc[$r] // {}) | has($e.key)) | not))))) as $vanished
+    | ($vroots | any(. as $r | $bc[$r] == {})) as $newroot
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
@@ -291,7 +303,7 @@ if [ "$MODE" = red ]; then
         # reproduction (the root, or a test file it changed).
         (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | index(["cleanup_hooks"])))
          then "cleanup_hook_in_reproduction" else empty end),
-        (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]))))
+        (if ($vroots | length) > 0 and ($scope | any(. as $f | (($dt.flags // {})[$f] // []) | (index(["glob"]) or index(["fs"]) or index(["native_load"]))))
          then "dynamic_inputs_in_reproduction" else empty end),
         (if ($vroots | length) > 0 and ($alunk or ($dt.inputs | type) != "array")
          then "test_inputs_unknown" else empty end),
@@ -305,6 +317,7 @@ if [ "$MODE" = red ]; then
         (if ($vroots | length) > 0 and ([$vroots[] as $r | (($al[$r] // {}).outside // [])[]] | length) > 0
          then "input_outside_dashboard" else empty end),
         (if ($vroots | length) > 0 and ($deltests | length) > 0 then "test_file_removed" else empty end),
+        (if $newroot and ($modtests - $vroots | length) > 0 then "ambiguous_test_move" else empty end),
         (if $vanished then "base_case_vanished" else empty end),
         (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
         (if ($vroots | length) > 0 and $syml then "symlink_in_dashboard" else empty end),
@@ -385,12 +398,15 @@ else
   DESC=false
 fi
 # With a Vitest root, every case red recorded failing must have passed at
-# HEAD in this run's gate evidence (the full gates run before this check).
+# HEAD in this run's gate evidence (the full gates run before this check),
+# taken for this plan (a summary without the slice key, or for another
+# plan, has no per-root runs and is no evidence).
 printf '{}\n' > "$TMP/hsum"; HEV=none
 if [ "$HAS_VT" = true ]; then
   HS="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
-  if [ -f "$HS" ] && jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" '
+  if [ -f "$HS" ] && jq -e --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" --arg p "$PLAN_SHA" '
        .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")
+       and $p != "" and .plan_sha256 == $p
        and (.dashboard_tests.cases | type == "object") and (.dashboard_tests.flags | type == "object")' "$HS" >/dev/null 2>&1; then
     cp "$HS" "$TMP/hsum"; HEV=present
   else HEV=missing; fi
@@ -401,10 +417,11 @@ dash_links
 # Path lists go through files, never arguments (a large change would exceed
 # one argument's size limit).
 lines_json "$TMP/touched" > "$TMP/t.json"; lines_json "$TMP/fixsrc" > "$TMP/fx.json"; lines_json "$TMP/since" > "$TMP/since.json"
+lines_json "$TMP/kvroots" > "$TMP/kvr.json"
 jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP/t.json" --argjson syml "$SYML" --argjson hasvt "$HAS_VT" \
    --argjson vt "$HAS_VT" --slurpfile FX "$TMP/fx.json" --slurpfile SI "$TMP/since.json" \
-   --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" '
-  $T[0] as $t | $FX[0] as $fx | $SI[0] as $since
+   --arg hev "$HEV" --slurpfile rec "$REC" --slurpfile hs "$TMP/hsum" --slurpfile KV "$TMP/kvr.json" '
+  $T[0] as $t | $FX[0] as $fx | $SI[0] as $since | $KV[0] as $kvr
   | ($rec[0].failed_cases // {}) as $fc
   | ($hs[0].dashboard_tests.cases // {}) as $hc
   # The generated bundle may change with the fix when the HEAD
@@ -429,7 +446,8 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
       (if $hev == "present" and ($hf | index(["expected_fail"])) then "expected_fail_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["file_snapshot"])) then "file_snapshot_in_dashboard" else empty end),
       (if $hev == "present" and ($hf | index(["reserved"])) then "reserved_name_in_dashboard" else empty end),
-      (if $hev == "present" and ($inp | type) != "array" then "test_inputs_unknown" else empty end),
+      (if $hev == "present" and (($inp | type) != "array"
+          or ($kvr | any(. as $r | (($hs[0].dashboard_tests.alone // {})[$r] | type) != "object"))) then "test_inputs_unknown" else empty end),
       # The inputs of the red run must be on its record: without them an input that
       # disappeared since red could change unseen.
       (if $hasvt and ($rec[0].inputs | type) != "array" then "red_inputs_unknown" else empty end),

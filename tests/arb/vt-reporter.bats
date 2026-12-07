@@ -279,3 +279,54 @@ S
   vt -- src/d.test.ts src/l.test.ts
   [ "$(jq -c '.globs' "$T/d/.arb-vt-tasks.json")" = '["src/d.test.ts"]' ]
 }
+
+@test "the alone reduction of a real run: the gate's own copies and the virtual entry are never the repository's modules" {
+  . "$ROOT/scripts/arb/lib/trust.sh"
+  mkdir -p "$T/d/helpers"
+  printf "export const add = (a: number, b: number) => a + b\n" > "$T/d/src/add.ts"
+  printf "export const two = 2\n" > "$T/d/helpers/two.ts"
+  printf '{"x": 1}\n' > "$T/d/src/data.json"
+  cat > "$T/d/src/add.test.ts" <<'S'
+import { it, expect } from 'vitest'
+import { add } from './add'
+import data from './data.json'
+it('adds', () => { expect(add(1, data.x)).toBe(3) })
+S
+  vt -- src/add.test.ts
+  [ "$(cat "$T/rc")" = 1 ]
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c .loaded)" = '["dashboard/src/add.test.ts","dashboard/src/add.ts","dashboard/src/data.json","dashboard/src/repo-setup.ts"]' ] || { echo "$output" >&3; false; }
+  [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/data.json"]' ]
+  [ "$(printf '%s' "$output" | jq -c .outside)" = '[]' ]
+  # The negative control: a dashboard-level helper outside src is loaded,
+  # and is a script outside dashboard/src (red refuses: helper_not_scanned).
+  printf "import { two } from '../helpers/two'\nimport { it, expect } from 'vitest'\nit('two', () => { expect(two).toBe(3) })\n" > "$T/d/src/two.test.ts"
+  vt -- src/two.test.ts
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [ "$(printf '%s' "$output" | jq -c '[.loaded[] | select(startswith("dashboard/src/") | not)]')" = '["dashboard/helpers/two.ts"]' ] || { echo "$output" >&3; false; }
+}
+
+@test "ARB_ONLY collects exactly that file, never another whose path ends the same way" {
+  mkdir -p "$T/d/src/routes" "$T/d/src/legacy/src/routes"
+  printf "import { it } from 'vitest'\nit('mine', () => {})\n" > "$T/d/src/routes/Q.test.ts"
+  printf "import { it } from 'vitest'\nit('legacy', () => {})\n" > "$T/d/src/legacy/src/routes/Q.test.ts"
+  vt -- src/routes/Q.test.ts
+  [ "$(cases '.titles[0]' | jq -c 'sort')" = '["legacy","mine"]' ]
+  vt ARB_ONLY=src/routes/Q.test.ts -- src/routes/Q.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  [ "$(cases '.titles[0]')" = '["mine"]' ]
+  # A directory named like a glob is taken literally ([id] is not i or d).
+  mkdir -p "$T/d/src/[id]" "$T/d/src/i"
+  printf "import { it } from 'vitest'\nit('route', () => {})\n" > "$T/d/src/[id]/R.test.ts"
+  printf "import { it } from 'vitest'\nit('other', () => {})\n" > "$T/d/src/i/R.test.ts"
+  vt 'ARB_ONLY=src/[id]/R.test.ts' -- R.test.ts
+  [ "$(cases '.titles[0]')" = '["route"]' ] || { cat "$T/out.log" >&3; false; }
+}
+
+@test "the alone reduction drops empty, outside, node_modules and gate targets: only repo-local files are loaded or inputs" {
+  . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
+  out="$(printf '%s' '{"edges": [["src/a.test.ts", ""], ["src/a.test.ts", "../x.ts"], ["src/a.test.ts", "node_modules/m/i.js"],
+      ["src/a.test.ts", ".arb-vt-runner.mjs"], ["src/a.test.ts", "src/b.ts"], ["src/a.test.ts", "src/d.json"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
+  [ "$out" = '{"loaded":["dashboard/src/b.ts","dashboard/src/d.json"],"inputs":["dashboard/src/d.json"],"outside":["../x.ts"]}' ] || { echo "$out" >&3; false; }
+}

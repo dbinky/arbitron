@@ -18,7 +18,12 @@
 //              arrow function or function expression). None, or more than
 //              one, fails the run. No newline is inserted, so line numbers
 //              hold. Hits go to .arb-vt-hits.jsonl in the working directory;
-//   the runner (vt-runner.mjs), replacing any the repository sets.
+//   the runner (vt-runner.mjs), replacing any the repository sets;
+//   with ARB_ONLY set (a dashboard-relative test file): that file alone
+//   is collected. Vitest's positional filters match substrings
+//   (src/routes/Q.test.ts also selects src/legacy/src/routes/Q.test.ts), so
+//   the include list is replaced, glob characters escaped, and in-source
+//   tests are off.
 //
 // The repository's plugins and setup files run first (mergeConfig appends).
 import fs from 'node:fs'
@@ -106,10 +111,15 @@ const probe = {
 
 // The workers learn where to record hits through Vitest's own env option
 // (the gate container forwards no host environment).
-export default mergeConfig(base, {
+const merged = mergeConfig(base, {
   plugins: [graph, probe],
   test: {
     runner: path.join(ROOT, '.arb-vt-runner.mjs'),
     env: ENTRY ? { ARB_HITS: path.join(ROOT, '.arb-vt-hits.jsonl') } : {},
   },
 })
+const ONLY = process.env.ARB_ONLY || ''
+if (ONLY) {
+  merged.test = { ...merged.test, include: [ONLY.replace(/[*?[\]{}()!+@\\]/g, '\\$&')], includeSource: [] }
+}
+export default merged

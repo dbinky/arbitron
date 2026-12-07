@@ -84,6 +84,16 @@ const x: number = 'a'")" = suppresses ]
   [ "$(sc a.test.ts "import path from 'node:path'; const f = 'fs'")" = "" ]
 }
 
+@test "a file that loads Node's module loader, or requires anything but fs, is flagged native_load" {
+  for src in "import { createRequire } from 'node:module'" "import m from 'module'" "const m = await import('node:module')" \
+             "import m = require('module')" "const h = require('./readExpected.cjs')" "const h = require(name)" \
+             "const m = require('node:module')"; do
+    [ "$(sc a.test.ts "$src")" = native_load ] || { echo "$src: $(sc a.test.ts "$src")" >&3; false; }
+  done
+  [ "$(sc a.test.ts "const r = createRequire; import x from './x'")" = "" ]
+  [ "$(sc a.test.ts "const fs = require('node:fs')")" = fs ]
+}
+
 @test "a file that mentions a name reserved for the gates is flagged reserved" {
   for src in "globalThis.__arbGateHit?.()" "const f = '.arb-vt-hits.jsonl'" "// __arb"; do
     [ "$(sc a.test.ts "$src")" = reserved ] || { echo "$src" >&3; false; }
