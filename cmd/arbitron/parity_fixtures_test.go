@@ -554,8 +554,8 @@ func TestParityFixtures_CaseTableCoversEveryRow(t *testing.T) {
 	assert.Equal(t, []string{"row interactive_get_history has no fixture"}, fixtureCoverageProblems(withoutHistory))
 	dup := append(append([]parityCase(nil), cases...), cases[0])
 	assert.Contains(t, fixtureCoverageProblems(dup), "duplicate fixture "+cases[0].Name)
-	exempt := append(append([]parityCase(nil), cases...), parityRead("instance_subscribe", "x", nil))
-	assert.Contains(t, fixtureCoverageProblems(exempt), "fixture instance_subscribe/x targets exempt row instance_subscribe")
+	removed := append(append([]parityCase(nil), cases...), parityRead("instance_subscribe", "x", nil))
+	assert.Contains(t, fixtureCoverageProblems(removed), "fixture instance_subscribe/x names no parity row")
 }
 
 func TestParityFixtures_RequiredCategories(t *testing.T) {

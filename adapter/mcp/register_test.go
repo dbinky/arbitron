@@ -81,11 +81,6 @@ var expectedTools = []string{
 	"notification_mark_read",
 	"notification_dismiss",
 	"workflow_stats",
-	// Event streaming (4)
-	"instance_subscribe",
-	"instance_unsubscribe",
-	"system_subscribe",
-	"system_unsubscribe",
 	// Interactive session (4)
 	"interactive_send_message",
 	"interactive_end_session",
