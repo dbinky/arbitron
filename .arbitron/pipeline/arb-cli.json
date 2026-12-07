@@ -150,6 +150,19 @@
       "finished_at": "2026-12-07T18:20:47Z",
       "instance_id": "0f18afc1-e78c-479b-876e-eb8042a179b0",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 task 10 (root end-to-end test / split point) is blocked because it needs phase 2 task 17, which isn't implemented and isn't among the plan inputs; the 11 phase 5 tasks after it all depend on that split point, so all 12 remaining tasks are blocked.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "2b4a8abf8bb3d6a81a6c2c2c32d5bb5d1742a515",
+      "finished_at": "2026-12-07T18:47:12Z",
+      "instance_id": "2c2f206c-f9f9-42dd-80bc-017ad700f66b",
+      "workflow": "implement"
     }
   ]
 }
