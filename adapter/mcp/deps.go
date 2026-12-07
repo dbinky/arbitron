@@ -169,4 +169,8 @@ type Deps struct {
 	BackendHealth BackendHealthChecker
 	// Layouts powers arrangement summaries and retry tools. Nil reports explicit unavailability.
 	Layouts LayoutQueryService
+	// InstanceList is the dismissal-aware list query shared with REST
+	// GET /instances (same pointer as RouterDeps.InstanceList). Optional: nil
+	// makes instance_list report UNAVAILABLE.
+	InstanceList *engine.InstanceListQuery
 }

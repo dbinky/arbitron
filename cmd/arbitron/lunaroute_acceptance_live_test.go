@@ -33,22 +33,27 @@ const (
 
 var errAcceptanceEvidence = errors.New("incomplete or unsafe MCP acceptance evidence; release readiness pending")
 
-// parseAcceptanceTrigger reads the handler's exact {id, queued} schema. A UUID
-// in prose, a profile, or a different field is not the triggered instance id.
+// parseAcceptanceTrigger reads instance_trigger's exact canonical schema
+// {instanceId, state} with state "running" or "queued". A UUID in prose, a
+// profile, the legacy {id, queued} body, or a different field is not the
+// triggered instance id.
 func parseAcceptanceTrigger(raw string) (uuid.UUID, error) {
 	var result struct {
-		ID     string `json:"id"`
-		Queued *bool  `json:"queued"`
+		InstanceID string  `json:"instanceId"`
+		State      *string `json:"state"`
 	}
 	if len(raw) > acceptanceReadLimit || !uniqueAcceptanceJSON(json.NewDecoder(strings.NewReader(raw))) {
 		return uuid.Nil, errAcceptanceEvidence
 	}
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&result) != nil || result.Queued == nil || d.Decode(new(any)) != io.EOF {
+	if d.Decode(&result) != nil || result.State == nil || d.Decode(new(any)) != io.EOF {
 		return uuid.Nil, errAcceptanceEvidence
 	}
-	id, err := uuid.Parse(result.ID)
+	if *result.State != "running" && *result.State != "queued" {
+		return uuid.Nil, errAcceptanceEvidence
+	}
+	id, err := uuid.Parse(result.InstanceID)
 	if err != nil || id == uuid.Nil {
 		return uuid.Nil, errAcceptanceEvidence
 	}

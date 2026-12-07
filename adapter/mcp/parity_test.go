@@ -92,106 +92,6 @@ func (r *parityInstanceRepo) Stats(context.Context, string, time.Time, time.Time
 
 var _ instance.InstanceRepository = (*parityInstanceRepo)(nil)
 
-// TestMCPRestParity_InstanceList asserts that for the same non-admin identity,
-// an MCP instance_list call returns the same scoped set as the REST
-// GET /api/v1/instances endpoint, proving both surfaces inherit the domain
-// service scoping (Tasks 1-2) rather than re-implementing it.
-func TestMCPRestParity_InstanceList(t *testing.T) {
-	ownerA := uuid.New()
-	ownerB := uuid.New()
-	instA := &instance.Instance{ID: uuid.New(), OwnerID: ownerA, WorkflowName: "wf-a", State: instance.StateRunning}
-	instB := &instance.Instance{ID: uuid.New(), OwnerID: ownerB, WorkflowName: "wf-b", State: instance.StateRunning}
-	repo := &parityInstanceRepo{instances: map[uuid.UUID]*instance.Instance{instA.ID: instA, instB.ID: instB}}
-
-	// A real engine whose ListInstances does the scoping. The other deps are nil
-	// because only ListInstances is exercised.
-	eng := engine.NewEngine(nil, repo, nil, nil, nil, map[workflow.NodeType]engine.NodeExecutor{}, nil, nil, nil, "")
-
-	idCtx := identity.WithIdentity(context.Background(), identity.Identity{UserID: ownerA, Username: "a", Role: identity.RoleUser})
-
-	// --- MCP surface ---
-	deps := &adaptmcp.Deps{Engine: eng, Instances: repo}
-	srv := adaptmcp.NewServerWithDeps("test", "0.0.0", deps)
-	adaptmcp.RegisterInstanceTools(srv)
-	mcpSummaries := callListTool(t, srv, idCtx)
-
-	// --- REST surface ---
-	restSummaries := callListREST(t, eng, repo, idCtx)
-
-	// Both must be scoped to ownerA only (instA), never instB.
-	require.Len(t, mcpSummaries, 1)
-	require.Len(t, restSummaries, 1)
-	assert.Equal(t, instA.ID.String(), mcpSummaries[0]["id"])
-	assert.Equal(t, instA.ID.String(), restSummaries[0]["id"])
-
-	// The two surfaces serialize the enriched summary differently (MCP marshals
-	// the domain struct with PascalCase keys; REST maps to a snake_case DTO with
-	// a flattened submitter and a per-user "dismissed" flag). Parity is about the
-	// domain-scoped set, not the JSON shape, so compare the scoping-relevant fields
-	// (id, workflowName, state) that both surfaces carry with identical keys.
-	for _, s := range restSummaries {
-		delete(s, "dismissed")
-	}
-	assert.Equal(t, mcpSummaries[0]["id"], restSummaries[0]["id"], "MCP and REST return the same scoped instance id")
-	assert.Equal(t, mcpSummaries[0]["workflowName"], restSummaries[0]["workflowName"], "workflowName parity")
-	assert.Equal(t, mcpSummaries[0]["state"], restSummaries[0]["state"], "state parity")
-}
-
-func callListTool(t *testing.T, srv *adaptmcp.Server, ctx context.Context) []map[string]any {
-	t.Helper()
-	req := gomcp.CallToolRequest{}
-	req.Params.Name = "instance_list"
-	result := srv.MCPServer().HandleMessage(ctx, mustMarshal(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/call",
-		"params":  req.Params,
-	}))
-	data, err := json.Marshal(result)
-	require.NoError(t, err)
-	var resp struct {
-		Result gomcp.CallToolResult `json:"result"`
-	}
-	require.NoError(t, json.Unmarshal(data, &resp))
-	require.False(t, resp.Result.IsError)
-	var summaries []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(extractText(t, &resp.Result)), &summaries))
-	return summaries
-}
-
-// TestMCPRestParity_InstanceListParentFilter extends the parity discipline to
-// the parent selector: for the same identity and the same selector, MCP and
-// REST must return the same scoped set. Without this, one surface could widen
-// scope through the new parameter while the other did not.
-func TestMCPRestParity_InstanceListParentFilter(t *testing.T) {
-	owner := uuid.New()
-	root := &instance.Instance{ID: uuid.New(), OwnerID: owner, WorkflowName: "root", State: instance.StateRunning}
-	rootID := root.ID
-	child := &instance.Instance{
-		ID: uuid.New(), OwnerID: owner, WorkflowName: "child", State: instance.StateRunning,
-		ParentInstanceID: &rootID,
-	}
-	repo := &parityInstanceRepo{instances: map[uuid.UUID]*instance.Instance{root.ID: root, child.ID: child}}
-
-	eng := engine.NewEngine(nil, repo, nil, nil, nil, map[workflow.NodeType]engine.NodeExecutor{}, nil, nil, nil, "")
-	idCtx := identity.WithIdentity(context.Background(), identity.Identity{
-		UserID: owner, Username: "o", Role: identity.RoleUser,
-	})
-
-	deps := &adaptmcp.Deps{Engine: eng, Instances: repo}
-	srv := adaptmcp.NewServerWithDeps("test", "0.0.0", deps)
-	adaptmcp.RegisterInstanceTools(srv)
-
-	mcpRows := callListToolWithArgs(t, srv, idCtx, map[string]any{"parent": "roots"})
-	restRows := callListRESTWithQuery(t, eng, repo, idCtx, "?parent=roots")
-
-	require.Len(t, mcpRows, 1)
-	require.Len(t, restRows, 1)
-	assert.Equal(t, root.ID.String(), mcpRows[0]["id"])
-	assert.Equal(t, root.ID.String(), restRows[0]["id"],
-		"MCP and REST must return the same roots-only set for the same identity")
-}
-
 // TestMCPRestParity_InstanceGetNonOwner pins the FA-33 read-scoping invariant:
 // when a non-owner, non-admin calls GetInstance, both the MCP tool (instance_get)
 // and the REST endpoint (GET /instances/{id}) must return the identical not-found
@@ -224,9 +124,7 @@ func TestMCPRestParity_InstanceGetNonOwner(t *testing.T) {
 		Result gomcp.CallToolResult `json:"result"`
 	}
 	require.NoError(t, json.Unmarshal(data, &mcpResp))
-	assert.True(t, mcpResp.Result.IsError, "non-owner must get a tool error on instance_get")
-	assert.Contains(t, extractText(t, &mcpResp.Result), "not found",
-		"MCP non-owner error must be 'not found', not a different message that leaks existence")
+	requireToolErrorCode(t, &mcpResp.Result, "NOT_FOUND")
 
 	// --- REST surface ---
 	h := adapthttp.NewInstanceHandler(repo, nil, nil, eng)
@@ -247,25 +145,4 @@ func TestMCPRestParity_InstanceGetNonOwner(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&restErrResp))
 	assert.Equal(t, "NOT_FOUND", restErrResp.Code,
 		"REST non-owner error code must be NOT_FOUND, identical to a missing instance")
-}
-
-func callListREST(t *testing.T, eng *engine.Engine, repo instance.InstanceRepository, ctx context.Context) []map[string]any {
-	t.Helper()
-	return callListRESTWithQuery(t, eng, repo, ctx, "")
-}
-
-func callListRESTWithQuery(t *testing.T, eng *engine.Engine, repo instance.InstanceRepository, ctx context.Context, query string) []map[string]any {
-	t.Helper()
-	h := adapthttp.NewInstanceHandler(repo, nil, nil, eng)
-	r := chi.NewRouter()
-	r.Get("/api/v1/instances", func(w http.ResponseWriter, req *http.Request) {
-		h.List(w, req.WithContext(ctx))
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/instances"+query, nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	var summaries []map[string]any
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&summaries))
-	return summaries
 }

@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
-	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // isValidPriority reports whether p is one of the three accepted priority values.
@@ -20,26 +24,25 @@ func isValidPriority(p string) bool {
 }
 
 // RegisterInstanceTools registers all instance management tools with the server.
+// Every tool returns the canonical REST body (adapter/apidto) of its parity row.
 func RegisterInstanceTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("instance_list",
-			gomcp.WithDescription("List workflow instances with optional filters"),
+			gomcp.WithDescription("List workflow instances with optional filters (same rows and fields as GET /api/v1/instances; runs you dismissed are omitted)"),
 			gomcp.WithString("state", gomcp.Description("Filter by state (queued, running, waiting, completed, failed, cancelled, paused)")),
 			gomcp.WithString("workflowName", gomcp.Description("Filter by workflow name")),
 			gomcp.WithString("parent", gomcp.Description(
 				"Narrow by position in the spawn hierarchy: omit for all runs, "+
 					"\"roots\" for top-level runs only, or an instance UUID for that run's children")),
-			gomcp.WithNumber("limit", gomcp.Description(
-				fmt.Sprintf("Maximum rows to return (default %d, maximum %d)", mcpListDefaultLimit, mcpListMaxLimit))),
-			gomcp.WithNumber("offset", gomcp.Description(
-				"Rows to skip, for paging past the limit")),
+			gomcp.WithNumber("limit", gomcp.Description("Maximum rows to return (default 500, maximum 500)")),
+			gomcp.WithNumber("offset", gomcp.Description("Rows to skip, for paging past the limit")),
 		),
 		instanceListHandler(srv),
 	)
 
 	srv.AddTool(
 		gomcp.NewTool("instance_get",
-			gomcp.WithDescription("Get a workflow instance by ID"),
+			gomcp.WithDescription("Get a workflow instance by ID (same body as GET /api/v1/instances/{id})"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
 		),
 		instanceGetHandler(srv),
@@ -47,10 +50,10 @@ func RegisterInstanceTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("instance_trigger",
-			gomcp.WithDescription("Trigger a new workflow instance"),
+			gomcp.WithDescription("Trigger a new workflow instance; returns {instanceId, state} where state is running or queued"),
 			gomcp.WithString("workflowName", gomcp.Required(), gomcp.Description("Name of the workflow to trigger")),
 			gomcp.WithString("variables", gomcp.Description("JSON-encoded variables map")),
-			gomcp.WithString("priority", gomcp.Description("Priority: high, normal, or low")),
+			gomcp.WithString("priority", gomcp.Description("Priority: high, normal (default), or low")),
 			gomcp.WithString("department", gomcp.Description("Optional: stamp the run under one of your departments (must be one you belong to)")),
 		),
 		instanceTriggerHandler(srv),
@@ -58,7 +61,7 @@ func RegisterInstanceTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("instance_pause",
-			gomcp.WithDescription("Pause a running workflow instance"),
+			gomcp.WithDescription("Pause a running or waiting workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
 		),
 		instancePauseHandler(srv),
@@ -74,7 +77,7 @@ func RegisterInstanceTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("instance_cancel",
-			gomcp.WithDescription("Cancel a workflow instance"),
+			gomcp.WithDescription("Cancel a workflow instance; returns the status and the state it ended in"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
 		),
 		instanceCancelHandler(srv),
@@ -91,7 +94,7 @@ func RegisterInstanceTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("instance_rerun",
-			gomcp.WithDescription("Re-run a completed or failed workflow instance as a new instance"),
+			gomcp.WithDescription("Re-run a finished workflow instance as a new instance; returns {instanceId, state}"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
 		),
 		instanceRerunHandler(srv),
@@ -99,7 +102,7 @@ func RegisterInstanceTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("instance_set_priority",
-			gomcp.WithDescription("Change the priority of a workflow instance"),
+			gomcp.WithDescription("Change the priority of a queued or waiting workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
 			gomcp.WithString("priority", gomcp.Required(), gomcp.Description("Priority: high, normal, or low")),
 		),
@@ -107,104 +110,122 @@ func RegisterInstanceTools(srv *Server) {
 	)
 }
 
-// Paging bounds for instance_list. The default matches the repository's
-// historical implicit page size; the maximum bounds one tool call's payload.
-const (
-	mcpListDefaultLimit = 50
-	mcpListMaxLimit     = 500
-)
+// instanceInternalError answers a failure that REST reports as 500
+// INTERNAL_ERROR whatever its sentinel (the handler-local REST mappings of the
+// list, the single-instance reads and trigger). Only status, code and the static
+// operation are logged; arbitrary error detail can carry credentials and is
+// never logged or returned.
+func instanceInternalError(op string, err error) *gomcp.CallToolResult {
+	slog.Error("internal server error", "status", 500, "code", "INTERNAL_ERROR", "op", op)
+	return ToolErrorCode("INTERNAL_ERROR", sanitizedInternalMessage)
+}
+
+// instanceReadError mirrors the REST read handlers (GET /instances/{id} and
+// its trace, variables and interventions sub-resources): instance.ErrNotFound
+// (missing or invisible to the caller) is 404 NOT_FOUND, anything else is 500.
+func instanceReadError(op string, err error, notFoundMessage string) *gomcp.CallToolResult {
+	if errors.Is(err, instance.ErrNotFound) {
+		return ToolErrorCode("NOT_FOUND", notFoundMessage)
+	}
+	return instanceInternalError(op, err)
+}
+
+// triggerToolError mirrors REST WorkflowHandler.Trigger, which maps errors
+// locally rather than through the shared classifier. The 4xx texts below are
+// returned verbatim by REST too; the 5xx fallback is sanitized like WriteError.
+func triggerToolError(err error) *gomcp.CallToolResult {
+	switch {
+	case errors.Is(err, workflow.ErrMutationPending):
+		return ToolErrorCode("UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly")
+	case errors.Is(err, workflow.ErrNotFound):
+		return ToolErrorCode("NOT_FOUND", "workflow not found")
+	case errors.Is(err, engine.ErrInvalidDepartmentOverride):
+		return badRequest("invalid department: " + err.Error())
+	case errors.Is(err, engine.ErrGroupExecutionUnsupported):
+		// A capability refusal naming the parallel_group node: client-facing,
+		// and REST returns this 422 text verbatim.
+		detail := err.Error()
+		return ToolErrorCode("UNSUPPORTED_NODE_TYPE", detail)
+	case strings.Contains(err.Error(), "missing required input"):
+		return badRequest(err.Error())
+	default:
+		return instanceInternalError("trigger workflow", err)
+	}
+}
 
 func instanceListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		if srv.deps.InstanceList == nil {
+			return unavailable("instance list"), nil
+		}
 		args := request.GetArguments()
 
-		var filters instance.ListFilters
-		if stateStr, _ := args["state"].(string); stateStr != "" {
-			s := instance.State(stateStr)
-			filters.State = &s
+		var req engine.InstanceListRequest
+		if s, _ := args["state"].(string); s != "" {
+			st := instance.State(s)
+			req.State = &st
 		}
-		if wfName, _ := args["workflowName"].(string); wfName != "" {
-			filters.WorkflowName = &wfName
+		if wn, _ := args["workflowName"].(string); wn != "" {
+			req.WorkflowName = &wn
 		}
-		// The parent selector is the ONE caller-supplied narrowing here. It
-		// composes with — and can never replace — the owner/department constraints
-		// ListEnriched service-sets from the request identity. Decoding goes
-		// through the SAME shared domain parser the REST handler uses, so the two
-		// surfaces cannot drift on the wire format.
-		//
-		// A malformed selector is an error, never a silent unfiltered list.
+		// Same shared parser and the same code as REST GET /instances?parent=…;
+		// a malformed selector is an error, never a silent unfiltered list.
 		parentRaw, _ := args["parent"].(string)
 		scope, parentID, perr := instance.ParseParentScope(parentRaw)
 		if perr != nil {
-			return gomcp.NewToolResultError(perr.Error()), nil
+			return ToolErrorCode("INVALID_PARENT", `invalid parent selector: expected "roots" or an instance UUID`), nil
 		}
-		filters.ParentScope = scope
-		filters.ParentInstanceID = parentID
-
-		// REAL paging, not a silent default. Without it the parent scope
-		// inherited the repository's unspoken 50-row cap, so a run with more
-		// children than that returned a truncated list INDISTINGUISHABLE from a
-		// complete one — an agent reading it would conclude the extra children do
-		// not exist. An explicit, documented limit with an offset is what makes
-		// "there may be more" expressible at all.
-		filters.Limit = mcpListDefaultLimit
+		req.ParentScope = scope
+		req.ParentInstanceID = parentID
+		// Window semantics are REST's: a non-positive limit means the shared
+		// 500-row window; larger limits are clamped by the query.
 		if v, ok := args["limit"].(float64); ok && v > 0 {
-			filters.Limit = min(int(v), mcpListMaxLimit)
+			req.Limit = int(v)
 		}
 		if v, ok := args["offset"].(float64); ok && v > 0 {
-			filters.Offset = int(v)
+			req.Offset = int(v)
 		}
 
-		enriched, err := srv.deps.Engine.ListEnriched(ctx, filters)
+		page, err := srv.deps.InstanceList.List(ctx, req)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to list instances: %s", err)), nil
+			if errors.Is(err, instance.ErrNotFound) {
+				return MarshalResult([]apidto.EnrichedInstanceListItem{})
+			}
+			return instanceInternalError("list instances", err), nil
 		}
-		if enriched == nil {
-			enriched = []instance.EnrichedInstanceSummary{}
+		// Same row projection as REST GET /instances (phase 1 task 3):
+		// submitter identity revealed only to the owner or an admin.
+		out := make([]apidto.EnrichedInstanceListItem, 0, len(page.Items))
+		for _, item := range page.Items {
+			out = append(out, apimap.EnrichedListItem(ctx, item.Summary, item.Dismissed))
 		}
-		redactSubmitterIdentities(ctx, enriched)
-		// The result stays a BARE ARRAY: the REST endpoint returns one, and a
-		// parity test pins the two surfaces to the same shape. Truncation is
-		// expressible because the limit is now documented and caller-set — a full
-		// page means "ask for the next offset" — rather than an unspoken 50 the
-		// caller could not distinguish from a complete list.
-		return MarshalResult(enriched)
+		return MarshalResult(out)
 	}
 }
 
 func instanceGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
+		notFound := "instance not found: " + id.String()
 		inst, err := srv.deps.Engine.GetInstance(ctx, id)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get instance: %s", err)), nil
+			return instanceReadError("get instance", err, notFound), nil
 		}
 		if inst == nil {
-			return gomcp.NewToolResultError("instance not found"), nil
+			return ToolErrorCode("NOT_FOUND", notFound), nil
 		}
-		// The webhook secret's hash has no reader: never return it. (The webhook
-		// token stays: it is the wait endpoint's URL, shown to every viewer of
-		// the run, as REST does through webhookUrl.)
-		out := *inst
-		out.WebhookSecretHash = nil
+		// apimap.Instance never carries the webhook secret hash; the token is
+		// exposed only as webhookUrl, as in REST.
+		out := apimap.Instance(inst)
+		var layouts apimap.InstanceLayoutSource
+		if srv.deps.Layouts != nil {
+			layouts = srv.deps.Layouts // avoid a typed-nil interface
+		}
+		out.Layout = apimap.LayoutView(apimap.InstanceLayout(ctx, layouts, inst))
 		return MarshalResult(out)
-	}
-}
-
-// redactSubmitterIdentities blanks each row's submitter account identity (an
-// email: PII) unless the caller owns that run or is an admin, matching the REST
-// list. The display name stays. No identity on the context reveals nothing.
-func redactSubmitterIdentities(ctx context.Context, rows []instance.EnrichedInstanceSummary) {
-	viewer, ok := identity.FromContext(ctx)
-	for i := range rows {
-		if ok && (viewer.IsAdmin() || viewer.UserID == rows[i].OwnerID) {
-			continue
-		}
-		rows[i].Submitter.AccountIdentity = ""
 	}
 }
 
@@ -213,81 +234,85 @@ func instanceTriggerHandler(srv *Server) server.ToolHandlerFunc {
 		args := request.GetArguments()
 		wfName, _ := args["workflowName"].(string)
 		if wfName == "" {
-			return gomcp.NewToolResultError("workflowName is required"), nil
+			return badRequest("workflowName is required"), nil
+		}
+		if !safeWorkflowName(wfName) {
+			return ToolErrorCode("NOT_FOUND", "workflow not found: "+wfName), nil
 		}
 
 		var vars map[string]any
-		if varsStr, _ := args["variables"].(string); varsStr != "" {
-			if err := json.Unmarshal([]byte(varsStr), &vars); err != nil {
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid variables JSON: %s", err)), nil
+		if raw, _ := args["variables"].(string); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &vars); err != nil {
+				return badRequest("invalid variables JSON: " + err.Error()), nil
 			}
 		}
 
 		priority, _ := args["priority"].(string)
-		if priority != "" && !isValidPriority(priority) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid priority %q: must be high, normal, or low", priority)), nil
+		if priority == "" {
+			priority = string(instance.PriorityNormal) // REST default
+		}
+		// DEP-TRIGGER-PRIORITY (owner decision 2026-12-04): REST rejects the same
+		// input with the same 400 BAD_REQUEST via instance.ValidatePriority
+		// (phase 2 task 15). Keep the invalid-priority parity case enabled.
+		if !isValidPriority(priority) {
+			return badRequest(fmt.Sprintf("invalid priority %q: must be high, normal, or low", priority)), nil
 		}
 
 		department, _ := args["department"].(string)
 
-		id, queued, err := srv.deps.Engine.TriggerWithDepartment(ctx, wfName, vars, priority, department)
+		id, started, err := srv.deps.Engine.TriggerWithDepartment(ctx, wfName, vars, priority, department)
 		if err != nil {
-			if errors.Is(err, engine.ErrInvalidDepartmentOverride) {
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid department: %s", err)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to trigger workflow: %s", err)), nil
+			return triggerToolError(err), nil
 		}
-		return MarshalResult(map[string]any{
-			"id":     id.String(),
-			"queued": queued,
-		})
+		state := "queued"
+		if started {
+			state = "running"
+		}
+		return MarshalResult(apidto.TriggerResult{InstanceID: id.String(), State: state})
 	}
 }
 
 func instancePauseHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		if err := srv.deps.Engine.Pause(ctx, id); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to pause instance: %s", err)), nil
+			return ToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "paused", "id": id.String()})
+		return MarshalResult(apidto.StatusResult{Status: "paused"})
 	}
 }
 
 func instanceResumeHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		if err := srv.deps.Engine.Resume(ctx, id); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to resume instance: %s", err)), nil
+			return ToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "resumed", "id": id.String()})
+		return MarshalResult(apidto.StatusResult{Status: "resumed"})
 	}
 }
 
 func instanceCancelHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		if err := srv.deps.Engine.Cancel(ctx, id); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to cancel instance: %s", err)), nil
+			return ToolError(err), nil
 		}
 		// A terminal parent is not reopened; only its descendants are stopped, so
-		// report the state the instance actually ended in.
-		resp := map[string]string{"status": "cancel_requested", "id": id.String()}
+		// report the state the instance actually ended in (REST does the same).
+		resp := apidto.StatusResult{Status: "cancel_requested"}
 		if inst, err := srv.deps.Engine.GetInstance(ctx, id); err == nil && inst != nil {
-			resp["status"] = instance.CancelStatus(inst.State)
-			resp["state"] = string(inst.State)
+			resp.Status = instance.CancelStatus(inst.State)
+			resp.State = string(inst.State)
 		}
 		return MarshalResult(resp)
 	}
@@ -295,60 +320,55 @@ func instanceCancelHandler(srv *Server) server.ToolHandlerFunc {
 
 func instanceRetryHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		args := request.GetArguments()
 		var vars map[string]any
-		if varsStr, _ := args["variables"].(string); varsStr != "" {
-			if err := json.Unmarshal([]byte(varsStr), &vars); err != nil {
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid variables JSON: %s", err)), nil
+		if raw, _ := args["variables"].(string); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &vars); err != nil {
+				return badRequest("invalid variables JSON: " + err.Error()), nil
 			}
 		}
-
 		if err := srv.deps.Engine.Retry(ctx, id, vars); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to retry instance: %s", err)), nil
+			return ToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "retrying", "id": id.String()})
+		return MarshalResult(apidto.StatusResult{Status: "retrying"})
 	}
 }
 
 func instanceRerunHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		newID, err := srv.deps.Engine.Rerun(ctx, id)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to rerun instance: %s", err)), nil
+			return ToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "rerun", "newId": newID.String()})
+		return MarshalResult(apidto.RerunResult{InstanceID: newID.String(), State: "running"})
 	}
 }
 
 func instanceSetPriorityHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		args := request.GetArguments()
 		priority, _ := args["priority"].(string)
 		if priority == "" {
-			return gomcp.NewToolResultError("priority is required"), nil
+			return badRequest("priority is required"), nil
 		}
 		if !isValidPriority(priority) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid priority %q: must be high, normal, or low", priority)), nil
+			return badRequest("invalid priority: must be high, normal, or low"), nil
 		}
-
 		if err := srv.deps.Engine.SetPriority(ctx, id, priority); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to set priority: %s", err)), nil
+			return ToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "updated", "id": id.String(), "priority": priority})
+		return MarshalResult(apidto.StatusResult{Status: "priority_updated"})
 	}
 }

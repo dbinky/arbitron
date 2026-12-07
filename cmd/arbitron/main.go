@@ -476,6 +476,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		ScheduleService:     ds.scheduleSvc,
 		Logger:              ds.logger,
 		BackendHealth:       ds.backendHealth,
+		InstanceList:        ds.instanceListQuery,
 	}
 	if q := ds.layoutQuery(); q != nil {
 		deps.Layouts = q
