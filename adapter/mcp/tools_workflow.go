@@ -10,8 +10,8 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
-	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -52,7 +52,7 @@ func (c ownerBoundChecker) FileExists(workflowName, relativePath string) bool {
 func RegisterWorkflowTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("workflow_list",
-			gomcp.WithDescription("List all available workflow definitions"),
+			gomcp.WithDescription("List the workflow definitions visible to you (same result as GET /workflows). Optional limit/offset return one page."),
 			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
 			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
@@ -61,7 +61,7 @@ func RegisterWorkflowTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("workflow_get",
-			gomcp.WithDescription("Load a workflow definition by name. Includes an arrangement summary of the saved revision's automatic-arrangement status, attempts, findings, failure reason and retryEligible; pass arrangement.savedRevision as expectedRevision to workflow_layout_retry."),
+			gomcp.WithDescription("Load a workflow definition by name (same result as GET /workflows/{name}). Pass presentation.revision as expectedRevision to workflow_layout_retry."),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 		),
 		workflowGetHandler(srv),
@@ -69,7 +69,7 @@ func RegisterWorkflowTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("workflow_create",
-			gomcp.WithDescription("Create a new workflow definition from a JSON manifest."+WorkflowManifestHint),
+			gomcp.WithDescription("Create a new workflow definition from a JSON manifest; returns the saved definition."+WorkflowManifestHint),
 			gomcp.WithString("manifest", gomcp.Required(), gomcp.Description("JSON-encoded workflow manifest")),
 		),
 		workflowCreateHandler(srv),
@@ -77,7 +77,7 @@ func RegisterWorkflowTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("workflow_update",
-			gomcp.WithDescription("Update an existing workflow definition."+WorkflowManifestHint),
+			gomcp.WithDescription("Update an existing workflow definition; returns the saved definition."+WorkflowManifestHint),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 			gomcp.WithString("manifest", gomcp.Required(), gomcp.Description("JSON-encoded workflow manifest")),
 		),
@@ -113,7 +113,7 @@ func RegisterWorkflowTools(srv *Server) {
 
 	srv.AddTool(
 		gomcp.NewTool("workflow_read_file",
-			gomcp.WithDescription("Read a file associated with a workflow. Name \"@lib\" reads a library file (private copy first, then shared)"),
+			gomcp.WithDescription("Read a file associated with a workflow. Returns {\"workflow\",\"path\",\"content\"} (plus \"scope\" when a library scope was given). Name \"@lib\" reads a library file (private copy first, then shared)"),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 			gomcp.WithString("path", gomcp.Required(), gomcp.Description("Relative file path")),
 			gomcp.WithString("scope", gomcp.Description("Only with name \"@lib\": omit to read private then shared; \"private\" or \"shared\" (admin) reads exactly that scope")),
@@ -238,264 +238,239 @@ func RegisterWorkflowTools(srv *Server) {
 	registerWorkflowGroupTools(srv)
 }
 
-// mapLifecycleError maps the admin lifecycle service sentinels to a tool error,
-// or returns (nil, false) when err is not one of them so the caller can apply a
-// tool-specific default. ErrForbidden/ErrUnauthorized both surface as "not
-// authorized" (the admin gate); the rest carry their own message.
-func mapLifecycleError(name string, err error) (*gomcp.CallToolResult, bool) {
-	if res, ok := groupValidationResult(err); ok {
-		return res, true
+// definitionResult returns the saved definition REST create/update write,
+// indented by MarshalResult.
+func definitionResult(wf *workflow.Workflow) (*gomcp.CallToolResult, error) {
+	def, err := apimap.WorkflowDefinition(wf)
+	if err != nil {
+		return ToolError(err), nil
 	}
-	switch {
-	case errors.Is(err, workflow.ErrMutationPending):
-		return mutationPendingToolError(err), true
-	case errors.Is(err, workflow.ErrForbidden), errors.Is(err, workflow.ErrUnauthorized):
-		return gomcp.NewToolResultError(fmt.Sprintf("not authorized: %s", err)), true
-	case errors.Is(err, workflow.ErrNotFound):
-		return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), true
-	case errors.Is(err, workflow.ErrAlreadyExists):
-		return gomcp.NewToolResultError(fmt.Sprintf("name already exists: %s", err)), true
-	case errors.Is(err, workflow.ErrHasRunningInstances):
-		return gomcp.NewToolResultError(fmt.Sprintf("workflow has running instances: %s", err)), true
-	case errors.Is(err, workflow.ErrArchived):
-		return gomcp.NewToolResultError(fmt.Sprintf("workflow is archived: %s", err)), true
-	case errors.Is(err, workflow.ErrSharedReadOnly):
-		return gomcp.NewToolResultError(fmt.Sprintf("workflow is shared and read-only: %s", name)), true
+	return MarshalResult(json.RawMessage(def))
+}
+
+// statusResult returns REST's apidto.StatusResult for publish, set_visibility
+// and copy (phase 1 task 4).
+func statusResult(status, name string) (*gomcp.CallToolResult, error) {
+	return MarshalResult(apidto.StatusResult{Status: status, Name: name})
+}
+
+// lifecycleResult returns REST's apidto.WorkflowLifecycleResult for delete
+// (phase 2 task 8) and the admin lifecycle routes (phase 2 task 6).
+func lifecycleResult(status, name string) (*gomcp.CallToolResult, error) {
+	return MarshalResult(apidto.WorkflowLifecycleResult{Status: status, Name: name})
+}
+
+// hasHardValidationError reports whether any finding gates validity; advisory
+// findings (Severity "warning") never do. Same rule as REST
+// adapter/http/workflow_handler.go:hasHardValidationError.
+func hasHardValidationError(errs []workflow.ValidationError) bool {
+	for _, e := range errs {
+		if e.Severity != "warning" {
+			return true
+		}
 	}
-	return nil, false
+	return false
+}
+
+// manifestArg decodes the required "manifest" argument.
+func manifestArg(args map[string]any) (*workflow.Workflow, *gomcp.CallToolResult) {
+	manifest, _ := args["manifest"].(string)
+	if manifest == "" {
+		return nil, badRequest("manifest is required")
+	}
+	var wf workflow.Workflow
+	if err := json.Unmarshal([]byte(manifest), &wf); err != nil {
+		return nil, badRequest("invalid manifest JSON: " + err.Error())
+	}
+	return &wf, nil
+}
+
+// newNameArg reads the required, path-safe "newName" argument (a body field on
+// REST, so an unusable value is 400, not 404).
+func newNameArg(args map[string]any) (string, *gomcp.CallToolResult) {
+	newName, _ := args["newName"].(string)
+	if newName == "" {
+		return "", badRequest("newName is required")
+	}
+	if !safeWorkflowName(newName) {
+		return "", badRequest("invalid new name: " + newName)
+	}
+	return newName, nil
+}
+
+// nameOnlyLifecycle builds a tool whose only argument is the workflow name and
+// whose result is the WorkflowLifecycleResult {"status":<status>,"name":<name>}.
+func nameOnlyLifecycle(srv *Server, status string, op func(*workflow.Service, context.Context, string) error) server.ToolHandlerFunc {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		name, refused := workflowNameArg(request.GetArguments())
+		if refused != nil {
+			return refused, nil
+		}
+		if err := op(workflowSvc(srv), ctx, name); err != nil {
+			return workflowToolError(name, err), nil
+		}
+		return lifecycleResult(status, name)
+	}
+}
+
+// renamingLifecycle builds a name+newName tool whose result is
+// {"status":<status>,"name":<newName>}, built by result (statusResult for
+// copy, lifecycleResult for rename and duplicate).
+func renamingLifecycle(srv *Server, status string, op func(*workflow.Service, context.Context, string, string) error,
+	result func(status, name string) (*gomcp.CallToolResult, error)) server.ToolHandlerFunc {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		args := request.GetArguments()
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
+		}
+		newName, refused := newNameArg(args)
+		if refused != nil {
+			return refused, nil
+		}
+		if err := op(workflowSvc(srv), ctx, name, newName); err != nil {
+			return workflowToolError(name, err), nil
+		}
+		return result(status, newName)
+	}
 }
 
 func workflowListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		window, refused := windowFromArgs(request.GetArguments())
-		if refused != nil {
-			return refused, nil
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
+		if err != nil {
+			return ToolError(err), nil
 		}
 		summaries, err := workflowSvc(srv).List(ctx)
 		if err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to list workflows: %s", err)), nil
+			// REST GET /workflows answers every list failure with a sanitized 500.
+			return internalToolError(err), nil
 		}
-		summaries = apimap.ApplyWindow(summaries, window)
-		if summaries == nil {
-			summaries = []workflow.WorkflowSummary{}
+		page := apimap.ApplyWindow(apimap.WorkflowSummaries(summaries), window)
+		if page == nil {
+			page = []apidto.WorkflowSummary{}
 		}
-		return MarshalResult(summaries)
+		return MarshalResult(page)
 	}
 }
 
 func workflowGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+		name, refused := workflowNameArg(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+		if srv.deps.WorkflowRead == nil {
+			return unavailable("workflow reads"), nil
 		}
-
-		wf, err := workflowSvc(srv).Load(ctx, name)
+		wf, view, err := srv.deps.WorkflowRead.Read(ctx, name, nil)
 		if err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to load workflow: %s", err)), nil
+			return workflowToolError(name, err), nil
 		}
-		if wf == nil {
-			return gomcp.NewToolResultError("workflow not found"), nil
+		out, err := apimap.WorkflowRead(wf, view)
+		if err != nil {
+			return internalToolError(err), nil
 		}
-		return workflowWithArrangement(ctx, srv, name, wf)
+		return MarshalResult(out)
 	}
 }
 
 func workflowCreateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		manifest, _ := args["manifest"].(string)
-		if manifest == "" {
-			return gomcp.NewToolResultError("manifest is required"), nil
+		wf, refused := manifestArg(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
-
-		var wf workflow.Workflow
-		if err := json.Unmarshal([]byte(manifest), &wf); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid manifest JSON: %s", err)), nil
-		}
-
 		if !safeWorkflowName(wf.Name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", wf.Name)), nil
+			return badRequest("invalid workflow name: " + wf.Name), nil
 		}
-
-		if err := workflowSvc(srv).Create(ctx, wf.Name, &wf); err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if res, ok := groupValidationResult(err); ok {
-				return res, nil
-			}
-			if errors.Is(err, workflow.ErrAlreadyExists) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow already exists: %s", wf.Name)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to create workflow: %s", err)), nil
+		if err := workflowSvc(srv).Create(ctx, wf.Name, wf); err != nil {
+			return workflowToolError(wf.Name, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "created", "name": wf.Name})
+		return definitionResult(wf)
 	}
 }
 
 func workflowUpdateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
 		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+		wf, refused := manifestArg(args)
+		if refused != nil {
+			return refused, nil
 		}
-
-		manifest, _ := args["manifest"].(string)
-		if manifest == "" {
-			return gomcp.NewToolResultError("manifest is required"), nil
-		}
-
-		var wf workflow.Workflow
-		if err := json.Unmarshal([]byte(manifest), &wf); err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid manifest JSON: %s", err)), nil
-		}
-		// The tool's "name" arg is authoritative; overwrite whatever the manifest
-		// contained so workflow.json stays consistent with its directory name.
+		// The tool's "name" arg is authoritative, like REST's path segment.
 		wf.Name = name
-
-		if err := workflowSvc(srv).Update(ctx, name, &wf); err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if res, ok := groupValidationResult(err); ok {
-				return res, nil
-			}
-			if errors.Is(err, workflow.ErrSharedReadOnly) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow is shared and read-only: %s", name)), nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to update workflow: %s", err)), nil
+		if err := workflowSvc(srv).Update(ctx, name, wf); err != nil {
+			return workflowToolError(name, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "updated", "name": name})
+		return definitionResult(wf)
 	}
 }
 
 func workflowDeleteHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-
-		if err := workflowSvc(srv).Delete(ctx, name); err != nil {
-			if result, mapped := mapLifecycleError(name, err); mapped {
-				return result, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to delete workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "deleted", "name": name})
-	}
+	return nameOnlyLifecycle(srv, "deleted", (*workflow.Service).Delete)
 }
 
 func workflowValidateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+		name, refused := workflowNameArg(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-
 		wf, err := workflowSvc(srv).Load(ctx, name)
 		if err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to load workflow: %s", err)), nil
+			return workflowToolError(name, err), nil
 		}
 		if wf == nil {
-			return gomcp.NewToolResultError("workflow not found"), nil
+			return workflowNotFound(name), nil
 		}
-
 		var checker workflow.FileChecker
 		if srv.deps.FileReader != nil {
 			checker = ownerBoundChecker{fr: srv.deps.FileReader, owner: callerOwner(ctx)}
 		}
-		// Use the same caller-scoped group and spawn checks as REST validation.
+		// The same caller-scoped group and spawn checks as REST validation.
 		opts := workflowSvc(srv).GroupValidateOptions(ctx)
-		validationErrors := workflow.Validate(wf, checker, srv.deps.ProfileChecker, srv.deps.ConnChecker, opts...)
-		if validationErrors == nil {
-			validationErrors = []workflow.ValidationError{}
-		}
-		result := map[string]any{
-			"valid":  !hasHardValidationError(validationErrors),
-			"errors": validationErrors,
-		}
-		return MarshalResult(result)
+		findings := workflow.Validate(wf, checker, srv.deps.ProfileChecker, srv.deps.ConnChecker, opts...)
+		return MarshalResult(apimap.ValidationResult(!hasHardValidationError(findings), findings))
 	}
 }
 
 func workflowListFilesHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		window, refused := windowFromArgs(args)
-		if refused != nil {
-			return refused, nil
-		}
 		name, _ := args["name"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
-
+		// The window is parsed before routing, as in phase 2 task 2's MCP handler.
+		window, err := apimap.ParseWindowArgs(args)
+		if err != nil {
+			return ToolError(err), nil
+		}
 		scope, _ := args["scope"].(string)
-		if isLib, refused := routeLibrary(name, scope); refused != nil {
-			return refused, nil
-		} else if isLib {
+		isLib, err := workflow.RouteLibrary(name, scope)
+		if err != nil {
+			return libraryRouteError(err), nil
+		}
+		if isLib {
 			return libraryListHandler(ctx, srv, scope, window)
 		}
-
 		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+			return invalidWorkflowName(name), nil
 		}
-
 		files, err := workflowSvc(srv).ListFiles(ctx, name)
 		if err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to list files: %s", err)), nil
+			return workflowToolError(name, err), nil
 		}
-		files = apimap.ApplyWindow(files, window)
-		if files == nil {
-			files = []string{}
+		page := apimap.ApplyWindow(files, window)
+		if page == nil {
+			page = []string{}
 		}
-		return MarshalResult(files)
+		return MarshalResult(page)
 	}
 }
 
@@ -504,39 +479,28 @@ func workflowReadFileHandler(srv *Server) server.ToolHandlerFunc {
 		args := request.GetArguments()
 		name, _ := args["name"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
-
-		scope, _ := args["scope"].(string)
-		if isLib, refused := routeLibrary(name, scope); refused != nil {
-			return refused, nil
-		} else if isLib {
-			p, _ := args["path"].(string)
-			return libraryReadHandler(ctx, srv, scope, p)
-		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-
 		path, _ := args["path"].(string)
-		if path == "" {
-			return gomcp.NewToolResultError("path is required"), nil
+		scope, _ := args["scope"].(string)
+		isLib, err := workflow.RouteLibrary(name, scope)
+		if err != nil {
+			return libraryRouteError(err), nil
 		}
-
+		if isLib {
+			return libraryReadHandler(ctx, srv, scope, path)
+		}
+		if !safeWorkflowName(name) {
+			return invalidWorkflowName(name), nil
+		}
+		if path == "" {
+			return badRequest("path is required"), nil
+		}
 		content, err := srv.deps.FileReader.ReadFile(callerOwner(ctx), name, path)
 		if err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if _, isLib, _ := workflow.ParseLibPath(path); isLib {
-				// Lib errors can embed absolute server paths; use the
-				// sanitized messages the @lib route uses.
-				return libToolError("read", path, err), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to read file: %s", err)), nil
+			return fileReadToolError(path, err), nil
 		}
-		return gomcp.NewToolResultText(string(content)), nil
+		return MarshalResult(apidto.FileContent{Workflow: name, Path: path, Content: string(content)})
 	}
 }
 
@@ -549,51 +513,36 @@ func workflowWriteFileHandler(srv *Server) server.ToolHandlerFunc {
 		args := request.GetArguments()
 		name, _ := args["name"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
-
-		scope, _ := args["scope"].(string)
-		if isLib, refused := routeLibrary(name, scope); refused != nil {
-			return refused, nil
-		} else if isLib {
-			p, _ := args["path"].(string)
-			return libraryWriteHandler(ctx, srv, args, scope, p)
-		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-
 		path, _ := args["path"].(string)
+		scope, _ := args["scope"].(string)
+		isLib, err := workflow.RouteLibrary(name, scope)
+		if err != nil {
+			return libraryRouteError(err), nil
+		}
+		if isLib {
+			return libraryWriteHandler(ctx, srv, args, scope, path)
+		}
+		if !safeWorkflowName(name) {
+			return invalidWorkflowName(name), nil
+		}
 		if path == "" {
-			return gomcp.NewToolResultError("path is required"), nil
+			return badRequest("path is required"), nil
 		}
 		rawContent, hasContent := args["content"]
 		if !hasContent {
-			return gomcp.NewToolResultError("content is required"), nil
+			return badRequest("content is required"), nil
 		}
 		content, _ := rawContent.(string)
-
 		if len(content) > maxWriteFileContentBytes {
-			return gomcp.NewToolResultError(fmt.Sprintf("content too large: %d bytes exceeds %d byte limit", len(content), maxWriteFileContentBytes)), nil
+			return badRequest(fmt.Sprintf("content too large: %d bytes exceeds %d byte limit", len(content), maxWriteFileContentBytes)), nil
 		}
-
 		if err := workflowSvc(srv).WriteFile(ctx, name, path, []byte(content)); err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if errors.Is(err, workflow.ErrSharedReadOnly) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow is shared and read-only: %s", name)), nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			}
-			if errors.Is(err, workflow.ErrInvalidFilePath) {
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid file path: %s", path)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to write file: %s", err)), nil
+			return fileWriteToolError(name, path, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "written", "name": name, "path": path})
+		// REST PUT …/files/* without result=json (the jsonBinding row).
+		return MarshalResult(apidto.StatusResult{Status: "written"})
 	}
 }
 
@@ -602,42 +551,28 @@ func workflowDeleteFileHandler(srv *Server) server.ToolHandlerFunc {
 		args := request.GetArguments()
 		name, _ := args["name"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
-
-		scope, _ := args["scope"].(string)
-		if isLib, refused := routeLibrary(name, scope); refused != nil {
-			return refused, nil
-		} else if isLib {
-			p, _ := args["path"].(string)
-			return libraryDeleteHandler(ctx, srv, scope, p)
-		}
-
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-
 		path, _ := args["path"].(string)
+		scope, _ := args["scope"].(string)
+		isLib, err := workflow.RouteLibrary(name, scope)
+		if err != nil {
+			return libraryRouteError(err), nil
+		}
+		if isLib {
+			return libraryDeleteHandler(ctx, srv, scope, path)
+		}
+		if !safeWorkflowName(name) {
+			return invalidWorkflowName(name), nil
+		}
 		if path == "" {
-			return gomcp.NewToolResultError("path is required"), nil
+			return badRequest("path is required"), nil
 		}
-
 		if err := workflowSvc(srv).DeleteFile(ctx, name, path); err != nil {
-			if result := mutationPendingToolError(err); result != nil {
-				return result, nil
-			}
-			if errors.Is(err, workflow.ErrSharedReadOnly) {
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow is shared and read-only: %s", name)), nil
-			}
-			if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrFileNotFound) {
-				return gomcp.NewToolResultError(fmt.Sprintf("not found: %s", err)), nil
-			}
-			if errors.Is(err, workflow.ErrInvalidFilePath) {
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid file path: %s", path)), nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to delete file: %s", err)), nil
+			return fileDeleteToolError(name, path, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "deleted", "name": name, "path": path})
+		// REST DELETE …/files/*?result=json (phase 2 task 8).
+		return MarshalResult(apidto.FileMutationResult{Status: "deleted", Name: name, Path: path})
 	}
 }
 
@@ -647,285 +582,121 @@ func workflowPublishHandler(srv *Server) server.ToolHandlerFunc {
 		name, _ := args["name"].(string)
 		publishedName, _ := args["publishedName"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
 		if publishedName == "" {
-			return gomcp.NewToolResultError("publishedName is required"), nil
+			return badRequest("publishedName is required"), nil
 		}
 		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+			return invalidWorkflowName(name), nil
 		}
 		if !safeWorkflowName(publishedName) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid published name: %s", publishedName)), nil
+			return badRequest("invalid published name: " + publishedName), nil
 		}
-
 		visibility, _ := args["visibility"].(string)
 		if visibility == "" {
 			visibility = "public"
 		}
 		department, _ := args["department"].(string)
 		if err := workflowSvc(srv).Publish(ctx, name, publishedName, workflow.Visibility(visibility), department); err != nil {
-			if res, ok := groupValidationResult(err); ok {
-				return res, nil
-			}
-			switch {
-			case errors.Is(err, workflow.ErrMutationPending):
-				return mutationPendingToolError(err), nil
-			case errors.Is(err, workflow.ErrInvalidVisibility):
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid visibility for %q: %s", publishedName, err)), nil
-			case errors.Is(err, workflow.ErrUnauthorized):
-				return gomcp.NewToolResultError(fmt.Sprintf("not authorized to publish %q: %s", publishedName, err)), nil
-			case errors.Is(err, workflow.ErrNotFound):
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			case errors.Is(err, workflow.ErrAlreadyExists):
-				return gomcp.NewToolResultError(fmt.Sprintf("published name already exists: %s", publishedName)), nil
-			default:
-				return gomcp.NewToolResultError(fmt.Sprintf("failed to publish workflow: %s", err)), nil
-			}
+			return workflowToolError(name, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "published", "name": publishedName})
+		return statusResult("published", publishedName)
 	}
 }
 
 func workflowSetVisibilityHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
+		}
 		visibility, _ := args["visibility"].(string)
 		department, _ := args["department"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
 		if err := workflowSvc(srv).SetVisibility(ctx, name, workflow.Visibility(visibility), department); err != nil {
-			switch {
-			case errors.Is(err, workflow.ErrMutationPending):
-				return mutationPendingToolError(err), nil
-			case errors.Is(err, workflow.ErrInvalidVisibility):
-				return gomcp.NewToolResultError(fmt.Sprintf("invalid visibility: %s", err)), nil
-			case errors.Is(err, workflow.ErrUnauthorized):
-				return gomcp.NewToolResultError(fmt.Sprintf("not authorized: %s", err)), nil
-			case errors.Is(err, workflow.ErrNotFound):
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			default:
-				return gomcp.NewToolResultError(fmt.Sprintf("failed to set visibility: %s", err)), nil
-			}
+			return workflowToolError(name, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "visibility_updated", "name": name})
+		return statusResult("visibility_updated", name)
 	}
 }
 
 func workflowCopyHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		newName, _ := args["newName"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if newName == "" {
-			return gomcp.NewToolResultError("newName is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if !safeWorkflowName(newName) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid new name: %s", newName)), nil
-		}
-
-		if err := workflowSvc(srv).Copy(ctx, name, newName); err != nil {
-			if res, ok := groupValidationResult(err); ok {
-				return res, nil
-			}
-			switch {
-			case errors.Is(err, workflow.ErrMutationPending):
-				return mutationPendingToolError(err), nil
-			case errors.Is(err, workflow.ErrAlreadyExists):
-				return gomcp.NewToolResultError(fmt.Sprintf("private workflow already exists: %s", newName)), nil
-			case errors.Is(err, workflow.ErrNotFound):
-				return gomcp.NewToolResultError(fmt.Sprintf("workflow not found: %s", name)), nil
-			default:
-				return gomcp.NewToolResultError(fmt.Sprintf("failed to copy workflow: %s", err)), nil
-			}
-		}
-		return MarshalResult(map[string]string{"status": "copied", "name": newName})
-	}
+	return renamingLifecycle(srv, "copied", (*workflow.Service).Copy, statusResult)
 }
 
 func workflowRenameHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		newName, _ := args["newName"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if newName == "" {
-			return gomcp.NewToolResultError("newName is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if !safeWorkflowName(newName) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid new name: %s", newName)), nil
-		}
-		if err := workflowSvc(srv).Rename(ctx, name, newName); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to rename workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "renamed", "name": newName})
-	}
+	return renamingLifecycle(srv, "renamed", (*workflow.Service).Rename, lifecycleResult)
 }
 
 func workflowUnpublishHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if err := workflowSvc(srv).Unpublish(ctx, name); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to unpublish workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "unpublished", "name": name})
-	}
+	return nameOnlyLifecycle(srv, "unpublished", (*workflow.Service).Unpublish)
 }
 
 func workflowDuplicateHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		newName, _ := args["newName"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if newName == "" {
-			return gomcp.NewToolResultError("newName is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if !safeWorkflowName(newName) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid new name: %s", newName)), nil
-		}
-		if err := workflowSvc(srv).Duplicate(ctx, name, newName); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to duplicate workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "duplicated", "name": newName})
-	}
+	return renamingLifecycle(srv, "duplicated", (*workflow.Service).Duplicate, lifecycleResult)
 }
 
 func workflowArchiveHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if err := workflowSvc(srv).Archive(ctx, name); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to archive workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "archived", "name": name})
-	}
+	return nameOnlyLifecycle(srv, "archived", (*workflow.Service).Archive)
 }
 
 func workflowUnarchiveHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		if err := workflowSvc(srv).Unarchive(ctx, name); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to unarchive workflow: %s", err)), nil
-		}
-		return MarshalResult(map[string]string{"status": "unarchived", "name": name})
-	}
+	return nameOnlyLifecycle(srv, "unarchived", (*workflow.Service).Unarchive)
 }
 
 func workflowTransferOwnershipHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
+		}
 		newOwner, _ := args["newOwner"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
 		if newOwner == "" {
-			return gomcp.NewToolResultError("newOwner is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+			return badRequest("newOwner is required"), nil
 		}
 		newOwnerID, err := uuid.Parse(newOwner)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid newOwner: %s is not a valid user id", newOwner)), nil
+			return badRequest(fmt.Sprintf("invalid newOwner: %s is not a valid user id", newOwner)), nil
 		}
 		if err := workflowSvc(srv).TransferOwnership(ctx, name, newOwnerID); err != nil {
-			if res, ok := mapLifecycleError(name, err); ok {
-				return res, nil
-			}
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to transfer ownership: %s", err)), nil
+			return workflowToolError(name, err), nil
 		}
-		return MarshalResult(map[string]string{"status": "ownership_transferred", "name": name, "newOwner": newOwner})
+		// REST echoes the newOwner string as given (phase 2 task 6 Transfer).
+		return MarshalResult(apidto.WorkflowLifecycleResult{Status: "ownership_transferred", Name: name, NewOwner: newOwner})
 	}
 }
 
 func workflowAuditHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		// Admin-only: the audit trail is a forensic surface, gated like the other
-		// lifecycle tools (the service-side ops are admin-only, so reads match).
-		if !identity.MustFromContext(ctx).IsAdmin() {
-			return gomcp.NewToolResultError("not authorized: workflow audit trail is admin-only"), nil
-		}
-		if srv.deps.AuditSvc == nil {
-			return gomcp.NewToolResultError("audit trail is not available"), nil
-		}
-		window, refused := windowFromArgs(args)
+		name, refused := workflowNameArg(args)
 		if refused != nil {
 			return refused, nil
 		}
+		// Same order as REST WorkflowAdminHandler.Audit: name, window, service.
+		window, err := apimap.ParseWindowArgs(args)
+		if err != nil {
+			return ToolError(err), nil
+		}
+		if srv.deps.AuditSvc == nil {
+			return ToolErrorCode("UNAVAILABLE", "audit trail is not available"), nil
+		}
+		// The admin gate lives in audit.Service.ListByTarget (identity.ErrForbidden).
+		// Messages and codes mirror REST WorkflowAdminHandler.Audit (phase 2 task 6).
 		events, err := srv.deps.AuditSvc.ListByTarget(ctx, name)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to query audit trail: %s", err)), nil
+			msg := "failed to query audit trail"
+			if errors.Is(err, identity.ErrForbidden) {
+				msg = "not authorized: workflow audit trail is admin-only"
+			}
+			return classifiedToolError(err, msg), nil
 		}
-		events = apimap.WindowAuditEvents(events, window)
-		if events == nil {
-			events = []audit.Event{}
+		out := apimap.AuditEvents(apimap.WindowAuditEvents(events, window))
+		if out == nil {
+			out = []apidto.AuditEvent{}
 		}
-		return MarshalResult(events)
+		return MarshalResult(out)
 	}
 }

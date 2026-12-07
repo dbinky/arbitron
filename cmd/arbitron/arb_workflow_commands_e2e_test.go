@@ -223,7 +223,7 @@ func TestArbLibraryFilesRoundTripMatchesMCP(t *testing.T) {
 	require.Equal(t, arbcli.ExitOK, code)
 	res := callMCPTool(t, mcp, ctx, "workflow_read_file", map[string]any{"name": "@lib", "path": "prompts/checklist.md"})
 	require.False(t, res.IsError, mcpText(t, res))
-	require.Equal(t, content, mcpText(t, res), "the library file arb wrote is what MCP reads")
+	require.Equal(t, content, mcpFileContent(t, res).Content, "the library file arb wrote is what MCP reads")
 
 	srv.Reset()
 	stdout, stderr, code = runArb(t, srv.URL, "", nil, "workflow", "files", "read", "@lib", "prompts/checklist.md")

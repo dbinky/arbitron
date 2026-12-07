@@ -15,13 +15,13 @@ import (
 // Interleave real authoring saves at the query boundary; the underlying query,
 // authorization, filesystem, stamper, requester and SQLite remain production code.
 type savingMCPLayouts struct {
-	adaptmcp.LayoutQueryService
+	*layout.QueryService
 	beforeRead func(context.Context, string)
 }
 
 func (s savingMCPLayouts) WorkflowLayout(ctx context.Context, name string) (layout.View, error) {
 	s.beforeRead(ctx, name)
-	return s.LayoutQueryService.WorkflowLayout(ctx, name)
+	return s.QueryService.WorkflowLayout(ctx, name)
 }
 func TestLayoutMCPE2E_WorkflowGetRevisionRace(t *testing.T) {
 	for _, repeat := range []bool{false, true} {
@@ -33,7 +33,7 @@ func TestLayoutMCPE2E_WorkflowGetRevisionRace(t *testing.T) {
 			deps := ds.mcpDeps()
 			calls := 0
 			var returnedRevision string
-			deps.Layouts = savingMCPLayouts{LayoutQueryService: deps.Layouts, beforeRead: func(ctx context.Context, name string) {
+			reader := savingMCPLayouts{QueryService: ds.layout.query, beforeRead: func(ctx context.Context, name string) {
 				require.Equal(t, "race", name)
 				calls++
 				if calls == 1 || repeat {
@@ -47,6 +47,7 @@ func TestLayoutMCPE2E_WorkflowGetRevisionRace(t *testing.T) {
 					}
 				}
 			}}
+			deps.WorkflowRead = layout.NewWorkflowReadService(ds.workflowSvc, reader)
 			srv := adaptmcp.NewServerWithDeps("race", "test", deps)
 			adaptmcp.RegisterAllTools(srv)
 			res := callMCPToolE2E(t, srv, ctx, "workflow_get", map[string]any{"name": "race"})

@@ -447,6 +447,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		Engine:              ds.eng,
 		Workflows:           ds.workflowRepo,
 		WorkflowSvc:         ds.workflowSvc,
+		WorkflowRead:        ds.workflowRead,
 		AuditSvc:            ds.auditSvc,
 		Instances:           ds.instanceRepo,
 		NodeExecs:           ds.nodeExecRepo,

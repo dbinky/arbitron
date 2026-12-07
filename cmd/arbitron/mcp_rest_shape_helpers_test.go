@@ -120,6 +120,11 @@ type shapeCase struct {
 	RawCheck func(t *testing.T, mcp, rest shapeObservation)
 	// Check runs extra assertions on the parsed bodies after equality passes.
 	Check func(t *testing.T, mcp, rest any)
+	// Boot optionally supplies a layout-configured production stack.
+	Boot func(t *testing.T) *domainStack
+	// Prepare captures per-stack generated identifiers and pre-mutation effects.
+	// Only legal for Mutates cases, after deterministic seeding is compared.
+	Prepare func(t *testing.T, ds *domainStack, st shapeState) shapeState
 }
 
 var (
@@ -180,6 +185,8 @@ func validateShapeCase(c shapeCase) error {
 		return fmt.Errorf("%s/%s: volatile masking requires RawCheck assertions", c.Tool, c.Name)
 	case len(c.Volatile) > 0 && !c.Mutates:
 		return fmt.Errorf("%s/%s: Volatile is only allowed on mutating cases (two stacks)", c.Tool, c.Name)
+	case c.Prepare != nil && !c.Mutates:
+		return fmt.Errorf("%s/%s: Prepare reads per-stack values and needs two stacks (Mutates)", c.Tool, c.Name)
 	}
 	for _, pointer := range c.Volatile {
 		if !allowedShapeVolatile[c.Tool][pointer] {
@@ -225,16 +232,27 @@ func shapeCtx(t *testing.T, c shapeCase, ds *domainStack) context.Context {
 func runShapeCase(t *testing.T, c shapeCase) {
 	t.Helper()
 	require.NoError(t, validateShapeCase(c))
-	dsMCP, _ := bootShapeStack(t)
+	boot := func() *domainStack {
+		if c.Boot != nil {
+			return c.Boot(t)
+		}
+		ds, _ := bootShapeStack(t)
+		return ds
+	}
+	dsMCP := boot()
 	dsREST := dsMCP
 	if c.Mutates {
-		dsREST, _ = bootShapeStack(t)
+		dsREST = boot()
 	}
 	stMCP := seedShape(t, c, dsMCP)
 	stREST := stMCP
 	if c.Mutates {
 		stREST = seedShape(t, c, dsREST)
 		require.Equal(t, stMCP, stREST, "%s/%s: Seed must be deterministic across stacks", c.Tool, c.Name)
+	}
+	if c.Prepare != nil {
+		stMCP = c.Prepare(t, dsMCP, stMCP)
+		stREST = c.Prepare(t, dsREST, stREST)
 	}
 	ctxMCP, ctxREST := shapeCtx(t, c, dsMCP), shapeCtx(t, c, dsREST)
 	srv := newMCPServer(dsMCP)

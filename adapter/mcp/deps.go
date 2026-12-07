@@ -53,6 +53,11 @@ type LayoutQueryService interface {
 	RetryInstance(ctx context.Context, id uuid.UUID, expectedRevision string) (layout.RetryAck, error)
 }
 
+// WorkflowReadService couples authorized manifests with revision-consistent arrangement summaries.
+type WorkflowReadService interface {
+	Read(ctx context.Context, name string, scope *workflow.Scope) (*workflow.Workflow, layout.View, error)
+}
+
 // QueueManagerPort defines the subset of queue.Manager that the MCP adapter
 // needs for queue configuration and evaluation.
 type QueueManagerPort interface {
@@ -84,12 +89,14 @@ type Deps struct {
 	// identity for the workflow_* tools. Optional: when nil, a default service
 	// over Workflows (no publisher lookup) is constructed lazily.
 	WorkflowSvc *workflow.Service
-	Instances   instance.InstanceRepository
-	NodeExecs   instance.NodeExecutionRepository
-	Snapshots   instance.VariableSnapshotRepository
-	FileReader  engine.FileReader
-	EventBus    engine.EventBus
-	Config      *config.Config
+	// WorkflowRead is the canonical read service shared with REST.
+	WorkflowRead WorkflowReadService
+	Instances    instance.InstanceRepository
+	NodeExecs    instance.NodeExecutionRepository
+	Snapshots    instance.VariableSnapshotRepository
+	FileReader   engine.FileReader
+	EventBus     engine.EventBus
+	Config       *config.Config
 	// SystemSettings persists catalog and model-announcement settings separately from run notifications.
 	SystemSettings *settings.Service
 	// IdentityPolicy is the admin-editable D2 model identity policy behind the

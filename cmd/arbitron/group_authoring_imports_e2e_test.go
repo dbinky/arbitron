@@ -178,7 +178,7 @@ func TestGroupAuthoringE2E_ImportToolsRefuseInvalidDefinitions(t *testing.T) {
 				}
 				res := callMCPTool(t, srv, ctx, "workflow_"+op, args)
 				require.True(t, res.IsError, mcpText(t, res))
-				v := decodeGroupValidation(t, mcpText(t, res))
+				v := mcpGroupFindings(t, res)
 				assert.False(t, v.Valid)
 				assert.Contains(t, groupCodes(v.Errors), "GROUP_NO_TASKS")
 				after, err := os.ReadFile(path)

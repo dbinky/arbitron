@@ -217,7 +217,7 @@ func TestGroupAuthoringE2E_FilesModeChatResolverRejectedThroughCompositionRoot(t
 	require.NoError(t, err)
 	res := callMCPTool(t, srv, ctx, "workflow_create", map[string]any{"manifest": string(manifest)})
 	assert.True(t, res.IsError)
-	v := decodeGroupValidation(t, mcpText(t, res))
+	v := mcpGroupFindings(t, res)
 	assert.False(t, v.Valid)
 	assert.Contains(t, groupCodes(v.Errors), "GROUP_RESOLVER_PROFILE_KIND")
 	assert.Equal(t, 0, registryRows(t, ds, "files-chat-mcp"))
@@ -322,7 +322,7 @@ func TestGroupAuthoringE2E_InvisibleChildRejected(t *testing.T) {
 	// Even an ADMIN caller cannot reference another user's PRIVATE workflow.
 	res := callMCPTool(t, srv, ctx, "workflow_create", map[string]any{"manifest": manifest("uses-hidden", "hidden-child")})
 	assert.True(t, res.IsError)
-	assert.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_UNKNOWN_CHILD_WORKFLOW")
+	assert.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_UNKNOWN_CHILD_WORKFLOW")
 	_, statErr := os.Stat(privateDir(workspaceDir, "uses-hidden"))
 	assert.True(t, os.IsNotExist(statErr))
 	assert.Equal(t, 0, registryRows(t, ds, "uses-hidden"))
@@ -348,7 +348,7 @@ func TestGroupAuthoringE2E_InvisibleChildRejected(t *testing.T) {
  "successTarget":"done","failureTarget":"failed"}`
 	res = callMCPTool(t, srv, ctx, "workflow_group_upsert", map[string]any{"name": "uses-visible", "group": upsert})
 	assert.True(t, res.IsError)
-	assert.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_UNKNOWN_CHILD_WORKFLOW")
+	assert.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_UNKNOWN_CHILD_WORKFLOW")
 	after, err := os.ReadFile(filepath.Join(privateDir(workspaceDir, "uses-visible"), "workflow.json"))
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

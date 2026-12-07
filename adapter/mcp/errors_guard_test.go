@@ -15,8 +15,6 @@ var legacyFreeTextErrorFiles = map[string]bool{
 	"tools_connection.go":            true, // Task 4
 	"tools_connection_models.go":     true, // Task 4
 	"tools_interactive.go":           true, // Task 6
-	"tools_layout.go":                true, // Task 3
-	"tools_library.go":               true, // Task 3
 	"tools_model_catalog.go":         true, // Task 4
 	"tools_model_identity_policy.go": true, // Task 4
 	"tools_profile.go":               true, // Task 4
@@ -25,8 +23,6 @@ var legacyFreeTextErrorFiles = map[string]bool{
 	"tools_system.go":                true, // Task 5
 	"tools_token.go":                 true, // Task 5
 	"tools_user.go":                  true, // Task 5
-	"tools_workflow.go":              true, // Task 3
-	"tools_workflow_group.go":        true, // Task 3
 	"window.go":                      true, // Task 7 (windowFromArgs, unused after Tasks 3–5)
 }
 

@@ -11,10 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/filesystem"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
 )
@@ -57,6 +59,19 @@ func (s *stubWorkflowRepo) Load(ctx context.Context, _ workflow.Scope, name stri
 		return s.loadFn(ctx, name)
 	}
 	return nil, nil
+}
+
+// LoadManifest supplies the exact serialized source required by canonical reads.
+// It goes through Load with the same scope/name instead of bypassing the fixture.
+func (s *stubWorkflowRepo) LoadManifest(ctx context.Context, scope workflow.Scope, name string) ([]byte, error) {
+	wf, err := s.Load(ctx, scope, name)
+	if err != nil {
+		return nil, err
+	}
+	if wf == nil {
+		return nil, workflow.ErrNotFound
+	}
+	return json.Marshal(wf)
 }
 
 func (s *stubWorkflowRepo) Create(ctx context.Context, _ workflow.Scope, name string, wf *workflow.Workflow) error {
@@ -142,8 +157,9 @@ func (s *stubFileReader) FileExists(_ uuid.UUID, workflowName, relativePath stri
 
 func newWorkflowServer(repo *stubWorkflowRepo, fr *stubFileReader) *adaptmcp.Server {
 	deps := &adaptmcp.Deps{
-		Workflows:  repo,
-		FileReader: fr,
+		Workflows:    repo,
+		FileReader:   fr,
+		WorkflowRead: layout.NewWorkflowReadService(workflow.NewWorkflowService(repo, nil), nil),
 	}
 	srv := adaptmcp.NewServerWithDeps("test", "0.0.0", deps)
 	adaptmcp.RegisterWorkflowTools(srv)
@@ -239,9 +255,8 @@ func TestWorkflowList(t *testing.T) {
 		srv := newWorkflowServer(repo, &stubFileReader{})
 		result := callTool(t, srv, "workflow_list", nil)
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "db down")
+		assert.Equal(t, "internal server error", requireToolErrorCode(t, result, "INTERNAL_ERROR"))
+		assert.NotContains(t, extractText(t, result), "db down", "REST GET /workflows sanitizes list failures")
 	})
 
 	t.Run("nil summaries returns empty array not null", func(t *testing.T) {
@@ -288,7 +303,7 @@ func TestWorkflowGet(t *testing.T) {
 	t.Run("domain error returned as tool error", func(t *testing.T) {
 		repo := &stubWorkflowRepo{
 			loadFn: func(_ context.Context, _ string) (*workflow.Workflow, error) {
-				return nil, errors.New("not found")
+				return nil, workflow.ErrNotFound
 			},
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
@@ -327,8 +342,9 @@ func TestWorkflowCreate(t *testing.T) {
 
 		assert.False(t, result.IsError)
 		assert.Equal(t, "new-wf", capturedName)
-		text := extractText(t, result)
-		assert.Contains(t, text, "created")
+		var def map[string]any
+		require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &def))
+		assert.Equal(t, "new-wf", def["name"], "workflow_create returns the saved definition like POST /workflows")
 	})
 
 	t.Run("missing manifest returns error", func(t *testing.T) {
@@ -352,7 +368,7 @@ func TestWorkflowCreate(t *testing.T) {
 	t.Run("domain error returned as tool error", func(t *testing.T) {
 		repo := &stubWorkflowRepo{
 			createFn: func(_ context.Context, _ string, _ *workflow.Workflow) error {
-				return errors.New("already exists")
+				return workflow.ErrAlreadyExists
 			},
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
@@ -425,9 +441,8 @@ func TestWorkflowUpdate(t *testing.T) {
 			"manifest": `{"name":"my-wf"}`,
 		})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "workflow locked")
+		assert.Equal(t, "internal server error", requireToolErrorCode(t, result, "INTERNAL_ERROR"))
+		assert.NotContains(t, extractText(t, result), "workflow locked")
 	})
 
 	t.Run("tool name arg wins when manifest name differs", func(t *testing.T) {
@@ -580,7 +595,7 @@ func TestWorkflowValidate(t *testing.T) {
 	t.Run("load error returned as tool error", func(t *testing.T) {
 		repo := &stubWorkflowRepo{
 			loadFn: func(_ context.Context, _ string) (*workflow.Workflow, error) {
-				return nil, errors.New("workflow not found")
+				return nil, workflow.ErrNotFound
 			},
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
@@ -777,8 +792,7 @@ func TestWorkflowReadFile(t *testing.T) {
 		result := callTool(t, srv, "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
 
 		assert.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Equal(t, "hello world", text)
+		assert.JSONEq(t, `{"workflow":"wf1","path":"readme.txt","content":"hello world"}`, extractText(t, result))
 	})
 
 	t.Run("missing name returns error", func(t *testing.T) {
@@ -904,9 +918,8 @@ func TestWorkflowWriteFile(t *testing.T) {
 			"name": "wf1", "path": "x.txt", "content": "data",
 		})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "disk full")
+		assert.Equal(t, "internal server error", requireToolErrorCode(t, result, "INTERNAL_ERROR"))
+		assert.NotContains(t, extractText(t, result), "disk full")
 	})
 }
 
@@ -947,7 +960,7 @@ func TestWorkflowDeleteFile(t *testing.T) {
 	t.Run("domain error returned as tool error", func(t *testing.T) {
 		repo := &stubWorkflowRepo{
 			deleteFileFn: func(_ context.Context, _, _ string) error {
-				return errors.New("not found")
+				return workflow.ErrFileNotFound
 			},
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
@@ -1721,7 +1734,7 @@ func TestWorkflowTool_Audit_HappyPath_NewestFirst(t *testing.T) {
 	result := callToolAdmin(t, f.srv, "workflow_audit", map[string]any{"name": "alpha"})
 	assert.False(t, result.IsError, extractText(t, result))
 
-	var events []audit.Event
+	var events []apidto.AuditEvent
 	require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &events))
 	require.Len(t, events, 2)
 	assert.Equal(t, audit.ActionWorkflowUnarchive, events[0].Action, "newest event first")
@@ -1733,9 +1746,10 @@ func TestWorkflowTool_Audit_UnknownWorkflow_EmptyList(t *testing.T) {
 	result := callToolAdmin(t, f.srv, "workflow_audit", map[string]any{"name": "ghost"})
 	assert.False(t, result.IsError, extractText(t, result))
 
-	var events []audit.Event
+	var events []apidto.AuditEvent
 	require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &events))
 	assert.Empty(t, events)
+	assert.Equal(t, "[]", extractText(t, result), "an empty trail is [] not null")
 }
 
 func TestWorkflowTool_Audit_NonAdmin_Forbidden(t *testing.T) {
@@ -1806,8 +1820,8 @@ func TestWorkflowTool_Audit_StoreError_Error(t *testing.T) {
 	adaptmcp.RegisterWorkflowTools(srv)
 
 	result := callToolAdmin(t, srv, "workflow_audit", map[string]any{"name": "alpha"})
-	assert.True(t, result.IsError)
-	assert.Contains(t, extractText(t, result), "failed to query audit trail")
+	assert.Equal(t, "internal server error", requireToolErrorCode(t, result, "INTERNAL_ERROR"))
+	assert.NotContains(t, extractText(t, result), "db unavailable")
 }
 
 // --- registration ---

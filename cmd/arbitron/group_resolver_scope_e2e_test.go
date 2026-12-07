@@ -72,7 +72,7 @@ func TestGroupAuthoringE2E_SharedEditPromptMustBeVisibleToEveryRunner(t *testing
 	// So the shared edit is refused with authoring feedback, nothing persisted.
 	res = callMCPTool(t, srv, ctx, "workflow_group_upsert", map[string]any{"name": "shared-pf", "group": group})
 	require.True(t, res.IsError, "admin-private prompt must not validate a shared edit")
-	assert.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_MISSING_PROMPT_FILE")
+	assert.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_MISSING_PROMPT_FILE")
 	after, err := os.ReadFile(defPath)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

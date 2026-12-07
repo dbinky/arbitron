@@ -124,7 +124,7 @@ func TestGroupAuthoringE2E_PromptFileAndDeleteThroughCompositionRoot(t *testing.
 	// Missing prompt file: refused before the folder is written.
 	res = callMCPTool(t, srv, ctx, "workflow_group_upsert", map[string]any{"name": "pf", "group": group("prompts/resolve.md")})
 	assert.True(t, res.IsError)
-	assert.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_MISSING_PROMPT_FILE")
+	assert.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_MISSING_PROMPT_FILE")
 	after, err := os.ReadFile(defPath)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
@@ -132,7 +132,7 @@ func TestGroupAuthoringE2E_PromptFileAndDeleteThroughCompositionRoot(t *testing.
 	// A path that escapes the workflow folder is refused even if the target exists.
 	res = callMCPTool(t, srv, ctx, "workflow_group_upsert", map[string]any{"name": "pf", "group": group("../pf/workflow.json")})
 	assert.True(t, res.IsError)
-	assert.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_MISSING_PROMPT_FILE")
+	assert.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_MISSING_PROMPT_FILE")
 
 	// Write the file through MCP; the real FileReader now finds it.
 	res = callMCPTool(t, srv, ctx, "workflow_write_file", map[string]any{"name": "pf", "path": "prompts/resolve.md", "content": "resolve conflicts"})
