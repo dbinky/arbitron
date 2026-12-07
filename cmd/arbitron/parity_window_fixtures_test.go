@@ -7,7 +7,7 @@ import (
 )
 
 func TestParityFixtures_PopulatedRecordAndLibraryWindows(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	w := bootParityWorld(t)
 	for _, tool := range []string{"trace_get", "variables_history", "trace_interventions", "workflow_list_files"} {
 		for _, label := range []string{"populated-window", "past-end-window"} {

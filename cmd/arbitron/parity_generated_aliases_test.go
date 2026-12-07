@@ -8,7 +8,7 @@ import (
 )
 
 func TestParityFixtures_GeneratedAliasesUseDurableProducers(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	for _, name := range []string{"schedule_create/success", "schedule_update/success", "token_create/success", "workflow_layout_retry/retry-success", "instance_layout_retry/retry-success", "interactive_abandon_session/resolution-success", "model_catalog_refresh/offline"} {
 		t.Run(name, func(t *testing.T) {
 			c := parityFixtureNamed(t, name)

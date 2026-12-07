@@ -10,7 +10,7 @@ import (
 )
 
 func TestParityFixtures_GroupObserverRejectsNoOp(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	c := parityFixtureNamed(t, "workflow_group_upsert/success")
 	w := bootParityWorld(t)
 	in := c.Build(t, w)
@@ -21,7 +21,7 @@ func TestParityFixtures_GroupObserverRejectsNoOp(t *testing.T) {
 }
 
 func TestParityFixtures_CopyObserverRejectsWrongDefinition(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	c := parityFixtureNamed(t, "workflow_copy/success")
 	w := bootParityWorld(t)
 	in, cp := runParityCase(t, c, w, bootParityWorld(t))

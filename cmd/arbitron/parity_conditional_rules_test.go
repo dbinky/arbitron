@@ -11,7 +11,7 @@ import (
 // Owner decision DEP-CONDITIONAL-RENAME resolves this real mixed-row conflict
 // only because omitted NodeType values are zero and the REST DTO is omitempty.
 func TestParityFixtures_ConditionalKeyRulesConflict(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	c := parityFixtureNamed(t, "instance_list/defaults")
 	w := bootParityWorld(t)
 	in, cp := runParityCase(t, c, w, w)

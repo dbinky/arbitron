@@ -50,7 +50,7 @@ type parityCapture struct {
 }
 
 func TestParityFixtures(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	cases := parityCases()
 	require.Empty(t, fixtureCoverageProblems(cases))
 	shared := bootParityWorld(t)

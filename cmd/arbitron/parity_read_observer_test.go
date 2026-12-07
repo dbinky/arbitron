@@ -7,7 +7,7 @@ import (
 )
 
 func TestParityFixtures_ReadObserverCatchesWrites(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	w := bootParityWorld(t)
 	c := parityFixtureNamed(t, "connection_list/defaults")
 	c.Build(t, w)
@@ -18,7 +18,7 @@ func TestParityFixtures_ReadObserverCatchesWrites(t *testing.T) {
 }
 
 func TestParityFixtures_ReadObserverCatchesLayoutWrites(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	w := bootParityWorld(t)
 	revision := w.retryRevision()
 	c := parityFixtureNamed(t, "workflow_get/success")

@@ -19,7 +19,7 @@ func parityFixtureNamed(t *testing.T, name string) parityCase {
 }
 
 func TestParityFixtures_ValidatesObserversAndExpectations(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	for _, c := range parityCases() {
 		t.Run(c.Name, func(t *testing.T) {
 			require.NotNil(t, c.Expected, "fixture requires source-authored status and differences")
@@ -41,7 +41,7 @@ func TestParityFixtures_ValidatesObserversAndExpectations(t *testing.T) {
 }
 
 func TestParityFixtures_RequiredSuccessesAndSinks(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	for _, name := range []string{"workflow_layout_retry/retry-success", "instance_layout_retry/retry-success", "interactive_abandon_session/resolution-success"} {
 		t.Run(name, func(t *testing.T) {
 			c := parityFixtureNamed(t, name)
@@ -62,7 +62,7 @@ func TestParityFixtures_RequiredSuccessesAndSinks(t *testing.T) {
 }
 
 func TestParityFixtures_RefusedMutationPreservesSink(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	for _, name := range []string{"workflow_layout_retry/stale-revision", "instance_layout_retry/stale-revision", "system_settings_update/as-user-forbidden", "interactive_abandon_session/not-resolution-session"} {
 		t.Run(name, func(t *testing.T) {
 			c := parityFixtureNamed(t, name)
@@ -77,7 +77,7 @@ func TestParityFixtures_RefusedMutationPreservesSink(t *testing.T) {
 }
 
 func TestParityFixtures_ObserverCatchesFalseSuccess(t *testing.T) {
-	pinSinkRootEnv(t)
+	pinParityWorldEnv(t)
 	c := parityFixtureNamed(t, "connection_create/success")
 	w := bootParityWorld(t)
 	in := c.Build(t, w)
