@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/queue"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
 )
@@ -72,21 +74,27 @@ type conversationHandler struct {
 	// open: recovery may close it while a turn streams outside the gather gate.
 	groupSessions instance.OpenSessionRecordUpdater
 
-	// turnInProgress enforces at most one in-flight interactive operation per
-	// instance by mutual exclusion *with rejection* — overlapping calls are
-	// refused, not queued/serialized. A turn drives a single stateful provider
-	// session (e.g. `claude --resume`), which claude-cli cannot run concurrently:
-	// a second overlapping send queues the prompt and no-ops the session,
-	// permanently wedging the node. The set holds instance IDs with an operation
-	// currently executing; HandleMessage, EndSession and AbandonSession acquire it (after
-	// their auth/state gate) and a concurrent caller gets ErrInteractiveTurnInProgress
-	// rather than a second concurrent resume. Does NOT cover the wider
+	// turnMu guards turnInProgress and maintenanceHold together: a send's
+	// hold read and its turn registration are one critical section, so a
+	// report can never observe a gap in which a send passed a clear read but
+	// is not yet listed. ActiveTurns takes the same mutex. A turn drives a
+	// single stateful provider session (e.g. `claude --resume`), which
+	// claude-cli cannot run concurrently: a second overlapping send queues the
+	// prompt and no-ops the session, permanently wedging the node. The set
+	// holds instance IDs with an operation currently executing; HandleMessage,
+	// EndSession and AbandonSession acquire it (after their auth/state gate)
+	// and a concurrent caller gets ErrInteractiveTurnInProgress rather than a
+	// second concurrent resume. Does NOT cover the wider
 	// EndSession/completeSession variable-rewrite race — see dbinky/arbitron#38.
-	// The zero value is ready to use.
-	turnInProgress sync.Map // map[uuid.UUID]struct{}
+	turnMu         sync.Mutex
+	turnInProgress map[uuid.UUID]struct{}
+	// maintenanceHold gates an interactive send while the server is held. Nil
+	// means no hold. Guarded by turnMu; set by the composition root.
+	maintenanceHold queue.Hold
 
-	// turnMu protects accepted-turn dependencies and admission during shutdown.
-	turnMu   sync.Mutex
+	// turnMu also protects accepted-turn dependencies and admission during
+	// shutdown. reserveDetached releases it before claimTurn takes it again,
+	// so the two uses never nest.
 	turns    instance.InteractiveTurnRepository
 	lifetime context.Context
 	closing  bool
@@ -110,13 +118,71 @@ func NewConversationHandler(
 	queueMgr QueueManager,
 ) ConversationHandler {
 	return &conversationHandler{
-		instances: instances,
-		nodeExecs: nodeExecs,
-		selector:  selector,
-		resolver:  resolver,
-		eventBus:  eventBus,
-		queueMgr:  queueMgr,
+		instances:      instances,
+		nodeExecs:      nodeExecs,
+		selector:       selector,
+		resolver:       resolver,
+		eventBus:       eventBus,
+		queueMgr:       queueMgr,
+		turnInProgress: make(map[uuid.UUID]struct{}),
 	}
+}
+
+// SetMaintenanceHold sets the hold gate consulted by an interactive send. Nil
+// (unset) means no hold, preserving today's behaviour. EndSession and
+// AbandonSession deliberately do not consult it: they are operator escape
+// hatches, not work started by hand.
+func (h *conversationHandler) SetMaintenanceHold(hold queue.Hold) {
+	h.turnMu.Lock()
+	defer h.turnMu.Unlock()
+	h.maintenanceHold = hold
+}
+
+// ActiveTurns reports the instances with a registered interactive turn, from
+// registration until the turn returns.
+func (h *conversationHandler) ActiveTurns() []uuid.UUID {
+	h.turnMu.Lock()
+	defer h.turnMu.Unlock()
+	turns := make([]uuid.UUID, 0, len(h.turnInProgress))
+	for id := range h.turnInProgress {
+		turns = append(turns, id)
+	}
+	sort.Slice(turns, func(i, j int) bool {
+		return turns[i].String() < turns[j].String()
+	})
+	return turns
+}
+
+// beginTurn registers an interactive operation for the instance under turnMu.
+// A send (refuseHeld) reads the hold in the same critical section: held, it
+// returns ErrMaintenanceHold with nothing registered; clear, it registers the
+// turn. The hold read comes before the in-flight check, so while the server is
+// held a send is refused for the hold even if an admitted turn is still
+// streaming (the root report must describe that turn, not a second one).
+// EndSession and AbandonSession pass refuseHeld=false and keep their existing
+// in-flight-only behaviour.
+func (h *conversationHandler) beginTurn(ctx context.Context, instanceID uuid.UUID, refuseHeld bool) error {
+	h.turnMu.Lock()
+	defer h.turnMu.Unlock()
+	if refuseHeld && h.maintenanceHold != nil && h.maintenanceHold.Held(ctx) {
+		return fmt.Errorf("conversation: instance %s: %w", instanceID, ErrMaintenanceHold)
+	}
+	if _, inFlight := h.turnInProgress[instanceID]; inFlight {
+		return fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
+	}
+	if h.turnInProgress == nil {
+		h.turnInProgress = make(map[uuid.UUID]struct{})
+	}
+	h.turnInProgress[instanceID] = struct{}{}
+	return nil
+}
+
+// endTurn releases the instance's interactive operation. It is safe to call
+// for an instance that was never registered.
+func (h *conversationHandler) endTurn(instanceID uuid.UUID) {
+	h.turnMu.Lock()
+	defer h.turnMu.Unlock()
+	delete(h.turnInProgress, instanceID)
 }
 
 // SetInterventions wires the intervention audit repository so admin
@@ -230,7 +296,7 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 	if err != nil {
 		return err
 	}
-	defer h.turnInProgress.Delete(instanceID)
+	defer h.endTurn(instanceID)
 	return h.runTurn(ctx, instanceID, target, content, nil)
 }
 
@@ -250,17 +316,20 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 		return ctx, turnTarget{}, err
 	}
 	ctx = ContextWithInstanceID(ctx, instanceID)
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
-		return ctx, turnTarget{}, fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
+	// Read the maintenance hold and register the turn in one critical section
+	// (beginTurn), so the hold report's turn sample stays honest. Every caller
+	// of claimTurn is a send, so a held server refuses it.
+	if err := h.beginTurn(ctx, instanceID, true); err != nil {
+		return ctx, turnTarget{}, err
 	}
 	inst, nodeID, nodeConfig, group, err := h.loadAndValidate(ctx, instanceID)
 	if err != nil {
-		h.turnInProgress.Delete(instanceID)
+		h.endTurn(instanceID)
 		return ctx, turnTarget{}, err
 	}
 	nodeExec, err := h.sessionExecution(ctx, instanceID, nodeID, group)
 	if err != nil {
-		h.turnInProgress.Delete(instanceID)
+		h.endTurn(instanceID)
 		return ctx, turnTarget{}, err
 	}
 	return ctx, turnTarget{inst: inst, nodeID: nodeID, nodeConfig: nodeConfig, group: group, nodeExec: nodeExec}, nil
@@ -414,10 +483,10 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	// 1a. Reject if a turn is in flight: ending mid-turn would race HandleMessage's
 	// pending state transition + persist (a double-completion). Acquire the same
 	// per-instance guard HandleMessage uses, released when EndSession returns.
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
-		return nil, fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
+	if err := h.beginTurn(ctx, instanceID, false); err != nil {
+		return nil, err
 	}
-	defer h.turnInProgress.Delete(instanceID)
+	defer h.endTurn(instanceID)
 
 	// Another operation may have completed between the first read and guard
 	// acquisition. Use current authorization/state and variables, so a stale
@@ -462,10 +531,10 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 	if group == nil {
 		return fmt.Errorf("conversation: instance %s node %s: %w", instanceID, nodeID, ErrNotResolutionSession)
 	}
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
-		return fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
+	if err := h.beginTurn(ctx, instanceID, false); err != nil {
+		return err
 	}
-	defer h.turnInProgress.Delete(instanceID)
+	defer h.endTurn(instanceID)
 
 	output := group.exec.Output
 	if output == nil {

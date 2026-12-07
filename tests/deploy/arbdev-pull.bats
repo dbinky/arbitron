@@ -244,7 +244,7 @@ refused() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"not built yet"* ]]
     [ ! -e "$ARB_DEV_ROOT/builds/current" ]
-    ! grep -q "artifacts" "$GH_LOG"
+    ! grep -q "artifacts" "$GH_LOG" || false
     [ "$(downloads)" -eq 0 ]
   done
 }

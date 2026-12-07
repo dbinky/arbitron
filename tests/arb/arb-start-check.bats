@@ -335,7 +335,7 @@ done'
     scp2
     [ "$status" -eq 1 ]
     [ -z "$output" ]
-    ! grep -q 'blob read' "$T/stub.log"
+    ! grep -q 'blob read' "$T/stub.log" || false
   done
 }
 

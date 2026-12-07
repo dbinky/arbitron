@@ -74,6 +74,7 @@ func defaults() map[string]interface{} {
 		"tracing.exportdir":           "./traces",
 		"queue.globalcap":             20,
 		"queue.perusercap":            5,
+		"queue.holdflagpath":          "",
 		"script.envpassthrough":       []string{},
 		"server.tls.enabled":          false,
 		"server.tls.certfile":         "",

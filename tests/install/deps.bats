@@ -174,7 +174,7 @@ _mock() { install_mock recording-fake "$@"; }
   [ "$status" -eq 0 ]
   # The fetched installer URL must carry the pinned ref, not HEAD.
   echo "$output" | grep -qF "Homebrew/install/${ARBITRON_BREW_INSTALL_REF}/install.sh"
-  ! grep -qE 'Homebrew/install/HEAD/install\.sh' "$MOCK_LOG"
+  ! grep -qE 'Homebrew/install/HEAD/install\.sh' "$MOCK_LOG" || false
   grep -qF "Homebrew/install/${ARBITRON_BREW_INSTALL_REF}/install.sh" "$MOCK_LOG"
 }
 
@@ -309,7 +309,7 @@ _mock() { install_mock recording-fake "$@"; }
   _mock brew
   ARBITRON_UNAME_S=Darwin ARBITRON_LLM_ACCESS=api-key run resolve_dependencies
   [ "$status" -eq 0 ]
-  ! mock_log_has "npm install -g @anthropic-ai/claude-code"
+  ! mock_log_has "npm install -g @anthropic-ai/claude-code" || false
   ! mock_log_has "npm install -g opencode-ai"
 }
 

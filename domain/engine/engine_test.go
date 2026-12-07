@@ -115,6 +115,16 @@ type mockInstanceRepo struct {
 	// lock: it models an independent reader (the queue evaluator) acting on
 	// the committed row before Create's caller continues.
 	onCreate func(inst *instance.Instance)
+	// beforeGet, when set, runs at the start of Get, before the row is read.
+	// Tests use it to hold a lookup open while another goroutine acts.
+	beforeGet func(id uuid.UUID)
+	// beforeSetFailed, when set, runs at the start of SetFailed, before the
+	// terminal write commits. Tests use it to hold the write open while the
+	// failing walker is still inside failInstance.
+	beforeSetFailed func(id uuid.UUID)
+	// beforeUpdateVariables, when set, runs at the start of UpdateVariables,
+	// before the write commits.
+	beforeUpdateVariables func(id uuid.UUID)
 }
 
 func newMockInstanceRepo() *mockInstanceRepo {
@@ -133,6 +143,9 @@ func (r *mockInstanceRepo) Create(_ context.Context, inst *instance.Instance) er
 }
 
 func (r *mockInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+	if hook := r.beforeGet; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.getErr != nil {
@@ -240,6 +253,9 @@ func (r *mockInstanceRepo) UpdateState(_ context.Context, id uuid.UUID, state in
 }
 
 func (r *mockInstanceRepo) UpdateVariables(_ context.Context, id uuid.UUID, variables map[string]any) error {
+	if hook := r.beforeUpdateVariables; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inst, ok := r.instances[id]
@@ -264,6 +280,9 @@ func (r *mockInstanceRepo) UpdateCurrentNode(_ context.Context, id uuid.UUID, no
 }
 
 func (r *mockInstanceRepo) SetFailed(_ context.Context, id uuid.UUID, failedNodeID string) error {
+	if hook := r.beforeSetFailed; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	inst, ok := r.instances[id]
 	if !ok {
@@ -1684,7 +1703,8 @@ func TestEngine_RerunCompleted(t *testing.T) {
 func TestEngine_RerunNonTerminalFails(t *testing.T) {
 	f := newTestFixtures()
 
-	// Use a two-node workflow so pause can be detected between nodes.
+	// Use a three-node workflow so B is not the final node: the pause has a
+	// next-node parking point and cannot race the terminal write.
 	wf := &workflow.Workflow{
 		Name: "rerun-nonterminal-wf",
 		Inputs: []workflow.InputField{
@@ -1693,9 +1713,11 @@ func TestEngine_RerunNonTerminalFails(t *testing.T) {
 		Nodes: []workflow.Node{
 			{ID: "A", Type: workflow.NodeTypeScript, Entrypoint: true},
 			{ID: "B", Type: workflow.NodeTypeScript},
+			{ID: "C", Type: workflow.NodeTypeScript},
 		},
 		Edges: []workflow.Edge{
 			{Source: "A", Target: "B"},
+			{Source: "B", Target: "C"},
 		},
 	}
 	f.workflowRepo.add(wf)

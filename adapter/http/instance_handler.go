@@ -116,6 +116,9 @@ func parseInstanceID(r *http.Request) (uuid.UUID, error) {
 // engineErrorSentinels are the lifecycle sentinels the instance handlers map;
 // any other error stays 500 INTERNAL_ERROR (apimap.ClassifyKnown).
 var engineErrorSentinels = []error{
+	// A held server is temporarily unable to start work: 503 tells the client to
+	// come back after the release, where a conflict would look permanent.
+	engine.ErrMaintenanceHold,
 	instance.ErrNotFound,
 	instance.ErrForbidden,
 	instance.ErrNotRunning,

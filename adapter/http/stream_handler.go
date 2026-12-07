@@ -29,12 +29,15 @@ type inboundMessage struct {
 }
 
 // interactiveErrorEvent is sent back to the client when an interactive
-// operation fails. SourceInstanceID is set only on subtree streams.
+// operation fails. SourceInstanceID is set only on subtree streams. Code is set
+// only when the failure has a machine-readable reason the client acts on (today:
+// MAINTENANCE_HOLD); it is absent otherwise, keeping the existing frame shape.
 type interactiveErrorEvent struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	Data      struct {
 		Message string `json:"message"`
+		Code    string `json:"code,omitempty"`
 	} `json:"data"`
 	SourceInstanceID *uuid.UUID `json:"sourceInstanceId,omitempty"`
 }
@@ -259,10 +262,16 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 	if handlerErr != nil {
 		// Use the same client-safe mapping as stored turn failures. Log only
 		// identifiers and stable codes, never credential-bearing error chains.
+		// Only a maintenance hold carries a code to the client, so it can tell a
+		// temporary hold from a real failure.
 		code, clientMsg := engine.ClassifyTurnFailure(handlerErr)
+		var clientCode string
 		switch {
 		case errors.Is(handlerErr, engine.ErrNotResolutionSession):
 			clientMsg = "Only a gather conflict-resolution session can be abandoned."
+		case code == engine.TurnCodeMaintenanceHold:
+			// Work started by hand is refused while the server is held.
+			clientCode = code
 		case code == "CONFLICT":
 			// Not a server fault — a benign double-send/retry. Log at Warn (never
 			// slog.Error, so it doesn't page on-call) with instanceID + caller for
@@ -276,18 +285,20 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "code", code)
 		}
 
-		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, source)
+		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, clientCode, source)
 	}
 }
 
-// writeInteractiveError sends an interactive.error frame under writeMu.
-func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg string, source *uuid.UUID) {
+// writeInteractiveError sends an interactive.error frame under writeMu. code is
+// empty for failures the client has no machine-readable reason for.
+func (h *StreamHandler) writeInteractiveError(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, clientMsg, code string, source *uuid.UUID) {
 	errEvt := interactiveErrorEvent{
 		Type:             engine.EventTypeInteractiveError,
 		Timestamp:        time.Now().UTC(),
 		SourceInstanceID: source,
 	}
 	errEvt.Data.Message = clientMsg
+	errEvt.Data.Code = code
 	errData, err := json.Marshal(errEvt)
 	if err != nil {
 		slog.Error("stream: failed to marshal interactive.error", "error", err)

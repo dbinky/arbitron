@@ -478,7 +478,7 @@ wrap() {
   wrap git 'rev-parse --verify -q refs/arb/plans/g2'
   GENX=2 PATH="$T/wrap:$PATH" approve
   [ "$status" -eq 3 ]
-  ! erepo cat-file -e "$HEAD_SHA" 2>/dev/null
+  ! erepo cat-file -e "$HEAD_SHA" 2>/dev/null || false
   [ -z "$(erepo for-each-ref refs/arb/incoming)" ]
 }
 

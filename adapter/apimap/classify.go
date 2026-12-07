@@ -39,6 +39,9 @@ func rule(err error, status int, code string) classRule {
 // identity.ErrForbidden; instance.ErrUnauthenticated ==
 // identity.ErrUnauthenticated) appear once.
 var classTable = []classRule{
+	// A held server refuses work started by hand until the hold is released (503,
+	// not a permanent conflict). First, so it wins over any other wrapped sentinel.
+	rule(engine.ErrMaintenanceHold, http.StatusServiceUnavailable, "MAINTENANCE_HOLD"),
 	rule(identity.ErrUnauthenticated, http.StatusUnauthorized, "UNAUTHENTICATED"),
 	rule(identity.ErrForbidden, http.StatusForbidden, "FORBIDDEN"),
 	rule(workflow.ErrUnauthorized, http.StatusForbidden, "FORBIDDEN"),

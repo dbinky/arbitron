@@ -16,6 +16,7 @@ import (
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/queue"
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
@@ -24,16 +25,20 @@ import (
 // Engine is the core workflow execution engine. It orchestrates the loading,
 // validation, and step-by-step execution of workflow graphs.
 type Engine struct {
-	workflows        workflow.Repository
-	instances        instance.InstanceRepository
-	nodeExecutions   instance.NodeExecutionRepository
-	snapshots        instance.VariableSnapshotRepository
-	users            instance.UserRepository
-	executors        map[workflow.NodeType]NodeExecutor
-	eventBus         EventBus
-	queueManager     QueueManager
-	queueRepo        instance.QueueRepository
-	scheduler        TimerScheduler
+	workflows      workflow.Repository
+	instances      instance.InstanceRepository
+	nodeExecutions instance.NodeExecutionRepository
+	snapshots      instance.VariableSnapshotRepository
+	users          instance.UserRepository
+	executors      map[workflow.NodeType]NodeExecutor
+	eventBus       EventBus
+	queueManager   QueueManager
+	queueRepo      instance.QueueRepository
+	scheduler      TimerScheduler
+	// maintenanceHold gates work started by hand (Retry, interactive sends) while
+	// the server is held. Guarded by walkersMu, so a read is atomic with the
+	// walker registration that follows it. Nil means no hold.
+	maintenanceHold  queue.Hold
 	webhookRegistry  WebhookRegistrar
 	notifications    notification.Repository
 	dismissals       instance.DismissalRepository
@@ -78,13 +83,18 @@ type Engine struct {
 	// groupHandler, groupSupport). Every node dispatch reads executors through
 	// it, so nothing that touches storage may hold it.
 	mu sync.Mutex
-	// walkersMu guards the walker registry (contexts) and every state write that
-	// must be atomic with a registration change: start, retry, resume, park,
-	// cancel and stranded-parent adoption. It is deliberately NOT mu, so a slow
-	// storage write in a lifecycle transition cannot stall unrelated node
-	// dispatch. Never acquire mu while holding walkersMu, or the reverse.
+	// walkersMu guards the walker registry (contexts, registrations) and every
+	// state write that must be atomic with a registration change: start, retry,
+	// resume, park, cancel and stranded-parent adoption. It is deliberately NOT
+	// mu, so a slow storage write in a lifecycle transition cannot stall
+	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
+	// reverse.
 	walkersMu sync.Mutex
-	contexts  map[uuid.UUID]*walkerReg
+	// contexts maps each instance id to its current registration.
+	contexts map[uuid.UUID]*walkerReg
+	// registrations holds every live walker registration by identity, so two
+	// walkers under one instance id are both reported by Walkers.
+	registrations map[*walkerReg]struct{}
 	// spawnWaits is the repository AdoptStrandedParent suspends through. Guarded
 	// by walkersMu; set once by the composition root via SetSpawnWaits.
 	spawnWaits instance.SpawnWaitRepository
@@ -116,6 +126,7 @@ func NewEngine(
 		queueRepo:           queueRepo,
 		defaultAgentBackend: defaultAgentBackend,
 		contexts:            make(map[uuid.UUID]*walkerReg),
+		registrations:       make(map[*walkerReg]struct{}),
 		// Non-nil from birth so cascadeCancel never has to nil-check a
 		// containment control. The composition root overwrites this with the real
 		// repository via SetSpawnLinks.
@@ -1060,6 +1071,17 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 	// reads it via closure so notifications carry the correct workflow name.
 	var workflowName string
 
+	// The walker removes only its OWN registration on exit: by then a Resume or
+	// Retry may have registered a successor under the same id, and deleting
+	// that would make the live successor look stranded (AdoptStrandedParent).
+	// Registered FIRST so it runs LAST: a registration ends only after panic
+	// recovery and the terminal write it performs have finished.
+	defer func() {
+		e.walkersMu.Lock()
+		e.deregisterWalkerLocked(ctx, instanceID)
+		e.walkersMu.Unlock()
+	}()
+
 	defer func() {
 		if r := recover(); r != nil {
 			// A panic in the run loop should not crash the process.
@@ -1077,14 +1099,6 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		if !capacityFreed {
 			e.queueManager.NotifyCapacityFreed(context.Background())
 		}
-	}()
-	// The walker removes only its OWN registration on exit: by then a Resume or
-	// Retry may have registered a successor under the same id, and deleting
-	// that would make the live successor look stranded (AdoptStrandedParent).
-	defer func() {
-		e.walkersMu.Lock()
-		e.deregisterWalkerLocked(ctx, instanceID)
-		e.walkersMu.Unlock()
 	}()
 
 	inst, err := e.instances.Get(ctx, instanceID)
@@ -1186,35 +1200,13 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// and check the affected row count to detect concurrent state changes.
 
 		// Check for pause/cancel by re-reading instance state.
-		freshInst, err := e.instances.Get(ctx, instanceID)
-		if err != nil {
-			e.failInstance(ctx, instanceID, currentNodeID)
+		switch e.stopForPauseOrCancel(ctx, instanceID, currentNodeID, &capacityFreed) {
+		case walkerStop:
 			return
-		}
-
-		if freshInst.State == instance.StatePaused || freshInst.State == instance.StateCancelled {
-			// The instance was paused/cancelled externally. Stop execution.
-			// The caller already called NotifyCapacityFreed.
-			capacityFreed = true
-			// Pause lets the in-flight node finish, so currentNodeID is now the
-			// NEXT node. Record it: Resume restarts at current_node_id, and a
-			// stale value would run the finished node a second time.
-			if freshInst.State == instance.StatePaused &&
-				(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != currentNodeID) {
-				if err := e.instances.UpdateCurrentNode(ctx, instanceID, currentNodeID); err != nil {
-					slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", currentNodeID, "error", err)
-				}
-			}
-			if freshInst.State == instance.StatePaused {
-				if !e.parkWalker(ctx, instanceID) {
-					// Resumed while this walker was finishing its node: keep
-					// walking. Resume handed the run back to us instead of
-					// starting a second walker.
-					capacityFreed = false
-					continue
-				}
-			}
-			return
+		case walkerRecheck:
+			// Resumed while this walker was finishing its node: re-read at the
+			// top of the loop so a pause that landed in between is not missed.
+			continue
 		}
 
 		// Check context cancellation.
@@ -1269,8 +1261,12 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		})
 
 		// Execute the node with retry logic. Each attempt is individually recorded.
+		// The registration names the node while it runs, so the report shows what
+		// this walker is doing; it is cleared before the next node starts.
 		lastNodeID = currentNodeID
+		e.setWalkerNode(ctx, currentNodeID, string(node.Type))
 		result, nodeExec, execErr := e.executeWithRetry(execCtx, instanceID, node, vars, *wf)
+		e.clearWalkerNode(ctx)
 
 		if execErr != nil {
 			nextNodeID, halt := e.handleNodeError(ctx, instanceID, workflowName, currentNodeID, node, *wf, nodeExec, execErr, vars, adj)
@@ -2037,6 +2033,56 @@ func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) er
 	return nil
 }
 
+// walkerStep is the action stopForPauseOrCancel asks the run loop to take.
+type walkerStep int
+
+const (
+	// walkerProceed: no pause or cancel is in force; run the next node.
+	walkerProceed walkerStep = iota
+	// walkerRecheck: a pause was lifted while this walker finished its node,
+	// so Resume handed the run back to it; re-read state at the loop top.
+	walkerRecheck
+	// walkerStop: the walker must return without a terminal write.
+	walkerStop
+)
+
+// stopForPauseOrCancel re-reads the run's state and stops the walker when a
+// pause or cancel landed while its node was in flight. The run loop calls it at
+// the top of each iteration, where nextNodeID names the node about to run.
+//
+// walkerRecheck means the pause was lifted while this walker was finishing its
+// node: Resume handed the run back to this walker instead of starting a second
+// one, so it keeps walking.
+func (e *Engine) stopForPauseOrCancel(ctx context.Context, instanceID uuid.UUID, nextNodeID string, capacityFreed *bool) walkerStep {
+	freshInst, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		e.failInstance(ctx, instanceID, nextNodeID)
+		return walkerStop
+	}
+	if freshInst.State != instance.StatePaused && freshInst.State != instance.StateCancelled {
+		return walkerProceed
+	}
+	// The instance was paused/cancelled externally. The caller already called
+	// NotifyCapacityFreed.
+	*capacityFreed = true
+	// Pause lets the in-flight node finish, so nextNodeID is now the NEXT node.
+	// Record it: Resume restarts at current_node_id, and a stale value would run
+	// the finished node a second time.
+	if freshInst.State == instance.StatePaused &&
+		(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != nextNodeID) {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, nextNodeID); err != nil {
+			slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", nextNodeID, "error", err)
+		}
+	}
+	if freshInst.State == instance.StatePaused {
+		if !e.parkWalker(ctx, instanceID) {
+			*capacityFreed = false
+			return walkerRecheck
+		}
+	}
+	return walkerStop
+}
+
 // parkWalker is the walker's half of the resume handoff (see
 // resumeFromRunning). Under e.walkersMu it re-reads the run's state: still paused, it
 // deregisters the walker and reports true (the walker exits); resumed in the
@@ -2189,6 +2235,62 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
+// retryTransitionLocked performs Retry's hold check and every write the retry
+// makes, ending with the running transition and walker registration. The whole
+// section is atomic with respect to e.walkersMu: no admission that passed the
+// hold read can be observed without its walker, and a hold raised before the
+// read refuses the retry with nothing written.
+func (e *Engine) retryTransitionLocked(
+	ctx context.Context,
+	instanceID uuid.UUID,
+	inst *instance.Instance,
+	variableEdits map[string]any,
+) (context.Context, error) {
+	e.walkersMu.Lock()
+	defer e.walkersMu.Unlock()
+
+	if e.maintenanceHold != nil && e.maintenanceHold.Held(ctx) {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
+	}
+
+	// Apply variable edits.
+	if variableEdits != nil {
+		for k, v := range variableEdits {
+			inst.Variables[k] = v
+		}
+		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
+			return nil, fmt.Errorf("failed to update variables: %w", err)
+		}
+	}
+
+	// Set the instance to running, keeping the current node as the failed node.
+	if inst.FailedNodeID != nil {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
+			return nil, fmt.Errorf("failed to update current node: %w", err)
+		}
+	}
+
+	// Resurface on a new outcome: clear this instance's dismissals for every
+	// user so the now-running item reappears in Active and, when it reaches a
+	// fresh terminal state, in Completed/Failed. A new result is new information
+	// the user should see. This MUST run before flipping the instance to running:
+	// if the clear fails after the state flip, the instance would be stranded in
+	// running with no run goroutine (an unrecoverable stuck-running window). By
+	// clearing first, a clear failure aborts the retry while the instance is
+	// still failed and retryable.
+	if e.dismissals != nil {
+		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
+			return nil, fmt.Errorf("failed to clear dismissals on retry: %w", err)
+		}
+	}
+
+	runCtx, err := e.enterRunningLocked(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update state: %w", err)
+	}
+	return runCtx, nil
+}
+
 // Retry resumes a failed instance from the failed node, optionally
 // applying variable edits.
 func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error {
@@ -2206,40 +2308,13 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 		return fmt.Errorf("group task %s has an immutable terminal outcome: %w", instanceID, instance.ErrCannotRetry)
 	}
 
-	// Apply variable edits.
-	if variableEdits != nil {
-		for k, v := range variableEdits {
-			inst.Variables[k] = v
-		}
-		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
-			return fmt.Errorf("failed to update variables: %w", err)
-		}
-	}
-
-	// Set the instance to running, keeping the current node as the failed node.
-	if inst.FailedNodeID != nil {
-		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
-			return fmt.Errorf("failed to update current node: %w", err)
-		}
-	}
-
-	// Resurface on a new outcome: clear this instance's dismissals for every
-	// user so the now-running item reappears in Active and, when it reaches a
-	// fresh terminal state, in Completed/Failed. A new result is new information
-	// the user should see. This MUST run before flipping the instance to running:
-	// if the clear fails after the state flip, the instance would be stranded in
-	// running with no run goroutine (an unrecoverable stuck-running window). By
-	// clearing first, a clear failure aborts the retry while the instance is
-	// still failed and retryable.
-	if e.dismissals != nil {
-		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
-			return fmt.Errorf("failed to clear dismissals on retry: %w", err)
-		}
-	}
-
-	runCtx, err := e.enterRunning(ctx, instanceID)
+	// From the live hold read through the running transition and walker
+	// registration, one walkersMu section: a hold raised before the read refuses
+	// with nothing written, and one raised after it cannot stop a retry whose
+	// walker the report can already see.
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
 	if err != nil {
-		return fmt.Errorf("failed to update state: %w", err)
+		return err
 	}
 
 	e.eventBus.Publish(instanceID, Event{

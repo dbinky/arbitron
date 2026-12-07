@@ -272,29 +272,39 @@ type domainStack struct {
 	// IdentityPolicy is the persisted, admin-editable D2 identity policy. Its
 	// mutation gate is injected with the shared ExecutionGate (B4/B12); until
 	// then updates fail closed.
-	IdentityPolicy      *modelidentity.PolicyService
-	layout              *layoutStack
-	cfg                 *config.Config
-	settings            *config.SettingsStore
-	systemAdmin         *settingsdomain.SystemAdmin
-	queueCaps           *config.QueueCapsStore
-	instanceListQuery   *engine.InstanceListQuery
-	logger              *slog.Logger
-	logCloser           io.Closer
-	db                  *sql.DB
-	eng                 *engine.Engine
-	workflowRepo        workflow.Repository
-	workflowSvc         *workflow.Service
-	workflowRead        *layout.WorkflowReadService
-	auditSvc            *audit.Service
-	publishedRepo       *adaptsqlite.PublishedWorkflowRepo
-	instanceRepo        instance.InstanceRepository
-	nodeExecRepo        instance.NodeExecutionRepository
-	snapshotRepo        instance.VariableSnapshotRepository
-	fileReader          engine.FileReader
-	bus                 engine.EventBus
-	queueMgr            *queue.Manager
-	queueRepo           instance.QueueRepository
+	IdentityPolicy    *modelidentity.PolicyService
+	layout            *layoutStack
+	cfg               *config.Config
+	settings          *config.SettingsStore
+	systemAdmin       *settingsdomain.SystemAdmin
+	queueCaps         *config.QueueCapsStore
+	instanceListQuery *engine.InstanceListQuery
+	logger            *slog.Logger
+	logCloser         io.Closer
+	db                *sql.DB
+	eng               *engine.Engine
+	workflowRepo      workflow.Repository
+	workflowSvc       *workflow.Service
+	workflowRead      *layout.WorkflowReadService
+	auditSvc          *audit.Service
+	publishedRepo     *adaptsqlite.PublishedWorkflowRepo
+	instanceRepo      instance.InstanceRepository
+	nodeExecRepo      instance.NodeExecutionRepository
+	snapshotRepo      instance.VariableSnapshotRepository
+	fileReader        engine.FileReader
+	bus               engine.EventBus
+	queueMgr          *queue.Manager
+	queueRepo         instance.QueueRepository
+	// queueHold is the shared maintenance flag-file hold. initDomain wires it
+	// into the queue manager before any admission; Start later gives it to the
+	// watcher that drains work once the flag clears.
+	queueHold   queue.Hold
+	holdWatcher *queue.HoldWatcher
+	// holdReporter powers GET /system/hold. It is built from the same live hold
+	// as the queue and the conversation handler, so the report, the refusals
+	// and the admission gate can never disagree about whether the server is
+	// held.
+	holdReporter        *engine.HoldReporter
 	scheduler           *queue.Scheduler
 	schedulerCancel     context.CancelFunc
 	scheduleEval        *schedule.Evaluator
@@ -386,6 +396,11 @@ func (ds *domainStack) close(ctx context.Context) {
 		ds.modelRefresh.stop()
 	}
 	ds.background.Wait()
+	// Join the hold watcher before any other queue producer stops, so no drain
+	// evaluation runs while the scheduler, engine or database are shutting down.
+	if ds.holdWatcher != nil {
+		ds.holdWatcher.Close()
+	}
 	// Stop the schedule evaluator FIRST (org-readiness Phase 3): no new scheduled
 	// triggers must be created once shutdown begins, so it stops before the engine
 	// drains in-flight instances.
@@ -529,6 +544,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		Profiles:       ds.profileSvc,
 		IdentityPolicy: ds.IdentityPolicy,
 		AuditSvc:       ds.auditSvc,
+		HoldReporter:   ds.holdReporter,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {
@@ -1146,11 +1162,22 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	instanceEnricher := engine.NewInstanceEnricher(instanceRepo, nodeExecRepo, userRepo, engine.NoopQueuePositionProvider{}, cfg.LLM.DefaultAgentBackend)
 	eng.SetInstanceEnricher(instanceEnricher)
 
-	// 12. Create the queue manager and wire it to the engine.
+	// 12. Create the queue manager and wire it to the engine. The maintenance
+	// hold is installed before any recovery or admission, so a restart with the
+	// flag present admits nothing; an empty path leaves today's behaviour.
 	caps := config.NewQueueCapsStore(cfg)
 	queueMgr := queue.NewManager(queueRepo, instanceRepo, cfg, eng)
 	queueMgr.SetQueueCapsStore(caps)
+	var queueHold queue.Hold
+	if cfg.Queue.HoldFlagPath != "" {
+		flagHold := filesystem.NewFlagFileHold(cfg.Queue.HoldFlagPath)
+		queueMgr.SetHold(flagHold)
+		queueHold = flagHold
+	}
 	eng.SetQueueManager(queueMgr)
+	// The engine's Retry refusal reads the same live hold as the queue. Nil
+	// (no flag path) preserves today's behaviour.
+	eng.SetMaintenanceHold(queueHold)
 
 	// 12-pos. Wire the queue manager as the enricher's queue-position provider
 	// so queued rows carry their priority-aware position (Phase 2). The manager
@@ -1486,6 +1513,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	conversationHandler := engine.NewConversationHandler(
 		instanceRepo, nodeExecRepo, interactiveStreamSel, interactiveResolver, bus, queueMgr,
 	)
+	// The concrete handler reads the same live hold before it registers an
+	// interactive turn. The ConversationHandler interface stays unchanged.
+	holdSetter, ok := conversationHandler.(interface{ SetMaintenanceHold(queue.Hold) })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot accept the maintenance hold")
+	}
+	holdSetter.SetMaintenanceHold(queueHold)
 	// Wire the intervention repo so admin participation in another user's
 	// interactive session is attributed. The setter lives on the concrete type.
 	if s, ok := conversationHandler.(interface {
@@ -1510,6 +1544,21 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	}); ok {
 		s.SetAuditRecorder(auditSvc)
 	}
+	// The maintenance report samples the queue's admission barrier, the
+	// engine's live walkers and this handler's active turns. It is built even
+	// when no flag path is configured (a nil hold reports configured=false), so
+	// GET /system/hold always answers from the real stack.
+	activeTurns, ok := conversationHandler.(interface{ ActiveTurns() []uuid.UUID })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot report active turns")
+	}
+	holdReporter := newMaintenanceHoldReporter(
+		queueHold,
+		queueMgr.AdmissionBarrier,
+		eng.Walkers,
+		activeTurns.ActiveTurns,
+		instanceRepo,
+	)
 
 	// 12d-group-files. The bridge uses the same run-scoped pinning resolver,
 	// profile selector, file reader, notifier and node-addressed queue as
@@ -1610,6 +1659,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		bus:                   bus,
 		queueMgr:              queueMgr,
 		queueRepo:             queueRepo,
+		queueHold:             queueHold,
 		scheduler:             scheduler,
 		groupRunRepo:          groupRunRepo,
 		groupCoord:            groupCoord,
@@ -1623,6 +1673,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		turnRepo:              turnRepo,
 		conversationHandler:   conversationHandler,
 		interactiveTurns:      turnService,
+		holdReporter:          holdReporter,
 		pinLookup:             pinLookup,
 		profileChecker:        profileChecker,
 		profileResolver:       profileResolver,

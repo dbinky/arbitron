@@ -160,7 +160,7 @@ Wait, one more thing.
 }
 
 @test "no temporary file holds the snapshot or the verdict (static: no mktemp, no file redirection)" {
-  ! grep -n 'mktemp' "$LIB/judge-verdict.sh"
+  ! grep -n 'mktemp' "$LIB/judge-verdict.sh" || false
   # No shell redirection into a file: no >>, no > "$path", no > /tmp or /var.
   ! grep -nE '>>|> ?"\$|> ?/(tmp|var)' "$LIB/judge-verdict.sh"
 }
