@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +34,7 @@ func TestCatalogFetchFailureDefersStalePolicyObservationRoot(t *testing.T) {
 	leaf.mu.Unlock()
 	res, _ = call("model_catalog_refresh", nil)
 	require.False(t, res.IsError, "%+v", res.Content)
-	var conflicted modelcatalog.PublicRefreshReport
+	var conflicted apidto.RefreshReport
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &conflicted))
 	require.Equal(t, "advance_conflict", conflicted.PathStatus["profile:worker"])
 	require.Empty(t, conflicted.Changes)
@@ -55,7 +56,7 @@ func TestCatalogFetchFailureDefersStalePolicyObservationRoot(t *testing.T) {
 	leaf.mu.Unlock()
 	res, _ = call("model_catalog_refresh", nil)
 	require.False(t, res.IsError, "%+v", res.Content)
-	var failed modelcatalog.PublicRefreshReport
+	var failed apidto.RefreshReport
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &failed))
 	assert.Equal(t, "fetch_failed", failed.PathStatus["catalog"])
 	assert.Equal(t, original, catalogFrozenPayloads(t, ds), "a failed fetch cannot freeze a superseded tier")

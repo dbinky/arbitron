@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/provider"
 )
@@ -573,21 +574,17 @@ func TestConnectionCreate_ExtrasNonObject(t *testing.T) {
 	assert.Contains(t, strings.ToLower(extractText(t, res)), "object")
 }
 
-// Error: a bedrock connection with a missing region lands in the connErrorResult
-// default branch (no explicit bedrock case), producing "failed to create…".
-func TestConnectionCreate_BedrockValidationUsesDefaultBranch(t *testing.T) {
+// Missing Bedrock extras are a coded client error with secret-free guidance.
+func TestConnectionCreate_BedrockValidationIsCoded(t *testing.T) {
 	store := newFakeConnStore()
 	srv := newConnServer(t, store, nil)
 	res := callToolAdmin(t, srv, "connection_create", map[string]any{
-		"name":     "br",
-		"provider": "bedrock",
-		"base_url": "https://bedrock.local",
-		"api_key":  "sk-br",
-		// missing region + access-key-id in extras → ErrBedrockCredentialsRequired → default
+		"name": "br", "provider": "bedrock",
+		"base_url": "https://example.invalid/x", "api_key": "sk-test-SYNTHETIC-0001",
 	})
-	require.True(t, res.IsError)
-	body := strings.ToLower(extractText(t, res))
-	assert.Contains(t, body, "failed to create", "bedrock validation falls through to the default error branch")
+	msg := requireToolErrorCode(t, res, apimap.Classify(provider.ErrBedrockCredentialsRequired).Code)
+	assert.Contains(t, msg, "region and access-key-id")
+	assert.NotContains(t, msg, "sk-test-SYNTHETIC-0001")
 }
 
 // Paired integration (#19): the connErrorResult sentinel-to-message mapping is

@@ -78,8 +78,8 @@ func validateParityChangedValues(c parityCase, cp parityCapture) []string {
 			field(ro, "baseUrl", "https://example.invalid/x")
 		}
 	case "model_catalog_refresh":
-		// ProjectCatalog/PublicRefreshReport retain nil Changes; RefreshReport allocates [].
-		field(mo, "changes", nil)
+		// Both surfaces now use RefreshReport, which allocates an empty array.
+		field(mo, "changes", []any{})
 		field(ro, "changes", []any{})
 	case "model_catalog_list":
 		// The offline boot report has no entries, unmatched targets or advances.

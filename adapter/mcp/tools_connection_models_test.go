@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/provider"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
@@ -80,7 +82,7 @@ func TestConnectionModels_ReturnsView(t *testing.T) {
 	res := callConnectionModels(t, svc, cmAdmin, "lr")
 	require.False(t, res.IsError)
 	text := resultText(t, res)
-	var view provider.DiscoveryView
+	var view apidto.DiscoveryView
 	require.NoError(t, json.Unmarshal([]byte(text), &view))
 	require.Len(t, view.Models, 1)
 	assert.Equal(t, "zhipuai", view.Models[0].Family)
@@ -116,11 +118,18 @@ func TestConnectionModels_ErrorMapping(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			res := callConnectionModels(t, c.svc, c.ctx, c.conn)
-			require.True(t, res.IsError)
-			text := resultText(t, res)
-			assert.Contains(t, text, c.want)
-			assert.NotContains(t, text, "lr_mcp_key")
-			assert.NotContains(t, text, "sk-or-v1-foreign")
+			_, want := c.svc.Discover(c.ctx, c.conn)
+			require.Error(t, want)
+			got := providerToolErrorDetail(t, res)
+			class := apimap.Classify(want)
+			assert.Equal(t, class.Code, got.Code)
+			if class.Status >= 500 {
+				assert.Equal(t, sanitizedInternalMessage, got.Message)
+			} else {
+				assert.Contains(t, got.Message, c.want)
+			}
+			assert.NotContains(t, got.Message, "lr_mcp_key")
+			assert.NotContains(t, got.Message, "sk-or-v1-foreign")
 		})
 	}
 }
@@ -156,7 +165,7 @@ func TestConnectionModels_LogsNeverEchoUnclassifiedErrors(t *testing.T) {
 	res, err := connectionModelsHandler(srv)(cmAdmin, req)
 	require.NoError(t, err)
 	require.True(t, res.IsError)
-	assert.Contains(t, resultText(t, res), "cause is unknown")
+	assert.Equal(t, ToolErrorDetail{Code: apimap.Classify(errors.New("unclassified")).Code, Message: sanitizedInternalMessage}, providerToolErrorDetail(t, res))
 	assert.Contains(t, logs.String(), "connection_models failed")
 	assert.Contains(t, logs.String(), `"connection":"lr"`)
 	for _, secret := range []string{"lr_mcp_key", "sk-or-v1-foreign", "arbitrary-secret-material"} {

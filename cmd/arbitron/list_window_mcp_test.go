@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/adapter/apimap"
+	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -100,8 +101,6 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 		{"token_list", nil, "", 2},
 		{"schedule_list", nil, "schedules", 2},
 		{"notification_list", nil, "", 2},
-		{"connection_list", nil, "", 2},
-		{"profile_list", nil, "", 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -290,7 +289,7 @@ func TestListWindowMCP_AdminOnlyListsStillRefuseRegularUsers(t *testing.T) {
 
 	res := callMCPTool(t, srv, regular, "connection_list", map[string]any{"limit": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "forbidden: admin only", mcpText(t, res))
+	assert.Equal(t, adaptmcp.ToolErrorDetail{Code: "FORBIDDEN", Message: "forbidden: admin only"}, decodeToolErrorText(t, mcpText(t, res)))
 	_, err := ds.connSvc.List(regular)
 	assert.ErrorIs(t, err, identity.ErrForbidden)
 
@@ -411,4 +410,36 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	rec = apiCall(t, apiRouterLocal(t, ds), http.MethodGet, "/api/v1/notifications?limit=500", nil)
 	require.Equal(t, 200, rec.Code)
 	assert.Len(t, jsonItems(t, rec.Body.Bytes(), "items"), 100)
+}
+
+// The converted provider lists retain their windows and return coded errors.
+func TestListWindowMCP_ProviderListsUseCodedWindowErrors(t *testing.T) {
+	ds, admin := bootListWindowStack(t)
+	srv := newMCPServer(ds)
+	limitErr := adaptmcp.ToolErrorDetail{Code: "BAD_REQUEST", Message: "invalid list window: limit must be an integer >= 1"}
+	offsetErr := adaptmcp.ToolErrorDetail{Code: "BAD_REQUEST", Message: "invalid list window: offset must be an integer >= 0"}
+	coded := func(t *testing.T, tool string, args map[string]any) adaptmcp.ToolErrorDetail {
+		t.Helper()
+		res := callMCPTool(t, srv, admin, tool, args)
+		require.True(t, res.IsError, "%s %v", tool, args)
+		return decodeToolErrorText(t, mcpText(t, res))
+	}
+	for _, tool := range []string{"connection_list", "profile_list"} {
+		t.Run(tool, func(t *testing.T) {
+			full := mcpItems(t, callMCPTool(t, srv, admin, tool, nil), "")
+			require.GreaterOrEqual(t, len(full), 2)
+			got := mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"limit": 1, "offset": 1}), "")
+			assert.Equal(t, windowOf(full, 1, 1), got)
+			got = mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"limit": 1}), "")
+			assert.Equal(t, windowOf(full, 0, 1), got)
+			got = mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"offset": 99}), "")
+			assert.Empty(t, got)
+			for _, bad := range []map[string]any{{"limit": 0}, {"limit": "1"}, {"limit": 1.5}} {
+				assert.Equal(t, limitErr, coded(t, tool, bad), "%v", bad)
+			}
+			assert.Equal(t, offsetErr, coded(t, tool, map[string]any{"offset": -1}))
+		})
+	}
+	assert.Equal(t, offsetErr, coded(t, "connection_models", map[string]any{"name": "ghost-conn", "offset": -1}))
+	assert.Equal(t, limitErr, coded(t, "model_catalog_list", map[string]any{"limit": 0}))
 }

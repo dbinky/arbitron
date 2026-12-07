@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/arbitron/arbitron/adapter/apimap"
-	"github.com/arbitron/arbitron/domain/provider"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/arbitron/arbitron/adapter/apimap"
+	"github.com/arbitron/arbitron/domain/provider"
 )
 
 const connectionModelsDescription = "List the models available through one connection (admin only), each with its vendor family and KNOWN capabilities: " +
@@ -33,49 +34,51 @@ func registerConnectionModelsTool(srv *Server) {
 func connectionModelsHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.ModelDiscovery == nil {
-			return gomcp.NewToolResultError("model discovery not available"), nil
+			return unavailable("model discovery"), nil
 		}
-		name, _ := request.GetArguments()["name"].(string)
+		args := request.GetArguments()
+		name, _ := args["name"].(string)
 		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
+			return badRequest("name is required"), nil
 		}
-		window, refused := windowFromArgs(request.GetArguments())
-		if refused != nil {
-			return refused, nil
+		window, err := apimap.ParseWindowArgs(args)
+		if err != nil {
+			return inputError(err), nil
 		}
 		view, err := srv.deps.ModelDiscovery.Discover(ctx, name)
 		if err != nil {
 			// Arbitrary store/probe errors can contain foreign credentials that a
-			// LunaRoute-pattern scrubber cannot recognize. Log only the name;
-			// the tool mapping below supplies safe, actionable diagnostics.
+			// LunaRoute-pattern scrubber cannot recognize. Log only the name.
 			connLogger(srv).Warn("connection_models failed", slog.String("connection", name))
 			return discoveryErrorResult(name, err), nil
 		}
+		// Only the model list is windowed, before mapping, as on REST.
 		view.Models = apimap.ApplyWindow(view.Models, window)
-		return MarshalResult(view)
+		return MarshalResult(apimap.DiscoveryView(view))
 	}
 }
 
-// discoveryErrorResult maps discovery failures to stable, actionable text.
-// Classified gateway failures are already redacted by the LunaRoute classifier.
+// discoveryErrorResult maps a discovery failure to the coded error REST
+// returns. Gateway failures, missing selection ports and unknown errors are
+// 5xx on both surfaces and carry only the sanitized text.
 func discoveryErrorResult(name string, err error) *gomcp.CallToolResult {
-	var failure *provider.LunaRouteFailure
+	return providerToolError(err, discoveryErrorMessage(name, err))
+}
+
+// discoveryErrorMessage is the static text for a client-error discovery failure.
+func discoveryErrorMessage(name string, err error) string {
 	switch {
 	case errors.Is(err, provider.ErrForbidden):
-		return gomcp.NewToolResultError("forbidden: admin only")
+		return "forbidden: admin only"
 	case errors.Is(err, provider.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		return "authentication required"
 	case errors.Is(err, provider.ErrConnectionNotFound):
-		return gomcp.NewToolResultError(fmt.Sprintf("connection %q not found", name))
-	case errors.As(err, &failure):
-		return gomcp.NewToolResultError(fmt.Sprintf("connection %q: %s", name, failure.Error()))
+		return fmt.Sprintf("connection %q not found", name)
 	case errors.Is(err, provider.ErrLunaRouteStoredCredential):
-		return gomcp.NewToolResultError(fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteStoredCredential.Error()))
+		return fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteStoredCredential.Error())
 	case errors.Is(err, provider.ErrLunaRouteEndpoint):
-		return gomcp.NewToolResultError(fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteEndpoint.Error()))
-	case errors.Is(err, provider.ErrSelectionPortsMissing):
-		return gomcp.NewToolResultError("model discovery is not configured; contact the administrator")
+		return fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteEndpoint.Error())
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("model listing for connection %q failed and the cause is unknown (see server logs)", name))
+		return fmt.Sprintf("model listing for connection %q failed and the cause is unknown (see server logs)", name)
 	}
 }

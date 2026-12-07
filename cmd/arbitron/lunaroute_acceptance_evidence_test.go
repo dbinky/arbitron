@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
-	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -311,11 +311,11 @@ func testLunaRouteAcceptanceChatSink(t *testing.T, model string) {
 	assert.NotContains(t, text, acceptanceFixtureKey)
 	isErr, text = call("connection_models", map[string]any{"name": "lr"})
 	require.False(t, isErr, "connection_models failed")
-	var discovery provider.DiscoveryView
+	var discovery apidto.DiscoveryView
 	require.NoError(t, json.Unmarshal([]byte(text), &discovery))
 	require.Len(t, discovery.Models, 1)
 	assert.Equal(t, model, discovery.Models[0].ID)
-	assert.Equal(t, provider.FactView{Support: "supported", Evidence: "ev#chat"}, discovery.Models[0].Tasks["chat"])
+	assert.Equal(t, apidto.FactView{Support: "supported", Evidence: "ev#chat"}, discovery.Models[0].Tasks["chat"])
 	isErr, text = call("profile_create", map[string]any{"alias": "acceptance-chat", "kind": "chat", "connection_ref": "lr", "model": model})
 	require.False(t, isErr, "profile_create failed")
 	id := triggerViaMCP(t, call, "acceptance-chat")

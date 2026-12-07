@@ -40,7 +40,7 @@ func catalogEntryIDs(t *testing.T, text string) ([]string, int) {
 	t.Helper()
 	var view struct {
 		Entries []struct {
-			CanonicalID string `json:"canonical_id"`
+			CanonicalID string `json:"canonicalId"`
 		} `json:"entries"`
 		Reports []json.RawMessage `json:"reports"`
 	}
@@ -71,7 +71,7 @@ func TestModelCatalogList_WindowSlicesEntriesOnly(t *testing.T) {
 
 	res = callToolCtx(t, srv, admin, "model_catalog_list", map[string]any{"limit": 0})
 	require.True(t, res.IsError)
-	assert.Equal(t, "invalid list window: limit must be an integer >= 1", policyToolText(t, res))
+	assert.Equal(t, "invalid list window: limit must be an integer >= 1", requireToolErrorCode(t, res, "BAD_REQUEST"))
 }
 
 func TestModelCatalogList_RejectsUnknownArgsAlongsideWindow(t *testing.T) {
@@ -79,7 +79,7 @@ func TestModelCatalogList_RejectsUnknownArgsAlongsideWindow(t *testing.T) {
 	adaptmcp.RegisterModelCatalogTools(srv)
 	res := callToolCtx(t, srv, adminIdentityCtx(uuid.New()), "model_catalog_list", map[string]any{"limit": 1, "url": "https://evil.example.invalid"})
 	require.True(t, res.IsError)
-	assert.Equal(t, "model catalog tools take no arguments", policyToolText(t, res))
+	assert.Equal(t, "model catalog tools take no arguments", requireToolErrorCode(t, res, "BAD_REQUEST"))
 }
 
 func TestModelCatalogRefresh_StillRejectsWindowArgs(t *testing.T) {
@@ -88,7 +88,7 @@ func TestModelCatalogRefresh_StillRejectsWindowArgs(t *testing.T) {
 	adaptmcp.RegisterModelCatalogTools(srv)
 	res := callToolCtx(t, srv, adminIdentityCtx(uuid.New()), "model_catalog_refresh", map[string]any{"limit": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "model catalog tools take no arguments", policyToolText(t, res))
+	assert.Equal(t, "model catalog tools take no arguments", requireToolErrorCode(t, res, "BAD_REQUEST"))
 	assert.Zero(t, fake.refreshCalls)
 }
 
@@ -153,9 +153,9 @@ func TestConnectionModels_WindowSlicesSortedModels(t *testing.T) {
 
 	res = callToolCtx(t, srv, admin, "connection_models", map[string]any{"name": "c1", "offset": "1"})
 	require.True(t, res.IsError)
-	assert.Equal(t, "invalid list window: offset must be an integer >= 0", policyToolText(t, res))
+	assert.Equal(t, "invalid list window: offset must be an integer >= 0", requireToolErrorCode(t, res, "BAD_REQUEST"))
 
 	res = callToolCtx(t, srv, nonAdminIdentityCtx(uuid.New()), "connection_models", map[string]any{"name": "c1", "limit": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "forbidden: admin only", policyToolText(t, res), "the discovery service refuses regular users")
+	assert.Equal(t, "forbidden: admin only", requireToolErrorCode(t, res, "FORBIDDEN"), "the discovery service refuses regular users")
 }

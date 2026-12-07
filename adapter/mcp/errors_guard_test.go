@@ -12,18 +12,13 @@ import (
 // tool errors. Phase 5 tasks 2–7 convert them to ToolError/ToolErrorCode and
 // delete their entries; the list must be empty after Task 7.
 var legacyFreeTextErrorFiles = map[string]bool{
-	"tools_connection.go":            true, // Task 4
-	"tools_connection_models.go":     true, // Task 4
-	"tools_interactive.go":           true, // Task 6
-	"tools_model_catalog.go":         true, // Task 4
-	"tools_model_identity_policy.go": true, // Task 4
-	"tools_profile.go":               true, // Task 4
-	"tools_schedule.go":              true, // Task 5
-	"tools_streaming.go":             true, // Task 7 (deleted)
-	"tools_system.go":                true, // Task 5
-	"tools_token.go":                 true, // Task 5
-	"tools_user.go":                  true, // Task 5
-	"window.go":                      true, // Task 7 (windowFromArgs, unused after Tasks 3–5)
+	"tools_interactive.go": true, // Task 6
+	"tools_schedule.go":    true, // Task 5
+	"tools_streaming.go":   true, // Task 7 (deleted)
+	"tools_system.go":      true, // Task 5
+	"tools_token.go":       true, // Task 5
+	"tools_user.go":        true, // Task 5
+	"window.go":            true, // Task 7 (windowFromArgs, unused after Tasks 3–5)
 }
 
 func productionSources(t *testing.T) map[string]string {

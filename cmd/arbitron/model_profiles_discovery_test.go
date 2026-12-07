@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
@@ -109,10 +110,10 @@ func TestDiscoveryBeyondFollowingTargetsRoot(t *testing.T) {
 	call := mcpToolCaller(t, ctx, reopened)
 	res, _ := call("model_catalog_list", nil)
 	require.False(t, res.IsError)
-	var public modelcatalog.PublicCatalogView
+	var public apidto.CatalogView
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &public))
 	require.Len(t, public.Entries, 6)
-	offerings := map[string]modelcatalog.PublicCatalogEntry{}
+	offerings := map[string]apidto.CatalogEntry{}
 	for _, e := range public.Entries {
 		assert.Equal(t, modelcatalog.UsabilityConfirmed, e.Usability)
 		if e.CanonicalID == rootNew {

@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
+	"github.com/arbitron/arbitron/domain/provider"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +84,9 @@ func TestLunaRouteConnectionWriteWiring(t *testing.T) {
 
 	isErr, text := call("connection_create", map[string]any{"name": "lr", "provider": "lunaroute", "base_url": "", "api_key": "sk-or-v1-foreignkey"})
 	assert.True(t, isErr)
-	assert.Contains(t, text, `"lr_"`)
+	refused := decodeToolErrorText(t, text)
+	assert.Equal(t, apimap.Classify(provider.ErrLunaRouteKeyPrefix).Code, refused.Code)
+	assert.Contains(t, refused.Message, `"lr_"`)
 	assert.NotContains(t, text, "sk-or-v1-foreignkey")
 	_, _, exists := row("lr")
 	assert.False(t, exists, "refused create persisted nothing")
@@ -100,14 +105,10 @@ func TestLunaRouteConnectionWriteWiring(t *testing.T) {
 
 	isErr, text = call("connection_create", map[string]any{"name": "lr", "provider": " LunaRoute ", "base_url": "", "api_key": "lr_live_one", "extras": map[string]any{"region": "distinctive-preserved-region"}})
 	require.False(t, isErr, text)
-	var created struct {
-		Connection struct {
-			Provider string `json:"provider"`
-			BaseURL  string `json:"base_url"`
-		} `json:"connection"`
-	}
+	var created apidto.ConnectionMutation
 	require.NoError(t, json.Unmarshal([]byte(text), &created))
-	assert.Equal(t, "https://gw.lunaroute.com", created.Connection.BaseURL)
+	assert.Equal(t, "created", created.Status)
+	assert.Equal(t, provider.LunaRouteHostedRoot, created.Connection.BaseURL)
 	assert.Equal(t, "lunaroute", created.Connection.Provider)
 	assert.NotContains(t, text, "lr_live_one")
 	p, u, _ := row("lr")
