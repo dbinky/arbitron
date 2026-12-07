@@ -51,9 +51,7 @@ func TestScanContent_ObsoleteKeyConfirmedOnlyWhenToolNamedInSameFile(t *testing.
 	rules := crRules(t, nil, apiparity.CompatRule{Tool: "interactive_send_message", Kind: "renamed_key", Path: "$.result.legacyAck", Replacement: "turnId"})
 
 	alone := scanContent(crSrc, "read {{legacyAck}}", rules)
-	require.Len(t, alone, 1)
-	assert.Equal(t, refFinding{Kind: findingObsoleteField, Workflow: "wf", Scope: "private", File: "prompts/a.md", Line: 1, Tool: "interactive_send_message", Token: "legacyAck", Confidence: confidenceCandidate}, alone[0],
-		"an obsolete key without its tool in the same file is a candidate, never dropped")
+	assert.Empty(t, alone, "a key alone cannot consume a tool that is never named in its scan unit")
 
 	named := scanContent(crSrc, "call mcp__arbitron__interactive_send_message\nthen read legacyAck", rules)
 	require.Len(t, named, 1)
@@ -75,7 +73,7 @@ func TestScanContent_ChangedResponseNeedsToolReference(t *testing.T) {
 
 func TestScanContent_TokenIsOnlyTheMatchedIdentifier(t *testing.T) {
 	rules := crRules(t, []string{"instance_subscribe"}, apiparity.CompatRule{Tool: "instance_get", Kind: "removed_key", Path: "$.legacy"})
-	content := `{"api_key":"sk-test-SYNTHETIC-0001","tool":"instance_subscribe","legacy":"Bearer sk-test-SYNTHETIC-0001"}`
+	content := `{"api_key":"sk-test-SYNTHETIC-0001","tool":"instance_subscribe","reader":"instance_get","legacy":"Bearer sk-test-SYNTHETIC-0001"}`
 	got := scanContent(crSrc, content, rules)
 	require.Len(t, got, 2)
 	b, err := json.Marshal(got)
@@ -124,12 +122,31 @@ func TestBuildCheckRules_RejectsUnknownKindAndUnscannableKey(t *testing.T) {
 
 func TestLoadCheckRules_UsesTheHistoricalRemovedToolsAndEveryCompatRule(t *testing.T) {
 	rules, err := loadCheckRules()
-	require.NoError(t, err, "every embedded compatibility rule must be scannable")
+	require.NoError(t, err, "every embedded compatibility rule must load, including unscanned wildcards")
 	removed := apiparity.RemovedTools()
 	require.Subset(t, removed, []string{"instance_subscribe", "instance_unsubscribe", "system_subscribe", "system_unsubscribe"})
 	assert.Equal(t, len(removed), rules.removedCount)
 	assert.Len(t, rules.removedTools, len(removed))
 	assert.Equal(t, len(apiparity.CompatibilityRules()), rules.compatCount)
+	for _, rule := range apiparity.CompatibilityRules() {
+		if rule.Tool == "*" {
+			assert.Contains(t, []string{"changed_envelope", "changed_value"}, rule.Kind)
+			continue // Wildcard reporting is asserted at the command's coverage sink.
+		}
+		content := rule.Tool
+		kind, token := findingChangedResponse, rule.Tool
+		if rule.Kind == "removed_key" || rule.Kind == "renamed_key" {
+			key, err := ruleKey(rule.Path)
+			require.NoError(t, err)
+			content += "\n" + key
+			kind, token = findingObsoleteField, key
+		}
+		var hit bool
+		for _, f := range scanContent(crSrc, content, rules) {
+			hit = hit || (f.Kind == kind && f.Tool == rule.Tool && f.Token == token)
+		}
+		assert.True(t, hit, "embedded rule %+v must be loaded", rule)
+	}
 	for _, tool := range removed {
 		for _, form := range []string{tool, "mcp__arbitron__" + tool} {
 			got := scanContent(crSrc, "x "+form+" y", rules)

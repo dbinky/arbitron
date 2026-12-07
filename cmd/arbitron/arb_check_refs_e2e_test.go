@@ -115,6 +115,12 @@ func crFindings(t *testing.T, stdout string) []crE2EFinding {
 	return out
 }
 
+type crE2EUnscannedRule struct {
+	Tool string `json:"tool"`
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+}
+
 type crE2EMeta struct {
 	CheckRefs *struct {
 		Complete  bool `json:"complete"`
@@ -126,7 +132,8 @@ type crE2EMeta struct {
 			Private int `json:"private"`
 			Shared  int `json:"shared"`
 		} `json:"library"`
-		Coverage string `json:"coverage"`
+		UnscannedRules []crE2EUnscannedRule `json:"unscanned_rules"`
+		Coverage       string               `json:"coverage"`
 	} `json:"checkRefs"`
 }
 
@@ -161,7 +168,7 @@ func TestArbCheckRefsE2E_CleanServerExits0WithCoverageOnStderr(t *testing.T) {
 		words[w] = true
 	}
 	for _, r := range apiparity.CompatibilityRules() {
-		require.False(t, words[crKey(r.Path)] || words[r.Tool], "compatibility rule %+v matches a word of the minimal manifest, so it would flag every workflow: stop and escalate under DEP-CHECK-RULES", r)
+		require.False(t, words[r.Tool], "the clean manifest must not name a compatibility rule's tool: %+v", r)
 	}
 	st := bootCheckRefsStack(t, func(ws string) {
 		crWrite(t, crPrivate(ws, "clean-wf", "workflow.json"), manifest)
@@ -177,6 +184,14 @@ func TestArbCheckRefsE2E_CleanServerExits0WithCoverageOnStderr(t *testing.T) {
 	assert.Equal(t, "clean-wf", meta.CheckRefs.Workflows[0].Name)
 	assert.Equal(t, "private", meta.CheckRefs.Workflows[0].Scope)
 	assert.Contains(t, meta.CheckRefs.Coverage, "DEP-SCAN-SCOPE")
+	var wantUnscanned []crE2EUnscannedRule
+	for _, r := range apiparity.CompatibilityRules() {
+		if r.Tool == "*" {
+			wantUnscanned = append(wantUnscanned, crE2EUnscannedRule{Tool: r.Tool, Kind: r.Kind, Path: r.Path})
+		}
+	}
+	require.NotEmpty(t, wantUnscanned)
+	assert.Equal(t, wantUnscanned, meta.CheckRefs.UnscannedRules, "the real embedded wildcard rules reach stderr without being misreported as scanned")
 }
 
 func TestArbCheckRefsE2E_SeededRemovedToolsInBothScopesAndLibrariesExit5(t *testing.T) {
@@ -254,7 +269,7 @@ func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t 
 				keyRule = &r
 			}
 		case "changed_value", "changed_envelope":
-			if changedRule == nil {
+			if changedRule == nil && r.Tool != "*" {
 				changedRule = &r
 			}
 		}
@@ -267,6 +282,13 @@ func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t 
 		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "keys.md"), key+"\nsee "+keyRule.Tool+"\n")
 		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "orphan.md"), key+"\n")
 		crWrite(t, crPrivate(ws, "rules-wf", "prompts", "changed.md"), "uses mcp__arbitron__"+changedRule.Tool+"\n")
+		crWrite(t, crShared(ws, "rules-wf", "workflow.json"), crE2EManifest("rules-wf"))
+		crWrite(t, crShared(ws, "rules-wf", "prompts", "orphan.md"), key+"\n")
+		crWrite(t, crPrivate(ws, "other-wf", "workflow.json"), crE2EManifest("other-wf"))
+		crWrite(t, crPrivate(ws, "other-wf", "prompts", "orphan.md"), key+"\n")
+		crWrite(t, crPrivate(ws, "_lib", "a.md"), key+"\n")
+		crWrite(t, crPrivate(ws, "_lib", "z.md"), "mcp__arbitron__"+keyRule.Tool+"\n")
+		crWrite(t, crShared(ws, "_lib", "orphan.md"), key+"\n")
 	})
 
 	stdout, stderr, code := runArb(t, st.srv.URL, "", nil, "workflow", "check-refs")
@@ -277,4 +299,14 @@ func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t 
 	assert.Contains(t, got, crE2EFinding{"obsolete_field", "rules-wf", "private", "prompts/orphan.md", 1, keyRule.Tool, key, "candidate"},
 		"the key without its tool in the same file stays visible as a candidate")
 	assert.Contains(t, got, crE2EFinding{"changed_response", "rules-wf", "private", "prompts/changed.md", 1, changedRule.Tool, changedRule.Tool, "candidate"})
+	assert.Contains(t, got, crE2EFinding{"obsolete_field", "@lib", "private", "a.md", 1, keyRule.Tool, key, "candidate"})
+	for _, f := range got {
+		if f.Kind == "obsolete_field" && f.Tool == keyRule.Tool {
+			assert.Equal(t, "private", f.Scope, "a tool name in private content must not activate a shared unit")
+			assert.NotEqual(t, "other-wf", f.Workflow, "a tool name must not activate a different workflow")
+		}
+	}
+	for _, request := range st.seen() {
+		assert.True(t, strings.HasPrefix(request, "GET "), request)
+	}
 }

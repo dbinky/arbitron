@@ -61,6 +61,7 @@ func TestCheckRefsDispositions_RetireRecordedCandidate(t *testing.T) {
 	srv := newCRServer(t, crFixture{
 		Workflows: []crWF{{Name: "notify", Scope: "private", Files: map[string]string{
 			manifestFileName: `{"name":"notify","inputs":[{"name":"teams_webhook_url","type":"string"}],"nodes":[],"edges":[]}`,
+			"tool.md":        "system_settings_update\n",
 		}}},
 		Lib: map[string]map[string]string{},
 	})
@@ -102,6 +103,7 @@ func TestCheckRefsDispositions_ScopeIsPartOfTheKey(t *testing.T) {
 	srv := newCRServer(t, crFixture{
 		Workflows: []crWF{{Name: "notify", Scope: "shared", Files: map[string]string{
 			manifestFileName: "\n\n" + `{"name":"notify","inputs":[{"name":"teams_webhook_url"}],"nodes":[],"edges":[]}`,
+			"tool.md":        "system_settings_update\n",
 		}}},
 		Lib: map[string]map[string]string{},
 	})
@@ -150,11 +152,16 @@ func TestCheckRefsDispositions_ReadsStdin(t *testing.T) {
 	srv := newCRServer(t, crFixture{
 		Workflows: []crWF{{Name: "notify", Scope: "private", Files: map[string]string{
 			manifestFileName: `{"name":"notify","inputs":[{"name":"teams_webhook_url"}],"nodes":[],"edges":[]}`,
+			"tool.md":        "system_settings_update\n",
 		}}},
 		Lib: map[string]map[string]string{},
 	})
 	body := `{"dispositions":[{"kind":"obsolete_field","workflow":"notify","scope":"private","file":"workflow.json","tool":"system_settings_update","token":"teams_webhook_url","reason":"input variable"}]}`
+	without := p4Run(t, srv.URL, p4Opts{}, "workflow", "check-refs")
+	require.Equal(t, ExitRejected, without.Code, without.Stderr)
+	require.Equal(t, crLine("obsolete_field", "notify", "private", manifestFileName, 1, "system_settings_update", "teams_webhook_url", "candidate")+"\n", without.Stdout)
 	res := p4Run(t, srv.URL, p4Opts{Stdin: body}, "workflow", "check-refs", "--dispositions", "-")
 	require.Equal(t, ExitOK, res.Code, "stderr: %s", res.Stderr)
 	assert.Empty(t, res.Stdout)
+	assert.Equal(t, 1, crDispMetaFrom(t, res.Stderr).CheckRefs.Dispositioned)
 }

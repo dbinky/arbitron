@@ -54,12 +54,19 @@ type scanSource struct{ Workflow, Scope, File string }
 
 type fieldRule struct{ tool, key string }
 
+type unscannedRule struct {
+	Tool string `json:"tool"`
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+}
+
 type checkRules struct {
-	removedTools map[string]bool
-	fieldRules   []fieldRule
-	changedTools map[string]bool
-	removedCount int
-	compatCount  int
+	removedTools   map[string]bool
+	fieldRules     []fieldRule
+	changedTools   map[string]bool
+	unscannedRules []unscannedRule
+	removedCount   int
+	compatCount    int
 }
 
 var (
@@ -77,7 +84,10 @@ func loadCheckRules() (checkRules, error) {
 }
 
 func buildCheckRules(removed []string, compat []apiparity.CompatRule) (checkRules, error) {
-	r := checkRules{removedTools: map[string]bool{}, changedTools: map[string]bool{}, removedCount: len(removed), compatCount: len(compat)}
+	r := checkRules{
+		removedTools: map[string]bool{}, changedTools: map[string]bool{},
+		unscannedRules: []unscannedRule{}, removedCount: len(removed), compatCount: len(compat),
+	}
 	for _, tool := range removed {
 		if !keyPattern.MatchString(tool) {
 			return checkRules{}, fmt.Errorf("removed tool %q is not an identifier", tool)
@@ -85,6 +95,10 @@ func buildCheckRules(removed []string, compat []apiparity.CompatRule) (checkRule
 		r.removedTools[tool] = true
 	}
 	for _, c := range compat {
+		if c.Tool == "*" && (c.Kind == "changed_envelope" || c.Kind == "changed_value") {
+			r.unscannedRules = append(r.unscannedRules, unscannedRule{Tool: c.Tool, Kind: c.Kind, Path: c.Path})
+			continue
+		}
 		if !keyPattern.MatchString(c.Tool) {
 			return checkRules{}, fmt.Errorf("compatibility rule tool %q is not an identifier", c.Tool)
 		}
@@ -129,16 +143,45 @@ func bareToolName(token string) string {
 	return token
 }
 
-// scanContent reports findings in one file. Only the matched identifier is
-// kept; source lines are never copied.
-func scanContent(src scanSource, content string, rules checkRules) []refFinding {
-	lines := strings.Split(content, "\n")
+type scanFile struct {
+	source  scanSource
+	content string
+}
+
+func namedIdentifiers(content string) map[string]bool {
 	named := map[string]bool{}
-	for _, l := range lines {
-		for _, tok := range identPattern.FindAllString(l, -1) {
-			named[bareToolName(tok)] = true
+	for _, tok := range identPattern.FindAllString(content, -1) {
+		named[bareToolName(tok)] = true
+	}
+	return named
+}
+
+// scanUnit scans all files of one workflow/scope or one library scope.
+// A key only applies when its tool is named somewhere within that unit.
+func scanUnit(files []scanFile, rules checkRules) []refFinding {
+	named := map[string]bool{}
+	for _, file := range files {
+		for tool := range namedIdentifiers(file.content) {
+			named[tool] = true
 		}
 	}
+	var out []refFinding
+	for _, file := range files {
+		out = append(out, scanContentInUnit(file.source, file.content, rules, named)...)
+	}
+	sortFindings(out)
+	return out
+}
+
+// scanContent treats a single file as a complete scan unit.
+func scanContent(src scanSource, content string, rules checkRules) []refFinding {
+	return scanUnit([]scanFile{{source: src, content: content}}, rules)
+}
+
+// scanContentInUnit retains only matched identifiers, never source lines.
+func scanContentInUnit(src scanSource, content string, rules checkRules, unitNamed map[string]bool) []refFinding {
+	lines := strings.Split(content, "\n")
+	named := namedIdentifiers(content)
 	seen := map[refFinding]bool{}
 	var out []refFinding
 	add := func(f refFinding) {
@@ -162,7 +205,7 @@ func scanContent(src scanSource, content string, rules checkRules) []refFinding 
 				add(f)
 			}
 			for _, fr := range rules.fieldRules {
-				if fr.key != tok {
+				if fr.key != tok || !unitNamed[fr.tool] {
 					continue
 				}
 				f := base
@@ -223,15 +266,16 @@ type ruleCounts struct {
 }
 
 type checkRefsScope struct {
-	Server        string            `json:"server"`
-	Complete      bool              `json:"complete"`
-	Workflows     []scannedWorkflow `json:"workflows"`
-	Library       libraryCoverage   `json:"library"`
-	FilesScanned  int               `json:"filesScanned"`
-	Findings      int               `json:"findings"`
-	Dispositioned int               `json:"dispositioned"`
-	Rules         ruleCounts        `json:"rules"`
-	Coverage      string            `json:"coverage"`
+	Server         string            `json:"server"`
+	Complete       bool              `json:"complete"`
+	Workflows      []scannedWorkflow `json:"workflows"`
+	Library        libraryCoverage   `json:"library"`
+	FilesScanned   int               `json:"filesScanned"`
+	Findings       int               `json:"findings"`
+	Dispositioned  int               `json:"dispositioned"`
+	Rules          ruleCounts        `json:"rules"`
+	UnscannedRules []unscannedRule   `json:"unscanned_rules"`
+	Coverage       string            `json:"coverage"`
 }
 
 type checkRefs struct {
@@ -295,6 +339,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 	c.meta.Complete = true
 	c.meta.Findings = len(findings)
 	c.meta.Rules = ruleCounts{RemovedTools: rules.removedCount, CompatRules: rules.compatCount}
+	c.meta.UnscannedRules = rules.unscannedRules
 	c.meta.Coverage = checkRefsCoverage
 	meta, err := json.Marshal(map[string]checkRefsScope{"checkRefs": c.meta})
 	if err != nil {
@@ -434,15 +479,15 @@ func (c *checkRefs) scanWorkflow(ctx context.Context, ref workflowRef) ([]refFin
 	paths := append([]string{manifestFileName}, listed...)
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
-	var out []refFinding
+	var unit []scanFile
 	for _, p := range paths {
 		content, err := c.readFile(ctx, ref.Name, p, url.Values{"workflowScope": {ref.Scope}}, ref.Scope, fmt.Sprintf("read %s %s", label, p))
 		if err != nil {
 			return nil, 0, err
 		}
-		out = append(out, scanContent(scanSource{Workflow: ref.Name, Scope: ref.Scope, File: p}, content, c.rules)...)
+		unit = append(unit, scanFile{source: scanSource{Workflow: ref.Name, Scope: ref.Scope, File: p}, content: content})
 	}
-	return out, len(paths), nil
+	return scanUnit(unit, c.rules), len(paths), nil
 }
 
 // scanLibrary lists @lib and reads every private and shared file in its
@@ -462,14 +507,16 @@ func (c *checkRefs) scanLibrary(ctx context.Context) ([]refFinding, error) {
 		files []string
 		count *int
 	}{{scopePrivate, listing.Private, &c.meta.Library.Private}, {scopeShared, listing.Shared, &c.meta.Library.Shared}} {
+		var unit []scanFile
 		for _, rel := range part.files {
 			content, err := c.readFile(ctx, libraryWorkflow, rel, url.Values{"scope": {part.scope}}, part.scope, fmt.Sprintf("read @lib (%s) %s", part.scope, rel))
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, scanContent(scanSource{Workflow: libraryWorkflow, Scope: part.scope, File: rel}, content, c.rules)...)
+			unit = append(unit, scanFile{source: scanSource{Workflow: libraryWorkflow, Scope: part.scope, File: rel}, content: content})
 			*part.count++
 		}
+		out = append(out, scanUnit(unit, c.rules)...)
 	}
 	return out, nil
 }
