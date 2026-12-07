@@ -193,6 +193,15 @@ P
   [ "$(cat "$T/target.log")" = "origin /api/v1/instances/x" ]
 }
 
+@test "arb_req_print: a file that cannot be read is exit 2 (read next time), bytes that are no request exit 1" {
+  . "$LIB/trust.sh"
+  printf '{"action": "retry"}' > "$T/u.json"; chmod 000 "$T/u.json"
+  run arb_req_print "$T/u.json"; chmod 600 "$T/u.json"; [ "$status" -eq 2 ]
+  run arb_req_print "$T/missing.json"; [ "$status" -eq 2 ]
+  printf '{not json' > "$T/b.json"
+  run arb_req_print "$T/b.json"; [ "$status" -eq 1 ]
+}
+
 @test "arb_req_print: a control character in a key, or a DEL in a string, is an error; a plain request prints" {
   . "$LIB/trust.sh"
   printf '{"action": "retry", "a\\u0001": 1}' > "$T/r1.json"

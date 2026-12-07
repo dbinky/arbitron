@@ -118,8 +118,18 @@ out() {
          save ;;
     esac
   fi
-  # While a replan waits for the generation to drain, a wait says so.
-  if [ "$1" = wait ] && [ -n "${REPLAN_DRAIN:-}" ] && [ -z "$_bare" ]; then set -- wait replan_draining; fi
+  # While a replan waits for the generation to drain, a wait says so; the
+  # drain is read again from the working state at every such exit, so a
+  # slice settled after the first check (the cycle's own merge, say) stops
+  # the cycle replan_pending at once.
+  if [ "$1" = wait ] && [ -n "${REPLAN_DRAIN:-}" ] && [ -z "$_bare" ]; then
+    _drc=0; arb_epic_draining "$TMP/st.json" || _drc=$?
+    case "$_drc" in
+      0) set -- wait replan_draining ;;
+      1) set -- stuck replan_pending ;;
+      *) fail "state.json has a malformed merge intent" ;;
+    esac
+  fi
   _mx=""; [ "$1:$2" != wait:maintenance ] || _mx=1
   # The whole result is built first; the flag is checked last, with nothing
   # read after it (S2). Nothing is started, and no one is told to merge,
@@ -218,9 +228,14 @@ if [ -d "$ER/requests" ] && [ ! -L "$ER/requests" ]; then
     # arb_req_print, as route and publication read requests). A request that
     # is not one (malformed, or a number that is not an integer literal) is
     # held as {} and consumed invalid.
-    if [ ! -r "$_f" ]; then echo "epic-dispatch: request $_id unreadable; read next time" >&2; continue; fi
-    { arb_req_print "$_f" || printf '{}'; } > "$TMP/batch/requests/$_id.json" ||
-      { rm -f "$TMP/batch/requests/$_id.json"; echo "epic-dispatch: request $_id unreadable; read next time" >&2; }
+    # A read that fails (arb_req_print exit 2) leaves the id unconsumed for
+    # the next cycle; only bytes read and found to be no request are {}.
+    _rq=0; arb_req_print "$_f" > "$TMP/batch/requests/$_id.json" || _rq=$?
+    case "$_rq" in
+      0) ;;
+      1) printf '{}' > "$TMP/batch/requests/$_id.json" || fail "cannot hold the request batch" ;;
+      *) rm -f "$TMP/batch/requests/$_id.json"; echo "epic-dispatch: request $_id unreadable; read next time" >&2 ;;
+    esac
   done
 fi
 # A replan for this generation in the batch (S7): nothing new starts (no
@@ -274,30 +289,30 @@ unreachable() {
 # eng <path> <out>: an engine read; 0 ok, 4 not found, else unreachable.
 # (Every status is captured with `|| _rc=$?`: the caller runs under set -e.)
 eng() { _rc=0; arb_api_get "$1" "$2" || _rc=$?; [ "$_rc" -eq 0 ] || [ "$_rc" -eq 4 ] || unreachable "engine $1"; return "$_rc"; }
-# no_walker <run id>: 0 when a successful walker report from this server
-# (GET /system/hold, read once per cycle) lists no walker for the run; 1
-# when it lists one, or when there is no such report (an error, an older
-# server, a malformed answer): that proves nothing, and is no read error.
-WR=""
-no_walker() {
-  if [ -z "$WR" ]; then
-    WR=bad
-    if arb_api_get /system/hold "$TMP/hold.json" 2>/dev/null &&
-       jq -e '(.walkers | type) == "array" and all(.walkers[]; (.instance_id | type) == "string")' "$TMP/hold.json" >/dev/null 2>&1; then
-      WR=ok
-    fi
-  fi
-  [ "$WR" = ok ] || return 1
-  ! jq -e --arg r "$1" 'any(.walkers[]; .instance_id == $r)' "$TMP/hold.json" >/dev/null
-}
 # stranded_ask <slice> <run>: with a replan pending, a run the engine shows
-# running that no walker drives (its terminal write failed, say) holds the
-# replan: its id goes in ask for the owner (the exit table, L1).
+# running is a candidate for the owner's exit (L1: its terminal write failed,
+# say, and no walker drives it). Candidates are collected while the rows are
+# read; strand_report then reads the walker report once, after every row.
+: > "$TMP/strand"
 stranded_ask() {
   [ -n "$REPLAN" ] || return 0
-  no_walker "$2" || return 0
-  ask_add "$(jq -nc --arg s "$1" --arg r "$2" '{slice: $s, kind: "stranded", run: $r,
-    step: "no walker drives this running run; cancel it, and the cycle reconciles its terminal state"}')"
+  printf '%s %s\n' "$1" "$2" >> "$TMP/strand" || fail "cannot hold the stranded candidates"
+}
+# strand_report: one GET /system/hold, taken after the candidates' rows were
+# read, so a run that started meanwhile is listed. A candidate goes in ask
+# only when that report is well formed and the query answers, cleanly, that
+# it is not listed; no report, a malformed one, or a failed query adds
+# nothing (it proves nothing, and is no read error).
+strand_report() {
+  [ -n "$REPLAN" ] && [ -s "$TMP/strand" ] || return 0
+  arb_api_get /system/hold "$TMP/hold.json" 2>/dev/null || return 0
+  jq -e '(.walkers | type) == "array" and all(.walkers[]; (.instance_id | type) == "string")' "$TMP/hold.json" >/dev/null 2>&1 || return 0
+  while read -r _ss _sr; do
+    _wr=0; jq -e --arg r "$_sr" 'any(.walkers[]; .instance_id == $r)' "$TMP/hold.json" >/dev/null 2>&1 || _wr=$?
+    [ "$_wr" -eq 1 ] || continue
+    ask_add "$(jq -nc --arg s "$_ss" --arg r "$_sr" '{slice: $s, kind: "stranded", run: $r,
+      step: "no walker drives this running run; cancel it, and the cycle reconciles its terminal state"}')"
+  done < "$TMP/strand"
 }
 # ghr <out> <api path...>: a GitHub read; 0 ok, 4 not found, else unreachable.
 ghr() {
@@ -387,10 +402,44 @@ foreign_plans() {
   st --arg m "$1" --arg a "${2:-}" --arg n "$NOW" '(if $a != "" then $a else (.plans.merging.merged // "") end) as $ans
      | .merge_history = ((.merge_history // []) + [(.plans.merging // {}) + {generation: .generation, target: "plans",
          outcome: "foreign_merge", merge_commit: (if $m == "" then null else $m end),
-         answered: (if $ans == "" then null else $ans end), settled_at: $n}])
+         answered_sha: (if $ans == "" then null else $ans end), settled_at: $n}])
      | .plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m
      | (if $ans != "" then .plans.merge_answer = $ans else . end) | .plans.merging = null'
   save; out stuck plans_foreign_merge
+}
+# plans_landed <pr json>: the plans PR shows a merge, on whichever read first
+# saw it (reconciliation, the merge preflight, the read after a refused
+# send): settled from that record, never left for a later read that could
+# fail. Merged when it is the approved commit on the epic branch, in scope,
+# at the SHA any answer recorded; otherwise foreign_merge (which stops).
+plans_landed() {
+  [ "$1" = "$TMP/ppr.json" ] || cp "$1" "$TMP/ppr.json" || fail "cannot hold the PR record"
+  _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
+  isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
+  pr_is "$TMP/ppr.json" "$PCOMMIT" "$PBR" merged || foreign_plans "$_mc"
+  # A merge the dispatcher's own PUT confirmed must be that merge.
+  _cf="$(jq -r '.plans.merging.merged // ""' "$TMP/st.json")"
+  if [ -n "$_cf" ] && [ "$_cf" != "$_mc" ]; then foreign_plans "$_mc" "$_cf"; fi
+  on_branch "$_mc" || foreign_plans "$_mc"
+  # The same landing check as an answered merge.
+  plans_scoped "$_mc" || foreign_plans "$_mc"
+  text_seen "$TMP/ppr.json" .plans
+  # Owner merge: no intent, or one never sent (true); a sent one whose
+  # answer was lost cannot tell the two actors apart (null).
+  _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.merged != null or .plans.merging.answered == true then "false"
+             elif .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
+  st --arg m "$_mc" --argjson o "$_own" \
+    '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
+}
+# seen_landing <kind> <slice or ""> <pr json> <head> <head ref>: a merge
+# path read (the preflight, the read after a refused send) shows the PR
+# merged: settled from that very record (landed / plans_landed), so a later
+# 404 cannot lose it. The plans then wait for the next cycle; a slice is done
+# for this cycle (1).
+seen_landing() {
+  if [ "$1" = plans ]; then plans_landed "$3"; save; out wait merge_reconcile; fi
+  cp "$3" "$TMP/spr.json" || fail "cannot hold the PR record"
+  landed "$2" "$4" "$5"; save; return 1
 }
 # sent_wait <record path>: a sent intent whose PR GitHub still shows open
 # and unmerged. 0 while it waits; 1 once settled as not merged (six
@@ -432,9 +481,10 @@ sent_wait() {
 # approval) with the intent, before the intent is cleared.
 foreign_slice() {
   st --arg s "$1" --arg m "$2" --arg n "$NOW" '
-    .slices[$s].foreign = {merge_commit: (if $m == "" then null else $m end), answered: (.slices[$s].merging.merged // null)}
+    .slices[$s].foreign = {merge_commit: (if $m == "" then null else $m end), answered: (.slices[$s].merging.merged // null),
+                           confirmed: (.slices[$s].merging.answered // false)}
     | .merge_history = ((.merge_history // []) + [(.slices[$s].merging // {}) + {generation: .generation, target: $s,
-        outcome: "foreign_merge", merge_commit: .slices[$s].foreign.merge_commit, answered: .slices[$s].foreign.answered,
+        outcome: "foreign_merge", merge_commit: .slices[$s].foreign.merge_commit, answered_sha: .slices[$s].foreign.answered,
         settled_at: $n}])'
   set_slice "$1" blocked foreign_merge "| .merging = null"
 }
@@ -452,8 +502,11 @@ text_seen() {
 pr_view() {
   _rc=0; ghr "$2" "repos/$REPO/pulls/$1" || _rc=$?
   [ "$_rc" -eq 0 ] || return "$_rc"
+  # Merge evidence is explicit: a record without merged_at (null or a
+  # time) proves neither merged nor unmerged, and is a read error.
   jq -e '(.number | type) == "number" and (.head.sha | type) == "string" and (.base.ref | type) == "string"
-         and (.head.ref | type) == "string" and (.state | type) == "string"' "$2" >/dev/null 2>&1 ||
+         and (.head.ref | type) == "string" and (.state | type) == "string"
+         and has("merged_at") and (.merged_at == null or (.merged_at | type) == "string")' "$2" >/dev/null 2>&1 ||
     unreachable "pull $1 (unexpected shape)"
 }
 # pr_is <pr json> <head sha> <head ref> <open|merged>: the PR is this repo's
@@ -539,6 +592,19 @@ kid_match() {
     fi
   done
 }
+# branch_pr <branch>: a terminal child's PR when its finalize output never
+# reached the engine (it may have opened one and then failed): GitHub's PRs
+# for that attempt branch, from this repository. BPR is the one PR's number,
+# or null when there is none (or more than one: reported by the fences). 1 on
+# a read error: the caller keeps discovery open.
+branch_pr() {
+  BPR=null
+  ghr "$TMP/bpl.json" "repos/$REPO/pulls?head=${REPO%%/*}:$1&state=all&per_page=100" || return 1
+  jq -e 'type == "array" and length < 100' "$TMP/bpl.json" >/dev/null 2>&1 || return 1
+  BPR="$(jq -c --arg b "$1" --arg r "$REPO" '[.[] | select(.head.ref == $b and .head.repo.full_name == $r) | .number]
+        | if length == 1 and (.[0] | type == "number" and . == floor and . >= 1 and . < 1000000000) then .[0] else null end' "$TMP/bpl.json" 2>/dev/null)" || return 1
+  [ -n "$BPR" ] || return 1
+}
 # fence_launch <slice> <blocker>: the launch leaves `launching` without a
 # known child (the design, "fence"): its record goes into state.fences, open,
 # and the slice is blocked. A fence closes only when its child is known or by
@@ -604,6 +670,11 @@ for _k in $(jq -r '(.fences // []) | to_entries[]
   eng "/instances/$_c/variables" "$TMP/lcv.json" || continue
   _lpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/lcv.json" 2>/dev/null)" || _lpr=null
   [ -n "$_lpr" ] || _lpr=null
+  # Terminal with no PR in its output: GitHub's PRs for its branch decide;
+  # a read error keeps discovery open (no pr_final).
+  if [ "$_fin" = true ] && [ "$_lpr" = null ]; then
+    if branch_pr "arb/$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")"; then _lpr="$BPR"; else _fin=false; fi
+  fi
   st --argjson k "$_k" --argjson pr "$_lpr" --argjson fin "$_fin" '
     .fences[$k] as $f
     | .fences[$k] |= (.pr = $pr | if $fin then .pr_final = true else . end)
@@ -780,26 +851,7 @@ if [ "$(jq -r '.plans.status // ""' "$TMP/st.json")" != merged ]; then
   else
     st '.plans.status = "changed"'; save; out stuck plans_pr_changed
   fi
-  if jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then
-    _mc="$(jq -r '.merge_commit_sha // ""' "$TMP/ppr.json")"
-    isv "$_mc" "$SHA_ERE" || unreachable "the plans PR merge commit"
-    # A merge the dispatcher's own PUT confirmed must be that merge.
-    _cf="$(jq -r '.plans.merging.merged // ""' "$TMP/st.json")"
-    if [ -n "$_cf" ] && [ "$_cf" != "$_mc" ]; then foreign_plans "$_mc" "$_cf"; fi
-    if on_branch "$_mc"; then
-      # The same landing check as an answered merge.
-      plans_scoped "$_mc" || foreign_plans "$_mc"
-      text_seen "$TMP/ppr.json" .plans
-      # Owner merge: no intent, or one never sent (true); a sent one whose
-      # answer was lost cannot tell the two actors apart (null).
-      _own="$(jq -r --arg h "$PCOMMIT" 'if .plans.merging.merged != null or .plans.merging.answered == true then "false"
-                 elif .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
-      st --arg m "$_mc" --argjson o "$_own" \
-        '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
-    else
-      foreign_plans "$_mc"
-    fi
-  fi
+  if jq -e '.merged_at != null' "$TMP/ppr.json" >/dev/null; then plans_landed "$TMP/ppr.json"; fi
 fi
 
 # --- 2c. launching and running slices -------------------------------------------------
@@ -851,6 +903,13 @@ for _s in $IDS; do
     # reporting (leftovers), apart from the merge authorisation (.pr).
     _fpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/cv.json" 2>/dev/null)" || _fpr=null
     [ -n "$_fpr" ] || _fpr=null
+    # A terminal child with no PR in its output may still have opened one:
+    # GitHub's PRs for its branch decide, and a read error ends the cycle
+    # before the slice settles (discovery is never closed on no evidence).
+    if [ "$_fpr" = null ] && jq -e '.state | IN("completed", "failed", "cancelled")' "$TMP/ci.json" >/dev/null 2>&1; then
+      branch_pr "arb/$(sf "$_s" '.launch.slug // ""')" || unreachable "the PRs of slice $_s's branch"
+      _fpr="$BPR"
+    fi
     [ "$_fpr" = null ] || st --arg s "$_s" --argjson p "$_fpr" '.slices[$s].observed_pr = $p'
     # The engine's state first: an active child is left alone whatever its
     # outcome variable says, and a cancelled one is failed.
@@ -891,6 +950,7 @@ for _s in $IDS; do
     esac
   fi
 done
+strand_report
 
 # --- the merge rule ------------------------------------------------------------------
 # checks <pr json> <head> <authorised_at>: sets CHK (eligible | wait | failed)
@@ -1033,12 +1093,10 @@ receipt() {
 merge_pre() {
   pr_view "$3" "$TMP/pre.json" || unreachable "PR $3 before its merge"
   # Merged since this cycle's reconciliation read it (an owner's merge of
-  # the authorised head, or another landing): nothing is sent, the state is
-  # left as it is, and the next cycle reconciles the landing (its identity,
-  # SHA and ancestry) as 2b and 2e do.
+  # the authorised head, or another landing): nothing is sent, and the
+  # landing is settled from this read (its identity, SHA and ancestry).
   if jq -e '.merged_at != null' "$TMP/pre.json" >/dev/null 2>&1; then
-    if [ "$1" = plans ]; then out wait merge_reconcile; fi
-    return 1
+    seen_landing "$1" "$2" "$TMP/pre.json" "$4" "$5"; return 1
   fi
   if ! pr_is "$TMP/pre.json" "$4" "$5" open || [ "$(pr_text "$TMP/pre.json")" != "$CHK_TEXT" ]; then
     # Moved, retargeted, or its text edited since the redaction check judged it.
@@ -1090,18 +1148,16 @@ merge_pr() {
   _put=0
   (cd "$TMP" && gh api -X PUT "repos/$REPO/pulls/$3/merge" -f sha="$4" -f merge_method=merge \
         -f commit_title="Merge pull request #$3 from $5" -f commit_message="") > "$TMP/m.json" 2> "$TMP/m.err" || _put=$?
-  # An affirmative answer is kept on its own, before its SHA is checked: a
-  # merge GitHub said it made is never sent again, and six open reads make
-  # it merge_unconfirmed, not unanswered (sent_wait).
+  # An affirmative answer is kept, with its SHA when it carries a
+  # well-formed one, in ONE write before anything else is read: a merge
+  # GitHub said it made is never sent again, six open reads make it
+  # merge_unconfirmed (sent_wait), and a landing at another SHA is foreign.
   if [ "$_put" -eq 0 ] && jq -e '.merged == true' "$TMP/m.json" >/dev/null 2>&1; then
-    st "$_m.answered = true"; save record
-  fi
-  if [ "$_put" -eq 0 ] && jq -e '.merged == true and (.sha | type) == "string"' "$TMP/m.json" >/dev/null 2>&1; then
-    MERGED="$(jq -r .sha "$TMP/m.json")"
+    MERGED="$(jq -r '.sha | if type == "string" then . else "" end' "$TMP/m.json" 2>/dev/null)" || MERGED=""
+    if isv "$MERGED" "$SHA_ERE"; then st --arg x "$MERGED" "$_m.answered = true | $_m.merged = \$x"
+    else st "$_m.answered = true"; fi
+    save record
     isv "$MERGED" "$SHA_ERE" || unreachable "the merge answer"
-    # GitHub's answer, kept before anything else is read: later cycles
-    # reconcile it and never send again.
-    st --arg x "$MERGED" "$_m.merged = \$x"; save record
     # Merged where? GitHub's record, and the epic branch, decide. A record
     # that does not show the merge yet is inconclusive: the answer is kept
     # and the next cycle reconciles.
@@ -1129,8 +1185,10 @@ merge_pr() {
   grep -qE 'HTTP 4[0-9][0-9]' "$TMP/m.err" || unreachable "the merge of PR $3 (no answer)"
   # Refused: GitHub's fresh record of the PR decides what follows.
   pr_view "$3" "$TMP/after.json" || unreachable "PR $3 after a merge attempt"
-  # Merged after all: the intent stays, and the next cycle reconciles it.
-  if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then out wait merge_reconcile; fi
+  # Merged after all: settled from this read, the intent with it.
+  if jq -e '.merged_at != null' "$TMP/after.json" >/dev/null; then
+    seen_landing "$1" "$2" "$TMP/after.json" "$4" "$5"; return 1
+  fi
   # Not explicitly open (closed): the intent stays for reconciliation.
   pr_open "$TMP/after.json" || unreachable "the merge of PR $3 (refused, PR not open)"
   if ! pr_is "$TMP/after.json" "$4" "$5" open; then
@@ -1525,17 +1583,23 @@ reserve_and_start() {
        fence_launch "$1" reservation_conflict; return 0 ;;
     *) cat "$TMP/adm.err" >&2; unreachable "the admission record" ;;
   esac
-  # The response is classified once. Only an explicit refusal (admitted and
+  # The response is exactly one strict JSON object, classified once, and
+  # each class has its own branch. Only an explicit refusal (admitted and
   # already both false, with the count and limit it was refused at) withdraws
-  # the intent: a response that cannot be read or has another shape keeps
+  # the intent; anything else (empty, several values, another shape) keeps
   # W1, whose token the next cycle reconciles (S5: an admitted attempt is
   # never reserved again under a new token).
+  arb_strict_json "$TMP/adm.json" || unreachable "the admission response"
   _adm="$(jq -r 'if type != "object" then "bad"
       elif .admitted == true and .already == false then "admitted"
       elif .already == true and .admitted == false then "already"
       elif .admitted == false and .already == false and (.count | type) == "number" and (.limit | type) == "number" then "refused"
       else "bad" end' "$TMP/adm.json" 2>/dev/null)" || _adm=bad
-  [ "$_adm" != bad ] || unreachable "the admission response"
+  case "$_adm" in
+    admitted|already) ;;
+    refused) withdraw "$1"; CAPACITY=true; return 0 ;;
+    *) unreachable "the admission response" ;;
+  esac
   if [ "$_adm" = already ]; then
     cp "$TR/arb-admission.json" "$TMP/rec.json" 2>/dev/null && arb_strict_json "$TMP/rec.json" ||
       unreachable "the admission record"
@@ -1544,20 +1608,17 @@ reserve_and_start() {
           and any(.[]; .token == $t and .parent == $p)' "$TMP/rec.json" >/dev/null 2>&1 ||
       { fence_launch "$1" reservation_bound; return 0; }
   fi
-  if [ "$_adm" = admitted ] || [ "$_adm" = already ]; then
-    # A launch saved by an earlier dispatcher carries the plan hash without
-    # its path; the start check needs both, and the path is plan_path.
-    st --arg s "$1" '.slices[$s].launch.reserved = true
-      | .slices[$s].launch.inputs |= (if (.expect_plan_sha256 // "") != "" and .expect_plan_path == null
-                                      then .expect_plan_path = .plan_path else . end)'
-    save
-    [ ! -e "$MAINT" ] || out wait maintenance
-    jq -c --arg s "$1" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||
-      fail "cannot build the start"
-    out start "$1"
-  fi
-  withdraw "$1"
-  CAPACITY=true
+  # Admitted (or already admitted to this launch): start it.
+  # A launch saved by an earlier dispatcher carries the plan hash without
+  # its path; the start check needs both, and the path is plan_path.
+  st --arg s "$1" '.slices[$s].launch.reserved = true
+    | .slices[$s].launch.inputs |= (if (.expect_plan_sha256 // "") != "" and .expect_plan_path == null
+                                    then .expect_plan_path = .plan_path else . end)'
+  save
+  [ ! -e "$MAINT" ] || out wait maintenance
+  jq -c --arg s "$1" '{slice: $s, inputs: .slices[$s].launch.inputs}' "$TMP/st.json" > "$TMP/start.json" ||
+    fail "cannot build the start"
+  out start "$1"
 }
 
 # Otherwise one start: first a launch this instance recorded but never

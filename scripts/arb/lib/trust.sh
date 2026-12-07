@@ -157,7 +157,12 @@ def has_flt(v):
     if isinstance(v, dict): return any(has_flt(x) for x in v.values())
     if isinstance(v, list): return any(has_flt(x) for x in v)
     return False
-with open(sys.argv[1], "rb") as f: b = f.read()
+# A read that fails (open or read) is exit 2, never "invalid": the caller
+# leaves the request for the next read. Bytes that are no request exit 1.
+try:
+    with open(sys.argv[1], "rb") as f: b = f.read()
+except OSError:
+    sys.exit(2)
 v = json.loads(b.decode("utf-8"), parse_constant=bad, parse_float=lambda s: Flt(), object_pairs_hook=pairs)
 if has_flt(v):
     if isinstance(v, dict) and v.get("action") == "replan":
@@ -611,7 +616,8 @@ elif (.generation | int and . >= 1) | not then "generation"
 elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
 elif (.slices | type) != "object" then "slices"
 elif (.slices | keys | any(ascii_downcase == "plans")) then "slices (a slice named plans)"
-elif (opt("plans"; type == "object" and opt("merging"; intent))) | not then "plans"
+elif (opt("plans"; type == "object" and opt("merging"; intent)
+        and opt("status"; IN("open", "merged", "changed", "ci_failed", "merge_abandoned")))) | not then "plans"
 elif (opt("merge_history"; type == "array" and all(.[]; type == "object"))) | not then "merge_history"
 elif (opt("attempts"; type == "object" and all(.[]; int))) | not then "attempts"
 elif (opt("retired"; type == "object" and all(.[]; type == "object" and (.attempt | int) and opt("status"; str)))) | not then "retired"
