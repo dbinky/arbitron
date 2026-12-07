@@ -97,10 +97,6 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 		{"workflow_list_files", map[string]any{"name": "legacy-orphan"}, "", 2},
 		{"workflow_audit", map[string]any{"name": "legacy-orphan"}, "", 2},
 		{"workflow_group_get", map[string]any{"name": "legacy-orphan"}, "", 1},
-		{"user_list", nil, "", 2},
-		{"token_list", nil, "", 2},
-		{"schedule_list", nil, "schedules", 2},
-		{"notification_list", nil, "", 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -195,10 +191,6 @@ func TestListWindowMCP_NoArgumentOutputIsUnchanged(t *testing.T) {
 	groups, err := ds.workflowSvc.ListGroups(admin, "legacy-orphan")
 	require.NoError(t, err)
 	assert.Equal(t, indent(groups), mcpText(t, callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan"})))
-
-	notifs, err := ds.notifRepo.List(admin, notification.ListFilters{})
-	require.NoError(t, err)
-	assert.Equal(t, indent(notifs), mcpText(t, callMCPTool(t, srv, admin, "notification_list", nil)))
 
 	events, err := ds.auditSvc.ListByTarget(admin, "legacy-orphan")
 	require.NoError(t, err)
@@ -355,11 +347,7 @@ func TestListWindow_EqualTimestampPagesAcrossTransports(t *testing.T) {
 				res := apiCall(t, h, http.MethodGet, tc.path+"?limit=1&offset="+fmt.Sprint(offset), nil)
 				require.Equal(t, 200, res.Code, res.Body.String())
 				ritems := jsonItems(t, res.Body.Bytes(), tc.field)
-				field := tc.field
-				if tc.tool == "notification_list" {
-					field = ""
-				}
-				mitems := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, map[string]any{"limit": 1, "offset": offset}), field)
+				mitems := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, map[string]any{"limit": 1, "offset": offset}), tc.field)
 				for _, items := range [][]json.RawMessage{ritems, mitems} {
 					require.Len(t, items, 1)
 					var v struct{ ID string }
@@ -391,7 +379,7 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
 
-	items := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 1, "offset": 1}), "")
+	items := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 1, "offset": 1}), "items")
 	require.Len(t, items, 1)
 	var n struct{ ID string }
 	require.NoError(t, json.Unmarshal(items[0], &n))
@@ -402,10 +390,10 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	for i := 0; i < 105; i++ {
 		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeScheduleSkipped}))
 	}
-	defaults := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", nil), "")
+	defaults := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", nil), "items")
 	assert.Len(t, defaults, 20, "omitting limit retains the default page")
 	// An explicit MCP limit above 100 is capped like REST's.
-	items = mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 500}), "")
+	items = mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 500}), "items")
 	assert.Len(t, items, 100)
 	rec = apiCall(t, apiRouterLocal(t, ds), http.MethodGet, "/api/v1/notifications?limit=500", nil)
 	require.Equal(t, 200, rec.Code)

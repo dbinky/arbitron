@@ -94,7 +94,7 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 		t.Helper()
 		res := callMCPTool(t, srv, ctx, "system_update_queue_config", map[string]any{"globalCap": g, "perUserCap": p})
 		require.False(t, res.IsError, mcpText(t, res))
-		assert.JSONEq(t, `{"status":"updated","globalCap":7,"perUserCap":3}`, mcpText(t, res))
+		assert.JSONEq(t, `{"globalCap":7,"perUserCap":3}`, mcpText(t, res))
 	}
 
 	// Repository sinks supply real running counts: per-user cap 3 must deny
@@ -113,7 +113,7 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 
 	// Each barrier overlaps the independent partial patches with actual
 	// admission/evaluation and both transports' config readers. Some rounds
-	// also overlap a legacy full MCP mutation of the same desired caps.
+	// also overlap a full MCP mutation of the same desired caps.
 	for round := range 30 {
 		patch(`{"globalCap":5,"perUserCap":5}`)
 		start := make(chan struct{})
@@ -194,14 +194,14 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 	require.NoError(t, err)
 	require.True(t, allowed)
 
-	// Legacy MCP evaluation is synchronous, still returns its old failure text,
-	// and keeps the mutation. A cancelled DB query is a real evaluation failure.
+	// MCP now shares REST's asynchronous evaluation: cancelling the request
+	// cannot undo the cap mutation or leak a database evaluation error.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	res := callMCPTool(t, srv, cancelled, "system_update_queue_config", map[string]any{"globalCap": "8", "perUserCap": "4"})
-	require.True(t, res.IsError, mcpText(t, res))
-	assert.Contains(t, mcpText(t, res), "config updated but evaluation failed:")
-	assert.Contains(t, mcpText(t, res), "context canceled")
+	require.False(t, res.IsError, mcpText(t, res))
+	assert.JSONEq(t, `{"globalCap":8,"perUserCap":4}`, mcpText(t, res))
+	assert.NotContains(t, mcpText(t, res), "context canceled")
 	require.Equal(t, config.QueueConfig{GlobalCap: 8, PerUserCap: 4}, mcpCaps())
 
 	// Explicit identity checks make omission of root transport wiring visible;

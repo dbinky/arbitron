@@ -105,7 +105,7 @@ func TestParityPreSplit_NotificationWithoutIdentity(t *testing.T) {
 	})
 	srv := newMCPServer(ds)
 	for _, tc := range []struct{ tool, want string }{
-		{"notification_list", `[]`}, {"notification_unread_count", `{"unreadCount":0}`},
+		{"notification_list", `{"items":[],"hasMore":false}`}, {"notification_unread_count", `{"count":0}`},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			result := callMCPTool(t, srv, ctx, tc.tool, map[string]any{})

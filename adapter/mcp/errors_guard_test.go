@@ -13,11 +13,7 @@ import (
 // delete their entries; the list must be empty after Task 7.
 var legacyFreeTextErrorFiles = map[string]bool{
 	"tools_interactive.go": true, // Task 6
-	"tools_schedule.go":    true, // Task 5
 	"tools_streaming.go":   true, // Task 7 (deleted)
-	"tools_system.go":      true, // Task 5
-	"tools_token.go":       true, // Task 5
-	"tools_user.go":        true, // Task 5
 	"window.go":            true, // Task 7 (windowFromArgs, unused after Tasks 3–5)
 }
 

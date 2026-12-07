@@ -383,13 +383,13 @@ func parityCases() []parityCase {
 		}),
 		parityMut("system_settings_update", "success", func(t *testing.T, w *parityWorld) caseInput {
 			return caseInput{
-				Args: map[string]any{"catalog_url": "https://catalog.example.invalid/models.json", "teams_webhook_url": "https://example.invalid/webhook/SYNTHETIC"},
+				Args: map[string]any{"catalogUrl": "https://catalog.example.invalid/models.json", "teamsWebhookUrl": "https://example.invalid/webhook/SYNTHETIC"},
 				Body: map[string]any{"catalogUrl": "https://catalog.example.invalid/models.json", "teamsWebhookUrl": "https://example.invalid/webhook/SYNTHETIC"},
 			}
 		}),
 		parityAsUser("system_settings_update", "as-user-forbidden", func(t *testing.T, w *parityWorld) caseInput {
 			return caseInput{
-				Args: map[string]any{"catalog_url": "https://catalog.example.invalid/models.json"},
+				Args: map[string]any{"catalogUrl": "https://catalog.example.invalid/models.json"},
 				Body: map[string]any{"catalogUrl": "https://catalog.example.invalid/models.json"},
 			}
 		}),

@@ -55,11 +55,11 @@ func TestAdminCommandsRegistered(t *testing.T) {
 
 func TestAdminSecretsHaveNoValueFlag(t *testing.T) {
 	secretArgs := map[string]string{
-		"connection create/api_key":                "api-key-file",
-		"connection update/api_key":                "api-key-file",
-		"system settings update/catalog_url":       "catalog-url-file",
-		"system settings update/teams_webhook_url": "teams-webhook-url-file",
-		"system update-teams-config/webhookUrl":    "webhook-url-file",
+		"connection create/api_key":              "api-key-file",
+		"connection update/api_key":              "api-key-file",
+		"system settings update/catalogUrl":      "catalog-url-file",
+		"system settings update/teamsWebhookUrl": "teams-webhook-url-file",
+		"system update-teams-config/webhookUrl":  "webhook-url-file",
 	}
 	for key, flag := range secretArgs {
 		path, name, _ := strings.Cut(key, "/")

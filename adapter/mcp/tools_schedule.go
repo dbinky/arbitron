@@ -9,18 +9,17 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
-// RegisterScheduleTools registers the recurring-schedule management tools
-// (org-readiness Phase 3). They mirror the REST surface and share the same
-// schedule.Service (authz + validation), so REST and MCP never drift.
+// RegisterScheduleTools registers the recurring-schedule management tools. They
+// share the REST surface's schedule.Service (authz + validation) and return the
+// REST bodies of /schedules.
 //
-// The five tools are registered ONLY when a ScheduleService is wired. With
-// registration conditional, the handlers can assume a non-nil service — there is
-// no per-handler "unavailable" branch to forget, and an unwired deployment
-// simply does not advertise the tools.
+// The tools are registered ONLY when a ScheduleService is wired, so handlers
+// assume a non-nil service and an unwired deployment does not advertise them.
 func RegisterScheduleTools(srv *Server) {
 	if srv.deps == nil || srv.deps.ScheduleService == nil {
 		return
@@ -37,7 +36,6 @@ func RegisterScheduleTools(srv *Server) {
 		),
 		scheduleCreateHandler(srv),
 	)
-
 	srv.AddTool(
 		gomcp.NewTool("schedule_list",
 			gomcp.WithDescription("List your schedules (admins see all)"),
@@ -46,7 +44,6 @@ func RegisterScheduleTools(srv *Server) {
 		),
 		scheduleListHandler(srv),
 	)
-
 	srv.AddTool(
 		gomcp.NewTool("schedule_get",
 			gomcp.WithDescription("Get a schedule by ID"),
@@ -54,7 +51,6 @@ func RegisterScheduleTools(srv *Server) {
 		),
 		scheduleGetHandler(srv),
 	)
-
 	srv.AddTool(
 		gomcp.NewTool("schedule_update",
 			gomcp.WithDescription("Update a schedule's mutable fields"),
@@ -68,7 +64,6 @@ func RegisterScheduleTools(srv *Server) {
 		),
 		scheduleUpdateHandler(srv),
 	)
-
 	srv.AddTool(
 		gomcp.NewTool("schedule_delete",
 			gomcp.WithDescription("Delete a schedule by ID"),
@@ -76,10 +71,7 @@ func RegisterScheduleTools(srv *Server) {
 		),
 		scheduleDeleteHandler(srv),
 	)
-
-	// schedule_run_now is advertised ONLY when a firer is wired (HasFirer). An
-	// unwired deployment does not surface run-now, mirroring the conditional
-	// registration of the schedule_* tools themselves.
+	// schedule_run_now is advertised ONLY when a firer is wired (HasFirer).
 	if srv.deps.ScheduleService.HasFirer() {
 		srv.AddTool(
 			gomcp.NewTool("schedule_run_now",
@@ -92,29 +84,26 @@ func RegisterScheduleTools(srv *Server) {
 	}
 }
 
-// scheduleResultError maps schedule sentinels to MCP error results (mirrors
-// instanceTriggerHandler's error mapping).
-func scheduleResultError(err error) *gomcp.CallToolResult {
+// scheduleToolError mirrors adapter/http/schedule_handler.go:writeScheduleError.
+func scheduleToolError(err error) *gomcp.CallToolResult {
 	switch {
-	case errors.Is(err, schedule.ErrForbidden), errors.Is(err, schedule.ErrNotAuthorizedWorkflow):
-		return gomcp.NewToolResultError(fmt.Sprintf("forbidden: %s", err))
 	case errors.Is(err, schedule.ErrNotFound):
-		return gomcp.NewToolResultError(fmt.Sprintf("not found: %s", err))
-	case errors.Is(err, schedule.ErrExists):
-		return gomcp.NewToolResultError(fmt.Sprintf("conflict: %s", err))
-	case errors.Is(err, schedule.ErrCreatorUnresolved):
-		return gomcp.NewToolResultError(fmt.Sprintf("conflict: %s", err))
+		return adminValidationError("NOT_FOUND", err)
+	case errors.Is(err, schedule.ErrExists), errors.Is(err, schedule.ErrCreatorUnresolved):
+		return adminValidationError("CONFLICT", err)
 	case errors.Is(err, schedule.ErrRunNowUnavailable):
-		return gomcp.NewToolResultError(fmt.Sprintf("schedule operation failed: run-now unavailable: %s", err))
+		return adminInternalError("UNAVAILABLE", err.Error())
+	case errors.Is(err, schedule.ErrForbidden), errors.Is(err, schedule.ErrNotAuthorizedWorkflow):
+		return adminValidationError("FORBIDDEN", err)
 	case errors.Is(err, schedule.ErrInvalidCron),
 		errors.Is(err, schedule.ErrInvalidTimezone),
 		errors.Is(err, schedule.ErrEmptyWorkflow),
 		errors.Is(err, schedule.ErrDepartmentNotMember),
 		errors.Is(err, schedule.ErrQuotaExceeded),
 		errors.Is(err, schedule.ErrIntervalTooFrequent):
-		return gomcp.NewToolResultError(fmt.Sprintf("invalid request: %s", err))
+		return adminValidationError("BAD_REQUEST", err)
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("schedule operation failed: %s", err))
+		return adminInternalError("INTERNAL_ERROR", err.Error())
 	}
 }
 
@@ -130,28 +119,23 @@ func parseVarsArg(args map[string]any) (map[string]any, error) {
 	return vars, nil
 }
 
+func scheduleView(s schedule.Schedule) apidto.Schedule { return apimap.Schedule(&s) }
+
 func scheduleCreateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		wfName, _ := args["workflowName"].(string)
-		if wfName == "" {
-			return gomcp.NewToolResultError("workflowName is required"), nil
-		}
-		cronExpr, _ := args["cronExpr"].(string)
-		if cronExpr == "" {
-			return gomcp.NewToolResultError("cronExpr is required"), nil
-		}
 		vars, err := parseVarsArg(args)
 		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+			return badRequest(err.Error()), nil
 		}
 		enabled := true
 		if v, ok := args["enabled"].(bool); ok {
 			enabled = v
 		}
+		wfName, _ := args["workflowName"].(string)
+		cronExpr, _ := args["cronExpr"].(string)
 		timezone, _ := args["timezone"].(string)
 		department, _ := args["department"].(string)
-
 		s, err := srv.deps.ScheduleService.Create(ctx, schedule.CreateInput{
 			WorkflowName: wfName,
 			CronExpr:     cronExpr,
@@ -161,50 +145,45 @@ func scheduleCreateHandler(srv *Server) server.ToolHandlerFunc {
 			Enabled:      enabled,
 		})
 		if err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		return MarshalResult(s.WireMap())
+		return MarshalResult(scheduleView(s))
 	}
 }
 
 func scheduleListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		window, refused := windowFromArgs(request.GetArguments())
-		if refused != nil {
-			return refused, nil
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
+		if err != nil {
+			return ToolError(err), nil
 		}
 		schedules, err := srv.deps.ScheduleService.List(ctx)
 		if err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		schedules = apimap.WindowSchedules(schedules, window)
-		out := make([]map[string]any, 0, len(schedules))
-		for _, s := range schedules {
-			out = append(out, s.WireMap())
-		}
-		return MarshalResult(map[string]any{"schedules": out})
+		return MarshalResult(apimap.ScheduleList(apimap.WindowSchedules(schedules, window)))
 	}
 }
 
 func scheduleGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
 		s, err := srv.deps.ScheduleService.Get(ctx, id)
 		if err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		return MarshalResult(s.WireMap())
+		return MarshalResult(scheduleView(s))
 	}
 }
 
 func scheduleUpdateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
 		args := request.GetArguments()
 		var in schedule.UpdateInput
@@ -226,47 +205,42 @@ func scheduleUpdateHandler(srv *Server) server.ToolHandlerFunc {
 		if _, ok := args["variables"]; ok {
 			vars, err := parseVarsArg(args)
 			if err != nil {
-				return gomcp.NewToolResultError(err.Error()), nil
+				return badRequest(err.Error()), nil
 			}
 			in.Variables = vars
 		}
 		s, err := srv.deps.ScheduleService.Update(ctx, id, in)
 		if err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		return MarshalResult(s.WireMap())
+		return MarshalResult(scheduleView(s))
 	}
 }
 
 func scheduleDeleteHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
 		if err := srv.deps.ScheduleService.Delete(ctx, id); err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		return MarshalResult(map[string]string{"status": "deleted", "id": id.String()})
+		return MarshalResult(apidto.IDStatusResult{Status: "deleted", ID: id.String()})
 	}
 }
 
 func scheduleRunNowHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-		args := request.GetArguments()
-		force, _ := args["force"].(bool) // default false ⇒ coalesce against an active run
+		force, _ := request.GetArguments()["force"].(bool) // default false ⇒ coalesce against an active run
 		res, err := srv.deps.ScheduleService.RunNow(ctx, id, schedule.RunNowInput{Force: force})
 		if err != nil {
-			return scheduleResultError(err), nil
+			return scheduleToolError(err), nil
 		}
-		out := map[string]any{"fired": res.Fired}
-		if res.Fired {
-			out["instanceId"] = res.InstanceID.String()
-		}
-		return MarshalResult(out)
+		return MarshalResult(apimap.ScheduleRunResult(res))
 	}
 }

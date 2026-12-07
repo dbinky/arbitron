@@ -212,11 +212,11 @@ func TestUserTools_Security(t *testing.T) {
 
 	res, _ := userSetRoleHandler(srv)(userToolCtx(), callReq(map[string]any{"id": target.String(), "role": "admin"}))
 	require.True(t, res.IsError)
-	assert.Contains(t, toolText(t, res), "forbidden: admin only")
+	assert.JSONEq(t, `{"error":{"code":"FORBIDDEN","message":"admin only"}}`, toolText(t, res))
 
 	listRes, _ := userListHandler(srv)(userToolCtx(), callReq(nil))
 	require.True(t, listRes.IsError)
-	assert.Contains(t, toolText(t, listRes), "forbidden: admin only")
+	assert.JSONEq(t, `{"error":{"code":"FORBIDDEN","message":"admin only"}}`, toolText(t, listRes))
 
 	// Unauthenticated (no identity in context) — admin gate must reject before
 	// any repo access, returning "authentication required" on both tools.

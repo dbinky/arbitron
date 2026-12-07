@@ -1,7 +1,8 @@
 package mcp
 
 import (
-	"strings"
+	"errors"
+	"fmt"
 	"testing"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
@@ -10,32 +11,32 @@ import (
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
-// scheduleSentinels is the complete set of exported schedule sentinels that may
-// reach a transport. Adding a new exported sentinel to domain/schedule MUST add
-// it here AND to scheduleResultError (MCP) / writeScheduleError (REST), or this
-// coverage test fails — that is the point: it replaces the brittle classifier.
-var scheduleSentinels = []struct {
-	name string
-	err  error
+// scheduleSentinelCodes is the complete set of exported schedule sentinels that
+// may reach a transport, with the code adapter/http/schedule_handler.go:
+// writeScheduleError gives each. Adding an exported sentinel to domain/schedule
+// MUST add it here AND to scheduleToolError / writeScheduleError.
+var scheduleSentinelCodes = []struct {
+	name    string
+	err     error
+	code    string
+	message string
 }{
-	{"ErrNotFound", schedule.ErrNotFound},
-	{"ErrExists", schedule.ErrExists},
-	{"ErrCreatorUnresolved", schedule.ErrCreatorUnresolved},
-	{"ErrInvalidCron", schedule.ErrInvalidCron},
-	{"ErrInvalidTimezone", schedule.ErrInvalidTimezone},
-	{"ErrEmptyWorkflow", schedule.ErrEmptyWorkflow},
-	{"ErrForbidden", schedule.ErrForbidden},
-	{"ErrNotAuthorizedWorkflow", schedule.ErrNotAuthorizedWorkflow},
-	{"ErrDepartmentNotMember", schedule.ErrDepartmentNotMember},
-	{"ErrQuotaExceeded", schedule.ErrQuotaExceeded},
-	{"ErrIntervalTooFrequent", schedule.ErrIntervalTooFrequent},
+	{"ErrNotFound", schedule.ErrNotFound, "NOT_FOUND", `schedule "x": schedule not found`},
+	{"ErrExists", schedule.ErrExists, "CONFLICT", `schedule "x": schedule already exists`},
+	{"ErrCreatorUnresolved", schedule.ErrCreatorUnresolved, "CONFLICT", `schedule "x": schedule: creator identity could not be resolved`},
+	{"ErrRunNowUnavailable", schedule.ErrRunNowUnavailable, "UNAVAILABLE", sanitizedInternalMessage},
+	{"ErrForbidden", schedule.ErrForbidden, "FORBIDDEN", `schedule "x": schedule: forbidden`},
+	{"ErrNotAuthorizedWorkflow", schedule.ErrNotAuthorizedWorkflow, "FORBIDDEN", `schedule "x": schedule: cannot schedule a workflow you may not trigger`},
+	{"ErrInvalidCron", schedule.ErrInvalidCron, "BAD_REQUEST", `schedule "x": schedule: invalid cron expression`},
+	{"ErrInvalidTimezone", schedule.ErrInvalidTimezone, "BAD_REQUEST", `schedule "x": schedule: invalid timezone`},
+	{"ErrEmptyWorkflow", schedule.ErrEmptyWorkflow, "BAD_REQUEST", `schedule "x": schedule: workflow name must not be empty`},
+	{"ErrDepartmentNotMember", schedule.ErrDepartmentNotMember, "BAD_REQUEST", `schedule "x": schedule: department must be one of your departments`},
+	{"ErrQuotaExceeded", schedule.ErrQuotaExceeded, "BAD_REQUEST", `schedule "x": schedule: per-user schedule quota exceeded`},
+	{"ErrIntervalTooFrequent", schedule.ErrIntervalTooFrequent, "BAD_REQUEST", `schedule "x": schedule: cron interval is finer than the allowed minimum`},
 }
 
-// defaultMCPPrefix is the message prefix scheduleResultError emits for the
-// catch-all (default) category. Every exported sentinel must map to a specific
-// category, so none should produce this prefix.
-const defaultMCPPrefix = "schedule operation failed"
-
+// resultText returns the first text content of a tool result (shared with the
+// connection and profile tests in this package).
 func resultText(t *testing.T, res *gomcp.CallToolResult) string {
 	t.Helper()
 	require.NotNil(t, res)
@@ -45,23 +46,22 @@ func resultText(t *testing.T, res *gomcp.CallToolResult) string {
 	return tc.Text
 }
 
-// Every exported schedule sentinel must map to a NON-default MCP category.
-func TestScheduleResultError_AllSentinelsNonDefault(t *testing.T) {
-	for _, s := range scheduleSentinels {
+// Every sentinel (wrapped, as the service returns it) carries REST's code; 4xx
+// messages are the sentinel text REST forwards, the 503 is sanitized like REST
+// WriteError.
+func TestScheduleToolError_EverySentinelHasRESTCode(t *testing.T) {
+	for _, s := range scheduleSentinelCodes {
 		t.Run(s.name, func(t *testing.T) {
-			text := resultText(t, scheduleResultError(s.err))
-			require.False(t, strings.HasPrefix(text, defaultMCPPrefix),
-				"sentinel %s fell through to the default MCP category: %q", s.name, text)
+			wrapped := fmt.Errorf("schedule %q: %w", "x", s.err)
+			got := adminCodedDetail(t, scheduleToolError(wrapped))
+			require.Equal(t, s.code, got.Code)
+			require.Equal(t, s.message, got.Message)
 		})
 	}
 }
 
-// ErrRunNowUnavailable maps to a distinct "run-now unavailable" message. It is
-// checked separately because it intentionally shares the "schedule operation
-// failed" prefix (it IS a service-level failure, not a client error) but must
-// still be an explicit, specific mapping — not just the catch-all default.
-func TestScheduleResultError_RunNowUnavailable_Explicit(t *testing.T) {
-	text := resultText(t, scheduleResultError(schedule.ErrRunNowUnavailable))
-	require.Contains(t, text, "run-now unavailable",
-		"ErrRunNowUnavailable must carry an explicit 'run-now unavailable' message, not just the catch-all")
+func TestScheduleToolError_UnknownIsSanitizedInternal(t *testing.T) {
+	got := adminCodedDetail(t, scheduleToolError(errors.New("sqlite: /SYNTHETIC/path locked")))
+	require.Equal(t, "INTERNAL_ERROR", got.Code)
+	require.Equal(t, sanitizedInternalMessage, got.Message)
 }

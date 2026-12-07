@@ -1,67 +1,58 @@
 package mcp_test
 
 import (
+	"context"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/domain/config"
-	"github.com/arbitron/arbitron/domain/identity"
 )
 
-// The queue caps and the Teams alert webhook are server-wide: a regular user
-// is refused and nothing changes.
-func TestSystemUpdateQueueConfig_NonAdmin_Refused(t *testing.T) {
+var systemAdminToolCalls = []struct {
+	tool string
+	args map[string]any
+}{
+	{"system_update_queue_config", map[string]any{"globalCap": "30", "perUserCap": "10"}},
+	{"system_update_teams_config", map[string]any{"webhookUrl": "https://teams.example.invalid/hooks/replacement", "enabled": true}},
+}
+
+func systemAdminTestConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.Queue.GlobalCap, cfg.Queue.PerUserCap = 5, 2
-	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-
-	result := callTool(t, srv, "system_update_queue_config", map[string]any{
-		"globalCap": "30", "perUserCap": "10",
-	})
-
-	require.True(t, result.IsError)
-	assert.Contains(t, extractText(t, result), "admin")
-	assert.Equal(t, 5, cfg.Queue.GlobalCap)
-	assert.Equal(t, 2, cfg.Queue.PerUserCap)
+	cfg.Notifications.Teams.WebhookURL = "https://teams.example.invalid/hooks/original"
+	return cfg
 }
 
-func TestSystemUpdateQueueConfig_Admin_Allowed(t *testing.T) {
-	cfg := &config.Config{}
-	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-
-	result := callToolAdmin(t, srv, "system_update_queue_config", map[string]any{
-		"globalCap": "30", "perUserCap": "10",
-	})
-
-	require.False(t, result.IsError, extractText(t, result))
-	assert.Equal(t, 30, cfg.Queue.GlobalCap)
+// The queue caps and the Teams alert webhook are server-wide: a regular or an
+// anonymous caller gets REST's code before any argument is read, and nothing
+// changes.
+func TestSystemAdminTools_NonAdminRefused(t *testing.T) {
+	for _, c := range systemAdminToolCalls {
+		t.Run(c.tool, func(t *testing.T) {
+			cfg := systemAdminTestConfig()
+			srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
+			assert.Equal(t, "admin only", requireToolErrorCode(t, callTool(t, srv, c.tool, c.args), "FORBIDDEN"))
+			assert.Equal(t, "authentication required",
+				requireToolErrorCode(t, callToolCtx(t, srv, context.Background(), c.tool, c.args), "UNAUTHENTICATED"))
+			assert.Equal(t, systemAdminTestConfig(), cfg, "a refused call must not change the configuration")
+		})
+	}
 }
 
-func TestSystemUpdateTeamsConfig_NonAdmin_Refused(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Notifications.Teams.WebhookURL = "https://example.com/original"
-	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-
-	result := callToolWithIdentity(t, srv, "system_update_teams_config", map[string]any{
-		"webhookUrl": "https://example.com/attacker", "enabled": true,
-	}, identity.Identity{UserID: uuid.New(), Username: "peer", Role: identity.RoleUser})
-
-	require.True(t, result.IsError)
-	assert.Contains(t, extractText(t, result), "admin")
-	assert.Equal(t, "https://example.com/original", cfg.Notifications.Teams.WebhookURL)
-}
-
-func TestSystemUpdateTeamsConfig_Admin_Allowed(t *testing.T) {
-	cfg := &config.Config{}
-	srv := newSystemServer(cfg, &stubQueueRepo{}, &stubQueueManager{}, &stubNotificationRepo{}, &stubInstanceRepo{})
-
-	result := callToolAdmin(t, srv, "system_update_teams_config", map[string]any{
-		"webhookUrl": "https://example.com/hook", "enabled": true,
-	})
-
-	require.False(t, result.IsError, extractText(t, result))
-	assert.Equal(t, "https://example.com/hook", cfg.Notifications.Teams.WebhookURL)
+// Without the shared SystemAdmin an admin's valid update is UNAVAILABLE: the
+// tools never fall back to writing the in-memory config themselves.
+func TestSystemAdminTools_UnavailableWithoutService(t *testing.T) {
+	for _, c := range systemAdminToolCalls {
+		t.Run(c.tool, func(t *testing.T) {
+			cfg := systemAdminTestConfig()
+			var updated bool
+			mgr := &stubQueueManager{updateConfigFn: func(int, int) { updated = true }}
+			srv := newSystemServer(cfg, &stubQueueRepo{}, mgr, &stubNotificationRepo{}, &stubInstanceRepo{})
+			msg := requireToolErrorCode(t, callToolAdmin(t, srv, c.tool, c.args), "UNAVAILABLE")
+			assert.Equal(t, "system administration not available", msg)
+			assert.False(t, updated)
+			assert.Equal(t, systemAdminTestConfig(), cfg)
+		})
+	}
 }

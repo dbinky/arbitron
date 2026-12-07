@@ -99,15 +99,17 @@ type Deps struct {
 	Config       *config.Config
 	// SystemSettings persists catalog and model-announcement settings separately from run notifications.
 	SystemSettings *settings.Service
+	// SystemAdmin is shared with REST for admin-gated queue and Teams writes.
+	// When absent, the write tools report UNAVAILABLE.
+	SystemAdmin *settings.SystemAdmin
 	// IdentityPolicy is the admin-editable D2 model identity policy behind the
 	// model_identity_policy_* tools. Optional: nil makes those tools report unavailable.
 	IdentityPolicy *modelidentity.PolicyService
 	// ModelCatalog powers the admin-only model_catalog_list / model_catalog_refresh
 	// tools. Optional: nil makes those tools report unavailable.
 	ModelCatalog ModelCatalogAdmin
-	// QueueCaps and SystemAdmin share runtime mutations with REST and admission.
-	QueueCaps   *config.QueueCapsStore
-	SystemAdmin *settings.SystemAdmin
+	// QueueCaps shares runtime mutations with REST and admission.
+	QueueCaps *config.QueueCapsStore
 	// Settings is the synchronized owner of runtime-mutable Teams settings,
 	// shared with the HTTP adapter and the Teams notifier so all three route
 	// reads/writes through one mutex. Required for the system_config and

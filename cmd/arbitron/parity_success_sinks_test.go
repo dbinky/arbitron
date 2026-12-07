@@ -162,7 +162,7 @@ func paritySuccessSink(t *testing.T, tool string, in caseInput, w *parityWorld) 
 	case "system_settings_update":
 		return func(w *parityWorld) []string {
 			v, err := w.ds.SystemSettings.ReadInternal(w.admin)
-			return problem(err == nil && v.CatalogURL == s("catalog_url") && v.TeamsWebhookURL == s("teams_webhook_url"), "settings raw values not persisted")
+			return problem(err == nil && v.CatalogURL == s("catalogUrl") && v.TeamsWebhookURL == s("teamsWebhookUrl"), "settings raw values not persisted")
 		}
 	case "system_update_queue_config":
 		return func(w *parityWorld) []string {
