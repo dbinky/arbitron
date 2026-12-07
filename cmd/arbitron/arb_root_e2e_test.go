@@ -63,6 +63,7 @@ func bootArbRootStack(t *testing.T) (*domainStack, *httptest.Server, func() []st
 	t.Helper()
 	t.Setenv("ARBITRON_MASTER_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5d}, 32)))
 	root := t.TempDir()
+	t.Setenv("ARBITRON_LAYOUT_BROWSERPATH", filepath.Join(root, "no-such-chromium"))
 	workspaceDir := filepath.Join(root, "workspaces")
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
 	configPath := filepath.Join(root, "config.yaml")
