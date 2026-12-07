@@ -163,6 +163,19 @@
       "finished_at": "2026-12-07T18:47:12Z",
       "instance_id": "2c2f206c-f9f9-42dd-80bc-017ad700f66b",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 Task 10 Step 3a is blocked: browser isolation needs edits to the parent fixture, which is outside the authorized scope. The pass reports that all 11 later tasks depend on the split point that this step was meant to create; 12 tasks remaining.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "ac4b8323d3fda572f9a4d41a52d6e7710fe147fa",
+      "finished_at": "2026-12-07T19:14:51Z",
+      "instance_id": "9e1970c3-84d0-4c12-9f59-c8cdaa507ce4",
+      "workflow": "implement"
     }
   ]
 }
