@@ -1642,11 +1642,12 @@ adm_rec() {
   [ "$status" -eq 1 ]
 }
 
-@test "approve carries merge_history into the next generation" {
+@test "approve carries merge_history and open discovery into the next generation" {
   check
   approve
   jq '.generation = 2 | .approval = null | .slices.S01.status = "merged" | .slices.S01.attempt = 1
-      | .merge_history = [{id: "m-00000000-0000-4000-8000-000000000001", generation: 1, target: "S02", outcome: "not_merged"}]' \
+      | .merge_history = [{id: "m-00000000-0000-4000-8000-000000000001", generation: 1, target: "S02", outcome: "not_merged"}]
+      | .discovery = [{branch: "arb/ep-s02-a1", child: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", slice: "S02", generation: 1, since: "2026-01-01T00:00:00Z"}]' \
     "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   plan S02 '[S01]' 'adapter/runner/' Dispatcher 'More detail.'
   commit revised
@@ -1654,6 +1655,7 @@ adm_rec() {
   GENX=2 approve
   [ "$status" -eq 0 ]
   [ "$(jq -r '.merge_history | map("\(.generation) \(.target) \(.outcome)") | join(",")' "$ER/state.json")" = "1 S02 not_merged" ]
+  [ "$(jq -r '.discovery | map("\(.generation) \(.branch)") | join(",")' "$ER/state.json")" = "1 arb/ep-s02-a1" ]
 }
 
 # --- review round 2 (DR-007/0008 state model) ---------------------------------------
@@ -1719,6 +1721,65 @@ adm_rec() {
   [ "$status" -eq 0 ]
 }
 
+@test "the shared validator: merge intent transitions, a missing approval key, and work in flight with no approval fail route alike" {
+  H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  B="id: \"m-00000000-0000-4000-8000-0000000000f0\", at: \"2026-12-04T10:00:00Z\", text: \"x\", pr: 81, head: \"$H\""
+  for f in "del(.approval)" \
+           ".slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: false, answered: true}}" \
+           ".slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: true, merged: \"$H\"}}" \
+           ".slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: false, unsettled: \"unresolved\"}}" \
+           ".approval = null | .slices.S01 = {status: \"running\", attempt: 1, child: \"cccccccc-cccc-4ccc-8ccc-cccccccccccc\"}" \
+           ".approval = null | .slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: true}}" \
+           ".slices.S01 = {status: \"failed\", attempt: 1, open_prs: [\"81\"]}" \
+           ".discovery = [{branch: \"arb/x\", child: \"nope\", slice: \"S01\", generation: 1, since: \"2026-01-01T00:00:00Z\"}]"; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    cp "$ER/state.json" "$T/before"
+    route
+    [ "$status" -ne 0 ] || { echo "routed: $f" >&3; false; }
+    cmp "$T/before" "$ER/state.json"
+  done
+  # The legal shapes: an answered merge with its SHA, a fresh unsent intent,
+  # a drained unapproved generation, a recorded discovery.
+  for f in ".slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: true, answered: true, merged: \"$H\"}}" \
+           ".slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: false}}" \
+           ".approval = null | .slices.S01 = {status: \"failed\", attempt: 1, open_prs: [81]}" \
+           ".discovery = [{branch: \"arb/x\", child: \"cccccccc-cccc-4ccc-8ccc-cccccccccccc\", slice: \"S01\", generation: 1, since: \"2026-01-01T00:00:00Z\"}]"; do
+    rm -rf "$ER"; route_state 3 "$(good_approval 3)"
+    jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    route
+    [ "$status" -eq 0 ] || { echo "refused: $f: $stderr" >&3; false; }
+  done
+}
+
+@test "route: a replan request far larger than one argument is classified from its generation alone" {
+  route_state 3 "$(good_approval 3)"
+  mkdir -p "$ER/requests"
+  python3 -c 'import json; print(json.dumps({"action": "replan", "generation": 3, "note": "x" * 300000}))' > "$ER/requests/big.json"
+  route
+  [ "$status" -eq 0 ] || { echo "$stderr" >&3; false; }
+  [ "$(jq -c '[.generation, [.consumed[] | "\(.id):\(.result)"]]' "$ER/state.json")" = '[4,["big:applied"]]' ]
+  # A generation that is itself huge is invalid, never an argument.
+  route_state 3 "$(good_approval 3)"; rm -rf "$ER/requests"; mkdir -p "$ER/requests"
+  python3 -c 'print("{\"action\": \"replan\", \"generation\": \"" + "9" * 300000 + "\"}")' > "$ER/requests/big2.json"
+  route
+  [ "$status" -eq 0 ] || { echo "$stderr" >&3; false; }
+  [ "$(jq -c '[.generation, [.consumed[] | "\(.id):\(.result)"]]' "$ER/state.json")" = '[3,["big2:invalid"]]' ]
+}
+
+@test "route: a replan carries a slice's and an ambiguous fence's open PRs into their leftovers" {
+  route_state 3 "$(good_approval 3)"
+  jq -c '.slices.S01 = {status: "failed", attempt: 1, observed_pr: 81, open_prs: [82]}
+    | .fences = [{slice: "S01", generation: 3, attempt: 1, slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa",
+      spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, open: true, child: null, at: "2026-01-01T00:00:00Z",
+      children: ["cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"], prs: [], open_prs: [84]}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  replan w1 '{"action": "replan", "generation": 3}'
+  route
+  [ "$status" -eq 0 ] || { echo "$stderr" >&3; false; }
+  [ "$(jq -c '[.leftovers[] | [.status, .open_prs]]' "$ER/state.json")" = '[["failed",[82]],["fenced",[84]]]' ]
+}
+
 @test "approve: a generated approval the shared validator would refuse is never committed" {
   check
   rec="$(ls "$ER"/checks/*/*.json | head -1)"
@@ -1739,7 +1800,7 @@ adm_rec() {
   real="$(command -v jq)"; mkdir -p "$T/wrap"
   {
     printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$real"
-    printf 'case "$*" in *"-r --argjson q"*) printf %%s %s > "%s" ;; esac\n' "'{\"action\": \"replan\", \"generation\": 3}'" "$ER/requests/old.json"
+    printf 'case "$*" in *"-r --argjson g"*) printf %%s %s > "%s" ;; esac\n' "'{\"action\": \"replan\", \"generation\": 3}'" "$ER/requests/old.json"
     printf 'exit $rc\n'
   } > "$T/wrap/jq"
   chmod +x "$T/wrap/jq"

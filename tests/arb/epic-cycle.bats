@@ -383,6 +383,31 @@ plans_merged() {
   [ "$(sj '.plans | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged true" ]
 }
 
+@test "a plans landing is committed at once: a read error later in the cycle never rolls it back" {
+  plans_pr merged "$PMERGE"; anc "$PMERGE"
+  ghrm GET "repos/o/r/git/trees/a300000000000000000000000000000000000000"
+  ghe GET "repos/o/r/git/trees/a300000000000000000000000000000000000000" "gh: Bad Gateway (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.plans | [.status, .merge_commit, .owner_merge] | map(tostring) | join(" ")')" = "merged $PMERGE true" ] || { sj .plans >&3; false; }
+}
+
+@test "an owner merge adopted through the merge pass is committed at once: a later slice's read error never rolls it back" {
+  MERGES=owner
+  approved
+  green 81 "$HEADF" arb/ep-s01-a1
+  cyc
+  jq '.slices.S02 += (.slices.S01 | {status, attempt, head, pr: 82, authorised_at, outcome, blocker, owner_merge, child: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        launch: (.launch | .slug = "ep-s02-a1" | .token = "arb:00000000-0000-4000-8000-0000000000ab"
+                | if has("inputs") then .inputs.slug = .slug | .inputs.arb_launch = .token else . end)} | with_entries(select(.value != null)))' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  jq '.number = 82 | .head.ref = "arb/ep-s02-a1" | .merge_commit_sha = null' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/gh/GET_repos_o_r_pulls_82.json"
+  cyc
+  [ "$(j .reason)" = unreachable ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01 | [.status, .merge_commit, .owner_merge] | map(tostring) | join(" ")')" = "merged $SMERGE true" ] || { sj .slices.S01 >&3; false; }
+}
+
 # --- starts ---------------------------------------------------------------------------
 
 @test "a ready slice starts: two reservations, a launch intent, and the start inputs" {
@@ -839,6 +864,25 @@ S
   # A sent merge whose answer was lost: who merged cannot be told (null).
   [ "$(sj '.slices.S01 | [.status, .owner_merge] | map(tostring) | join(" ")')" = "merged null" ]
   ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a verified landing is committed at once: a later read error in the same cycle rolls back everything else, never the landing" {
+  approved
+  cyc
+  jq --arg h "$HEADF" '.slices.S01.merging = {id: "m-00000000-0000-4000-8000-0000000000f0", text: "x", at: "2026-12-04T10:00:00Z", head: $h, pr: 81, sent: true}
+    | .slices.S02 += (.slices.S01 | {status, attempt, head, authorised_at, outcome, pr: 82, child: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        launch: (.launch | .slug = "ep-s02-a1" | .token = "arb:00000000-0000-4000-8000-0000000000ab"
+                | if has("inputs") then .inputs.slug = .slug | .inputs.arb_launch = .token else . end),
+        merging: (.merging | .pr = 82 | .id = "m-00000000-0000-4000-8000-0000000000f1")} | with_entries(select(.value != null)))' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  # S02's PR shows merged with no merge commit: inconclusive, a read error.
+  jq '.number = 82 | .head.ref = "arb/ep-s02-a1" | .merge_commit_sha = null' "$T/gh/GET_repos_o_r_pulls_81.json" > "$T/gh/GET_repos_o_r_pulls_82.json"
+  cyc
+  [ "$(j .reason)" = unreachable ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01 | [.status, .merge_commit, (.merging | tostring)] | join(" ")')" = "merged $SMERGE null" ] || { sj .slices.S01 >&3; false; }
+  [ "$(sj '.slices.S02 | [.status, .merging.sent] | map(tostring) | join(" ")')" = "approved true" ]
+  [ "$(sj .unreachable)" = 1 ]
 }
 
 @test "a merge of another head is foreign_merge" {
@@ -2414,8 +2458,33 @@ stranded_setup() {
   [ "$(grep -c '^_system_hold$' "$T/srv.log")" = 1 ]
   h="$(grep -n '^_system_hold$' "$T/srv.log" | cut -d: -f1)"
   for id in "$C" "$E"; do
-    r="$(grep -n "^_instances_$id\$" "$T/srv.log" | tail -1 | cut -d: -f1)"
+    r="$(grep -n "^_instances_$id\$" "$T/srv.log" | head -1 | cut -d: -f1)"
     [ -n "$r" ] && [ "$r" -lt "$h" ] || { echo "$id row $r, hold $h" >&3; false; }
+  done
+}
+
+@test "L1: a run whose row changes, or that leaves running, after the walker report is never reported stranded" {
+  # As the report is read, the slice enters its review wait (its walker
+  # left), or its row moves on: either way the two reads are not one interval.
+  for st in waiting running; do
+    stranded_setup; echo '{"walkers": []}' > "$T/srv/_system_hold.json"
+    if [ "$st" = waiting ]; then
+      jq -nc --arg i "$C" '{id:$i, workflowName:"ARB-slice", state:"waiting", updatedAt:"2026-12-04T10:00:00Z"}' > "$T/after.json"
+    else
+      jq -nc --arg i "$C" '{id:$i, workflowName:"ARB-slice", state:"running", updatedAt:"2026-12-04T10:05:00Z"}' > "$T/after.json"
+    fi
+    cp "$T/srv/_system_hold.json" "$T/hold.keep"
+    rm -f "$T/srv/_system_hold.json"
+    cat > "$T/stubs/curl.wrap" <<S
+#!/bin/sh
+for a in "\$@"; do case "\$a" in *system/hold*) cp "$T/hold.keep" "$T/srv/_system_hold.json"; cp "$T/after.json" "$T/srv/_instances_$C.json" ;; esac; done
+exec "$T/stubs/curl.real" "\$@"
+S
+    [ -e "$T/stubs/curl.real" ] || mv "$T/stubs/curl" "$T/stubs/curl.real"
+    cp "$T/stubs/curl.wrap" "$T/stubs/curl"; chmod +x "$T/stubs/curl"
+    cyc
+    [ "$(j '[.ask[]? | select(.kind == "stranded")] | length')" = 0 ] || { echo "$st: $output" >&3; false; }
+    mv "$T/stubs/curl.real" "$T/stubs/curl"
   done
 }
 
@@ -3121,7 +3190,7 @@ unresolved_slice() {
   [ "$(j .reason)" != unreachable ]
 }
 
-@test "R3: a late child that ends with no PR in its output: its branch's PR is found on GitHub; a list read error keeps discovery open" {
+@test "R3: a late child that ends with no PR in its output: discovery for its branch stays open across read errors until GitHub shows its PR" {
   plans_merged
   jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
        reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
@@ -3134,23 +3203,54 @@ unresolved_slice() {
   ghrm GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100"
   ghe GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "gh: Bad Gateway (HTTP 502)"
   cyc
-  [ "$(sj '.fences[0] | "\(.pr) \(.pr_final // false)"')" = "null false" ] || { echo "$output" >&3; false; }
+  [ "$status" -eq 0 ] && [ "$(j .reason)" != unreachable ] || { echo "$output $stderr" >&3; false; }
+  # The engine is done with the child; GitHub is not.
+  [ "$(sj '.fences[0] | "\(.pr) \(.pr_final // false)"')" = "null true" ] || { echo "$output" >&3; false; }
+  [ "$(sj '[.discovery[] | "\(.branch) \(.child)"] | join(",")')" = "arb/ep-s01-a1 $C" ]
   rm -f "$T/gh/GET_repos_o_r_pulls_head_o_arb_ep-s01-a1_state_all_per_page_100.err"
-  # Not found, or not a list: no evidence either way, discovery stays open.
-  for ans in 404 '{}'; do
+  # Not found, not a list, or a list with no state: no evidence, discovery stays open.
+  for ans in 404 '{}' '[{"number": 84, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'; do
     ghrm GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100"
     [ "$ans" = 404 ] || ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "$ans"
     cyc
     [ "$status" -eq 0 ] && [ "$(j .reason)" != unreachable ] || { echo "[$ans] $output $stderr" >&3; false; }
-    [ "$(sj '.fences[0] | "\(.pr) \(.pr_final // false)"')" = "null false" ] || { echo "[$ans] $output" >&3; false; }
+    [ "$(sj '[.fences[0].pr, (.discovery | length)] | map(tostring) | join(" ")')" = "null 1" ] || { echo "[$ans] $output" >&3; false; }
   done
   ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" \
-    '[{"number": 7, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "fork/r"}}}, {"number": 84, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+    '[{"number": 7, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "fork/r"}}}, {"number": 84, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
   cyc
-  [ "$(sj '.fences[0] | "\(.pr) \(.pr_final // false)"')" = "84 true" ] || { echo "$output" >&3; false; }
+  [ "$(sj '[.fences[0].pr, .fences[0].open_prs, (.discovery | length)] | map(tojson) | join(" ")')" = '84 [84] 0' ] || { echo "$output" >&3; false; }
 }
 
-@test "a terminal slice child whose branch shows two PRs from this repository records neither" {
+@test "discovery: a clean empty answer keeps it open for 30 minutes (a cancelled child's create may still land), then it closes" {
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .pr = null | .observed_pr = null
+      | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst "$C" ARB-slice cancelled
+  vars "$C" '{"slug": "ep-s01-a1"}'
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[]'
+  cyc
+  [ "$(sj '[.slices.S01.status, (.discovery | length)] | map(tostring) | join(" ")')" = "failed 1" ] || { echo "$output" >&3; false; }
+  cyc
+  [ "$(sj '.discovery | length')" = 1 ]
+  # The create lands after the cancel: still recorded.
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 83, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  cyc
+  [ "$(sj '[.slices.S01.observed_pr, .slices.S01.open_prs, (.discovery | length)] | map(tojson) | join(" ")')" = '83 [83] 0' ] || { echo "$output" >&3; false; }
+  # A discovery opened more than 30 minutes ago that still finds nothing closes.
+  jq --arg c "$C" '.discovery = [{branch: "arb/ep-s01-a1", child: $c, slice: "S01", generation: 1, since: "2020-01-01T00:00:00Z"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[]'
+  cyc
+  [ "$(sj '.discovery | length')" = 0 ] || { echo "$output" >&3; false; }
+  # ...but never on a read error.
+  jq --arg c "$C" '.discovery = [{branch: "arb/ep-s01-a1", child: $c, slice: "S01", generation: 1, since: "2020-01-01T00:00:00Z"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghrm GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100"; ghe GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "gh: Bad Gateway (HTTP 502)"
+  cyc
+  [ "$(sj '.discovery | length')" = 1 ] || { echo "$output" >&3; false; }
+}
+
+@test "a terminal slice child whose branch shows two PRs from this repository is credited with neither; the open one is reported" {
   plans_merged
   jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .pr = null | .observed_pr = null
       | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
@@ -3158,12 +3258,13 @@ unresolved_slice() {
   inst "$C" ARB-slice failed
   vars "$C" '{"slug": "ep-s01-a1", "outcome": "failed"}'
   ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" \
-    '[{"number": 83, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}, {"number": 85, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+    '[{"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}, {"number": 85, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
   cyc
-  [ "$(sj '.slices.S01 | [.status, .observed_pr] | map(tostring) | join(" ")')" = "failed null" ] || { echo "$output" >&3; false; }
+  [ "$(sj '.slices.S01 | [.status, .observed_pr, .open_prs] | map(tojson) | join(" ")')" = '"failed" null [85]' ] || { echo "$output" >&3; false; }
+  [ "$(sj '.discovery | length')" = 0 ]
 }
 
-@test "a terminal slice child with no PR in its output: its branch's PR is recorded; a list read error ends the cycle unsettled" {
+@test "a terminal slice child with no PR in its output settles at once; a list read error leaves discovery open and the PR is recorded when seen" {
   plans_merged
   jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .pr = null | .observed_pr = null
       | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
@@ -3173,19 +3274,25 @@ unresolved_slice() {
   ghrm GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100"
   ghe GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "gh: Bad Gateway (HTTP 502)"
   cyc
-  [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "$output" >&3; false; }
-  [ "$(sj '.slices.S01 | [.status, .observed_pr] | map(tostring) | join(" ")')" = "running null" ]
+  [ "$(j .reason)" != unreachable ] || { echo "$output" >&3; false; }
+  [ "$(sj '[.slices.S01.status, .slices.S01.observed_pr, (.discovery | length)] | map(tostring) | join(" ")')" = "failed null 1" ]
   rm -f "$T/gh/GET_repos_o_r_pulls_head_o_arb_ep-s01-a1_state_all_per_page_100.err"
-  for ans in 404 '{}'; do
-    ghrm GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100"
-    [ "$ans" = 404 ] || ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "$ans"
-    cyc
-    [ "$(j '[.action, .reason] | join(" ")')" = "wait unreachable" ] || { echo "[$ans] $output" >&3; false; }
-    [ "$(sj .slices.S01.status)" = running ]
-  done
-  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 83, "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
   cyc
-  [ "$(sj '.slices.S01 | [.status, .observed_pr] | map(tostring) | join(" ")')" = "failed 83" ] || { echo "$output" >&3; false; }
+  [ "$(sj '.slices.S01 | [.status, .observed_pr, .open_prs] | map(tojson) | join(" ")')" = '"failed" 83 []' ] || { echo "$output" >&3; false; }
+  [ "$(sj '.discovery | length')" = 0 ]
+}
+
+@test "an open ambiguous fence has its branch's open PRs recorded, no child credited" {
+  plans_merged
+  jq --arg t "$TOK1" --arg sp "$SELF" --arg c "$C" '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: true, at: "2026-01-01T00:00:00Z", blocker: "ambiguous_child", holds_possible: true, open: true, child: null,
+       children: [$c, "dddddddd-dddd-4ddd-8ddd-dddddddddddd"]}]
+     | .slices.S01 |= (.status = "blocked" | .blocker = "ambiguous_child")' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 84, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  cyc
+  [ "$(sj '.fences[0] | [.open_prs, .pr, .child] | map(tojson) | join(" ")')" = '[84] null null' ] || { echo "$output $stderr" >&3; false; }
 }
 
 @test "a late child of an own-generation fence whose slice has since launched again goes to leftovers" {
@@ -3906,7 +4013,7 @@ S
   [ "$(j .reason)" = plans_merge_unresolved ]
   [ "$(sj .plans.merging.nonopen)" = 6 ]
   sent_plans
-  jq '.plans.merging.waits = 999999 | .plans.merging.merged = "9999999999999999999999999999999999999999"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  jq '.plans.merging.waits = 999999 | .plans.merging.answered = true | .plans.merging.merged = "9999999999999999999999999999999999999999"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
   cyc
   [ "$status" -eq 0 ]
   [ "$(j .reason)" = plans_merge_unconfirmed ]

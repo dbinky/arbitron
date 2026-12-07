@@ -269,6 +269,26 @@ save() {
   cp "$TMP/st.json" "$TMP/st0.new" && mv -f "$TMP/st0.new" "$TMP/st0.json" || fail "cannot keep the committed state"
 }
 
+# commit_settled <slice id | plans>: a landing GitHub's record settled
+# (merged, or foreign) is committed on its own at once: the committed state
+# with only that record (and merge_history, where settlements are archived)
+# taken from the working state. A later read error in the same cycle rolls
+# back everything else, never a verified landing. Like `save record`, it
+# records what already happened, so it goes ahead under maintenance.
+commit_settled() {
+  if [ "$1" = plans ]; then _cs='.plans = $w[0].plans'; else _cs='.slices[$s] = $w[0].slices[$s]'; fi
+  jq --arg s "$1" --slurpfile w "$TMP/st.json" "$_cs | if \$w[0] | has(\"merge_history\") then .merge_history = \$w[0].merge_history else . end" "$TMP/st0.json" > "$TMP/st.c" ||
+    fail "cannot build the settlement"
+  cmp -s "$TMP/st.c" "$TMP/st0.json" && return 0
+  arb_epic_state_ok "$TMP/st.c" || fail "the cycle would write an invalid state ($ARB_ERR); nothing replaced"
+  STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
+  cp "$TMP/st.c" "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
+  mv -f "$STAGE" "$STATE" || fail "cannot write state.json"
+  STAGE=""
+  sync "$ER" || fail "state.json was replaced but is not known durable"
+  mv -f "$TMP/st.c" "$TMP/st0.json" || fail "cannot keep the committed state"
+}
+
 # unreachable <what>: a transient read error. What this cycle has not
 # committed is dropped; the count rises.
 unreachable() {
@@ -289,27 +309,35 @@ unreachable() {
 # eng <path> <out>: an engine read; 0 ok, 4 not found, else unreachable.
 # (Every status is captured with `|| _rc=$?`: the caller runs under set -e.)
 eng() { _rc=0; arb_api_get "$1" "$2" || _rc=$?; [ "$_rc" -eq 0 ] || [ "$_rc" -eq 4 ] || unreachable "engine $1"; return "$_rc"; }
-# stranded_ask <slice> <run>: with a replan pending, a run the engine shows
-# running is a candidate for the owner's exit (L1: its terminal write failed,
-# say, and no walker drives it). Candidates are collected while the rows are
-# read; strand_report then reads the walker report once, after every row.
+# stranded_ask <slice> <run> <row json>: with a replan pending, a run the
+# engine shows running is a candidate for the owner's exit (L1: its terminal
+# write failed, say, and no walker drives it). Candidates are collected, with
+# their row's updatedAt, while the rows are read; strand_report then reads
+# the walker report once, after every row.
 : > "$TMP/strand"
 stranded_ask() {
   [ -n "$REPLAN" ] || return 0
-  printf '%s %s\n' "$1" "$2" >> "$TMP/strand" || fail "cannot hold the stranded candidates"
+  _su="$(jq -r '.updatedAt | if type == "string" and test("\\A[0-9T:.Z+-]{1,40}\\z") then . else "" end' "$3" 2>/dev/null)" || _su=""
+  [ -n "$_su" ] || return 0
+  printf '%s %s %s\n' "$1" "$2" "$_su" >> "$TMP/strand" || fail "cannot hold the stranded candidates"
 }
 # strand_report: one GET /system/hold, taken after the candidates' rows were
 # read, so a run that started meanwhile is listed. A candidate goes in ask
-# only when that report is well formed and the query answers, cleanly, that
-# it is not listed; no report, a malformed one, or a failed query adds
-# nothing (it proves nothing, and is no read error).
+# only when that report is well formed, the query answers, cleanly, that it
+# is not listed, and its row read again after the report is still running
+# and unchanged (the same updatedAt): the absence and the running state then
+# belong to one interval, not to a run that moved to its review wait, or
+# back, in between. No report, a malformed one, a failed query or a failed
+# reread adds nothing (it proves nothing, and is no read error).
 strand_report() {
   [ -n "$REPLAN" ] && [ -s "$TMP/strand" ] || return 0
   arb_api_get /system/hold "$TMP/hold.json" 2>/dev/null || return 0
   jq -e '(.walkers | type) == "array" and all(.walkers[]; (.instance_id | type) == "string")' "$TMP/hold.json" >/dev/null 2>&1 || return 0
-  while read -r _ss _sr; do
+  while read -r _ss _sr _su; do
     _wr=0; jq -e --arg r "$_sr" 'any(.walkers[]; .instance_id == $r)' "$TMP/hold.json" >/dev/null 2>&1 || _wr=$?
     [ "$_wr" -eq 1 ] || continue
+    arb_api_get "/instances/$_sr" "$TMP/sra.json" 2>/dev/null || continue
+    jq -e --arg i "$_sr" --arg u "$_su" '.id == $i and .state == "running" and .updatedAt == $u' "$TMP/sra.json" >/dev/null 2>&1 || continue
     ask_add "$(jq -nc --arg s "$_ss" --arg r "$_sr" '{slice: $s, kind: "stranded", run: $r,
       step: "no walker drives this running run; cancel it, and the cycle reconciles its terminal state"}')"
   done < "$TMP/strand"
@@ -430,6 +458,7 @@ plans_landed() {
              elif .plans.merging.head == $h and .plans.merging.sent == true then "null" else "true" end' "$TMP/st.json")"
   st --arg m "$_mc" --argjson o "$_own" \
     '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = $o'
+  commit_settled plans
 }
 # seen_landing <kind> <slice or ""> <pr json> <head> <head ref>: a merge
 # path read (the preflight, the read after a refused send) shows the PR
@@ -592,18 +621,60 @@ kid_match() {
     fi
   done
 }
-# branch_pr <branch>: a terminal child's PR when its finalize output never
-# reached the engine (it may have opened one and then failed): GitHub's PRs
-# for that attempt branch, from this repository. BPR is the one PR's number,
-# or null when there is none (or more than one: reported by the fences). 1 on
-# a read error: the caller keeps discovery open.
-branch_pr() {
-  BPR=null
-  ghr "$TMP/bpl.json" "repos/$REPO/pulls?head=${REPO%%/*}:$1&state=all&per_page=100" || return 1
-  jq -e 'type == "array" and length < 100' "$TMP/bpl.json" >/dev/null 2>&1 || return 1
-  BPR="$(jq -c --arg b "$1" --arg r "$REPO" '[.[] | select(.head.ref == $b and .head.repo.full_name == $r) | .number]
-        | if length == 1 and (.[0] | type == "number" and . == floor and . >= 1 and . < 1000000000) then .[0] else null end' "$TMP/bpl.json" 2>/dev/null)" || return 1
-  [ -n "$BPR" ] || return 1
+# branch_list <branch>: GitHub's PRs for an attempt branch, this
+# repository's head only. BPR: the number when there is exactly one (any
+# state), else null (a child is never credited with one of several); BOPEN:
+# the open ones (a JSON array), reported apart from any attribution. 1 on any
+# read error, never a cycle error: the caller keeps discovery open.
+branch_list() {
+  BPR=null; BOPEN='[]'
+  (cd "$TMP" && gh api "repos/$REPO/pulls?head=${REPO%%/*}:$1&state=all&per_page=100") > "$TMP/bpl.json" 2>/dev/null || return 1
+  arb_strict_json "$TMP/bpl.json" || return 1
+  _bl="$(jq -c --arg b "$1" --arg r "$REPO" '
+    if type == "array" and length < 100 and all(.[]; type == "object") then
+      [.[] | select(.head.ref == $b and .head.repo.full_name == $r)]
+      | if all(.[]; (.number | type == "number" and . == floor and . >= 1 and . < 1000000000) and (.state | type) == "string")
+        then {one: (if length == 1 then .[0].number else null end), open: ([.[] | select(.state == "open") | .number] | sort)}
+        else null end
+    else null end' "$TMP/bpl.json" 2>/dev/null)" || return 1
+  [ -n "$_bl" ] && [ "$_bl" != null ] || return 1
+  BPR="$(printf '%s' "$_bl" | jq -c .one)" && BOPEN="$(printf '%s' "$_bl" | jq -c .open)" || return 1
+}
+# disc_add <branch> <child> <slice> <generation>: a terminal child with no
+# PR in its output may still have one (its finalize failed after creating
+# it, or was cancelled while the create was in flight): discovery for its
+# attempt branch opens, once per child. Replans and retries never drop it.
+disc_add() {
+  st --arg b "$1" --arg c "$2" --arg s "$3" --argjson g "$4" --arg n "$NOW" '
+    if any((.discovery // [])[]; .child == $c) then .
+    else .discovery = ((.discovery // []) + [{branch: $b, child: $c, slice: $s, generation: $g, since: $n}]) end'
+}
+# disc_pass: each open discovery reads its branch. What it finds goes to
+# every record of that child (the slice, its fence, its leftovers): the one
+# PR (where none is recorded yet) and the open ones. It closes once anything
+# is found, or 30 minutes after it opened with nothing found on a clean
+# read; a read error leaves it as it is. Open ambiguous fences (several
+# matching children) have their branch's open PRs brought up to date, with
+# no child credited.
+disc_pass() {
+  for _k in $(jq -r '(.discovery // []) | keys | reverse | .[]' "$TMP/st.json"); do
+    _b="$(jq -r --argjson k "$_k" '.discovery[$k].branch' "$TMP/st.json")"
+    branch_list "$_b" || continue
+    st --argjson k "$_k" --argjson p "$BPR" --argjson o "$BOPEN" --argjson ns "$NOWS" '
+      .discovery[$k] as $e
+      | def upd: if .child == $e.child then (if $p != null and (.pr // null) == null then .pr = $p else . end) | .open_prs = $o else . end;
+      (if $p != null or ($o | length) > 0 then
+         .slices |= map_values(if .child == $e.child then (if $p != null and (.observed_pr // null) == null then .observed_pr = $p else . end)
+                                                           | .open_prs = $o else . end)
+         | .fences = ((.fences // []) | map(upd))
+         | .leftovers = ((.leftovers // []) | map(upd))
+       else . end)
+      | if $p != null or ($o | length) > 0 or ($ns - ($e.since | fromdateiso8601)) >= 1800 then .discovery |= del(.[$k]) else . end'
+  done
+  for _k in $(jq -r '(.fences // []) | to_entries[] | select(.value.open == true and ((.value.children // []) | length) > 1) | .key' "$TMP/st.json"); do
+    branch_list "arb/$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" || continue
+    st --argjson k "$_k" --argjson o "$BOPEN" '.fences[$k].open_prs = $o'
+  done
 }
 # fence_launch <slice> <blocker>: the launch leaves `launching` without a
 # known child (the design, "fence"): its record goes into state.fences, open,
@@ -670,10 +741,11 @@ for _k in $(jq -r '(.fences // []) | to_entries[]
   eng "/instances/$_c/variables" "$TMP/lcv.json" || continue
   _lpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/lcv.json" 2>/dev/null)" || _lpr=null
   [ -n "$_lpr" ] || _lpr=null
-  # Terminal with no PR in its output: GitHub's PRs for its branch decide;
-  # a read error keeps discovery open (no pr_final).
+  # Terminal with no PR in its output: the engine is read no more, and
+  # GitHub's PRs for its branch are looked for (disc_pass).
   if [ "$_fin" = true ] && [ "$_lpr" = null ]; then
-    if branch_pr "arb/$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")"; then _lpr="$BPR"; else _fin=false; fi
+    disc_add "arb/$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" "$_c" \
+      "$(jq -r --argjson k "$_k" '.fences[$k].slice' "$TMP/st.json")" "$(jq -r --argjson k "$_k" '.fences[$k].generation' "$TMP/st.json")"
   fi
   st --argjson k "$_k" --argjson pr "$_lpr" --argjson fin "$_fin" '
     .fences[$k] as $f
@@ -904,11 +976,10 @@ for _s in $IDS; do
     _fpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/cv.json" 2>/dev/null)" || _fpr=null
     [ -n "$_fpr" ] || _fpr=null
     # A terminal child with no PR in its output may still have opened one:
-    # GitHub's PRs for its branch decide, and a read error ends the cycle
-    # before the slice settles (discovery is never closed on no evidence).
+    # GitHub's PRs for its branch are looked for (disc_pass), whatever the
+    # slice settles to.
     if [ "$_fpr" = null ] && jq -e '.state | IN("completed", "failed", "cancelled")' "$TMP/ci.json" >/dev/null 2>&1; then
-      branch_pr "arb/$(sf "$_s" '.launch.slug // ""')" || unreachable "the PRs of slice $_s's branch"
-      _fpr="$BPR"
+      disc_add "arb/$(sf "$_s" '.launch.slug // ""')" "$_c" "$_s" "$GEN"
     fi
     [ "$_fpr" = null ] || st --arg s "$_s" --argjson p "$_fpr" '.slices[$s].observed_pr = $p'
     # The engine's state first: an active child is left alone whatever its
@@ -924,12 +995,12 @@ for _s in $IDS; do
           # Each child's own row, as every other state the cycle reads.
           eng "/instances/$_p" "$TMP/rki.json" || continue
           if jq -e --arg i "$_p" '.id == $i and .state == "running"' "$TMP/rki.json" >/dev/null 2>&1; then
-            stranded_ask "$_s" "$_p"; continue
+            stranded_ask "$_s" "$_p" "$TMP/rki.json"; continue
           fi
           jq -e --arg i "$_p" '.id == $i and .state == "paused"' "$TMP/rki.json" >/dev/null 2>&1 || continue
           ask_add "$(jq -nc --arg s "$_s" --arg r "$_p" '{slice: $s, kind: "paused", run: $r, step: "resume or cancel that run"}')"
         done ;;
-      running) stranded_ask "$_s" "$_c" ;;
+      running) stranded_ask "$_s" "$_c" "$TMP/ci.json" ;;
       queued) ;;
       cancelled) set_slice "$_s" failed cancelled "| .outcome = \"cancelled\"" ;;
       *)
@@ -950,6 +1021,7 @@ for _s in $IDS; do
     esac
   fi
 done
+disc_pass
 strand_report
 
 # --- the merge rule ------------------------------------------------------------------
@@ -1230,6 +1302,7 @@ for _s in $IDS; do
     else
       foreign_slice "$_s" "$_mc"
     fi
+    commit_settled "$_s"
     continue
   fi
   _ob=closed; [ "$_rc" -ne 0 ] || ! pr_open "$TMP/spr.json" || _ob=open
@@ -1259,6 +1332,7 @@ landed() {
   else
     foreign_slice "$1" "$_mc"
   fi
+  commit_settled "$1"
 }
 
 

@@ -586,6 +586,8 @@ def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
 def str: type == "string";
 def prs: type == "array" and all(.[]; type == "object" and (.child | uuid) and (.pr | prn));
+def prl: type == "array" and all(.[]; prn);
+def disc: type == "object" and (.branch | str) and (.child | uuid) and (.slice | str) and (.generation | int) and (.since | ts);
 def statuses: ["pending", "contract", "launching", "running", "approved", "merged", "halted", "failed",
                "blocked", "ci_failed", "needs_sync"];
 def mid: type == "string" and test("\\Am-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
@@ -593,7 +595,12 @@ def intent: . == null or (type == "object" and (.id | mid) and (.at | ts) and (.
   and (.sent | type == "boolean") and (.text | str)
   and ((.waits // 0) | int) and ((.nonopen // 0) | int) and (.merged == null or (.merged | str))
   and opt("unsettled"; . == null or IN("unresolved", "unconfirmed"))
-  and opt("answered"; . == null or type == "boolean"));
+  and opt("answered"; . == null or type == "boolean")
+  # Transitions, not only types: an answer needs a send, a recorded merge
+  # SHA an affirmative answer, and a settlement streak a send.
+  and (.answered != true or .sent == true)
+  and (.merged == null or (.answered == true and .sent == true))
+  and ((.unsettled // null) == null or .sent == true));
 def launch: . == null or (. as $p | type == "object" and (.slug | str) and (.token | tok) and (.spawner | uuid)
   and (.reserved | type == "boolean") and (.at | ts)
   and (.prev_attempt | int) and (.prev_hw | int)
@@ -602,18 +609,19 @@ def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
   and opt("attempt_prefix"; str)
   and opt("merging"; intent) and opt("launch"; launch)
   and opt("pr"; . == null or prn) and opt("observed_pr"; . == null or prn) and opt("child"; . == null or uuid)
+  and opt("open_prs"; prl)
   and (.status != "launching" or ((.launch | type) == "object"))
   and (.status != "running" or (.child | uuid));
 def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
   and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
   and (.child == null or (.child | uuid)) and (.at | ts) and opt("pr"; . == null or prn)
-  and opt("pr_final"; type == "boolean")
+  and opt("pr_final"; type == "boolean") and opt("open_prs"; prl)
   and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
 def leftover: type == "object" and (.generation | int) and (.slice | str) and opt("pr"; . == null or prn)
-  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs);
+  and opt("children"; type == "array" and all(.[]; uuid)) and opt("prs"; prs) and opt("open_prs"; prl);
 if type != "object" then "not an object"
 elif (.generation | int and . >= 1) | not then "generation"
-elif (.approval == null or .approval == "plans/g\(.generation).json") | not then "approval"
+elif (has("approval") and (.approval == null or .approval == "plans/g\(.generation).json")) | not then "approval"
 elif (.slices | type) != "object" then "slices"
 elif (.slices | keys | any(ascii_downcase == "plans")) then "slices (a slice named plans)"
 elif (opt("plans"; type == "object" and opt("merging"; intent)
@@ -628,6 +636,11 @@ elif (.consumed | type) != "array" then "consumed"
 elif (opt("unreachable"; int)) | not then "unreachable"
 elif (opt("fences"; type == "array" and all(.[]; fence))) | not then "fences"
 elif (opt("leftovers"; type == "array" and all(.[]; leftover))) | not then "leftovers"
+elif (opt("discovery"; type == "array" and all(.[]; disc))) | not then "discovery"
+# A generation not yet approved has nothing in flight: no launch, run,
+# approved slice or sent merge (a replan is applied only once drained).
+elif .approval == null and (((.plans // {}).merging // {}).sent == true
+       or any(.slices[]; ((.merging // {}).sent == true) or (.status | IN("launching", "running", "approved")))) then "approval (work in flight)"
 else "ok" end'
 arb_epic_state_ok() {
   # One read of the bytes (the argument may be a pipe), parsed strictly

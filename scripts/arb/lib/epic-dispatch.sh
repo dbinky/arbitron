@@ -272,33 +272,37 @@ if [ "$MODE" = route ]; then
       # never pending for the cycle or publication (trust.sh arb_req_print).
       _q="$(arb_req_print "$_f")" || continue
       printf '%s' "$_q" | jq -e 'type == "object" and .action == "replan"' >/dev/null 2>&1 || continue
+      # Only the generation is used, reduced through stdin to a bounded value
+      # (an integer, or null for anything else): a request of any size never
+      # becomes an argument.
+      _qg="$(printf '%s' "$_q" | jq -c '.generation | if type == "number" and (tostring == (floor | tostring)) then . else null end')" ||
+        fail "cannot read request $_id"
       # Classified first, from this batch's value: a stale or invalid replan
       # is consumed at once, whatever the generation is doing. Only a valid
       # replan for the approved generation waits, unconsumed, while that
       # generation drains (trust.sh arb_epic_draining): a new approval keeps
       # only merged slices and would cut loose work in flight or a merge
       # intent. Never taken as clear when unreadable.
-      _cls="$(printf '%s' "$ST" | jq -r --argjson q "$_q" '
-        if ($q.generation | type) != "number"
-             or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
-          elif $q.generation == .generation and .approval != null then "current"
+      _cls="$(printf '%s' "$ST" | jq -r --argjson g "$_qg" '
+        if $g == null then "invalid"
+          elif $g == .generation and .approval != null then "current"
           else "stale" end')" || fail "cannot read request $_id"
       if [ "$_cls" = current ]; then
         _rc=0; printf '%s' "$ST" | arb_epic_draining /dev/stdin || _rc=$?
         [ "$_rc" -ne 2 ] || fail "state.json has a malformed merge intent"
         [ "$_rc" -ne 0 ] || continue
       fi
-      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --argjson q "$_q" '
-        (if ($q.generation | type) != "number"
-              or ($q.generation | tostring) != ($q.generation | floor | tostring) then "invalid"
-           elif $q.generation == .generation and .approval != null and .generation >= 999999 then "generation_exhausted"
-           elif $q.generation == .generation and .approval != null then "applied"
+      ST="$(printf '%s' "$ST" | jq -c --arg i "$_id" --argjson g "$_qg" '
+        (if $g == null then "invalid"
+           elif $g == .generation and .approval != null and .generation >= 999999 then "generation_exhausted"
+           elif $g == .generation and .approval != null then "applied"
            else "stale" end) as $r
         | (if $r == "applied" then
              .generation as $g
              | .leftovers = ((.leftovers // []) + [.slices | to_entries[]
                  | select(.value.status != "merged" and ((.value.pr // .value.observed_pr // null) != null or (.value.child // null) != null))
-                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // .value.observed_pr // null), child: (.value.child // null)}]
+                 | {generation: $g, slice: .key, status: .value.status, pr: (.value.pr // .value.observed_pr // null), child: (.value.child // null),
+                    open_prs: (.value.open_prs // [])}]
                  )
              # Fences of any generation with more than one matching child
              # (ambiguous), one leftover each (by its token), tagged with the
@@ -306,7 +310,7 @@ if [ "$MODE" = route ]; then
              # with the evidence of the fence (children, PRs) at every replan.
              | reduce ((.fences // [])[] | select(((.children // []) | length) > 1)) as $f (.;
                  {generation: $f.generation, slice: $f.slice, status: "fenced", pr: ($f.pr // null), child: null,
-                  children: $f.children, prs: ($f.prs // []), token: $f.token} as $e
+                  children: $f.children, prs: ($f.prs // []), open_prs: ($f.open_prs // []), token: $f.token} as $e
                  | ([.leftovers | to_entries[] | select(.value.status == "fenced" and .value.token == $f.token) | .key] | first) as $i
                  | if $i == null then .leftovers += [$e] else .leftovers[$i] = $e end)
              | .generation += 1 | .approval = null
@@ -599,6 +603,7 @@ jq --arg e "$EPIC" --argjson g "$GEN" --arg now "$NOW" --slurpfile a "$TMP/g.jso
      retired: ($merged | with_entries(select(.key as $k | $ids | index($k) | not))),
      consumed: $old.consumed,
      fences: ($old.fences // []), leftovers: ($old.leftovers // []), merge_history: ($old.merge_history // []),
+     discovery: ($old.discovery // []),
      identity: ($old.identity // {repo: $repo, epic_branch: $t})}' "$TMP/old.json" > "$TMP/state.json" || fail "cannot build state.json"
 arb_epic_state_ok "$TMP/state.json" || fail "the new state.json would not be valid: $ARB_ERR"
 maint
