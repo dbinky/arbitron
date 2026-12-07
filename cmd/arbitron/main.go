@@ -465,6 +465,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		QueueRepo:           ds.queueRepo,
 		Notifications:       ds.notifRepo,
 		ConversationHandler: ds.conversationHandler,
+		InteractiveTurns:    ds.interactiveTurns,
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
 		Connections:         ds.connStore,

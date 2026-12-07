@@ -139,12 +139,23 @@ func registerShapeCases(cs ...shapeCase) { shapeCases = append(shapeCases, cs...
 // surfaces can produce for the same request.
 func registerNoFailureCase(tool, reason string) { shapeNoFailureCase[tool] = reason }
 
-// shapeCaseTools is the set of tools with at least one registered case. The
-// phase-2 key-difference guard skips them (Task 8 deletes that guard).
+// shapeDedicatedSuccess registers checks whose REST side reads what MCP creates,
+// or whose success fixture needs independent, dynamically generated runs.
+var shapeDedicatedSuccess = map[string]func(t *testing.T){}
+
+func registerDedicatedSuccess(tool string, check func(t *testing.T)) {
+	shapeDedicatedSuccess[tool] = check
+}
+
+// shapeCaseTools is the set of tools with cases or dedicated success checks.
+// The phase-2 key-difference guard skips them (Task 8 deletes that guard).
 func shapeCaseTools() map[string]bool {
 	out := map[string]bool{}
 	for _, c := range shapeCases {
 		out[c.Tool] = true
+	}
+	for tool := range shapeDedicatedSuccess {
+		out[tool] = true
 	}
 	return out
 }
@@ -284,7 +295,8 @@ func runShapeCase(t *testing.T, c shapeCase) {
 	}
 }
 
-// runShapeGroup is the per-task entry point: coverage first, then every case.
+// runShapeGroup checks coverage, then runs every case and dedicated success.
+// Dedicated checks may use t.Setenv, so the group never runs in parallel.
 func runShapeGroup(t *testing.T, tools ...string) {
 	t.Helper()
 	requireShapeCoverage(t, tools...)
@@ -292,10 +304,15 @@ func runShapeGroup(t *testing.T, tools ...string) {
 		c := c
 		t.Run(c.Tool+"/"+c.Name, func(t *testing.T) { runShapeCase(t, c) })
 	}
+	for _, tool := range tools {
+		if check := shapeDedicatedSuccess[tool]; check != nil {
+			t.Run(tool+"/dedicated-success", check)
+		}
+	}
 }
 
-// requireShapeCoverage fails unless every tool has a success case and either a
-// failure case or a registered no-failure reason.
+// requireShapeCoverage requires a success case or dedicated success check,
+// plus a failure case or registered no-failure reason.
 func requireShapeCoverage(t *testing.T, tools ...string) {
 	t.Helper()
 	for _, tool := range tools {
@@ -307,7 +324,7 @@ func requireShapeCoverage(t *testing.T, tools ...string) {
 				success = true
 			}
 		}
-		require.True(t, success, "%s: no success shape case registered", tool)
+		require.True(t, success || shapeDedicatedSuccess[tool] != nil, "%s: no success shape case or dedicated success check registered", tool)
 		if !failure {
 			require.NotEmpty(t, shapeNoFailureCase[tool], "%s: no failure shape case and no registered reason", tool)
 		}

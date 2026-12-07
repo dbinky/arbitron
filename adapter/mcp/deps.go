@@ -81,7 +81,8 @@ type BackendHealthChecker interface {
 //   - Engine, Workflows, Instances, NodeExecs, Snapshots, FileReader, Config
 //
 // Optional fields (nil-safe; handlers guard against nil before use):
-//   - EventBus, QueueManager, QueueRepo, Notifications, ConversationHandler
+//   - EventBus, QueueManager, QueueRepo, Notifications, ConversationHandler,
+//     InteractiveTurns
 type Deps struct {
 	Engine    EngineService
 	Workflows workflow.Repository
@@ -119,6 +120,12 @@ type Deps struct {
 	QueueRepo           instance.QueueRepository
 	Notifications       notification.Repository
 	ConversationHandler engine.ConversationHandler
+	// InteractiveTurns is the shared interactive turn service (phase 2): the
+	// synchronous captured-turn send behind interactive_send_message and the
+	// visibility-checked history read behind interactive_get_history. It is the
+	// same instance REST's /interact routes use. Optional: nil reports those
+	// tools as unavailable.
+	InteractiveTurns engine.InteractiveTurnService
 	// ProfileChecker resolves a node's model_profile alias to its capability
 	// kind during workflow validation. Optional: a nil checker skips the
 	// model_profile validation pass.
