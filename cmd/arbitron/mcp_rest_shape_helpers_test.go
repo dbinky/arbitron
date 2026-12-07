@@ -147,19 +147,6 @@ func registerDedicatedSuccess(tool string, check func(t *testing.T)) {
 	shapeDedicatedSuccess[tool] = check
 }
 
-// shapeCaseTools is the set of tools with cases or dedicated success checks.
-// The phase-2 key-difference guard skips them (Task 8 deletes that guard).
-func shapeCaseTools() map[string]bool {
-	out := map[string]bool{}
-	for _, c := range shapeCases {
-		out[c.Tool] = true
-	}
-	for tool := range shapeDedicatedSuccess {
-		out[tool] = true
-	}
-	return out
-}
-
 func shapeCasesFor(tools ...string) []shapeCase {
 	want := map[string]bool{}
 	for _, tool := range tools {
