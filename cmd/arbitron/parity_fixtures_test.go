@@ -85,7 +85,7 @@ func TestParityFixtures(t *testing.T) {
 	}
 	t.Run("read", func(t *testing.T) {
 		for _, c := range cases {
-			if c.Mutates {
+			if c.Mutates || shapeCaseTools()[c.Tool] {
 				continue
 			}
 			t.Run(c.Name, func(t *testing.T) { runOne(t, c, shared, shared) })
@@ -93,7 +93,7 @@ func TestParityFixtures(t *testing.T) {
 	})
 	t.Run("mutate", func(t *testing.T) {
 		for _, c := range cases {
-			if !c.Mutates {
+			if !c.Mutates || shapeCaseTools()[c.Tool] {
 				continue
 			}
 			t.Run(c.Name, func(t *testing.T) {
@@ -110,6 +110,21 @@ func TestParityFixtures(t *testing.T) {
 		t.Fatal("fixture failures above: compat_rules.json was neither checked nor regenerated")
 	}
 
+	// Phase 5: tools with shape cases are compared for full equality there.
+	// Carry their frozen rules unchanged, including the shared error-envelope
+	// rule, rather than re-deriving differences that no longer exist. Task 8
+	// deletes this guard.
+	if converged := shapeCaseTools(); len(converged) > 0 {
+		frozen, err := os.ReadFile(compatRulesPath)
+		require.NoError(t, err)
+		frozenRules, err := apiparity.ParseCompatRules(frozen)
+		require.NoError(t, err)
+		for _, r := range frozenRules {
+			if converged[r.Tool] || r.Tool == apiparity.AllTools {
+				derived = append(derived, r)
+			}
+		}
+	}
 	merged, problems := mergeRules(resolveConditionalRenames(derived, omissions))
 	require.Empty(t, problems)
 	for _, want := range requiredCompatRules {
