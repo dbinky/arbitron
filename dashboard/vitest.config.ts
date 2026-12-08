@@ -11,5 +11,6 @@ export default defineConfig({
     // testing that runs it many times at once), where a render-heavy test that
     // takes under a second alone has taken over 8s. A hung test still fails.
     testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 })
