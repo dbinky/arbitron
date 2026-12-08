@@ -66,15 +66,21 @@ mkdir -p "$RUN"
 : > "$RUN/all.ndjson"
 : > "$RUN/rescored.ndjson"
 # Each adapter's output goes to its own log, replayed to stderr at exit (after
-# any failure summary), so a short summary can lead the node error.
+# any failure summary), so a short summary can lead the node error. The engine
+# stops reading a node's stderr at 1MB, so the replay ignores SIGPIPE and the
+# run's own exit status always stands: a large log once turned a finished run
+# into exit 141.
 LOGS="$RUN/logs.list"
 : > "$LOGS"
 replay_logs() {
+  _rc=$?
+  trap '' PIPE
   while IFS= read -r f; do
     [ -f "$f" ] || continue
     echo "mutate: --- $f ---"
     cat "$f"
-  done < "$LOGS" >&2
+  done < "$LOGS" >&2 2>/dev/null || true
+  exit "$_rc"
 }
 trap replay_logs EXIT
 printf '%s' "$IN" | jq -c '(.detect.languages // [])[] | select(.status == "runnable")' > "$RUN/langs.ndjson"
