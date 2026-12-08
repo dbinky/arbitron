@@ -3,7 +3,7 @@ import { render } from '@testing-library/react'
 import { createPortal } from 'react-dom'
 import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { WorkflowDefinition } from '../types'
@@ -53,7 +53,7 @@ func main() {
 }
 `,
     )
-    return JSON.parse(execFileSync('go', ['run', main], { cwd: resolve('..'), encoding: 'utf8', timeout: 60_000 }))
+    return JSON.parse(execFileSync('go', ['run', main], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -107,12 +107,19 @@ function inked(p: Point, d: string, dash: number[]): boolean {
   return false
 }
 
+// These tests run the Go layout engine (`go run` from the repository root,
+// one level above dashboard/). A copy of the package on its own, as a mutation
+// tester makes, has no repository around it: the tests are skipped there, and
+// run wherever the repository is (every local and CI run).
+const repoRoot = resolve('..')
+const hasRepoRoot = existsSync(join(repoRoot, 'go.mod'))
+
 describe('Go geometry crossings → RoutedEdge DOM (paired:19 seam)', () => {
   // The Go writer puts Over on a horizontal and Under on a vertical segment
   // (domain/layout/route.go:findCrossings); report.ts:collectCrossings probes
   // the same orientation. Every recorded crossing must therefore render with a
   // hole on the under edge, inked banks, and an over edge inked across the span.
-  it('renders every crossing of actual Go Arrange output unambiguously, keyed by ordinal and role', () => {
+  it.skipIf(!hasRepoRoot)('renders every crossing of actual Go Arrange output unambiguously, keyed by ordinal and role', () => {
     const samples = goArrangedSamples()
     const half = RENDERER_CONTRACT.crossingGapPx / 2
     const roles = new Set<string>()
