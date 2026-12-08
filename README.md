@@ -116,8 +116,8 @@ profiles by alias; each sample's `PROFILES.md` lists the profiles it expects.
 ## Concepts
 
 - **Workflow** — a folder with a JSON manifest (nodes and edges) plus the
-  prompt templates and scripts it uses. Authored through MCP tools and
-  validated on save; the dashboard renders the graph.
+  prompt templates and scripts it uses. Authored with `arb` or the MCP tools
+  and validated on save; the dashboard renders the graph.
 - **Instance** — one run of a workflow, with its own variables, workspace,
   trace and lifecycle (`queued`, `running`, `waiting`, `paused`, `completed`,
   `failed`, `cancelled`). An instance snapshots its manifest when it starts.
@@ -179,12 +179,16 @@ LunaRoute supports chat and the codex and pi agent backends; see
 
 ## Interfaces
 
-- **`arb` CLI** — the recommended interface for agents and scripts: REST API
-  operations with JSON output, stable exit codes, live `arb instance watch`
+- **`arb` CLI** — the recommended interface for agents and scripts: retained
+  MCP operations over the REST API (`arb commands --json` lists them), JSON
+  output, stable exit codes, live `arb instance watch` and `arb system watch`,
   and a waiting `arb interactive send`. Token management stays MCP/REST-only.
 - **MCP server** — authoring, running and inspecting workflows, profiles,
   connections, schedules, notifications and interactive sessions from any MCP
-  client; fully supported.
+  client; fully supported. Tool results use the REST API's JSON shapes, tool
+  errors carry the REST error code, `interactive_send_message` returns the
+  completed reply, and the four event-subscription tools were removed. See
+  [MCP response changes](docs/reference/mcp-response-changes.md).
 - **Dashboard** — React app embedded in the binary: workflow graphs with
   automatic layout, live run views with streamed agent output, the run queue,
   interactive sessions and admin settings.

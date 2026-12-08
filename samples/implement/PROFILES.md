@@ -2,9 +2,9 @@
 
 `workflow.json` references these profiles by alias. They are **admin profiles
 stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, and the DB is
+`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
 authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (MCP `profile_create` / `arbitron` admin API).
+recreate them with these exact axes (`arb profile create`).
 
 | alias | kind | backend | model | effort | context | tools | used by |
 |-------|------|---------|-------|--------|---------|-------|---------|

@@ -229,7 +229,7 @@ exits 0. `--no-wait` returns as soon as the server accepts the message.
 
 `arb workflow check-refs` reads your workflows and both `@lib` scopes and
 prints one JSON finding per line for every reference to an MCP tool or field
-that a planned release retires. It writes nothing. Exit 0 means the scope it
+that the arb CLI release removed or changed. It writes nothing. Exit 0 means the scope it
 reports as JSON on stderr (your private and visible shared content, not other
 users' private content) was fully scanned and is clean; exit 5 means there are
 findings to fix. Findings are based on the embedded release rules; this is not

@@ -1,5 +1,7 @@
 # Phase 5 Implementation Design — Phase 3: Skills & Distribution
 
+> **Superseded (arb CLI release):** the MCP event-subscription tools this document describes (`instance_subscribe`, `instance_unsubscribe`, `system_subscribe`, `system_unsubscribe`) never delivered events and have been removed; use `arb instance watch` and `arb system watch`. MCP tool results and errors also changed shape. See [MCP response changes](../../reference/mcp-response-changes.md). The text below is kept as originally written.
+
 ## Overview
 
 This phase delivers the three Claude Code skills (workflow authoring, workflow scheduling, workflow running) and packages everything for distribution via the plugin marketplace. The skills are markdown files with behavioral instructions that guide Claude Code through conversational workflows using the MCP tools built in Phases 1 and 2.

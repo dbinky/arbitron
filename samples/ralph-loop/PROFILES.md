@@ -2,10 +2,10 @@
 
 `workflow.json` references these per-role profiles by alias. They are **admin
 profiles stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, so a config seed
+`ProfileConfig` shape has no `effort`/context-window fields, so a config seed
 would silently drop the effort levels and the DB is authoritative once non-empty).
 If the profiles table is ever emptied/reseeded, recreate them with these exact
-axes (MCP `profile_create` / `arbitron` admin API).
+axes (`arb profile create`).
 
 ## The rule the lineup encodes
 
@@ -84,8 +84,8 @@ and the run opens a PR having done only the singles.
 ## Axis constraints worth knowing
 
 - **codex accepts effort up to `xhigh` but only `default` context.**
-- The Sonnet profiles set `context_window: 1m` explicitly. The Opus 5.5
-  profiles leave `context_window: default`, so they inherit the model's native
+- The Sonnet profiles set context window `1m` explicitly. The Opus 5.5
+  profiles leave context window `default`, so they inherit the model's native
   1M window rather than being pinned to a tier.
 - The `*-sonnet5-*` aliases keep their names for compatibility (workflows reference
   them by alias); since 2026-09-28 they run Sonnet 5.5 (`claude-sonnet-5-5`).

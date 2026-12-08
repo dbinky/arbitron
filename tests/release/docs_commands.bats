@@ -13,12 +13,10 @@ DOCS="${REPO_ROOT}/docs/install"
 
 SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
 
-# The method idea doc is scanned for phase-5 claims only: its historical text
-# names `arb login`.
+# Docs that describe arb (phase 4 task 9). The method idea doc is checked only
+# for its pointer to the arb guide: its historical text names `arb login`.
 ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running.md" "${DOCS}"/*.md)
 METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
-SUBSCRIBE_CLAIM='(subscribe[^.]*(removed|deleted|gone|no longer|deprecated|retired))|((removed|deleted|deprecated|retired)[^.]*subscribe)'
-MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|now match|now return)'
 
 @test "docs/install exists with the four expected files" {
   for f in README.md upgrading.md security.md tunnels-and-tls.md; do
@@ -82,23 +80,14 @@ MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|no
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "arb docs make no claim that MCP changed or that the subscribe tools are gone" {
-  set -o pipefail
-  printf 'The subscribe tools were removed.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'instance_subscribe is deprecated in favour of arb.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'We deleted system_subscribe.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'MCP response shapes have changed.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
-  printf 'The MCP output now matches REST.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
-  ! printf 'Call `instance_subscribe` to begin streaming events.\n' | grep -qiE "$SUBSCRIBE_CLAIM" || false
-  ! printf 'The MCP server stays fully supported for MCP clients.\n' | grep -qiE "$MCP_CHANGE_CLAIM" || false
-
-  run grep -niE "$SUBSCRIBE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
-  [ "$status" -eq 1 ] || { echo "subscribe-removal claim: $output"; return 1; }
-  run grep -niE "$MCP_CHANGE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
-  [ "$status" -eq 1 ] || { echo "MCP-change claim: $output"; return 1; }
-  grep -qF '`instance_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
-  grep -qF '`system_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
-  grep -qF 'claude mcp add --transport http arbitron http://localhost:8080/mcp' "${REPO_ROOT}/README.md"
+@test "arb docs keep MCP documented as supported" {
+  # Phase 5 removed the subscribe tools and aligned MCP results with REST; the
+  # docs say so and link the release notes, and MCP stays documented.
+  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/README.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/AGENTS.md"
+  grep -qF 'claude mcp add --transport http arbitron' "${REPO_ROOT}/README.md"
 }
 
 @test "every arb command the docs show exists in arb commands --json" {
