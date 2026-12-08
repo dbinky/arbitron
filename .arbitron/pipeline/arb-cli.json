@@ -202,6 +202,23 @@
       "finished_at": "2026-12-08T00:57:01Z",
       "instance_id": "4a615d1c-cd59-4834-97de-0e1997ebffe6",
       "workflow": "implement"
+    },
+    {
+      "stage": "harden",
+      "status": "done",
+      "outputs": {
+        "result": "scored",
+        "skip_reason": "",
+        "score": 80.96,
+        "gate_passed": true,
+        "survivors_path": ".arbitron/pipeline/arb-cli.survivors.json",
+        "focus_seed_path": "",
+        "harden_report_path": ".arbitron/pipeline/arb-cli.harden.json"
+      },
+      "commit": "2148e20c797edd78b616ffa2f8dfdb20d1c41dab",
+      "finished_at": "2026-12-08T23:22:01Z",
+      "instance_id": "45c695b2-6a07-4a61-8af8-951a1456fc0d",
+      "workflow": "harden"
     }
   ]
 }
