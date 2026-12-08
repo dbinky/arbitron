@@ -21,12 +21,16 @@
 
 - [ ] **G-6 (Area 1, high): turn failure classification and recovery constants are not pinned.**
   Mutation survivors `harden:domain/engine/interactive_turns.go` L75, L254, L325 (negations in `ClassifyTurnFailure`, `History` and `interruptedCause`), L59 (`turnStoreTimeout`, 10 s) and `cmd/arbitron/interactive_turns.go` L14, L17 (`interactiveTurnRetention`, `interactiveTurnShutdownTimeout`) survive. An interrupted turn could be classified as an upstream failure, or pruning could delete within the retention window, with tests green.
+  Review 1 (wiring) pass: the `cmd/arbitron` constants are now pinned by `TestInteractiveTurnConstantsArePromisedValues` (7 d, 10 s; the old close test compared the constant with itself). Still open: `ClassifyTurnFailure` L75, `History` L254, `interruptedCause` L325, `turnStoreTimeout` L59.
 
 - [ ] **G-7 (Area 11, med): check-refs' ignored-window detection is not pinned.**
   Mutation survivors `harden:adapter/arbcli/checkrefs.go` L432, L434 in `listWorkflows` (the checks that refuse a page longer than the limit or a repeated page) survive. If they regress, a server that ignores `offset` yields a silently partial scan reported as clean.
 
 - [ ] **G-8 (Area 8, med): the cap-raise admission trigger boundary is not pinned.**
   Mutation survivors `harden:domain/settings/system_admin.go` L138, L140 (`capRaised`) survive. `capRaised` treats a cap moving to 0 (unlimited) or upward as a raise; the boundaries (0 from a limit, equal caps, per-user only) are not pinned, so a raise might not release waiting runs, with tests green.
+
+- [ ] **G-9 (Area 1, high, for Review 2 failure lens): a second process on the same DB fails the live server's pending turns.**
+  `cmd/arbitron/main.go:startMCPStack` (stdio `arbitron mcp`) calls `ds.Start` → `cmd/arbitron/interactive_turns.go:startInteractiveTurns` → `InteractiveTurnRepo.FailPending`, which updates EVERY `pending` row (`WHERE status = ?`, no owner). Both `serve` and `mcp` default to `database.path: ./arbitron.db`, so launching an MCP client while `serve` is mid-turn marks the serve process's running turn `TURN_INTERRUPTED`; the turn's later `Complete` is refused by the pending-only guard. Needs an owner/boot-id column or a stdio-skip decision (not invented here).
 
 ## Won't Fix
 
