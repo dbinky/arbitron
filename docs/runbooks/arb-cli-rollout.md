@@ -223,14 +223,16 @@ in both `@lib` scopes. Run the fixture checks with:
 go test ./cmd/arbitron/ -run TestCheckRefsFixture -count=1
 ```
 
-**Repository acceptance is blocked:** the seeded-samples test
-`TestCheckRefsFixture_RepairedSamplesAreClean` requires raw candidate findings
-and a recorded disposition file, but the approved scoped scanner returns no
-findings for the repaired samples. No
-`docs/runbooks/arb-cli-sample-dispositions.json` has been generated. Task 10
-records the conflicting requirements; an authorized correction and a passing
-fixture are required before claiming repository acceptance. Do not fabricate
-findings or dispositions, bypass that test, or claim this runbook closes it.
+The seeded-samples test `TestCheckRefsFixture_RepairedSamplesAreClean` boots
+a real server seeded with all 12 bundled shared workflows and their supporting
+files, then copies the shared library into the private scope through REST.
+Its first scan exits 0 with empty stdout, zero findings and zero dispositions;
+the complete report must cover every seeded workflow identity and file and
+both library scopes. Under DEP-SAMPLES-CLEAN and DEP-CHECK-REFS-SCOPE, the
+samples' input variables are not findings without a reference to the
+corresponding MCP tool in the same scan unit. No sample dispositions file is
+needed or committed. A failed-seed control rejects an empty server as proof
+of repaired samples.
 
 Neither fixture replaces the per-server checks. The rollout gate
 (DEP-ROLLOUT) stays open until the deploying PR shows

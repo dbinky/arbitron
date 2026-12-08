@@ -171,6 +171,7 @@ func TestRolloutRunbookCoversGate(t *testing.T) {
 		"Disposition", "Escalate to the owner", "DEP-SCAN-SCOPE", "DEP-ROLLOUT",
 		"H1:", "H2:", "H3:", "H4:", "H5:", "H6:", "H7:", "`checkRefs`", "`complete`", "--dispositions",
 		"`dispositioned`", "`FINDINGS`", "docs/reference/mcp-response-changes.md", ".github/pull_request_template.md",
+		"DEP-SAMPLES-CLEAN", "exits 0 with empty stdout, zero findings and zero dispositions",
 	} {
 		if !strings.Contains(text, phrase) {
 			t.Errorf("runbook missing %q", phrase)
@@ -178,6 +179,9 @@ func TestRolloutRunbookCoversGate(t *testing.T) {
 	}
 	if got := rolloutGateFindings(text); len(got) != 0 {
 		t.Errorf("missing rollout policies: %v", got)
+	}
+	if strings.Contains(text, "Repository acceptance is blocked") {
+		t.Error("runbook retains the sample-fixture blocker resolved by DEP-SAMPLES-CLEAN")
 	}
 }
 
