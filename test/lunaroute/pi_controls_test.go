@@ -182,6 +182,13 @@ func TestPiModelControlsSourceRefusalBeforeProcess(t *testing.T) {
 
 func TestPiModelControlsInstalledSchema(t *testing.T) {
 	bin := liveBinary(t, "pi")
+	installed, _ := queryVersion(context.Background(), bin)
+	switch piControlsVersionVerdict(installed, os.Getenv("ARBITRON_LUNAROUTE_RELEASE_GATE") == "1") {
+	case "fail":
+		t.Fatalf("installed pi %q is not the reviewed %s; release acceptance remains pending", installed, piControlsVersion)
+	case "skip":
+		t.Skipf("installed pi %q is not the reviewed %s; release acceptance remains pending", installed, piControlsVersion)
+	}
 	rules, err := adapterconfig.LoadCapabilityRules("")
 	require.NoError(t, err)
 	source, err := os.ReadFile(filepath.Join(repoRoot(t), piControlsSnapshot))
