@@ -72,6 +72,23 @@ RUN="$WS/harden/js"
 rm -rf "$RUN"
 mkdir -p "$RUN"
 
+# How many test commands Stryker runs at once. Each one is the whole suite, and
+# a test runner such as vitest already starts a worker per core, so Stryker's
+# default (cores - 1) multiplies that: 23 parallel vitest runs on a 24-core host
+# put the load near 800 and starved the server. One run per 12 processors, at
+# least one; HARDEN_JS_CONCURRENCY overrides it.
+if [ -n "${HARDEN_JS_CONCURRENCY-}" ]; then
+  case "$HARDEN_JS_CONCURRENCY" in
+    ''|*[!0-9]*|0*) die "HARDEN_JS_CONCURRENCY must be a positive integer (got '$HARDEN_JS_CONCURRENCY')" ;;
+  esac
+  CONC="$HARDEN_JS_CONCURRENCY"
+else
+  CPUS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  case "$CPUS" in ''|*[!0-9]*) CPUS=1 ;; esac
+  CONC=$((CPUS / 12))
+  [ "$CONC" -ge 1 ] || CONC=1
+fi
+
 # pkg_command <package dir>: the baseline command as it must run from that
 # package's root (see the header). Prints it, or exits 1 when it cannot be
 # translated without guessing.
@@ -121,8 +138,8 @@ while IFS= read -r pkg; do
   awk -F '\t' -v p="$pkg" '$1 == p { f = $2; if (p != ".") f = substr(f, length(p) + 2); print f }' "$RUN/groups.tsv" \
     | jq -R . | jq -s . > "$g/mutate.json"
   PKG_CMD="$(pkg_command "$pkg")" || exit 1
-  jq -n --slurpfile m "$g/mutate.json" --arg cmd "$PKG_CMD" --arg rep "$g/mutation.json" --arg tmp "$g/tmp" \
-    '{mutate: $m[0], testRunner: "command", commandRunner: {command: $cmd}, coverageAnalysis: "off",
+  jq -n --slurpfile m "$g/mutate.json" --arg cmd "$PKG_CMD" --arg rep "$g/mutation.json" --arg tmp "$g/tmp" --argjson conc "$CONC" \
+    '{mutate: $m[0], testRunner: "command", commandRunner: {command: $cmd}, coverageAnalysis: "off", concurrency: $conc,
       reporters: ["json"], jsonReporter: {fileName: $rep}, tempDirName: $tmp}' > "$g/stryker.conf.json"
   # The sandbox has no network, so a package's dependencies are installed first,
   # outside it, from the committed lockfile: `npm ci` takes the exact versions and

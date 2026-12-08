@@ -1236,3 +1236,46 @@ cp '$FX/strykerjs.json' \"\$(jq -r .jsonReporter.fileName \"\$2\")\""
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
   [ ! -e "$WORK/web/src/planted" ]
 }
+
+# cpus_stub <n> : getconf reports n online processors
+cpus_stub() { stub getconf "[ \"\$1\" = _NPROCESSORS_ONLN ] && echo $1"; }
+
+@test "StrykerJS: runs one test command per 12 processors, since each test command uses every core itself" {
+  js_project
+  cpus_stub 24
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 2 ]
+}
+
+@test "StrykerJS: never fewer than one test command at a time" {
+  js_project
+  cpus_stub 4
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 1 ]
+}
+
+@test "StrykerJS: an unreadable processor count runs one at a time" {
+  js_project
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 1 ]
+}
+
+@test "StrykerJS: HARDEN_JS_CONCURRENCY overrides it; a value that is not a positive integer is refused" {
+  js_project
+  cpus_stub 24
+  strykerjs_stub
+  export HARDEN_JS_CONCURRENCY=5
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 5 ]
+  export HARDEN_JS_CONCURRENCY=0
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *HARDEN_JS_CONCURRENCY* ]]
+}
