@@ -526,3 +526,10 @@ EOF
   [[ "$output" == *npm-global-tool-ran* ]] || { echo "$output"; echo "$stderr"; return 1; }
   [[ "$output" == *"denied npmrc"* ]] || { echo "$output"; return 1; }
 }
+
+@test "localhost resolves inside the sandbox (from /etc/hosts, no DNS) while the network stays closed" {
+  command -v getent >/dev/null || skip "getent is not available on this host"
+  run --separate-stderr sbx --cwd "$WORK" -- getent hosts localhost
+  [ "$status" -eq 0 ] || { echo "$output"; echo "$stderr"; return 1; }
+  [[ "$output" == *127.0.0.1* || "$output" == *::1* ]] || { echo "$output"; return 1; }
+}

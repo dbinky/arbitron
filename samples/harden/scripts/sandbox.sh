@@ -238,7 +238,7 @@ bwrap_base() {
   done
   add --ro-bind /usr /usr
   for e in /etc/ssl /etc/ca-certificates /etc/pki /etc/alternatives /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d \
-           /etc/localtime /etc/nsswitch.conf /etc/passwd /etc/group /etc/os-release /etc/mime.types /etc/java* /etc/dotnet; do
+           /etc/localtime /etc/nsswitch.conf /etc/hosts /etc/host.conf /etc/passwd /etc/group /etc/os-release /etc/mime.types /etc/java* /etc/dotnet; do
     [ -e "$e" ] && add --ro-bind "$e" "$e"
   done
   return 0
