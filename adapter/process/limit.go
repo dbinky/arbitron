@@ -15,14 +15,17 @@ type limitedWriter struct {
 }
 
 func (w *limitedWriter) Write(p []byte) (int, error) {
+	n := len(p)
 	remaining := w.limit - w.buf.Len()
 	if remaining <= 0 {
-		return len(p), nil // discard
+		return n, nil // discard
 	}
-	if len(p) > remaining {
+	if n > remaining {
 		p = p[:remaining]
 	}
 	w.buf.Write(p)
-	// Report full length to avoid short-write errors from exec.
-	return len(p), nil
+	// Report the full length, not what was kept: a short count is
+	// io.ErrShortWrite to exec's copy loop, which then stops reading and fails
+	// the run (and the child dies of SIGPIPE on its next write).
+	return n, nil
 }
