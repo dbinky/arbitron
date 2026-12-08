@@ -270,15 +270,27 @@ save() {
 }
 
 # commit_settled <slice id | plans>: a landing GitHub's record settled
-# (merged, or foreign) is committed on its own at once: the committed state
-# with only that record (and merge_history, where settlements are archived)
-# taken from the working state. A later read error in the same cycle rolls
-# back everything else, never a verified landing. Like `save record`, it
-# records what already happened, so it goes ahead under maintenance.
+# (merged, or foreign) is committed on its own at once, as exactly its own
+# transition: the committed state with that record taken from the working
+# state, the fences of that slice (by token: a late child the landing
+# depends on closes its fence in the same write), and only the merge_history
+# entries for that target that the committed state lacks. A later read error
+# in the same cycle rolls back everything else, never a verified landing; a
+# request resolving another target stays tentative with its intent. Like
+# `save record`, it records what already happened, so it goes ahead under
+# maintenance.
 commit_settled() {
-  if [ "$1" = plans ]; then _cs='.plans = $w[0].plans'; else _cs='.slices[$s] = $w[0].slices[$s]'; fi
-  jq --arg s "$1" --slurpfile w "$TMP/st.json" "$_cs | if \$w[0] | has(\"merge_history\") then .merge_history = \$w[0].merge_history else . end" "$TMP/st0.json" > "$TMP/st.c" ||
-    fail "cannot build the settlement"
+  jq --arg s "$1" --slurpfile w "$TMP/st.json" '
+    $w[0] as $w
+    | (if $s == "plans" then .plans = $w.plans else .slices[$s] = $w.slices[$s] end)
+    | ((.merge_history // []) as $c
+       | [($w.merge_history // [])[] | select(.target == $s) | . as $e | select(($c | index([$e])) == null)] as $new
+       | if ($new | length) > 0 then .merge_history = $c + $new else . end)
+    | if $s == "plans" or (($w.fences // []) | any(.slice == $s) | not) then .
+      else (.fences // []) as $cf
+        | .fences = ([$cf[] | . as $f | ([($w.fences // [])[] | select(.slice == $s and .token == $f.token)] | first) // $f]
+                     + [($w.fences // [])[] | select(.slice == $s) | . as $f | select($cf | any(.token == $f.token) | not)])
+      end' "$TMP/st0.json" > "$TMP/st.c" || fail "cannot build the settlement"
   cmp -s "$TMP/st.c" "$TMP/st0.json" && return 0
   arb_epic_state_ok "$TMP/st.c" || fail "the cycle would write an invalid state ($ARB_ERR); nothing replaced"
   STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
@@ -313,11 +325,17 @@ eng() { _rc=0; arb_api_get "$1" "$2" || _rc=$?; [ "$_rc" -eq 0 ] || [ "$_rc" -eq
 # engine shows running is a candidate for the owner's exit (L1: its terminal
 # write failed, say, and no walker drives it). Candidates are collected, with
 # their row's updatedAt, while the rows are read; strand_report then reads
-# the walker report once, after every row.
+# the walker report once, after every row. updatedAt has whole-second
+# precision, so only a row last written in a second before this cycle's
+# clock (NOWS, read before any row) is a candidate: any write after the row
+# read (a pause, then a resume with a new walker) then carries a later
+# second, and the reread sees it. A row written in the cycle's own second
+# waits for a later cycle.
 : > "$TMP/strand"
 stranded_ask() {
   [ -n "$REPLAN" ] || return 0
-  _su="$(jq -r '.updatedAt | if type == "string" and test("\\A[0-9T:.Z+-]{1,40}\\z") then . else "" end' "$3" 2>/dev/null)" || _su=""
+  _su="$(jq -r --argjson n "$NOWS" '.updatedAt | if type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+          and ((try fromdateiso8601 catch $n) < $n) then . else "" end' "$3" 2>/dev/null)" || _su=""
   [ -n "$_su" ] || return 0
   printf '%s %s %s\n' "$1" "$2" "$_su" >> "$TMP/strand" || fail "cannot hold the stranded candidates"
 }
@@ -433,7 +451,7 @@ foreign_plans() {
          answered_sha: (if $ans == "" then null else $ans end), settled_at: $n}])
      | .plans.status = "changed" | .plans.blocker = "foreign_merge" | .plans.merge_commit = $m
      | (if $ans != "" then .plans.merge_answer = $ans else . end) | .plans.merging = null'
-  save; out stuck plans_foreign_merge
+  commit_settled plans; out stuck plans_foreign_merge
 }
 # plans_landed <pr json>: the plans PR shows a merge, on whichever read first
 # saw it (reconciliation, the merge preflight, the read after a refused
@@ -622,7 +640,9 @@ kid_match() {
   done
 }
 # branch_list <branch>: GitHub's PRs for an attempt branch, this
-# repository's head only. BPR: the number when there is exactly one (any
+# repository's head only. Every row must be classifiable first (a number, a
+# state, a head with its ref and its repository or null for a deleted fork);
+# one that is not makes the whole answer unreadable. BPR: the number when there is exactly one (any
 # state), else null (a child is never credited with one of several); BOPEN:
 # the open ones (a JSON array), reported apart from any attribution. 1 on any
 # read error, never a cycle error: the caller keeps discovery open.
@@ -631,11 +651,13 @@ branch_list() {
   (cd "$TMP" && gh api "repos/$REPO/pulls?head=${REPO%%/*}:$1&state=all&per_page=100") > "$TMP/bpl.json" 2>/dev/null || return 1
   arb_strict_json "$TMP/bpl.json" || return 1
   _bl="$(jq -c --arg b "$1" --arg r "$REPO" '
-    if type == "array" and length < 100 and all(.[]; type == "object") then
-      [.[] | select(.head.ref == $b and .head.repo.full_name == $r)]
-      | if all(.[]; (.number | type == "number" and . == floor and . >= 1 and . < 1000000000) and (.state | type) == "string")
-        then {one: (if length == 1 then .[0].number else null end), open: ([.[] | select(.state == "open") | .number] | sort)}
-        else null end
+    if type == "array" and length < 100
+       and all(.[]; type == "object" and (.number | type == "number" and . == floor and . >= 1 and . < 1000000000)
+               and (.state | type) == "string"
+               and (.head | type == "object" and (.ref | type) == "string"
+                    and (.repo == null or (.repo | type == "object" and (.full_name | type) == "string"))))
+    then [.[] | select(.head.ref == $b and .head.repo != null and .head.repo.full_name == $r)]
+      | {one: (if length == 1 then .[0].number else null end), open: ([.[] | select(.state == "open") | .number] | sort)}
     else null end' "$TMP/bpl.json" 2>/dev/null)" || return 1
   [ -n "$_bl" ] && [ "$_bl" != null ] || return 1
   BPR="$(printf '%s' "$_bl" | jq -c .one)" && BOPEN="$(printf '%s' "$_bl" | jq -c .open)" || return 1
@@ -741,9 +763,9 @@ for _k in $(jq -r '(.fences // []) | to_entries[]
   eng "/instances/$_c/variables" "$TMP/lcv.json" || continue
   _lpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/lcv.json" 2>/dev/null)" || _lpr=null
   [ -n "$_lpr" ] || _lpr=null
-  # Terminal with no PR in its output: the engine is read no more, and
-  # GitHub's PRs for its branch are looked for (disc_pass).
-  if [ "$_fin" = true ] && [ "$_lpr" = null ]; then
+  # Terminal: the engine is read no more, and GitHub's PRs for its branch
+  # are looked for (disc_pass), its output's PR or not.
+  if [ "$_fin" = true ]; then
     disc_add "arb/$(jq -r --argjson k "$_k" '.fences[$k].slug' "$TMP/st.json")" "$_c" \
       "$(jq -r --argjson k "$_k" '.fences[$k].slice' "$TMP/st.json")" "$(jq -r --argjson k "$_k" '.fences[$k].generation' "$TMP/st.json")"
   fi
@@ -975,10 +997,12 @@ for _s in $IDS; do
     # reporting (leftovers), apart from the merge authorisation (.pr).
     _fpr="$(jq -c '.finalize.pr_number | if type == "number" and . == floor and . >= 1 and . < 1000000000 then . else null end' "$TMP/cv.json" 2>/dev/null)" || _fpr=null
     [ -n "$_fpr" ] || _fpr=null
-    # A terminal child with no PR in its output may still have opened one:
-    # GitHub's PRs for its branch are looked for (disc_pass), whatever the
-    # slice settles to.
-    if [ "$_fpr" = null ] && jq -e '.state | IN("completed", "failed", "cancelled")' "$TMP/ci.json" >/dev/null 2>&1; then
+    # A terminal child may have opened a PR its output does not name (no
+    # output, or a replacement its review's finalize created after the
+    # slice's first PR was closed): GitHub's PRs for its branch are looked
+    # for (disc_pass), whatever the slice settles to. A known PR stays the
+    # attribution; discovery adds the open ones.
+    if jq -e '.state | IN("completed", "failed", "cancelled")' "$TMP/ci.json" >/dev/null 2>&1; then
       disc_add "arb/$(sf "$_s" '.launch.slug // ""')" "$_c" "$_s" "$GEN"
     fi
     [ "$_fpr" = null ] || st --arg s "$_s" --argjson p "$_fpr" '.slices[$s].observed_pr = $p'
@@ -1249,7 +1273,7 @@ merge_pr() {
       return 0
     fi
     if [ "$1" = plans ]; then foreign_plans "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")" "$MERGED"; fi
-    foreign_slice "$2" "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")"; save; return 1
+    foreign_slice "$2" "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")"; commit_settled "$2"; return 1
   fi
   MERGED=""
   # No definite refusal (no answer, or a server error): the sent intent
@@ -1452,9 +1476,10 @@ for _id in $(req_ids); do
   st --arg i "$_id" --arg s "$_sl" --arg n "$NOW" --arg b "$_back" '
     .slices[$s] as $o
     | .leftovers = ((.leftovers // []) + (if ($o.pr // $o.observed_pr // null) != null or ($o.child // null) != null
+                                               or (($o.open_prs // []) | length) > 0
         then [{generation: .generation, slice: $s, status: $o.status, attempt: $o.attempt, pr: ($o.pr // $o.observed_pr // null),
-               child: ($o.child // null), reason: "retried", at: $n}] else [] end))
-    | .slices[$s] |= (.status = $b | .child = null | .pr = null | .observed_pr = null | .head = null | .outcome = null
+               child: ($o.child // null), open_prs: ($o.open_prs // []), reason: "retried", at: $n}] else [] end))
+    | .slices[$s] |= (del(.open_prs) | .status = $b | .child = null | .pr = null | .observed_pr = null | .head = null | .outcome = null
                     | .blocker = null | .launch = null | .merging = null | .authorised_at = null | .review = null
                     | .checks = null | .checks_for = null | .changed_at = $n)
     | .consumed += [{id: $i, result: "applied"}]'
@@ -1519,6 +1544,7 @@ if [ "$(jq -r '.plans.status' "$TMP/st.json")" != merged ]; then
   fi
   if merge_pr plans "" "$(jq -r .plans.number "$TMP/st.json")" "$PCOMMIT" "$PBR"; then
     st --arg m "$MERGED" '.plans.status = "merged" | .plans.merge_commit = $m | .plans.merging = null | .plans.owner_merge = false'
+    commit_settled plans
   fi
   out wait plans_merging
 fi
@@ -1551,6 +1577,7 @@ for _s in $IDS; do
   fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"
+    commit_settled "$_s"
   fi
   out wait slice_merging
 done

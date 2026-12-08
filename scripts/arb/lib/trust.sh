@@ -583,7 +583,9 @@ def prn: type == "number" and . == floor and . >= 1 and . < 1000000000 and tostr
 def tok: type == "string" and test("\\Aarb:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
 def opt($k; f): (has($k) | not) or (.[$k] | f);
 def uuid: type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
-def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
+# A timestamp is a real UTC second: it parses, and prints back unchanged.
+def ts: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+        and ((try (fromdateiso8601 | todate) catch "") == .);
 def str: type == "string";
 def prs: type == "array" and all(.[]; type == "object" and (.child | uuid) and (.pr | prn));
 def prl: type == "array" and all(.[]; prn);
@@ -611,6 +613,8 @@ def slice: type == "object" and (.status | IN(statuses[])) and (.attempt | int)
   and opt("pr"; . == null or prn) and opt("observed_pr"; . == null or prn) and opt("child"; . == null or uuid)
   and opt("open_prs"; prl)
   and (.status != "launching" or ((.launch | type) == "object"))
+  # A settled slice holds no sent intent (reconciliation never reaches it).
+  and (.status != "merged" or ((.merging // {}).sent != true))
   and (.status != "running" or (.child | uuid));
 def fence: type == "object" and (.slice | str) and (.generation | int) and (.attempt | int) and (.slug | str)
   and (.token | str) and (.spawner | uuid) and (.reserved | type == "boolean") and (.open | type == "boolean")
@@ -625,7 +629,9 @@ elif (has("approval") and (.approval == null or .approval == "plans/g\(.generati
 elif (.slices | type) != "object" then "slices"
 elif (.slices | keys | any(ascii_downcase == "plans")) then "slices (a slice named plans)"
 elif (opt("plans"; type == "object" and opt("merging"; intent)
-        and opt("status"; IN("open", "merged", "changed", "ci_failed", "merge_abandoned")))) | not then "plans"
+        and opt("status"; IN("open", "merged", "changed", "ci_failed", "merge_abandoned"))
+        # Settled plans hold no sent intent: reconciliation never reaches it.
+        and (((.status // "") | IN("merged", "merge_abandoned") | not) or ((.merging // {}).sent != true)))) | not then "plans"
 elif (opt("merge_history"; type == "array" and all(.[]; type == "object"))) | not then "merge_history"
 elif (opt("attempts"; type == "object" and all(.[]; int))) | not then "attempts"
 elif (opt("retired"; type == "object" and all(.[]; type == "object" and (.attempt | int) and opt("status"; str)))) | not then "retired"

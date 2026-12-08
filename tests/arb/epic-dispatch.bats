@@ -1731,7 +1731,11 @@ adm_rec() {
            ".approval = null | .slices.S01 = {status: \"running\", attempt: 1, child: \"cccccccc-cccc-4ccc-8ccc-cccccccccccc\"}" \
            ".approval = null | .slices.S01 = {status: \"approved\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: true}}" \
            ".slices.S01 = {status: \"failed\", attempt: 1, open_prs: [\"81\"]}" \
-           ".discovery = [{branch: \"arb/x\", child: \"nope\", slice: \"S01\", generation: 1, since: \"2026-01-01T00:00:00Z\"}]"; do
+           ".discovery = [{branch: \"arb/x\", child: \"nope\", slice: \"S01\", generation: 1, since: \"2026-01-01T00:00:00Z\"}]" \
+           ".discovery = [{branch: \"arb/x\", child: \"cccccccc-cccc-4ccc-8ccc-cccccccccccc\", slice: \"S01\", generation: 1, since: \"2026-99-99T00:00:00Z\"}]" \
+           ".plans = {status: \"merged\", merging: {$B, sent: true}}" \
+           ".plans = {status: \"merge_abandoned\", merging: {$B, sent: true, answered: true}}" \
+           ".slices.S01 = {status: \"merged\", attempt: 1, pr: 81, head: \"$H\", merging: {$B, sent: true}}"; do
     rm -rf "$ER"; route_state 3 "$(good_approval 3)"
     jq -c "$f" "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
     cp "$ER/state.json" "$T/before"

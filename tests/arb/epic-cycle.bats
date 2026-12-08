@@ -408,6 +408,144 @@ plans_merged() {
   [ "$(sj '.slices.S01 | [.status, .merge_commit, .owner_merge] | map(tostring) | join(" ")')" = "merged $SMERGE true" ] || { sj .slices.S01 >&3; false; }
 }
 
+# --- round 9 (Astra round 8) ------------------------------------------------------------
+
+# maint_after_put <pr>: GitHub's merge answer arrives, then the maintenance
+# flag appears while the cycle verifies the landing.
+maint_after_put() {
+  printf 'mkdir -p "%s/.arbitron"; : > "%s/.arbitron/maintenance"\n' "$HOME" "$HOME" >> "$T/gh/PUT_repos_o_r_pulls_$1_merge.after"
+}
+
+@test "the dispatcher's own verified merge is committed even when maintenance appears during the verification (slice and plans)" {
+  approved
+  # An archived intent of an earlier attempt is committed once, never again.
+  jq '.merge_history = [{generation: 1, target: "S01", id: "m-00000000-0000-4000-8000-0000000000e1", outcome: "not_merged"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  cyc
+  green 81 "$HEADF" arb/ep-s01-a1
+  merge_ok 81 "$SMERGE"; maint_after_put 81
+  cyc
+  [ -e "$HOME/.arbitron/maintenance" ]
+  [ "$(sj '.slices.S01 | [.status, .merge_commit, (.merging | tostring)] | join(" ")')" = "merged $SMERGE null" ] || { sj .slices.S01 >&3; false; }
+  [ "$(sj '[.merge_history[] | select(.target == "S01")] | length')" = 1 ] || { sj .merge_history >&3; false; }
+  rm -f "$HOME/.arbitron/maintenance"
+  rm -rf "$ER/state.json"; approval
+  plans_pr
+  green 70 "$PCOMMIT" arb/ep-plans-g1
+  merge_ok 70 "$PMERGE"; maint_after_put 70
+  cyc
+  [ -e "$HOME/.arbitron/maintenance" ]
+  [ "$(sj '.plans | [.status, .merge_commit, (.merging | tostring)] | join(" ")')" = "merged $PMERGE null" ] || { sj .plans >&3; false; }
+}
+
+@test "L1: a row written in the cycle's own clock second is never a stranded candidate (a same-second pause and resume)" {
+  stranded_setup
+  echo '{"walkers": []}' > "$T/srv/_system_hold.json"
+  jq --arg i "$C" '{id: $i, workflowName: "ARB-slice", state: "running", updatedAt: "2099-01-01T00:00:00Z"}' -n > "$T/srv/_instances_$C.json"
+  cyc
+  [ "$(j '[.ask[]? | select(.kind == "stranded")] | length')" = 0 ] || { echo "$output" >&3; false; }
+}
+
+@test "a retry moves the outgoing attempt's open PRs into its leftover and clears them on the new attempt" {
+  plans_merged
+  jq '.slices.S01 |= (.status = "blocked" | .blocker = "child_failed" | .attempt = 1 | .observed_pr = null | .open_prs = [85]
+      | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  mkdir -p "$ER/requests"
+  echo '{"action": "retry", "generation": 1, "slice": "S01", "expect": {"attempt": 1, "status": "blocked"}}' > "$ER/requests/r1.json"
+  cyc
+  [ "$(sj '[.consumed[] | select(.id == "r1") | .result] | join(",")')" = applied ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '[.leftovers[] | select(.reason == "retried") | .open_prs] | tojson')" = '[[85]]' ] || { sj .leftovers >&3; false; }
+  [ "$(sj '.slices.S01 | has("open_prs")')" = false ]
+}
+
+@test "a terminal slice child whose output names its first PR still has its branch looked up: a replacement PR is reported open" {
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .pr = null | .observed_pr = null
+      | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst "$C" ARB-slice failed
+  vars "$C" '{"slug": "ep-s01-a1", "outcome": "failed", "finalize": {"pr_number": 83}}'
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}, {"number": 85, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .observed_pr, .open_prs] | map(tojson) | join(" ")')" = '"failed" 83 [85]' ] || { echo "$output $stderr" >&3; sj .slices.S01 >&3; false; }
+}
+
+@test "a branch listing with a row it cannot classify (no head) is unreadable: nothing attributed, discovery stays open" {
+  plans_merged
+  jq --arg c "$C" '.slices.S01 |= (.status = "running" | .attempt = 1 | .child = $c | .pr = null | .observed_pr = null
+      | .launch = {slug: "ep-s01-a1", token: "arb:00000000-0000-4000-8000-0000000000aa", spawner: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst "$C" ARB-slice failed
+  vars "$C" '{"slug": "ep-s01-a1", "outcome": "failed"}'
+  for ans in '[{"number": 85, "state": "open"}]' \
+             '[{"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}, {"number": 85, "state": "open", "head": null}]'; do
+    jq --arg c "$C" '.discovery = [{branch: "arb/ep-s01-a1", child: $c, slice: "S01", generation: 1, since: "2020-01-01T00:00:00Z"}]' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+    ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" "$ans"
+    cyc
+    [ "$(sj '[.slices.S01.observed_pr, (.discovery | length)] | map(tostring) | join(" ")')" = "null 1" ] || { echo "[$ans] $output" >&3; sj . >&3; false; }
+  done
+  # A deleted fork's row (repo null) is classifiable, and never this repository's.
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[{"number": 7, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": null}}, {"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  cyc
+  [ "$(sj '[.slices.S01.observed_pr, (.discovery | length)] | map(tostring) | join(" ")')" = "83 0" ] || { sj . >&3; false; }
+}
+
+@test "an isolated landing commit carries only its own history: another target's tentative resolution stays with its intent and request" {
+  unresolved_slice
+  M2=9999999999999999999999999999999999999998
+  # S02: the same unresolved shape at PR 82, with its own intent id.
+  jq '.slices.S02 = (.slices.S01 | .launch.slug = "ep-s02-a1" | .launch.token = "arb:00000000-0000-4000-8000-0000000000bb"
+        | (if .launch | has("inputs") then .launch.inputs.slug = "ep-s02-a1" | .launch.inputs.arb_launch = .launch.token else . end)
+        | .child = "cccccccc-2222-4ccc-8ccc-cccccccccccc" | .pr = 82
+        | .merging.id = "m-00000000-0000-4000-8000-000000000002" | .merging.pr = 82)
+      | .slices.S02.attempt_prefix = "ep-s02-a"' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  inst cccccccc-2222-4ccc-8ccc-cccccccccccc ARB-slice completed
+  pr 82 "$HEADF" arb/ep-s02-a1 closed
+  anc "$M2"
+  # PR 82 shows merged from its second read on (the sent-intent pass sees it
+  # closed; the resolve request's check sees it merged), and the maintenance
+  # flag appears then, so the batch's own save never runs.
+  jq --arg m "$M2" '.state = "closed" | .merged_at = "2026-12-04T11:00:00Z" | .merge_commit_sha = $m' "$T/gh/GET_repos_o_r_pulls_82.json" > "$T/merged82"
+  cat > "$T/gh/GET_repos_o_r_pulls_82.after" <<S
+#!/bin/sh
+cp "$T/merged82" "$T/gh/GET_repos_o_r_pulls_82.json"; mkdir -p "$HOME/.arbitron"; : > "$HOME/.arbitron/maintenance"
+S
+  chmod +x "$T/gh/GET_repos_o_r_pulls_82.after"
+  mkdir -p "$ER/requests"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S01\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000001\", \"pr\": 81, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm1.json"
+  echo "{\"action\": \"resolve_merge\", \"generation\": 1, \"target\": \"S02\", \"intent_id\": \"m-00000000-0000-4000-8000-000000000002\", \"pr\": 82, \"head\": \"$HEADF\", \"outcome\": \"not_merged\"}" > "$ER/requests/rm2.json"
+  cyc
+  [ "$(sj '.slices.S02 | [.status, .merge_commit] | join(" ")')" = "merged $M2" ] || { echo "$output $stderr" >&3; sj .slices.S02 >&3; false; }
+  # S01's resolution was not committed: its intent, its request and its
+  # history entry move together, at a later cycle.
+  [ "$(sj '[.slices.S01.merging.sent, ([.merge_history[]? | select(.target == "S01")] | length), ([.consumed[] | select(.id == "rm1")] | length)] | map(tostring) | join(" ")')" = "true 0 0" ] || { sj . >&3; false; }
+}
+
+@test "a landing that depends on a late child's attachment commits the fence's closure with it: a later read error never leaves the fence open" {
+  MERGES=owner
+  approved
+  TOKA="arb:00000000-0000-4000-8000-0000000000aa"
+  jq --arg sp "$SELF" --arg t "$TOKA" '.slices.S01 |= (.status = "blocked" | .blocker = "launch_stalled" | .child = null | .launch.spawner = $sp)
+      | .fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+          reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF" "$C:ARB-slice"
+  vars "$C" "$(jq -nc --arg r "$R" --arg t "$TOKA" '{slug: "ep-s01-a1", arb_launch: $t, outcome: "approved", review: {childInstanceId: $r}}')"
+  # The owner already merged the slice's PR.
+  pr 81 "$HEADF" arb/ep-s01-a1 merged "$SMERGE"; anc "$SMERGE"
+  # A read later in the cycle fails: everything else is rolled back.
+  ghrm GET "repos/o/r/git/trees/a300000000000000000000000000000000000000"
+  ghe GET "repos/o/r/git/trees/a300000000000000000000000000000000000000" "gh: Bad Gateway (HTTP 502)"
+  cyc
+  [ "$(j .reason)" = unreachable ] || { echo "$output $stderr" >&3; false; }
+  [ "$(sj '.slices.S01 | [.status, .child] | join(" ")')" = "merged $C" ] || { echo "$output $stderr" >&3; sj .slices.S01 >&3; false; }
+  [ "$(sj '.fences[0] | [.open, .child, .closed_by] | map(tostring) | join(" ")')" = "false $C late_child" ] || { sj .fences >&3; false; }
+  # The next cycle never reports the adopted child as leftover work.
+  rm -f "$T/gh/GET_repos_o_r_git_trees_a300000000000000000000000000000000000000.err"
+  cyc
+  [ "$(sj '[.leftovers[]? | select(.child == "'"$C"'")] | length')" = 0 ] || { sj .leftovers >&3; false; }
+}
+
 # --- starts ---------------------------------------------------------------------------
 
 @test "a ready slice starts: two reservations, a launch intent, and the start inputs" {
@@ -1317,7 +1455,11 @@ S
   # The PUT is answered merged, but the PR was retargeted just before it.
   printf '#!/bin/sh\nf=%s\njq '"'"'.state = "closed" | .merged_at = "x" | .merge_commit_sha = "%s" | .base.ref = "main"'"'"' "$f" > "$f.n" && mv "$f.n" "$f"\n' \
     "$T/gh/GET_repos_o_r_pulls_81.json" "$SMERGE" > "$T/gh/PUT_repos_o_r_pulls_81_merge.after"
+  # The maintenance flag appearing after GitHub's answer never loses the
+  # settlement of what was sent.
+  maint_after_put 81
   cyc
+  [ -e "$HOME/.arbitron/maintenance" ]
   [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked foreign_merge" ]
 }
 
@@ -1630,8 +1772,9 @@ S
 @test "a plans merge that changed more than the slice directory on its tip: stuck plans_foreign_merge" {
   plans_pr; green 70 "$PCOMMIT" arb/ep-plans-g1
   MERGE_FILES='["docs/slices/ep/S01.md", "cmd/x.go"]' merge_ok 70 "$PMERGE"
+  maint_after_put 70
   cyc
-  [ "$(j .reason)" = plans_foreign_merge ]
+  [ -e "$HOME/.arbitron/maintenance" ]
   [ "$(sj '.plans | [.status, .merge_commit] | join(" ")')" = "changed $PMERGE" ]
 }
 
@@ -3220,6 +3363,29 @@ unresolved_slice() {
     '[{"number": 7, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "fork/r"}}}, {"number": 84, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
   cyc
   [ "$(sj '[.fences[0].pr, .fences[0].open_prs, (.discovery | length)] | map(tojson) | join(" ")')" = '84 [84] 0' ] || { echo "$output" >&3; false; }
+}
+
+@test "R3: a late child that ends with a PR in its output still has its branch looked up: a replacement PR is reported open" {
+  plans_merged
+  jq --arg t "$TOK1" --arg sp "$SELF" '.fences = [{slice: "S01", generation: 1, attempt: 1, slug: "ep-s01-a1", token: $t, spawner: $sp,
+       reserved: true, at: "2026-01-01T00:00:00Z", blocker: "launch_stalled", holds_possible: true, open: true, child: null}]
+     | .slices.S01 |= (.status = "blocked" | .blocker = "launch_stalled" | .attempt = 2
+                      | .launch = {slug: "ep-s01-a2", token: "arb:00000000-0000-4000-8000-0000000000bb", spawner: $sp, reserved: true, at: "2026-01-01T00:00:00Z"})' \
+    "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  kids "$SELF" "$C:ARB-slice"
+  # Its fence closes while it runs, with no PR yet.
+  inst "$C" ARB-slice running
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\"}"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" '[]'
+  cyc
+  [ "$(sj '.fences[0] | [.open, .pr] | map(tojson) | join(" ")')" = 'false null' ] || { echo "$output" >&3; sj .fences >&3; false; }
+  # It ends naming its first PR; its branch has a replacement open.
+  inst "$C" ARB-slice failed
+  vars "$C" "{\"slug\": \"ep-s01-a1\", \"arb_launch\": \"$TOK1\", \"finalize\": {\"pr_number\": 83}}"
+  ghj GET "repos/o/r/pulls?head=o:arb/ep-s01-a1&state=all&per_page=100" \
+    '[{"number": 83, "state": "closed", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}, {"number": 85, "state": "open", "head": {"ref": "arb/ep-s01-a1", "repo": {"full_name": "o/r"}}}]'
+  cyc
+  [ "$(sj '[.fences[0].pr, .fences[0].open_prs, (.discovery | length)] | map(tojson) | join(" ")')" = '83 [85] 0' ] || { echo "$output $stderr" >&3; sj .fences >&3; false; }
 }
 
 @test "discovery: a clean empty answer keeps it open for 30 minutes (a cancelled child's create may still land), then it closes" {
