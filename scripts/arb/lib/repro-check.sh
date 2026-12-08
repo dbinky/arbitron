@@ -153,13 +153,16 @@ EOF_ROOTS
 is_test() { arb_is_go_test_file "$1" || { [ "$HAS_VT" = true ] && arb_is_dash_test_file "$1"; }; }
 
 # donor <path>: a file that could have carried a case to a root: a
-# dashboard test file, or any file under dashboard/ that Vitest's default
-# include collects (*.test.* or *.spec.*, testdata/ included), wherever the
-# Go policy puts it.
+# dashboard test file, any file under dashboard/ that Vitest's default
+# include collects (*.test.* or *.spec.*, testdata/ included), or any
+# testdata/ or fixtures/ file under dashboard/ (a table test's rows),
+# wherever the Go policy puts it.
 donor() {
   arb_is_dash_test_file "$1" && return 0
   case "$1" in dashboard/*) ;; *) return 1 ;; esac
   case "${1##*/}" in *.test.*|*.spec.*) return 0 ;; esac
+  # Test data a table test registers its cases from (rows.json).
+  case "$1" in */testdata/*|*/fixtures/*) return 0 ;; esac
   return 1
 }
 
@@ -296,9 +299,10 @@ if [ "$MODE" = red ]; then
         or (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key))
                                                  and ($bc[$r][$e.key] | IN("passed", "failed") | not)))
         # A base title that proves nothing (a duplicate, a retry) may hide a
-        # failure that a rename now reports under a new title.
+        # failure that now shows under any credited title: a new one (a
+        # rename) or one that passed at base (rows reordered).
         or ((($bc[$r] // {}) | to_entries | any(.value | IN("passed", "failed") | not))
-            and (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key) | not))))))) as $bunk
+            and ((($failed0[$r] // []) | length) > 0))))) as $bunk
     # What the reproduction reads: the root, the test files the commit
     # changed, and everything the run of the root alone loaded (gates.sh
     # dt_alone: its setup files, helpers and data, whoever imports them).
@@ -476,8 +480,14 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
   # Each red case must pass both in the full suite and when its root runs
   # alone at HEAD (red compared the isolated runs; so does kept).
   | ($hs[0].dashboard_tests.alone // {}) as $ha
+  # A reused title cannot say which failure it now names (a failing row
+  # prepended to a table): every case of a red root, not only the red
+  # titles, must pass in both runs.
   | [ $fc | to_entries[] | .key as $f | .value[]
-      | select((($hc[$f] // {})[.]) != "passed" or ((($ha[$f] // {}).cases // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
+      | select((($hc[$f] // {})[.]) != "passed" or ((($ha[$f] // {}).cases // {})[.]) != "passed") | "\($f) > \(.)" ]
+    + [ $fc | keys[] as $f | ((($hc[$f] // {}) | to_entries[]), ((($ha[$f] // {}).cases // {}) | to_entries[]))
+        | select(.value != "passed") | "\($f) > \(.key)" ]
+    | unique as $np
   # Test inputs (what only tests, fixtures or setup files load, from the
   # module graph of the run) are frozen like the tests themselves: those of
   # the red run (recorded with red) and those of this run, so an input that

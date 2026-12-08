@@ -112,18 +112,26 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         base (unverified, skipped, todo) and is gone now (from the full suite
         or from the root's own run), and any Vitest root beside another
         modified or deleted file Vitest could collect (a dashboard test file,
-        or any `*.test.*`/`*.spec.*` under `dashboard/`, `testdata/`
-        included), whether or not the root existed at base; so is a case that
+        or any `*.test.*`/`*.spec.*` under `dashboard/`, or any `testdata/`
+        or `fixtures/` file there: a table's rows), whether or not the root
+        existed at base; so is a case that
         failed at base and passes now in either HEAD run beside a failure
-        under another title (a table row renumbered), a new-title failure
-        beside a base title that proved nothing (a duplicate), and, with more
+        under another title (a table row renumbered), any credited failure
+        beside a base title that proved nothing (a duplicate or a retry,
+        renamed or reordered), and, with more
         than one root, any root whose base run did not pass whole. A case that passed at base
         and is gone now is not refused: rewriting a passing test to fail is
         a reproduction;
       - a case counts as new only if it fails in its own body both in the
         full suite and when the root runs alone at HEAD (the base run is the
-        root alone, so like is compared with like); kept needs each red case
-        to pass in both;
+        root alone, so like is compared with like); kept needs every case of
+        each red root to pass in both, since a reused title cannot say which
+        failure it names;
+      - a per-root run (base, alone, probe) with a case of any other file is
+        no evidence of that root (a repository hook can widen the include);
+      - the probed entry must be the committed source under its id (a test
+        plugin's stub fails the run);
+      - `tsc` runs with `--noCheck false`, so a listed file is a checked one;
       - the run of the root alone collects that file from the dashboard root
         (a repository `test.dir` never redirects it) and gives no valid
         record, or records no case, or a case from any other absolute path:
@@ -135,8 +143,9 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         `require` of anything but fs, `import x = require(...)` included) or
         a cleanup hook, refuse red;
       - what the repository's own config reads, probes or lists while it is
-        evaluated, or while one of its plugins' config hooks (`config`,
-        `configResolved`, `configureVitest`) runs, is recorded: a file is an
+        evaluated, or while one of its plugins' `apply` or config hooks
+        (`config`, `configResolved`, `configureVitest`) runs, is recorded: a
+        file read, probed (a script path included) or copied from is an
         input, frozen with everything under it; a directory listing is
         refused as outside; a raw import whose importer is virtual still
         counts;

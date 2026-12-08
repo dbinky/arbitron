@@ -414,7 +414,7 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"; change
   gates
   [ "$(gs dashboard)" = pass ]
-  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --listFiles;vitest run --config ./.arb-vt-config.mjs --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --outputFile.json=.arb-vitest.json;" ]
+  [ "$(calls npx | tr '\n' ';')" = "tsc --noEmit --noCheck false --listFiles;vitest run --config ./.arb-vt-config.mjs --reporter=default --reporter=json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --outputFile.json=.arb-vitest.json;" ]
   [ "$(calls npm | head -1)" = "ci --ignore-scripts --offline" ]
 }
 
@@ -1832,6 +1832,12 @@ it('x', () => { render(<QueueView />) })"
   [[ "$(gd wiring)" == *"(error"* ]]
   VITEST_REPORT="$T/vr.json" VITEST_PROBE_FAIL=1 gates
   [[ "$(gd wiring)" == *"(probe_failed"* ]]
+  # A hit beside a case of another file (a hook that widened the include)
+  # is no evidence of the root alone.
+  jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["x"], id: "1", fails: false, state: "passed", body: null, hit: true, attempts: 1, concurrent: false},
+                        {file: "@D@/src/legacy/src/q.test.tsx", titles: ["y"], id: "2", fails: false, state: "passed", body: null, hit: false, attempts: 1, concurrent: false}], edges: [], globs: [], probed: 1}' > "$T/w5.json"
+  VITEST_REPORT="$T/vr.json" VITEST_WIRING="$T/w5.json" VITEST_WIRING_RC=0 gates
+  [[ "$(gd wiring)" == *"(foreign_cases"* ]] || { gd wiring >&3; false; }
 }
 
 @test "wiring: entry_module must be named, be a production module and exist at HEAD" {
@@ -2014,6 +2020,10 @@ it('x', () => { render(<QueueView />) })"
   printf '%s\n' "it('y', () => { render(<QueueView />) })" >> "$WORK/dashboard/src/q.test.tsx"; change
   jq -n '{v: 4, cases: [{file: "@D@/src/q.test.tsx", titles: ["x"], id: "1", fails: false, state: "failed", body: true, hit: false, attempts: 1, concurrent: false},
                         {file: "@D@/src/other.test.tsx", titles: ["z"], id: "2", fails: false, state: "failed", body: true, hit: false, attempts: 1, concurrent: false}], edges: [], globs: [], probed: 0}' > "$T/b.json"
+  # A case of another file ran beside the root: no isolated base, unknown.
+  VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":null}' ] || { echo "$output" >&3; false; }
+  jq '.cases |= map(select(.file == "@D@/src/q.test.tsx"))' "$T/b.json" > "$T/b1.json" && mv "$T/b1.json" "$T/b.json"
   VITEST_REPORT="$T/vr.json" VITEST_BASE="$T/b.json" gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.base')" = '{"dashboard/src/q.test.tsx":{"[\"x\"]":"failed"}}' ]
   grep -qx 'vitest run src/q.test.tsx --config ./.arb-vt-config.mjs --reporter=default --reporter=json --outputFile.json=.arb-vitest-base.json --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1' "$T/base.calls"

@@ -437,14 +437,17 @@ def local: ((startswith("../") or startswith("/") or . == ".." or . == "") | not
 def script: test("\\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$");
 def gate: IN(".arb-vt-config.mjs", ".arb-vt-runner.mjs", ".arb-vt-reporter.mjs");
 def listing: ((.[2] // "") | tostring) == "dir";
+def probe: ((.[2] // "") | tostring) == "probe";
 [.edges[] | select(type == "array" and length >= 2 and (.[1] | type) == "string" and (.[1] | gate | not))] as $all
-| [$all[] | select(listing | not)] as $e
+| [$all[] | select((listing or probe) | not)] as $e
 | {loaded: ([$e[] | .[1] | select(local) | "dashboard/" + .] | unique),
-   inputs: ([$e[] | select(.[1] | local)
+   inputs: (([$e[] | select(.[1] | local)
              | select(((.[1] | script) | not) or ((.[2] // "") | tostring | test("(^|&)(raw|url|inline)(=|&|$)")))
-             | "dashboard/" + .[1]] | unique),
+             | "dashboard/" + .[1]]
+             + [$all[] | select(probe) | .[1] | select(local) | "dashboard/" + .]) | unique),
    outside: (([$e[] | .[1] | select((local | not) and (nm | not) and . != "")]
-              + [$all[] | select(listing) | "listed:" + .[1]]) | unique)}'
+              + [$all[] | select(listing) | "listed:" + .[1]]
+              + [$all[] | select(probe) | .[1] | select((local | not) and (nm | not) and . != "")]) | unique)}'
 
 arb_is_vitest_root() {
   case "$1" in dashboard/src|dashboard/src/*) ;; *) return 1 ;; esac

@@ -26,8 +26,9 @@
 //   tests are off.
 //
 //   config reads  every path the repository's config reads, probes or lists
-//              while it is evaluated, or while one of its plugins' config
-//              hooks runs (before arb-graph exists): a file read
+//              while it is evaluated, or while one of its plugins' apply
+//              or config hooks runs (before arb-graph exists): a file read,
+//              probed or copied from
 //              or probed is an edge [config, path, "raw"] (an input, frozen
 //              like any other; a script read is module loading, the
 //              config's own code, and not recorded); a directory listed is an edge
@@ -58,8 +59,13 @@ const G = (globalThis.__arbGate ??= { edges: [], globs: new Set(), probed: 0 })
 // What the repository's config reads while it is evaluated (node:fs and
 // node:fs/promises, their named exports included), recorded as edges from
 // the config; the originals are back before Vitest reads anything itself.
-const FILE_FNS = ['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open', 'existsSync', 'exists',
-  'statSync', 'stat', 'lstatSync', 'lstat', 'accessSync', 'access', 'realpathSync', 'realpath']
+// Content reads (a script read is module loading: not recorded), metadata
+// probes (whatever the path names, a script included: adding the file
+// changes the answer) and copies (the source is what is read).
+const READ_FNS = ['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open']
+const PROBE_FNS = ['existsSync', 'exists', 'statSync', 'stat', 'lstatSync', 'lstat', 'accessSync', 'access',
+  'realpathSync', 'realpath']
+const COPY_FNS = ['copyFileSync', 'copyFile', 'cpSync', 'cp']
 const DIR_FNS = ['readdirSync', 'readdir', 'opendirSync', 'opendir', 'globSync', 'glob', 'watch', 'watchFile']
 const asPath = (p) => {
   if (typeof p === 'string') return path.resolve(ROOT, p)
@@ -82,7 +88,10 @@ const hook = (obj, names, kind) => {
     obj[n] = function (p, ...rest) {
       if (REC > 0) {
         const a = asPath(p)
-        if (a && baseFile && !(kind === 'raw' && SCRIPT.test(a))) G.edges.push([baseFile, a, kind])
+        if (a && baseFile && a !== baseFile && !(kind === 'read' && SCRIPT.test(a))) {
+          // A probed script is frozen, never a loaded module of the run.
+          G.edges.push([baseFile, a, kind === 'dir' ? 'dir' : kind === 'probe' && SCRIPT.test(a) ? 'probe' : 'raw'])
+        }
       }
       return f.call(this, p, ...rest)
     }
@@ -100,6 +109,11 @@ const flatPlugins = async (ps) => {
   return out
 }
 const wrapHooks = (pl) => {
+  // apply() is asked before config(), and must stay synchronous.
+  if (typeof pl.apply === 'function') {
+    const f = pl.apply
+    pl.apply = function (...a) { REC++; try { return f.apply(this, a) } finally { REC-- } }
+  }
   for (const h of CONFIG_HOOKS) {
     const d = pl[h]
     if (typeof d === 'function') pl[h] = function (...a) { return recording(() => d.apply(this, a)) }
@@ -112,8 +126,9 @@ const wrapHooks = (pl) => {
 }
 let base = {}
 if (baseFile) {
-  hook(fs, FILE_FNS, 'raw'); hook(fs, DIR_FNS, 'dir')
-  hook(fs.promises, FILE_FNS, 'raw'); hook(fs.promises, DIR_FNS, 'dir')
+  for (const o of [fs, fs.promises]) {
+    hook(o, READ_FNS, 'read'); hook(o, PROBE_FNS, 'probe'); hook(o, COPY_FNS, 'copy'); hook(o, DIR_FNS, 'dir')
+  }
   syncBuiltinESMExports()
   base = await recording(async () => {
     const m = (await import(baseFile)).default
@@ -148,6 +163,11 @@ const probe = {
   enforce: 'pre',
   transform(code, id) {
     if (!ENTRY || strip(id) !== ENTRY) return null
+    // The declaration probed is the committed one: code another plugin
+    // loaded or changed under this id (a test stub) fails the run.
+    if (code !== fs.readFileSync(ENTRY, 'utf8')) {
+      throw new Error(`arb-probe: ${path.relative(ROOT, ENTRY)} is not the committed source under its id`)
+    }
     const sf = ts.createSourceFile(id, code, ts.ScriptTarget.Latest, true,
       /\.(tsx|jsx)$/.test(strip(id)) ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
     const edits = []

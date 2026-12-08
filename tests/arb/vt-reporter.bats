@@ -122,6 +122,21 @@ S
   done
 }
 
+@test "a probe of an entry another plugin loaded under its id (a test stub) fails the run, with no hit" {
+  printf "export function readClipboard() { return 'real' }\n" > "$T/d/src/clip.ts"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+export default defineConfig({ plugins: [{
+  name: 'stub', enforce: 'pre',
+  load(id) { return id.endsWith('/src/clip.ts') ? "export function readClipboard() { return 'stub' }\n" : null },
+}] })
+S
+  printf "import { it, expect } from 'vitest'\nimport { readClipboard } from './clip'\nit('x', () => { expect(readClipboard()).toBe('stub') })\n" > "$T/d/src/clip.test.ts"
+  vt ARB_ENTRY=src/clip.ts ARB_ENTRY_NAME=readClipboard -- src/clip.test.ts
+  [ "$(cat "$T/rc")" != 0 ] || { cat "$T/out.log" >&3; false; }
+  grep -q 'arb-probe: src/clip.ts is not the committed source' "$T/out.log" || { cat "$T/out.log" >&3; false; }
+}
+
 @test "the module graph records what each module loads, a glob's user, and a raw import" {
   mkdir -p "$T/d/src/expected"; printf 'two\n' > "$T/d/src/expected/a.txt"; printf '.q{}\n' > "$T/d/src/q.css"
   cat > "$T/d/src/g.test.ts" <<'S'
@@ -382,6 +397,33 @@ S
   [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/styles/reference.css"]' ] || { echo "$output" >&3; false; }
 }
 
+@test "a script path the config probes, the source of a file it copies, and what a plugin's apply() probes are inputs of the run" {
+  . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
+  mkdir -p "$T/d/src/styles" "$T/d/gen"
+  printf 'a { color: red }\n' > "$T/d/src/styles/reference.css"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+import { existsSync, copyFileSync, readFileSync } from 'node:fs'
+const variant = existsSync('src/preview.ts') ? 'preview' : 'plain'
+copyFileSync('src/styles/reference.css', 'gen/ref.css')
+const css = readFileSync('gen/ref.css', 'utf8')
+export default defineConfig({ plugins: [{
+  name: 'theme',
+  apply() { return existsSync('src/styles/compact.css') || true },
+  config() { return { define: { __V__: JSON.stringify(variant + css) } } },
+}] })
+S
+  printf "import { it, expect } from 'vitest'\ndeclare const __V__: string\nit('v', () => { expect(__V__).toContain('plain') })\n" > "$T/d/src/v.test.ts"
+  vt ARB_ONLY=src/v.test.ts -- src/v.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  for f in dashboard/src/preview.ts dashboard/src/styles/reference.css dashboard/src/styles/compact.css; do
+    [[ "$(printf '%s' "$output" | jq -c .inputs)" == *"\"$f\""* ]] || { echo "$f: $output" >&3; false; }
+  done
+  # A probed script is frozen, never a module of the run (no scan gap).
+  [[ "$(printf '%s' "$output" | jq -c .loaded)" != *'"dashboard/src/preview.ts"'* ]] || { echo "$output" >&3; false; }
+}
+
 @test "a real file a virtual module loads with ?raw is an input of the run" {
   . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
   printf 'export const expected = 1\n' > "$T/d/src/ref.ts"
@@ -402,11 +444,27 @@ S
   [[ "$(printf '%s' "$output" | jq -c .inputs)" == *'"dashboard/src/ref.ts"'* ]] || { echo "$output" >&3; jq -c .edges "$T/d/.arb-vt-tasks.json" >&3; false; }
 }
 
+@test "the gates' tsc call checks a listed file even when the repository's tsconfig sets noCheck" {
+  printf '{"compilerOptions": {"noCheck": true, "noEmit": true, "strict": true}, "files": ["src/n.test.ts"]}\n' > "$T/d/tsconfig.json"
+  printf 'const b = (42).missing()\nexport {}\n' > "$T/d/src/n.test.ts"
+  # Without the override the file is listed and never checked.
+  (cd "$T/d" && node node_modules/typescript/bin/tsc --noEmit --listFiles > "$T/plain.log" 2>&1) || true
+  grep -q 'src/n.test.ts' "$T/plain.log"; ! grep -q TS2339 "$T/plain.log"
+  # As gates.sh runs it: the semantic error is reported, tsc fails.
+  run bash -c "cd '$T/d' && node node_modules/typescript/bin/tsc --noEmit --noCheck false --listFiles"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *TS2339* ]] || { echo "$output" >&3; false; }
+  grep -q 'npx tsc --noEmit --noCheck false --listFiles' "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh"
+}
+
 @test "the alone reduction drops empty, outside, node_modules and gate targets: only repo-local files are loaded or inputs" {
   . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
   out="$(printf '%s' '{"edges": [["src/a.test.ts", ""], ["src/a.test.ts", "../x.ts"], ["src/a.test.ts", "node_modules/m/i.js"],
       ["src/a.test.ts", ".arb-vt-runner.mjs"], ["src/a.test.ts", "src/b.ts"], ["src/a.test.ts", "src/d.json"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
   [ "$out" = '{"loaded":["dashboard/src/b.ts","dashboard/src/d.json"],"inputs":["dashboard/src/d.json"],"outside":["../x.ts"]}' ] || { echo "$out" >&3; false; }
+  # A probed script is an input, never loaded; probed outside: outside.
+  out="$(printf '%s' '{"edges": [["vitest.config.ts", "src/p.ts", "probe"], ["vitest.config.ts", "../shared/v.ts", "probe"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
+  [ "$out" = '{"loaded":[],"inputs":["dashboard/src/p.ts"],"outside":["../shared/v.ts"]}' ] || { echo "$out" >&3; false; }
   # A directory the config listed is neither loaded nor an input: outside.
   out="$(printf '%s' '{"edges": [["vitest.config.ts", "src/fixtures", "dir"], ["src/a.test.ts", "src/b.ts"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
   [ "$out" = '{"loaded":["dashboard/src/b.ts"],"inputs":[],"outside":["listed:src/fixtures"]}' ] || { echo "$out" >&3; false; }

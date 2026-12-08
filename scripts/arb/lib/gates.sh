@@ -947,7 +947,11 @@ dt_probe() {
         else
           _res="$(jq -r --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '
             [.cases[] | select(.file == $r1 or .file == $r2)] as $c
-            | if ($c | length) == 0 then "no_cases"
+            # A case of any other file (a repository hook that widened the
+            # include) ran in the same process: its state could have made
+            # the hit, so the run is no evidence of the root alone.
+            | if any(.cases[]; .file != $r1 and .file != $r2) then "foreign_cases"
+              elif ($c | length) == 0 then "no_cases"
               elif any($c[]; .concurrent) then "concurrent"
               elif any($c[]; .state != "passed" or .fails or .attempts != 1) then "case_not_passed"
               elif any($c[]; .hit) then "uses"
@@ -1001,6 +1005,9 @@ dt_base() {
             # focused one under CI say, proves nothing): else unknown.
             _jn="$(jq --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '[.testResults[] | select(.name == $r1 or .name == $r2) | .assertionResults[]?] | length' "$_bj" 2>/dev/null)" || _jn=x
             _v="$(jq -c --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" --arg jn "$_jn" '
+              # A case of any other file ran beside the root: no isolated
+              # base run, unknown.
+              if any(.cases[]; .file != $r1 and .file != $r2) then null else
               [.cases[] | select(.file == $r1 or .file == $r2)]
               # A root present at the base that yields no case (it failed to
               # collect) proves nothing about any case: unknown.
@@ -1009,7 +1016,7 @@ dt_base() {
                   # An expected failure (fails) reports the inverse of its
                   # assertion: unverified, never passed or failed.
                   | map({key: (.[0].titles | tojson), value: (if length != 1 or .[0].attempts != 1 or .[0].fails then "unverified" else .[0].state end)})
-                  | from_entries end' "$_k" 2>/dev/null)" || _v=null
+                  | from_entries end end' "$_k" 2>/dev/null)" || _v=null
             [ -n "$_v" ] || _v=null
           fi
         fi
@@ -1233,7 +1240,9 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           set +e
           vt_trusted "$D"
           case "$chk" in
-            tsc) run_in "$SNAP" "$D" npx tsc --noEmit --listFiles > "$LOGS/tsc.log" 2>&1 ;;
+            # --noCheck false: a listed file is a checked file, whatever the
+            # repository's tsconfig sets (noCheck lists files it never checks).
+            tsc) run_in "$SNAP" "$D" npx tsc --noEmit --noCheck false --listFiles > "$LOGS/tsc.log" 2>&1 ;;
             vitest) run_in "$SNAP" "$D" npx vitest run --config ./.arb-vt-config.mjs --reporter=default --reporter=json \
                       --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --outputFile.json=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
           esac
