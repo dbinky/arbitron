@@ -176,6 +176,19 @@
       "finished_at": "2026-12-07T19:14:51Z",
       "instance_id": "9e1970c3-84d0-4c12-9f59-c8cdaa507ce4",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 5 Task 11 (rollout runbook and PR template) is partly committed as b2a52c1, but its full-suite acceptance step is blocked: Task 10's seeded-fixture contract contradicts the approved scanner behavior, so tests were left unchanged and the conflict needs a human decision; 2 tasks remaining with no unblocked steps.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "b2a52c1bcbc6c0f2d5fef47e1b4b7a399d06d9a5",
+      "finished_at": "2026-12-08T00:32:43Z",
+      "instance_id": "1ebc4e41-2fea-4cd0-b3ba-827ff7898877",
+      "workflow": "implement"
     }
   ]
 }
