@@ -47,7 +47,7 @@ LANG_TABLE='{
     },
     "js": {
       "src": "\\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$",
-      "test": ["\\.(test|spec)\\.[^/]*$","(^|/)__tests__/","(^|/)tests?/","(?i)(^|/)([^/]*[_.-])?test_?(util|helper)s?[^/]*$","(^|/)[^/]*[a-z0-9]Test_?(Util|Helper)s?[^/]*$"],
+      "test": ["\\.(test|spec)\\.[^/]*$","(^|/)__tests__/","(^|/)tests?/","(?i)(^|/)([^/]*[_.-])?test_?(util|helper)s?[^/]*$","(^|/)[^/]*[a-z0-9]Test_?(Util|Helper)s?[^/]*$","(?i)(^|/)(tests?[-_.]?setup|setup[-_.]?tests?|(vitest|jest)\\.setup)\\.[^/]*$"],
       "assert": ["expect\\(","assert\\(","assert\\."],
       "markers": ["it.skip","test.skip","describe.skip","it.only","test.only","describe.only","this.skip("],
       "markers_nodot": ["xit(","xtest(","xdescribe(","fit(","fdescribe("]
