@@ -28,7 +28,7 @@ The seeding input for test commands arrived unresolved (`{{record-baseline.test_
 | scripts-sh | `sh samples/**/scripts/*_test.sh` | samples |
 | dashboard | `cd dashboard && npx tsc --noEmit && npx vitest run` | dashboard |
 
-Narrow them when running targeted tests: `go test ./adapter/arbcli/ -run 'TestName' -count=1`, `cd dashboard && npx vitest run src/routes/Settings.test.tsx`. The install and release bats suites (`tests/install`, `tests/release`, `tests/arb`, `tests/deploy`) are run with `bats <file>` when Area 16 or Area 6's install-lib check changes them.
+Narrow them when running targeted tests: `go test ./adapter/arbcli/ -run 'TestName' -count=1`, `cd dashboard && npx vitest run src/routes/Settings.test.tsx`. The install and release bats suites (`tests/install`, `tests/release`, `tests/arb`, `tests/deploy`) are run with `bats <file>` when Area 12 or Area 6's install-lib check changes them.
 
 ## Branch-point baseline (failures that existed before this branch)
 
@@ -45,12 +45,12 @@ These failures are not this branch's job and never block the loop.
 
 | | Count |
 |---|---|
-| Single-system areas | 17 (each needs 2 passes, one per lens) |
-| Paired seams | 11 (1 pass each, both directions) |
-| Implied minimum passes | 2 × 17 + 11 = **45** |
+| Single-system areas | 12 (each needs 2 passes, one per lens) |
+| Paired seams | 6 (1 pass each, both directions) |
+| Implied minimum passes | 2 × 12 + 6 = **30** |
 | Budget | 500 × 0.35 = **175** |
 
-45 ≤ 175. The headroom covers gap closing, regression fixes and re-reviews (the measured ratio is about 2.6× the minimum, i.e. about 117 passes).
+30 ≤ 175. No seams are deferred; headroom remains for gap closing and re-reviews.
 
 ## Mutation survivors (evidence, not a seed)
 
@@ -58,9 +58,42 @@ No seed file was named for this run, so no id is mandatory. The harden stage's s
 
 ## Plan files
 
-- `docs/reference/focus-areas.md` — 17 single-system behaviours, highest risk first, each with a wiring-lens and a failure-lens checklist.
-- `docs/reference/paired-reviews.md` — 11 seams, each one row covering both directions; `## No seam` records every pairing considered and rejected.
+- `docs/reference/focus-areas.md` — 12 single-system behaviours, highest risk first, each with a wiring-lens and a failure-lens checklist.
+- `docs/reference/paired-reviews.md` — 6 seams, each one row covering both directions; `## No seam` records every pairing considered and rejected.
 - `docs/reference/gaps-identified.md` — the open-gap ledger; read only its open items.
+
+## Plan critique
+
+areas 17 → 12, seams 11 → 6, implied passes 45 → 30, budget 175
+
+- Merge: seeded 1 + 13 → Area 1; wired-and-fed and same-files clauses: receipt production, durable result lookup and arb consumption are one message/result path.
+- Merge: seeded 2 + 7 + 11 → Area 2; same-files and wired-and-fed clauses: BuildRequest/Call/Emit/Fail implement secret input, ordinary command execution and coded/redacted output together.
+- Merge/fold: seeded 14 → Area 2 registry/shape/import guards and Area 11 compatibility inventory; no independent entry/sink clause, tables and tests validate their runtime consumers.
+- Merge/fold: seeded 17 → Areas 2, 11 and 12; small documentation/fixture clause, command examples, sample/rollout checks and installation guidance follow their consumers.
+- Strike seeded seam 1: internal to merged Area 1; receipt/result contract retained in both lenses.
+- Strike seeded seam 3: visibility and its error projection are Area 4’s own path; retained as explicit 404/403 checks.
+- Strike seeded seam 4: internal to merged Area 2’s secret/error output path.
+- Strike seeded seam 5: false BREAK; Handshake checks apiVersion, not the release stamp. Stamp consistency stays in Area 12.
+- Strike seeded seam 7: binding/registry hop folded into Area 2, including real rendered-URL checks.
+- Retain seeded seam 8 as paired row 4: local rule loading is folded into Area 11, but independently changed MCP results/removals can still outgrow that inventory; Area 2’s contract checks link to the family producers.
+- Added seams: No changes needed after tracing shared state, wire contracts and ordering; no reverse rows found.
+- Complete Area 1: merge client/server lenses; correct concurrent-send conflict, storage-outage recovery and --file input checks.
+- Complete Area 2: consolidate request, secret, error and guard lenses; correct empty-secret semantics, short-secret handling and stdin/flag names.
+- Complete Area 3: anchor redaction/write-back and dashboard checks to concrete producers and sinks.
+- Complete Area 4: bring visibility/error projection into the failure lens and anchor input/window checks.
+- Complete Area 5: include WorkflowHandler administration entries and correct the mislabelled lifecycleErrorMessage survivors.
+- Complete Area 6: distinguish workflowScope exact REST reads from @lib scope and ordinary effective MCP/arb reads; pin revision/number checks.
+- Complete Area 7: correct Connect versus Call/Handshake and API-version versus build-version semantics.
+- Complete Area 8: anchor cap swap/admission/Teams checks; remove the unsupported assumption that per-user cap above global is refused.
+- Complete Area 9: anchor owner/role/token checks; distinguish uuid.Nil notification restriction from HTTP refusal and scoped mark-all from id dismissal.
+- Complete Area 10: anchor reconnect, timeout and subtree checks; include the actual system_stream_handler owner filter in Files and both lenses.
+- Complete Area 11: include rule completeness, sample/rollout checks and candidate-only disposition behaviour.
+- Complete Area 12: include install guidance and actual binary artifacts; distinguish download failure from partial placement without inventing atomic rollback.
+- Block presence: No changes needed; all eight fields existed. Concrete lens checks were completed as listed above.
+- Risk: promote seeded area 10 to high (now Area 9) because role/token/owner failures can expose credentials or bypass authorization; it now precedes all medium areas. Promote workflow move/read seam to high for old-scope disclosure, and typed-number seam to medium for rejected/coerced inputs. Remaining relative order: No changes needed.
+- Budget: 2 × 12 + 6 = 30 ≤ 500 × 0.35 = 175; No changes needed to deferral policy, no deferrals.
+- Remaining split audit: workflow administration versus content reads and lifecycle control versus watch retain distinct entry/sink sub-paths; shared helpers alone do not erase those boundaries. No changes needed.
+- Protocol/approvals: No changes needed; Definition of done and all three Role blocks are unchanged, and every retained approval remains unchecked.
 
 ## Definition of done
 
