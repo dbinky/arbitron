@@ -124,6 +124,19 @@ while IFS= read -r pkg; do
   jq -n --slurpfile m "$g/mutate.json" --arg cmd "$PKG_CMD" --arg rep "$g/mutation.json" --arg tmp "$g/tmp" \
     '{mutate: $m[0], testRunner: "command", commandRunner: {command: $cmd}, coverageAnalysis: "off",
       reporters: ["json"], jsonReporter: {fileName: $rep}, tempDirName: $tmp}' > "$g/stryker.conf.json"
+  # The sandbox has no network, so a package's dependencies are installed first,
+  # outside it, from the committed lockfile: `npm ci` takes the exact versions and
+  # integrity hashes it records, and --ignore-scripts runs no repository or
+  # dependency code. A package that declares no dependencies, or already has a
+  # node_modules, is left alone.
+  if [ ! -d "$WORK/$pkg/node_modules" ] &&
+     jq -e '[.dependencies, .devDependencies, .optionalDependencies] | map(. // {} | length) | add > 0' "$WORK/$pkg/package.json" >/dev/null 2>&1; then
+    [ -f "$WORK/$pkg/package-lock.json" ] \
+      || die "package $pkg declares dependencies but has no package-lock.json; commit one so harden can install exactly those versions"
+    echo "mutate-js: installing dependencies for package $pkg (npm ci --ignore-scripts)" >&2
+    (cd "$WORK/$pkg" && npm ci --ignore-scripts --no-audit --no-fund < /dev/null >&2) \
+      || die "npm ci failed in package $pkg; its output is above"
+  fi
   if [ -x "$WORK/$pkg/node_modules/.bin/stryker" ]; then
     set -- "$WORK/$pkg/node_modules/.bin/stryker"
   elif command -v stryker >/dev/null 2>&1; then
@@ -131,7 +144,12 @@ while IFS= read -r pkg; do
   else
     set -- npx --no-install stryker
   fi
-  sbx --rw "$g" --cwd "$WORK/$pkg" -- "$@" run "$g/stryker.conf.json" < /dev/null >&2 \
+  # Stryker links the package's node_modules into its sandbox copy, and tools
+  # write caches there (vite's node_modules/.vite-temp), so a real (not linked)
+  # node_modules inside the package is writable; the source tree stays read-only.
+  NM_RW=""
+  if [ -d "$WORK/$pkg/node_modules" ] && [ ! -L "$WORK/$pkg/node_modules" ]; then NM_RW="$WORK/$pkg/node_modules"; fi
+  sbx --rw "$g" ${NM_RW:+--rw "$NM_RW"} --cwd "$WORK/$pkg" -- "$@" run "$g/stryker.conf.json" < /dev/null >&2 \
     || echo "mutate-js: StrykerJS exited non-zero in $pkg" >&2
   jq -e '(.files | type) == "object"' "$g/mutation.json" >/dev/null 2>&1 || die "StrykerJS wrote no usable report for package $pkg"
   jq -c --arg p "$pkg" --arg w "$(cd "$WORK/$pkg" && pwd -P)/" --slurpfile want "$RUN/targets.json" '
