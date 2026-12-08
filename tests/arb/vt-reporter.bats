@@ -363,6 +363,45 @@ S
   [[ "$(printf '%s' "$output" | jq -c .loaded)" != *fixtures* ]] || { echo "$output" >&3; false; }
 }
 
+@test "what a repository plugin's config hook reads is an input of the run" {
+  . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
+  mkdir -p "$T/d/src/styles"
+  printf 'a { color: red }\n' > "$T/d/src/styles/reference.css"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+import { readFileSync } from 'node:fs'
+export default defineConfig({ plugins: [[{
+  name: 'expect-css',
+  config() { return { define: { __EXPECTED__: JSON.stringify(readFileSync('src/styles/reference.css', 'utf8')) } } },
+}]] })
+S
+  printf "import { it, expect } from 'vitest'\ndeclare const __EXPECTED__: string\nit('css', () => { expect(__EXPECTED__).toContain('red') })\n" > "$T/d/src/c.test.ts"
+  vt ARB_ONLY=src/c.test.ts -- src/c.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/styles/reference.css"]' ] || { echo "$output" >&3; false; }
+}
+
+@test "a real file a virtual module loads with ?raw is an input of the run" {
+  . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
+  printf 'export const expected = 1\n' > "$T/d/src/ref.ts"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+import path from 'node:path'
+const ref = path.resolve('src/ref.ts')
+export default defineConfig({ plugins: [{
+  name: 'virt',
+  resolveId(id) { return id === 'virtual:ref' ? '\0virtual:ref' : null },
+  load(id) { return id === '\0virtual:ref' ? `export { default } from '${ref}?raw'` : null },
+}] })
+S
+  printf "import ref from 'virtual:ref'\nimport { it, expect } from 'vitest'\nit('ref', () => { expect(ref).toContain('expected') })\n" > "$T/d/src/v.test.ts"
+  vt ARB_ONLY=src/v.test.ts -- src/v.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [[ "$(printf '%s' "$output" | jq -c .inputs)" == *'"dashboard/src/ref.ts"'* ]] || { echo "$output" >&3; jq -c .edges "$T/d/.arb-vt-tasks.json" >&3; false; }
+}
+
 @test "the alone reduction drops empty, outside, node_modules and gate targets: only repo-local files are loaded or inputs" {
   . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
   out="$(printf '%s' '{"edges": [["src/a.test.ts", ""], ["src/a.test.ts", "../x.ts"], ["src/a.test.ts", "node_modules/m/i.js"],

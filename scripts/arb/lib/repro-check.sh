@@ -152,6 +152,17 @@ EOF_ROOTS
 # is_test <path>: a test file under this plan's policy.
 is_test() { arb_is_go_test_file "$1" || { [ "$HAS_VT" = true ] && arb_is_dash_test_file "$1"; }; }
 
+# donor <path>: a file that could have carried a case to a root: a
+# dashboard test file, or any file under dashboard/ that Vitest's default
+# include collects (*.test.* or *.spec.*, testdata/ included), wherever the
+# Go policy puts it.
+donor() {
+  arb_is_dash_test_file "$1" && return 0
+  case "$1" in dashboard/*) ;; *) return 1 ;; esac
+  case "${1##*/}" in *.test.*|*.spec.*) return 0 ;; esac
+  return 1
+}
+
 if [ "$MODE" = red ]; then
   SUM="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
   [ -f "$SUM" ] || refuse "no gate evidence for $ARB_HEAD (run gates.sh with build,go-tests first)"
@@ -186,7 +197,7 @@ if [ "$MODE" = red ]; then
   : > "$TMP/deltests"
   if [ "$HAS_VT" = true ]; then
     while IFS= read -r p; do
-      if arb_is_dash_test_file "$p"; then printf '%s\n' "$p" >> "$TMP/deltests"; fi
+      if donor "$p"; then printf '%s\n' "$p" >> "$TMP/deltests"; fi
     done < "$TMP/deleted"
   fi
   # An existing dashboard test file the commit modifies could have given a
@@ -196,7 +207,7 @@ if [ "$MODE" = red ]; then
   : > "$TMP/modtests"
   if [ "$HAS_VT" = true ]; then
     while IFS= read -r p; do
-      if arb_is_dash_test_file "$p"; then printf '%s\n' "$p" >> "$TMP/modtests"; fi
+      if donor "$p"; then printf '%s\n' "$p" >> "$TMP/modtests"; fi
     done < "$TMP/modified"
   fi
   : > "$TMP/nontest"
@@ -283,7 +294,11 @@ if [ "$MODE" = red ]; then
         ($failed | to_entries | all(.value | length == 0))) as $suiteonly
     | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null
         or (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key))
-                                                 and ($bc[$r][$e.key] | IN("passed", "failed") | not)))))) as $bunk
+                                                 and ($bc[$r][$e.key] | IN("passed", "failed") | not)))
+        # A base title that proves nothing (a duplicate, a retry) may hide a
+        # failure that a rename now reports under a new title.
+        or ((($bc[$r] // {}) | to_entries | any(.value | IN("passed", "failed") | not))
+            and (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key) | not))))))) as $bunk
     # What the reproduction reads: the root, the test files the commit
     # changed, and everything the run of the root alone loaded (gates.sh
     # dt_alone: its setup files, helpers and data, whoever imports them).
@@ -292,14 +307,18 @@ if [ "$MODE" = red ]; then
     # A case that did not pass at base (failed, or unverified, skipped or
     # todo) and is gone now could be the same failure under a new name (a
     # describe renamed, a retry removed): the base cannot tell.
+    # Both HEAD runs are read: the full suite and the root alone (the base
+    # run is the root alone).
+    | ($vroots | map(. as $r | {key: $r, value: ([($vc[$r] // {})] + ((($al[$r] // {}).cases // null) | if type == "object" then [.] else [] end))})
+        | from_entries) as $hm
     | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
-        and ($bc[$r] | to_entries | any(. as $e | $e.value != "passed" and ((($vc[$r] // {}) | has($e.key)) | not))))) as $vanished
+        and ($bc[$r] | to_entries | any(. as $e | $e.value != "passed" and ($hm[$r] | any(has($e.key) | not)))))) as $vanished
     # A case that failed at base and does not fail now, beside a failure
     # under another title, could be the same failure renamed (a table row
     # renumbered by a row added before it): no case identity survives a
     # title change, so the base cannot tell.
     | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
-        and ($bc[$r] | to_entries | any(. as $e | $e.value == "failed" and ((($vc[$r] // {})[$e.key] // null) | . != null and . != "failed")))))
+        and ($bc[$r] | to_entries | any(. as $e | $e.value == "failed" and ($hm[$r] | any(.[$e.key] // null | . != null and . != "failed"))))))
       as $bfmoved
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
@@ -335,7 +354,12 @@ if [ "$MODE" = red ]; then
         # Another dashboard test file the commit changed could have given up
         # a failure the root now claims (a case moved between two files that
         # both existed at base): its base run is never taken, so refused.
-        (if ($vroots | length) > 0 and ($modtests - $vroots | length) > 0 then "ambiguous_test_move" else empty end),
+        # Between two roots, a base failure can move from one to the other
+        # under a reused title, so no title rule sees it: with more than one
+        # root, any root whose base run did not pass whole is refused too.
+        (if ($vroots | length) > 0 and (($modtests - $vroots | length) > 0
+              or (($vroots | length) > 1 and ($vroots | any(. as $r | ($bc[$r] // {}) | to_entries | any(.value != "passed")))))
+         then "ambiguous_test_move" else empty end),
         (if $vanished then "base_case_vanished" else empty end),
         (if $bfmoved then "base_failure_moved" else empty end),
         (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
@@ -449,14 +473,20 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
   | (if $hev == "present" and $hs[0].gates["embedded-dist"].status == "pass"
      then [$t[] | select(startswith("adapter/dashboard/dist/") | not)] else $t end) as $t
   | (($hs[0].dashboard_tests.flags // {}) | [.[][]] | unique) as $hf
-  | [ $fc | to_entries[] | .key as $f | .value[] | select((($hc[$f] // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
+  # Each red case must pass both in the full suite and when its root runs
+  # alone at HEAD (red compared the isolated runs; so does kept).
+  | ($hs[0].dashboard_tests.alone // {}) as $ha
+  | [ $fc | to_entries[] | .key as $f | .value[]
+      | select((($hc[$f] // {})[.]) != "passed" or ((($ha[$f] // {}).cases // {})[.]) != "passed") | "\($f) > \(.)" ] as $np
   # Test inputs (what only tests, fixtures or setup files load, from the
   # module graph of the run) are frozen like the tests themselves: those of
   # the red run (recorded with red) and those of this run, so an input that
   # disappeared since red stays frozen.
   | ($hs[0].dashboard_tests.inputs) as $inp
   | ((if ($inp | type) == "array" then $inp else [] end) + (if ($rec[0].inputs | type) == "array" then $rec[0].inputs else [] end)) as $all
-  | [$since[] | select(. as $p | $all | index([$p]))] as $ti
+  # A path is frozen with everything under it (a directory the config
+  # probed: adding its first file changes what the probe answers).
+  | [$since[] | select(. as $p | $all | any(. as $i | $i == $p or ($p | startswith($i + "/"))))] as $ti
   | [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end),
       (if $hev == "missing" then "no_gate_evidence" else empty end),
       (if $hev == "present" and ($np | length) > 0 then "red_case_not_passing" else empty end),

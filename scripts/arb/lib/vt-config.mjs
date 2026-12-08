@@ -26,7 +26,8 @@
 //   tests are off.
 //
 //   config reads  every path the repository's config reads, probes or lists
-//              while it is evaluated (before arb-graph exists): a file read
+//              while it is evaluated, or while one of its plugins' config
+//              hooks runs (before arb-graph exists): a file read
 //              or probed is an edge [config, path, "raw"] (an input, frozen
 //              like any other; a script read is module loading, the
 //              config's own code, and not recorded); a directory listed is an edge
@@ -69,31 +70,56 @@ const asPath = (p) => {
 // Module loading reads scripts through the same functions (the config and
 // what it imports): a script is the config's code, never its data.
 const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/
-const saved = []
+// The wrappers stay installed for the whole process and record only while
+// REC > 0: while the config is evaluated, and while a repository plugin's
+// config-phase hook (config, configResolved, configureVitest) runs, since
+// those run before the graph exists and can read an expectation from disk.
+let REC = 0
 const hook = (obj, names, kind) => {
   for (const n of names) {
     const f = obj[n]
     if (typeof f !== 'function') continue
-    saved.push([obj, n, f])
     obj[n] = function (p, ...rest) {
-      const a = asPath(p)
-      if (a && baseFile && !(kind === 'raw' && SCRIPT.test(a))) G.edges.push([baseFile, a, kind])
+      if (REC > 0) {
+        const a = asPath(p)
+        if (a && baseFile && !(kind === 'raw' && SCRIPT.test(a))) G.edges.push([baseFile, a, kind])
+      }
       return f.call(this, p, ...rest)
     }
   }
+}
+const recording = async (fn) => { REC++; try { return await fn() } finally { REC-- } }
+const CONFIG_HOOKS = ['config', 'configResolved', 'configureVitest']
+const flatPlugins = async (ps) => {
+  const out = []
+  for (const p of await ps) {
+    const v = await p
+    if (Array.isArray(v)) out.push(...await flatPlugins(v))
+    else if (v) out.push(v)
+  }
+  return out
+}
+const wrapHooks = (pl) => {
+  for (const h of CONFIG_HOOKS) {
+    const d = pl[h]
+    if (typeof d === 'function') pl[h] = function (...a) { return recording(() => d.apply(this, a)) }
+    else if (d && typeof d.handler === 'function') {
+      const f = d.handler
+      pl[h] = { ...d, handler(...a) { return recording(() => f.apply(this, a)) } }
+    }
+  }
+  return pl
 }
 let base = {}
 if (baseFile) {
   hook(fs, FILE_FNS, 'raw'); hook(fs, DIR_FNS, 'dir')
   hook(fs.promises, FILE_FNS, 'raw'); hook(fs.promises, DIR_FNS, 'dir')
   syncBuiltinESMExports()
-  try {
+  base = await recording(async () => {
     const m = (await import(baseFile)).default
-    base = typeof m === 'function' ? await m({ mode: 'test', command: 'serve', isSsrBuild: false, isPreview: false }) : (m || {})
-  } finally {
-    for (const [obj, n, f] of saved) obj[n] = f
-    syncBuiltinESMExports()
-  }
+    return typeof m === 'function' ? await m({ mode: 'test', command: 'serve', isSsrBuild: false, isPreview: false }) : (m || {})
+  })
+  if (base.plugins) base = { ...base, plugins: (await flatPlugins([base.plugins])).map(wrapHooks) }
 }
 const graph = {
   name: 'arb-graph',

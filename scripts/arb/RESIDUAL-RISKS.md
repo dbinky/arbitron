@@ -109,16 +109,21 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         case, leaves the base unknown; so does a case that failed at base and
         is gone now (a renamed `describe`), and a commit that deletes or moves
         a dashboard test file is refused; so is a case that did not pass at
-        base (unverified, skipped, todo) and is gone now, and any Vitest root
-        beside another modified dashboard test file (a case moved out of a
-        file that keeps others, whether or not the root existed at base); so
-        is a case that failed at base and passes now beside a failure under
-        another title (a table row renumbered). A case that passed at base
+        base (unverified, skipped, todo) and is gone now (from the full suite
+        or from the root's own run), and any Vitest root beside another
+        modified or deleted file Vitest could collect (a dashboard test file,
+        or any `*.test.*`/`*.spec.*` under `dashboard/`, `testdata/`
+        included), whether or not the root existed at base; so is a case that
+        failed at base and passes now in either HEAD run beside a failure
+        under another title (a table row renumbered), a new-title failure
+        beside a base title that proved nothing (a duplicate), and, with more
+        than one root, any root whose base run did not pass whole. A case that passed at base
         and is gone now is not refused: rewriting a passing test to fail is
         a reproduction;
       - a case counts as new only if it fails in its own body both in the
         full suite and when the root runs alone at HEAD (the base run is the
-        root alone, so like is compared with like);
+        root alone, so like is compared with like); kept needs each red case
+        to pass in both;
       - the run of the root alone collects that file from the dashboard root
         (a repository `test.dir` never redirects it) and gives no valid
         record, or records no case, or a case from any other absolute path:
@@ -130,8 +135,11 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         `require` of anything but fs, `import x = require(...)` included) or
         a cleanup hook, refuse red;
       - what the repository's own config reads, probes or lists while it is
-        evaluated (before the graph exists) is recorded: a file is an input,
-        frozen; a directory listing is refused as outside;
+        evaluated, or while one of its plugins' config hooks (`config`,
+        `configResolved`, `configureVitest`) runs, is recorded: a file is an
+        input, frozen with everything under it; a directory listing is
+        refused as outside; a raw import whose importer is virtual still
+        counts;
       - kept needs HEAD evidence taken for this plan (its hash) with a valid
         record of every Vitest root run alone, and refuses anything those
         runs resolved outside `dashboard/`, as red does;
@@ -143,7 +151,8 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         did not take, or read by a dependency under `node_modules`, is not
         frozen; nor is a script the repository config reads as data (module
         loading reads scripts the same way, so script reads are not
-        recorded);
+        recorded), nor a file a plugin reads through fs in a later hook
+        (`transform`, `load`, `buildStart`) rather than as a module;
       - a root new since base has no base cases: a failing test copied (not
         moved) from another file into it counts as new;
       - wiring credits a probe hit to the case running when it fires: an

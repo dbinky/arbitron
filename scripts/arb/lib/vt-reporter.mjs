@@ -157,7 +157,9 @@ export default class ArbTasks {
     const out = {
       v: 4,
       cases,
-      edges: G.edges.filter(([a, b]) => path.isAbsolute(a) && path.isAbsolute(b)).map(([a, b, q]) => [rel(a), rel(b), q || '']),
+      // Every edge to a real file is kept, with its query; an importer that
+      // is no file (a virtual module) is recorded as "".
+      edges: G.edges.filter(([, b]) => path.isAbsolute(b)).map(([a, b, q]) => [path.isAbsolute(a) ? rel(a) : '', rel(b), q || '']),
       globs: [...G.globs].filter((g) => path.isAbsolute(g)).map(rel),
       probed: G.probed,
     }
