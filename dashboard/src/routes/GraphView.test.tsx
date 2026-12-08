@@ -666,7 +666,9 @@ describe('GraphView — arranged instance layout (shared renderer)', () => {
     )
     await waitFor(() => expect(document.querySelector('[data-layout-mode="arranged"]')).not.toBeNull())
     // Completed run with no trace and no sink (c → b loops) anchors on the source node a: (130, 66).
-    expect(setCenterSpy).toHaveBeenCalledTimes(2)
+    // The re-centre runs in an effect after the arranged layout commits, so it
+    // is awaited too: a busy machine can observe the layout before the effect.
+    await waitFor(() => expect(setCenterSpy).toHaveBeenCalledTimes(2))
     expect(setCenterSpy).toHaveBeenLastCalledWith(130, 66, { zoom: 0.9 })
   })
 
