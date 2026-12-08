@@ -272,11 +272,16 @@ func p4Accept(t *testing.T, w http.ResponseWriter, r *http.Request) *websocket.C
 	return c
 }
 
-func p4Send(t *testing.T, r *http.Request, c *websocket.Conn, frames ...string) {
+func p4Send(t testing.TB, r *http.Request, c *websocket.Conn, frames ...string) {
 	t.Helper()
 	for _, f := range frames {
 		if err := c.Write(r.Context(), websocket.MessageText, []byte(f)); err != nil {
-			t.Errorf("websocket write: %v", err)
+			// A client that has already gone (a watch that saw the run finish in
+			// its snapshot) no longer needs the frame; its own output is what
+			// the test asserts on. Any other write error is a broken fake.
+			if r.Context().Err() == nil {
+				t.Errorf("websocket write: %v", err)
+			}
 			return
 		}
 	}
