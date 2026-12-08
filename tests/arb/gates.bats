@@ -1904,6 +1904,13 @@ it('x', () => { render(<QueueView />) })"
   # it (a test-utils helper the classifier calls production included).
   [ "$(printf '%s' "$a" | jq -c .inputs)" = '["dashboard/src/QueueView.css","dashboard/src/expected/a.css","dashboard/src/expected/gen.ts","dashboard/src/panel.css","dashboard/src/routes/expected/queue.css","dashboard/src/setup.css"]' ] || { echo "$a" >&3; false; }
   [ "$(printf '%s' "$a" | jq -c .outside)" = '["../examples/preview.go"]' ]
+  # The run's own cases, reconciled (red compares them with the base run).
+  [ "$(printf '%s' "$a" | jq -c .cases)" = '{"[\"x\"]":"passed"}' ] || { echo "$a" >&3; false; }
+  jq '.cases += [{file: "@D@/src/q.test.tsx", titles: ["y"], id: "y", fails: false, state: "failed", body: false, hit: false, attempts: 1, concurrent: false},
+                 {file: "@D@/src/q.test.tsx", titles: ["z"], id: "z", fails: false, state: "failed", body: true, hit: false, attempts: 2, concurrent: false},
+                 {file: "@D@/src/q.test.tsx", titles: ["w"], id: "w", fails: false, state: "failed", body: true, hit: false, attempts: 1, concurrent: false}]' "$T/alone.json" > "$T/a4.json"
+  VITEST_REPORT="$T/vr.json" VITEST_ALONE="$T/a4.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"].cases')" = '{"[\"w\"]":"failed","[\"x\"]":"passed","[\"y\"]":"failed_outside_body","[\"z\"]":"unverified"}' ] || { echo "$output" >&3; false; }
   [ "$(printf '%s' "$output" | jq -c .dashboard_tests.inputs)" = "$(printf '%s' "$a" | jq -c .inputs)" ]
   # No valid record of the run: unknown (null), and so are the inputs.
   VITEST_REPORT="$T/vr.json" VITEST_ALONE_NONE=1 gates
@@ -1918,6 +1925,11 @@ it('x', () => { render(<QueueView />) })"
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')" = null ]
   jq '.cases += [.cases[0] | .file = "@D@/src/legacy/src/q.test.tsx" | .id = "b"]' "$T/alone.json" > "$T/a2.json"
   VITEST_REPORT="$T/vr.json" VITEST_ALONE="$T/a2.json" gates
+  [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')" = null ]
+  # Every case from a nested file whose path ends like the root's (a
+  # repository test.dir) is no record of the root either.
+  jq '.cases |= map(.file = "@D@/src/x/dashboard/src/q.test.tsx")' "$T/alone.json" > "$T/a3.json"
+  VITEST_REPORT="$T/vr.json" VITEST_ALONE="$T/a3.json" gates
   [ "$(printf '%s' "$output" | jq -c '.dashboard_tests.alone["dashboard/src/q.test.tsx"]')" = null ]
 }
 

@@ -74,8 +74,10 @@ for (const file of files) {
         ts.isStringLiteralLike(x.moduleReference.expression) && fsMod(x.moduleReference.expression.text)) flags.add('fs');
     if ((ts.isImportDeclaration(x) || ts.isExportDeclaration(x)) && x.moduleSpecifier &&
         ts.isStringLiteralLike(x.moduleSpecifier) && modMod(x.moduleSpecifier.text)) flags.add('native_load');
+    // `import x = require(...)` compiles to a native require, whatever it
+    // names: classified like a require call (fs, else native_load).
     if (ts.isImportEqualsDeclaration(x) && ts.isExternalModuleReference(x.moduleReference) &&
-        ts.isStringLiteralLike(x.moduleReference.expression) && modMod(x.moduleReference.expression.text)) flags.add('native_load');
+        !(ts.isStringLiteralLike(x.moduleReference.expression) && fsMod(x.moduleReference.expression.text))) flags.add('native_load');
     if (ts.isCallExpression(x) && x.expression.kind === ts.SyntaxKind.ImportKeyword && x.arguments.length > 0 &&
         ts.isStringLiteralLike(x.arguments[0]) && modMod(x.arguments[0].text)) flags.add('native_load');
     if (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === 'require' &&

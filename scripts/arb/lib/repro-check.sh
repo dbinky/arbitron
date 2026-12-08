@@ -268,24 +268,39 @@ if [ "$MODE" = red ]; then
     # stands for a new one, and a base state that proves neither (unverified:
     # retried or duplicated; skipped; todo) leaves the base unknown.
     | ($dt.base // {}) as $bc
+    | ($dt.alone // {}) as $al
     | ($vc | to_entries | map(.key as $f | {key: $f, value: [.value | to_entries[]
         | . as $e | select($e.value == "failed" and (($bc[$f] // {}) | (has($e.key) | not) or .[$e.key] == "passed")) | .key]})
-        | from_entries) as $failed
+        | from_entries) as $failed0
+    # The base run is the root alone: so is the evidence it is compared with.
+    # A case credited only by the full suite (state an earlier file left
+    # behind, say) is no reproduction: it must fail in its own body when the
+    # root runs alone at HEAD too. (A root with no such record is refused as
+    # test_inputs_unknown, and is not filtered here.)
+    | ($failed0 | with_entries(.key as $f | ((($al[$f] // {}).cases // null)) as $ac
+        | if ($ac | type) == "object" then .value |= map(select($ac[.] == "failed")) else . end)) as $failed
+    | ($failed0 | to_entries | any((.value | length) > 0) and
+        ($failed | to_entries | all(.value | length == 0))) as $suiteonly
     | ($vroots | map(. as $r | select(($bc | has($r) | not) or $bc[$r] == null
         or (($vc[$r] // {}) | to_entries | any(. as $e | $e.value == "failed" and ($bc[$r] | has($e.key))
                                                  and ($bc[$r][$e.key] | IN("passed", "failed") | not)))))) as $bunk
     # What the reproduction reads: the root, the test files the commit
     # changed, and everything the run of the root alone loaded (gates.sh
     # dt_alone: its setup files, helpers and data, whoever imports them).
-    | ($dt.alone // {}) as $al
-    | ($vroots | any(. as $r | ($al[$r] | type) != "object")) as $alunk
+    | ($vroots | any(. as $r | ($al[$r] | type) != "object" or ($al[$r].cases | type) != "object")) as $alunk
     | (($files + $vroots + [$vroots[] as $r | (($al[$r] // {}).loaded // [])[]]) | unique) as $scope
     # A case that did not pass at base (failed, or unverified, skipped or
     # todo) and is gone now could be the same failure under a new name (a
     # describe renamed, a retry removed): the base cannot tell.
     | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
         and ($bc[$r] | to_entries | any(. as $e | $e.value != "passed" and ((($vc[$r] // {}) | has($e.key)) | not))))) as $vanished
-    | ($vroots | any(. as $r | $bc[$r] == {})) as $newroot
+    # A case that failed at base and does not fail now, beside a failure
+    # under another title, could be the same failure renamed (a table row
+    # renumbered by a row added before it): no case identity survives a
+    # title change, so the base cannot tell.
+    | ($vroots | any(. as $r | ($bc[$r] | type) == "object"
+        and ($bc[$r] | to_entries | any(. as $e | $e.value == "failed" and ((($vc[$r] // {})[$e.key] // null) | . != null and . != "failed")))))
+      as $bfmoved
     | [ (if ($files | length) == 0 then "no_change" else empty end),
         (if ($nontest | length) > 0 then "non_test_change" else empty end),
         (if $goroots > 0 and $sum.gates.build.status != "pass" then "build_not_passing" else empty end),
@@ -317,8 +332,12 @@ if [ "$MODE" = red ]; then
         (if ($vroots | length) > 0 and ([$vroots[] as $r | (($al[$r] // {}).outside // [])[]] | length) > 0
          then "input_outside_dashboard" else empty end),
         (if ($vroots | length) > 0 and ($deltests | length) > 0 then "test_file_removed" else empty end),
-        (if $newroot and ($modtests - $vroots | length) > 0 then "ambiguous_test_move" else empty end),
+        # Another dashboard test file the commit changed could have given up
+        # a failure the root now claims (a case moved between two files that
+        # both existed at base): its base run is never taken, so refused.
+        (if ($vroots | length) > 0 and ($modtests - $vroots | length) > 0 then "ambiguous_test_move" else empty end),
         (if $vanished then "base_case_vanished" else empty end),
+        (if $bfmoved then "base_failure_moved" else empty end),
         (if ($bunk | length) > 0 then "base_run_unknown" else empty end),
         (if ($vroots | length) > 0 and $syml then "symlink_in_dashboard" else empty end),
         (if ($vroots | length) > 0 then (($dt.flags // {}) | [.[][]] | unique
@@ -328,6 +347,7 @@ if [ "$MODE" = red ]; then
               (if index(["unreadable"]) then "dashboard_scan_incomplete" else empty end)) else empty end),
         (if ($vroots | all(. as $f | ($dt.typed // []) | index([$f]))) then empty else "root_not_type_checked" end),
         (if ($vc | to_entries | all(.value | to_entries | all(.value != "duplicate"))) then empty else "root_case_ambiguous" end),
+        (if $suiteonly then "root_fails_only_in_suite" else empty end),
         (if ($failed | to_entries | all(.value | length > 0)) then empty
          elif ($vc | to_entries | all(.value | to_entries | any(.value == "failed"))) then "no_new_failure"
          else "root_test_not_failing" end)
@@ -448,6 +468,10 @@ jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --slurpfile T "$TMP
       (if $hev == "present" and ($hf | index(["reserved"])) then "reserved_name_in_dashboard" else empty end),
       (if $hev == "present" and (($inp | type) != "array"
           or ($kvr | any(. as $r | (($hs[0].dashboard_tests.alone // {})[$r] | type) != "object"))) then "test_inputs_unknown" else empty end),
+      # Anything the run of a kept root resolved outside dashboard/ (bar
+      # node_modules) is an input no freeze covers, as at red.
+      (if $hev == "present" and ($kvr | any(. as $r | ((($hs[0].dashboard_tests.alone // {})[$r] // {}).outside // []) | length > 0))
+       then "input_outside_dashboard" else empty end),
       # The inputs of the red run must be on its record: without them an input that
       # disappeared since red could change unseen.
       (if $hasvt and ($rec[0].inputs | type) != "array" then "red_inputs_unknown" else empty end),

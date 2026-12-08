@@ -25,10 +25,18 @@
 //   the include list is replaced, glob characters escaped, and in-source
 //   tests are off.
 //
+//   config reads  every path the repository's config reads, probes or lists
+//              while it is evaluated (before arb-graph exists): a file read
+//              or probed is an edge [config, path, "raw"] (an input, frozen
+//              like any other; a script read is module loading, the
+//              config's own code, and not recorded); a directory listed is an edge
+//              [config, dir, "dir"] (no freeze covers a listing).
+//
 // The repository's plugins and setup files run first (mergeConfig appends).
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { mergeConfig } from 'vitest/config'
 
 const ROOT = process.cwd()
@@ -42,15 +50,51 @@ for (const b of ['vitest.config', 'vite.config']) {
   }
   if (baseFile) break
 }
-let base = {}
-if (baseFile) {
-  const m = (await import(baseFile)).default
-  base = typeof m === 'function' ? await m({ mode: 'test', command: 'serve', isSsrBuild: false, isPreview: false }) : (m || {})
-}
-
 const strip = (id) => id.split('?')[0]
 const query = (id) => (id.includes('?') ? id.slice(id.indexOf('?') + 1) : '')
 const G = (globalThis.__arbGate ??= { edges: [], globs: new Set(), probed: 0 })
+
+// What the repository's config reads while it is evaluated (node:fs and
+// node:fs/promises, their named exports included), recorded as edges from
+// the config; the originals are back before Vitest reads anything itself.
+const FILE_FNS = ['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open', 'existsSync', 'exists',
+  'statSync', 'stat', 'lstatSync', 'lstat', 'accessSync', 'access', 'realpathSync', 'realpath']
+const DIR_FNS = ['readdirSync', 'readdir', 'opendirSync', 'opendir', 'globSync', 'glob', 'watch', 'watchFile']
+const asPath = (p) => {
+  if (typeof p === 'string') return path.resolve(ROOT, p)
+  if (Buffer.isBuffer(p)) return path.resolve(ROOT, p.toString())
+  if (p instanceof URL && p.protocol === 'file:') return fileURLToPath(p)
+  return null
+}
+// Module loading reads scripts through the same functions (the config and
+// what it imports): a script is the config's code, never its data.
+const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/
+const saved = []
+const hook = (obj, names, kind) => {
+  for (const n of names) {
+    const f = obj[n]
+    if (typeof f !== 'function') continue
+    saved.push([obj, n, f])
+    obj[n] = function (p, ...rest) {
+      const a = asPath(p)
+      if (a && baseFile && !(kind === 'raw' && SCRIPT.test(a))) G.edges.push([baseFile, a, kind])
+      return f.call(this, p, ...rest)
+    }
+  }
+}
+let base = {}
+if (baseFile) {
+  hook(fs, FILE_FNS, 'raw'); hook(fs, DIR_FNS, 'dir')
+  hook(fs.promises, FILE_FNS, 'raw'); hook(fs.promises, DIR_FNS, 'dir')
+  syncBuiltinESMExports()
+  try {
+    const m = (await import(baseFile)).default
+    base = typeof m === 'function' ? await m({ mode: 'test', command: 'serve', isSsrBuild: false, isPreview: false }) : (m || {})
+  } finally {
+    for (const [obj, n, f] of saved) obj[n] = f
+    syncBuiltinESMExports()
+  }
+}
 const graph = {
   name: 'arb-graph',
   enforce: 'pre',
@@ -120,6 +164,8 @@ const merged = mergeConfig(base, {
 })
 const ONLY = process.env.ARB_ONLY || ''
 if (ONLY) {
-  merged.test = { ...merged.test, include: [ONLY.replace(/[*?[\]{}()!+@\\]/g, '\\$&')], includeSource: [] }
+  // Vitest resolves include against test.dir: pinned to the dashboard root,
+  // so a repository test.dir can never point the root's path at another file.
+  merged.test = { ...merged.test, dir: ROOT, include: [ONLY.replace(/[*?[\]{}()!+@\\]/g, '\\$&')], includeSource: [] }
 }
 export default merged

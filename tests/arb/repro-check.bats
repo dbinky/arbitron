@@ -347,7 +347,12 @@ vev() {
     jq "${1:-.}" | jq '.dashboard_tests.typed //= ((.dashboard_tests.files // {}) | keys) | .dashboard_tests.flags //= {}
                        | if .dashboard_tests | has("inputs") then . else .dashboard_tests.inputs = [] end
                        | if .dashboard_tests | has("alone") then . else .dashboard_tests.alone = ((.dashboard_tests.files // {}) | if type == "object" then with_entries(.value = {loaded: [.key], inputs: [], outside: []}) else {} end) end
-                       | if .dashboard_tests | has("base") then . else .dashboard_tests.base = ((.dashboard_tests.files // {}) | map_values({})) end' > "$T/trusted/evidence/run-0001/$h/summary.json"
+                       | if .dashboard_tests | has("base") then . else .dashboard_tests.base = ((.dashboard_tests.files // {}) | map_values({})) end
+                       # The run of each root alone saw what the full suite saw,
+                       # unless a test says otherwise.
+                       | (.dashboard_tests.cases // {}) as $c
+                       | .dashboard_tests.alone |= (if type == "object" then with_entries(if (.value | type) == "object" and (.value | has("cases") | not)
+                                                      then .value.cases = ($c[.key] // {}) else . end) else . end)' > "$T/trusted/evidence/run-0001/$h/summary.json"
 }
 
 # vgreen [jq-filter]: the full gates' summary for HEAD after a fix: the root
@@ -540,6 +545,23 @@ vplan() { PSHA="$(approve_plan "$T/plan.md" "$BASE" "${1:-$VROOT}")"; }
     kept "$(with_red)"
     [ "$(j .verdict)" = not_kept ] && [[ "$(j '.reasons | join(",")')" == *test_inputs_unknown* ]] || { echo "[$f] $output" >&3; false; }
   done
+}
+
+@test "vitest kept: a root whose HEAD run resolved an input outside dashboard/ is not kept" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev; red; [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
+  RED="$(head_sha)"
+  commit_file "$WORK" examples/preview.go 'package examples'
+  commit_file "$WORK" dashboard/src/routes/Queue.tsx 'export const q = 2'
+  Q=dashboard/src/routes/Queue.test.tsx
+  vgreen
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ] || { echo "$output" >&3; false; }
+  vgreen ".dashboard_tests.alone[\"$Q\"].outside = [\"../examples/preview.go\"]"
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ] || { echo "$output" >&3; false; }
+  [ "$(j '.reasons | join(",")')" = input_outside_dashboard ] || { echo "$output" >&3; false; }
 }
 
 @test "vitest kept: a red record without its inputs is not kept" {
@@ -1175,10 +1197,12 @@ it('kept', () => {})"
   red
   [ "$(j .verdict)" = not_red ] || { echo "$output" >&3; false; }
   [[ "$(j '.reasons | join(",")')" == *ambiguous_test_move* ]] || { echo "$output" >&3; false; }
-  # A root that existed at base has its own base run: no such ambiguity.
+  # A root that existed at base (its own base run passing) is no better:
+  # the failure could have moved in from Old, whose base run is never taken.
   vev '.dashboard_tests.files["dashboard/src/routes/Old.test.tsx"] = "pass" | .dashboard_tests.base["dashboard/src/routes/Queue.test.tsx"] = {"other": "passed"}'
   red
-  [[ "$(j '.reasons | join(",")')" != *ambiguous_test_move* ]] || { echo "$output" >&3; false; }
+  [ "$(j .verdict)" = not_red ] || { echo "$output" >&3; false; }
+  [[ "$(j '.reasons | join(",")')" == *ambiguous_test_move* ]] || { echo "$output" >&3; false; }
 }
 
 @test "vitest not red: a dashboard test file the commit deletes or moves could carry an old failure" {
@@ -1191,6 +1215,42 @@ it('kept', () => {})"
   red
   [ "$(j .verdict)" = not_red ]
   [[ "$(j '.reasons | join(",")')" == *test_file_removed* ]] || { echo "$output" >&3; false; }
+}
+
+@test "vitest not red: a case that fails in the full suite but passes when the root runs alone (like the base run) is no reproduction" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  Q=dashboard/src/routes/Queue.test.tsx
+  for st in passed failed_outside_body unverified; do
+    vev ".dashboard_tests.base = {\"$Q\": {\"reaches the 101st task\": \"passed\"}}
+         | .dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\"], inputs: [], outside: [], cases: {\"reaches the 101st task\": \"$st\"}}}"
+    red
+    [ "$(j .verdict)" = not_red ] || { echo "$st: $output" >&3; false; }
+    [[ "$(j '.reasons | join(",")')" == *root_fails_only_in_suite* ]] || { echo "$st: $output" >&3; false; }
+  done
+  # An alone record without its cases is no evidence.
+  vev ".dashboard_tests.alone = {\"$Q\": {loaded: [\"$Q\"], inputs: [], outside: [], cases: null}}"
+  red
+  [[ "$(j '.reasons | join(",")')" == *test_inputs_unknown* ]] || { echo "$output" >&3; false; }
+  # Failing alone too: red.
+  vev ".dashboard_tests.base = {\"$Q\": {\"reaches the 101st task\": \"passed\"}}"
+  red
+  [ "$(j .verdict)" = red ] || { echo "$output" >&3; false; }
+}
+
+@test "vitest not red: a failure under a new title while a base failure now passes (a table row prepended) is ambiguous" {
+  vplan
+  commit_file "$WORK" dashboard/src/routes/Queue.test.tsx "$VSRC"
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"row 0": "failed"}}
+       | .dashboard_tests.cases = {"dashboard/src/routes/Queue.test.tsx": {"row 0": "passed", "row 1": "failed"}}'
+  red
+  [ "$(j .verdict)" = not_red ] || { echo "$output" >&3; false; }
+  [[ "$(j '.reasons | join(",")')" == *base_failure_moved* ]] || { echo "$output" >&3; false; }
+  # A base failure still failing is the old failure, and never this rule's.
+  vev '.dashboard_tests.base = {"dashboard/src/routes/Queue.test.tsx": {"row 0": "failed"}}
+       | .dashboard_tests.cases = {"dashboard/src/routes/Queue.test.tsx": {"row 0": "failed", "row 1": "failed"}}'
+  red
+  [[ "$(j '.reasons | join(",")')" != *base_failure_moved* ]] || { echo "$output" >&3; false; }
 }
 
 @test "vitest not red: a case that failed at base and is gone now (a describe renamed) leaves the base unknown" {

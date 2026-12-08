@@ -109,25 +109,41 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
         case, leaves the base unknown; so does a case that failed at base and
         is gone now (a renamed `describe`), and a commit that deletes or moves
         a dashboard test file is refused; so is a case that did not pass at
-        base (unverified, skipped, todo) and is gone now, and a root new since
-        base beside a modified existing dashboard test file (a case moved
-        out of a file that keeps others);
-      - the run of the root alone gives no valid record, or records no case,
-        or a case from another file: unknown; a script it
+        base (unverified, skipped, todo) and is gone now, and any Vitest root
+        beside another modified dashboard test file (a case moved out of a
+        file that keeps others, whether or not the root existed at base); so
+        is a case that failed at base and passes now beside a failure under
+        another title (a table row renumbered). A case that passed at base
+        and is gone now is not refused: rewriting a passing test to fail is
+        a reproduction;
+      - a case counts as new only if it fails in its own body both in the
+        full suite and when the root runs alone at HEAD (the base run is the
+        root alone, so like is compared with like);
+      - the run of the root alone collects that file from the dashboard root
+        (a repository `test.dir` never redirects it) and gives no valid
+        record, or records no case, or a case from any other absolute path:
+        unknown; a script it
         loaded outside `dashboard/src` (which the scan never reads), anything
         it resolved outside `dashboard/` other than `node_modules`, and any
         module it loaded that the scan flags for a glob, a computed import, a
         filesystem read, Node's own module loader (`createRequire`, or
-        `require` of anything but fs) or a cleanup hook, refuse red;
+        `require` of anything but fs, `import x = require(...)` included) or
+        a cleanup hook, refuse red;
+      - what the repository's own config reads, probes or lists while it is
+        evaluated (before the graph exists) is recorded: a file is an input,
+        frozen; a directory listing is refused as outside;
       - kept needs HEAD evidence taken for this plan (its hash) with a valid
-        record of every Vitest root run alone;
+        record of every Vitest root run alone, and refuses anything those
+        runs resolved outside `dashboard/`, as red does;
       - any symbolic link under `dashboard/` refuses red and kept, since Vite
         resolves links before the graph records a path;
       - a red record without its inputs is never kept.
     - What remains, for a fallible doer:
       - the module graph is the run's: an input loaded only on a path the run
         did not take, or read by a dependency under `node_modules`, is not
-        frozen;
+        frozen; nor is a script the repository config reads as data (module
+        loading reads scripts the same way, so script reads are not
+        recorded);
       - a root new since base has no base cases: a failing test copied (not
         moved) from another file into it counts as new;
       - wiring credits a probe hit to the case running when it fires: an

@@ -1029,7 +1029,8 @@ dt_base() {
 #             edge], inputs: [every loaded module that is not a script, or
 #             that something loads with a raw, url or inline query],
 #    outside: [every resolved target outside dashboard/, other than
-#              node_modules]}
+#              node_modules, and every directory the config listed],
+#    cases: {titles as JSON: the case's reconciled state in this run}}
 # or null when the run gave no valid record (exit other than 0 or 1).
 dt_alone() {
   echo '{}' > "$TMP/dt-alone.json"
@@ -1049,10 +1050,24 @@ dt_alone() {
       set -e
       _k="$D/.arb-vt-tasks.json"
       # The root itself ran: at least one case, every case from exactly
-      # that file (a collection failure records none).
+      # that file, by its absolute path in the snapshot (as given, or
+      # resolved; a collection failure records none). A path that merely
+      # ends the same way is another file.
+      _sr="$(cd "$SNAP" && pwd -P)" || _sr="$SNAP"
       if { [ "$_arc" -eq 0 ] || [ "$_arc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k" &&
-         jq -e --arg r "/$_d/$_f" '(.cases | length) > 0 and all(.cases[]; .file | endswith($r))' "$_k" >/dev/null 2>&1; then
-        _v="$(jq -c "$ARB_VT_ALONE_JQ" "$_k" 2>/dev/null)" || _v=null
+         jq -e --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '(.cases | length) > 0 and all(.cases[]; .file == $r1 or .file == $r2)' "$_k" >/dev/null 2>&1; then
+        # With the run's own cases, reconciled as at base (the key is the
+        # titles as JSON): one record in one attempt, its fails option
+        # unset, a failure inside the case's own body; else "unverified" or
+        # "failed_outside_body". Red compares this isolated run with the
+        # isolated base run, like with like.
+        _v="$(jq -c "($ARB_VT_ALONE_JQ) + {cases: ([.cases[] | select(.file == \$r1 or .file == \$r2)]
+              | group_by(.titles | tojson)
+              | map({key: (.[0].titles | tojson),
+                     value: (if length != 1 or .[0].attempts != 1 or .[0].fails then \"unverified\"
+                             elif .[0].state == \"failed\" and .[0].body != true then \"failed_outside_body\"
+                             else .[0].state end)})
+              | from_entries)}" --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" "$_k" 2>/dev/null)" || _v=null
         [ -n "$_v" ] || _v=null
       fi
     fi

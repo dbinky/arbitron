@@ -324,9 +324,51 @@ S
   [ "$(cases '.titles[0]')" = '["route"]' ] || { cat "$T/out.log" >&3; false; }
 }
 
+@test "ARB_ONLY is taken from the dashboard root even when the repository config sets test.dir" {
+  mkdir -p "$T/d/src/dashboard/src/dashboard"
+  sed -i "s|test: { |test: { dir: 'src/dashboard', |" "$T/d/vitest.config.ts"
+  grep -q "dir: 'src/dashboard'" "$T/d/vitest.config.ts"
+  printf "(globalThis as any).repoSetupRan = true\n" > "$T/d/src/dashboard/src/repo-setup.ts"
+  printf "import { it } from 'vitest'\nit('mine', () => {})\n" > "$T/d/src/dashboard/Q.test.ts"
+  printf "import { it } from 'vitest'\nit('nested', () => {})\n" > "$T/d/src/dashboard/src/dashboard/Q.test.ts"
+  vt ARB_ONLY=src/dashboard/Q.test.ts -- src/dashboard/Q.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  [ "$(cases '.titles[0]')" = '["mine"]' ] || { cases . >&3; false; }
+}
+
+@test "what the repository config reads while it is evaluated is an input of the run; a directory it lists is refused as outside" {
+  mkdir -p "$T/d/src/styles" "$T/d/src/fixtures"
+  printf 'a { color: red }\n' > "$T/d/src/styles/reference.css"
+  cat > "$T/d/vitest.config.ts" <<'S'
+import { defineConfig } from 'vitest/config'
+import { readFileSync } from 'node:fs'
+import { promises as fsp } from 'node:fs'
+const css = readFileSync('src/styles/reference.css', 'utf8')
+await fsp.access(new URL('./src/styles/optional.css', import.meta.url)).catch(() => null)
+export default defineConfig({ test: { env: { EXPECTED_CSS: css } } })
+S
+  printf "import { it, expect } from 'vitest'\nit('css', () => { expect(process.env.EXPECTED_CSS).toContain('red') })\n" > "$T/d/src/c.test.ts"
+  . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
+  vt ARB_ONLY=src/c.test.ts -- src/c.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [ "$(printf '%s' "$output" | jq -c .inputs)" = '["dashboard/src/styles/optional.css","dashboard/src/styles/reference.css"]' ] || { echo "$output" >&3; false; }
+  [ "$(printf '%s' "$output" | jq -c .outside)" = '[]' ] || { echo "$output" >&3; false; }
+  # A listing: no freeze covers what a directory may come to hold.
+  sed -i "s|^const css = |import { readdirSync } from 'node:fs'\nreaddirSync('src/fixtures')\nconst css = |" "$T/d/vitest.config.ts"
+  vt ARB_ONLY=src/c.test.ts -- src/c.test.ts
+  [ "$(cat "$T/rc")" = 0 ] || { cat "$T/out.log" >&3; false; }
+  run jq -c "$ARB_VT_ALONE_JQ" "$T/d/.arb-vt-tasks.json"
+  [ "$(printf '%s' "$output" | jq -c .outside)" = '["listed:src/fixtures"]' ] || { echo "$output" >&3; false; }
+  [[ "$(printf '%s' "$output" | jq -c .loaded)" != *fixtures* ]] || { echo "$output" >&3; false; }
+}
+
 @test "the alone reduction drops empty, outside, node_modules and gate targets: only repo-local files are loaded or inputs" {
   . "$BATS_TEST_DIRNAME/../../scripts/arb/lib/trust.sh"
   out="$(printf '%s' '{"edges": [["src/a.test.ts", ""], ["src/a.test.ts", "../x.ts"], ["src/a.test.ts", "node_modules/m/i.js"],
       ["src/a.test.ts", ".arb-vt-runner.mjs"], ["src/a.test.ts", "src/b.ts"], ["src/a.test.ts", "src/d.json"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
   [ "$out" = '{"loaded":["dashboard/src/b.ts","dashboard/src/d.json"],"inputs":["dashboard/src/d.json"],"outside":["../x.ts"]}' ] || { echo "$out" >&3; false; }
+  # A directory the config listed is neither loaded nor an input: outside.
+  out="$(printf '%s' '{"edges": [["vitest.config.ts", "src/fixtures", "dir"], ["src/a.test.ts", "src/b.ts"]]}' | jq -c "$ARB_VT_ALONE_JQ")"
+  [ "$out" = '{"loaded":["dashboard/src/b.ts"],"inputs":[],"outside":["listed:src/fixtures"]}' ] || { echo "$out" >&3; false; }
 }
