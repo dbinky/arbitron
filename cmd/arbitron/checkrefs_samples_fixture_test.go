@@ -169,14 +169,6 @@ func getJSON(t *testing.T, target string, out any) {
 	require.NoError(t, json.Unmarshal(body, out), "GET %s: %s", target, body)
 }
 
-func summarizeFindings(fs []checkRefsFinding) string {
-	var parts []string
-	for _, f := range fs {
-		parts = append(parts, fmt.Sprintf("%s %s/%s:%d %s %q (%s)", f.Kind, f.Workflow, f.File, f.Line, f.Tool, f.Token, f.Confidence))
-	}
-	return strings.Join(parts, "; ")
-}
-
 func TestCheckRefsFixture_RepairedSamplesAreClean(t *testing.T) {
 	baseURL, logPath := bootSamplesFixtureServer(t)
 	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
@@ -209,60 +201,17 @@ func TestCheckRefsFixture_RepairedSamplesAreClean(t *testing.T) {
 		putLibFile(t, baseURL, rel, "private", []byte(fc.Content))
 	}
 
-	// First pass without dispositions: classify every finding.
-	rawOut, rawErr, rawCode := runArb(t, baseURL, "", map[string]string{}, "workflow", "check-refs")
-	rawReport := requireCheckRefsReport(t, rawErr)
-	require.True(t, sampleScanCoversSource(t, samplesDir, rawReport), "scan must cover every seeded workflow identity/file and both library scopes")
-	require.Equal(t, arbcli.ExitRejected, rawCode, "expected known candidate findings, not a partial scan failure: %s", rawErr)
-	require.Contains(t, rawErr, `"code":"FINDINGS"`, "exit 5 must be findings rather than a failed read")
-	require.Equal(t, len(listing.Shared), rawReport.Library.Private)
-	require.Equal(t, len(listing.Shared), rawReport.Library.Shared)
-	findings := parseCheckRefsFindings(t, rawOut)
-	require.Equal(t, len(findings), rawReport.Findings)
-	var removedTools, confirmed, inputVars, other []checkRefsFinding
-	for _, f := range findings {
-		switch {
-		case f.Kind == "removed_tool":
-			removedTools = append(removedTools, f)
-		case f.Confidence == "confirmed":
-			confirmed = append(confirmed, f)
-		case f.Kind == "obsolete_field" && f.Tool == "system_settings_update" && f.Token == "teams_webhook_url" && isReviewedSampleInputCandidate(t, baseURL, f):
-			// The documented workflow input variable (adapter/mcp/authoring_guidance.go),
-			// never an MCP argument: triaged and recorded, not rewritten.
-			inputVars = append(inputVars, f)
-		default:
-			other = append(other, f)
-		}
-	}
-	require.Empty(t, removedTools, "samples still reference removed tools: %s", summarizeFindings(removedTools))
-	require.Empty(t, confirmed, "samples still use obsolete MCP fields next to their tool: %s", summarizeFindings(confirmed))
-	// A PROFILES.md candidate is a missed repair; any other untriaged candidate
-	// must be triaged by the owner before it may be recorded below.
-	require.Empty(t, other, "unrepaired or untriaged candidate findings: %s", summarizeFindings(other))
-	require.NotEmpty(t, inputVars, "the teams_webhook_url input variable is expected in the bundled samples; if it was renamed, delete the dispositions file and this branch")
-
-	// The committed disposition record (phase 4 task 5 --dispositions). It may
-	// only ever hold the triaged input-variable candidates computed above.
-	dispPath := filepath.Join("..", "..", "docs", "runbooks", "arb-cli-sample-dispositions.json")
-	want := sampleDispositions(t, inputVars)
-	if os.Getenv("ARB_UPDATE_DISPOSITIONS") == "1" {
-		require.NoError(t, os.MkdirAll(filepath.Dir(dispPath), 0o755))
-		require.NoError(t, os.WriteFile(dispPath, want, 0o644))
-	}
-	got, err := os.ReadFile(dispPath)
-	require.NoError(t, err, "regenerate with: ARB_UPDATE_DISPOSITIONS=1 go test ./cmd/arbitron -run TestCheckRefsFixture_RepairedSamplesAreClean -count=1")
-	require.JSONEq(t, string(want), string(got), "docs/runbooks/arb-cli-sample-dispositions.json is stale or holds an entry that is not a triaged input-variable candidate")
-
-	// Second pass: with the recorded dispositions the repaired samples are clean.
-	stdout, stderr, code := runArb(t, baseURL, "", map[string]string{}, "workflow", "check-refs", "--dispositions", dispPath)
+	// Under tool-scoped matching, workflow input variables are not obsolete MCP
+	// fields: the repaired samples must be clean without any dispositions.
+	stdout, stderr, code := runArb(t, baseURL, "", map[string]string{}, "workflow", "check-refs")
 	require.Equal(t, arbcli.ExitOK, code, "stderr: %s", stderr)
-	require.Empty(t, strings.TrimSpace(stdout))
+	require.Empty(t, stdout)
 	report := requireCheckRefsReport(t, stderr)
-	require.Equal(t, len(inputVars), report.Dispositioned)
+	require.True(t, sampleScanCoversSource(t, samplesDir, report), "scan must cover every seeded workflow identity/file and both library scopes")
+	require.Equal(t, len(listing.Shared), report.Library.Private)
+	require.Equal(t, len(listing.Shared), report.Library.Shared)
 	require.Zero(t, report.Findings)
-	require.Equal(t, rawReport.Library, report.Library)
-	require.Equal(t, rawReport.Workflows, report.Workflows)
-	require.Equal(t, rawReport.FilesScanned, report.FilesScanned)
+	require.Zero(t, report.Dispositioned)
 }
 
 // sampleScanCoversSource compares the sink's actual complete-scope report with
@@ -310,47 +259,6 @@ func TestCheckRefsFixture_FailedSeedCannotAttestCleanSamples(t *testing.T) {
 	require.True(t, envelope.CheckRefs.Complete)
 	require.Zero(t, envelope.CheckRefs.FilesScanned)
 	require.False(t, sampleScanCoversSource(t, filepath.Join("..", "..", "samples"), envelope.CheckRefs), "empty server is not evidence of repaired samples")
-}
-
-// sampleInputVarReason is the recorded triage for every retired candidate.
-const sampleInputVarReason = "workflow input variable named by the MCP authoring guidance (adapter/mcp/authoring_guidance.go); not a system_settings_update argument"
-
-// sampleDispositions renders the --dispositions document for the triaged
-// input-variable candidates, sorted for a stable file.
-func sampleDispositions(t *testing.T, fs []checkRefsFinding) []byte {
-	t.Helper()
-	type disposition struct {
-		Kind     string `json:"kind"`
-		Workflow string `json:"workflow"`
-		Scope    string `json:"scope"`
-		File     string `json:"file"`
-		Tool     string `json:"tool"`
-		Token    string `json:"token"`
-		Reason   string `json:"reason"`
-	}
-	seen := map[string]bool{}
-	var out []disposition
-	for _, f := range fs {
-		key := strings.Join([]string{f.Kind, f.Workflow, f.Scope, f.File, f.Tool, f.Token}, "\x00")
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, disposition{Kind: f.Kind, Workflow: f.Workflow, Scope: f.Scope, File: f.File, Tool: f.Tool, Token: f.Token, Reason: sampleInputVarReason})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Workflow != b.Workflow {
-			return a.Workflow < b.Workflow
-		}
-		if a.Scope != b.Scope {
-			return a.Scope < b.Scope
-		}
-		return a.File < b.File
-	})
-	b, err := json.MarshalIndent(map[string]any{"dispositions": out}, "", "  ")
-	require.NoError(t, err)
-	return append(b, '\n')
 }
 
 // reviewedSampleDigests are the task's independently reviewed source evidence.
