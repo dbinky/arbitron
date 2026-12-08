@@ -38,6 +38,9 @@ set -eu
 
 HERE="$(dirname "$0")"
 REG="$HERE/mutation-tools.json"
+# Longest line a hand-written source file may have; longer marks a generated
+# (minified) file, which is never a mutation target.
+GENERATED_LINE=2000
 [ -f "$REG" ] || { echo "detect: registry not found: $REG" >&2; exit 1; }
 
 IN="$(cat)"
@@ -189,6 +192,28 @@ for L in $(printf '%s' "$IN" | jq -r '.classify.source_files_by_language // {} |
     if [ -f "$WORK/$f" ]; then printf '%s\n' "$f" >> "$TMP/files"; fi
   done
   [ -s "$TMP/files" ] || continue
+
+  # A generated (minified) file is a build artifact, not hand-written source: no
+  # test exercises it directly, so every mutant would survive. A line longer than
+  # GENERATED_LINE characters marks one (the tamper gate's MAX_LIT_LINE rule).
+  : > "$TMP/files.src"
+  : > "$TMP/files.gen"
+  while IFS= read -r f; do
+    if LC_ALL=C awk -v max="$GENERATED_LINE" 'length($0) > max { found = 1; exit } END { exit !found }' "$WORK/$f"; then
+      printf '%s\n' "$f" >> "$TMP/files.gen"
+    else
+      printf '%s\n' "$f" >> "$TMP/files.src"
+    fi
+  done < "$TMP/files"
+  if [ -s "$TMP/files.gen" ]; then
+    printf 'not mutated, generated (minified) %s files: %s\n' "$L" "$(tr '\n' ' ' < "$TMP/files.gen" | sed 's/ $//')" >> "$TMP/warnings"
+  fi
+  if [ ! -s "$TMP/files.src" ]; then
+    jq -nc --arg l "$L" '{language:$l, tool:"", version:"", status:"skipped",
+      reason:("only generated (minified) " + $l + " files changed"), targets:[], test_command:"", test_command_source:""}' >> "$TMP/langs.ndjson"
+    continue
+  fi
+  cat "$TMP/files.src" > "$TMP/files"
   FILES="$(jq -Rn '[inputs]' < "$TMP/files")"
 
   TOOL="$(jq -r --arg l "$L" '.tools[] | select(.language == $l) | .tool' "$REG")"

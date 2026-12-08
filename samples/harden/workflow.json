@@ -230,7 +230,7 @@
         "scriptFile": "scripts/mutate.sh",
         "interpreter": "/bin/sh",
         "args": [],
-        "timeoutSeconds": 3900
+        "timeoutSeconds": 14400
       },
       "label": "Mutation run",
       "description": "Dispatches scripts/mutate-<lang>.sh per runnable language, diff-scoped, and normalizes the results into {{workspace}}/harden/state.json. Leaves the worktree clean. Halts without retry: adapter failures (a missing tool, report drift) are deterministic, and a retry would rerun an hour-long run to the same failure. Repository code (version probes, mutation tools, tests) runs only inside scripts/sandbox.sh: scrubbed environment, restricted filesystem, no network, and no unisolated fallback (exit 1 'no isolation available').",
@@ -717,7 +717,7 @@
         "args": [
           "--survivors-only"
         ],
-        "timeoutSeconds": 3900
+        "timeoutSeconds": 14400
       },
       "label": "Rescore survivors",
       "description": "Re-runs mutation only on files that still have survivors and REPLACES the whole earlier result set of every file it re-runs with the fresh one (fresh evidence is authoritative; nothing is inherited through a reused line key). Files not re-run keep their results; an equivalent-mutant approval in a re-run file survives only if its key is still reported and the file is unchanged. Records round harden_round + 1. Halts without retry: adapter failures (a missing tool, report drift) are deterministic, and a retry would rerun an hour-long run to the same failure. Repository code (version probes, mutation tools, tests) runs only inside scripts/sandbox.sh: scrubbed environment, restricted filesystem, no network, and no unisolated fallback (exit 1 'no isolation available').",
