@@ -189,6 +189,19 @@
       "finished_at": "2026-12-08T00:32:43Z",
       "instance_id": "1ebc4e41-2fea-4cd0-b3ba-827ff7898877",
       "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "done",
+      "outputs": {
+        "status": "done",
+        "blocked_reason": "",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "7ed4501a0d5c14ea7c5d1377333888a43685a9f8",
+      "finished_at": "2026-12-08T00:57:01Z",
+      "instance_id": "4a615d1c-cd59-4834-97de-0e1997ebffe6",
+      "workflow": "implement"
     }
   ]
 }
