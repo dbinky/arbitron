@@ -47,6 +47,6 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 
 ## Next 3 actions
 
-1. PR #85: round 9 (Astra round 8's nine findings), then Astra; on approval, merge and the ARB-epic smoke.
-2. PR #82: round 14 (Astra round 13's seven findings), then Astra; on approval, merge and ARB-fix runs for the dashboard flakes.
+1. PR #85: the owner picks a commit model (keep and harden, commit per target, or a write-ahead journal); then a design note revising DR-007's commit rule, its review, and the rework.
+2. PR #82: round 15 (Astra round 14's nine findings), then Astra; on approval, merge and ARB-fix runs for the dashboard flakes.
 3. With DR-011 answered, ARB-fix for automatic-restart again, then the remaining branch regressions. With DR-009 and DR-010 answered: `promote-prod.sh`, its dev dry run, and the HOLD-S3 resume.
