@@ -530,3 +530,14 @@ EOF
   [ "$(cat "$T/rc")" = 0 ] || { echo "exit $(cat "$T/rc")"; return 1; }
   [ "$(st '.mutants | length')" = "7" ]
 }
+
+@test "a large adapter log is replayed as its last 128KB, pointing at the full log, so stderr stays under the engine's 1MB" {
+  loud_gremlins
+  run_it
+  [ "$status" -eq 0 ] || { echo "$stderr" | head -c 2000; return 1; }
+  [ "${#stderr}" -lt 1000000 ] || { echo "stderr is ${#stderr} bytes"; return 1; }
+  [[ "$stderr" == *"last 131072 bytes"*"$WS/harden/run/go.log"* ]] || { echo "$stderr" | head -c 600; return 1; }
+  # The tail is what is kept: the log's final line is in the replay.
+  [[ "$stderr" == *"pkg/a.go:29999:1"* ]]
+  [ "$(wc -c < "$WS/harden/run/go.log")" -gt 1000000 ]
+}
