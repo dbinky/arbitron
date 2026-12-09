@@ -27,7 +27,7 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 
 ## Blocked
 
-- The owner: DR-009 (promotion), DR-010 (HOLD-S3-fence halt), DR-011 (the automatic-restart regression) and DR-012 (how the Vitest reproduce check is built). The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on DR-012 (#82 is paused).
+- The owner: DR-009 (promotion), DR-010 (HOLD-S3-fence halt), DR-011 (the automatic-restart regression) The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on the rebuilt Vitest check (DR-012, answered).
 
 ## Decision requests
 
@@ -43,11 +43,11 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 - DR-011: open (2026-12-07), from the ARB-fix gap stop: which execution of a resumed group node is the latest. Blocks the automatic-restart fix.
 - Owner decisions in session, 2026-12-07: fix all of Astra's findings on #85 (rounds 7 and 8) and #82 (rounds 12 and 13, no cap); switch ARB-fix's doer to GPT after three DeepSeek turn failures.
 - DR-009: open (2026-12-06), from the write-fence plan review: exact-scope operations, exclusive use during promotion, changes with no byte-exact inverse, and the hold code on the `@lib` tools. Blocks `promote-prod.sh`.
-- DR-012: open (2026-12-08), from the owner after 16 review rounds on #82 (117 findings, not converging): keep patching, narrow, rebuild the check as one variable (only shipped code changes between red and head), or leave Vitest to the judge. Blocks #82 and the dashboard flakes.
+- DR-012: answered 2026-12-08 (all recommendations); [records 0035–0038](../../decisions/). The Vitest check is rebuilt as one variable on a new branch from main; #82 closes. A throwaway spike tests the design against this repository first.
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
 
 1. PR #85: the owner picks a commit model (keep and harden, commit per target, or a write-ahead journal); then a design note revising DR-007's commit rule, its review, and the rework.
-2. DR-012 answered: decision records, a design note and its review, then the Vitest reproduce check rebuilt or reworked as chosen; on approval, ARB-fix runs for the dashboard flakes.
+2. The Vitest check (0035–0038): a throwaway spike against this repository (the build-graph classifier, replayed historical fixes, one case per finding family, an Astra pass), then the design note, its review, and the rebuild from main; then ARB-fix runs for the dashboard flakes.
 3. With DR-011 answered, ARB-fix for automatic-restart again, then the remaining branch regressions. With DR-009 and DR-010 answered: `promote-prod.sh`, its dev dry run, and the HOLD-S3 resume.
