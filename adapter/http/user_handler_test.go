@@ -24,6 +24,17 @@ func newUserHandler(bootstrap ...string) (*UserHandler, *fakeUserRepo) {
 	return NewUserHandler(svc), repo
 }
 
+func (r *fakeUserRepo) UpdateRoleKeepingAdmin(ctx context.Context, id uuid.UUID, role string) error {
+	n, err := r.CountAdmins(ctx)
+	if err != nil {
+		return err
+	}
+	if u := r.byID[id]; u != nil && u.Role == identity.RoleAdmin && role == "user" && n <= 1 {
+		return instance.ErrLastAdmin
+	}
+	return r.UpdateRole(ctx, id, role)
+}
+
 func userHTTPReq(method, target, body string, role identity.Role, idParam string) *http.Request {
 	var r *http.Request
 	if body == "" {

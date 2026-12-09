@@ -86,6 +86,26 @@ func (r *memUserRepo) CountAdmins(_ context.Context) (int, error) {
 	}
 	return n, nil
 }
+
+func (r *memUserRepo) UpdateRoleKeepingAdmin(_ context.Context, id uuid.UUID, role string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u := r.byID[id]; u != nil {
+		if u.Role == identity.RoleAdmin && role == "user" {
+			n := 0
+			for _, user := range r.byID {
+				if user.Role == identity.RoleAdmin {
+					n++
+				}
+			}
+			if n <= 1 {
+				return instance.ErrLastAdmin
+			}
+		}
+		u.Role = identity.Role(role)
+	}
+	return nil
+}
 func (r *memUserRepo) ListDepartments(_ context.Context, userID uuid.UUID) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

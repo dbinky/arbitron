@@ -4,6 +4,11 @@
 
 ## Open
 
+- [ ] **[ESCALATION] G-29 (Area 9, med, failure check 4): missing-workflow schedule boundary lacks real-stack evidence.**
+  `domain/schedule/service.go:Create` treats workflow-ID resolution as best effort; `cmd/arbitron/main.go:scheduleCanTrigger.CanTrigger` allows names without a publication. `domain/schedule/runner.go:Fire` delegates the eventual trigger failure; missing schedule-ID tests do not exercise a missing workflow.
+  To tick `single:9/review2`, retain a real SQLite/composition-root REST/MCP/arb fixture for a schedule referencing an absent/deleted workflow: pin create's retained behavior, then assert run-now's coded/sanitized refusal, no new instance, and unchanged `LastFiredAt`. Keep the existing invalid-cron and disabled-run-now coverage passing.
+  No external dependency is missing and no new rejection policy is authorized here; characterize the existing boundary first. This pass stops after the independent last-admin race fix (G-30), without another production fix.
+
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -61,6 +66,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 9 / single:9/review2 — failure lens; one concurrency fix, remaining fixture escalated.**
+  C1: `domain/notification/authz.go:OwnerScope` and `TestOwnerScope` restrict missing identity to `uuid.Nil`; REST/MCP adapters share it. C2: `adapter/sqlite/integration_test.go:TestNotificationRepo_IsolationByOwner` proves scoped mark-all and foreign-id dismiss refusal; handler/tool error and ownership selections pass.
+  C3: `cmd/arbitron/user_role_race_test.go:TestUserRoleConcurrentDemotionKeepsLastAdmin` failed before the fix on REST (200), MCP (success) and arb (exit 0); after the fix each loser returns `LAST_ADMIN` (REST 409, arb exit 5), and SQLite retains exactly one admin. Two services hold real count reads before ordered real writes.
+  `domain/instance/user_service.go:SetRole` now requires `UserRoleRepository.UpdateRoleKeepingAdmin`; `adapter/sqlite/user_repo.go:UpdateRoleKeepingAdmin` enforces the count in the same SQLite statement. `rg -n 'UpdateRoleKeepingAdmin|NewUserService\('` confirms the production call and `cmd/arbitron/main.go:704` supplies the concrete repo. Config-driven provisioning retains its deliberate unguarded write.
+  C4: invalid-cron, forbidden and disabled-run-now tests pass; missing-workflow sink evidence remains G-29. C5: `TestTokenHandler_CreateThenList_HappyPath`, `TestTokenTools_HappyPath`, `TestTokenService_Mint_RepoError` and `TestMCPShapes_Admin` pass (one-time plaintext, no list hash, no plaintext after persistence failure).
+  Folded: `adapter/apiparity/rows.go:rowTable` excludes token commands and binds canonical deletes; legacy 204 paths remain in `rest_only.go:restOnlyTable` and the handler tests. No approval boxes edited.
+  Verification: before/after `go test -count=1 -timeout 120s ./adapter/http ./adapter/mcp ./adapter/sqlite ./domain/instance ./domain/notification ./domain/identity ./domain/schedule -run 'Test(Notification|Notif|User|Token|Schedule|OwnerScope|Provisioner)'` passes; cmd selection `^(TestUserRoleConcurrentDemotionKeepsLastAdmin|TestMCPShapes_Admin|TestArbNotificationCommands|TestArbUserCommands|TestArbScheduleCommands|TestArbScheduleRunNowQuietFiredAndBusy)$` passes (5.644s). Full suites left to verify-tests.
+  Recommend: no approval for single:9/review2 — G-29's missing-workflow schedule fixture is still required for failure check 4.
 
 - **Area 9 / single:9/review1 — APPROVED by independent approver (a371b17f); wiring C1–C4 demonstrated.**
   C1: `domain/notification/authz.go:OwnerScope` has exactly two production callers, `adapter/http/notification_handler.go:notifOwnerID` and `adapter/mcp/tools_system.go:mcpNotifOwnerID`; all four operations feed that scope into SQLite. `cmd/arbitron/main.go:initDomainWithModelDependencies` wires `Engine.SetNotifications`; `domain/engine/engine.go:emitNotification` is the real producer.
@@ -459,6 +473,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- **G-30 (Area 9, high): concurrent runtime demotions could remove every admin.** Closed by `adapter/sqlite/user_repo.go:UpdateRoleKeepingAdmin`; permanent REST/MCP/arb ordered-race regression proves `LAST_ADMIN` and the surviving persisted admin; cancellation/missing-user refusals covered by `TestUserRepo_UpdateRoleKeepingAdmin_RefusalsPreserveRole`.
 
 - [x] **G-28 (Area 8)** closed: `domain/settings/system_admin_test.go:TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically` and `cmd/arbitron/system_admin_e2e_test.go:TestSystemAdminE2E_RedactedTeamsUpdateIsRejectedAtomically` permanently pin service/REST/MCP marker-plus-toggle refusal with both stored fields unchanged; all three marker-as-omitted mutations go red and unmodified-source race tests pass.
 
