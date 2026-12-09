@@ -1,6 +1,7 @@
 package arbcli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/arbitron/arbitron/adapter/apiparity"
 )
 
 const syntheticKey = "sk-test-SYNTHETIC-0001"
@@ -122,6 +125,43 @@ func TestRunSecretSources(t *testing.T) {
 			}
 			if strings.Contains(res.stdout, syntheticKey) || strings.Contains(res.stderr, syntheticKey) {
 				t.Fatalf("secret printed: stdout=%q stderr=%q", res.stdout, res.stderr)
+			}
+		})
+	}
+}
+
+// The selected file value must reach REST, and registering an overlapping env
+// value first must not leave a suffix of the submitted credential in stderr.
+func TestRunSecretSourcesRedactOverlappingCredentials(t *testing.T) {
+	for _, tc := range []struct{ name, envKey, fileKey string }{
+		{"file longer", "x", "xSYNTHETIC-PRIVATE-SUFFIX"},
+		{"env longer", "xSYNTHETIC-PRIVATE-SUFFIX", "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					APIKey string `json:"apiKey"`
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/connections" ||
+					json.NewDecoder(r.Body).Decode(&body) != nil || body.APIKey != tc.fileKey {
+					writeJSON(w, 400, `{"error":"wrong submitted credential","code":"BAD_REQUEST"}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "rejected " + body.APIKey, "code": "BAD_REQUEST",
+				})
+			})
+			res := runTest(t, runOpts{
+				table: CommandTable(), lookup: apiparity.Lookup,
+				env: onServer(f, map[string]string{EnvAPIKey: tc.envKey}),
+			}, "connection", "create", "c1", "--provider", "openrouter",
+				"--base-url", "https://example.invalid", "--api-key-file", writeTemp(t, "key", tc.fileKey))
+			e := stderrEnvelope(t, res.stderr)
+			if res.code != ExitRejected || res.stdout != "" || e.Code != "BAD_REQUEST" ||
+				e.Status != http.StatusBadRequest || e.Message != "rejected [REDACTED]" || len(f.apiRequests()) != 1 {
+				t.Fatalf("result=%+v envelope=%+v requests=%+v", res, e, f.apiRequests())
 			}
 		})
 	}

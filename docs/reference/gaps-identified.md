@@ -16,9 +16,6 @@
 - [ ] **G-4 (Area 2, med): arb exit-code boundaries are not pinned by tests.**
   Mutation survivors `harden:adapter/arbcli/exitcodes.go` L23-L31 (boundary and negation on every range in `ExitForStatus`) survive the suite, so 299/300, 399/400, 499/500 and 599/600 could map to the wrong exit without a red test. Scripts rely on these codes (spec exit-code table).
 
-- [ ] **G-5 (Area 2, high): secret-source selection branches are not pinned.**
-  Mutation survivors `harden:adapter/arbcli/secrets.go` L58 (secret sort-comparator boundary), L137 and L140 (negation in `readSecret`) survive. A change that reads a secret from the wrong source, or skips registering it for redaction, would not fail a test.
-
 - [ ] **G-6 (Area 1, high): turn failure classification and recovery constants are not pinned.**
   Mutation survivors `harden:domain/engine/interactive_turns.go` L75, L254, L325 (negations in `ClassifyTurnFailure`, `History` and `interruptedCause`), L59 (`turnStoreTimeout`, 10 s) and `cmd/arbitron/interactive_turns.go` L14, L17 (`interactiveTurnRetention`, `interactiveTurnShutdownTimeout`) survive. An interrupted turn could be classified as an upstream failure, or pruning could delete within the retention window, with tests green.
   Review 1 (wiring) pass: the `cmd/arbitron` constants are now pinned by `TestInteractiveTurnConstantsArePromisedValues` (7 d, 10 s; the old close test compared the constant with itself). Still open: `ClassifyTurnFailure` L75, `History` L254, `interruptedCause` L325, `turnStoreTimeout` L59.
@@ -47,7 +44,7 @@
   Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence.
   **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
   Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
-  The whole review also requires G-4's explicit 199/200/299/300/399/400/499/500/599/600 and auth boundary evidence, and G-5's source-selection mutation evidence. This pass fixes only table cell transformation leakage (closed G-14); it does not certify the remaining checks.
+  The whole review also requires G-4's explicit 199/200/299/300/399/400/499/500/599/600 and auth boundary evidence. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; that evidence does not establish the writer/JSON/locator contracts above.
 
 
 ## Won't Fix
@@ -60,6 +57,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 2 / single:2/review2 — secret source and redaction-order coverage (G-5).**
+  Before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(RunSecret|RunHasNoSecret|RunRedacts|IsSecretName|ExitForStatus|Redact)' -count=1` passed; no targeted baseline failure observed.
+  C2: temporary Go overlays negating `secrets.go:readSecret`'s file selection, env-name guard and env-presence guard each failed existing `secrets_test.go:TestRunSecretSources` (file wins, env fallback, omitted versus empty); exact LF/CRLF and invalid UTF-8 cases passed unmodified.
+  C3: new `secrets_test.go:TestRunSecretSourcesRedactOverlappingCredentials` uses the real connection command/binding and returns only the decoded POST apiKey through a coded REST error; final stderr must be exactly redacted for both registration orders, including a one-character key. Ascending sort, omitted file registration and dropped `runner.go:RunContext.Call` body each fail this fixture via temporary overlays. The old comparator boundary (`>` to `>=`) only changes equal-length tie ordering, for which no ordering contract is promised; longest-first is now pinned by the ascending-sort failure.
+  Production cross-reference: `rg -n 'readSecret|addDistinct|addCredential|SourceSecret' adapter/arbcli --glob '!**/*_test.go'` finds `inputs.go:resolveArg`, `commands_admin.go:adminCommands`, `runner.go:runner.run` and `secrets.go:readSecret` feeding per-invocation secret registration. No exported field/collaborator was added.
+  Completed: `go test -timeout 3m ./adapter/arbcli -count=1` passed (13.918s); focused apimap classifier/window, HTTP mapper/log/DTO, MCP coded/sanitized errors, import-boundary, cmd/arbitron source/empty-key/usage/status/parity/shape and samples documentation selections all exited 0; `bats tests/release/docs_commands.bats` passed 12/12. These are targeted results, not a whole-suite claim.
+  **[ESCALATION] single:2/review2:** ticking this review still requires G-4's explicit boundary fixture and G-13's owner decision on locator output plus a writer completion/flush contract and split-write/structural-character JSON sink fixtures. No collaborator currently supplies cross-write redaction state; this pass stops after the G-5 coverage change instead of redesigning that contract unattended.
+  Recommend: no approval for single:2/review2 — G-4 boundary evidence and escalated G-13 output contracts remain unresolved.
 
 - **Area 2 / single:2/review2 — independent approval of 8baec6f0: WITHHELD.**
   Verified: `runner.go:RunContext.Emit` → `table_output.go:writeTable`/`tableCell` filters before sanitize/truncate; `redact_output_test.go:TestRunTableRedactsBeforeCellFormatting` echoes the real POST apiKey. `go test ./adapter/arbcli -count=1` ok (14.3s) — run by approver; verify-tests placeholders were unsubstituted.
@@ -163,6 +169,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-5 closed (single:2/review2): existing `TestRunSecretSources` kills file/env selection negations; new `TestRunSecretSourcesRedactOverlappingCredentials` kills reversed secret ordering, missing file registration and missing production body while asserting the final coded/redacted diagnostic.
 
 - G-14 closed (single:2/review2): `runner.go:RunContext.Emit` filters table cells before `table_output.go:tableCell` sanitizes/truncates them; real-command REST-echo regression tests proved nine leaks before the fix and now pass all ten cases.
 
