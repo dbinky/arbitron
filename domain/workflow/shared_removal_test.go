@@ -206,3 +206,36 @@ func TestServiceSharedRemoval_MetadataFailureCanRetry(t *testing.T) {
 		}
 	}
 }
+
+// Final-step registry failure has a different recovery contract: the missing
+// publication makes Unpublish return not-found, while Delete can finish cleanup.
+func TestServiceSharedRemoval_UnpublishRegistryFailureRecoversWithDelete(t *testing.T) {
+	f := newRemovalFixture(t)
+	entry, err := f.registry.Resolve(f.ctx, "restricted")
+	require.NoError(t, err)
+	fault := errors.New("registry unavailable")
+	f.registry.deleteErr = fault
+	require.ErrorIs(t, f.svc.Unpublish(f.ctx, "restricted"), fault)
+	require.NoDirExists(t, filepath.Join(f.base, "shared", "restricted"))
+	_, published, err := f.pubs.PublicationOf(f.ctx, "restricted")
+	require.NoError(t, err)
+	require.False(t, published)
+	f.registry.deleteErr = nil
+	require.ErrorIs(t, f.svc.Unpublish(f.ctx, "restricted"), workflow.ErrNotFound)
+	require.ErrorIs(t, f.svc.Publish(f.ctx, "source", "restricted", workflow.VisibilityDepartment, "secret"), workflow.ErrAlreadyExists,
+		"the registry still reserves the name until cleanup")
+	f.assertRemovedOnce(t, f.svc.Delete, audit.ActionWorkflowDelete)
+	var unpublishes int
+	require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM audit_events WHERE target = ? AND action = ?`, "restricted", audit.ActionWorkflowUnpublish).Scan(&unpublishes))
+	require.Zero(t, unpublishes, "recovery records a successful delete, not a successful unpublish")
+	require.NoError(t, f.svc.Publish(f.ctx, "source", "restricted", workflow.VisibilityDepartment, "secret"))
+	republished, err := f.registry.Resolve(f.ctx, "restricted")
+	require.NoError(t, err)
+	require.NotEqual(t, entry.ID, republished.ID, "cleanup releases the name for a new identity")
+	pub, published, err := f.pubs.PublicationOf(f.ctx, "restricted")
+	require.NoError(t, err)
+	require.True(t, published)
+	require.Equal(t, workflow.VisibilityDepartment, pub.Visibility)
+	require.Equal(t, "secret", pub.Department)
+	require.FileExists(t, filepath.Join(f.base, "shared", "restricted", "workflow.json"))
+}

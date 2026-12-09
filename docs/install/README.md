@@ -225,6 +225,16 @@ exits 0. `--no-wait` returns as soon as the server accepts the message.
 `--timeout` bounds the wait (exit 8); the turn keeps going on the server, and
 `arb` never resends a message after a connection failure.
 
+### Recovering an interrupted unpublish
+
+If `arb workflow unpublish <published-name>` fails while removing the final
+registry row, the shared files and publication are already gone. Retrying
+unpublish returns `NOT_FOUND`, while publishing under that name still returns
+`CONFLICT`. After resolving the storage error, an admin can run
+`arb workflow delete <published-name>` to remove the remaining registry entry.
+The private source and run history are preserved, the cleanup records a
+`workflow.delete` audit event, and the published name can then be reused.
+
 ### Checking workflows for retired references
 
 `arb workflow check-refs` reads your workflows and both `@lib` scopes and
