@@ -350,6 +350,13 @@ func TestUserRepo_UpdateRoleKeepingAdmin_RefusalsPreserveRole(t *testing.T) {
 	stored, err := repo.GetByID(ctx, admin)
 	require.NoError(t, err)
 	require.Equal(t, identity.RoleAdmin, stored.Role)
+	// The floor covers every non-admin target, not only the literal "user".
+	for _, target := range []string{"reader", "lead", ""} {
+		require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(ctx, admin, target), instance.ErrLastAdmin, "target %q", target)
+		stored, err = repo.GetByID(ctx, admin)
+		require.NoError(t, err)
+		require.Equal(t, identity.RoleAdmin, stored.Role, "target %q", target)
+	}
 	require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(ctx, uuid.New(), "admin"), instance.ErrNotFound)
 
 	cancelled, cancel := context.WithCancel(ctx)
