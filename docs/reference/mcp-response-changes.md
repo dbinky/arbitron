@@ -118,6 +118,10 @@ Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
   on MCP, as a string. A larger value, previously accepted by REST and MCP
   strings on 64-bit builds, is now 400 `BAD_REQUEST` and changes neither cap;
   `arb system update-queue-config` exits 5.
+- Workflow create and parallel-group upsert and delete are now audited: each
+  success adds one event (`workflow.create`, `workflow.group_upsert`,
+  `workflow.group_delete`) to the `workflow_audit` trail
+  (`GET /workflows/{name}/audit`); a refused operation adds none.
 
 ### Other per-tool behaviour changes
 
