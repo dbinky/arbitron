@@ -4,6 +4,9 @@
 
 ## Open
 
+- [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
+  `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
+
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -61,6 +64,11 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 9 / single:9/review2 — APPROVED by independent approver (77af6ac6).**
+  verify-tests placeholders unfilled → measured by hand: `go build ./...` ok; `go test ./adapter/{http,mcp,sqlite,arbcli} ./domain/{notification,schedule}` ok; cmd `TestScheduleMissingWorkflowRefusesRunNow|TestUserRoleConcurrentDemotionKeepsLastAdmin|TestMCPShapes_Admin|TestArb{Schedule,User,Notification}Commands` ok.
+  C4 (prior blocker): `cmd/arbitron/schedule_missing_workflow_test.go:TestScheduleMissingWorkflowRefusesRunNow` — REST/MCP/arb × absent/deleted workflow, disabled schedule included; asserts sanitized INTERNAL_ERROR, unchanged instance count, unchanged schedule row incl. `LastFiredAt`. Mutation by approver (overlay: `domain/schedule/runner.go:Runner.Fire` swallows trigger error) → all 6 subtests red. Invalid cron: `TestScheduleHandler_Create_InvalidCron_400`, `TestScheduleTools_Create_InvalidCron_MCP`.
+  C1/C2/C3/C5 accepted as in d91f2d7b. Residual (non-blocking, see G-31).
 
 - **Area 9 / single:9/review2 — permanent missing-workflow failure evidence.**
   C1: `domain/notification/authz.go:OwnerScope` and `TestOwnerScope` retain `&uuid.Nil` for absent identity; C2: `adapter/sqlite/integration_test.go:TestNotificationRepo_IsolationByOwner` pins scoped mark-all and foreign-id dismissal refusal. `rg -n 'OwnerScope\(|MarkAllRead\(|Dismiss\('` confirms both adapters pass the scope through.
