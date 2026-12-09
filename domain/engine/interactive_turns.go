@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/instance"
@@ -169,6 +170,7 @@ func (h *conversationHandler) AcceptMessage(ctx context.Context, instanceID uuid
 		return instance.InteractiveTurn{}, err
 	}
 	detachedCtx, cancel := detachedTurnContext(runCtx, lifetime)
+	h.attachTurn(instanceID, cancel)
 	launched = true
 	go h.runAcceptedTurn(detachedCtx, cancel, store, turn, target, content)
 	return turn, nil
@@ -189,6 +191,9 @@ func (h *conversationHandler) SendMessageSync(ctx context.Context, instanceID uu
 		return instance.InteractiveTurn{}, err
 	}
 	defer h.turnInProgress.Delete(instanceID)
+	runCtx, cancel := context.WithCancel(runCtx)
+	defer cancel()
+	h.attachTurn(instanceID, cancel)
 	turn, err := recordAcceptedTurn(ctx, store, instanceID, target)
 	if err != nil {
 		return instance.InteractiveTurn{}, err
@@ -296,6 +301,53 @@ func recordAcceptedTurn(ctx context.Context, store instance.InteractiveTurnRepos
 		return instance.InteractiveTurn{}, fmt.Errorf("conversation: record accepted turn: %w", err)
 	}
 	return turn, nil
+}
+
+// turnSlot is the per-instance in-flight guard value. It also carries the
+// turn's cancel, so a committed run cancel/pause reaches a turn whose context
+// is detached from the request. An interrupt that arrives before the turn
+// attaches its cancel is remembered and applied on attach.
+type turnSlot struct {
+	mu          sync.Mutex
+	interrupted bool
+	cancel      context.CancelFunc
+}
+
+func (s *turnSlot) attach(cancel context.CancelFunc) {
+	s.mu.Lock()
+	s.cancel = cancel
+	fire := s.interrupted
+	s.mu.Unlock()
+	if fire {
+		cancel()
+	}
+}
+
+func (s *turnSlot) interrupt() {
+	s.mu.Lock()
+	s.interrupted = true
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// attachTurn binds the claimed turn's cancel to the guard claimTurn stored.
+func (h *conversationHandler) attachTurn(instanceID uuid.UUID, cancel context.CancelFunc) {
+	if v, ok := h.turnInProgress.Load(instanceID); ok {
+		v.(*turnSlot).attach(cancel)
+	}
+}
+
+// InterruptTurn cancels the instance's in-flight turn, if any; the turn then
+// stores TURN_INTERRUPTED. The engine calls it after committing a cancel or
+// pause. claimTurn stores the slot before re-reading state, so a turn racing
+// that write either sees the new state or is interrupted here.
+func (h *conversationHandler) InterruptTurn(instanceID uuid.UUID) {
+	if v, ok := h.turnInProgress.Load(instanceID); ok {
+		v.(*turnSlot).interrupt()
+	}
 }
 
 // detachedTurnContext preserves request values but takes cancellation only from

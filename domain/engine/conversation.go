@@ -88,7 +88,7 @@ type conversationHandler struct {
 	// rather than a second concurrent resume. Does NOT cover the wider
 	// EndSession/completeSession variable-rewrite race — see dbinky/arbitron#38.
 	// The zero value is ready to use.
-	turnInProgress sync.Map // map[uuid.UUID]struct{}
+	turnInProgress sync.Map // map[uuid.UUID]*turnSlot
 
 	// turnMu protects accepted-turn dependencies and admission during shutdown.
 	turnMu   sync.Mutex
@@ -245,6 +245,9 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 		return err
 	}
 	defer h.turnInProgress.Delete(instanceID)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h.attachTurn(instanceID, cancel)
 	return h.runTurn(ctx, instanceID, target, content, nil)
 }
 
@@ -264,7 +267,7 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 		return ctx, turnTarget{}, err
 	}
 	ctx = ContextWithInstanceID(ctx, instanceID)
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
+	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, &turnSlot{}); inFlight {
 		return ctx, turnTarget{}, fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
 	}
 	inst, nodeID, nodeConfig, group, err := h.loadAndValidate(ctx, instanceID)
@@ -290,6 +293,10 @@ type turnOutcome struct {
 // Provider/sentinel failures preserve the original text and errors.Is chain.
 func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID, target turnTarget, content string, record func(turnOutcome) error) error {
 	inst, nodeID, nodeConfig, group, nodeExec := target.inst, target.nodeID, target.nodeConfig, target.group, target.nodeExec
+	// A run cancelled or paused after the claim must not start the provider.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// 3. Parse conversation history.
 	messages := parseConversation(nodeExec.LLMConversation)
@@ -366,6 +373,11 @@ func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID,
 		// conversation corruption to roll back.
 		return &turnUpstreamError{err: err}
 	}
+	// An interrupt (run cancel/pause) that lands after the stream returned
+	// must still stop the turn before it writes the session's node execution.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// claude returns a session id on each turn; if the stream did not carry
 	// one, keep the existing id so the next turn can still resume.
@@ -428,7 +440,7 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	// 1a. Reject if a turn is in flight: ending mid-turn would race HandleMessage's
 	// pending state transition + persist (a double-completion). Acquire the same
 	// per-instance guard HandleMessage uses, released when EndSession returns.
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
+	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, &turnSlot{}); inFlight {
 		return nil, fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
 	}
 	defer h.turnInProgress.Delete(instanceID)
@@ -476,7 +488,7 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 	if group == nil {
 		return fmt.Errorf("conversation: instance %s node %s: %w", instanceID, nodeID, ErrNotResolutionSession)
 	}
-	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, struct{}{}); inFlight {
+	if _, inFlight := h.turnInProgress.LoadOrStore(instanceID, &turnSlot{}); inFlight {
 		return fmt.Errorf("conversation: instance %s: %w", instanceID, instance.ErrInteractiveTurnInProgress)
 	}
 	defer h.turnInProgress.Delete(instanceID)

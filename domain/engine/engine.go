@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
@@ -50,6 +51,10 @@ type Engine struct {
 	modelSnapshotter provider.ModelSnapshotter // optional; when set, a trigger pins every model alias the run uses
 	pinRelease       func(uuid.UUID)           // optional; drops a terminal run's cached pins
 	pinGate          ModelPinGate              // optional; serializes the pin capture against advancement and admin edits
+	// turnInterrupter cancels a run's in-flight interactive turn once a
+	// cancel or pause has been committed. Optional (nil in unit fakes); the
+	// composition root installs the conversation handler.
+	turnInterrupter atomic.Pointer[TurnInterrupter]
 	// spawnLinks is the link-addressed read surface. It is NEVER nil: NewEngine
 	// installs NoopSpawnLinks{} and SetSpawnLinks rejects nil, so the cancel
 	// cascade can never be silently downgraded to a no-op by a missed wiring
@@ -223,6 +228,31 @@ func (e *Engine) SetPinCacheRelease(release func(uuid.UUID)) {
 		panic("engine: SetPinCacheRelease requires a non-nil release func")
 	}
 	e.pinRelease = release
+}
+
+// TurnInterrupter cancels the in-flight interactive turn of a run, if any.
+// It must not block: the turn records its own TURN_INTERRUPTED failure.
+type TurnInterrupter interface {
+	InterruptTurn(instanceID uuid.UUID)
+}
+
+// SetTurnInterrupter installs the hook that lets a committed cancel or pause
+// reach a detached interactive turn, which otherwise listens only to the
+// server lifetime. A nil interrupter is rejected.
+func (e *Engine) SetTurnInterrupter(t TurnInterrupter) {
+	if t == nil {
+		panic("engine: SetTurnInterrupter requires a non-nil interrupter")
+	}
+	e.turnInterrupter.Store(&t)
+}
+
+// interruptTurn runs after the state write, and the turn side registers before
+// re-reading state (conversationHandler.claimTurn), so one of them always
+// observes the other: a turn admitted concurrently with the write still stops.
+func (e *Engine) interruptTurn(instanceID uuid.UUID) {
+	if t := e.turnInterrupter.Load(); t != nil {
+		(*t).InterruptTurn(instanceID)
+	}
 }
 
 // workflowModelAliases returns the distinct non-empty aliases of the serialized
@@ -1859,6 +1889,7 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 	default:
 		return fmt.Errorf("instance %s is not running (state: %s): %w", instanceID, inst.State, instance.ErrNotRunning)
 	}
+	e.interruptTurn(instanceID)
 	e.recordIntervention(ctx, inst, instance.ActionPause, nil)
 	return nil
 }
@@ -2162,6 +2193,7 @@ func (e *Engine) cancelAuthorized(ctx context.Context, instanceID uuid.UUID) err
 	default:
 		return fmt.Errorf("instance %s cannot be cancelled (state: %s): %w", instanceID, inst.State, instance.ErrCannotCancel)
 	}
+	e.interruptTurn(instanceID)
 	e.recordIntervention(ctx, inst, instance.ActionCancel, nil)
 	// A cancelled run may be somebody's awaited child; a cancelled child routes
 	// its parent through the failure port (there is no separate cancellation

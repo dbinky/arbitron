@@ -13,10 +13,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// lostInterrupt stands in for an interrupt that loses the race with a turn
+// already past its last cancellation check, isolating the completion guard.
+type lostInterrupt struct{}
+
+func (lostInterrupt) InterruptTurn(uuid.UUID) {}
+
 // Paired seam 1 (Area 1 turns ↔ Area 4 lifecycle): an accepted turn whose
 // provider completes the session after an operator cancelled or paused the
 // run must not move that run back to queued (which the queue manager would
-// then admit and walk to the downstream sink).
+// then admit and walk to the downstream sink). The interrupt is disabled here
+// so the late completion actually reaches the conditional wait completer.
 func TestInteractiveTurnLifecycleSeam_LateSessionCompletionCannotReviveRun(t *testing.T) {
 	for _, tc := range []struct {
 		action string
@@ -27,6 +34,7 @@ func TestInteractiveTurnLifecycleSeam_LateSessionCompletionCannotReviveRun(t *te
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+			s.ds.eng.SetTurnInterrupter(lostInterrupt{})
 			ctx := adminCtxForLocalUser(t, s.ds)
 			rows, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
 			require.NoError(t, err)
@@ -76,4 +84,62 @@ func waitTurnTerminal(t *testing.T, s *turnE2EStack, turnID uuid.UUID) string {
 		return turn.Status != instance.TurnPending
 	}, 20*time.Second, 50*time.Millisecond, "turn %s never left pending", turnID)
 	return status
+}
+
+// Paired seam 1, turn-runner direction: a committed REST cancel or pause must
+// reach an accepted turn whose provider never answers. The turn is durably
+// failed TURN_INTERRUPTED promptly (the upstream is never released), the run
+// keeps the lifecycle state, and the session's node execution is not written.
+func TestInteractiveTurnLifecycleSeam_CancelPauseInterruptsHeldTurn(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   instance.State
+	}{
+		{"cancel", instance.StateCancelled},
+		{"pause", instance.StatePaused},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+			ctx := adminCtxForLocalUser(t, s.ds)
+			before, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+			require.NoError(t, err)
+			require.Len(t, before, 1)
+			s.up.set("block", "late reply after "+tc.action)
+
+			turnID := s.accept(t, "hold the provider")
+			s.up.waitEntered(t)
+
+			resp, body := turnHTTP(t, http.MethodPost, s.base+"/api/v1/instances/"+s.id.String()+"/"+tc.action, "")
+			require.Less(t, resp.StatusCode, 300, "lifecycle %s accepted: %s", tc.action, body)
+
+			var status string
+			require.Eventually(t, func() bool {
+				turn, err := s.ds.turnRepo.Get(ctx, s.id, turnID)
+				if err != nil {
+					return false
+				}
+				status = string(turn.Status)
+				return turn.Status != instance.TurnPending
+			}, 5*time.Second, 25*time.Millisecond, "%s did not interrupt the held turn; it stays pending until restart", tc.action)
+			require.Equal(t, string(instance.TurnFailed), status)
+			code, tb := s.turn(t, turnID)
+			require.Equal(t, http.StatusOK, code, string(tb))
+			assert.Contains(t, string(tb), `"code":"TURN_INTERRUPTED"`)
+
+			// Releasing the upstream afterwards must not produce a late write.
+			s.up.unblock()
+			require.Never(t, func() bool {
+				got, err := s.ds.instanceRepo.Get(ctx, s.id)
+				return err != nil || got.State != tc.want
+			}, time.Second, 50*time.Millisecond, "the %s run left %s", tc.action, tc.want)
+			after, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+			require.NoError(t, err)
+			require.Len(t, after, 1)
+			assert.Equal(t, before[0].LLMConversation, after[0].LLMConversation, "interrupted turn wrote the session's conversation")
+			assert.Equal(t, before[0].Output, after[0].Output, "interrupted turn wrote the session's output")
+			got, err := s.ds.turnRepo.Get(ctx, s.id, turnID)
+			require.NoError(t, err)
+			assert.Equal(t, instance.TurnFailed, got.Status, "a released upstream must not overwrite the interrupted receipt")
+		})
+	}
 }

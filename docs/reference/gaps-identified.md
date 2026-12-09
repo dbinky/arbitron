@@ -4,11 +4,6 @@
 
 ## Open
 
-- [ ] **G-37 (paired:1, med): engine cancel/pause does not reach an accepted turn's context.**
-  `domain/engine/interactive_turns.go:detachedTurnContext` takes cancellation only from the server lifetime; `domain/engine/engine.go:cancelAuthorized` (waiting branch) and `pauseOwn` never signal `conversationHandler`. The provider keeps streaming after the run is cancelled, so a hung upstream leaves the turn `pending` until restart, and a non-sentinel reply is still persisted to the cancelled run's node execution (`handleNormalResponse:persistTurn`) and stored as a completed turn. A sentinel reply's node-execution `Output` is likewise written before the refused completion.
-  Fixed this pass (paired:1): the state/variables half — `adapter/sqlite/queue_repo.go:CompleteInteractiveWaitAtNode` (wired at `cmd/arbitron/main.go` via `SetWaitCompleter`) refuses to revive a cancelled/paused run; red-without-fix `cmd/arbitron/interactive_turn_lifecycle_seam_test.go`.
-  To close: cancel the detached turn context on the run's cancel/pause (e.g. a per-instance cancel registered by `AcceptMessage`/`SendMessageSync` and invoked from the engine or an `instance.cancelled`/`paused` bus subscriber), with a fixture whose upstream never returns proving the turn fails `TURN_INTERRUPTED` promptly and nothing is persisted to the node execution.
-
 - [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
@@ -70,6 +65,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **paired:1 — refiner pass (G-37 fix).** A→B now holds: `conversation.go:claimTurn` stores a `*turnSlot` in `turnInProgress` before re-reading state; `AcceptMessage`/`SendMessageSync`/`HandleMessage` attach their cancel (`attachTurn`); the engine calls `interruptTurn` after the state write. Write-then-read on both sides, so a turn racing the write either fails `loadAndValidate` or is interrupted; an interrupt before attach is remembered (`turnSlot.attach`).
+  `runTurn` checks `ctx.Err()` before the provider and again after the stream, so an interrupted turn never reaches `persistTurn`/`completeSession`.
+  Evidence: with `eng.SetTurnInterrupter` removed from `main.go`, `TestInteractiveTurnLifecycleSeam_CancelPauseInterruptsHeldTurn/{cancel,pause}` fail ("did not interrupt the held turn"); with it they pass: the turn is `TURN_INTERRUPTED` within 5 s while the upstream is never released, the run stays cancelled/paused, and the node execution's conversation/output are unchanged after release.
+  B→A: `TestInteractiveTurnLifecycleSeam_LateSessionCompletionCannotReviveRun` now installs `lostInterrupt` so the late sentinel completion still reaches `CompleteInteractiveWaitAtNode` (residual race window); it passes.
+  Unit: `domain/engine/turn_interrupt_test.go` (cancel/pause reach the interrupter; refused pause does not), `turn_interrupt_internal_test.go` (interrupt before/after attach).
+  Runs: `go test ./domain/engine ./adapter/sqlite -count=1` ok; `go test ./cmd/arbitron -run 'Interactive|Turn|Session|Cancel|Pause' -count=1` ok (36.5 s).
+Recommend: approve paired:1 — A→B: cancel/pause reach the held turn (red-without-wiring e2e, cited wiring at main.go:SetTurnInterrupter); B→A: late completion cannot revive (completer e2e with interrupt disabled); refused End/Abandon return ErrInteractiveTurnInProgress, never success.
+
 
 - **paired:1 — WITHHELD by independent review of 032ff3a9; row 1 remains unchecked.**
   SHARED run state/pending turn rows located on both sides: `adapter/http/instance_handler.go:Cancel/Pause` feeds `domain/engine/engine.go:cancelAuthorized/pauseOwn`; `domain/engine/interactive_turns.go:AcceptMessage` feeds `runAcceptedTurn`, `TurnResult`, then `adapter/arbcli/interactive_send.go:readTurn/runEnded`.
@@ -580,6 +584,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-37 (paired:1)** — closed: committed cancel/pause (`engine.go:cancelAuthorized/pauseOwn`, `pause_cascade.go:pauseDescendant`) call `interruptTurn` → `interactive_turns.go:conversationHandler.InterruptTurn`, wired at `cmd/arbitron/main.go` (`eng.SetTurnInterrupter`); red-without-wiring `TestInteractiveTurnLifecycleSeam_CancelPauseInterruptsHeldTurn/{cancel,pause}`.
 
 - [x] **G-35 (Area 12):** closed by `deploy/dev/arbdev.sh:do_stage/ci_staged/do_deploy` executable-pair guards and four red/green regressions in `tests/deploy/{arbdev,arbdev-pull}.bats` covering incomplete-cache repair and failed-repair preservation.
 
