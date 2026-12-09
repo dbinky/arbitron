@@ -286,12 +286,7 @@ func TestGroupResolutionBridge_GatherAndConversationReachFileAndPersistenceSinks
 			if mode == "automatic-restart" {
 				executions, err := nodes.ListByInstance(ctx, parent.ID)
 				require.NoError(t, err)
-				var resolved []instance.NodeExecution
-				for _, execution := range executions {
-					if execution.NodeID == node && execution.Attempt == 2 {
-						resolved = append(resolved, execution)
-					}
-				}
+				resolved := executionsForNodeAttempt(executions, node, 2)
 				require.Len(t, resolved, 1, "resolution writes exactly one attempt-2 execution")
 				assert.False(t, engine.IsOpenGroupResolutionSession(resolved[0].LLMConversation))
 				assert.Equal(t, 2, resolved[0].Attempt)

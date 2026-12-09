@@ -9,6 +9,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/workflow"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -176,4 +177,43 @@ func TestGroupGatherReconciler_RealBridgeRetriesNotificationToSink(t *testing.T)
 	assert.Equal(t, ref.InstanceID, calls[0].instanceID)
 	assert.Equal(t, true, f.sessionRows()[0].LLMConversation["notificationSent"])
 	assert.Len(t, f.agent.getCapturedReqs(), 1, "restart never runs the first turn again")
+}
+
+func TestGroupGatherReconciler_RecoveryAddressesTheSessionAttemptNotTheNewestExecution(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	f.addSessionRecord(t, active, true, "")
+
+	// A restart re-runs the group node and writes a newer attempt-1 row for the
+	// same node. The open resolution session is still the older row; recovery
+	// must address it by its full identity, not by recency or attempt order.
+	newer := &instance.NodeExecution{
+		ID: uuid.New(), InstanceID: active.InstanceID, NodeID: active.NodeID, Attempt: 1,
+		Status: instance.NodeStatusSucceeded,
+		LLMConversation: map[string]any{
+			engine.ConversationKeyKind:       engine.ConversationKindGroupResolution,
+			engine.ConversationKeyGroupRunID: active.GroupRunID.String(),
+			engine.ConversationKeyMergeIndex: active.MergeIndex,
+			engine.ConversationKeyAttempt:    active.Attempt + 1,
+			engine.ConversationKeyMessages:   []map[string]any{},
+		},
+		StartedAt: time.Now().Add(time.Minute),
+	}
+	require.NoError(t, f.nodeExecs.Create(context.Background(), newer))
+
+	require.NoError(t, f.rec.RecoverRun(context.Background(), f.runID))
+
+	assert.Equal(t, []instance.ResolutionSessionRef{active}, f.closer.notified,
+		"the restored session is the recorded active attempt, not the newest execution")
+	rows, err := f.nodeExecs.ListByInstance(context.Background(), active.InstanceID)
+	require.NoError(t, err)
+	var retry *instance.NodeExecution
+	for i := range rows {
+		if rows[i].ID == newer.ID {
+			retry = &rows[i]
+		}
+	}
+	require.NotNil(t, retry)
+	assert.True(t, engine.IsOpenGroupResolutionSession(retry.LLMConversation),
+		"recovery must not touch another attempt's conversation")
 }
