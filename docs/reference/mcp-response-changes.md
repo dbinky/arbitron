@@ -113,6 +113,11 @@ Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
   is in flight returns 409 `CONFLICT` ("a turn is in progress; wait for the
   current response"), the same as abandon, instead of a sanitized 500
   `INTERNAL_ERROR`; `arb interactive end` exits 5.
+- `system_update_queue_config` (`PUT /system/config/queue`) accepts each cap
+  only in 0 (unlimited) through 2147483647, whether sent as a JSON number or,
+  on MCP, as a string. A larger value, previously accepted by REST and MCP
+  strings on 64-bit builds, is now 400 `BAD_REQUEST` and changes neither cap;
+  `arb system update-queue-config` exits 5.
 
 ### Other per-tool behaviour changes
 

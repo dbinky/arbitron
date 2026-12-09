@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -326,4 +327,34 @@ func TestSystemAdmin_ReadConfigLockedRunsFn(t *testing.T) {
 	var seen config.QueueConfig
 	f.admin.ReadConfigLocked(func() { seen = f.cfg.Queue })
 	assert.Equal(t, config.QueueConfig{GlobalCap: 4, PerUserCap: 4}, seen)
+}
+
+// G-26: one checked range, 0 (unlimited) to MaxInt32, shared by every
+// transport. The bound is the representable int32, not the platform int.
+func TestQueueCapProblem_SharedRange(t *testing.T) {
+	assert.Equal(t, int64(2147483647), int64(settings.MaxQueueCap))
+	for _, n := range []int64{0, 1, 2147483647} {
+		assert.Empty(t, settings.QueueCapProblem("globalCap", n), n)
+	}
+	assert.Equal(t, "globalCap must be >= 0 (0 = unlimited)", settings.QueueCapProblem("globalCap", -1))
+	assert.Equal(t, "perUserCap must be <= 2147483647", settings.QueueCapProblem("perUserCap", 2147483648))
+	assert.Equal(t, "perUserCap must be <= 2147483647", settings.QueueCapProblem("perUserCap", math.MaxInt64))
+}
+
+func TestSystemAdmin_CapsAboveMaxInt32AreInvalidAndChangeNothing(t *testing.T) {
+	f := newAdminFixture(5, 2)
+	_, err := f.admin.UpdateQueueConfig(adminCtx(), 2147483648, 2)
+	require.ErrorIs(t, err, settings.ErrInvalid)
+	assert.Contains(t, err.Error(), "globalCap must be <= 2147483647")
+	big := 2147483648
+	_, err = f.admin.PatchQueueConfig(adminCtx(), nil, &big)
+	require.ErrorIs(t, err, settings.ErrInvalid)
+	assert.Contains(t, err.Error(), "perUserCap must be <= 2147483647")
+	assert.Equal(t, config.QueueConfig{GlobalCap: 5, PerUserCap: 2}, f.cfg.Queue)
+	updates, _ := f.queue.snapshot()
+	assert.Empty(t, updates)
+
+	res, err := f.admin.UpdateQueueConfig(adminCtx(), 2147483647, 2147483647)
+	require.NoError(t, err)
+	assert.Equal(t, settings.QueueConfigResult{GlobalCap: 2147483647, PerUserCap: 2147483647}, res)
 }
