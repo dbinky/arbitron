@@ -41,4 +41,31 @@
 - Pre-existing baseline failures: `test/lunaroute > TestPiModelControlsInstalledSchema` (4) and samples bats 81, 713, 714. Not this branch's job.
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
+## Review evidence
+
+- **Area 1 / single:1/review1 — wiring checks on 7356a7df.**
+  C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs SQLite turns and calls `SetTurnStore`; `domainStack.httpDeps` / `mcpDeps` inject the same service; `cmd/arbitron/mcp_interactive_wiring_test.go:TestMCPDeps_InteractiveTurnsWired` checks identity and a real send.
+  C2: `cmd/arbitron/model_dependencies.go:domainStack.Start` calls `startInteractiveTurns` with its cancellable lifetime before serving; `cmd/arbitron/main.go:runServe` starts before routing, and `domainStack.close` joins before DB close.
+  C3: `domain/engine/interactive_turns.go:AcceptMessage` creates pending before returning; `runAcceptedTurn` completes or calls `failTurn`; `cmd/arbitron/interactive_turns_e2e_test.go:TestInteractiveTurnsE2E_AcceptThenCompletedResult` and `TestInteractiveTurnsE2E_ProviderFailureStoredPublishedAndReleased` reach SQLite and GET.
+  C4: `adapter/mcp/tools_interactive.go:interactiveSendMessageHandler` calls shared `SendMessageSync`, which captures the persisted outcome before releasing the guard; `cmd/arbitron/mcp_interactive_wiring_test.go:TestMCPDeps_InteractiveTurnsWired` compares it with REST's same row.
+  C5: `adapter/http/interactive_turn_handler.go:InteractiveTurnHandler.Turn` calls `domain/engine/interactive_turns.go:TurnResult` / `viewableInstance`; `adapter/sqlite/interactive_turn_repo.go:InteractiveTurnRepo.Get` requires both instance and turn IDs; real non-viewer GET is tested.
+  C6: `adapter/arbcli/interactive_send.go:runInteractiveSend` obtains accept/result from `adapter/arbcli/composite_args.go:compositeBinding` and `adapter/apiparity/rows.go:rowTable`; `adapter/arbcli/runner.go:RunContext.Call` expands the bound routes.
+  C7: `adapter/arbcli/interactive_send.go:interactiveSend.readTurn` uses the receipt's ID; `interactiveSend.wait` reads immediately, on stream wake and on its ticker; `adapter/arbcli/interactive_send_test.go:newP4InteractiveServer` rejects history and unrelated-turn reads.
+  C8: `cmd/arbitron/arb_interactive_send_e2e_test.go:TestArbInteractiveSendE2E_PrintsTheAcceptedTurnsReply` compares stdout with the durable row and checks submitted content; `TestArbInteractiveSendE2E_NoWaitReturnsTheReceipt` proves real 202 output.
+  C9–10: `adapter/arbcli/interactive_send.go:interactiveSendInput` reads positional/file/stdin and rejects blank input; `interactiveReceipt` checks 202, accepted, instance and turn ID; `adapter/arbcli/interactive_send_test.go:TestInteractiveSend_ContentFromFileAndStdin` checks actual POST bodies and `interactive_send_validation_test.go:TestInteractiveSend_InvalidReceipt` rejects malformed receipts.
+
+- **Area 1 / Review 1 — folded checks and test sensitivity.**
+  Receipt outage: `domain/engine/conversation.go:completeSession` wakes continuation despite receipt failure; `cmd/arbitron/interactive_turns_e2e_test.go:TestInteractiveTurnsE2E_CompletionReceiptFailureStillRunsDownstream` checks real downstream output and failure storage; next-session and group variants also exercise continuation.
+  Retention/join: `cmd/arbitron/interactive_turns.go:startInteractiveTurns` uses seven days and `waitInteractiveTurns` uses ten seconds; `cmd/arbitron/interactive_turns_test.go:TestInteractiveTurnConstantsArePromisedValues` passes normally and fails both assertions with temporary overlays changing these to six days/nine seconds.
+  Mapping: `adapter/apimap/interactive_errors.go:interactiveCodeStatus` feeds `InteractiveTurnResult`; `adapter/apimap/interactive_test.go:TestStatusForCode_TurnFailureCodes` checks every stored code's status.
+  Late frames: `adapter/arbcli/p4_helpers_test.go:p4Send` suppresses errors only after client cancellation; `adapter/arbcli/interactive_send_test.go:TestInteractiveSend_IgnoresTokensAndUnrelatedTurns` still asserts exactly two correlated GETs and the correct output; `interactiveSend.ignored` filters tokens and foreign turn IDs.
+  Poll/receipt consumer: `adapter/arbcli/interactive_send.go:turnPollInterval` is one second and `interactiveSend.wait` installs it; `TestInteractiveSend_MissedErrorEventIsRecoveredByPolling` exercises the fallback; real arb tests compare receipt-ID results with HTTP GET.
+  Production-input proof: a temporary Go overlay omitting `cmd/arbitron/main.go:initDomainWithModelDependencies` makes `TestInteractiveTurnsE2E_AcceptThenCompletedResult` fail (503 instead of 202); unmodified code passes. Overlays never changed tracked source.
+  Scenario coverage inspected: happy completion, input/refusal errors, provider/storage failure, cancellation/restart/shutdown, and overlap/order/node-advance edges in `cmd/arbitron/interactive_turns_e2e_test.go` and `adapter/arbcli/interactive_send_test.go`. G-6 and G-9 remain Review 2 gaps, with no wiring blocker found.
+
+- **Area 1 / single:1/review1 — approved; independent verification.**
+  Supplied verify fields were unexpanded, so measured directly: `go test -count=1 -timeout 10m ./domain/engine ./adapter/sqlite ./adapter/http ./adapter/mcp ./adapter/arbcli ./adapter/restclient ./adapter/apimap ./adapter/apidto ./adapter/apiparity ./cmd/arbitron` exited 0; `go test -count=1 -timeout 2m ./cmd/arb` exited 0.
+  Focused unmodified `cmd/arbitron` tests for constants, REST completion, shared MCP wiring, arb completed output and no-wait receipt also exited 0; the store-omission and constant-value overlays each exited 1 at the expected assertions. `cmd/arbitron/interactive_turns_test.go:TestInteractiveTurnConstantsArePromisedValues` therefore detects the two intended mutations.
+  Only Area 1 Review 1 is ticked. No new wiring gap; existing G-6/G-9 concern the failure lens and remain open.
+
 ## Closed
