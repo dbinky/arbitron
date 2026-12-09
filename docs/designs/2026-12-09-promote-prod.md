@@ -71,9 +71,18 @@ Each is a script change, through an ARB run, before first prod use.
 - **`arbdev.sh rehearse`.** One subcommand that:
   - holds dev's root lock and the container lock for the whole rehearsal;
   - refuses if a dev marker already exists, then creates its own (no
-    overwrite) carrying the rehearsal id, and clears only its own marker,
-    also after a failure;
+    overwrite) carrying the rehearsal id;
+  - clears its marker only after a pass, or after a failure once the
+    expected build is serving and no server flag is left. A failure that
+    leaves the container stopped or the flag up keeps the marker, so the
+    pull timer stays off; `arbdev.sh rehearse --recover <id>` checks those
+    two conditions (restarting the expected build, removing only its own
+    flag) and only then clears it;
   - calls back into `promote-prod.sh dry-run` under those locks.
+- **Canaries hit the server they name.** Before each canary that can
+  qualify, `run_canary` derives the API address from the dev container's
+  server process, as the dry run does, instead of trusting `BASE_URL`. A
+  mismatch writes nothing and produces no qualifying report.
 - **The flag path in dev's config.** `arbdev.sh init` and `deploy` ensure
   `queue.holdflagpath` is set in dev's config, as an absolute path inside
   dev's home.
@@ -306,8 +315,8 @@ not in the table stops for the owner.
 | hold, pause or drain | unit active, old digest, own flag | step 10 for acknowledged own pauses only |
 | stop or backup | unit inactive; installed binary has the old digest; own flag present; the effective hold configuration (config and unit environment) names that flag | start it held, verify as in step 9, then step 10 |
 | stop or backup, first promotion before the config line | unit inactive, no config line | stop for the owner (starting would run unheld) |
-| swap (install recorded, start not verified) | unit inactive, or active with the old or new recorded digest; own flag present | stop the unit if active, then decide as in step 9 from the migration sets |
-| post-swap passed (cutoff recorded) | unit active, new digest, held | step 10 |
+| swap (install recorded, start not verified) | unit inactive, or active with the old or new recorded digest; installed binary has the old or new recorded digest; own flag present with this promotion's id; the effective hold configuration names that flag | stop the unit if active, then decide as in step 9 from the migration sets |
+| post-swap passed (cutoff recorded) | unit active, new digest; own flag present with this promotion's id; the hold report says `configured: true` and `held: true` for that flag | step 10 |
 | resume in progress | — | per instance, below |
 | `needs_owner`, failed rollback | — | stop for the owner |
 
@@ -331,10 +340,15 @@ again. Every other outstanding intent goes to the owner.
 - the dev flag path, with no server flag present there. The rehearsal
   creates the server flag exclusively (no overwrite), as it does the
   wrapper's marker;
-- **its own runs only.** Dev must have no non-terminal instance the
-  rehearsal did not create. The rehearsal pauses and resumes only runs it
-  started for the purpose, so pause ownership never depends on intervention
-  history.
+- **no runs to pause.** Dev must have no non-terminal instance when the
+  rehearsal starts. The rehearsal pauses and resumes nothing on dev; pause
+  ownership, cascades and resume are tested only on the disposable server
+  (see "How it is tested"), where no other client exists.
+- **the endpoint after every start.** Each time the container starts, the
+  address is derived again from the `arbitron serve` process inside it (a
+  child of the container's init), whose executable must hash to the
+  expected binary and own the listening socket, before any request. The
+  drain's child-process check uses that server PID, not the init PID.
 
 On prod, and in `recover`, a pause the script cannot prove is its own is
 left for the owner. Intervention history alone is not proof, because the
@@ -350,9 +364,9 @@ After the backup it starts the container held, and checks, in order:
    other refusal fails the rehearsal;
 3. a trigger made now stays queued, and its instance id is recorded.
 
-It records the applied migration set against the binary digest, runs step
-10 (which releases the hold), and then requires the recorded instance to
-start before it writes a pass. Prod's systemd swap and rollback are tested in bats, not on dev.
+It records the applied migration set against the binary digest, releases
+the hold by removing its own flag (step 10 with nothing to resume), and then
+requires the recorded instance to start before it writes a pass. Prod's systemd swap and rollback are tested in bats, not on dev.
 Only a redacted summary enters the books.
 
 ## How it is tested
@@ -384,8 +398,9 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
   - a wrong flag path, and a `~` path;
   - one canary report, a manual canary, and another build's report;
   - a running digest that does not match `--first-promotion`;
-  - a competing `run`, and a foreground `run` against prod, both refused,
-    while the same code inside the transient unit passes;
+  - a competing `run`, refused; `run` and `recover` against prod, refused
+    both in the foreground and inside the transient unit; only against the
+    disposable target does the transient-unit path run to a pass;
   - a change set given;
   - `run` against prod in this version, refused;
   - a release with nothing to resume and one queued instance that finishes
@@ -396,6 +411,18 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
     resume: the requests it sends are asserted, with no repeated resume;
   - an instance admitted after the final unheld sweep: reported by id;
   - a rehearsal that finds a foreign dev marker, refused;
+  - a rehearsal that finds a non-terminal dev instance, refused;
+  - a stand-in that takes dev's port while the container is stopped:
+    zero writes to it;
+  - a rehearsal failure after the container stop, then `pull` with a newer
+    build available: the active build and container are untouched, and
+    `rehearse --recover` clears the marker only once the expected build is
+    serving with no flag left;
+  - a canary whose `BASE_URL` points at a stand-in with a valid activation:
+    zero writes, no qualifying report;
+  - `recover` after a swap with the config changed and the old flag still
+    present: zero service calls; after the cutoff with a foreign hold
+    flag: zero resume calls;
   - an old binary that restarts unheld after a rollback: `needs_owner`;
   - `recover` given a plausible prod journal: zero service, flag and
     instance changes;
