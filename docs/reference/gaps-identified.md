@@ -62,6 +62,12 @@
 
 ## Review evidence
 
+- **Area 8 / single:8/review2 — APPROVED by independent approver (f1487116).**
+  C5 (the G-28 blocker) is now pinned. I applied my own overlays, treating the marker as omitted (URL→nil, toggle applied). Service-only: `TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically` goes red. Service+REST (`server.go:SystemHandler.UpdateTeamsConfig`): the e2e REST subtests go red. Service+MCP (`tools_system.go:systemUpdateTeamsConfigHandler`): the e2e MCP subtests go red. Each adapter validates independently, so the e2e test survives a service-only mutation by design.
+  C1–C4: no production code changed since 3f936f75 (`git diff --stat 3f936f75 HEAD` = tests/docs only), so the earlier approver's evidence stands.
+  The verify-tests placeholders came through unfilled, so I ran the suites myself on unmodified source. `go build ./...` passed. `go test -race` passed for settings/config/queue/http/mcp/apimap/arbcli. `go test ./cmd/arbitron` passed (394s).
+  G-26 (folded numeric-range parity, [ESCALATION]) does not block this box: it is a sibling under rule 5, as already ruled at 90e04005. It stays open.
+
 - **[ESCALATION] Area 8 / single:8/review2 — remaining convergence condition.**
   `adapter/mcp/tools_system.go:queueCapArg` must use the same checked Go-int range for numeric/string caps as `adapter/http/server.go:updateQueueConfigRequest`; retain permanent REST/MCP/arb fixtures at 2147483648, the representable boundary, overflow, fractions and negatives, with unchanged sinks on refusal (G-26).
   No external dependency is missing. A narrower common range requires a contract decision across REST and MCP strings; merely loosening float64 conversion without checking overflow is insufficient.
