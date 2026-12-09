@@ -1658,7 +1658,6 @@ func TestWorkflowHandler_ReadFile(t *testing.T) {
 		assert.NotContains(t, w.Body.String(), "LEFTOVER-BYTES")
 	})
 
-
 	t.Run("returns raw file bytes with octet-stream content type", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
 		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ReadFile serves only real workflows
