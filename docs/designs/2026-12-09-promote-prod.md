@@ -83,9 +83,11 @@ Each is a script change, through an ARB run, before first prod use.
   qualify, `run_canary` derives the API address from the dev container's
   server process, as the dry run does, instead of trusting `BASE_URL`. A
   mismatch writes nothing and produces no qualifying report.
-- **The flag path in dev's config.** `arbdev.sh init` and `deploy` ensure
-  `queue.holdflagpath` is set in dev's config, as an absolute path inside
-  dev's home.
+- **The flag path in dev's config.** `arbdev.sh init` writes
+  `queue.holdflagpath` into a new dev config, as an absolute path inside
+  dev's home. `init` and `deploy` refuse an existing config that lacks
+  exactly that line under `queue:` (or an env file overriding it), naming
+  the line to add by hand; they never edit an existing config.
 
 ## Identities the script binds to
 
