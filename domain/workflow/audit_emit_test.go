@@ -491,3 +491,76 @@ func TestService_SetVisibility_AuditStoreFailure_OperationSucceeds(t *testing.T)
 	assert.NoError(t, err,
 		"SetVisibility must succeed when the audit store fails — audit is best-effort")
 }
+
+// ---------------------------------------------------------------------------
+// G-19 (owner decision 2026-12-09): create, group upsert and group delete are
+// audited, one event each on success and none on refusal.
+// ---------------------------------------------------------------------------
+
+func TestService_Create_EmitsOneAuditEvent(t *testing.T) {
+	repo := newFakeRepo()
+	svc := workflow.NewWorkflowService(repo, nil)
+	store := &recordingStore{}
+	svc.SetAudit(audit.NewService(store))
+	owner := uuid.New()
+
+	require.NoError(t, svc.Create(ctxWith(owner, false), "w", wf("w")))
+
+	require.Len(t, store.events, 1)
+	assert.Equal(t, audit.ActionWorkflowCreate, store.events[0].Action)
+	assert.Equal(t, "w", store.events[0].Target)
+	assert.JSONEq(t, `{"scope":"private"}`, store.events[0].Detail)
+	assert.Equal(t, owner.String(), store.events[0].ActorID)
+}
+
+func TestService_Create_RefusedRecordsNoAuditEvent(t *testing.T) {
+	repo := newFakeRepo()
+	svc := workflow.NewWorkflowService(repo, nil)
+	store := &recordingStore{}
+	svc.SetAudit(audit.NewService(store))
+	owner := uuid.New()
+	require.NoError(t, svc.Create(ctxWith(owner, false), "w", wf("w")))
+	store.events = nil
+
+	require.Error(t, svc.Create(ctxWith(owner, false), "w", wf("w")), "duplicate name")
+	require.Error(t, svc.Create(ctxWith(owner, false), "_lib", wf("_lib")), "reserved name")
+	require.Error(t, svc.Create(context.Background(), "x", wf("x")), "no caller")
+	assert.Empty(t, store.events)
+}
+
+func TestService_GroupUpsertAndDelete_EmitOneAuditEventEach(t *testing.T) {
+	f, ctx := opsSeeded(t)
+	store := &recordingStore{}
+	f.svc.SetAudit(audit.NewService(store))
+
+	_, err := f.svc.UpsertGroup(ctx, "wf", opsFanout())
+	require.NoError(t, err)
+	require.Len(t, store.events, 1)
+	assert.Equal(t, audit.ActionWorkflowGroupUpsert, store.events[0].Action)
+	assert.Equal(t, "wf", store.events[0].Target)
+	assert.JSONEq(t, `{"nodeId":"fanout"}`, store.events[0].Detail)
+	assert.Equal(t, sgAlice.String(), store.events[0].ActorID)
+
+	_, err = f.svc.DeleteGroup(ctx, "wf", "fanout")
+	require.NoError(t, err)
+	require.Len(t, store.events, 2)
+	assert.Equal(t, audit.ActionWorkflowGroupDelete, store.events[1].Action)
+	assert.Equal(t, "wf", store.events[1].Target)
+	assert.JSONEq(t, `{"nodeId":"fanout"}`, store.events[1].Detail)
+}
+
+func TestService_GroupUpsertAndDelete_RefusedRecordNoAuditEvent(t *testing.T) {
+	f, ctx := opsSeeded(t)
+	store := &recordingStore{}
+	f.svc.SetAudit(audit.NewService(store))
+
+	_, err := f.svc.UpsertGroup(ctx, "wf", workflow.GroupUpsert{}) // nodeId required
+	require.ErrorIs(t, err, workflow.ErrGroupUpsertInvalid)
+	_, err = f.svc.UpsertGroup(ctx, "missing", opsFanout())
+	require.Error(t, err)
+	_, err = f.svc.DeleteGroup(ctx, "wf", "fanout") // no such group
+	require.ErrorIs(t, err, workflow.ErrGroupNotFound)
+	_, err = f.svc.UpsertGroup(ctxWith(uuid.New(), false), "wf", opsFanout()) // invisible to another user
+	require.Error(t, err)
+	assert.Empty(t, store.events)
+}

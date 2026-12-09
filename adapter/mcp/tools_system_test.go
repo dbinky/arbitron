@@ -274,6 +274,17 @@ func TestSystemUpdateQueueConfig(t *testing.T) {
 			{map[string]any{"globalCap": "1", "perUserCap": -2}, "perUserCap must be >= 0 (0 = unlimited)"},
 			{map[string]any{"globalCap": 1.5, "perUserCap": "1"}, "invalid globalCap"},
 			{map[string]any{"perUserCap": "1"}, "globalCap is required"},
+			// G-26: string and number share one range, 0..MaxInt32.
+			{map[string]any{"globalCap": "2147483648", "perUserCap": "1"}, "globalCap must be <= 2147483647"},
+			{map[string]any{"globalCap": float64(2147483648), "perUserCap": "1"}, "globalCap must be <= 2147483647"},
+			{map[string]any{"globalCap": "1", "perUserCap": "2147483648"}, "perUserCap must be <= 2147483647"},
+			{map[string]any{"globalCap": "1", "perUserCap": float64(2147483648)}, "perUserCap must be <= 2147483647"},
+			{map[string]any{"globalCap": "99999999999999999999", "perUserCap": "1"}, "globalCap must be <= 2147483647"},
+			{map[string]any{"globalCap": 1e30, "perUserCap": "1"}, "globalCap must be <= 2147483647"},
+			{map[string]any{"globalCap": "-99999999999999999999", "perUserCap": "1"}, "globalCap must be >= 0 (0 = unlimited)"},
+			{map[string]any{"globalCap": float64(-2147483649), "perUserCap": "1"}, "globalCap must be >= 0 (0 = unlimited)"},
+			{map[string]any{"globalCap": "1.5", "perUserCap": "1"}, "invalid globalCap"},
+			{map[string]any{"globalCap": "1", "perUserCap": 0.5}, "invalid perUserCap"},
 		} {
 			var updated bool
 			mgr := &stubQueueManager{updateConfigFn: func(int, int) { updated = true }}

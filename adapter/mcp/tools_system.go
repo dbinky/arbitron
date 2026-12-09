@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -256,33 +257,43 @@ func systemConfigHandler(srv *Server) server.ToolHandlerFunc {
 }
 
 // queueCapArg parses a required queue cap. The schema keeps the pre-phase-5
-// string type; an integral JSON number is accepted too. Negative caps get
-// REST's message.
+// string type; an integral JSON number is accepted too. Both representations
+// apply the service's single checked range (settings.QueueCapProblem, G-26),
+// so a cap REST refuses is refused here whatever its JSON type.
 func queueCapArg(args map[string]any, key string) (int, *gomcp.CallToolResult) {
-	var n int
+	var n int64
 	switch v := args[key].(type) {
 	case nil:
 		return 0, badRequest(key + " is required")
 	case string:
-		parsed, err := strconv.Atoi(v)
-		if err != nil {
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		switch {
+		case errors.Is(err, strconv.ErrRange):
+			// Out of int64 range is out of the cap range; keep the sign.
+			parsed = math.MaxInt64
+			if strings.HasPrefix(v, "-") {
+				parsed = math.MinInt64
+			}
+		case err != nil:
 			return 0, badRequest("invalid " + key + ": " + v + " is not an integer")
 		}
 		n = parsed
 	case float64:
-		if v != math.Trunc(v) || math.Abs(v) > math.MaxInt32 {
+		if v != math.Trunc(v) || math.IsInf(v, 0) {
 			return 0, badRequest("invalid " + key + ": must be an integer")
 		}
-		n = int(v)
+		// Clamp before converting: anything past the cap range is refused by
+		// the shared check below, and the conversion stays defined.
+		n = int64(math.Max(-1, math.Min(v, settings.MaxQueueCap+1)))
 	case int:
-		n = v
+		n = int64(v)
 	default:
 		return 0, badRequest("invalid " + key + ": must be an integer")
 	}
-	if n < 0 {
-		return 0, badRequest(key + " must be >= 0 (0 = unlimited)")
+	if problem := settings.QueueCapProblem(key, n); problem != "" {
+		return 0, badRequest(problem)
 	}
-	return n, nil
+	return int(n), nil
 }
 
 func systemUpdateQueueConfigHandler(srv *Server) server.ToolHandlerFunc {

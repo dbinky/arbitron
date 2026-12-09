@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 
 	"github.com/arbitron/arbitron/domain/config"
@@ -109,17 +110,38 @@ func (a *SystemAdmin) ApplyQueueConfigLegacy(ctx context.Context, globalCap, per
 	return QueueConfigResult{GlobalCap: after.GlobalCap, PerUserCap: after.PerUserCap}, nil
 }
 
+// MaxQueueCap is the largest accepted queue cap on every transport (G-26): the
+// representable int32, independent of the platform int size.
+const MaxQueueCap = math.MaxInt32
+
+// QueueCapProblem is the single checked range for a queue cap, 0 (unlimited)
+// through MaxQueueCap. It returns the refusal message, or "" when n is
+// accepted. REST, MCP (string and number) and the service all apply it.
+func QueueCapProblem(name string, n int64) string {
+	switch {
+	case n < 0:
+		return name + " must be >= 0 (0 = unlimited)"
+	case n > MaxQueueCap:
+		return fmt.Sprintf("%s must be <= %d", name, MaxQueueCap)
+	}
+	return ""
+}
+
 func (a *SystemAdmin) applyQueueConfig(ctx context.Context, globalCap, perUserCap *int) (before, after config.QueueConfig, err error) {
 	if err = requireAdmin(ctx); err != nil {
 		return
 	}
-	if globalCap != nil && *globalCap < 0 {
-		err = fmt.Errorf("%w: globalCap must be >= 0 (0 = unlimited)", ErrInvalid)
-		return
+	if globalCap != nil {
+		if problem := QueueCapProblem("globalCap", int64(*globalCap)); problem != "" {
+			err = fmt.Errorf("%w: %s", ErrInvalid, problem)
+			return
+		}
 	}
-	if perUserCap != nil && *perUserCap < 0 {
-		err = fmt.Errorf("%w: perUserCap must be >= 0 (0 = unlimited)", ErrInvalid)
-		return
+	if perUserCap != nil {
+		if problem := QueueCapProblem("perUserCap", int64(*perUserCap)); problem != "" {
+			err = fmt.Errorf("%w: %s", ErrInvalid, problem)
+			return
+		}
 	}
 	if a.queue == nil || a.caps == nil {
 		err = ErrQueueUnavailable

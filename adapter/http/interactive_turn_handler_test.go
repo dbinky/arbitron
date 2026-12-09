@@ -328,3 +328,22 @@ func TestInteractiveHandler_LegacyRoutesKeepConflictBody(t *testing.T) {
 		assert.Equal(t, adapthttp.ErrorResponse{Error: "no active interactive session", Code: "CONFLICT"}, decodeErrorBody(t, w), name)
 	}
 }
+
+// G-10, owner decision 2026-12-09: ending while a turn is in flight is 409
+// CONFLICT with abandon's body, not a sanitized 500.
+func TestInteractiveHandler_EndDuringTurnIsConflictLikeAbandon(t *testing.T) {
+	inFlight := fmt.Errorf("conversation: %w", instance.ErrInteractiveTurnInProgress)
+	convo := &mockConversationHandler{
+		endSessionFn:     func(context.Context, uuid.UUID) (map[string]any, error) { return nil, inFlight },
+		abandonSessionFn: func(context.Context, uuid.UUID) error { return inFlight },
+	}
+	h := adapthttp.NewInteractiveHandler(convo, newMockInstanceRepo(), newMockNodeExecRepo())
+	id := uuid.NewString()
+	for name, serve := range map[string]http.HandlerFunc{"end": h.EndSession, "abandon": h.AbandonSession} {
+		req := withChiURLParam(httptest.NewRequest(http.MethodPost, "/x", nil), "id", id)
+		w := httptest.NewRecorder()
+		serve(w, req)
+		assert.Equal(t, http.StatusConflict, w.Code, name)
+		assert.Equal(t, adapthttp.ErrorResponse{Error: "a turn is in progress; wait for the current response", Code: "CONFLICT"}, decodeErrorBody(t, w), name)
+	}
+}

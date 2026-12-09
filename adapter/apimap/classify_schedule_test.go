@@ -11,6 +11,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/schedule"
+	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // The schedule policy is the contract both transports render.
@@ -32,6 +33,7 @@ func TestClassifySchedule_EverySentinel(t *testing.T) {
 		{schedule.ErrDepartmentNotMember, http.StatusBadRequest, "BAD_REQUEST"},
 		{schedule.ErrQuotaExceeded, http.StatusBadRequest, "BAD_REQUEST"},
 		{schedule.ErrIntervalTooFrequent, http.StatusBadRequest, "BAD_REQUEST"},
+		{workflow.ErrNotFound, http.StatusNotFound, "NOT_FOUND"}, // G-31: run-now on a missing workflow
 	} {
 		wrapped := fmt.Errorf("schedule %q: %w", "x", tc.err)
 		assert.Equal(t, apimap.Classification{Status: tc.status, Code: tc.code}, apimap.ClassifySchedule(wrapped), tc.err.Error())

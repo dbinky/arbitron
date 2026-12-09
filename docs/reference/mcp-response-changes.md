@@ -104,6 +104,25 @@ Token tools remain retained on MCP/REST and token creation returns its one-time
 plaintext there; `arb` has no token-management command and never prints a token
 (`DEP-TOKEN-POLICY`).
 
+Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
+
+- `schedule_run_now` (`POST /schedules/{id}/run`) on a schedule whose workflow
+  is missing or deleted returns 404 `NOT_FOUND` instead of a sanitized 500
+  `INTERNAL_ERROR`; `arb schedule run-now` exits 3.
+- `interactive_end_session` (`POST /instances/{id}/interact/end`) while a turn
+  is in flight returns 409 `CONFLICT` ("a turn is in progress; wait for the
+  current response"), the same as abandon, instead of a sanitized 500
+  `INTERNAL_ERROR`; `arb interactive end` exits 5.
+- `system_update_queue_config` (`PUT /system/config/queue`) accepts each cap
+  only in 0 (unlimited) through 2147483647, whether sent as a JSON number or,
+  on MCP, as a string. A larger value, previously accepted by REST and MCP
+  strings on 64-bit builds, is now 400 `BAD_REQUEST` and changes neither cap;
+  `arb system update-queue-config` exits 5.
+- Workflow create and parallel-group upsert and delete are now audited: each
+  success adds one event (`workflow.create`, `workflow.group_upsert`,
+  `workflow.group_delete`) to the `workflow_audit` trail
+  (`GET /workflows/{name}/audit`); a refused operation adds none.
+
 ### Other per-tool behaviour changes
 
 These follow from returning the REST result; the table at the end lists the

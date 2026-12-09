@@ -850,13 +850,19 @@ func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if req.GlobalCap != nil && *req.GlobalCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "globalCap must be >= 0 (0 = unlimited)")
-		return
-	}
-	if req.PerUserCap != nil && *req.PerUserCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "perUserCap must be >= 0 (0 = unlimited)")
-		return
+	// One checked range for every transport (G-26). A number that does not fit
+	// a Go int, or a fraction, already failed decoding above.
+	for _, c := range []struct {
+		name string
+		v    *int
+	}{{"globalCap", req.GlobalCap}, {"perUserCap", req.PerUserCap}} {
+		if c.v == nil {
+			continue
+		}
+		if problem := settings.QueueCapProblem(c.name, int64(*c.v)); problem != "" {
+			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", problem)
+			return
+		}
 	}
 
 	res, err := h.admin.PatchQueueConfig(r.Context(), req.GlobalCap, req.PerUserCap)

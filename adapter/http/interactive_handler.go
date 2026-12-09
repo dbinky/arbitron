@@ -46,6 +46,9 @@ func (h *InteractiveHandler) EndSession(w http.ResponseWriter, r *http.Request) 
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "instance not found")
 		case errors.Is(err, instance.ErrNotInteractiveWait):
 			WriteError(w, http.StatusConflict, "CONFLICT", "no active interactive session")
+		case errors.Is(err, instance.ErrInteractiveTurnInProgress):
+			// G-10, owner decision 2026-12-09: CONFLICT, the same as abandon.
+			WriteError(w, http.StatusConflict, "CONFLICT", "a turn is in progress; wait for the current response")
 		default:
 			slog.Error("interactive: end session failed", "instanceID", id, "error", err)
 			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to end session")
