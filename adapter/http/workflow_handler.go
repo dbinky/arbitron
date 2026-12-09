@@ -605,12 +605,34 @@ func (h *WorkflowHandler) Stats(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, apimap.WorkflowStats(stats))
 }
 
+// decodeWorkflowManifest consumes the complete bounded body before any write.
+// Unlike optional action bodies, a manifest must be one non-null JSON object.
+func decodeWorkflowManifest(w http.ResponseWriter, r *http.Request) (*workflow.Workflow, bool) {
+	if r.Body == nil {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "request body must be a JSON object")
+		return nil, false
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAPIBodyBytes))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "request body could not be read or exceeds 1 MiB")
+		return nil, false
+	}
+	var wf *workflow.Workflow
+	if err := json.Unmarshal(data, &wf); err != nil {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
+		return nil, false
+	}
+	if wf == nil {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "request body must be a JSON object")
+		return nil, false
+	}
+	return wf, true
+}
+
 // Create handles POST /workflows and creates a new workflow definition.
 func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerBodyBytes)
-	var wf workflow.Workflow
-	if err := json.NewDecoder(r.Body).Decode(&wf); err != nil {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
+	wf, ok := decodeWorkflowManifest(w, r)
+	if !ok {
 		return
 	}
 	if !safeWorkflowName(wf.Name) {
@@ -618,7 +640,7 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.wfSvc.Create(r.Context(), wf.Name, &wf); err != nil {
+	if err := h.wfSvc.Create(r.Context(), wf.Name, wf); err != nil {
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -632,7 +654,7 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create workflow")
 		return
 	}
-	writeWorkflowDefinition(w, http.StatusCreated, &wf)
+	writeWorkflowDefinition(w, http.StatusCreated, wf)
 }
 
 // Update handles PUT /workflows/{name} and updates an existing workflow definition.
@@ -643,17 +665,15 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerBodyBytes)
-	var wf workflow.Workflow
-	if err := json.NewDecoder(r.Body).Decode(&wf); err != nil {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
+	wf, ok := decodeWorkflowManifest(w, r)
+	if !ok {
 		return
 	}
 	// URL path is authoritative for the workflow name; overwrite whatever the
 	// body contained so workflow.json stays consistent with its directory name.
 	wf.Name = name
 
-	if err := h.wfSvc.Update(r.Context(), name, &wf); err != nil {
+	if err := h.wfSvc.Update(r.Context(), name, wf); err != nil {
 		if writeGroupValidationError(w, err) {
 			return
 		}
@@ -663,7 +683,7 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update workflow")
 		return
 	}
-	writeWorkflowDefinition(w, http.StatusOK, &wf)
+	writeWorkflowDefinition(w, http.StatusOK, wf)
 }
 
 // Delete handles DELETE /workflows/{name} and removes a workflow definition.

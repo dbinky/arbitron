@@ -281,11 +281,14 @@ func manifestArg(args map[string]any) (*workflow.Workflow, *gomcp.CallToolResult
 	if manifest == "" {
 		return nil, badRequest("manifest is required")
 	}
-	var wf workflow.Workflow
+	var wf *workflow.Workflow
 	if err := json.Unmarshal([]byte(manifest), &wf); err != nil {
 		return nil, badRequest("invalid manifest JSON: " + err.Error())
 	}
-	return &wf, nil
+	if wf == nil {
+		return nil, badRequest("manifest must be a JSON object")
+	}
+	return wf, nil
 }
 
 // newNameArg reads the required, path-safe "newName" argument (a body field on
