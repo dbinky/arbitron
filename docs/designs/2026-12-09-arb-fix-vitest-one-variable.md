@@ -66,9 +66,9 @@ Every changed path under `dashboard/` is one of three kinds.
 - **Test side** is everything else under `dashboard/`. Some files are test
   side by name, whatever the graph says: the plan's root files, test and
   spec files, the setup files the Vitest config names, and anything under
-  `testdata/`, `fixtures/`, `__snapshots__/` or `test-utils/`. If a head
-  import pulls one of these into the production build, the check refuses
-  the fix.
+  `testdata/`, `fixtures/`, `__snapshots__/` or `test-utils/`. If any of
+  the base, red or head builds reads one of these, the check refuses: a
+  red edit to it, and a head import that pulls it in.
 
 Outside `dashboard/`, a path is allowed only if it is the generated
 `adapter/dashboard/dist`, which the embedded-dist gate checks against the
@@ -146,18 +146,18 @@ legitimate fixes that grow a table.
 
 1. `entry_module` must exist at `red`, and its content must differ between
    `red` and `head` (any byte; the behavioural evidence decides whether the
-   change matters). If it does not exist at red,
-   the check refuses the slice with a message that ARB-fix reproduces bugs
+   change matters). If it does not exist at red, the check refuses the slice with a message that ARB-fix reproduces bugs
    in existing code.
 2. A third tree is `head` with only `entry_module` restored to its `red`
    version. `tsc` must pass there. A mixed tree that does not type-check
    is inconclusive, and the check refuses.
 3. Each root file runs alone there three times. In every run, at least one
-   case fails, and every failing case is in `F_red` by title. Every case
-   outside `F_red` passes. A failure anywhere else means the revert broke something
-   unrelated, which is inconclusive, and the check refuses.
+   case fails inside its own callback. The scripts record each failure's
+   title, line and message beside `F_red`; no script compares them across
+   trees. Whether the revert reproduces the red failure, rather than
+   breaking something else, is the judge's call (see "Residuals").
 
-This shows that the planned module's change is necessary for the same
+With the judge's comparison, this shows that the planned module's change is necessary for the same
 check that failed at red. It does not show that it is sufficient: a fix may
 also need changes elsewhere, and that is allowed. The cost is that a fix
 whose entry change cannot be reverted alone is refused. The doer then
@@ -205,9 +205,9 @@ rebuild's tests include at least one case built from a real finding.
 | Family | Under the new rule | Test case (bats, `repro-check`) |
 |---|---|---|
 | Inputs: an expected file read via `?raw`, a glob, a symlink, a setup file or a plugin hook | Any change to it beside the fix is a test-side change in `red..head`, so it is refused. How the test reads it no longer matters. | A fix that also edits a fixture read through `import x from './golden.json?raw'` is refused by kept rule 1. |
-| Case identity: renumbered rows, a prepended failing row, duplicate titles, a case moved from another file | No case is tracked across commits by identity. The root file is the same at red and head, so kept compares only the collected titles as a multiset. The revert tree compares failures with `F_red` by title and line. | A root with two cases of the same title, one failing at red, passes red; at head, one still failing is refused by kept rule 4. A table row that failed at red and is dropped from shipped data at head is refused by kept rule 5. |
+| Case identity: renumbered rows, a prepended failing row, duplicate titles, a case moved from another file | No script tracks a case across commits by identity. The scripts record each tree's titles, counts, failure lines and messages; the judge decides identity (see "Residuals"). | A root with two cases of the same title, one failing at red, passes red; at head, one still failing is refused by kept rule 4. A table that grows by a passing row at head is not refused by a script, and its evidence reaches the judge. |
 | Isolation: concurrency, case-level retry, a timer firing in the next case, a hook widening `include` | Every run uses the same command, `--retry=0`, and must collect exactly the root file. Three runs per side catch common flakes; rarer ones stay a judge residual. | A case that passes on its second attempt at head is refused. A case that fails one red run in three is refused. A config hook that adds a second file to the run is refused. |
-| Wiring probe: a stubbed entry, a regenerated entry, a second file in the run | For ARB-fix the probe is replaced by the revert tree, which must fail where red failed. | A cosmetic `entry_module` change is refused by wiring rule 1. A rename whose revert makes an unrelated case throw is refused as inconclusive by wiring rule 3. |
+| Wiring probe: a stubbed entry, a regenerated entry, a second file in the run | For ARB-fix the probe is replaced by the revert tree, which must fail again; the judge compares its failures with red's. | An `entry_module` change whose revert leaves the root green is refused by wiring rule 3. A revert that makes an unrelated case throw reaches the judge with both trees' failures recorded. |
 | Tests of the check: fixtures that could not come from their commits, ignored exit statuses | Each test builds real commits in a temporary repository and asserts the check's exit status and message. | Every case above runs against real commits; a mutation pass flips each guard and expects a failing test. |
 
 ## Evidence from the spike (2026-12-08)
@@ -286,9 +286,10 @@ These are what the scripts do not prove. The judge's prompt names each one:
 - case identity across trees: that a row which failed at red still runs at
   head and was not swapped for another input under the same title (the
   scripts record each tree's collected titles and counts for this);
-- on the revert tree, that each failure in `F_red` fails for the same
-  reason as at red, not merely at the same title (the scripts record each
-  failure's line and message for this).
+- on all three trees, that the reproduction input reaches its behavioural
+  assertion: trace it at red, head and on the revert tree, and on the
+  revert tree tell a wrong returned value from a rejected operation even
+  when both point to the same assertion line and message.
 
 ## Open points for review
 
