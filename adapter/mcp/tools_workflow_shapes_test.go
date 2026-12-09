@@ -101,7 +101,10 @@ func TestWorkflowTools_InputErrorsAreCoded(t *testing.T) {
 
 func TestWorkflowTools_UnexpectedErrorsAreSanitized(t *testing.T) {
 	boom := errors.New("open /var/secret/arbitron.db: api_key=sk-test-SYNTHETIC-0001")
+	seeded := repoWithWorkflows("wf") // workflow_read_file serves only real workflows
 	repo := &stubWorkflowRepo{
+		existsFn: seeded.existsFn,
+		loadFn:   seeded.loadFn,
 		listFn: func(ctx context.Context) ([]workflow.WorkflowSummary, error) {
 			require.Equal(t, mcpTestUserID, identity.MustFromContext(ctx).UserID)
 			return nil, boom
@@ -244,7 +247,7 @@ func TestWorkflowTools_ReturnCanonicalResults(t *testing.T) {
 			require.Equal(t, "readme.txt", path)
 			return []byte("hello world"), nil
 		}}
-		res := callTool(t, newWorkflowServer(&stubWorkflowRepo{}, fr), "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
+		res := callTool(t, newWorkflowServer(repoWithWorkflows("wf1"), fr), "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
 		require.False(t, res.IsError, extractText(t, res))
 		assert.JSONEq(t, `{"workflow":"wf1","path":"readme.txt","content":"hello world"}`, extractText(t, res))
 		require.True(t, called)

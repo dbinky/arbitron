@@ -116,6 +116,30 @@ func (s *stubWorkflowRepo) ListFiles(ctx context.Context, _ workflow.Scope, name
 	return nil, nil
 }
 
+// repoWithWorkflows is a stub repository that really holds the named
+// workflows in the caller's private scope (as the authoritative existence check
+// and the manifest read both report), so workflow_read_file has workflows to
+// serve files from. It never reports them in the shared scope.
+func repoWithWorkflows(names ...string) *stubWorkflowRepo {
+	has := func(name string) bool {
+		for _, n := range names {
+			if n == name {
+				return true
+			}
+		}
+		return false
+	}
+	return &stubWorkflowRepo{
+		existsFn: func(scope workflow.Scope, name string) bool { return scope.Kind == workflow.ScopePrivate && has(name) },
+		loadFn: func(_ context.Context, name string) (*workflow.Workflow, error) {
+			if has(name) {
+				return &workflow.Workflow{Name: name}, nil
+			}
+			return nil, workflow.ErrNotFound
+		},
+	}
+}
+
 func (s *stubWorkflowRepo) Exists(_ context.Context, scope workflow.Scope, name string) (bool, error) {
 	if s.existsFn != nil {
 		return s.existsFn(scope, name), nil
@@ -792,11 +816,24 @@ func TestWorkflowReadFile(t *testing.T) {
 				return []byte("hello world"), nil
 			},
 		}
-		srv := newWorkflowServer(&stubWorkflowRepo{}, fr)
+		srv := newWorkflowServer(repoWithWorkflows("wf1"), fr)
 		result := callTool(t, srv, "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
 
 		assert.False(t, result.IsError)
 		assert.JSONEq(t, `{"workflow":"wf1","path":"readme.txt","content":"hello world"}`, extractText(t, result))
+	})
+
+	// The repository is authoritative about what is a workflow: a leftover
+	// directory with a file but no workflow is never served.
+	t.Run("a directory that is not a workflow is not readable", func(t *testing.T) {
+		fr := &stubFileReader{
+			readFileFn: func(_, _ string) ([]byte, error) { return []byte("LEFTOVER-BYTES"), nil },
+		}
+		srv := newWorkflowServer(&stubWorkflowRepo{}, fr)
+		result := callTool(t, srv, "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
+
+		assert.True(t, result.IsError)
+		assert.NotContains(t, extractText(t, result), "LEFTOVER-BYTES")
 	})
 
 	t.Run("missing name returns error", func(t *testing.T) {
@@ -823,7 +860,7 @@ func TestWorkflowReadFile(t *testing.T) {
 				return nil, errors.New("file not found")
 			},
 		}
-		srv := newWorkflowServer(&stubWorkflowRepo{}, fr)
+		srv := newWorkflowServer(repoWithWorkflows("wf1"), fr)
 		result := callTool(t, srv, "workflow_read_file", map[string]any{"name": "wf1", "path": "missing.txt"})
 
 		assert.True(t, result.IsError)
@@ -837,7 +874,7 @@ func TestWorkflowReadFile(t *testing.T) {
 		fr := &stubFileReader{
 			readFileFn: func(_, _ string) ([]byte, error) { return []byte("data"), nil },
 		}
-		srv := newWorkflowServer(&stubWorkflowRepo{}, fr)
+		srv := newWorkflowServer(repoWithWorkflows("wf1"), fr)
 		result := callTool(t, srv, "workflow_read_file", map[string]any{"name": "wf1", "path": "readme.txt"})
 
 		assert.False(t, result.IsError)
