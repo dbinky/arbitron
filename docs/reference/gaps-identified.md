@@ -55,6 +55,11 @@
 
 ## Review evidence
 
+- **Area 2 / single:2/review2 — independent approval of c9a71a9a: APPROVED.**
+  C5: `exitcodes_test.go:TestExitForStatus` now covers 199/200/299/300/399/400/499/500/599/600 + 401/403/404. Approver re-ran six `go test -overlay` boundary mutants of `exitcodes.go:ExitForStatus` (`<=299/499/599`→`<`, `>=200/400/500`→`>`): all FAIL. `go test ./adapter/arbcli -count=1` ok (14.4s), run by approver.
+  C1/C2/C4/C6/C7 accepted on prior approvals' evidence (G-5, G-14 closed); C3 partially shown (`redact_output_test.go:TestRedactWriter` escaped-JSON/overlap, `TestOutputFilterSkipsLocatorSecrets`).
+  C3 remainder (split-write, structural/one-char credentials, locator-on-2xx) stays OPEN as G-13 [ESCALATION] — needs an owner ruling on writer/locator contracts; set aside per rule 6, not grounds to withhold.
+
 - **Area 2 / single:2/review2 — exit-status boundary coverage (G-4).**
   Baseline before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(RunSecret|RunHasNoSecret|RunRedacts|IsSecretName|ExitForStatus|Redact)' -count=1` passed; no targeted baseline failure observed.
   `adapter/arbcli/exitcodes_test.go:TestExitForStatus` now explicitly checks 199/200/299/300/399/400/499/500/599/600 and retains 401/403/404. Temporary `go test -overlay` mutations changing `<= 299/499/599` to `<` passed before the test change; afterwards all six strict-boundary and all six negated-comparison mutations failed this test. Production code was never changed.
