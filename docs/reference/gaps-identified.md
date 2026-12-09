@@ -58,6 +58,11 @@
 
 ## Review evidence
 
+- **Area 2 / single:2/review2 — independent approval of ccbea0f2: WITHHELD (C5 only).**
+  Accepted C2/G-5: `secrets_test.go:TestRunSecretSources` + new `TestRunSecretSourcesRedactOverlappingCredentials` (real connection-create POST, both registration orders, asserts exact `rejected [REDACTED]`). `go test ./adapter/arbcli -count=1` ok (14.2s), run by approver; verify-tests placeholders were unsubstituted again.
+  Still missing C5/G-4: `exitcodes_test.go:TestExitForStatus` unchanged — no 199, 299, 300, 399, 499, 599, 600 cases, so `exitcodes.go:ExitForStatus` L23-L31 boundary mutants still survive. This is the sole blocking check: add those seven map entries.
+  G-13 [ESCALATION] (split-write/JSON-structural/locator contract) is owner-gated and set aside per rule 6 — it will NOT block the next approval once C5 lands.
+
 - **Area 2 / single:2/review2 — secret source and redaction-order coverage (G-5).**
   Before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(RunSecret|RunHasNoSecret|RunRedacts|IsSecretName|ExitForStatus|Redact)' -count=1` passed; no targeted baseline failure observed.
   C2: temporary Go overlays negating `secrets.go:readSecret`'s file selection, env-name guard and env-presence guard each failed existing `secrets_test.go:TestRunSecretSources` (file wins, env fallback, omitted versus empty); exact LF/CRLF and invalid UTF-8 cases passed unmodified.
