@@ -42,8 +42,12 @@
   `cmd/arbitron/interactive_turns.go:waitInteractiveTurns` logs after a false join and `main.go:close` closes SQLite anyway; `domain/engine/interactive_turns.go:completeTurn` and `failTurn` each permit a ten-second outcome write, so joining for ten seconds does not prove both writes finished.
   **[ESCALATION] single:1/review2:** the missing fixture must hold an outcome write past the join timeout, close the real stack, reopen without Start to inspect the actual row, then prove startup recovers any pending outcome as `TURN_INTERRUPTED`. Existing waiter-timeout and ordinary shutdown tests exercise these separately, not their overlap. Do not infer a join from the warning.
 
-- [ ] **G-12 (Area 2, low, plan text): focus-areas check 4 describes "redacting writers" that do not exist.**
-  `adapter/arbcli/runner.go:run` builds `RunContext{Stdout: env.Stdout, Stderr: env.Stderr}` directly; the only client-side redaction is `RunContext.Fail` → `rc.redact` (code and message). 2xx bodies (`Emit`), help and watch frames (`reconnect.go:writeFrameLine`) are written unredacted, relying on server-side redaction (DEP-SECRET-OUTPUT, `requireNoArbSecret` e2e). Every error path reaches `Fail` (grep `writeErrorEnvelope`: only `Fail` and the Env-validation guard). Decision for Review 2/approver: accept the Fail-only design and correct the check text, or require stdout/stderr redaction (which would also mangle one-time plaintext shown by REST token creation, a non-arb surface).
+- [ ] **G-12 (Area 2, high): Review 1 checks 4 and 8 have no redaction connection to successful output.**
+  `adapter/arbcli/runner.go:runner.run` registers environment secrets but assigns raw Env writers to RunContext and Cobra; `RunContext.Emit` passes raw stdout to JSON/table/quiet output. Only `RunContext.Fail` calls `redact`.
+  Independent full-Run probe: stdin API key reaches POST `/api/v1/connections`; an HTTP fixture echoes that exact submitted key in a 200 `connection.name`. JSON, `--table` and `--quiet` each exit 0 and print the registered key. This demonstrates missing CLI output filtering, not a claim that the real connection handler leaks keys.
+  `cmd/arbitron/arb_cli_e2e_test.go:TestArbAcceptanceSecretsNeverReachOutput` verifies server-redacted fields and error diagnostics; it never feeds a registered secret into a success sink. `adapter/arbcli/reconnect.go:writeFrameLine` and Cobra help also retain raw writers.
+  Next pass: connect registered-secret redaction to the invocation's output writers before Cobra/commands execute, covering JSON/table/quiet/help and shared frame output; preserve valid JSON and writer-error handling. Add a success-echo regression that fails on this HEAD and passes with that wiring.
+  This is a concrete wiring requirement of the assigned checks, not a deferred Review 2 decision. REST-only token creation has no arb command (`adapter/arbcli/commands_admin.go:adminCommands`), so CLI writer wiring need not change its one-time token response.
 
 ## Won't Fix
 
@@ -55,6 +59,26 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 2 / single:2/review1 — wiring review of c2073fba; withheld only on checks 4 and 8 (G-12).**
+  C1: `adapter/arbcli/command.go:validateTable` uses `apiparity.Lookup`; `cmd/arbitron/parity_table_test.go:TestParityTable` walks the composed chi router and actual MCP tool list, then checks the arb column and explicit exclusions.
+  C2: `cmd/arb/main.go:runMain` supplies process inputs to `runner.execute` → `BuildRequest` → `RunContext.Call` → `adapter/restclient/client.go:Client.Do`; `cmd/arbitron/arb_workflow_commands_e2e_test.go:TestArbWorkflowFilesRoundTripSpaceAndUnicodePath` checks escaped request, real filesystem and readback; `TestArbLibraryFilesRoundTripMatchesMCP` covers nested @lib content.
+  C3: `adapter/arbcli/inputs.go:validateArg`, `DerivedFlags`, `resolveArg` and `documentValue` route file/env/document values into `adapter/arbcli/secrets.go:readSecret` / `registerDocumentSecrets`, with no secret-value flags; `cmd/arbitron/arb_admin_commands_e2e_test.go:TestArbConnectionLifecycleStoresSealedKey` checks the stored key.
+  C4/8: `adapter/arbcli/runner.go:runner.run` / `RunContext.Emit` retain raw writers; `RunContext.Fail` alone redacts. Synthetic 200-response probe reproduced registered-key output in JSON/table/quiet (G-12). `cmd/arb/main.go:terminalDetector` does select actual terminal formatting.
+  C5: `adapter/arbcli/inputs.go:inputsValue` merges typed JSON with string overrides; `cmd/arbitron/arb_instance_commands_e2e_test.go:TestArbInstanceTriggerQuietPrintsOnlyIDAndStoresTypedInputs` asserts the real request and completed instance variables. A temporary Go overlay dropping only instance_trigger's body makes this test exit 1 with missing topic/400; no worktree code was edited.
+  C6/7: `adapter/http/api_errors.go:writeClassifiedError`, `adapter/mcp/errors.go:ToolError` and family wrappers consume `adapter/apimap/classify.go:Classify` / `ClassifyKnown`; validation and legacy overrides are explicit in `adapter/mcp/admin_errors.go:adminValidationError` / `adminInternalError`. `adapter/arbcli/errors.go:errorFromResponse` preserves codes and `RunContext.Fail` emits `ExitForStatus` results.
+  C9: `adapter/arbcli/commands_cli.go:runCommandsCommand` feeds `commandInventory(CommandTable())` offline; `adapter/arbcli/commands_cli_inventory_test.go:TestCommandInventoryNamesDerivedFlags` pins the corrected fallback names, and `samples/arb_repairs_doc_test.go:TestRepairedDocsUseRealArbCommands` checks documentation consumers.
+  C10: `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` and sibling families seed real services; `cmd/arbitron/mcp_rest_shape_harness_test.go:TestShapeHarness_ReadsProductionData` pins nonempty values. `adapter/mcp/register.go:RegisterAllTools` omits subscriptions; shared DTO and import guards exercise the live packages.
+
+- **Area 2 / Review 1 — folded paths and lens separation.**
+  `adapter/arbcli/secrets.go:isSecretName` / `trimFileNewline` feed document/file registration; `adapter/arbcli/errors.go:fallbackCode` / `localModeHint` feed safe failures. `adapter/arbcli/output.go:isJSONNumber` feeds numeric quiet IDs.
+  `adapter/http/api_errors.go:parseWindow` and MCP tool parsers share `adapter/apimap/window.go:ParseWindowQuery` / `ParseWindowArgs`; real transport windows are checked by `cmd/arbitron/list_window_mcp_test.go:TestListWindow_RESTAndMCPAgreeOnWorkflowWindow`.
+  `adapter/importboundary/arbcli_rules_test.go:TestArbCLIRulesHoldOnRealPackages`, `adapter/http/shared_dto_guard_test.go:TestHandlers_WriteSharedProjections` and `tests/release/docs_commands.bats` cover folded guards/docs. G-4/G-5 remain Review 2 coverage gaps and do not affect this verdict.
+
+- **Area 2 / Review 1 — independent validation on c2073fba.**
+  PASS (exit 0): `go test ./adapter/arbcli ./adapter/restclient ./adapter/apimap ./adapter/apiparity ./adapter/importboundary ./cmd/arb ./adapter/http ./adapter/mcp ./cmd/arbitron ./samples`; `go build ./cmd/arb ./cmd/arbitron`; `bats tests/release/docs_commands.bats` (12/12). Supplied measurement fields were unexpanded, so these commands supplied fresh affected-scope evidence.
+  `adapter/arbcli/commands_cli_inventory_test.go:TestCommandInventoryNamesDerivedFlags` fails with parent commands_cli.go via a temporary overlay, then passes on HEAD; the trigger-body overlay described above fails as expected, then the unmodified trigger test passes. These deliberate mutation failures are not suite regressions.
+  `cmd/arbitron/arb_cli_e2e_test.go:TestArbAcceptanceHappyPath`, `TestArbAcceptanceErrorStatusMatrix`, `TestArbAcceptanceUsageErrorsSendZeroRequests`, the Unicode-path test and `cmd/arbitron/arb_root_e2e_test.go:TestArbRootE2E` cover populated success, edge, failure, negative and composition paths. No focus-area checkbox changed.
 
 - **Area 1 / single:1/review1 — wiring checks on 7356a7df.**
   C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs SQLite turns and calls `SetTurnStore`; `domainStack.httpDeps` / `mcpDeps` inject the same service; `cmd/arbitron/mcp_interactive_wiring_test.go:TestMCPDeps_InteractiveTurnsWired` checks identity and a real send.
