@@ -888,7 +888,7 @@ timer_ctx() {
 @test "a canary run by the timer's unit says timer" {
   "$SCRIPT" pull >/dev/null
   timer_ctx 0123abcd
-  INVOCATION_ID=0123abcd run "$SCRIPT" canary --timer
+  INVOCATION_ID=0123abcd TRIGGER_UNIT=arbitron-dev-canary.timer run "$SCRIPT" canary --timer
   [ "$status" -eq 0 ]
   [ "$(jq -r .started_by "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = timer ]
 }
@@ -898,7 +898,12 @@ timer_ctx() {
   timer_ctx 0123abcd
   run "$SCRIPT" canary --timer
   refused_endpoint "timer"
-  INVOCATION_ID=ffff0000 run "$SCRIPT" canary --timer
+  INVOCATION_ID=ffff0000 TRIGGER_UNIT=arbitron-dev-canary.timer run "$SCRIPT" canary --timer
+  refused_endpoint "timer"
+  # The service started by hand: its own invocation, but no timer trigger.
+  INVOCATION_ID=0123abcd run "$SCRIPT" canary --timer
+  refused_endpoint "timer"
+  INVOCATION_ID=0123abcd TRIGGER_UNIT=other.timer run "$SCRIPT" canary --timer
   refused_endpoint "timer"
   timer_ctx ""
   INVOCATION_ID="" run "$SCRIPT" canary --timer
@@ -976,6 +981,15 @@ timer_ctx() {
   "$SCRIPT" pull >/dev/null
   printf '%s\n' "$TCP_HDR" > "$ARB_DEV_PROC/101/net/tcp"
   { printf '%s\n' "$TCP_HDR"; listen_line 00000000000000000000000000000000 55555; } > "$ARB_DEV_PROC/101/net/tcp6"
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]
+}
+
+@test "a listener on a port whose hex reads as the same number is not dev's" {
+  export ARB_DEV_PORT=8192 ARB_DEV_BASE_URL=http://127.0.0.1:8192
+  "$SCRIPT" init >/dev/null
+  "$SCRIPT" pull >/dev/null 2>&1 || true
+  { printf '%s\n' "$TCP_HDR"; listen_line 00000000 55555 2000; listen_line 00000000 99999 2E03; } > "$ARB_DEV_PROC/101/net/tcp"
   run "$SCRIPT" canary
   [ "$status" -eq 0 ]
 }

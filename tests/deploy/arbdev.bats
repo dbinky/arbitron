@@ -295,6 +295,35 @@ FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
   [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q' "$c" | grep -c 'globalcap: 16\|perusercap: 8\|holdflagpath')" -eq 3 ]
 }
 
+@test "deploy refuses, unchanged, a queue section it cannot edit safely" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  for variant in four inline two; do
+    "$SCRIPT" init >/dev/null
+    sed -i '/holdflagpath/d' "$c"
+    if [ "$variant" = four ]; then sed -i 's/^  \(globalcap\|perusercap\)/    \1/' "$c"
+    elif [ "$variant" = inline ]; then awk '/^queue:/{print "queue: {globalcap: 16, perusercap: 8}"; s=1; next} s && /^ /{next} {s=0; print}' "$c" > "$c.n" && mv "$c.n" "$c"
+    else printf 'queue:\n  globalcap: 4\n' >> "$c"; fi
+    cp "$c" "$BATS_TEST_TMPDIR/before"
+    : > "$DOCKER_LOG"
+    run "$SCRIPT" deploy "$SHA1"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"holdflagpath"* ]]
+    cmp -s "$c" "$BATS_TEST_TMPDIR/before"
+    ! grep -q "up -d\|restart" "$DOCKER_LOG"
+    rm -f "$c"
+  done
+}
+
+@test "adding the flag path keeps the config's file mode" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i '/holdflagpath/d' "$c"; chmod 600 "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$c")" = 600 ]
+}
+
 @test "init on an existing config adds the flag path too" {
   "$SCRIPT" init
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"

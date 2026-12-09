@@ -267,15 +267,26 @@ ensure_hold_flag() {
   if [ -f "$e" ] && grep -q '^[[:space:]]*\(export[[:space:]]\+\)\?ARBITRON_QUEUE_HOLDFLAGPATH=' "$e"; then
     die "$e sets ARBITRON_QUEUE_HOLDFLAGPATH; dev's hold flag is set in config.yaml only (queue.holdflagpath: $HOLD_FLAG)"
   fi
-  local hdr='^queue:[[:space:]]*(#.*)?$'
-  [ "$(grep -cE "$hdr" "$c" || true)" -le 1 ] || die "$c has more than one queue section"
+  local hdr='^queue:[[:space:]]*(#.*)?$' new
+  # Edited only in the layout init writes: a block queue section whose
+  # entries are indented two spaces. Anything else is left for a person.
+  n="$(grep -c '^queue:' "$c" || true)"
+  if [ "$n" -gt 1 ] || { [ "$n" -eq 1 ] && ! grep -qE "$hdr" "$c"; }; then
+    die "$c: the queue section is not one plain block; add queue.holdflagpath: $HOLD_FLAG by hand"
+  fi
   n="$(grep -c 'holdflagpath' "$c" || true)"
   if [ "$n" -eq 0 ]; then
-    if grep -qE "$hdr" "$c"; then
-      awk -v h="$hdr" -v l="$line" '{ print } $0 ~ h { print l }' "$c" > "$c.tmp" && mv -f "$c.tmp" "$c"
-    else
-      printf 'queue:\n%s\n' "$line" >> "$c"
+    if awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q && /^ / && !/^  [^ ]/ {bad=1} END{exit !bad}' "$c"; then
+      die "$c: the queue entries are not indented two spaces; add queue.holdflagpath: $HOLD_FLAG by hand"
     fi
+    new="$(mktemp "$c.XXXXXX")"
+    if grep -qE "$hdr" "$c"; then
+      awk -v h="$hdr" -v l="$line" '{ print } $0 ~ h { print l }' "$c" > "$new"
+    else
+      { cat "$c"; printf 'queue:\n%s\n' "$line"; } > "$new"
+    fi
+    # Rewrite in place, so the file keeps its mode and owner.
+    cat "$new" > "$c"; rm -f "$new"
     n=1
   fi
   if [ "$n" -ne 1 ] || [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -ne 1 ]; then
@@ -406,7 +417,7 @@ verify_endpoint() {
   # Every listener on the port must be the server's, and one of them must
   # take IPv4 loopback: 0.0.0.0 or 127.0.0.1 (tcp), or :: (tcp6, dual stack).
   awk -v p="$hexport" -v ino="$inodes" '
-    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] == p) {
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if ((a[n] "") == (p "")) {
       if (index(ino, " " $10 " ") == 0) bad = 1
       else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000") lo = 1 } }
     END { exit !(lo && !bad) }' "$PROC/$pid/net/tcp" "$PROC/$pid/net/tcp6" 2>/dev/null ||
@@ -597,8 +608,9 @@ do_canary() {
       # service its invocation id, which must be the unit's current one.
       local inv
       inv="$($SYSTEMCTL_SHOW show -p InvocationID --value arbitron-dev-canary.service 2>/dev/null || true)"
-      [ -n "${INVOCATION_ID:-}" ] && [ "$inv" = "$INVOCATION_ID" ] ||
-        die "--timer is only for the canary timer's unit (arbitron-dev-canary.service)"
+      # A start by hand of the same unit has no timer trigger.
+      [ -n "${INVOCATION_ID:-}" ] && [ "$inv" = "$INVOCATION_ID" ] && [ "${TRIGGER_UNIT:-}" = arbitron-dev-canary.timer ] ||
+        die "--timer is only for the canary timer's unit (arbitron-dev-canary.service started by arbitron-dev-canary.timer)"
       by=timer ;;
     *) die "usage: arbdev.sh canary [--timer]" ;;
   esac
