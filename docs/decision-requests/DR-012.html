@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-012: How should ARB-fix prove a dashboard reproduction?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+table{width:100%;border-collapse:collapse;font-size:14.5px;color:var(--mute)}
+th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--text);font-weight:600;font-family:var(--display)}
+td.n{font:500 14px var(--mono);color:var(--text);white-space:nowrap}
+.prose h3{font-size:17px;color:var(--text);margin-top:6px}
+.callout{border-left:3px solid var(--mint);padding:4px 0 4px 14px;color:var(--text)}
+</style>
+</head>
+<body>
+<main data-dr="DR-012">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-012</span></div>
+<h1>How should ARB-fix prove a dashboard reproduction?</h1>
+<div class="chips"><span class="chip open">Open</span><span class="chip">Opened 2026-12-08</span><span class="chip">Source: the owner, after review round 16 of the Vitest reproduce check (#82)</span><span class="chip">Reversible</span><span class="chip">Blocks: #82, and the three dashboard-flake ARB-fix runs (decision 0032)</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>The decision:</strong> whether to keep patching the Vitest reproduce check, narrow it, or rebuild it on a different idea. Sixteen cross-family review rounds found 117 must-fix problems, and the count per round has not fallen.</p>
+<p><strong>Recommendation:</strong> 1C, 2B, 3B, 4A. Rebuild the check as a controlled experiment. Between the red commit and the fixed head, only shipped code may change. Then the root test fails at red and passes at the head, three times each, run the same way. Nothing else needs to be known about what the test reads, because nothing else changed. This is the shape of the Go check, which never needed this churn.</p>
+<p><strong>If no answer:</strong> #82 stays paused at <code>087c8221</code> with round 16&rsquo;s ten findings open, and the dashboard flakes stay unfixed.</p>
+</div>
+
+<section class="prose"><h2>What the check is for</h2>
+<p>ARB-fix fixes a bug reproducing-test first (design §9). The doer commits a test that fails on the branch (<em>red</em>). Then it commits a fix that makes the test pass without editing it (<em>kept</em>). Scripts judge both; a cross-family judge reviews the pass. Decision 0032 extended this from Go to the dashboard (Vitest) so that ARB-fix can fix three dashboard flakes.</p>
+<p>The Go check is short and has been stable:</p>
+<ul class="list">
+<li><strong>Red:</strong> base..red changes only test files (<code>*_test.go</code>, <code>testdata/</code>). The build passes. Every root test of the plan is a new failure against the recorded baseline.</li>
+<li><strong>Kept:</strong> red..head changes no test file. The fix must then make the root pass in the full gates.</li>
+</ul>
+<p>The Go check never asks what a test reads. It fixes which side of the line each commit may touch, and lets the run decide.</p>
+</section>
+
+<section class="prose"><h2>How the Vitest check got here</h2>
+<h3>1. First design (2026-12-05): read the test source</h3>
+<p>The first version copied the Go rules and added a static scan of the test source. A regex looked for a call or JSX render of the planned entry, and the check refused suppression pragmas and focused tests. Rounds 1 to 8 (51 findings) kept finding ways for a case to count as red without its body running, or for wiring to pass without the entry running:</p>
+<ul class="list">
+<li>A <code>beforeEach</code> or fixture that throws marks the case failed.</li>
+<li>A file of only skipped cases reports <em>passed</em>.</li>
+<li><code>it.fails</code> inverts a result.</li>
+<li><code>expectTypeOf&lt;QueueView&gt;()</code> looks like a render to a regex.</li>
+<li>A component returned but never rendered counts as used.</li>
+<li>An alias or re-export names the wrong module.</li>
+<li>A snapshot or expected file changes beside the fix.</li>
+</ul>
+<p>Each finding was real: honest mistakes of exactly these kinds would have passed as reproductions.</p>
+<h3>2. Decision 0033 (2026-12-06): take the evidence from the run</h3>
+<p>You moved the check from reading source to observing the run. The gates now inject a trusted config wrapper, runner and reporter. Each case must join one reporter record. A failure must come from the case&rsquo;s own callback. Wiring must run the planned entry during a passing case. The inputs a test compares against must stay frozen.</p>
+<p>Decision 0034 then set the threat model: the gates catch a <em>fallible</em> doer&rsquo;s mistakes and shortcuts, not deliberate forgery, which is the judge&rsquo;s job.</p>
+<h3>3. Rounds 9 to 16: the run-evidence design</h3>
+<p>To freeze &ldquo;the inputs a test compares against&rdquo;, the check had to learn what those inputs are. To credit &ldquo;the case that failed at red&rdquo;, it had to identify that case across base, red and head. To trust an isolated run, it had to show the run was isolated. Rounds 9 to 16 (66 findings) were almost all holes in those three jobs:</p>
+<table>
+<tr><th>Family</th><th>What the reviewer found (examples)</th><th>Why it had to be fixed</th></tr>
+<tr><td>Inputs</td><td>An expected file read through <code>?raw</code>, <code>?url</code> or an eager glob. A symlinked golden file. A <code>createRequire</code> helper. A setup file. Config-time <code>readFileSync</code>, <code>existsSync</code>, <code>copyFileSync</code>. A plugin&rsquo;s <code>config</code>, <code>apply</code>, <code>configEnvironment</code> or <code>buildStart</code> hook. <code>process.chdir</code>, then a relative read. <code>fs.openAsBlob</code>.</td><td>Each lets the fix change what the test expects instead of the code: the test goes green and the bug stays.</td></tr>
+<tr><td>Case identity</td><td>A table row renumbered. A failing row prepended under a reused title. Duplicate titles. A retried base failure. A failing case moved from another file, from a table&rsquo;s rows file, or from repository testdata shared with Go.</td><td>Each turns an old, unrelated failure into a &ldquo;new&rdquo; reproduction, or makes kept follow the wrong case.</td></tr>
+<tr><td>Isolation</td><td>Concurrent suites. Case-level <code>retry</code> overriding <code>--retry=0</code>. <code>afterEach</code> timers firing in the next case. A hook widening <code>include</code>. A zero-case file priming a cache. An <code>afterAll</code> failing only in the isolated run.</td><td>Each makes the &ldquo;alone&rdquo; run differ from the suite run, so red or kept judges a different run from the one it believes.</td></tr>
+<tr><td>Wiring probe</td><td>A test plugin&rsquo;s stub loaded under the entry&rsquo;s id. A build hook regenerating the entry. A hook adding a second file to the probed run.</td><td>Each credits a hit on code that is not the committed entry.</td></tr>
+<tr><td>Tests of the check</td><td>About one in eight findings: a fixture that could not come from its commits, or a control whose exit status was ignored.</td><td>A guard whose test cannot fail proves nothing.</td></tr>
+</table>
+<p>Findings per round: 9, 6, 7, 4, 4, 6, 7, 8 under the first design; 9, 9, 7, 6, 7, 9, 9, 10 under 0033. Every fix was red-verified and mutation-checked. The branch now adds about 4,200 lines: about 1,600 in the gates and the three injected Vitest modules, and about 2,500 in tests. Several later findings were holes in the previous round&rsquo;s own fixes. Round 16&rsquo;s isolation hole, for example, sits in round 15&rsquo;s foreign-file rule.</p>
+</section>
+
+<section class="prose"><h2>Why it does not converge</h2>
+<p class="callout">The check compares runs of trees that differ in more than the fix, then tries to prove that the other differences did not matter. Proving that means knowing everything a Vitest run can depend on, and that set is open.</p>
+<ul class="list">
+<li><strong>Too many variables.</strong> Base, red and head may each differ in tests, data, config, plugins and shipped code. Kept then has to work out which of the changed files the test read. Every Vite plugin hook, every <code>fs</code> entry point and every module-loading path is another way to read, so each round finds the next one. The Go check never asks; it forbids the change.</li>
+<li><strong>Titles are not identities.</strong> Crediting &ldquo;the case that failed at red&rdquo; across commits needs a stable case identity. Titles move, repeat, renumber and migrate between files.</li>
+<li><strong>The recorder lives inside what it records.</strong> The config wrapper and reporter run in the same process as the repository&rsquo;s plugins, so ordinary plugin behaviour (load order, <code>chdir</code>, regeneration) can blind them. Decision 0034 accepted this for deliberate forgery, but here it happens by accident.</li>
+<li><strong>Each fix adds a surface.</strong> A new recorder or rule is new code with new edges, so the reviewer finds holes in the previous round&rsquo;s own fixes.</li>
+</ul>
+<p>Narrowing the gate by refusing whole categories (any repository plugin, any table, any testdata) would stop some leaks, but it keeps the same frame: it still decides which differences matter. It would also refuse much of what the dashboard actually contains.</p>
+</section>
+
+<section class="prose"><h2>The proposal: one variable</h2>
+<p>Make red and head differ <em>only in shipped code</em>. Then any change in the root&rsquo;s outcome between them was caused by shipped code. That is the claim &ldquo;this test reproduces a bug the fix fixes&rdquo;, with no need to know what the test reads.</p>
+<ul class="list">
+<li><strong>Shipped</strong> means part of the production dashboard: a module in the graph of the production <code>vite build</code> (question 2). Go keeps its current rule. Everything else under <code>dashboard/</code> is the test side: tests, helpers, fixtures, testdata, snapshots, setup files and config.</li>
+<li><strong>Red commit:</strong> base..red changes only test-side files. So the red tree runs the new test against base&rsquo;s shipped code by construction, and no base run is needed. At red, <code>tsc</code> passes with semantic checking forced. The root then runs alone three times, the same way each time. At least one of its cases fails inside its own callback, every time.</li>
+<li><strong>Fix commits:</strong> red..head changes only shipped files. The one other allowed change is the generated <code>adapter/dashboard/dist</code>, which the embedded-dist gate already proves is the build of the source. Config, helpers, fixtures and expected files cannot change beside the fix, so nothing about them needs recording.</li>
+<li><strong>Kept:</strong> at head the root runs alone three times. Each run exits 0, and every case passes on its first attempt.</li>
+</ul>
+<p>What each family becomes:</p>
+<table>
+<tr><th>Family</th><th>Under the proposal</th></tr>
+<tr><td>Inputs</td><td>No longer a question. Nothing on the test side changes between the two runs, whatever the test reads and however it reads it.</td></tr>
+<tr><td>Case identity</td><td>Not needed. Red asks &ldquo;did some case fail in its body&rdquo;, and kept asks &ldquo;did every case pass&rdquo;. Nothing is matched across commits, and a moved or renumbered case changes nothing.</td></tr>
+<tr><td>Isolation</td><td>Both trees run with the same procedure and the same repository config, so a hook that widens <code>include</code> does so on both sides. Three runs a side replace reasoning about flakes with observing them.</td></tr>
+<tr><td>Wiring</td><td>For ARB-fix, the flip already shows the fix&rsquo;s shipped change runs under the root. Question 3 asks whether to pin it to the planned entry module.</td></tr>
+</table>
+<p><strong>What it does not prove</strong> (left to the judge, as now): that the test describes the reported bug. That it is not a weak test, for example one asserting against a shipped constant the fix also changes. Flakes rarer than three in three. And a failure that predates the bug but that the fix also cures, which is still a real fix the test detects; whether it is the right one is a judgement.</p>
+<p><strong>What it costs.</strong> A fix that needs a helper or fixture change must put it in the red commit, and red must still fail. A fix that must change the Vitest config itself cannot be done this way; it stops with a gap, as missing contracts do today. Each check runs one root six times, alone (seconds each).</p>
+<p><strong>What carries over from #82.</strong> The fresh-snapshot runner, the trusted reporter&rsquo;s case join (state, attempts, failure in the callback), the forced <code>tsc</code> check, and the refusal of the gates&rsquo; reserved names. What goes: the config-phase recorder, the module-graph input reduction, the static scanner, the base and alone records, donors and the title rules. The Vitest part of repro-check returns to roughly the size of the Go part.</p>
+<p>After your answer: decision records 0035 onward (superseding the input-freezing and case-matching parts of 0033), a short design note reviewed by Astra, then the code, built and reviewed as before.</p>
+</section>
+
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">How should the Vitest reproduce check be built?</h2><p class="why">Everything else follows from this. The rule &ldquo;gates are scripts&rdquo; stands in every option except D.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A"><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Keep patching the current design</span><span>Fix round 16&rsquo;s ten findings and run round 17 under the same method.</span><span class="facts"><span class="k">Cost</span><span>Rounds so far have not converged (10 findings in round 16). Each round takes a day of building plus a review.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Narrow the current design</span><span>Keep the run-evidence design, but refuse whole categories instead of each case: any repository Vitest or Vite config or plugin, any setup file, testdata, table or duplicate titles, and any root not new since base.</span><span class="facts"><span class="k">Cost</span><span>Smaller, but the frame still decides which differences matter, so leaks remain at the category edges. It also refuses a large share of the current dashboard tests.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="C" checked><span class="opt-body"><span class="opt-name"><span class="letter">C</span>One variable: only shipped code changes between red and head<span class=rec>Recommended</span></span><span>Red changes only the test side and fails three times in a case body. The fix changes only shipped code (plus the generated dist) and passes three times. Nothing is inferred about what the test reads.</span><span class="facts"><span class="k">Cost</span><span>A rebuild of the Vitest part of repro-check, smaller than today. Fixes needing a helper change put it in red; config changes become a gap.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="D"><span class="opt-body"><span class="opt-name"><span class="letter">D</span>No scripted proof for Vitest; the judge decides</span><span>Dashboard reproductions are judged only by the cross-family reviewer.</span><span class="facts"><span class="k">Cost</span><span>Breaks the goal&rsquo;s rule that a model may void a pass but never waive a failing script, because there would be no script.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+
+<section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">Under option C, what counts as shipped?</h2><p class="why">This line decides what a fix may touch. A file wrongly counted as shipped (a fixture, say) could change beside the fix. A file wrongly counted as test side would block a real fix.</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" autocomplete="off" name="q2" value="A"><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A path rule</span><span>Shipped: <code>dashboard/src/**</code>, except test files, <code>testdata/</code>, <code>fixtures/</code>, <code>__snapshots__/</code>, test utilities and setup files. Today&rsquo;s classifier, with round 16&rsquo;s overlap fixed.</span><span class="facts"><span class="k">Cost</span><span>Cheap. But it is a heuristic that has already been wrong once: a fixture under <code>src/testdata/</code> counted as both shipped and test.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="B" checked><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Whatever the production build includes<span class=rec>Recommended</span></span><span>Shipped: a module in the graph of the production <code>vite build</code>, which the embedded-dist gate already builds, taken from both the base and the head builds. A helper only tests import is never in it.</span><span class="facts"><span class="k">Cost</span><span>One extra build output read per check. A file both shipped and used as an expectation stays a judge residual.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+
+<section class="q" data-q="3" style="--q:var(--mint)" aria-labelledby="q3-t"><span class="num">Question 3</span><h2 id="q3-t">For ARB-fix dashboard roots, what does wiring check?</h2><p class="why">The wiring probe had its own findings in rounds 15 and 16. Under option C the flip already shows the shipped change runs under the root. This question is whether it must be the planned entry module.</p><div class="options" role="radiogroup" aria-labelledby="q3-t"><label class="option"><input type="radio" autocomplete="off" name="q3" value="A"><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Keep the current probe</span><span>The gate reruns the root with the planned entry instrumented, as today. Round 16&rsquo;s probe findings (a regenerated entry, a second file in the run) are fixed or recorded as residuals.</span><span class="facts"><span class="k">Cost</span><span>The probe and its recorder stay, along with their surface.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q3" value="B" checked><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Revert the entry module alone: the root must fail<span class=rec>Recommended</span></span><span>For ARB-fix, a third tree is the head with only the plan&rsquo;s <code>entry_module</code> restored to red. The root must fail there, three times. This shows the planned module&rsquo;s change is what fixes it. The probe stays for feature slices, where the entry may be new.</span><span class="facts"><span class="k">Cost</span><span>Three more short runs per check. It shows the entry is necessary, not that it runs (a change elsewhere could also be needed).</span><span class="k">Reversible</span><span>Yes.</span></span></span></label></div><div class="qnote"><label for="q3-note">Note on question 3 (optional)</label><textarea id="q3-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+
+<section class="q" data-q="4" style="--q:var(--amber)" aria-labelledby="q4-t"><span class="num">Question 4</span><h2 id="q4-t">Where does the rebuild happen?</h2><p class="why">#82 carries 16 rounds of patches. Most of them are code the proposal removes.</p><div class="options" role="radiogroup" aria-labelledby="q4-t"><label class="option"><input type="radio" autocomplete="off" name="q4" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A new branch from main; close #82<span class=rec>Recommended</span></span><span>Start a new branch from <code>main</code>. Carry over the reusable pieces: the snapshot runner, the reporter&rsquo;s join, the forced tsc and the reserved names. Close #82 with a pointer, and keep its history for the record.</span><span class="facts"><span class="k">Cost</span><span>Re-porting the kept pieces, with their tests.</span><span class="k">Reversible</span><span>Yes. #82&rsquo;s branch stays.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q4" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Rework #82 in place</span><span>Delete what the proposal removes, on the same branch and PR.</span><span class="facts"><span class="k">Cost</span><span>A long review diff against an older design. The later rounds would review deletions mixed with new code.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label></div><div class="qnote"><label for="q4-note">Note on question 4 (optional)</label><textarea id="q4-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-012: 1C, 2B, 3B, 4A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>
