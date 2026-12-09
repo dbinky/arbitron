@@ -4,6 +4,11 @@
 
 ## Open
 
+- [ ] **G-18 (Area 4, high, BLOCKS single:4/review2): de33c99e regressed `adapter/sqlite` (green at HEAD~1, red at HEAD).**
+  `adapter/sqlite/instance_repo.go:UpdateState` now refuses `StatePaused` unless the row is running/waiting; three existing suite tests set rows to paused from queued via that method and now fail: `TestList_ActiveDescendantAncestors_EveryActiveStateCounts` (`instance_repo_active_ancestors_test.go:adaInst`), `TestSetQueuedIfWaitingAtNode_NonWaitingStatesAreNeverWoken` (`queue_repo_node_wake_test.go:parentAt`), `TestGroupRunRepo_ListUnsettledIncludesDeadParentsActiveTasks` (`group_dead_parent_test.go:42`).
+  Repro: `go test ./adapter/sqlite -count=1` → FAIL at HEAD, `ok` at ff53f4f1. Production callers (`domain/engine/engine.go:pauseOwn`) only pause from running/waiting, so the fix is likely right; either move the guard to a dedicated `PauseIfActive` method or update those fixtures to seed state directly — but the whole `adapter/sqlite` suite must exit 0.
+  Approver note: G-17 (stale resume vs cancel) is a sibling of check 5 (pause/cancel) and is NOT a blocker for this box under rule 5; G-14 cancelled-nil is wiring-lens. Once G-18 is green, checks 1–5 had evidence (see pass's review-evidence entry; C5 tests `TestPauseTerminalRace_PreservesWinningTerminalState`, `TestInstancePauseCancelOrderingAcrossTransports`, `TestInstanceRepo_DirectPause*` passed).
+
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
