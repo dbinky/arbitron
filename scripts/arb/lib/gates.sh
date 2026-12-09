@@ -564,6 +564,15 @@ selected() { [ -z "$ONLY" ] || case ",$ONLY," in *",$1,"*) return 0 ;; *) return
 want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not selected (--only)"; return 1; }
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
+# The dashboard's per-check outcomes and per-file and per-case Vitest results
+# (decision 0032), for the summary's dashboard_tests: tsc pass|fail|not_run;
+# vitest pass|fail (exit 1: tests failed, reporters finished)|error (any
+# other exit)|not_run; report present|missing|invalid; files {path: status};
+# cases {path: {key: status|"duplicate"}}; typed [path], the committed
+# dashboard test files a passing tsc checked (its --listFiles).
+DT_TSC=not_run; DT_VITEST=not_run; DT_REPORT=missing
+printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; echo '[]' > "$TMP/dt-typed.json"
+printf '{}\n' > "$TMP/dt-uses.json"; echo null > "$TMP/dt-flags.json"; echo null > "$TMP/dt-inputs.json"; echo '[]' > "$TMP/dt-globs.json"; echo '{}' > "$TMP/dt-alone.json"; echo '{}' > "$TMP/dt-base.json"
 echo '[]' > "$TMP/new.json"
 JUDGE=false
 
@@ -589,10 +598,32 @@ if want build; then
   fi
 fi
 
+# What wiring reads, from the approved plan's roots: a Go root needs HEAD's
+# Go results, a Vitest root the dashboard evidence. With --only, selecting
+# wiring for a plan with a Vitest root also runs the dashboard gate (its
+# evidence is wiring's input); a plan with only Vitest roots runs no Go
+# suite for wiring. An unreadable plan keeps the Go schedule (wiring then
+# fails on the plan).
+PLAN_VROOT=false; PLAN_GOROOT=false
+if [ "$PLAN_OK" = true ]; then
+  while IFS="$(printf '\t')" read -r _d _f; do
+    _d="${_d#./}"; _d="${_d%/}"
+    if arb_is_vitest_root "$_d" "$_f"; then PLAN_VROOT=true; else PLAN_GOROOT=true; fi
+  done <<EOF_ROOTS
+$(jq -r '.root_tests // [] | .[]
+    | if type == "object" then "\(.dir // "")\t\(.name // "")"
+      elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
+      else "\t\(.)" end' "$TMP/plan.json")
+EOF_ROOTS
+fi
+if [ -n "$ONLY" ] && [ -n "$SLICE_KEY" ] && [ "$PLAN_VROOT" = true ] && selected wiring && ! selected dashboard; then
+  ONLY="$ONLY,dashboard"
+fi
+
 # --- baseline (trusted root only) ----------------------------------------
 NEED_HEAD=false; NEED_BASE=false
 selected go-tests && { NEED_HEAD=true; NEED_BASE=true; }
-if selected wiring && [ -n "$SLICE_KEY" ]; then NEED_HEAD=true; fi
+if selected wiring && [ -n "$SLICE_KEY" ] && { [ "$PLAN_GOROOT" = true ] || [ "$PLAN_OK" != true ]; }; then NEED_HEAD=true; fi
 if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
 
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
@@ -804,6 +835,375 @@ deps_link() {
 # no_links <dir>...: prints the first symlink or special file under the dirs.
 no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
 
+# dt_scan: every script file under HEAD's dashboard/src is read by
+# vt-scan.cjs with the dashboard's own TypeScript, on a fresh snapshot (the
+# script copied in after it is written). $TMP/dt-flags.json is {path:
+# [flag]} for the flagged files, or null when the scan failed: repro-check
+# and wiring treat null as no evidence.
+dt_scan() {
+  echo null > "$TMP/dt-flags.json"
+  # A failed listing, or a name with a control character, leaves no scan.
+  tg ls-tree -r -z --name-only "$H" -- dashboard/src > "$TMP/scanlist.z" 2>/dev/null || return 0
+  [ "$(tr -d '\000' < "$TMP/scanlist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -eq 0 ] || return 0
+  tr '\000' '\n' < "$TMP/scanlist.z" | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$' | sed 's|^dashboard/||' > "$TMP/scanlist" || true
+  fresh "$H" "$SNAP"
+  deps_link "$D" || return 0
+  rm -f "$D/.arb-vt-scan.cjs" "$D/.arb-vt-scan.list"
+  cp "$HERE/vt-scan.cjs" "$D/.arb-vt-scan.cjs"; cp "$TMP/scanlist" "$D/.arb-vt-scan.list"
+  set +e
+  run_in "$SNAP" "$D" node .arb-vt-scan.cjs .arb-vt-scan.list > "$TMP/scan.out" 2> "$LOGS/vt-scan.log"
+  _src=$?
+  set -e
+  [ "$_src" -eq 0 ] && [ "$(wc -l < "$TMP/scan.out" | tr -d ' ')" = 1 ] || return 0
+  # A module the run saw call import.meta.glob is flagged "glob" too.
+  jq -c --slurpfile g "$TMP/dt-globs.json" 'if type == "object" and all(.[]; type == "array" and all(.[]; type == "string"))
+         then with_entries(.key |= "dashboard/" + .)
+              | reduce $g[0][] as $f (.; .[$f] = (((.[$f] // []) + ["glob"]) | unique))
+         else error("bad") end' "$TMP/scan.out" > "$TMP/dt-flags.n" 2>/dev/null &&
+    mv "$TMP/dt-flags.n" "$TMP/dt-flags.json"
+  return 0
+}
+
+# vt_trusted <dashboard dir>: the gates' own Vitest config, runner and
+# reporter (vt-config.mjs, vt-runner.mjs, vt-reporter.mjs; decision 0033),
+# copied into a fresh snapshot after it is written, so HEAD's tree cannot
+# replace them; earlier outputs go first.
+vt_trusted() {
+  rm -f "$1/.arb-vitest.json" "$1/.arb-vt-tasks.json" "$1/.arb-vt-hits.jsonl" "$1/.arb-vt-runs.jsonl" \
+        "$1/.arb-vt-config.mjs" "$1/.arb-vt-runner.mjs" "$1/.arb-vt-reporter.mjs"
+  cp "$HERE/vt-config.mjs" "$1/.arb-vt-config.mjs"
+  cp "$HERE/vt-runner.mjs" "$1/.arb-vt-runner.mjs"
+  cp "$HERE/vt-reporter.mjs" "$1/.arb-vt-reporter.mjs"
+}
+# vt_tasks_ok <file>: the reporter's record has its shape (vt-reporter.mjs).
+vt_tasks_ok() {
+  jq -se 'length == 1 and (.[0] | type == "object" and .v == 4 and (.cases | type) == "array"
+          and all(.cases[]; (.file | type) == "string" and (.titles | type) == "array"
+                  and all(.titles[]; type == "string") and (.id | type) == "string"
+                  and (.fails | type) == "boolean" and (.state | type) == "string"
+                  and (.body == null or (.body | type) == "boolean") and (.hit | type) == "boolean"
+                  and (.attempts | type) == "number" and (.concurrent | type) == "boolean")
+          and (.edges | type) == "array" and all(.edges[]; type == "array" and length == 3 and all(.[]; type == "string"))
+          and (.globs | type) == "array" and all(.globs[]; type == "string")
+          and (.probed | type) == "number")' "$1" >/dev/null 2>&1
+}
+# dt_inputs <tasks>: $TMP/dt-globs.json, the modules whose source calls
+# import.meta.glob or imports a computed specifier (from the full run's
+# transform). What each root reads comes from its own run alone (dt_alone).
+dt_inputs() {
+  echo '[]' > "$TMP/dt-globs.json"
+  jq -c '[.globs[] | select(startswith("src/")) | "dashboard/" + .] | unique' "$1" > "$TMP/dt-globs.n" 2>/dev/null &&
+    mv "$TMP/dt-globs.n" "$TMP/dt-globs.json"
+}
+
+# dt_probe: for a slice run, each Vitest root of the approved plan runs
+# again alone, on a fresh snapshot, with the plan's entry declaration probed
+# (vt-config.mjs, vt-runner.mjs; decision 0033), --retry=0 and
+# --maxConcurrency=1. $TMP/dt-uses.json maps each root to "uses" or why not:
+#   no_entry_module       the plan names no entry_module
+#   entry_not_production  entry_module is not a committed production module
+#   probe_failed          the entry module has no one top-level function of
+#                         that name (the run fails on it)
+#   run_failed            the run did not exit 0
+#   error                 no valid record of the run
+#   no_cases              the root had no case
+#   concurrent            a case ran concurrently (its probe window could
+#                         overlap another's)
+#   case_not_passed       a case did not pass as an ordinary case, in one
+#                         attempt
+#   no_hit                no passing case ran the entry declaration
+# Wiring reads it; a root it lacks has no proven use.
+dt_probe() {
+  [ -n "$SLICE_KEY" ] && [ "$PLAN_OK" = true ] || return 0
+  _ent="$(jq -r '.entry_point // "" | tostring' "$TMP/plan.json")"
+  _n="${_ent##*.}"
+  printf '%s\n' "$_n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || return 0
+  _em="$(jq -r '.entry_module // "" | tostring' "$TMP/plan.json")"
+  jq -r '.root_tests // [] | .[]
+    | if type == "object" then "\(.dir // "")\t\(.name // "")"
+      elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
+      else "\t\(.)" end' "$TMP/plan.json" > "$TMP/uroots"
+  _sr="$(cd "$SNAP" && pwd -P)" || return 0
+  while IFS="$(printf '\t')" read -r _d _f; do
+    _d="${_d#./}"; _d="${_d%/}"
+    arb_is_vitest_root "$_d" "$_f" || continue
+    _res=error
+    if [ -z "$_em" ]; then _res=no_entry_module
+    elif ! arb_is_dash_production "$_em" || ! tg cat-file -e "$H:$_em" 2>/dev/null; then _res=entry_not_production
+    else
+      fresh "$H" "$SNAP"
+      if deps_link "$D"; then
+        vt_trusted "$D"
+        set +e
+        run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" ARB_ENTRY="${_em#dashboard/}" ARB_ENTRY_NAME="$_n" npx vitest run "${_d#dashboard/}/$_f" \
+          --config ./.arb-vt-config.mjs --reporter=default --reporter=./.arb-vt-reporter.mjs \
+          --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-wiring.log" 2>&1
+        _urc=$?
+        set -e
+        _k="$D/.arb-vt-tasks.json"
+        if [ "$_urc" -ne 0 ]; then
+          if grep -q 'arb-probe:' "$LOGS/vitest-wiring.log"; then _res=probe_failed; else _res=run_failed; fi
+        elif [ -L "$_k" ] || [ ! -f "$_k" ] || ! vt_tasks_ok "$_k"; then _res=error
+        else
+          _res="$(jq -r --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '
+            [.cases[] | select(.file == $r1 or .file == $r2)] as $c
+            # A case of any other file (a repository hook that widened the
+            # include) ran in the same process: its state could have made
+            # the hit, so the run is no evidence of the root alone.
+            | if any(.cases[]; .file != $r1 and .file != $r2) then "foreign_cases"
+              elif ($c | length) == 0 then "no_cases"
+              elif any($c[]; .concurrent) then "concurrent"
+              elif any($c[]; .state != "passed" or .fails or .attempts != 1) then "case_not_passed"
+              elif any($c[]; .hit) then "uses"
+              else "no_hit" end' "$_k" 2>/dev/null)" || _res=error
+        fi
+      fi
+    fi
+    jq --arg f "$_d/$_f" --arg r "$_res" '.[$f] = $r' "$TMP/dt-uses.json" > "$TMP/u.n" && mv "$TMP/u.n" "$TMP/dt-uses.json"
+  done < "$TMP/uroots"
+}
+
+# dt_base: for a slice run, each Vitest root of the approved plan that
+# exists at the base runs alone on a fresh base snapshot (the trusted
+# config, runner and reporter). $TMP/dt-base.json maps each root to its
+# cases' results at base ({titles-json: state}; a case recorded more than
+# once, or retried, is "unverified"), {} for a root absent at base, or null
+# when the base run gave no valid record. repro-check counts as reproduced
+# only a case that did not already fail at base.
+dt_base() {
+  echo '{}' > "$TMP/dt-base.json"
+  [ -n "$SLICE_KEY" ] && [ "$PLAN_OK" = true ] || return 0
+  jq -r '.root_tests // [] | .[]
+    | if type == "object" then "\(.dir // "")\t\(.name // "")"
+      elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
+      else "\t\(.)" end' "$TMP/plan.json" > "$TMP/broots"
+  _sr="$(cd "$SNAP" && pwd -P)" || return 0
+  while IFS="$(printf '\t')" read -r _d _f; do
+    _d="${_d#./}"; _d="${_d%/}"
+    arb_is_vitest_root "$_d" "$_f" || continue
+    _bl="$(tg ls-tree "$B" -- "$_d/$_f")" || _bl=error
+    if [ -z "$_bl" ]; then _v='{}'
+    else
+      _v=null
+      if [ "$_bl" != error ]; then
+        fresh "$B" "$SNAP"
+        if deps_link "$D"; then
+          vt_trusted "$D"
+          set +e
+          rm -f "$D/.arb-vitest-base.json"
+          run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
+            --reporter=json --outputFile.json=.arb-vitest-base.json \
+            --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-base.log" 2>&1
+          _brc=$?
+          set -e
+          _k="$D/.arb-vt-tasks.json"
+          _bj="$D/.arb-vitest-base.json"
+          if { [ "$_brc" -eq 0 ] || [ "$_brc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k" &&
+             [ ! -L "$_bj" ] && [ -f "$_bj" ]; then
+            # Vitest's own report must hold exactly the cases the trusted
+            # reporter recorded (a collected case without a record, a
+            # focused one under CI say, proves nothing): else unknown.
+            _jn="$(jq --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '[.testResults[] | select(.name == $r1 or .name == $r2) | .assertionResults[]?] | length' "$_bj" 2>/dev/null)" || _jn=x
+            _v="$(jq -c --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" --arg jn "$_jn" '
+              # A case of any other file ran beside the root: no isolated
+              # base run, unknown.
+              if any(.cases[]; .file != $r1 and .file != $r2) then null else
+              [.cases[] | select(.file == $r1 or .file == $r2)]
+              # A root present at the base that yields no case (it failed to
+              # collect) proves nothing about any case: unknown.
+              | if length == 0 or ($jn | tostring) != (length | tostring) then null else
+                  group_by(.titles | tojson)
+                  # An expected failure (fails) reports the inverse of its
+                  # assertion: unverified, never passed or failed.
+                  | map({key: (.[0].titles | tojson), value: (if length != 1 or .[0].attempts != 1 or .[0].fails then "unverified" else .[0].state end)})
+                  | from_entries end end' "$_k" 2>/dev/null)" || _v=null
+            [ -n "$_v" ] || _v=null
+          fi
+        fi
+      fi
+    fi
+    jq --arg f "$_d/$_f" --argjson v "$_v" '.[$f] = $v' "$TMP/dt-base.json" > "$TMP/b.n" && mv "$TMP/b.n" "$TMP/dt-base.json"
+  done < "$TMP/broots"
+}
+
+# dt_alone: for a slice run, each Vitest root of the approved plan runs alone
+# at HEAD on a fresh snapshot (trusted config, runner and reporter,
+# --retry=0, --maxConcurrency=1), and everything that run loads is the
+# root's: its setup files, helpers and data included (decision 0034: what
+# the run reads is judged whole, never by who imports it).
+# $TMP/dt-alone.json maps each root to
+#   {loaded: [every dashboard/ module the run resolved, either end of an
+#             edge], inputs: [every loaded module that is not a script, or
+#             that something loads with a raw, url or inline query],
+#    outside: [every resolved target outside dashboard/, other than
+#              node_modules, and every directory the config listed],
+#    cases: {titles as JSON: the case's reconciled state in this run}}
+# or null when the run gave no valid record (exit other than 0 or 1).
+dt_alone() {
+  echo '{}' > "$TMP/dt-alone.json"
+  [ -n "$SLICE_KEY" ] && [ "$PLAN_OK" = true ] || return 0
+  [ -s "$TMP/broots" ] || return 0
+  while IFS="$(printf '\t')" read -r _d _f; do
+    _d="${_d#./}"; _d="${_d%/}"
+    arb_is_vitest_root "$_d" "$_f" || continue
+    _v=null
+    fresh "$H" "$SNAP"
+    if deps_link "$D"; then
+      vt_trusted "$D"
+      set +e
+      run_in "$SNAP" "$D" env ARB_ONLY="${_d#dashboard/}/$_f" npx vitest run "${_d#dashboard/}/$_f" --config ./.arb-vt-config.mjs --reporter=default \
+        --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --maxConcurrency=1 > "$LOGS/vitest-alone.log" 2>&1
+      _arc=$?
+      set -e
+      _k="$D/.arb-vt-tasks.json"
+      # The root itself ran: at least one case, every case from exactly
+      # that file, by its absolute path in the snapshot (as given, or
+      # resolved; a collection failure records none). A path that merely
+      # ends the same way is another file.
+      _sr="$(cd "$SNAP" && pwd -P)" || _sr="$SNAP"
+      if { [ "$_arc" -eq 0 ] || [ "$_arc" -eq 1 ]; } && [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k" &&
+         jq -e --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" '(.cases | length) > 0 and all(.cases[]; .file == $r1 or .file == $r2)' "$_k" >/dev/null 2>&1; then
+        # With the run's own cases, reconciled as at base (the key is the
+        # titles as JSON): one record in one attempt, its fails option
+        # unset, a failure inside the case's own body; else "unverified" or
+        # "failed_outside_body". Red compares this isolated run with the
+        # isolated base run, like with like.
+        _v="$(jq -c "($ARB_VT_ALONE_JQ) + {cases: ([.cases[] | select(.file == \$r1 or .file == \$r2)]
+              | group_by(.titles | tojson)
+              | map({key: (.[0].titles | tojson),
+                     value: (if length != 1 or .[0].attempts != 1 or .[0].fails then \"unverified\"
+                             elif .[0].state == \"failed\" and .[0].body != true then \"failed_outside_body\"
+                             else .[0].state end)})
+              | from_entries)}" --arg r1 "$SNAP/$_d/$_f" --arg r2 "$_sr/$_d/$_f" "$_k" 2>/dev/null)" || _v=null
+        [ -n "$_v" ] || _v=null
+      fi
+    fi
+    jq --arg f "$_d/$_f" --argjson v "$_v" '.[$f] = $v' "$TMP/dt-alone.json" > "$TMP/al.n" && mv "$TMP/al.n" "$TMP/dt-alone.json"
+  done < "$TMP/broots"
+}
+
+# tsc_files: the committed dashboard test files in a passing tsc's file list
+# ($LOGS/tsc.log, --listFiles: one absolute path a line), matched exactly
+# under the snapshot (as given, or resolved). A root TypeScript never
+# checked (an unimported file it excludes, which Vitest still collects)
+# earns neither red nor wiring.
+tsc_files() {
+  _sr="$(cd "$SNAP" && pwd -P)" || return 0
+  tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
+    if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
+  done > "$TMP/dt-committed"
+  jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed" > "$TMP/dt-committed.json" 2>/dev/null || echo '[]' > "$TMP/dt-committed.json"
+  jq -Rn --arg p1 "$SNAP/" --arg p2 "$_sr/" --slurpfile c "$TMP/dt-committed.json" '
+    [ inputs | (if startswith($p2) then ltrimstr($p2) elif startswith($p1) then ltrimstr($p1) else null end)
+      | . as $x | select($x != null and ($c[0] | index([$x])) != null) ] | unique' < "$LOGS/tsc.log" > "$TMP/dt-typed.json" 2>/dev/null ||
+    echo '[]' > "$TMP/dt-typed.json"
+}
+
+# vitest_files <dashboard-dir>: reads the Vitest JSON report this run wrote
+# into $TMP/dt-files.json. The report must resolve to exactly
+# <snapshot>/dashboard/.arb-vitest.json (no link anywhere on the path; the
+# run starts with none). A result counts only when its name is the snapshot
+# path of a committed dashboard test file (arb_is_dash_test_file), matched
+# exactly. Each such file is fail (a failed assertion), error (failed
+# without one), pass (every case passed, at least one; a skipped or todo
+# case is not a pass), or other. A file reported more than once (several
+# projects) takes the worst: fail, then error, then other, then pass.
+# DT_REPORT is present, missing or invalid; with no usable report the files
+# are {}.
+vitest_files() {
+  _r="$1/.arb-vitest.json"
+  printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"
+  _sr="$(cd "$SNAP" && pwd -P)" || { DT_REPORT=missing; return 0; }
+  if [ -L "$_r" ] || [ ! -f "$_r" ] ||
+     [ "$(cd "$1" 2>/dev/null && pwd -P)" != "$_sr/dashboard" ]; then
+    DT_REPORT=missing; return 0
+  fi
+  _r="$_sr/dashboard/.arb-vitest.json"
+  cp "$_r" "$LOGS/vitest.json" 2>/dev/null || true
+  tg ls-tree -r --name-only "$H" -- dashboard/ 2>/dev/null | while IFS= read -r _f; do
+    if arb_is_dash_test_file "$_f"; then printf '%s\n' "$_f"; fi
+  done > "$TMP/dt-committed"
+  jq -Rn '[inputs | select(. != "")]' < "$TMP/dt-committed" > "$TMP/dt-committed.json" 2>/dev/null || echo '[]' > "$TMP/dt-committed.json"
+  if jq --slurpfile c "$TMP/dt-committed.json" \
+        --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+      def rank: {"fail": 3, "error": 2, "other": 1, "pass": 0}[.];
+      [ .testResults[] | . as $r
+        | select(($r.name | type) == "string")
+        | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
+           elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
+           else null end) as $f
+        | select($f != null and ($c[0] | index([$f])) != null)
+        | ([$r.assertionResults[]?] ) as $a
+        | {key: $f, value: (
+            if ([$a[] | select(.status == "failed")] | length) > 0 then "fail"
+            elif $r.status == "failed" then "error"
+            elif $r.status == "passed" and ($a | length) > 0 and ($a | all(.status == "passed")) then "pass"
+            else "other" end)} ]
+      | group_by(.key) | map({key: .[0].key, value: (map(.value) | max_by(rank))})
+      | from_entries' "$_r" > "$TMP/dt-files.new" 2>/dev/null; then
+    mv "$TMP/dt-files.new" "$TMP/dt-files.json"; DT_REPORT=present
+    # Per case: {file: {key: status}}, the key the case's suite titles and
+    # title as a JSON array (Vitest's fullName joins them with spaces, so two
+    # cases can share one); a key seen more than once in a file (or in two
+    # reports of it) is "duplicate", so it cannot stand for the case red
+    # recorded.
+    jq --slurpfile c "$TMP/dt-committed.json" \
+       --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+      [ .testResults[] | . as $r
+        | select(($r.name | type) == "string")
+        | (if ($r.name | startswith($p2)) then ($r.name | ltrimstr($p2))
+           elif ($r.name | startswith($p1)) then ($r.name | ltrimstr($p1))
+           else null end) as $f
+        | select($f != null and ($c[0] | index([$f])) != null)
+        | $r.assertionResults[]? | select((.title | type) == "string")
+        | {f: $f, n: (((.ancestorTitles // []) | map(tostring)) + [.title] | tojson), s: (.status | tostring)} ]
+      | group_by(.f)
+      | map({key: .[0].f, value: (group_by(.n)
+          | map({key: .[0].n, value: (if length > 1 then "duplicate" else .[0].s end)}) | from_entries)})
+      | from_entries' "$_r" > "$TMP/dt-cases.new" 2>/dev/null &&
+      mv "$TMP/dt-cases.new" "$TMP/dt-cases.json"
+    # The trusted reporter's record joins every case (vt-reporter.mjs,
+    # decision 0033). A case stands as reported only with exactly one record
+    # of the same file and titles, and the same state: anything else (a
+    # focused test Vitest failed without running it, a duplicate, a
+    # disagreement) is "unverified". A case whose effective fails option is
+    # set is "expected_fail" (Vitest inverts its result). A failed case whose
+    # errors have no frame inside its own test callback (a fixture or hook
+    # failure, or a callback the reporter could not find) is
+    # "failed_outside_body". A file's verdict is then derived from its
+    # reconciled cases, never from the report's file status alone. Without a
+    # valid record nothing is read.
+    _k="$_sr/dashboard/.arb-vt-tasks.json"
+    if [ ! -L "$_k" ] && [ -f "$_k" ] && vt_tasks_ok "$_k" && jq --slurpfile k "$_k" --arg p1 "$SNAP/" --arg p2 "$_sr/" '
+         ([$k[0].cases[]
+             | (if (.file | startswith($p2)) then (.file | ltrimstr($p2))
+                elif (.file | startswith($p1)) then (.file | ltrimstr($p1)) else null end) as $f
+             | select($f != null) | {k: ($f + "\u0000" + (.titles | tojson)), fails, state, body, attempts}]
+            | group_by(.k) | map({key: .[0].k, value: .}) | from_entries) as $ix
+         | with_entries(.key as $f | .value |= with_entries(.key as $n | ($ix[$f + "\u0000" + $n] // []) as $m
+             | .value |= (if . == "duplicate" then .
+                          elif ($m | length) != 1 then "unverified"
+                          elif $m[0].fails then "expected_fail"
+                          elif $m[0].state != . or $m[0].attempts != 1 then "unverified"
+                          elif . == "failed" and $m[0].body != true then "failed_outside_body"
+                          else . end)))' \
+         "$TMP/dt-cases.json" > "$TMP/dt-cases.new" 2>/dev/null &&
+       jq --slurpfile c "$TMP/dt-cases.new" '
+         with_entries(.key as $f | ([($c[0][$f] // {})[]]) as $v
+           | .value |= (if any($v[]; . == "failed") then "fail"
+                        elif . == "error" then "error"
+                        elif ($v | length) > 0 and all($v[]; . == "passed") then "pass"
+                        else "other" end))' "$TMP/dt-files.json" > "$TMP/dt-files.new" 2>/dev/null; then
+      mv "$TMP/dt-cases.new" "$TMP/dt-cases.json"; mv "$TMP/dt-files.new" "$TMP/dt-files.json"
+      dt_inputs "$_k"
+    else
+      printf '{}\n' > "$TMP/dt-files.json"; printf '{}\n' > "$TMP/dt-cases.json"; DT_REPORT=invalid
+    fi
+  else
+    DT_REPORT=invalid
+  fi
+}
+
 DASH_SEL=false; DIST_SEL=false
 selected dashboard && DASH_SEL=true
 selected embedded-dist && DIST_SEL=true
@@ -838,20 +1238,36 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
           fresh "$H" "$SNAP"
           deps_link "$D" || { derr="cannot link the dependencies"; break; }
           set +e
+          vt_trusted "$D"
           case "$chk" in
-            tsc) run_in "$SNAP" "$D" npx tsc --noEmit > "$LOGS/tsc.log" 2>&1 ;;
-            vitest) run_in "$SNAP" "$D" npx vitest run > "$LOGS/vitest.log" 2>&1 ;;
+            # --noCheck false: a listed file is a checked file, whatever the
+            # repository's tsconfig sets (noCheck lists files it never checks).
+            tsc) run_in "$SNAP" "$D" npx tsc --noEmit --noCheck false --listFiles > "$LOGS/tsc.log" 2>&1 ;;
+            vitest) run_in "$SNAP" "$D" npx vitest run --config ./.arb-vt-config.mjs --reporter=default --reporter=json \
+                      --reporter=./.arb-vt-reporter.mjs --includeTaskLocation --retry=0 --outputFile.json=.arb-vitest.json > "$LOGS/vitest.log" 2>&1 ;;
           esac
           rc=$?
           set -e
+          if [ "$rc" -eq 0 ]; then _o=pass; else _o=fail; fi
+          # Vitest exits 1 when tests failed and its reporters finished; any
+          # other failure (a crash, a signal) is an error, not a test result.
+          if [ "$chk" = vitest ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then _o=error; fi
+          # Only a run that ended as Vitest ends (0 or 1) has its report read;
+          # after any other exit the file and case maps stay empty.
+          case "$chk" in tsc) DT_TSC="$_o"; [ "$_o" != pass ] || tsc_files ;; vitest) DT_VITEST="$_o"; [ "$_o" = error ] || vitest_files "$D" ;; esac
           if [ "$rc" -ne 0 ]; then
             case "$chk" in
-              tsc) derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.log")" ;;
+              tsc) grep -v '^/' "$LOGS/tsc.log" > "$LOGS/tsc.errors" || true
+                   derr="npx tsc --noEmit: $(why "$rc" "$LOGS/tsc.errors")" ;;
               vitest) derr="npx vitest run: $(why "$rc" "$LOGS/vitest.log")" ;;
             esac
             break
           fi
         done
+        dt_probe
+        dt_base
+        dt_alone
+        dt_scan
         if [ -n "$derr" ]; then set_gate dashboard fail "$derr"
         else set_gate dashboard pass "npm ci --ignore-scripts once; tsc --noEmit and vitest run, each on a fresh snapshot"; fi
       fi
@@ -932,10 +1348,21 @@ if want scripts; then
       while IFS= read -r t; do
         fresh "$H" "$SNAP"
         printf '%s\n' "$t" > "$TMP/one"
+        # A suite that runs the dashboard's own tools (it names
+        # dashboard/node_modules) gets the dependencies npm ci installs from
+        # HEAD's lock, linked read-only into its fresh snapshot, as the
+        # dashboard gate does.
+        RO_MOUNT=""
+        if grep -q 'dashboard/node_modules' "$SNAP/$t" 2>/dev/null; then
+          if ! deps_prepare; then fails="$fails bats $t: $DEPS_ERR;"; continue; fi
+          deps_link "$SNAP/dashboard" || { fails="$fails bats $t: cannot link the dashboard dependencies;"; continue; }
+          RO_MOUNT="$TMP/deps"
+        fi
         set +e
         run_files "$TMP/one" bats >> "$LOGS/bats.log" 2>&1
         rc=$?
         set -e
+        RO_MOUNT=""
         [ "$rc" -eq 0 ] || fails="$fails bats $t: $(why "$rc" "$LOGS/bats.log");"
       done < "$TMP/bats"
       while IFS= read -r t; do
@@ -1098,6 +1525,7 @@ uses_entry() {
     }'
 }
 
+
 if want wiring; then
   if [ -z "$SLICE_KEY" ]; then
     skip_gate wiring not_a_slice "no --slice-key (not a slice run)"
@@ -1118,14 +1546,36 @@ if want wiring; then
     elif ! printf '%s\n' "$EP" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' ||
          { [ -n "$EQ" ] && ! printf '%s\n' "$EQ" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
       werr="the entry_point is not Name or pkg.Name: $ENTRY"
-    elif [ "$HEAD_OK" != true ]; then
-      werr="no Go test results: $HEAD_ERR"
-    elif [ -z "$MOD" ]; then
-      werr="no module path in go.mod"
     else
       while IFS="$(printf '\t')" read -r d n; do
         d="${d#./}"; d="${d%/}"
         if [ -z "$d" ] || [ -z "$n" ]; then werr="$werr root test without its package: $n;"; continue; fi
+        if arb_is_vitest_root "$d" "$n"; then
+          st="$(jq -r --arg f "$d/$n" '.[$f] // "absent"' "$TMP/dt-files.json")"
+          if [ "$st" != pass ]; then werr="$werr $d:$n $st in the dashboard tests;"; continue; fi
+          if ! jq -e --arg f "$d/$n" 'index([$f]) != null' "$TMP/dt-typed.json" >/dev/null; then
+            werr="$werr $d:$n was not type-checked by tsc;"; continue
+          fi
+          if tg cat-file -e "$H:$(arb_vitest_root_sibling "$d/$n")" 2>/dev/null; then
+            werr="$werr $d:$n has a same-stem .ts/.tsx sibling (TypeScript checks only one);"; continue
+          fi
+          # Setup hooks, globs and file reads are fine in a passing root; what
+          # hides a result, or names the gates' own recorder, is not.
+          _fl="$(jq -r --arg f "$d/$n" 'if type == "object" then ((.[$f] // [])
+                   | map(select(IN("suppresses", "expected_fail", "file_snapshot", "unreadable", "reserved"))) | join(","))
+                 else "@unscanned" end' "$TMP/dt-flags.json")"
+          if [ "$_fl" = "@unscanned" ]; then werr="$werr $d:$n could not be scanned (vt-scan);"; continue; fi
+          if [ -n "$_fl" ]; then
+            werr="$werr $d:$n is flagged ($_fl): a root may not suppress type checking, expect a failure, match a file snapshot or name the gates' recorder;"; continue
+          fi
+          ur="$(jq -r --arg f "$d/$n" '.[$f] // "not_checked"' "$TMP/dt-uses.json")"
+          if [ "$ur" != uses ]; then
+            werr="$werr $d:$n did not run the entry point $ENTRY during a passing case ($ur; the plan's entry_module declaration, probed in a run of the root alone);"
+          fi
+          continue
+        fi
+        if [ "$HEAD_OK" != true ]; then werr="$werr $d:$n: no Go test results: $HEAD_ERR;"; continue; fi
+        if [ -z "$MOD" ]; then werr="$werr $d:$n: no module path in go.mod;"; continue; fi
         if ! printf '%s\n' "$n" | grep -qE '^Test[A-Za-z0-9_]*$'; then werr="$werr $d:$n is not a Go test name;"; continue; fi
         if [ "$d" = . ]; then pkg="$MOD"; else pkg="$MOD/$d"; fi
         st="$(jq -r --arg p "$pkg" --arg n "$n" '(.tests[$p] // {})[$n] // "absent"' "$TMP/go-test.res")"
@@ -1205,7 +1655,8 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
   --argjson judge "$JUDGE" --arg blp "$BL_PATH" --argjson blr "$BL_RECORDED" --argjson bln "$NEED_BASE" \
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
-  --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" '
+  --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" \
+  --arg dtt "$DT_TSC" --arg dtv "$DT_VITEST" --arg dtr "$DT_REPORT" --slurpfile DTF "$TMP/dt-files.json" --slurpfile DTC "$TMP/dt-cases.json" --slurpfile DTY "$TMP/dt-typed.json" --slurpfile DTS "$TMP/dt-flags.json" --slurpfile DTA "$TMP/dt-alone.json" --slurpfile DTB "$TMP/dt-base.json" '
   ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
@@ -1217,6 +1668,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
+      dashboard_tests: {tsc: $dtt, vitest: $dtv, report: $dtr, files: $DTF[0], cases: $DTC[0], typed: $DTY[0], flags: $DTS[0], inputs: (if ($DTA[0] | type) == "object" and all($DTA[0][]; type == "object") then [$DTA[0][].inputs[]] | unique else null end), alone: $DTA[0], base: $DTB[0]},
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

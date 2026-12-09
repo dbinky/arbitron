@@ -204,9 +204,11 @@ test-deploy:
 
 # Lint + test the private ARB script library (scripts/arb/lib, installed into
 # the owner's private @lib/arb/ by scripts/arb/install-lib.sh) and its
-# installer, then run the stubbed bats suite under tests/arb (no Go, Node,
-# Docker, gh or server needed). Requires `shellcheck` and `bats` on PATH.
-test-arb:
+# installer, then run the stubbed bats suite under tests/arb (no Go, Docker,
+# gh or server needed). The Vitest gate suites run the dashboard's own
+# TypeScript and pinned Vitest, so the dashboard dependencies come first.
+# Requires `shellcheck`, `bats` and Node on PATH.
+test-arb: $(DASHBOARD_DEPS)
 	shellcheck $(wildcard scripts/arb/*.sh scripts/arb/lib/*.sh)
 	bats tests/arb
 
