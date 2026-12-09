@@ -77,6 +77,14 @@
   Approval requires `adapter/arbcli/runner.go:RunContext.Connect` to preserve the selected CA filename when `adapter/restclient/client.go:transportFor` rejects PEM, with a permanent `runner_test.go:TestRunBadCACertIsUsage` assertion for exit 2, filename and zero requests.
   Failure checks 1–5 also need measured selection refusal, health/API boundaries independent of build version, unreachable/TLS exit 6 and redirect refusal/status mapping. No owner decision or external dependency is needed; G-25 is a local diagnostic fix. These conditions are now measured below; the escalation is resolved.
 
+- **Area 7 / single:7/review2 — APPROVED by independent approver (9800ad0b).**
+  Re-ran arbcli, restclient, buildinfo, apidto, cmd/arb, http + cmd/arbitron health/version tests: all green; `go build ./...` clean.
+  1 `server.go:SelectServer` — mutating invalid-URL to fall back to default turns `TestSelectServerRejectsBadURLsWithoutEcho` red.
+  2 `handshake.go:hasJSONKey` — mutating the null check turns missing/null apiVersion cases red; build-independence in `TestHandshakeAcceptsSupportedAPIVersionRegardlessOfBuild`.
+  3 `restclient.TestDoUnreachableNamesTriedURL`, `TestVersionUnreachableExits6AndNamesURL`, `runner_test.go:TestRunTLSWithExtraCA` (exit 6, zero API requests without CA).
+  4 `runner.go:RunContext.Connect` — removing the CA-path wrap turns `TestRunBadCACertIsUsage` red (G-25).
+  5 `client.go:noRedirect` — `TestDoDoesNotFollowRedirectsOrForwardTheToken`; 307 maps to exit 1 `HTTP_307` (`TestHandshakeHealthFailures`, `TestVersionOutcomes`).
+
 - **Area 7 / single:7/review1 — APPROVED by independent approver (eeebdac5).**
   C1: `cmd/arbitron/main.go:domainStack.httpDeps` feeds `buildinfo.Version` into `adapter/http/server.go:NewRouterFromDeps` /health; `cmd/arb/main.go:processEnv` feeds CLI metadata. `cmd/arbitron/health_version_wiring_test.go:TestHealthVersionWiring_RealRouterReportsBuildinfoVersion` fails under an overlay emptying the production Version input; the unmodified real-router/binary version tests pass.
   C2: `adapter/arbcli/runner.go:RunContext.Connect` constructs `restclient.New` from `SelectServer`, CA bytes and ARB_TOKEN without sending; `RunContext.Call` handshakes before Do. `adapter/arbcli/composite_session.go:compositeSession` runs before stream opens in both watches and interactive send; `runner_test.go:TestRunCompositeHandshakesOnceAndValidatesFirst` pins ordering/cache.
