@@ -1,6 +1,6 @@
 # ARB-fix for the dashboard: a Vitest reproduction changes one variable
 
-Status: draft, revised after Astra round 1 (2026-12-09). Parent design: [ARB workflows](2026-11-30-arb-workflows-design.md) §§4, 9. Decisions: [0032](../decisions/0032-arb-fix-reproduces-dashboard-bugs.md), [0034](../decisions/0034-evidence-gates-assume-a-fallible-doer.md), [0035](../decisions/0035-vitest-reproduction-changes-one-variable.md), [0036](../decisions/0036-shipped-means-in-the-production-build.md), [0037](../decisions/0037-fix-wiring-reverts-the-entry-module.md), [0038](../decisions/0038-vitest-check-rebuilt-from-main.md). Decision request: [DR-012](../decision-requests/DR-012.html).
+Status: draft, trimmed after Astra round 2 (2026-12-09): identity and same-reason checks move to the judge.
 
 ## Why
 
@@ -49,7 +49,9 @@ Every changed path under `dashboard/` is one of three kinds.
 - **Build inputs** decide how the production build is made and which
   dependencies it uses: `package.json`, `package-lock.json`, every
   `vite.config.*` and the local files it imports, every `tsconfig*.json`,
-  and every `.env*` file. They may change on neither side. A fix that needs
+  every `.env*` file, and every local script the production build command
+  runs (for example `scripts/build-font-coverage.mjs`) with the files those
+  scripts read. They may change on neither side. A fix that needs
   one changed stops as a gap. This narrows 0035, which let red change
   config, so it goes to the owner as a decision request (see "Open
   points"). Until then the check applies the narrower rule, which fails
@@ -59,7 +61,8 @@ Every changed path under `dashboard/` is one of three kinds.
   (by its original file name), or any file under `dashboard/public/`, which
   Vite copies without an import. A module id with a query suffix
   (`schema.json?raw`) counts as its backing file. The list is the union of
-  the base build and the head build, so a new shipped module counts.
+  the base, red and head builds, so a new shipped module counts, and so
+  does a file only red's build reads (a sample a glob picks up).
 - **Test side** is everything else under `dashboard/`. Some files are test
   side by name, whatever the graph says: the plan's root files, test and
   spec files, the setup files the Vitest config names, and anything under
@@ -76,8 +79,8 @@ The module list comes from a plugin the gates add to the production build.
 In `generateBundle` it reads each chunk's `moduleIds`,
 `this.getModuleIds()` and each emitted asset's original file names. It
 keeps the ids that resolve to existing repository files and writes them
-repository-relative. Building `base` and `head` costs two production
-builds per check. Missing or unreadable build evidence refuses the check.
+repository-relative. Building `base`, `red` and `head` costs three
+production builds per check. Missing or unreadable build evidence refuses the check.
 
 **When the list is final.** The head build exists only once the fix is
 committed. So the red check is provisional: at red it classifies
@@ -133,24 +136,25 @@ or an `it.fails` inversion does not count.
 3. At `head`, `tsc` passes and includes every root file, as at red.
 4. Each root file runs alone three times. Each run exits 0, and every case
    passes on its first attempt.
-5. At head, the root collects the same case titles as at red, with the same
-   count of each. The root file did not change, so only shipped data could
-   change its parameterized rows. A row that failed at red must not vanish
-   at head because the fix dropped it from the list a table is built from.
+
+Whether a row that failed at red still runs at head, or was replaced by a
+different input under the same title, is left to the judge (see
+"Residuals"). A script rule for it either accepts substitutions or refuses
+legitimate fixes that grow a table.
 
 ### Wiring for ARB-fix (0037)
 
 1. `entry_module` must exist at `red`, and its content must differ between
-   `red` and `head` by more than whitespace. If it does not exist at red,
+   `red` and `head` (any byte; the behavioural evidence decides whether the
+   change matters). If it does not exist at red,
    the check refuses the slice with a message that ARB-fix reproduces bugs
    in existing code.
 2. A third tree is `head` with only `entry_module` restored to its `red`
    version. `tsc` must pass there. A mixed tree that does not type-check
    is inconclusive, and the check refuses.
 3. Each root file runs alone there three times. In every run, at least one
-   case fails, and every failing case is in `F_red`: the same title,
-   failing at the same line of the root file. Every case outside `F_red`
-   passes. A failure anywhere else means the revert broke something
+   case fails, and every failing case is in `F_red` by title. Every case
+   outside `F_red` passes. A failure anywhere else means the revert broke something
    unrelated, which is inconclusive, and the check refuses.
 
 This shows that the planned module's change is necessary for the same
@@ -279,13 +283,19 @@ These are what the scripts do not prove. The judge's prompt names each one:
 - flakes rarer than three in three, and timing-dependent tests, with every
   run's outcome recorded;
 - a red failure that predates the bug but that the fix also cures.
+- case identity across trees: that a row which failed at red still runs at
+  head and was not swapped for another input under the same title (the
+  scripts record each tree's collected titles and counts for this);
+- on the revert tree, that each failure in `F_red` fails for the same
+  reason as at red, not merely at the same title (the scripts record each
+  failure's line and message for this).
 
 ## Open points for review
 
 1. **Build inputs.** 0035 lets red change config, which is test side. A red
    commit that changes how the production build is made or which
    dependencies it uses (a lockfile, a `vite.config` or a local file it
-   imports, a `tsconfig`, an `.env` file) can change what fails at red and
+   imports, a `tsconfig`, an `.env` file, a local build script) can change what fails at red and
    pull test-side files into the head build. The note freezes build inputs
    on both sides and treats a needed change as a gap. This narrows 0035, so
    it goes to the owner as a decision request. Until it is answered, the
@@ -297,7 +307,7 @@ These are what the scripts do not prove. The judge's prompt names each one:
    so a change beside the fix could move the expectation. A fix that needs
    an interface change therefore stops as a gap, for the owner to decide
    case by case.
-3. **Cost.** Each check makes two production builds (base and head) and
+3. **Cost.** Each check makes three production builds (base, red and head) and
    nine alone runs (three red, three kept, three revert). In the replay each
    run took seconds. They run under the gates' test semaphore like every
    other gate run.
