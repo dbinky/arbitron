@@ -316,7 +316,7 @@ not in the table stops for the owner.
 | stop or backup | unit inactive; installed binary has the old digest; own flag present; the effective hold configuration (config and unit environment) names that flag | start it held, verify as in step 9, then step 10 |
 | stop or backup, first promotion before the config line | unit inactive, no config line | stop for the owner (starting would run unheld) |
 | swap (install recorded, start not verified) | unit inactive, or active with the old or new recorded digest; installed binary has the old or new recorded digest; own flag present with this promotion's id; the effective hold configuration names that flag | stop the unit if active, then decide as in step 9 from the migration sets |
-| post-swap passed (cutoff recorded) | unit active, new digest; own flag present with this promotion's id; the hold report says `configured: true` and `held: true` for that flag | step 10 |
+| post-swap passed (cutoff recorded) | unit active, new digest; own flag present with this promotion's id; the effective hold configuration (config and unit environment) names that flag's path; the hold report says `configured: true` and `held: true` | step 10 |
 | resume in progress | — | per instance, below |
 | `needs_owner`, failed rollback | — | stop for the owner |
 
@@ -356,8 +356,11 @@ owner's own actions on their runs are not recorded there. DR-014 question 2
 removes the ambiguity by fencing pause and resume to the promotion's token
 while held.
 
-It then runs steps 2 to 5 against dev, with Docker as the service manager.
-After the backup it starts the container held, and checks, in order:
+It then runs steps 2 to 5 against dev, with Docker as the service manager,
+observing only: if a sweep finds a non-terminal instance (one that started
+between the precheck and the hold), the rehearsal reports its id and aborts
+before stopping the container, sending no pause or resume, also during
+cleanup. After the backup it starts the container held, and checks, in order:
 
 1. `held: true` and `configured: true`;
 2. a valid fenced write is refused with `MAINTENANCE_HOLD` (HOLD-S3); any
@@ -411,7 +414,9 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
     resume: the requests it sends are asserted, with no repeated resume;
   - an instance admitted after the final unheld sweep: reported by id;
   - a rehearsal that finds a foreign dev marker, refused;
-  - a rehearsal that finds a non-terminal dev instance, refused;
+  - a rehearsal that finds a non-terminal dev instance, refused; one that
+    starts between the precheck and the hold: the rehearsal aborts before
+    the stop, with zero pause and resume requests, cleanup included;
   - a stand-in that takes dev's port while the container is stopped:
     zero writes to it;
   - a rehearsal failure after the container stop, then `pull` with a newer
@@ -421,8 +426,9 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
   - a canary whose `BASE_URL` points at a stand-in with a valid activation:
     zero writes, no qualifying report;
   - `recover` after a swap with the config changed and the old flag still
-    present: zero service calls; after the cutoff with a foreign hold
-    flag: zero resume calls;
+    present: zero service calls; after the cutoff with the journal's
+    own flag still in place but the server held by a different flag path:
+    zero resume calls;
   - an old binary that restarts unheld after a rollback: `needs_owner`;
   - `recover` given a plausible prod journal: zero service, flag and
     instance changes;
