@@ -8,7 +8,6 @@
   Independent temporary Go-overlay probe `TestIndependentPaired3FailedWriteSibling` uses the real router, `arbWatchFailManifest` and a SQLite trigger rejecting updates to failed: plain and subtree watches both emit `instance.failed`, exit 7 and leave the canonical state running (probe passes, 2.613 s).
   To close: gate those failure publications on successful persistence and retain a real-router failed-write regression in both modes. Recorded separately under paired-review rule 5; this does not reopen the verified completion-write fix or block its approval.
 
-- [ ] **G-39 (paired:2, low, Area 5 ↔ Area 6): no permanent real-router test reads a moved workflow at its old and new scopes.** Retain a fixture driving REST canonical GET/file reads with `workflowScope` at old/new locations after rename/transfer/publish, plus effective reads through `WorkflowReadService.Read`. Independent approval's temporary `TestIndependentPaired2SuccessfulRoutes` Go overlay passed these REST and MCP checks, including matching arrangement revisions and vacated private 404s; publish intentionally retains its private source (`domain/workflow/service_revision_copy.go:publishRevision`). This is now a permanent-coverage follow-up, not missing observed TRACE evidence.
 - [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
@@ -692,6 +691,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-39 (paired:2)** — closed: permanent real-router fixture `cmd/arbitron/paired_admin_scope_moves_test.go:TestPairedAdminScope_MovedWorkflowReadsAtOldAndNewScopes/{rename,transfer,publish_keeps_its_private_source}` reads REST canonical GET (arrangement revision = manifest revision), file list and file content with `workflowScope` at old/new scopes (vacated 404s; publish retains its private source) plus effective `WorkflowReadService.Read`; it goes red when `workflowScope=private` is ignored.
 
 - [x] **G-38 (paired:2)** — closed: `domain/workflow/service.go:Service.ListFiles` now settles each candidate scope with `Service.settledExists` (via `resolve.go:listFilesVisibleSettled`); red→green real-root regression `cmd/arbitron/paired_admin_scope_leak_test.go:TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles`, plus `adapter/mcp:TestWorkflowListFiles/a_directory_that_is_not_a_workflow_is_not_listed`.
 
