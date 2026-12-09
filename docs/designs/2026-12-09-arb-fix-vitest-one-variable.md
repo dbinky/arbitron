@@ -74,11 +74,13 @@ Every changed path under `dashboard/` is one of three kinds.
     retargets a symlink is refused, on either side. Vite resolves links to
     their real paths, so a link can change what runs while appearing in no
     module list and leaving production bytes equal.
-  - **HTML references.** Every local path that `dashboard/index.html`
+  - **HTML references.** Every local path that a production HTML entry
     references (`src`, `href`, and the like) at base, red or head counts as
-    shipped, whether Vite emits it or inlines it. So a fixture first
-    referenced from the HTML at head is refused, like any head import of a
-    named fixture.
+    shipped, whether Vite emits it or inlines it. The entries are the ones
+    the Vite config lists as build inputs (today `index.html` and
+    `render.html`), read from each of the three builds. So a fixture first
+    referenced from either page at head is refused, like any head import of
+    a named fixture.
 
 Outside `dashboard/`, a path is allowed only if it is the generated
 `adapter/dashboard/dist`, which the embedded-dist gate checks against the
@@ -319,6 +321,12 @@ These are what the scripts do not prove. The judge's prompt names each one:
    on both sides and treats a needed change as a gap. This narrows 0035, so
    it goes to the owner as a decision request. Until it is answered, the
    check applies the narrower rule, which fails closed.
+   The request states the concrete cost: the build script reads
+   `src/graph/arranged/fonts.ts` to verify its twelve stylesheet imports,
+   and that file also holds the runtime font loader. Freezing whole files
+   refuses a correct fix to font loading even when the twelve imports stay
+   the same. The owner chooses between accepting that gap and allowing
+   edits to such a file when what the build script verifies is unchanged.
 2. **Type-only files stay test side**, as 0036 says. The spike found three
    (`src/api/types.ts`, `src/graph/types.ts`, `src/vite-env.d.ts`) that the
    build erases. Letting them change on either side was considered and
@@ -338,14 +346,21 @@ These are what the scripts do not prove. The judge's prompt names each one:
    Two existing pieces need changing before any dashboard slice can run:
    - **The plan format.** `slice-check.sh` accepts only a Go root
      (`dir:TestName`), and `plan-strict.pl` has no `entry_module` key. Both
-     learn a dashboard root (a `dashboard/...test.ts` path) and
-     `entry_module`, with bats cases.
+     learn a dashboard root (a `dashboard/...` path ending in `.test.ts`
+     or `.test.tsx`) and `entry_module`, with bats cases for both suffixes.
+   - **The reproduction and fix prompts.** `repro.md` allows only
+     `*_test.go` and `testdata/` changes and tells the doer to run
+     `go test`; `fix.md` likewise. Both learn the dashboard paths and the
+     Vitest command, live and in the export.
    - **ARB-fix's red gate.** It runs `build,go-tests` only. A dashboard plan
      must select the dashboard gate there, so red rule 4 has a result to
      credit. That is a live edit to `ARB-fix`, mirrored in the export.
 
-   One dashboard plan is then taken through slice-check approval, red gate
-   selection and `repro-check` end to end before step 7.
+   One dashboard plan, rooted in `src/routes/QueueView.groups.test.tsx`
+   (the load-more case named for the rollout), is then taken through
+   slice-check approval, a real reproduction doer run on the updated
+   prompt (not a prepared red commit), red gate selection and
+   `repro-check` end to end before step 7.
 3. Add the shipped-module plugin, the classifier and the red build
    comparison, with tests built from the spike's 42/5 disagreements, from
    `public/` assets, and from three real-commit cases: a retargeted
@@ -354,7 +369,7 @@ These are what the scripts do not prove. The judge's prompt names each one:
    bytes stay identical (for example a glob read only for its keys), so red
    is recorded as passing first; head then narrows the glob, and kept must
    refuse, naming the earlier red edit. Also a fixture first referenced
-   from `index.html` at head, refused, and a symlink retarget whose
+   from `render.html` at head (a small SVG Vite inlines), refused, and a symlink retarget whose
    production bytes are unchanged, refused. Plus a two-file suite where
    the full gate credits the failing root and an isolated run that collects
    both files is refused.
