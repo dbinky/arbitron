@@ -16,15 +16,15 @@ func TestConversationHandler_InterruptTurn_BeforeAndAfterAttach(t *testing.T) {
 	id := uuid.New()
 	h.InterruptTurn(id) // no turn in flight: no-op
 
-	h.turnInProgress.Store(id, &turnSlot{})
+	h.turnInProgress = map[uuid.UUID]*turnSlot{id: {}}
 	h.InterruptTurn(id)
 	early, cancelEarly := context.WithCancel(context.Background())
 	defer cancelEarly()
 	h.attachTurn(id, cancelEarly)
 	assert.ErrorIs(t, early.Err(), context.Canceled, "interrupt before attach was lost")
-	h.turnInProgress.Delete(id)
+	delete(h.turnInProgress, id)
 
-	h.turnInProgress.Store(id, &turnSlot{})
+	h.turnInProgress = map[uuid.UUID]*turnSlot{id: {}}
 	late, cancelLate := context.WithCancel(context.Background())
 	defer cancelLate()
 	h.attachTurn(id, cancelLate)

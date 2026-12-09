@@ -3,9 +3,14 @@
 # state.json (docs/designs/2026-12-03-arb-epic.md, "State").
 #
 #   epic-dispatch.sh --critic-pack --init-key <key> --epic <slug> --check-key <key>
+#   epic-dispatch.sh --cycle --init-key <key> --epic <slug> --max-in-flight <3-6>
+#                    --merges <owner|auto>
 #   epic-dispatch.sh --approve --init-key <key> --epic <slug> \
 #                    --generation-key <key> --check-key <key> \
 #                    --verdict-key <key> --judge-family <f>
+#
+# --cycle (Stage 5): one dispatcher cycle; epic-cycle.sh, sourced, has its
+# contract. The rest of this header is about --approve and --critic-pack.
 #
 # --critic-pack (before Stage 3): the critic's input. The plans exactly as
 # the plan check read them: each plan's blob is read from the run's trusted
@@ -106,13 +111,16 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
 . "$HERE/trust.sh"
 
-MODE="" INIT_KEY="" EPIC="" GEN_KEY="" CHECK_KEY="" VERDICT_KEY="" FAMILY=""
-HAVE_IK="" HAVE_E="" HAVE_G="" HAVE_C="" HAVE_V="" HAVE_F=""
+MODE="" INIT_KEY="" EPIC="" GEN_KEY="" CHECK_KEY="" VERDICT_KEY="" FAMILY="" MAXF="" MERGES=""
+HAVE_IK="" HAVE_E="" HAVE_G="" HAVE_C="" HAVE_V="" HAVE_F="" HAVE_M="" HAVE_MG=""
 once() { [ -z "$1" ] || die "$2 given twice"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --approve) once "$MODE" "$1"; MODE=approve ;;
     --critic-pack) once "$MODE" "$1"; MODE=pack ;;
+    --cycle) once "$MODE" "$1"; MODE=cycle ;;
+    --merges) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_MG" "$1"; MERGES="$2"; HAVE_MG=1; shift ;;
+    --max-in-flight) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_M" "$1"; MAXF="$2"; HAVE_M=1; shift ;;
     --init-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_IK" "$1"; INIT_KEY="$2"; HAVE_IK=1; shift ;;
     --epic) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_E" "$1"; EPIC="$2"; HAVE_E=1; shift ;;
     --generation-key) [ $# -ge 2 ] || die "$1 needs a value"; once "$HAVE_G" "$1"; GEN_KEY="$2"; HAVE_G=1; shift ;;
@@ -123,9 +131,30 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$MODE" ] || die "a mode is required: --approve or --critic-pack"
+[ -n "$MODE" ] || die "a mode is required: --approve, --critic-pack or --cycle"
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 [ -n "$HAVE_E" ] || die "--epic not given"
+case "$INIT_KEY" in *[!A-Za-z0-9_.-]*) die "a key must be [A-Za-z0-9_.-]: $INIT_KEY" ;; esac
+case "$EPIC" in ''|*[!a-z0-9-]*) die "--epic must be [a-z0-9-]{1,30}" ;; esac
+[ "${#EPIC}" -le 30 ] || die "--epic must be [a-z0-9-]{1,30}"
+if [ "$MODE" = cycle ]; then
+  [ -z "$HAVE_G$HAVE_C$HAVE_V$HAVE_F" ] || die "--cycle takes only --init-key, --epic, --max-in-flight and --merges"
+  case "$MAXF" in 3|4|5|6) ;; *) die "--max-in-flight must be 3 to 6" ;; esac
+  # Required, never defaulted: who sends merges is always stated by the
+  # caller (decision 0009). owner: the dispatcher reports an eligible PR and
+  # never merges it; the owner's merge is adopted by reconciliation.
+  case "$MERGES" in owner|auto) ;; *) die "--merges must be owner or auto" ;; esac
+  IN="$(tr '\000' '\001')"
+  printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 ||
+    die "stdin is not exactly one JSON object"
+  arb_trusted_root || fail "$ARB_ERR"
+  arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
+  # shellcheck source=SCRIPTDIR/epic-cycle.sh
+  . "$HERE/epic-cycle.sh"
+  # shellcheck disable=SC2317 # reached only if the cycle returns without its own exit
+  exit 1
+fi
+[ -z "$HAVE_M$HAVE_MG" ] || die "--max-in-flight and --merges are only for --cycle"
 [ -n "$CHECK_KEY" ] || die "--check-key not given"
 case "$EPIC" in ''|*[!a-z0-9-]*) die "--epic must be [a-z0-9-]{1,30}" ;; esac
 [ "${#EPIC}" -le 30 ] || die "--epic must be [a-z0-9-]{1,30}"

@@ -54,6 +54,7 @@ const (
 	turnMsgNotWaiting = "No active interactive session"
 	turnMsgInProgress = "A turn is already in progress; wait for the current response before sending again."
 	turnMsgDefault    = "An error occurred processing your request"
+	turnMsgHeld       = "The server is held for maintenance; try again after it is released."
 )
 
 // Outcome writes survive request/shutdown cancellation but remain bounded.
@@ -70,6 +71,10 @@ func (e *turnUpstreamError) Unwrap() error { return e.err }
 
 // ClassifyTurnFailure returns stable codes and the existing websocket's safe
 // messages. Cancellation takes precedence even when a provider wraps it.
+// TurnCodeMaintenanceHold is the client code of a send refused while the server
+// is held for maintenance: temporary, so a client may retry after the release.
+const TurnCodeMaintenanceHold = "MAINTENANCE_HOLD"
+
 func ClassifyTurnFailure(err error) (code, message string) {
 	var upstream *turnUpstreamError
 	switch {
@@ -77,6 +82,8 @@ func ClassifyTurnFailure(err error) (code, message string) {
 		return "", ""
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return turnCodeInterrupted, turnMsgDefault
+	case errors.Is(err, ErrMaintenanceHold):
+		return TurnCodeMaintenanceHold, turnMsgHeld
 	case errors.Is(err, instance.ErrNotFound):
 		return turnCodeNotFound, turnMsgNotFound
 	case errors.Is(err, instance.ErrForbidden):
@@ -166,7 +173,7 @@ func (h *conversationHandler) AcceptMessage(ctx context.Context, instanceID uuid
 	}
 	turn, err := recordAcceptedTurn(ctx, store, instanceID, target)
 	if err != nil {
-		h.turnInProgress.Delete(instanceID)
+		h.endTurn(instanceID)
 		return instance.InteractiveTurn{}, err
 	}
 	detachedCtx, cancel := detachedTurnContext(runCtx, lifetime)
@@ -190,7 +197,7 @@ func (h *conversationHandler) SendMessageSync(ctx context.Context, instanceID uu
 	if err != nil {
 		return instance.InteractiveTurn{}, err
 	}
-	defer h.turnInProgress.Delete(instanceID)
+	defer h.endTurn(instanceID)
 	runCtx, cancel := context.WithCancel(runCtx)
 	defer cancel()
 	h.attachTurn(instanceID, cancel)
@@ -333,10 +340,19 @@ func (s *turnSlot) interrupt() {
 	}
 }
 
+// turnSlotFor returns the instance's registered turn slot, or nil. The slot's
+// own mutex orders attach and interrupt, so turnMu is held only for the lookup
+// and never while a cancel runs.
+func (h *conversationHandler) turnSlotFor(instanceID uuid.UUID) *turnSlot {
+	h.turnMu.Lock()
+	defer h.turnMu.Unlock()
+	return h.turnInProgress[instanceID]
+}
+
 // attachTurn binds the claimed turn's cancel to the guard claimTurn stored.
 func (h *conversationHandler) attachTurn(instanceID uuid.UUID, cancel context.CancelFunc) {
-	if v, ok := h.turnInProgress.Load(instanceID); ok {
-		v.(*turnSlot).attach(cancel)
+	if slot := h.turnSlotFor(instanceID); slot != nil {
+		slot.attach(cancel)
 	}
 }
 
@@ -345,8 +361,8 @@ func (h *conversationHandler) attachTurn(instanceID uuid.UUID, cancel context.Ca
 // (never a pause, G-37). claimTurn stores the slot before re-reading state, so a turn racing
 // that write either sees the new state or is interrupted here.
 func (h *conversationHandler) InterruptTurn(instanceID uuid.UUID) {
-	if v, ok := h.turnInProgress.Load(instanceID); ok {
-		v.(*turnSlot).interrupt()
+	if slot := h.turnSlotFor(instanceID); slot != nil {
+		slot.interrupt()
 	}
 }
 
@@ -361,7 +377,7 @@ func detachedTurnContext(request, lifetime context.Context) (context.Context, co
 func (h *conversationHandler) runAcceptedTurn(ctx context.Context, cancel context.CancelFunc, store instance.InteractiveTurnRepository, turn instance.InteractiveTurn, target turnTarget, content string) {
 	defer h.detached.Done()
 	defer cancel()
-	defer h.turnInProgress.Delete(turn.InstanceID)
+	defer h.endTurn(turn.InstanceID)
 	err := h.runTurn(ctx, turn.InstanceID, target, content, func(out turnOutcome) error {
 		_, err := completeTurn(ctx, store, turn, out)
 		return err

@@ -88,7 +88,7 @@ _stage_installed() {
   # Strip any server.port line so the key is genuinely absent.
   local cfg; cfg="$(layout_config)"
   grep -v 'port:' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
-  ! grep -q 'port:' "$cfg"
+  ! grep -q 'port:' "$cfg" || false
 
   export ARBITRON_VERSION=9.9.9
   install_fake curl '

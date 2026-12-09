@@ -68,7 +68,7 @@ teardown() {
   export MOCK_GETENT_RC=0   # getent passwd <user> -> present
   run ensure_service_account
   [ "$status" -eq 0 ]
-  ! grep -q "useradd" "$MOCK_LOG"
+  ! grep -q "useradd" "$MOCK_LOG" || false
   [[ "$output" == *"already exists"* ]]
 }
 

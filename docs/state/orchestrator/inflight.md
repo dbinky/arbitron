@@ -1,3 +1,6 @@
 # In-flight ARB runs
 
-None. Last cleared 2026-12-02: ARB-docfix cfae9704 and b8eb6d76 both ended `rounds_exhausted`; their work moved to a hand rework (see the journal).
+| Run | Workflow | Work | Since |
+|---|---|---|---|
+| 76422eec | ARB-slice | RR-automatic-restart (epic branch), rerun of df3c73f3 with a two-hour doer limit | 2026-12-09 |
+| 56b25af9 | ARB-slice | HOLD-S3-fence, rerun of 406432bd from the pushed branch, GLM doer (0054) | 2026-12-09 |

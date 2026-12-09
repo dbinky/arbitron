@@ -306,7 +306,7 @@ EOF2
   STUB_RUNNING=1 STUB_MOUNT="$BATS_TEST_TMPDIR/mounts" run "$SCRIPT" deploy "$SHA1"
   [ "$status" -eq 0 ]
   grep -q "up -d --force-recreate arbitron" "$DOCKER_LOG"
-  ! grep -q "restart arbitron" "$DOCKER_LOG"
+  ! grep -q "restart arbitron" "$DOCKER_LOG" || false
   [ -f "$ARB_DEV_ROOT/builds/active.json" ]
 }
 

@@ -5,6 +5,7 @@ package apiparity
 var restOnlyTable = []RESTOnly{
 	{Method: "GET", Path: "/health", Reason: "health and version handshake helper used by every client"},
 	{Method: "GET", Path: "/me", Reason: "caller identity projection for the dashboard"},
+	{Method: "GET", Path: "/system/hold", Reason: "admin maintenance-hold report (decision 0031: REST-only for now)"},
 	{Method: "GET", Path: "/ws", Reason: "system event websocket (replaces system_subscribe)"},
 	{Method: "GET", Path: "/dashboard/stats", Reason: "dashboard department statistics"},
 	{Method: "GET", Path: "/instances/{id}/graph-state", Reason: "dashboard graph state view"},
