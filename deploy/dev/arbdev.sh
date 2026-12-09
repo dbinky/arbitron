@@ -260,7 +260,7 @@ bound_here() {
 
 # ensure_hold_flag: dev's config names the server hold flag the promotion
 # rehearsal uses ($HOLD_FLAG): exactly one holdflagpath line, that line, in
-# the one block `queue:` section. init writes it into a new config; an
+# the one block `queue:` section, whose entries are all indented two spaces. init writes it into a new config; an
 # existing config is never edited here (a wrong edit would stop dev from
 # starting), so a config without it, or naming another flag, is refused with
 # the line to add. An env file may not override it.
@@ -274,7 +274,8 @@ ensure_hold_flag() {
   fi
   [ "$(grep -c 'holdflagpath' "$c" || true)" -eq 1 ] &&
     [ "$(grep -cE '^["'"'"']?queue["'"'"']?[[:space:]]*:' "$c" || true)" -eq 1 ] &&
-    [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -eq 1 ] ||
+    [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -eq 1 ] &&
+    ! awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q && !/^[[:space:]]*(#.*)?$/ && !/^  [^ ]/ {bad=1} END{exit !bad}' "$c" ||
     die "$c: queue.holdflagpath must be exactly $HOLD_FLAG, once, under one block queue: section; $fix"
 }
 
@@ -563,6 +564,9 @@ fetch_ci_build() {
 do_pull() {
   in_maintenance && return 0
   local main run d
+  # Before anything is fetched or replaced: a config the deploy would refuse
+  # must not cost the active build its record.
+  ensure_hold_flag
   main="$(main_head)"
   d="$ROOT/builds/$main"
   if ci_staged "$main" && is_active "$main" && bound_here; then

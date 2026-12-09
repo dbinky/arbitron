@@ -287,6 +287,17 @@ FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
   done
 }
 
+@test "deploy refuses a queue section whose other entries are not indented two spaces" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i 's/^  \(globalcap\|perusercap\)/    \1/' "$c"   # the printed line, added to a four-space block
+  : > "$DOCKER_LOG"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holdflagpath"* ]]
+  ! grep -q "up -d\\|restart" "$DOCKER_LOG"
+}
+
 @test "deploy accepts the flag path under a commented queue header" {
   "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"

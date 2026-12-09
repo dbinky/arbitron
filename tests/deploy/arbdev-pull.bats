@@ -1053,3 +1053,18 @@ refused_endpoint() {
   ARB_DEV_BASE_URL="http://127.0.0.1:9191" run "$SCRIPT" canary
   refused_endpoint "base URL"
 }
+
+@test "pull refuses a config without the hold flag before touching the active build" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  rm -f "$d/SHA256SUMS"                  # deployed by older tooling
+  sed -i '/holdflagpath/d' "$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  cp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  n="$(reports)"
+  run "$SCRIPT" pull
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holdflagpath"* ]]
+  cmp -s "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  [ "$(reports)" -eq "$n" ]
+  [ "$(downloads)" -eq 1 ]
+}
