@@ -4,8 +4,9 @@
 
 ## Open
 
-- [ ] **G-14 (Area 4, med, for Review 2 failure lens): priority validation is hand-copied per adapter; no cross-transport test pins it.**
-  Review 1 fixed `adapter/mcp/tools_instance.go:instanceTriggerHandler` (whitespace-only priority was 400 on MCP, normal on REST/engine) and routed MCP trigger/set_priority and `adapter/http/instance_handler.go:SetPriority` through `instance.ValidatePriority`. Still open: no cmd-level test drives the same bad/blank priority through REST, MCP and arb and compares status/code. Also unchecked: `adapter/http/workflow_handler.go:Trigger` L396 writes `err.Error()` for 500 while MCP sanitizes (`instanceInternalError`); confirm `WriteError` sanitizes.
+- [ ] **G-14 (Area 4, med, for Review 2 failure lens): retain cross-transport priority and cancelled-nil regression coverage.**
+  `adapter/mcp/tools_instance.go:instanceTriggerHandler` and both set-priority handlers now share `domain/instance/priority.go:ValidatePriority`; `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` already compares invalid-priority REST/MCP codes. Remaining coverage: one cmd-level bad/blank-priority matrix including arb's exit, and permanent MCP/REST cancelled-nil variables comparison (REST's `instance-variables-cancelled-nil.json` exists; this review's temporary overlay proved both return null).
+  Resolved uncertainty: `adapter/http/errors.go:WriteError` replaces every 5xx message with "internal server error", including `adapter/http/workflow_handler.go:Trigger`; no raw trigger cause reaches the response. These failure-lens coverage gaps do not block Review 1 wiring.
 
 - [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
   `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
@@ -51,6 +52,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 4 / single:4/review1 — APPROVED by independent wiring review of 64c35fc8.**
+  C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs `NewInstanceListQuery(eng, dismissalRepo, userRepo)` from real SQLite producers; `domainStack.httpDeps` / `domainStack.mcpDeps` project that same pointer. `adapter/http/server.go:NewRouterFromDeps` injects it, bypassing the legacy fallback.
+  C2: `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPDeps_InstanceListWired` proves non-nil production injection and dismissal filtering at both sinks; a temporary Go overlay setting only MCP's injection to nil fails this test at line 58 (exit 1), while the unchanged test passes (exit 0).
+  C3: `adapter/apiparity/rows.go:rowTable` binds `adapter/arbcli/commands_instance.go:instanceCommands`; `adapter/mcp/register.go:RegisterAllTools` and HTTP routes reach the engine. `cmd/arbitron/mcp_shapes_instances_test.go:instCheckSavedState` verifies successful lifecycle persistence; `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` covers accepted instance layout retry; arb binding/read/lifecycle tests pass through the real router.
+  C4: `adapter/http/workflow_handler.go:Trigger` / `adapter/mcp/tools_instance.go:instanceTriggerHandler` call `Engine.TriggerWithDepartment`; `cmd/arbitron/arb_instance_commands_e2e_test.go:TestArbInstanceTriggerQuietPrintsOnlyIDAndStoresTypedInputs` checks the request, returned UUID and persisted typed/string inputs. A temporary real-stack MCP probe also verifies whitespace priority persists as normal with string, number and bool inputs intact.
+  C5: `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` compares every instance/trace/variables row, including populated dismissal-aware lists. A temporary real-stack cancelled/null-variables probe confirms `adapter/http/instance_handler.go:GetVariables` and `adapter/mcp/tools_trace.go:variablesGetHandler` both return null, matching the REST golden.
+  Folded: `adapter/apimap/instance.go:RevealIdentity` is shared by both lists; shape cases verify peer identity omission and private-run hiding. `adapter/apimap/classify.go:Classify` and `adapter/arbcli/exitcodes.go:ExitForStatus` project 404/403/400 consistently. All 55 instance/instances golden fixtures are unchanged since capture commit 7a1df74b (`git diff` empty); `TestRESTGoldens` passes. Remaining failure-lens coverage stays in G-14.
+  Verification: `go test ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/apidto ./adapter/apiparity ./adapter/arbcli ./domain/engine ./domain/instance ./cmd/arbitron ./cmd/arb` exits 0 (cmd/arbitron 368.371 s); fresh `-count=1` adapter suites and targeted cmd tests (26.786 s) also pass. Both real-stack review probes pass; deliberate nil-injection mutation exits 1. Unfilled verify placeholders were treated as unmeasured; production source stayed untouched.
 
 - **Area 3 / single:3/review2 — independent approval of af450491: APPROVED.**
   Re-ran: domain/provider, settings, apimap, http, mcp, arbcli and `cmd/arbitron -run 'Connection|Settings|Profile|Catalog|Identity|Redact|Userinfo'` all ok; `dashboard` `vitest run src/routes/Settings.test.tsx` 9/9.
