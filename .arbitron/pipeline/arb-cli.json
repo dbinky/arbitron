@@ -219,6 +219,18 @@
       "finished_at": "2026-12-08T23:22:01Z",
       "instance_id": "45c695b2-6a07-4a61-8af8-951a1456fc0d",
       "workflow": "harden"
+    },
+    {
+      "stage": "refine",
+      "status": "done",
+      "outputs": {
+        "pr_number": 123,
+        "pr_url": "https://github.com/dbinky/arbitron/pull/123"
+      },
+      "commit": "0b7919155d8c508c82e01aecd3e8c5340858ada2",
+      "finished_at": "2026-12-09T20:08:56Z",
+      "instance_id": "abbac8ed-8322-41ce-b742-04a99bf5356c",
+      "workflow": "feature-pipeline"
     }
   ]
 }
