@@ -1,6 +1,6 @@
 # promote-prod.sh: the first version
 
-Status: draft, narrowed after Astra rounds 1 and 2 (2026-12-09). Parent design: [ARB workflows](2026-11-30-arb-workflows-design.md) §9a, §9b, §11, §13. Decisions: [0001](../decisions/0001-server-maintenance-hold.md), [0029](../decisions/0029-hold-fence-by-bearer-token.md), [0030](../decisions/0030-drain-quiet-means-no-walkers-and-10s.md), [0041](../decisions/0041-promotion-uses-exact-scope-operations.md), [0042](../decisions/0042-promotion-controls-the-server-through-systemd.md), [0043](../decisions/0043-promotion-refuses-changes-it-cannot-undo.md).
+Status: draft, narrowed after Astra rounds 1 and 2, revised after round 3 (2026-12-09). Parent design: [ARB workflows](2026-11-30-arb-workflows-design.md) §9a, §9b, §11, §13. Decisions: [0001](../decisions/0001-server-maintenance-hold.md), [0029](../decisions/0029-hold-fence-by-bearer-token.md), [0030](../decisions/0030-drain-quiet-means-no-walkers-and-10s.md), [0041](../decisions/0041-promotion-uses-exact-scope-operations.md), [0042](../decisions/0042-promotion-controls-the-server-through-systemd.md), [0043](../decisions/0043-promotion-refuses-changes-it-cannot-undo.md).
 
 ## Why
 
@@ -41,7 +41,20 @@ The documented order stands (owner, 2026-12-09):
 
 This version builds and tests the build-only path: §9b steps 1 to 7 and 9 to
 11. A change set is refused, naming the reason. The change-set steps are the
-next version, and first prod use waits for them. The remote-runner lease
+next version.
+
+**This version never acts on prod.** `run` against prod refuses, naming
+both missing pieces, until:
+
+- the change-set version exists and a dev rehearsal of its apply, verify
+  and rollback has passed (§13); that rehearsal writes its own record, which
+  a build-only dry run cannot produce;
+- the owner has answered the exclusive-window decision request (see
+  "Exclusive use").
+
+What it delivers is what Phase 0 asks for: the script, its bats tests
+(which drive the full prod path against a disposable server), and a dry run
+against dev that stops before the swap. The remote-runner lease
 check of §9b step 4 is added when remote runners ship.
 
 ## Prerequisites outside this script
@@ -52,10 +65,14 @@ Each is a script change, through an ARB run, before first prod use.
   - It keeps the artifact's `SHA256SUMS` in `builds/<sha>/`.
   - Each canary report records how it was started: `post-deploy`, `timer`
     or `manual`.
+  - Each activation gets an id, written to `builds/active.json` and to every
+    canary report made against it, so a redeploy of the same bytes starts a
+    new activation and old reports no longer match.
 - **`arbdev.sh rehearse`.** One subcommand that:
   - holds dev's root lock and the container lock for the whole rehearsal;
-  - writes a dev marker carrying the rehearsal id, and clears only its own
-    marker, also after a failure;
+  - refuses if a dev marker already exists, then creates its own (no
+    overwrite) carrying the rehearsal id, and clears only its own marker,
+    also after a failure;
   - calls back into `promote-prod.sh dry-run` under those locks.
 - **The flag path in dev's config.** `arbdev.sh init` and `deploy` ensure
   `queue.holdflagpath` is set in dev's config, as an absolute path inside
@@ -68,9 +85,9 @@ Each is a script change, through an ARB run, before first prod use.
   - the owner's `--approve` value.
 
   The installed copy is hashed again before the final rename.
-- **The canaries.** Two passing reports for the same activation of the
-  artifact on dev: one started `post-deploy` and a later one started by the
-  `timer`. Both reports' `sha` and `build` fields must match
+- **The canaries.** Two passing reports carrying the current activation id
+  of the artifact on dev: one started `post-deploy` and a later one started
+  by the `timer`. Both reports' `sha` and `build` fields must also match
   `builds/active.json` and `BUILD.json`.
 - **The rehearsal.** A passing `dry-run` record for the same binary digest,
   newer than the activation. It records the migration set the build applied
@@ -79,6 +96,8 @@ Each is a script change, through an ARB run, before first prod use.
   - `systemctl show arbitron` gives the unit's `MainPID`, `ExecStart` and
     environment;
   - `/proc/<MainPID>/exe` hashes to the recorded prod binary;
+  - the database file `MainPID` holds open (by device and inode) is the one
+    the script will back up;
   - the API answers on the unit's configured address.
 - **The flag.** Its absolute path is the one the unit resolves:
   `ARBITRON_QUEUE_HOLDFLAGPATH` from the unit's environment if set, else
@@ -96,7 +115,9 @@ hold. That case is gated positively. It is allowed only when:
 - `GET /system/hold` answers `configured: false`;
 - the running binary's digest equals the one the owner names with
   `--first-promotion <digest>`;
-- the owner has approved the config line.
+- the owner has approved the config line, and its prospective path passes
+  the flag rules above (preflight checks the line that will be written, not
+  the absent one).
 
 The script announces the unheld window to the orchestrators before it
 starts (the flag file is still written, and the dispatcher honours it). It
@@ -111,7 +132,10 @@ flag is written, and refuses otherwise.
 
 The numbers are §9b's. `state.json` in the promotion directory is written,
 synced and renamed **before** each operation it describes. `run` and
-`recover` take one lock file, so only one of them acts at a time.
+`recover` take one lock file, so only one of them acts at a time. Against
+prod, both refuse unless they run inside the transient unit
+`arbitron-promote` (`systemd-run`), so a closed terminal cannot strand a
+stopped server; `--foreground` exists for tests and dev only.
 
 1. **Preconditions.**
    - The bindings above hold.
@@ -131,8 +155,11 @@ synced and renamed **before** each operation it describes. `run` and
    - **Cascades.** After each pause, re-read its subtree. Running
      descendants paused by the cascade are owned.
    - **Stop for the owner:**
-     - if any instance that was `waiting` is now `paused`, the script
-       resumes what it paused and stops before the swap;
+     - if any paused row, whoever paused it, was paused from `waiting` (its
+       recorded `paused_from_state`) or still carries a webhook or timer
+       registration, a restart would lose that registration. The script
+       resumes only its own pauses and stops before the stop step. Operator
+       pauses are left alone and listed;
      - if a pause answer is lost (a timeout, an error after send), the script
        stops for the owner.
    - **Sweep.** Every five seconds, pause anything newly `running`, the same
@@ -150,16 +177,22 @@ synced and renamed **before** each operation it describes. `run` and
    place, and reports. On the first promotion the report also says that
    admission was not fenced.
 5. **Stop and back up.**
-   1. One more clean sweep, then the exclusive-use check.
+   1. One more clean sweep, the paused-from check of step 3 over every
+      paused row, then the exclusive-use check.
    2. `sudo systemctl stop arbitron`. The unit must be inactive, with no
       holder of the data.
    3. Back up with `sqlite3 <db> ".backup <copy>"`. This works from the
       stopped file and replays any WAL, so a clean close and a kept WAL both
       work. Check the copy with `PRAGMA integrity_check`.
-   4. Record the copy's `schema_migrations` set and the migration set of the
-      live file.
-   5. Copy the old binary to `arbitron.prev-<id>`.
-   6. On the first promotion only, add the config line now, keeping the old
+   4. Open the stopped source read-only (the file bound to `MainPID` before
+      the stop) and compare it with the copy: the same `schema_migrations`
+      set and the same `instances` row count. Record both.
+   5. **Reconcile.** In the stopped image, list every instance that is
+      `running` or was created after the manifest and is not in it. On the
+      first promotion these are the admissions the unheld window let
+      through. They are reported by id, for review before any retry.
+   6. Copy the old binary to `arbitron.prev-<id>`.
+   7. On the first promotion only, add the config line now, keeping the old
       config beside it.
 6. **Swap.** Install the new binary (copy, hash, rename), start the unit
    with the flag in place, and wait for `/api/v1/health` (default 120
@@ -174,12 +207,16 @@ synced and renamed **before** each operation it describes. `run` and
      `running`. Queued triggers, webhook receipts and other held admissions
      are allowed and kept.
    - Workflows, profiles and instances list without error.
+   - Any instance crash recovery marked `failed` at start is listed with
+     the step-5 reconciliation.
 8. **Change set.** None in this version.
 9. **Rollback and the cutoff.** If step 6 or 7 fails, the script stops the
    unit and confirms no holder, then branches:
    - **No migration ran** (the live set equals the backup's): restore
-     `arbitron.prev-<id>`, start it with the flag in place, and continue at
-     step 10.
+     `arbitron.prev-<id>` and start it with the flag in place. Continue at
+     step 10 only if that unit's executable hashes to the old digest,
+     `/health` answers, and the hold report says `configured: true` and
+     `held: true`. Otherwise stop in `needs_owner`.
    - **A migration ran:** stop in phase `needs_owner`, with the unit stopped,
      the flag present and everything paused. The backup and the old binary
      are kept for the owner. Nothing is restored automatically.
@@ -187,20 +224,28 @@ synced and renamed **before** each operation it describes. `run` and
    The cutoff is written to `state.json` before the first resume request,
    on the success path and on the binary-rollback path alike. After it, a
    problem is fixed forward, or rolled back by binary only when no
-   migration ran (§9b).
+   migration ran (§9b). A binary rollback after release is a new
+   promotion of the old binary: a fresh hold, pause and drain first.
 10. **Resume and clear.**
-    - **Baseline.** Before any resume, record each manifest instance's set
-      of existing node-execution ids (the watch baseline).
+    - **Baseline.** Before the first resume or the flag's removal, whichever
+      comes first, record each manifest instance's set of existing
+      node-execution ids (the watch baseline), and arm the watch.
     - **Order.** Resume owned pauses deepest first. Before each, re-read the
-      instance. Resume it only if it is still `paused` and its marker still
-      names an owned pause, or it is a direct pause the script recorded.
-      Anything else is listed for the owner.
+      instance and its intervention history. Resume it only if it is still
+      `paused`, its marker still names an owned pause (or it is a direct
+      pause the script recorded), and no intervention by anyone else
+      follows the script's pause. Anything else is listed for the owner.
+      The gap between that read and the resume request is the residual the
+      exclusive-window decision request covers (see "Exclusive use").
     - **Before clearing.** Check every manifest instance against its prior
       state. Paused-by-others stays paused.
     - **Clear.** Remove the flag (only our own), and confirm `held: false`.
-    - **Tell the orchestrators.** Notify them, with the list of anything
-      left for the owner.
-11. **Watch.** Started by `run` itself, right after the first resume.
+    - **Tell the orchestrators.** Notify them, with: anything left for the
+      owner, the step-5 reconciliation, and every awaited parent whose
+      child became terminal during the pause.
+11. **Watch.** Armed by `run` itself in step 10, before the first resume or
+    the flag's removal, so a queued run that starts on release is covered
+    even when nothing was resumed.
     - **What counts as new.** For each manifest instance, an execution is
       new if its id was not in the baseline.
     - **Duplicates.** Two new executions of one node whose intervals overlap
@@ -228,7 +273,39 @@ point:
 - **When.** Before the hold, before the stop, after the stop, before the
   backup and before a binary rollback.
 
-A process started by hand between two checks is not prevented by this. Decision 0042 requires refusal while another launch path remains, so whether the host must actively block other launches during the window (and how) goes to the owner as a decision request. Until it is answered, the script reports this residual and the owner's approval of the run covers it.
+Two things the checks cannot prevent:
+
+- a process started by hand between two checks;
+- an intervention (a pause, resume or claim by someone else) landing
+  between the script's read of an instance and its resume request.
+
+Decision 0042 requires refusal while another launch path remains. So how the
+window is made exclusive, against both, goes to the owner as a decision
+request. Until it is answered, `run` against prod refuses. The build-only
+implementation, its tests and the dev dry run proceed under that rule.
+
+## Recovery
+
+`recover` takes the same lock as `run`, keeps any recorded cutoff, and
+first observes: the unit's state, the running executable's digest, the
+flag and its promotion id, the live migration set, and each instance named
+by an outstanding intent. It then acts only as this table allows. Anything
+not in the table stops for the owner.
+
+| Last recorded phase | Observed | Action |
+|---|---|---|
+| hold, pause or drain | unit active, old digest, own flag | step 10 for acknowledged own pauses only |
+| stop or backup | unit inactive, old binary in place | start it held, verify as in step 9, then step 10 |
+| swap (install recorded, start not verified) | any | stop the unit, then decide as in step 9 from the migration sets |
+| post-swap passed (cutoff recorded) | unit active, new digest, held | step 10 |
+| resume in progress | — | per instance, below |
+| `needs_owner`, failed rollback | — | stop for the owner |
+
+An outstanding pause or resume intent whose answer was never recorded is
+decided from the instance alone only when the histories can be told apart:
+a resume intent for an instance now `running` or past it, with no other
+intervention after the script's pause, is counted as done and never sent
+again. Every other outstanding intent goes to the owner.
 
 ## The dry run (dev)
 
@@ -239,14 +316,16 @@ A process started by hand between two checks is not prevented by this. Decision 
 - the dev flag path.
 
 It then runs steps 2 to 5 against dev, with Docker as the service manager.
-After the backup it starts the container held, and checks:
+After the backup it starts the container held, and checks, in order:
 
-- `held: true` and `configured: true`;
-- a write without the token is refused (HOLD-S3);
-- a trigger stays queued, and the same instance id runs after release.
+1. `held: true` and `configured: true`;
+2. a valid fenced write is refused with `MAINTENANCE_HOLD` (HOLD-S3); any
+   other refusal fails the rehearsal;
+3. a trigger made now stays queued, and its instance id is recorded.
 
-It records the applied migration set against the binary digest, then runs
-step 10. Prod's systemd swap and rollback are tested in bats, not on dev.
+It records the applied migration set against the binary digest, runs step
+10 (which releases the hold), and then requires the recorded instance to
+start before it writes a pass. Prod's systemd swap and rollback are tested in bats, not on dev.
 Only a redacted summary enters the books.
 
 ## How it is tested
@@ -278,8 +357,19 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
   - a wrong flag path, and a `~` path;
   - one canary report, a manual canary, and another build's report;
   - a running digest that does not match `--first-promotion`;
-  - a competing `run`;
-  - a change set given.
+  - a competing `run`, and a foreground `run` against prod, both refused,
+    while the same code inside the transient unit passes;
+  - a change set given;
+  - `run` against prod in this version, refused;
+  - a release with nothing to resume and one queued instance that finishes
+    at once: the watch still covers it;
+  - a redeploy of identical bytes: the old activation's canaries no longer
+    count;
+  - recovery after death mid-install and after a sent but unrecorded
+    resume: the requests it sends are asserted, with no repeated resume;
+  - an instance admitted after the final unheld sweep: reported by id;
+  - a rehearsal that finds a foreign dev marker, refused;
+  - an old binary that restarts unheld after a rollback: `needs_owner`.
 - **Mutation checks.** Each guard is mutation-checked.
 - **For real.** The dry run runs for real on dev, through `arbdev.sh
   rehearse`.
@@ -287,7 +377,7 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
 ## Open points
 
 1. **Exclusive use during the window.** This goes to the owner as a decision
-   request (see above).
+   request (see "Exclusive use"). Prod use waits for it.
 2. **The config line on prod.** It is part of the first promotion and
    covered by the owner's approval of that run. It is written only while
    the unit is stopped, and the old config is kept beside it.
