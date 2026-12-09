@@ -231,6 +231,18 @@
       "finished_at": "2026-12-09T20:08:56Z",
       "instance_id": "abbac8ed-8322-41ce-b742-04a99bf5356c",
       "workflow": "feature-pipeline"
+    },
+    {
+      "stage": "review",
+      "status": "done",
+      "outputs": {
+        "push_ok": true,
+        "fix_scope": "all-but-defer"
+      },
+      "commit": "58ff5dad49a05a0718530e7352c9ec229c42f434",
+      "finished_at": "2026-12-09T21:22:33Z",
+      "instance_id": "abbac8ed-8322-41ce-b742-04a99bf5356c",
+      "workflow": "feature-pipeline"
     }
   ]
 }
