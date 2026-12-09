@@ -29,6 +29,9 @@ func workflowSvc(srv *Server) *workflow.Service {
 		return srv.deps.WorkflowSvc
 	}
 	svc := workflow.NewWorkflowService(srv.deps.Workflows, nil)
+	if scoped, ok := srv.deps.FileReader.(workflow.ScopedFileReader); ok {
+		svc.SetScopedFileReader(scoped)
+	}
 	if srv.deps.Instances != nil {
 		svc.SetStatsReader(srv.deps.Instances)
 	}
@@ -496,7 +499,12 @@ func workflowReadFileHandler(srv *Server) server.ToolHandlerFunc {
 		if path == "" {
 			return badRequest("path is required"), nil
 		}
-		content, err := srv.deps.FileReader.ReadFile(callerOwner(ctx), name, path)
+		var content []byte
+		if _, isLib, _ := workflow.ParseLibPath(path); isLib {
+			content, err = srv.deps.FileReader.ReadFile(callerOwner(ctx), name, path)
+		} else {
+			content, err = workflowSvc(srv).ReadFile(ctx, name, path)
+		}
 		if err != nil {
 			return fileReadToolError(path, err), nil
 		}

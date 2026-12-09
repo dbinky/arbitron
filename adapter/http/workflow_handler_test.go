@@ -1149,6 +1149,10 @@ func (r *contentFileReader) ReadFile(owner uuid.UUID, workflowName, relativePath
 	return nil, nil
 }
 
+func (r *contentFileReader) ReadScopedFile(scope workflow.Scope, workflowName, relativePath string) ([]byte, error) {
+	return r.ReadFile(scope.OwnerID, workflowName, relativePath)
+}
+
 // ---------------------------------------------------------------------------
 // Tests: Create workflow
 // ---------------------------------------------------------------------------

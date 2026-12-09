@@ -146,6 +146,10 @@ func (s *stubFileReader) ReadFile(owner uuid.UUID, workflowName, relativePath st
 
 func (s *stubFileReader) ResolvePath(_ uuid.UUID, _, _ string) (string, error) { return "", nil }
 
+func (s *stubFileReader) ReadScopedFile(scope workflow.Scope, workflowName, relativePath string) ([]byte, error) {
+	return s.ReadFile(scope.OwnerID, workflowName, relativePath)
+}
+
 func (s *stubFileReader) FileExists(_ uuid.UUID, workflowName, relativePath string) bool {
 	if s.fileExistsFn != nil {
 		return s.fileExistsFn(workflowName, relativePath)

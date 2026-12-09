@@ -113,6 +113,9 @@ func NewWorkflowHandler(repo workflow.Repository, service TriggerService, fileRe
 		pc = profileChecker[0]
 	}
 	wfSvc := workflow.NewWorkflowService(repo, nil)
+	if scoped, ok := fileReader.(workflow.ScopedFileReader); ok {
+		wfSvc.SetScopedFileReader(scoped)
+	}
 	if stats != nil {
 		// The stats read path is gated by the service (CanSeePublication); wire the
 		// raw reader behind that boundary so the handler never queries it directly.
@@ -789,8 +792,10 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if scope != nil {
 		data, err = h.wfSvc.ReadFileExact(r.Context(), *scope, name, filePath)
-	} else {
+	} else if _, isLib, _ := workflow.ParseLibPath(filePath); isLib {
 		data, err = h.fileReader.ReadFile(callerOwner(r.Context()), name, filePath)
+	} else {
+		data, err = h.wfSvc.ReadFile(r.Context(), name, filePath)
 	}
 	if err != nil {
 		writeReadFileError(w, filePath, err)

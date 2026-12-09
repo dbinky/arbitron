@@ -4,10 +4,11 @@
 
 ## Open
 
-- [ ] **G-22 (Area 6, high, for Review 2 failure lens): ordinary workflow file reads bypass department visibility.**
-  `adapter/http/workflow_handler.go:WorkflowHandler.ReadFile` and `adapter/mcp/tools_workflow.go:workflowReadFileHandler` call `adapter/filesystem/file_reader.go:FileReaderAdapter.ReadFile` directly; its shared fallback never consults `domain/workflow/service.go:auditingFilter`.
-  Reproduced against the real root: write `secret.md`, publish `restricted` with department `default`, request as a `sales` user. Manifest and file list return 404; ordinary REST file read returns 200 with the bytes and MCP returns the same content. Diagnostic `TestArea6ProbeOrdinaryFileVisibility` exits 1 via `/tmp/arb-area6-review-c86zg7s8/ordinary-visibility.json`; no repository tests were changed. This path is unchanged by refinement 4d542b41.
-  Route ordinary file reads through service visibility before reading bytes, preserving effective private/shared selection and @lib semantics; retain a REST/MCP/arb outsider regression. Separate failure-lens defect, not a failure of Review 1 checks C1–C4.
+- [ ] **G-23 (Area 6, high, Review 2 check 3): invalid or oversized manifest updates overwrite stored content.**
+  `adapter/http/workflow_handler.go:WorkflowHandler.Create/Update` decode one value directly into Workflow; neither uses `api_body.go:decodeJSONObject` nor checks EOF. `adapter/mcp/tools_workflow.go:manifestArg` also accepts `null` for update.
+  Real-root diagnostic `TestArea6ProbeManifestWriteRefusals` proves PUT `/api/v1/workflows/victim` with `null`, `{"name":"victim"} {"unexpected":true}`, or `{"name":"victim"}` plus 1,048,577 spaces returns 200 and replaces the manifest/revision. Array/malformed bodies return 400 and preserve bytes.
+  Reproduce: `go test -count=1 -timeout 2m -overlay /tmp/area6-failure-probe-kv5ivkbk/overlay.json ./cmd/arbitron -run '^TestArea6ProbeManifestWriteRefusals$'` exits 1; probe is external, no failing repository test added.
+  **[ESCALATION] single:6/review2:** approval requires complete bounded object decoding before either write, rejecting null/trailing/oversized bodies with 400 and unchanged disk bytes/revision; retain create/update REST regressions and matching MCP null refusal. The permanent sink fixture and validation are missing; no owner decision is needed for check 3's explicit refusal contract.
 
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
@@ -67,6 +68,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 6 / single:6/review2 — failure assessment.**
+  Check 1: `exact_scope_test.go:TestReadFileExact_OtherUsersPrivateNotFoundAndNotRead` and real-root `TestExactScopeE2E_*` pass; shared shadows remain addressable. Check 2: `file_reader_scoped_test.go:TestReadScopedFile_RejectsEscapes/RejectsReservedNamesAndLibraryPaths`, `exact_scope_test.go:TestReadFileExact_RejectsLibraryPaths`, and `canonical_results_test.go:TestWorkflowScope_RequestErrors` pass.
+  Check 3 fails: G-23's external real-root probe observes 200 plus changed manifest bytes for null, trailing JSON and oversized suffix. This pre-existing defect is separate from the authorization repair; stop after one fix per protocol.
+  Check 4: `TestWorkflowRead_EngineAndCanonicalNumbers`, canonical/legacy read fixtures, and `domain/layout/workflow_read_test.go:TestWorkflowRead_RevisionRaceReloadsOnce/ReloadReauthorizes` pass, including continuing mismatch fallback.
+  Check 5: external `TestArea6ProbeInstallerRefusals` runs the real installer against 401/404/500/302 servers; each stops after one request, exits nonzero and leaves api-url absent. `bats tests/arb/install-lib.bats --filter 'refused write|redirect|failed install|unreachable|REST requests'` passes 5/5.
+  G-22 red/green: new `cmd/arbitron/workflow_file_visibility_e2e_test.go:TestWorkflowFileVisibility_OrdinaryReads` failed with leaked department bytes before the fix, then passed raw/canonical REST, MCP and arb outsider/shadow/member/admin/public/missing cases. `domain/workflow/file_read_test.go:TestReadFile_*` covers nil reader/identity, empty private content, cancellation and private/publication failure without fallback.
+  Production consumers: `rg -n '\.ReadFile\(' adapter/http/workflow_handler.go adapter/mcp/tools_workflow.go` now finds the service path for ordinary files; raw reader remains only for @lib references. Existing `cmd/arbitron/main.go:initDomainWithModelDependencies` supplies the scoped reader; omitting it makes allowed-read assertions fail.
+  Verification: `go test -count=1 -timeout 3m ./domain/workflow ./adapter/http ./adapter/mcp` passes; targeted `./domain/layout ./adapter/filesystem` passes; targeted `./cmd/arbitron` selection for exact/canonical/library/installer/arb/MCP workflow shapes passes (8.964s). No baseline failures chased; no full project suite run.
+  Recommend: no approval for single:6/review2 — check 3 still accepts destructive null/trailing/oversized manifest updates (G-23).
 
 - **Area 6 / single:6/review1 — APPROVED by independent approver (4d542b41).**
   C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` supplies the real filesystem repo, `SetScopedFileReader`, layout query and `NewWorkflowReadService`; `domainStack.httpDeps/mcpDeps` feed HTTP `NewRouterFromDeps` and MCP `workflowGetHandler`. `cmd/arbitron/mcp_workflow_read_wiring_test.go:TestMCPDeps_WorkflowReadWired` proves the same non-nil reader reaches both.
@@ -337,6 +348,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-22 (Area 6):** `domain/workflow/file_read.go:Service.ReadFile` now authorizes every candidate scope; permanent real-root REST/MCP/arb outsider and private-shadow regressions pass after reproducing the leak before the fix.
 
 - G-20 (Area 5) closed: `domain/workflow/admin_ops.go:transferSharedOwnership` makes shared same-owner retries no-ops under existing locks; `TestServiceSharedTransfer_RetryLandsOnce` verifies stamped/legacy SQLite sequential/concurrent/error retries with one write/audit.
 - G-21 (Area 5) closed: `shared_removal_test.go:TestServiceSharedRemoval_UnpublishRegistryFailureRecoversWithDelete` proves documented Delete cleanup, single delete audit and name reuse after final-step unpublish failure.

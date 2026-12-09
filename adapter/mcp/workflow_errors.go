@@ -117,6 +117,8 @@ func fileReadToolError(path string, err error) *gomcp.CallToolResult {
 	switch {
 	case errors.Is(err, workflow.ErrInvalidLibPath):
 		return badRequest("invalid library path: " + path)
+	case errors.Is(err, workflow.ErrInvalidFilePath):
+		return badRequest("invalid file path: " + path)
 	case errors.Is(err, workflow.ErrNotFound), errors.Is(err, workflow.ErrFileNotFound),
 		errors.Is(err, workflow.ErrInvalidName), errors.Is(err, os.ErrNotExist):
 		return ToolErrorCode("NOT_FOUND", "file not found: "+path)
