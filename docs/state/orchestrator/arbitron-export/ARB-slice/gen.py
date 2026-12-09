@@ -37,7 +37,7 @@ node({"id":"init","type":"script","label":"Create or resume the branch arb/<slug
 tf("setup","Plan paths and counters",[
     ("plan_file","set","{{init.work_dir}}/{{plan_path}}"),("plans_dir","set","{{init.work_dir}}/{{plans_dir_path}}"),
     ("passes","set",0),("task_key","set",""),("task_index","set",0),("task_title","set",""),("task_instruction","set",""),
-    ("last_rescue_task","set",""),("rescued","set","no"),("doer_family","set","deepseek"),("phase","set","implement"),
+    ("last_rescue_task","set",""),("rescued","set","no"),("doer_family","set","glm"),("phase","set","implement"),
     ("feedback","set",""),("void_sig","set",""),("accepted_sha","set",""),("outcome","set","running"),
     ("g_mode","set","none"),("g_mode_next","set","none"),("g_head","set",""),("g_failed","set",""),("g_new","set",""),("g_evidence","set","")])
 cond("fam-ok","branch_families is none or claude?",[("branch_families","eq","none","ok"),("branch_families","eq","claude","ok")],"bad")
@@ -87,9 +87,9 @@ e("pre-task","cap"); e("cap","end-pass-cap","exhausted"); e("cap","pick-doer","o
 
 # ---------------- doer (rescue sticky per task via mark.sh)
 cond("pick-doer","Default or rescue doer",[("last_rescue_task","eq","{{task_key}}","rescue")],"default")
-tf("pre-ds","Doer: DeepSeek",[("doer_family","set","deepseek")])
+tf("pre-ds","Doer: GLM",[("doer_family","set","glm")])
 tf("pre-cl","Doer: Claude rescue",[("doer_family","set","claude"),("rescued","set","yes")])
-agent("doer","pass.md","ARB-LR-doer","Doer pass (DeepSeek)",3600)
+agent("doer","pass.md","ARB-LR-doer-glm","Doer pass (GLM)",7200)
 agent("doer-rescue","pass.md","ARB-rescue-sonnet","Doer pass (rescue, Sonnet)",3600)
 for a,h in (("doer","halt-doer"),("doer-rescue","halt-rescue")):
     script(h,"halt-check.sh",["--from",a],"Halt markers ("+a+")",60)
@@ -271,7 +271,7 @@ INPUTS=[
  {"name":"max_passes","type":"number","required":False,"default":24,"description":"doer passes before the run stops"},
 ]
 DESC=("One vertical slice (ARB design §9): slice-check and a GPT plan critic on the plan ARB-epic committed -> one task per pass "
-      "(DeepSeek doer; plan-progress.sh picks the task; a pass is accepted only when its gates pass (all but wiring), GPT clears "
+      "(GLM doer (DeepSeek until 2026-12-09); plan-progress.sh picks the task; a pass is accepted only when its gates pass (all but wiring), GPT clears "
       "any tamper finding, and it newly ticked a step of its own task and changed no other box; strikes retry the same task from "
       "the last accepted commit, two move it to the Sonnet rescue, a repeat after rescue stops) -> full gates on the complete plan "
       "-> harden pass at R2/R3 -> finalize the PR -> ARB-review (awaited; tier floor and rounds by tier). A GAP:/DECISION: halts "
