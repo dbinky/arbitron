@@ -330,6 +330,7 @@ Use `arb instance watch` and `arb system watch` instead:
 | `instance_set_priority` | changed value | `$.status` | — | — |
 | `instance_trigger` | removed key | `$.id` | — | — |
 | `instance_trigger` | removed key | `$.queued` | — | — |
+| `interactive_end_session` | changed envelope | `$` | — | MCP returned the bare node output map; the canonical result is {"output": {...}} |
 | `interactive_get_history` | removed key | `$.messages` | — | — |
 | `interactive_get_history` | removed key | `$.nonce` | — | — |
 | `interactive_get_history` | removed key | `$.sessionId` | — | — |
@@ -433,9 +434,19 @@ Use `arb instance watch` and `arb system watch` instead:
 | `variables_history` | renamed key | `$[].InstanceID` | `$[].instanceId` | — |
 | `variables_history` | renamed key | `$[].NodeID` | `$[].nodeId` | — |
 | `variables_history` | renamed key | `$[].Variables` | `$[].variables` | — |
+| `workflow_audit` | renamed key | `$[].Action` | `$[].action` | — |
+| `workflow_audit` | renamed key | `$[].ActorID` | `$[].actorId` | — |
+| `workflow_audit` | changed value | `$[].Detail` | — | detail was a JSON-encoded string; it is now the JSON value |
+| `workflow_audit` | renamed key | `$[].Detail` | `$[].detail` | — |
+| `workflow_audit` | renamed key | `$[].ID` | `$[].id` | — |
+| `workflow_audit` | renamed key | `$[].OccurredAt` | `$[].occurredAt` | — |
+| `workflow_audit` | renamed key | `$[].Target` | `$[].target` | — |
 | `workflow_create` | removed key | `$.status` | — | — |
 | `workflow_read_file` | changed envelope | `$` | — | MCP returned raw text; the canonical result is a JSON document |
 | `workflow_update` | removed key | `$.status` | — | — |
+| `workflow_write_file` | removed key | `$.name` | — | — |
+| `workflow_write_file` | removed key | `$.path` | — | — |
+| `workflow_write_file` | removed key | `$.scope` | — | — |
 
 ### Removed tools
 

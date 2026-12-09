@@ -152,7 +152,11 @@ func TestParityFixtures_RequiredCaseMarkers(t *testing.T) {
 // The embedded rule data check-refs and the release notes read is frozen for
 // phase 5. The testdata files are byte copies of the split-point
 // adapter/apiparity files (Step 6, `git show "$SPLIT":…`); they are never
-// regenerated from the embedded data.
+// regenerated from the embedded data. Paired review 4 added, by hand and in
+// both files, the rules the split-point derivation missed for producers that
+// converged afterwards (workflow_audit, workflow_write_file,
+// interactive_end_session), authored from the merge-base serializers; see
+// adapter/arbcli/checkrefs_converged_rules_test.go.
 const frozenCompatGolden, frozenRemovedGolden = "testdata/frozen-compat-rules.json", "testdata/frozen-removed-tools.json"
 
 func TestFrozenCompatibilityRules(t *testing.T) {
