@@ -1,6 +1,13 @@
 # Gaps Identified — arb CLI
 
-**Rule:** records are at most ten lines; closed items are moved under `## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
+**Rule:** records are at most ten lines; closed items are moved under `## Review evidence — single:6/review1 (wiring lens)
+
+- No wiring gap found. `cmd/arbitron/main.go:798` `SetScopedFileReader(fileReader)` (raw `*WorkflowRepo` also supplies `LoadManifest`); `main.go:1659` `NewWorkflowReadService`, fed to REST (`:450`) and MCP (`:497`) deps.
+- Mutation proof: commenting out `SetScopedFileReader` fails `TestExactScopeE2E_OtherUsersPrivateIsNotFound` (500); removing `WorkflowRead: ds.workflowRead` fails `TestMCPDeps_WorkflowReadWired`, `TestWorkflowRead_*`.
+- `RouteLibrary`/`ParseLibraryScope` are the only routing rule (`mcp/tools_workflow.go:455-558`, `http/library_routes.go:22,46`). Exact `workflowScope` consumers: `workflow_handler.go:230,731,791`, `layout/query_exact.go`, `arbcli/checkrefs.go:459,484`.
+- Note (not a gap): a missing scoped reader surfaces as a 500 via `writeReadFileError`, not 503; unreachable in production.
+
+## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
 
 ## Open
 
