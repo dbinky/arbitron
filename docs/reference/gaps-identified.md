@@ -72,6 +72,12 @@
 
 ## Review evidence
 
+- **Area 5 / single:5/review2 — WITHHELD by independent approver (0eda0986).**
+  Verified good: `domain/workflow/delete.go:deleteWorkflow/unpublishWorkflow` now remove files before the publication record; `shared_removal_test.go:TestServiceSharedRemoval_*` (real SQLite/filesystem) cover disk fault, cancellation, metadata fault, retry, final ErrNotFound, one audit. `go test -count=1 ./domain/workflow` passes (5.8 s). C1, C2, C4, C5 evidence accepted as recorded below.
+  Blocking — C3 ("retry on transfer: never a second transfer") fails: `domain/workflow/service_revision_move.go:transferRevision` shared branch (L246-251) and `admin_ops.go:transferOwnership` shared branch (L193-201) unconditionally `SetOwner` + `audit.Record` with no current-owner check, so an identical retry records a second `workflow.transfer_ownership`. Private branch already short-circuits (`scope == target.Scope`).
+  To tick next time: resolve current owner under the mutation lock and return nil (no SetOwner, no audit) or ErrConflict when it equals `newOwner`; add a committed SQLite-backed test (sequential + concurrent identical transfers → exactly one audit row) that goes red without the guard.
+  G-21 is NOT a blocker for this lens on its own: `Delete` cleans the unpublish/registry remnant (`TestServiceSharedRemoval_MetadataFailureCanRetry`); document that recovery contract when fixing G-20.
+
 - **Area 5 / single:5/review2 — failure review and visibility-safe removal.**
   Arrival baseline: focused workflow administration tests in `adapter/http`, `adapter/apimap`, `adapter/arbcli`, `adapter/mcp`, `domain/workflow` pass; `cmd/arbitron` workflow-admin/group-authoring/MCP-shape selection passes (7.351 s). No baseline failure pursued.
   C1: service admin gates precede destructive operations; publication visibility changes permit publisher/relevant lead/admin by explicit policy. `TestWorkflowAdminRoutes_RegularUserRefusedAtService`, `TestCanonicalWorkflowDelete_AdminJSONRegularForbidden`, `TestWorkflowHandler_SetVisibility_*` and audit authorization tests pass with no refusal mutation/audit. `domain/audit/service.go:Record` is explicitly best-effort; refusals do not emit success events.
