@@ -267,7 +267,7 @@ var reviewedSampleDigests = map[string]string{
 	"_lib/notify-teams.sh":                            "0944f37b43fd208de76c2731a6183876117b74ece0f415d70afc7a989cec527b",
 	"design/workflow.json":                            "f49e203e62dcb954fd313ac3afe9b95b3d31b24e7573250e3afd2e2716a7e76e",
 	"feature-pipeline/workflow.json":                  "125286ab104f99c71fec1034f93651cb783c9f0d6e0fcdf0d008b7e0ef9c93de",
-	"harden/workflow.json":                            "1831eee471bda5d6d25ccdb67028cd32155365eaa2506b33537d6ab51a43c1f8",
+	"harden/workflow.json":                            "69a05a5a2910491738e1dc21d8ac04eb22caabd9ad445d432a01c618a2689410", // re-reviewed 2026-12-09: main (#97) changed only two timeoutSeconds values
 	"ideate/workflow.json":                            "024ce63985924aea59d8b9505191fcc672406c134207353575139fbd7af710f9",
 	"implement/workflow.json":                         "2d719234c660592d94c3c802be27d83ab534722ec87d847bebd2f4373cb1ba82",
 	"legacy-feature-pipeline/scripts/notify-teams.sh": "0944f37b43fd208de76c2731a6183876117b74ece0f415d70afc7a989cec527b",
