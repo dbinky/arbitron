@@ -44,7 +44,10 @@
 
 - [ ] **G-13 (Area 2, med, for Review 2 failure lens): output filter limits.**
   `adapter/arbcli/secrets.go:redactWriter` / `RunContext.redactBytes` filter each Write with `rc.credentials` (env token/key, credential-named secret args and document leaves, URL passwords), raw and JSON-escaped. Not filtered on 2xx output by design: `AddSecret` locators (catalog/webhook/base URLs, extras leaves, URL usernames/query/fragment), since servers return them (`TestArbSystemSettingsSecretSources`, `TestArbConnectionLifecycleStoresSealedKey`).
-  Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence. Decide whether locator query/fragment values need output redaction.
+  Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence.
+  **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
+  Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
+  The whole review also requires G-4's explicit 199/200/299/300/399/400/499/500/599/600 and auth boundary evidence, and G-5's source-selection mutation evidence. This pass fixes only table cell transformation leakage (closed G-14); it does not certify the remaining checks.
 
 
 ## Won't Fix
@@ -57,6 +60,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 2 / single:2/review2 — failure pass, table transformation leak.**
+  Before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(Secret|ReadSecret|RunRedacts|ExitForStatus|Redact)' -count=1` passed; no targeted pre-existing failure observed.
+  C1/C2/C4: `inputs.go:planStdin` rejects competing readers before I/O; `readSecret` preserves omission/empty-file clear and trims one newline. Existing unknown/value-flag, UTF-8, window/time/document and cancellation/stream tests passed in the arbcli package run.
+  C3/C7: `redact_output_test.go:TestRunTableRedactsBeforeCellFormatting` failed in nine cases before the fix, now passes all ten (long/control-bearing credentials across object keys/values, rows, scalar, array and nested cells). The server echoes only the actual decoded POST apiKey and rejects missing/empty/wrong input, so removing the production body fails at the final exit/output assertions.
+  `runner.go:RunContext.Emit` supplies credential filtering to `table_output.go:writeTable` / `tableCell` before control sanitization and truncation. `rg -n 'WriteTable|writeTable|tableCell' adapter/arbcli --glob '!**/*_test.go'` confirms the production caller; exported WriteTable retains its unfiltered formatter contract.
+  C5 remains G-4; C3/C7 remain G-13 beyond the table fix; G-5 still needs source-selection mutation evidence. No approval box changed.
+  C6/C8/C9: focused Classify/ClassifyKnown/window, HTTP mapper/log-safety, MCP coded/sanitized error, import-boundary, ParityTable and ShapeHarness selections passed. C10: focused samples removed-tool and real-command documentation checks passed; release bats were not rerun (unchanged).
+  Completed verification: `go test -timeout 3m ./adapter/arbcli -count=1` passed (13.909s); focused selections in apimap/http/mcp/importboundary/cmd/arbitron/samples all exited 0. These are targeted results, not a whole-suite claim.
+  Recommend: no approval for single:2/review2 — G-4/G-5 evidence and escalated G-13 writer/JSON/locator contracts remain unresolved.
 
 - **Area 2 / single:2/review1 — independent approval of 1391b486; all ten wiring checks demonstrated.**
   C1: `adapter/arbcli/command.go:validateTable` checks the production table; `cmd/arbitron/parity_table_test.go:TestParityTable` enumerates composed MCP tools and chi routes against apiparity, with explicit exclusions.
@@ -144,6 +157,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-14 closed (single:2/review2): `runner.go:RunContext.Emit` filters table cells before `table_output.go:tableCell` sanitizes/truncates them; real-command REST-echo regression tests proved nine leaks before the fix and now pass all ten cases.
 
 - G-12 closed (single:2/review1): `runner.run` wraps Stdout/Stderr (and Cobra out/err) in `redactWriter`; `Fail` writes the underlying writer to avoid double redaction. Tests: `redact_output_test.go` (fail on previous HEAD).
 

@@ -418,7 +418,9 @@ func (rc *RunContext) Emit(resp *restclient.Response, quietField string) error {
 	case rc.Quiet:
 		err = writeQuietResult(rc.Stdout, resp.Body, quietField, rc.QuietAbsentWhenFalse)
 	case rc.Table:
-		err = WriteTable(rc.Stdout, resp.Body)
+		err = writeTable(rc.Stdout, resp.Body, func(s string) string {
+			return string(rc.redactBytes([]byte(s)))
+		})
 	default:
 		err = WriteJSONValue(rc.Stdout, resp.Body, rc.Terminal)
 	}

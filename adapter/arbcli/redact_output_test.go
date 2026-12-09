@@ -6,7 +6,59 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/arbitron/arbitron/adapter/apiparity"
 )
+
+// Filtering only the final table write leaks credentials that cell rendering
+// has already shortened or sanitized. Echo the key actually sent over REST.
+func TestRunTableRedactsBeforeCellFormatting(t *testing.T) {
+	for _, key := range []string{
+		"SYNTHETIC-LONG-CREDENTIAL-" + strings.Repeat("x", 80),
+		"SYNTHETIC-CONTROL-\t\n-CREDENTIAL",
+	} {
+		for _, shape := range []string{"object", "rows", "scalar", "array", "nested"} {
+			t.Run(shape+"/"+strings.Split(key, "-CREDENTIAL")[0], func(t *testing.T) {
+				f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+					var body struct {
+						APIKey string `json:"apiKey"`
+					}
+					if r.Method != http.MethodPost || r.URL.Path != "/api/v1/connections" ||
+						json.NewDecoder(r.Body).Decode(&body) != nil || body.APIKey != key {
+						writeJSON(w, 400, `{"error":"missing submitted credential","code":"BAD_REQUEST"}`)
+						return
+					}
+					var result any
+					switch shape {
+					case "object":
+						result = map[string]any{body.APIKey: body.APIKey}
+					case "rows":
+						result = []any{map[string]any{body.APIKey: body.APIKey}}
+					case "scalar":
+						result = body.APIKey
+					case "array":
+						result = []string{body.APIKey}
+					case "nested":
+						result = map[string]any{"nested": map[string]string{"key": body.APIKey}}
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(result)
+				})
+				res := runTest(t, runOpts{
+					table: CommandTable(), lookup: apiparity.Lookup,
+					env: onServer(f, nil), stdin: key,
+				}, "connection", "create", "c1", "--provider", "openrouter",
+					"--base-url", "https://example.invalid", "--api-key-file", "-", "--table")
+				if res.code != ExitOK || res.stderr != "" {
+					t.Fatalf("code=%d stderr=%q", res.code, res.stderr)
+				}
+				if strings.Contains(res.stdout, "SYNTHETIC-") || !strings.Contains(res.stdout, "[REDACTED]") {
+					t.Fatalf("table exposed a credential fragment: %q", res.stdout)
+				}
+			})
+		}
+	}
+}
 
 // A registered secret echoed in a SUCCESS body must not reach stdout in any
 // output mode (G-12). Fail already redacted diagnostics; Emit did not.

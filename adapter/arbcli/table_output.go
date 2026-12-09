@@ -19,6 +19,13 @@ const maxCellRunes = 60
 // sorted key columns, objects have FIELD/VALUE rows, and other values have a
 // VALUE column. Nested values are compact JSON; cells are sanitized and capped.
 func WriteTable(w io.Writer, body []byte) error {
+	return writeTable(w, body, nil)
+}
+
+// writeTable filters cell text before sanitizing or truncating it: either
+// transformation could otherwise leave an unrecognizable credential fragment.
+func writeTable(w io.Writer, body []byte, filter func(string) string) error {
+	cell := func(v any) string { return tableCell(v, filter) }
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var v any
@@ -104,7 +111,7 @@ func columnsOf(rows []map[string]any) []string {
 // Rows are buffered in memory; only WriteTable's final write touches the sink.
 func writeRow(w io.Writer, cells []string) { fmt.Fprintln(w, strings.Join(cells, "\t")) }
 
-func cell(v any) string {
+func tableCell(v any, filter func(string) string) string {
 	var s string
 	switch x := v.(type) {
 	case nil:
@@ -124,6 +131,9 @@ func cell(v any) string {
 		} else {
 			s = strings.TrimRight(buf.String(), "\n")
 		}
+	}
+	if filter != nil {
+		s = filter(s)
 	}
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
