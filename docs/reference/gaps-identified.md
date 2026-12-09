@@ -4,6 +4,7 @@
 
 ## Open
 
+- [ ] **G-33 (Area 10, low, sibling of G-32): the `subtree.inactive` snapshot re-read has no transient guard.** `adapter/arbcli/instance_watch.go:instanceWatch.run`, `ev.frame.Type == subtreeInactiveType` branch: a 503 or unreachable snapshot there returns `stopError` right away. The ticker and post-reconnect paths instead `continue` on `transientReadError`. To close: apply the same guard and add a regression that is red without it, or record why exiting is intended.
 - [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
   `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
 
@@ -64,6 +65,12 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 10 / single:10/review2 — APPROVED by independent failure-lens review of c01ea864.**
+  Measurement placeholders were unfilled, so the reviewer ran the suites: `go build ./...`, `go test -race ./adapter/arbcli ./adapter/restclient`, `./adapter/http -run Stream|WebSocket` and `./cmd/arbitron -run ^TestArb(Instance|System)WatchE2E_` all pass.
+  C3: removing the transient guard in `instance_watch.go:instanceWatch.run` turns 5 of 10 `TestInstanceWatch_PostReconnectSnapshotFailure` subtests red (reconcile completed/failed/cancelled, buffered completion, persistent-outage timeout); restoring it turns them green. `TestInstanceWatch_RunFinishedDuringReconnectGapIsDetectedByRefetch` also passes.
+  C1/C2: `Test{Instance,System}Watch_ReconnectsThreeTimesThenExits6NamingTheServer` and `_UpgradeRefusalIsClassifiedNotRetried`; `reconnect.go:ReconnectDelays` = 1s/2s/4s. C4: `TestInstanceWatch_TimeoutExits8/InterruptExits130`, `TestSystemWatch_InterruptDuringReconnectDelayExits0`. C5: `TestInstanceWatch_SubtreeChildTerminalNeverEndsTheWatch`. C6: 9 `TestSystemStreamHandler_` tests (NoIdentity, LookupErrorFailsClosed, NonAdminSeesOnlyOwn) pass. Folded: `watchReconcileInterval` = 5s.
+  Sibling recorded as G-33; it was not grounds to withhold.
 
 - **Area 10 / single:10/review2 — failure lens.**
   **[ESCALATION] convergence condition:** G-32 required a permanent dropped/reopened WebSocket fixture with snapshot 503 recovery to root outcomes 0/7, preserved buffered frames, immediate permanent refusals and timeout 8. `adapter/arbcli/instance_watch_recovery_test.go:TestInstanceWatch_PostReconnectSnapshotFailure` now supplies all of these; no owner decision or external dependency remains for this box.
