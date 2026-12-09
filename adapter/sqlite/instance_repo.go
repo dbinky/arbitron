@@ -406,6 +406,24 @@ func (r *InstanceRepo) List(ctx context.Context, filters instance.ListFilters) (
 }
 
 func (r *InstanceRepo) UpdateState(ctx context.Context, id uuid.UUID, state instance.State) error {
+	if state == instance.StatePaused {
+		// Pause's authorized read can precede a cancellation or completion.
+		// Check eligibility in the write so a stale request cannot reopen it.
+		const q = `UPDATE instances SET state = 'paused', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+ WHERE id = ? AND state IN ('running','waiting')`
+		res, err := r.db.ExecContext(ctx, q, uuidToString(id))
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		if n == 0 {
+			return fmt.Errorf("pausing instance %s: %w", id, instance.ErrNotRunning)
+		}
+		return nil
+	}
 	err := r.queries.UpdateInstanceState(ctx, generated.UpdateInstanceStateParams{
 		ID:    uuidToString(id),
 		State: string(state),

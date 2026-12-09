@@ -25,6 +25,8 @@ type InstanceRepository interface {
 	Create(ctx context.Context, inst *Instance) error
 	Get(ctx context.Context, id uuid.UUID) (*Instance, error)
 	List(ctx context.Context, filters ListFilters) ([]InstanceSummary, error)
+	// A direct pause must atomically require running or waiting. A stale
+	// pause after a terminal transition returns ErrNotRunning without a write.
 	UpdateState(ctx context.Context, id uuid.UUID, state State) error
 	UpdateVariables(ctx context.Context, id uuid.UUID, variables map[string]any) error
 	UpdateCurrentNode(ctx context.Context, id uuid.UUID, nodeID string) error

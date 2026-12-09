@@ -4,6 +4,11 @@
 
 ## Open
 
+- [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
+  `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
+  Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
+  **[ESCALATION] single:4/review2:** approval requires conditional resume writes that preserve a winning cancellation, no new walker/resume event on a lost transition, and a permanent passing SQLite race fixture at that boundary (cover running, timer/webhook and queued restoration paths). G-14's bad/blank-priority REST/MCP/arb matrix and cancelled-nil comparison must also become permanent. The pause-only fix supplies neither; no owner decision is required for preserving a terminal cancellation.
+
 - [ ] **G-14 (Area 4, med, for Review 2 failure lens): retain cross-transport priority and cancelled-nil regression coverage.**
   `adapter/mcp/tools_instance.go:instanceTriggerHandler` and both set-priority handlers now share `domain/instance/priority.go:ValidatePriority`; `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` already compares invalid-priority REST/MCP codes. Remaining coverage: one cmd-level bad/blank-priority matrix including arb's exit, and permanent MCP/REST cancelled-nil variables comparison (REST's `instance-variables-cancelled-nil.json` exists; this review's temporary overlay proved both return null).
   Resolved uncertainty: `adapter/http/errors.go:WriteError` replaces every 5xx message with "internal server error", including `adapter/http/workflow_handler.go:Trigger`; no raw trigger cause reaches the response. These failure-lens coverage gaps do not block Review 1 wiring.
@@ -52,6 +57,22 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 4 / single:4/review2 — failure lens; pause race fixed, resume race remains.**
+  C1: `adapter/apimap/classify.go:Classify` / `adapter/arbcli/exitcodes.go:ExitForStatus` and existing instance goldens/shapes retain private-peer NOT_FOUND and visible-peer FORBIDDEN. `TestInstanceListE2E_DismissalAndVisibilityThroughRealRouter` passes; submitter identity checks remain in `TestMCPShapes_Instances` and `TestRESTGoldens`.
+  C2/C3: `TestArbInstanceLifecycleCommandsReachTheirRoutes` verifies completed-run conflicts without changed inputs/priority or extra runs; identifier/usage tests and instance goldens cover malformed id/filter/parent/body and empty arrays. No instance golden changed (`git diff 7a1df74b -- 'cmd/arbitron/testdata/rest-golden/instance*.json'` empty). G-14 remains open.
+  C4: `TestInstanceListQuery_WindowDefaultsAndClamp` and `TestMCPShapes_Instances` pass zero/negative/default/capped limits, narrowed pages and past-end offsets at the real sinks; shared query error tests fail closed on dismissal/user failures.
+  C5: `domain/engine/pause_terminal_race_test.go:TestPauseTerminalRace_PreservesWinningTerminalState` first failed all six running/waiting × cancelled/completed/failed schedules; conditional `adapter/sqlite/instance_repo.go:UpdateState` now preserves the complete terminal row with ErrNotRunning and no false pause event. `rg -n 'UpdateState\(|StatePaused|ErrNotRunning' adapter/sqlite/instance_repo.go domain/engine/engine.go` confirms both pause branches use that write; no new exported collaborator/config was introduced.
+  `cmd/arbitron/instance_pause_race_test.go:TestInstancePauseCancelOrderingAcrossTransports` checks all 12 initial-state/order/transport cases: cancellation first gives REST 409, MCP CONFLICT and arb exit 5; pause then cancel succeeds and ends cancelled. Overlaying HEAD's old SQLite repository makes all six cancellation-first transport cases fail (200/false success), proving the storage guard reaches the sinks.
+  `adapter/sqlite/instance_pause_test.go:TestInstanceRepo_DirectPauseEligibility` / `DirectPauseMissingOrExpired` cover all seven states, absent id and deadline failure without a partial write. G-17's separate diagnostic resume probe still fails; it is recorded above and was not fixed in this pass.
+  Recommend: no approval for single:4/review2 — G-17 reproduces cancellation lost to stale resume; G-14 still lacks permanent cross-transport bad/blank-priority and cancelled-nil coverage.
+
+- **Area 4 / single:4/review2 — targeted verification.**
+  Before production edits: `go test -timeout 90s ./domain/engine -run 'TestEngine_(Pause|Cancel|Resume|Retry|SetPriority)|TestInstanceListQuery' -count=1` passed. No existing targeted failure was found against the supplied baseline; deliberate red regressions/diagnostic overlays are identified separately above.
+  Passed: `go test -timeout 120s ./cmd/arbitron -run 'TestMCPShapes_Instances|TestArbInstance(Lifecycle|Identifier|Usage)|TestInstanceListE2E|TestRESTGoldens/instance' -count=1` (12.239 s); `go test -timeout 90s ./domain/engine -run 'TestPauseTerminalRace_|TestEngine_(Pause|Cancel)|TestPause_|TestCancelTerminalRace_' -count=1` (0.968 s).
+  Passed: `go test -timeout 90s ./adapter/sqlite -run 'TestInstanceRepo_UpdateState|TestSuspendStrandedAt|TestMarkCascadePaused|TestClaimCascadePause' -count=1`; `go test -timeout 90s ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/arbcli -run 'TestInstance|TestTrace|TestVariables|Test.*Window|TestExitForStatus' -count=1` (all five packages passed).
+  Passed: `go test -race -timeout 90s ./domain/engine ./cmd/arbitron -run '^TestPauseTerminalRace_|^TestInstancePauseCancelOrderingAcrossTransports$' -count=1`; `go test -timeout 60s ./adapter/sqlite -run '^TestInstanceRepo_DirectPause' -count=1`. No full suites were run. Two obsolete Files-list test paths are absent (`instance_handler_response_test.go`, MCP `tools_instance_parent_test.go`); current handler tests and cmd shape cases supplied their failure evidence.
+  After diagnostic overlays, unchanged worktree verification passed: `go test -timeout 60s ./adapter/sqlite ./domain/engine ./cmd/arbitron -run '^TestInstanceRepo_DirectPause|^TestPauseTerminalRace_|^TestInstancePauseCancelOrderingAcrossTransports$' -count=1` (0.398/0.328/0.235 s). `git diff --check` passed; approval files are untouched.
 
 - **Area 4 / single:4/review1 — APPROVED by independent wiring review of 64c35fc8.**
   C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs `NewInstanceListQuery(eng, dismissalRepo, userRepo)` from real SQLite producers; `domainStack.httpDeps` / `domainStack.mcpDeps` project that same pointer. `adapter/http/server.go:NewRouterFromDeps` injects it, bypassing the legacy fallback.
@@ -227,6 +248,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-16 closed (single:4/review2): `adapter/sqlite/instance_repo.go:UpdateState` atomically restricts direct pause to running/waiting; real SQLite terminal-race and REST/MCP/arb ordering regressions preserve cancellation, with no false pause event and no changes on expired writes.
 
 - G-15 closed (single:3/review2): `domain/provider/connection_service.go:UpdatePatch` and `redacted.go:isStrippedUserinfo` refuse stripped-userinfo write-back in base URLs and extras before any write; six REST/MCP/arb SQLite round-trip cases preserve all metadata, revision and sealed key.
 
