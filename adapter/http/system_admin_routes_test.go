@@ -3,6 +3,7 @@ package http_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,4 +150,37 @@ func TestSystemAdminRoutes_GetConfigReadsUpdatedCaps(t *testing.T) {
 	got := restJSON[config.RedactedConfig](t, rec)
 	assert.Equal(t, 5, got.Queue.GlobalCap)
 	assert.Equal(t, 4, got.Queue.PerUserCap)
+}
+
+// A decoder that reads only the first value would commit the prefix of these
+// invalid requests, including bodies whose unread suffix exceeds the limit.
+func TestSystemAdminRoutes_RejectsIncompleteJSONValidationBeforeMutation(t *testing.T) {
+	for _, endpoint := range []struct{ name, body string }{
+		{"queue", `{"globalCap":9,"perUserCap":8}`},
+		{"teams", `{"webhookUrl":"https://example.invalid/webhook/replacement","enabled":true}`},
+	} {
+		t.Run(endpoint.name, func(t *testing.T) {
+			for _, tc := range []struct{ name, body string }{
+				{"null", `null`},
+				{"second object", endpoint.body + ` {}`},
+				{"second scalar", endpoint.body + ` true`},
+				{"trailing garbage", endpoint.body + ` broken`},
+				{"truncated second object", endpoint.body + ` {`},
+				{"oversized whitespace suffix", endpoint.body + strings.Repeat(" ", 1<<20)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					f := newSARFixture(t)
+					original := "https://example.invalid/webhook/original"
+					f.store.SetTeams(&original, nil)
+					rec := restDo(t, restAs(f.router, restAdmin), http.MethodPut,
+						"/api/v1/system/config/"+endpoint.name, []byte(tc.body))
+					assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+					assert.Equal(t, "BAD_REQUEST", restJSON[adapthttp.ErrorResponse](t, rec).Code)
+					assert.Equal(t, config.QueueConfig{GlobalCap: 5, PerUserCap: 2}, f.cfg.Queue)
+					assert.Empty(t, f.queue.calls(), "invalid JSON must not propagate queue changes")
+					assert.Equal(t, config.TeamsConfig{WebhookURL: original}, f.store.GetTeams())
+				})
+			}
+		})
+	}
 }
