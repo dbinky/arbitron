@@ -154,6 +154,11 @@ func (w *instanceWatch) run(ctx context.Context) error {
 			// Events in the gap are not replayed: re-read the root.
 			snap, err := w.snapshot(ctx)
 			if err != nil {
+				// The stream recovered even if the snapshot service has not.
+				// Keep buffered events and let the ticker retry transient reads.
+				if transientReadError(err) && ctx.Err() == nil {
+					continue
+				}
 				return stopError(ctx, err, false)
 			}
 			if isTerminalRunState(snap.state) {

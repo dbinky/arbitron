@@ -65,6 +65,17 @@
 
 ## Review evidence
 
+- **Area 10 / single:10/review2 — failure lens.**
+  **[ESCALATION] convergence condition:** G-32 required a permanent dropped/reopened WebSocket fixture with snapshot 503 recovery to root outcomes 0/7, preserved buffered frames, immediate permanent refusals and timeout 8. `adapter/arbcli/instance_watch_recovery_test.go:TestInstanceWatch_PostReconnectSnapshotFailure` now supplies all of these; no owner decision or external dependency remains for this box.
+  C1: `reconnect.go:reconnectStream` / `ReconnectDelays`; both `TestInstanceWatch_ReconnectsThreeTimesThenExits6NamingTheServer` and `TestSystemWatch_ReconnectsThreeTimesThenExits6NamingTheServer` verify exactly three attempts, 1s/2s/4s and server-naming exit 6.
+  C2: `reconnect.go:upgradeCLIError/upgradeRefusal`; both watches' `UpgradeRefusalIsClassifiedNotRetried` tests cover initial 401/403/404 and refusal after a drop; `restclient/websocket_test.go:TestOpenStream_UpgradeRefusalCarriesStatusAndEnvelope` covers absent error envelopes.
+  C3: `instance_watch.go:instanceWatch.run` retains the recovered stream after transient snapshot failure and lets its ticker retry. New regression observed five wrong exit-6 failures before the fix, then all ten cases passed; temporary empty-state overlay `/tmp/arb-area10-empty-state-oocdc5rm/overlay.json` makes `reconcile_completed` fail (8 instead of 0), proving the snapshot state input matters.
+  C4/C5/folded: `watchctx.go:stopError`, `instance_watch.go:rootTerminal` and the unchanged 5s ticker; timeout-during-setup/read/backoff, interrupt 130/0, child-failure/root-success and gap/reconcile tests pass. `rg -n 'ReconnectDelays|reconnectStream\(|upgradeRefusal|transientReadError|watchReconcileInterval|rootTerminal|stopError|canSee'` confirms the guards in the scoped production files.
+  C6: `system_stream_handler.go:HandleWebSocket/canSee` refuses identity absence before upgrade and drops errors/nil/foreign ownership; `TestSystemStreamHandler_` scoping/refusal/disconnect tests pass, and `TestSystemWatch_PrintsEveryFrameUnchangedUntilInterrupt` pins admitted-frame forwarding to stdout.
+  Before the production change, targeted arbcli/restclient/http tests passed; existing real-stack watch fixtures also pass. No area failure beyond the intentionally added regression; happy/success/failure/error/edge cases are covered and no baseline failures touched.
+  Verification: `go test -race -count=1 -timeout 120s ./adapter/arbcli -run 'Test(InstanceWatch|SystemWatch|StopError|WatchLine)'` and `go test -count=1 -timeout 120s ./cmd/arbitron -run '^TestArb(Instance|System)WatchE2E_'` pass; final new-test-only race run also passes. Targeted restclient/HTTP runs and `git diff --check` pass; full suites left to verify-tests.
+  Recommend: approve single:10/review2 — C1–C6 and folded checks have passing failure-path evidence; G-32 is closed, with demonstrated red/green and missing-input failures. No approval boxes edited.
+
 - **Area 10 / single:10/review1 — APPROVED by independent wiring review of 81f3bb6b.**
   C1: `adapter/arbcli/runner.go:RunContext.Connect` feeds selected URL/CA/token/transport to `adapter/restclient/client.go:New`; `websocket.go:OpenInstanceStream/OpenSystemStream` dial the routes registered by `adapter/http/server.go:NewRouterFromDeps` and listed in `adapter/apiparity/rest_only.go:restOnlyTable`. Path/token/subtree/private-CA/redirect tests pass.
   C2: `adapter/arbcli/instance_watch.go:instanceWatch.run` and `system_watch.go:runSystemWatch` both call `reconnect.go:reconnectStream`; `ReconnectDelays` is 1s/2s/4s and each attempt writes attempt/maxAttempts/delayMs through `writeArbLine`. Both reconnect fixtures pass.
@@ -515,6 +526,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- **G-32 (Area 10, med):** closed by `adapter/arbcli/instance_watch.go:instanceWatch.run` transient post-reconnect snapshot handling and the ten-case `TestInstanceWatch_PostReconnectSnapshotFailure` regression; escalation convergence condition is met.
 
 - **G-29 (Area 9, med): missing-workflow schedule boundary lacked real-stack evidence.** Closed by `cmd/arbitron/schedule_missing_workflow_test.go:TestScheduleMissingWorkflowRefusesRunNow`; permanent REST/MCP/arb absent/deleted-workflow fixtures pin retained create semantics, sanitized refusal, unchanged instance count and `LastFiredAt`, and fail under a swallowed `Runner.Fire` error.
 
