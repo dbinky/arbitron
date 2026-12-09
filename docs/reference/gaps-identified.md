@@ -4,6 +4,12 @@
 
 ## Open
 
+- [ ] **G-35 (Area 12, med, Review 2 sibling): a pre-arb staged cache is accepted without the CLI.** `deploy/dev/arbdev.sh:do_stage` returns success when only executable `arbitron` and `BUILD.json` exist; `do_deploy` also checks only the server. Reproduced independently with a server-only cache at HEAD; stage printed "already staged" and left `arb` absent.
+  Next failure review: require both executables before reusing a local cache, and retain a pre-arb-cache regression that fails against today's guard. Fresh local staging and CI artifact fetching both deliver the pair; this cache-input case does not withhold Review 1.
+
+- [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
+  Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
+
 - [ ] **G-33 (Area 10, low, sibling of G-32): the `subtree.inactive` snapshot re-read has no transient guard.** `adapter/arbcli/instance_watch.go:instanceWatch.run`, `ev.frame.Type == subtreeInactiveType` branch: a 503 or unreachable snapshot there returns `stopError` right away. The ticker and post-reconnect paths instead `continue` on `transientReadError`. To close: apply the same guard and add a regression that is red without it, or record why exiting is intended.
 - [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
   `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
@@ -62,6 +68,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 12 / single:12/review1 — APPROVED by independent wiring review of 155546f9.** Only Review 1 ticked; supplied measurement placeholders were unresolved, so verification was run independently.
+  C1: `Makefile:DIST_LDFLAGS/dist` stamps both targets; `.github/workflows/build.yml:jobs.build` uses one ldflags value for both; `release.yml:jobs.build` invokes `make release`. Real four-platform builds and the extracted CI build step passed.
+  C2: `install.sh:_fetch_pair_to/verify_download` resolves one release and verifies both against one manifest before placement; `download_binary/install_binary_system` install the verified bytes. `tests/install/pair.bats` and `shared_pair.bats` assert distinct CLI/server contents and restart ordering.
+  C3: `deploy/dev/arbdev.sh:do_stage/do_deploy/fetch_ci_build` feeds both real binaries through `builds/current` into the compose builds mount. Independent real local stage and deploy with a recording Docker adapter observed both executables; `cmd/arb/main.go:processEnv` and `cmd/arbitron/version.go:versionString` reported identical local-155546f97388, full commit and date metadata.
+  C4: `install.sh:arb_artifact_name/arbitron_artifact_name` matches `Makefile:dist`; `tests/release/artifact_name_conformance.bats` and `dist_naming.bats` verify names, all nine checksum entries and both native version reporters.
+  Folded: `make check-ui-fresh` exited 0 with no embedded-dist changes, including the Settings source; `go.mod` changes promote existing dependencies used by CLI/server/tests, and `go list -deps` confirms `adapter/apidto` and `adapter/buildinfo` retain standard-library-only dependencies. Install URL/layout/checksum and failure claims match the installer; version-pin documentation is separately G-36.
+  Scenario evidence: happy local stage, successful CI pull, missing/tampered-pair failures, download/placement errors and four-platform/repeated-stage edges are exercised. The changed `tests/deploy/arbdev.bats` stage test fails on the parent script at missing `arb`, then passes on HEAD; the real compiled pair separately verifies the load-bearing linker flags.
+  Validation: `make test-deploy test-install test-release` exited 0 (72 deploy, 264 installer cases with one plutil platform skip, 38 release); targeted Go Version/Buildinfo/Handshake tests across five packages and `make check-ui-fresh` exited 0. No affected-suite regression or broken build was observed; no external deploy or release was performed.
+  Siblings G-35 (pre-arb cache, failure lens) and G-36 (documentation pin) remain open; neither invalidates the fresh pair construction, installation or deployment reviewed here.
 
 - **Area 10 / single:10/review2 — APPROVED by independent failure-lens review of c01ea864.**
   Measurement placeholders were unfilled, so the reviewer ran the suites: `go build ./...`, `go test -race ./adapter/arbcli ./adapter/restclient`, `./adapter/http -run Stream|WebSocket` and `./cmd/arbitron -run ^TestArb(Instance|System)WatchE2E_` all pass.
