@@ -27,7 +27,7 @@ Two `ARB-slice` reruns with the doer limit raised to two hours: RR-automatic-res
 
 ## Blocked
 
-- Nothing waits on the owner. The owner delegated the open choices on 2026-12-09 ("do the needful"): ARB-slice's doer keeps DeepSeek with a two-hour limit (two of its three failures were one-hour timeouts; DeepSeek succeeds elsewhere); the Vitest note is trimmed; the documented promotion order stands (exact-scope slice and the dev change-set rehearsal before first prod use); `promote-prod.sh`'s first version is narrowed.
+- The owner: DR-014 (making the promotion window exclusive); until answered, `promote-prod.sh` is built, tested and dry-run on dev but refuses prod. The owner delegated the open choices on 2026-12-09 ("do the needful"): ARB-slice's doer keeps DeepSeek with a two-hour limit (two of its three failures were one-hour timeouts; DeepSeek succeeds elsewhere); the Vitest note is trimmed; the documented promotion order stands (exact-scope slice and the dev change-set rehearsal before first prod use); `promote-prod.sh`'s first version is narrowed.
 
 ## Decision requests
 
@@ -45,6 +45,7 @@ Two `ARB-slice` reruns with the doer limit raised to two hours: RR-automatic-res
 - DR-009: answered 2026-12-09 (all recommendations); [records 0041–0044](../../decisions/). A follow-up hold slice (exact-scope operations, the `@lib` hold code) lands before `promote-prod.sh`.
 - DR-012: answered 2026-12-08 (all recommendations); [records 0035–0038](../../decisions/). The Vitest check is rebuilt as one variable on a new branch from main; #82 closes. A throwaway spike tests the design against this repository first.
 - DR-013: answered 2026-12-09 (recommendations, delegated); [records 0048–0050](../../decisions/). The engine setting, the clone cleanup script and the per-pass push are built through ARB runs.
+- DR-014: open (2026-12-09), from the `promote-prod.sh` review: a data lock against a second server, and the hold fencing pause and resume to the promotion's token.
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
