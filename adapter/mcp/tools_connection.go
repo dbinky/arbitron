@@ -119,6 +119,8 @@ func connErrorMessage(action, name string, err error) string {
 		return fmt.Sprintf("connection %q: switching away from LunaRoute requires a new api_key for the destination provider", name)
 	case errors.Is(err, provider.ErrLunaRouteEndpoint):
 		return fmt.Sprintf("connection %q: LunaRoute connections must use the hosted endpoint %s; leave base_url empty or set it to that root", name, provider.LunaRouteHostedRoot)
+	case errors.Is(err, provider.ErrRedactedValue):
+		return fmt.Sprintf("connection %q: a value is the REDACTED placeholder from a read; resubmit the real value or omit the field", name)
 	case errors.Is(err, provider.ErrConnectionChangedConcurrently):
 		return fmt.Sprintf("connection %q changed concurrently; re-read it with connection_get and retry", name)
 	default:

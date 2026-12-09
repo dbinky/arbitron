@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/settings"
 )
 
@@ -50,6 +51,7 @@ func TestSystemSettingsMapper_RedactsCatalogCredentials(t *testing.T) {
 
 func TestRedactedMarkersAgree(t *testing.T) {
 	assert.Equal(t, RedactedURLValue, settings.RedactedURLMarker)
+	assert.Equal(t, RedactedURLValue, provider.RedactedMarker)
 }
 
 func TestQueueConfig_LegacyBytes(t *testing.T) {

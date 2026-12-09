@@ -667,3 +667,32 @@ func TestConnectionUpdate_ResponseDoesNotEchoKey(t *testing.T) {
 	assert.NotContains(t, body, newKey, "update response must not echo the new key")
 	assert.NotContains(t, body, origKey, "update response must not echo the old key")
 }
+
+// G-1: connection_update with the REDACTED marker a read produced keeps the
+// stored secret; a marker with nothing stored behind it is a coded refusal.
+func TestConnectionUpdate_RedactedExtraKeepsStoredSecret(t *testing.T) {
+	store := newFakeConnStore()
+	srv := newConnServer(t, store, nil)
+	require.False(t, callToolAdmin(t, srv, "connection_create", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"api_key": "sealed-secret",
+		"extras":  map[string]any{"region": "us-east-1", "access-key-id": "AKIA-ORIG"},
+	}).IsError)
+
+	res := callToolAdmin(t, srv, "connection_update", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"extras": map[string]any{"region": "us-east-1", "access-key-id": "REDACTED"},
+	})
+	require.False(t, res.IsError, extractText(t, res))
+	got, err := store.Get(context.Background(), "bed")
+	require.NoError(t, err)
+	assert.Equal(t, "AKIA-ORIG", got.Extras["access-key-id"])
+
+	res = callToolAdmin(t, srv, "connection_update", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"extras": map[string]any{"region": "us-east-1", "access-key-id": "AKIA-ORIG", "proxy": "https://p.example.invalid/?token=REDACTED"},
+	})
+	requireToolErrorCode(t, res, apimap.Classify(provider.ErrRedactedValue).Code)
+	got, _ = store.Get(context.Background(), "bed")
+	assert.NotContains(t, got.Extras, "proxy")
+}

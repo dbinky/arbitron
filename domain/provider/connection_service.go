@@ -134,9 +134,28 @@ func (s *ConnectionService) UpdatePatch(ctx context.Context, c Connection, extra
 	}
 	// The read-merge-write runs under one lease so the merged extras are never
 	// stale relative to a concurrent advancement or snapshot.
+	if hasRedactedURLValue(c.BaseURL) {
+		return ErrRedactedValue
+	}
 	return s.mutate(ctx, func(ctx context.Context) error {
 		if extras != nil {
-			c.Extras = *extras
+			submitted := *extras
+			// Reads mask secret-looking extras as RedactedMarker; a write-back of
+			// that marker keeps the stored value instead of replacing it.
+			if hasRedactedMarker(submitted) {
+				existing, err := s.store.Get(ctx, c.Name)
+				if err != nil {
+					return err
+				}
+				merged, err := mergeRedactedExtras(submitted, existing.Extras)
+				if err != nil {
+					return err
+				}
+				submitted = merged
+			} else if _, err := mergeRedactedExtras(submitted, nil); err != nil {
+				return err
+			}
+			c.Extras = submitted
 		} else {
 			// Absent extras: preserve the stored map so a partial update never desyncs
 			// the sealed key from its non-secret credential metadata.

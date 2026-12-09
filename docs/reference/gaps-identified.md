@@ -4,8 +4,8 @@
 
 ## Open
 
-- [ ] **G-1 (Area 3, high): connection update can overwrite stored secrets with the redaction marker.**
-  `adapter/apimap/connection.go:connectionExtras` masks secret-looking extras as `REDACTED` and strips URL credentials on every read; `adapter/http/connection_handler.go:Update` (L209-L227) passes the submitted `extras` to `domain/provider/connection_service.go:UpdatePatch`, which assigns `c.Extras = *extras` wholesale (L139). `grep -n REDACTED domain/provider/connection*.go` finds no refusal, unlike `domain/settings/service.go:Update` (`RedactedURLMarker`). A read-edit-write via REST, MCP `connection_update` or `arb connection update --file` would store `REDACTED`. Verify with a test, then refuse marker values or merge-preserve them.
+- [ ] **G-15 (Area 3, med, for Review 2 failure lens): a base URL's userinfo is dropped silently on read-edit-write.**
+  `adapter/apimap/redact_url.go:RedactURLCredentials` strips userinfo from `baseUrl` on read without a marker, so `domain/provider/connection_service.go:UpdatePatch` cannot tell a write-back from an intentional edit; `url_policy.go` does not reject userinfo in `baseUrl`. A GET→PUT of a `https://u:pw@host` connection stores the URL without credentials. Decide: reject userinfo in base URLs, or preserve the stored userinfo when the submitted URL matches the stored one minus userinfo. Query/fragment markers and URL extras are already refused (G-1).
 
 - [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
   `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
@@ -186,6 +186,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-1 closed (single:3/review1): `domain/provider/redacted.go` + `connection_service.go:UpdatePatch` merge-preserve a bare `REDACTED` extra from the stored value, and refuse (`ErrRedactedValue`, 400 `BAD_REQUEST` via `apimap/classify_phase2.go`) a marker with no stored value, or a marker in a base-URL/extra URL query or fragment. Tests: `connection_service_test.go:UpdatePatch_Redacted*`, `http/connection_handler_test.go:ReadEditWriteKeepsStoredSecrets`, `mcp/tools_connection_test.go:RedactedExtraKeepsStoredSecret`, `apimap/system_test.go:TestRedactedMarkersAgree`.
 
 - G-4 closed (single:2/review2): `adapter/arbcli/exitcodes_test.go:TestExitForStatus` pins every requested status/auth boundary; all twelve boundary/negation overlays fail, and the unmodified arbcli package tests pass.
 

@@ -52,7 +52,8 @@ func classifyPhase2(err error) (Classification, bool) {
 		errors.Is(err, provider.ErrLunaRouteKeyRequired),
 		errors.Is(err, provider.ErrLunaRouteDestinationKeyRequired),
 		errors.Is(err, provider.ErrLunaRouteEndpoint),
-		errors.Is(err, provider.ErrInvalidBaseURL):
+		errors.Is(err, provider.ErrInvalidBaseURL),
+		errors.Is(err, provider.ErrRedactedValue):
 		return badRequest, true
 	case errors.Is(err, provider.ErrMasterKeyMissing),
 		errors.Is(err, provider.ErrSelectionPortsMissing):
