@@ -71,11 +71,18 @@ the checks from.
 
 ## 2. Before check (each server, after cut 1)
 
+The scope report names the server address and your private workflow and library
+inventory, so keep the evidence readable only by you. Set `umask 077` first,
+make the directory `0700` even if it already exists, and tighten any file left
+by an earlier run (shell redirection into an existing file keeps its old mode).
 For server A (repeat for each label):
 
 ```bash
+umask 077
 OUT="$HOME/arb-rollout/server-A"
 mkdir -p "$OUT"
+chmod 700 "$OUT"
+find "$OUT" -type f -exec chmod 600 {} +
 if arb workflow check-refs >"$OUT/before-findings.ndjson" 2>"$OUT/before-stderr.ndjson"; then
   scan_exit=0
 else
@@ -85,6 +92,7 @@ printf 'exit %s\n' "$scan_exit" | tee "$OUT/before-exit.txt"
 jq -r '.kind + " " + .confidence' "$OUT/before-findings.ndjson" | sort | uniq -c
 jq -c 'select(.checkRefs) | .checkRefs | {complete, filesScanned, findings, library, workflows: (.workflows | length)}' "$OUT/before-stderr.ndjson"
 jq -r 'select(.error) | .error.code' "$OUT/before-stderr.ndjson"
+stat -c '%a %n' "$OUT" "$OUT"/*   # expect 700 for the directory, 600 for every file
 ```
 
 stderr holds JSON lines. After a complete scan it holds the **scope report**, a
@@ -139,7 +147,7 @@ workspace directory on the server.
 |---|---|
 | `removed_tool`, confirmed | The workflow or script calls an event-subscription tool, which never delivered events. Replace the call with `arb instance watch <instance-id>` (add `--subtree` for spawned runs) or `arb system watch`; in an agent prompt or skill, point the agent at those commands. |
 | `obsolete_field` or `changed_response`, confirmed | The consumer reads an MCP result or error the old way. Prefer moving it to the matching `arb` command: `arb` prints the REST shape, which phase 5 does not change, so the repair works before and after the deploy. Otherwise make it accept both shapes listed in `docs/reference/mcp-response-changes.md`. |
-| any, candidate | Read the finding and its scan unit: repair it as above if it is an MCP reference, or record it as "not an MCP reference" with the reason (for example, a workflow input variable sharing an old setting name). A tool named only in another file of the same workflow or library scope can produce a candidate. Record each reviewed candidate as an entry `{"kind","workflow","scope","file","tool","token","reason"}` (values copied from the finding line, `reason` non-empty) in `$OUT/dispositions.json` under `{"dispositions":[...]}`. `--dispositions` retires only candidates; a confirmed finding can never be recorded away. |
+| any, candidate | Read the finding and its scan unit: repair it as above if it is an MCP reference, or record it as "not an MCP reference" with the reason (for example, a workflow input variable sharing an old setting name). A tool named only in another file of the same workflow or library scope can produce a candidate. Record each reviewed candidate as an entry `{"kind","workflow","scope","file","tool","token","reason"}` (values copied from the finding line, `reason` non-empty) in `$OUT/dispositions.json` under `{"dispositions":[...]}` (create it under `umask 077` and `chmod 600` it, like the other evidence). `--dispositions` retires only candidates; a confirmed finding can never be recorded away. |
 
 **Library shadowing.** A private `@lib` file with the same path shadows the
 shared file for its owner: reads try private first, then shared. Repairing the
@@ -185,8 +193,15 @@ update paths and the same shadowing and live-read care as section 3.
 
 ## 6. After check (each server, after cut 2)
 
+Use the same protection as the Before check: the After files contain the same
+inventory. A new shell has its own umask, so set it again.
+
 ```bash
+umask 077
 OUT="$HOME/arb-rollout/server-A"
+mkdir -p "$OUT"
+chmod 700 "$OUT"
+find "$OUT" -type f -exec chmod 600 {} +
 if arb workflow check-refs >"$OUT/after-findings.ndjson" 2>"$OUT/after-stderr.ndjson"; then
   scan_exit=0
 else
@@ -195,6 +210,7 @@ fi
 printf 'exit %s\n' "$scan_exit" | tee "$OUT/after-exit.txt"
 jq -r '.kind + " " + .confidence' "$OUT/after-findings.ndjson" | sort | uniq -c
 jq -c 'select(.checkRefs) | .checkRefs | {complete, dispositioned, filesScanned, findings, library, workflows: (.workflows | length)}' "$OUT/after-stderr.ndjson"
+stat -c '%a %n' "$OUT" "$OUT"/*   # expect 700 for the directory, 600 for every file
 ```
 
 The server is done only on exit 0 with empty stdout and a scope report with

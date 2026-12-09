@@ -185,6 +185,34 @@ func TestRolloutRunbookCoversGate(t *testing.T) {
 	}
 }
 
+// The scope report names the server and the private workflow inventory, so
+// every command block that writes evidence must lock the directory down first.
+func TestRolloutRunbookProtectsEvidence(t *testing.T) {
+	text := readRolloutDoc(t, rolloutRunbookPath)
+	blocks := regexp.MustCompile("(?s)```bash\n(.*?)```").FindAllStringSubmatch(text, -1)
+	checked := 0
+	for _, b := range blocks {
+		block := b[1]
+		if !strings.Contains(block, "arb workflow check-refs >") {
+			continue
+		}
+		checked++
+		umask := strings.Index(block, "umask 077")
+		chmodDir := strings.Index(block, `chmod 700 "$OUT"`)
+		chmodFiles := strings.Index(block, `chmod 600 {} +`)
+		write := strings.Index(block, "arb workflow check-refs >")
+		if umask < 0 || chmodDir < 0 || chmodFiles < 0 || umask > chmodDir || chmodDir > write || chmodFiles > write {
+			t.Errorf("evidence block must set umask 077 and chmod the directory (700) and existing files (600) before writing:\n%s", block)
+		}
+	}
+	if checked != 2 {
+		t.Errorf("expected the Before and After evidence blocks, found %d", checked)
+	}
+	if !strings.Contains(text, "dispositions.json` under") || !strings.Contains(text, "`chmod 600` it") {
+		t.Error("runbook must protect the dispositions file like the other evidence")
+	}
+}
+
 func TestPullRequestTemplateHasRolloutTable(t *testing.T) {
 	text := readRolloutDoc(t, prTemplatePath)
 	for _, phrase := range []string{
