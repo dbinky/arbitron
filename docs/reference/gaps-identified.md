@@ -13,9 +13,6 @@
 - [ ] **G-3 (Area 3, med): the dashboard suite has no baseline.**
   `.arbitron/pipeline/arb-cli.baseline.json` records the dashboard suite as `INCOMPLETE: dashboard node_modules not installed`. The branch changed `dashboard/src/routes/Settings.tsx` (save sends `catalogUrl` only when changed), `src/test-setup.ts` and `vitest.config.ts`. Until `cd dashboard && npx tsc --noEmit && npx vitest run` has a recorded result, a dashboard regression cannot be told from a pre-existing failure. Record one before approving Area 3's dashboard checks.
 
-- [ ] **G-4 (Area 2, med): arb exit-code boundaries are not pinned by tests.**
-  Mutation survivors `harden:adapter/arbcli/exitcodes.go` L23-L31 (boundary and negation on every range in `ExitForStatus`) survive the suite, so 299/300, 399/400, 499/500 and 599/600 could map to the wrong exit without a red test. Scripts rely on these codes (spec exit-code table).
-
 - [ ] **G-6 (Area 1, high): turn failure classification and recovery constants are not pinned.**
   Mutation survivors `harden:domain/engine/interactive_turns.go` L75, L254, L325 (negations in `ClassifyTurnFailure`, `History` and `interruptedCause`), L59 (`turnStoreTimeout`, 10 s) and `cmd/arbitron/interactive_turns.go` L14, L17 (`interactiveTurnRetention`, `interactiveTurnShutdownTimeout`) survive. An interrupted turn could be classified as an upstream failure, or pruning could delete within the retention window, with tests green.
   Review 1 (wiring) pass: the `cmd/arbitron` constants are now pinned by `TestInteractiveTurnConstantsArePromisedValues` (7 d, 10 s; the old close test compared the constant with itself). Still open: `ClassifyTurnFailure` L75, `History` L254, `interruptedCause` L325, `turnStoreTimeout` L59.
@@ -44,7 +41,7 @@
   Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence.
   **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
   Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
-  The whole review also requires G-4's explicit 199/200/299/300/399/400/499/500/599/600 and auth boundary evidence. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; that evidence does not establish the writer/JSON/locator contracts above.
+  G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
 
 
 ## Won't Fix
@@ -57,6 +54,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 2 / single:2/review2 — exit-status boundary coverage (G-4).**
+  Baseline before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(RunSecret|RunHasNoSecret|RunRedacts|IsSecretName|ExitForStatus|Redact)' -count=1` passed; no targeted baseline failure observed.
+  `adapter/arbcli/exitcodes_test.go:TestExitForStatus` now explicitly checks 199/200/299/300/399/400/499/500/599/600 and retains 401/403/404. Temporary `go test -overlay` mutations changing `<= 299/499/599` to `<` passed before the test change; afterwards all six strict-boundary and all six negated-comparison mutations failed this test. Production code was never changed.
+  C1/C2/C4/C5/C7: `go test -timeout 3m ./adapter/arbcli -count=1` passed (15.710s), including secret-source precedence, stdin conflicts, malformed/empty output, wrapped cancellation and writer failures. `secrets_test.go:TestRunSecretSourcesRedactOverlappingCredentials` requires the actual POST apiKey before returning the final redacted diagnostic; removing that production input fails the test.
+  C6/C8: targeted Classify/StatusForCode/window tests in apimap, ErrorMappers/APIErrors/log/DTO tests in http and coded/sanitized error tests in mcp passed. C9: targeted `cmd/arbitron` CheckParity/ShapeHarness tests and import-boundary tests passed; real-server status/usage/secret/source cases also passed.
+  C10: targeted samples removed-tool/real-command doc tests passed; `bats tests/release/docs_commands.bats` passed 12/12. These are targeted checks, not a whole-suite claim.
+  `rg -n 'ExitForStatus|errors.Is\(err, context.Canceled\)|redactBytes|redactWriter|planStdin|readSecret' adapter/arbcli --glob '!**/*_test.go'` confirms `errors.go:errorFromResponse` consumes the status mapping and the existing validation/filter callers. No new collaborator or field was added; no approval box changed.
+  **[ESCALATION] single:2/review2:** G-4 is resolved; C3/C7's G-13 still needs a writer completion/flush contract with a split-write credential sink fixture, JSON-aware redaction or safe coded refusal for structural/one-character credentials, and an owner decision reconciling locator filtering with retained successful locator responses. This pass stops after the boundary coverage change; it does not redesign that contract.
+  Recommend: no approval for single:2/review2 — G-13's escalated writer/JSON/locator contracts remain unresolved (the prior approver set them aside; the full listed failure checks still require that evidence).
 
 - **Area 2 / single:2/review2 — independent approval of ccbea0f2: WITHHELD (C5 only).**
   Accepted C2/G-5: `secrets_test.go:TestRunSecretSources` + new `TestRunSecretSourcesRedactOverlappingCredentials` (real connection-create POST, both registration orders, asserts exact `rejected [REDACTED]`). `go test ./adapter/arbcli -count=1` ok (14.2s), run by approver; verify-tests placeholders were unsubstituted again.
@@ -174,6 +181,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-4 closed (single:2/review2): `adapter/arbcli/exitcodes_test.go:TestExitForStatus` pins every requested status/auth boundary; all twelve boundary/negation overlays fail, and the unmodified arbcli package tests pass.
 
 - G-5 closed (single:2/review2): existing `TestRunSecretSources` kills file/env selection negations; new `TestRunSecretSourcesRedactOverlappingCredentials` kills reversed secret ordering, missing file registration and missing production body while asserting the final coded/redacted diagnostic.
 
