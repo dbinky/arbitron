@@ -331,7 +331,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(rc.Stdout, "%s\n", line); err != nil {
+		if _, err := fmt.Fprintf(rc.jsonOut(), "%s\n", line); err != nil {
 			return err
 		}
 	}
@@ -345,7 +345,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(rc.Stderr, "%s\n", meta); err != nil {
+	if _, err := fmt.Fprintf(rc.jsonErr(), "%s\n", meta); err != nil {
 		return err
 	}
 	if len(findings) > 0 {

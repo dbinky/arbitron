@@ -143,6 +143,172 @@ func (rc *RunContext) redactBytes(p []byte) []byte {
 	return []byte(strings.NewReplacer(pairs...).Replace(string(p)))
 }
 
+// redactString replaces every registered credential inside one decoded text
+// value (a JSON string's content, a table cell). Unlike redactBytes it does not
+// need escaped forms: the caller has already decoded the value.
+func (rc *RunContext) redactString(s string) string {
+	if len(rc.credentials) == 0 || s == "" {
+		return s
+	}
+	pairs := make([]string, 0, 2*len(rc.credentials))
+	for _, c := range rc.credentials { // longest first
+		pairs = append(pairs, c, redactedText)
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
+}
+
+func (rc *RunContext) isCredentialLexeme(lexeme string) bool {
+	return slices.Contains(rc.credentials, lexeme)
+}
+
+// redactJSON filters credentials out of one valid JSON document without
+// touching its syntax. Only decoded string VALUES are filtered (substring
+// match, so a credential embedded in dynamic text is still removed) and a
+// number whose lexeme is exactly a credential becomes the string
+// "[REDACTED]". Object keys, booleans, null, every other number lexeme,
+// key order and the original string escapes are preserved byte for byte, so a
+// short credential such as "true", "a" or "1" cannot corrupt the document or
+// change a value's type. ok is false when doc is not valid JSON.
+func (rc *RunContext) redactJSON(doc []byte) (out []byte, ok bool) {
+	if !json.Valid(doc) {
+		return nil, false
+	}
+	if len(rc.credentials) == 0 {
+		return doc, true
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(doc))
+	for i := 0; i < len(doc); {
+		c := doc[i]
+		switch {
+		case c == '"':
+			j := i + 1
+			for doc[j] != '"' { // doc is valid JSON: the literal is terminated
+				if doc[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			lit := doc[i : j+1]
+			i = j + 1
+			if nextNonSpace(doc, i) == ':' { // object key: structure, not a value
+				buf.Write(lit)
+				continue
+			}
+			var decoded string
+			if json.Unmarshal(lit, &decoded) != nil {
+				buf.Write(lit)
+				continue
+			}
+			if filtered := rc.redactString(decoded); filtered != decoded {
+				buf.Write(jsonStringLiteral(filtered))
+			} else {
+				buf.Write(lit)
+			}
+		case c == '-' || (c >= '0' && c <= '9'):
+			j := i
+			for j < len(doc) && strings.IndexByte("+-.eE0123456789", doc[j]) >= 0 {
+				j++
+			}
+			if rc.isCredentialLexeme(string(doc[i:j])) {
+				buf.Write(jsonStringLiteral(redactedText))
+			} else {
+				buf.Write(doc[i:j])
+			}
+			i = j
+		default:
+			buf.WriteByte(c)
+			i++
+		}
+	}
+	return buf.Bytes(), true
+}
+
+// redactDocument filters a server document that will be embedded in a line arb
+// frames itself. An invalid document is returned unchanged; the framing step
+// rejects it without echoing it.
+func (rc *RunContext) redactDocument(doc []byte) []byte {
+	if out, ok := rc.redactJSON(bytes.TrimSpace(doc)); ok {
+		return out
+	}
+	return doc
+}
+
+func nextNonSpace(b []byte, i int) byte {
+	for ; i < len(b); i++ {
+		switch b[i] {
+		case ' ', '\t', '\n', '\r':
+		default:
+			return b[i]
+		}
+	}
+	return 0
+}
+
+func jsonStringLiteral(s string) []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+}
+
+// structuredWriter is the sink for output that arb itself serialized as JSON
+// (success bodies, error-adjacent notices, watch frames, scan lines). Each
+// Write must carry one JSON document, or newline-delimited documents, so the
+// credential filter can run on decoded values instead of on JSON syntax. Text
+// that is not JSON never occurs here; if it ever does it is filtered as raw
+// bytes, which fails closed.
+type structuredWriter struct {
+	rc *RunContext
+	w  io.Writer
+}
+
+func (s *structuredWriter) Write(p []byte) (int, error) {
+	out := s.rc.redactStructured(p)
+	n, err := s.w.Write(out)
+	if err != nil {
+		return min(n, len(p)-1), err
+	}
+	if n < len(out) {
+		return min(n, len(p)-1), io.ErrShortWrite
+	}
+	return len(p), nil
+}
+
+func (rc *RunContext) redactStructured(p []byte) []byte {
+	if len(rc.credentials) == 0 {
+		return p
+	}
+	if out, ok := rc.redactJSON(bytes.TrimSpace(p)); ok {
+		return append(out, trailingNewlines(p)...)
+	}
+	// Several documents in one write: filter each line as its own document.
+	var buf bytes.Buffer
+	for len(p) > 0 {
+		line := p
+		rest := []byte(nil)
+		if i := bytes.IndexByte(p, '\n'); i >= 0 {
+			line, rest = p[:i], p[i+1:]
+		}
+		if out, ok := rc.redactJSON(bytes.TrimSpace(line)); ok && len(bytes.TrimSpace(line)) > 0 {
+			buf.Write(out)
+		} else {
+			buf.Write(rc.redactBytes(line))
+		}
+		if len(rest) > 0 || len(line) < len(p) {
+			buf.WriteByte('\n')
+		}
+		p = rest
+	}
+	return buf.Bytes()
+}
+
+func trailingNewlines(p []byte) []byte {
+	trimmed := bytes.TrimRight(p, "\n")
+	return p[len(trimmed):]
+}
+
 // isSecretName reports names that must never become value flags: credentials
 // and locators (URLs and extras documents that may carry credentials).
 func isSecretName(name string) bool {

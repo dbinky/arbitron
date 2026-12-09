@@ -84,11 +84,13 @@ func TestRunRedactsSecretEchoedInSuccessOutput(t *testing.T) {
 	}
 }
 
-func TestRunRedactsEnvSecretInHelpOutput(t *testing.T) {
+// Help is static text with no runtime values, so it bypasses the credential
+// filter: a short environment credential must not rewrite it.
+func TestRunHelpBypassesCredentialFilter(t *testing.T) {
 	f := okServer(t)
-	// Help text is static, so register a word it is known to contain.
-	res := runInputs(t, f, map[string]string{"ARB_TOKEN": "Arbitron"}, "", "--help")
-	if res.code != ExitOK || strings.Contains(res.stdout, "Arbitron") || !strings.Contains(res.stdout, "[REDACTED]") {
+	plain := runInputs(t, f, nil, "", "--help")
+	res := runInputs(t, f, map[string]string{"ARB_TOKEN": "Arbitron", "ARB_API_KEY": "a"}, "", "--help")
+	if res.code != ExitOK || res.stdout != plain.stdout || strings.Contains(res.stdout, "[REDACTED]") {
 		t.Fatalf("code=%d stdout=%q", res.code, res.stdout)
 	}
 }

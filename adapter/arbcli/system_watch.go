@@ -44,7 +44,7 @@ func runSystemWatch(ctx context.Context, rc *RunContext, _ []string) error {
 			return stopError(ctx, ctx.Err(), true)
 		case ev := <-events:
 			if ev.err == nil {
-				if err := writeFrameLine(rc.Stdout, ev.frame); err != nil {
+				if err := writeFrameLine(rc.jsonOut(), ev.frame); err != nil {
 					return err
 				}
 				continue
@@ -53,7 +53,7 @@ func runSystemWatch(ctx context.Context, rc *RunContext, _ []string) error {
 				return stopError(ctx, ctx.Err(), true)
 			}
 			stop()
-			next, err := reconnectStream(ctx, rc, rc.Stdout, open)
+			next, err := reconnectStream(ctx, rc, rc.rawOut(), open)
 			if err != nil {
 				return stopError(ctx, err, true)
 			}

@@ -39,11 +39,18 @@ type Env struct {
 
 // RunContext is the per-invocation state every command runs with.
 type RunContext struct {
-	Env                  *Env
-	Client               *restclient.Client // built lazily by Connect/Handshake/Call
-	Server               ServerSelection    // zero until Connect
-	Stdout               io.Writer
-	Stderr               io.Writer
+	Env    *Env
+	Client *restclient.Client // built lazily by Connect/Handshake/Call
+	Server ServerSelection    // zero until Connect
+	// Stdout and Stderr filter credentials from every byte (text output:
+	// --quiet identifiers and other plain text). JSON that arb serializes goes
+	// through JSONOut/JSONErr instead, which redact decoded values and leave
+	// JSON syntax, keys, literals and numbers alone. RawOut/RawErr are
+	// unfiltered, for static output (help, the command inventory) and for
+	// values that were already filtered.
+	Stdout, Stderr       io.Writer
+	JSONOut, JSONErr     io.Writer
+	RawOut, RawErr       io.Writer
 	Terminal             bool
 	Table                bool
 	Quiet                bool
@@ -86,10 +93,16 @@ func (r runner) run(ctx context.Context, env Env) int {
 		env.Sleep = sleepContext
 	}
 	rc := &RunContext{Env: &env, Terminal: env.StdoutIsTerminal}
-	// Every byte arb writes goes through the secret filter, so a registered
-	// secret echoed in a success body, help or a watch frame is redacted.
+	// Every dynamic byte arb writes is filtered: text through a byte filter,
+	// JSON through a value filter, so a registered credential echoed in a
+	// success body or a watch frame is redacted without corrupting the JSON.
+	// Static help and the command inventory contain no runtime values and
+	// bypass the filter (a short credential must not rewrite them).
 	rc.Stdout = &redactWriter{rc: rc, w: env.Stdout}
 	rc.Stderr = &redactWriter{rc: rc, w: env.Stderr}
+	rc.JSONOut = &structuredWriter{rc: rc, w: env.Stdout}
+	rc.JSONErr = &structuredWriter{rc: rc, w: env.Stderr}
+	rc.RawOut, rc.RawErr = env.Stdout, env.Stderr
 	rc.addCredential(env.Getenv(EnvToken))
 	rc.addCredential(env.Getenv(EnvAPIKey))
 	if err := validateTable(r.table, r.lookup); err != nil {
@@ -102,8 +115,8 @@ func (r runner) run(ctx context.Context, env Env) int {
 	}
 	root.SetArgs(args)
 	root.SetIn(env.Stdin)
-	root.SetOut(rc.Stdout)
-	root.SetErr(rc.Stderr)
+	root.SetOut(rc.RawOut)
+	root.SetErr(env.Stderr)
 	// Cobra's help callback cannot return a writer error. Render first so
 	// help has the same checked, single-write output contract as API output.
 	help := root.HelpFunc()
@@ -421,17 +434,53 @@ func (rc *RunContext) Emit(resp *restclient.Response, quietField string) error {
 	case rc.Quiet:
 		err = writeQuietResult(rc.Stdout, resp.Body, quietField, rc.QuietAbsentWhenFalse)
 	case rc.Table:
-		err = writeTable(rc.Stdout, resp.Body, func(s string) string {
+		// Cells are filtered individually (text filter, including the escaped
+		// forms nested JSON cells contain) before they are sanitized, so the
+		// table's own layout is written unfiltered.
+		err = writeTable(rc.rawOut(), resp.Body, func(s string) string {
 			return string(rc.redactBytes([]byte(s)))
 		})
 	default:
-		err = WriteJSONValue(rc.Stdout, resp.Body, rc.Terminal)
+		err = WriteJSONValue(rc.jsonOut(), resp.Body, rc.Terminal)
 	}
 	var ce *CLIError
 	if errors.As(err, &ce) && ce.Status == 0 {
 		ce.Status = resp.Status
 	}
 	return err
+}
+
+// jsonOut is where arb's serialized JSON goes: credentials are removed from
+// decoded values, never from the JSON syntax around them. Contexts built
+// without a runner (tests) fall back to filtering what Stdout would receive.
+func (rc *RunContext) jsonOut() io.Writer {
+	if rc.JSONOut != nil {
+		return rc.JSONOut
+	}
+	return &structuredWriter{rc: rc, w: rc.Stdout}
+}
+
+func (rc *RunContext) jsonErr() io.Writer {
+	if rc.JSONErr != nil {
+		return rc.JSONErr
+	}
+	return &structuredWriter{rc: rc, w: rc.Stderr}
+}
+
+// rawOut and rawErr are for output with no runtime values, or whose values
+// were already filtered.
+func (rc *RunContext) rawOut() io.Writer {
+	if rc.RawOut != nil {
+		return rc.RawOut
+	}
+	return rc.Stdout
+}
+
+func (rc *RunContext) rawErr() io.Writer {
+	if rc.RawErr != nil {
+		return rc.RawErr
+	}
+	return rc.Stderr
 }
 
 // Fail writes err as the stderr JSON envelope, with every registered secret

@@ -238,7 +238,7 @@ func (s *interactiveSend) reconnect(ctx context.Context, poll <-chan time.Time) 
 	var reconnectErr error
 	go func() {
 		defer close(finished)
-		next, reconnectErr = reconnectStream(reconnectCtx, s.rc, s.rc.Stderr, s.open)
+		next, reconnectErr = reconnectStream(reconnectCtx, s.rc, s.rc.rawErr(), s.open)
 	}()
 	transferred := false
 	defer func() {

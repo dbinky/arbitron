@@ -73,7 +73,7 @@ func runVersionCommand(ctx context.Context, rc *RunContext, _ []string) error {
 	if merr != nil {
 		return NewInternalError("encode version report: %s", merr)
 	}
-	if werr := WriteJSONValue(rc.Stdout, body, rc.Terminal); werr != nil {
+	if werr := WriteJSONValue(rc.jsonOut(), body, rc.Terminal); werr != nil {
 		return NewInternalError("write version report: %s", werr)
 	}
 	return failure
@@ -154,7 +154,10 @@ func runCommandsCommand(_ context.Context, rc *RunContext, _ []string) error {
 	if err != nil {
 		return NewInternalError("encode command inventory: %s", err)
 	}
-	if err := WriteJSONValue(rc.Stdout, body, rc.Terminal); err != nil {
+	// The inventory is static (generated from the command table, no runtime
+	// values), so it bypasses credential filtering: a short credential such as
+	// "true" must not corrupt its booleans.
+	if err := WriteJSONValue(rc.rawOut(), body, rc.Terminal); err != nil {
 		return NewInternalError("write command inventory: %s", err)
 	}
 	return nil
