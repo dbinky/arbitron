@@ -268,7 +268,7 @@ ensure_hold_flag() {
   local c="$ROOT/home/.arbitron/config.yaml" e="$ROOT/home/.arbitron/arbitron.env" line hdr fix
   line="  holdflagpath: \"$HOLD_FLAG\""
   hdr='^queue:[[:space:]]*(#.*)?$'
-  fix="add this line under the queue: section of $c, by hand: $line"
+  fix="edit $c by hand: one block queue: section, every entry in it indented exactly two spaces, and exactly one holdflagpath line there: $line"
   if [ -f "$e" ] && grep -q '^[[:space:]]*\(export[[:space:]]\+\)\?ARBITRON_QUEUE_HOLDFLAGPATH=' "$e"; then
     die "$e sets ARBITRON_QUEUE_HOLDFLAGPATH; dev's hold flag is set in config.yaml only (queue.holdflagpath: $HOLD_FLAG)"
   fi
