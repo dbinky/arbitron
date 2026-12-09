@@ -1,6 +1,6 @@
 # ARB-fix for the dashboard: a Vitest reproduction changes one variable
 
-Status: draft for cross-family review (2026-12-09). Parent design: [ARB workflows](2026-11-30-arb-workflows-design.md) §§4, 9. Decisions: [0032](../decisions/0032-arb-fix-reproduces-dashboard-bugs.md), [0034](../decisions/0034-evidence-gates-assume-a-fallible-doer.md), [0035](../decisions/0035-vitest-reproduction-changes-one-variable.md), [0036](../decisions/0036-shipped-means-in-the-production-build.md), [0037](../decisions/0037-fix-wiring-reverts-the-entry-module.md), [0038](../decisions/0038-vitest-check-rebuilt-from-main.md). Decision request: [DR-012](../decision-requests/DR-012.html).
+Status: draft, revised after Astra round 1 (2026-12-09). Parent design: [ARB workflows](2026-11-30-arb-workflows-design.md) §§4, 9. Decisions: [0032](../decisions/0032-arb-fix-reproduces-dashboard-bugs.md), [0034](../decisions/0034-evidence-gates-assume-a-fallible-doer.md), [0035](../decisions/0035-vitest-reproduction-changes-one-variable.md), [0036](../decisions/0036-shipped-means-in-the-production-build.md), [0037](../decisions/0037-fix-wiring-reverts-the-entry-module.md), [0038](../decisions/0038-vitest-check-rebuilt-from-main.md). Decision request: [DR-012](../decision-requests/DR-012.html).
 
 ## Why
 
@@ -42,64 +42,122 @@ Three commits matter: `base` (the branch point), `red` (the last commit of
 the reproduction) and `head` (the fixed tip). The plan names the root test
 files and, for ARB-fix, one `entry_module`.
 
-### Shipped and test side (0036)
+### Three kinds of file
 
-A file under `dashboard/` is **shipped** when it is a module in the graph of
-the production `vite build`. The check builds both `base` and `head` and
-takes the union of their module lists. The union is needed because a fix
-may add a new shipped module, which exists only in the head build. Every
-other file under `dashboard/` is **test side**: tests, helpers, fixtures,
-testdata, snapshots, setup files and config.
+Every changed path under `dashboard/` is one of three kinds.
 
-The module list comes from a plugin the gates add to the production build.
-In `generateBundle` it reads each chunk's `moduleIds` and
-`this.getModuleIds()`, keeps the ids that are existing repository files,
-and writes them repository-relative. The build is one the embedded-dist gate
-already makes, so the cost is one extra output file.
+- **Build inputs** decide how the production build is made and which
+  dependencies it uses: `package.json`, `package-lock.json`, every
+  `vite.config.*` and the local files it imports, every `tsconfig*.json`,
+  and every `.env*` file. They may change on neither side. A fix that needs
+  one changed stops as a gap. This narrows 0035, which let red change
+  config, so it goes to the owner as a decision request (see "Open
+  points"). Until then the check applies the narrower rule, which fails
+  closed.
+- **Shipped** files are part of the production dashboard (0036): a module
+  in the graph of the production `vite build`, an asset that build emits
+  (by its original file name), or any file under `dashboard/public/`, which
+  Vite copies without an import. A module id with a query suffix
+  (`schema.json?raw`) counts as its backing file. The list is the union of
+  the base build and the head build, so a new shipped module counts.
+- **Test side** is everything else under `dashboard/`. Some files are test
+  side by name, whatever the graph says: the plan's root files, test and
+  spec files, the setup files the Vitest config names, and anything under
+  `testdata/`, `fixtures/`, `__snapshots__/` or `test-utils/`. If a head
+  import pulls one of these into the production build, the check refuses
+  the fix.
 
-Outside `dashboard/`, a path is shipped only if it is the generated
+Outside `dashboard/`, a path is allowed only if it is the generated
 `adapter/dashboard/dist`, which the embedded-dist gate checks against the
 source. Any other non-dashboard path in a dashboard fix is refused, as it is
 today.
 
+The module list comes from a plugin the gates add to the production build.
+In `generateBundle` it reads each chunk's `moduleIds`,
+`this.getModuleIds()` and each emitted asset's original file names. It
+keeps the ids that resolve to existing repository files and writes them
+repository-relative. Building `base` and `head` costs two production
+builds per check. Missing or unreadable build evidence refuses the check.
+
+**When the list is final.** The head build exists only once the fix is
+committed. So the red check is provisional: at red it classifies
+`base..red` against the base build. Kept then rechecks **both** diffs,
+`base..red` and `red..head`, against the final union. The recheck is
+bound to the recorded `base`, `red`, `head` and plan hash. A file the
+fix's imports pull into the build after red edited it is caught there.
+
+### One run, one file, one attempt
+
+Every Vitest run the check makes is the same:
+
+- The root file runs alone, from a fresh snapshot of the commit, with
+  `--retry=0`.
+- The reporter's record must list exactly the root file as collected, and
+  no file with zero cases.
+- Every collected case ends passed or failed; none is skipped, todo or
+  pending.
+- Cases are joined by Vitest's run-local task id, never by title. Each
+  case gets its state, its attempt count and where its failure came from.
+- A credited result, pass or fail, must come on the first attempt.
+
+Three runs of each tree filter out common flakes, not all of them. A test
+that depends on timing can fail at red under load and pass at head on an
+idle worker. The scripts record each run's outcome, including mixed
+outcomes across gate retries, for the judge.
+
 ### Red (0035)
 
 1. `base..red` changes only test-side files.
-2. At `red`, `npx tsc --noEmit --noCheck false` passes.
-3. Each root file runs alone three times, with the same command and a fresh
-   snapshot each time. In every run, at least one of its cases fails inside
-   its own callback.
+2. At `red`, `npx tsc --noEmit --noCheck false --listFiles` passes, and its
+   file list includes every root file. A root that `tsconfig` excludes is
+   refused.
+3. The full dashboard gate at `red` collects each root file and fails it.
+4. Each root file runs alone three times. Every time, at least one case
+   fails inside its own callback. The check records `F_red`: each failing
+   case's title and the line in the root file where its failure was
+   raised.
 
 Because nothing shipped changed, the red tree runs the new test against
 `base`'s shipped code by construction. No base run is needed.
 
 A failure counts only when it comes from the case's callback. A throwing
 `beforeEach`, a collection error, an import error, a skipped or todo case,
-or an `it.fails` inversion does not count. The reporter's case join from
-#82 provides this: each case joins exactly one reporter record with its
-state, its attempt count and where its failure came from.
+or an `it.fails` inversion does not count.
 
 ### Kept (0035)
 
 1. `red..head` changes only shipped files, plus `adapter/dashboard/dist`.
-2. At `head`, each root file runs alone three times with the same command.
-   Each run exits 0, every case passes, and every case passes on its first
-   attempt.
-
-Nothing on the test side can change between the red runs and the kept runs.
-So whatever the test reads, and however it reads it, the only thing that
-can cause the flip is the shipped change.
+   The dist must change: a fix whose production build is byte-identical to
+   red's has not changed shipped behaviour.
+2. Kept rechecks both diffs against the final union (above).
+3. At `head`, `tsc` passes and includes every root file, as at red.
+4. Each root file runs alone three times. Each run exits 0, and every case
+   passes on its first attempt.
+5. At head, the root collects the same case titles as at red, with the same
+   count of each. The root file did not change, so only shipped data could
+   change its parameterized rows. A row that failed at red must not vanish
+   at head because the fix dropped it from the list a table is built from.
 
 ### Wiring for ARB-fix (0037)
 
-A third tree is `head` with only the plan's `entry_module` restored to its
-`red` version. Each root file runs there alone three times. Every run must
-fail, with at least one case failing inside its own callback.
+1. `entry_module` must exist at `red`, and its content must differ between
+   `red` and `head` by more than whitespace. If it does not exist at red,
+   the check refuses the slice with a message that ARB-fix reproduces bugs
+   in existing code.
+2. A third tree is `head` with only `entry_module` restored to its `red`
+   version. `tsc` must pass there. A mixed tree that does not type-check
+   is inconclusive, and the check refuses.
+3. Each root file runs alone there three times. In every run, at least one
+   case fails, and every failing case is in `F_red`: the same title,
+   failing at the same line of the root file. Every case outside `F_red`
+   passes. A failure anywhere else means the revert broke something
+   unrelated, which is inconclusive, and the check refuses.
 
-This shows that the planned module's change is necessary. It does not show
-that it is sufficient: a fix may also need changes elsewhere, and that is
-allowed. If `entry_module` does not exist at `red`, the check refuses the
-slice with a message that ARB-fix reproduces bugs in existing code.
+This shows that the planned module's change is necessary for the same
+check that failed at red. It does not show that it is sufficient: a fix may
+also need changes elsewhere, and that is allowed. The cost is that a fix
+whose entry change cannot be reverted alone is refused. The doer then
+names the module whose change is self-contained.
 
 ## What this removes from #82
 
@@ -120,10 +178,18 @@ their tests:
 
 - **The snapshot runner.** Each run starts from a fresh copy of the commit's
   tree, so one run cannot prime the next.
-- **The reporter's case join.** Each case gets its state, its attempt count
-  and where its failure came from, and must match exactly one record.
-- **Forced semantic `tsc`.** `--noCheck false` stops a config from turning
-  type checking off.
+- **The reporter's case join**, rekeyed. #82 grouped cases by file and
+  title and refused duplicate titles. The port joins by Vitest's run-local
+  task id, reconciles the collected cases with the final results, and keeps
+  the attempt count and the callback-boundary check. Its tests use real
+  Vitest runs, among them a cleanup registered inside a callback that
+  throws after the assertion passed.
+- **Forced semantic `tsc`**, with its file list. `--noCheck false` stops a
+  config from turning type checking off, and `--listFiles` shows that the
+  compiler included each root file.
+- **The collected-file check**, narrowed. #82 refused a run that collected
+  another file's cases. The port requires exactly the root file to be
+  collected, with no zero-case files.
 - **Reserved names.** A repository file may not use the names of the
   gates' injected modules.
 
@@ -135,9 +201,9 @@ rebuild's tests include at least one case built from a real finding.
 | Family | Under the new rule | Test case (bats, `repro-check`) |
 |---|---|---|
 | Inputs: an expected file read via `?raw`, a glob, a symlink, a setup file or a plugin hook | Any change to it beside the fix is a test-side change in `red..head`, so it is refused. How the test reads it no longer matters. | A fix that also edits a fixture read through `import x from './golden.json?raw'` is refused by kept rule 1. |
-| Case identity: renumbered rows, a prepended failing row, duplicate titles, a case moved from another file | Nothing is matched across commits. Red asks whether some case failed in its body; kept asks whether every case passed. | A root with two cases of the same title, one failing at red, passes red. At head, one still failing is refused by kept rule 2. |
-| Isolation: concurrency, case-level retry, a timer firing in the next case, a hook widening `include` | Every run uses the same command and the same repository config on both sides. Three runs per side observe a flake instead of reasoning about it. | A case that passes on its second attempt at head is refused (first-attempt rule). A case that fails one red run in three is refused. |
-| Wiring probe: a stubbed entry, a regenerated entry, a second file in the run | For ARB-fix the probe is replaced by the revert tree. | A fix whose `entry_module` change is cosmetic, with the real change elsewhere, is refused because the root still passes with the entry reverted. |
+| Case identity: renumbered rows, a prepended failing row, duplicate titles, a case moved from another file | No case is tracked across commits by identity. The root file is the same at red and head, so kept compares only the collected titles as a multiset. The revert tree compares failures with `F_red` by title and line. | A root with two cases of the same title, one failing at red, passes red; at head, one still failing is refused by kept rule 4. A table row that failed at red and is dropped from shipped data at head is refused by kept rule 5. |
+| Isolation: concurrency, case-level retry, a timer firing in the next case, a hook widening `include` | Every run uses the same command, `--retry=0`, and must collect exactly the root file. Three runs per side catch common flakes; rarer ones stay a judge residual. | A case that passes on its second attempt at head is refused. A case that fails one red run in three is refused. A config hook that adds a second file to the run is refused. |
+| Wiring probe: a stubbed entry, a regenerated entry, a second file in the run | For ARB-fix the probe is replaced by the revert tree, which must fail where red failed. | A cosmetic `entry_module` change is refused by wiring rule 1. A rename whose revert makes an unrelated case throw is refused as inconclusive by wiring rule 3. |
 | Tests of the check: fixtures that could not come from their commits, ignored exit statuses | Each test builds real commits in a temporary repository and asserts the check's exit status and message. | Every case above runs against real commits; a mutation pass flips each guard and expects a failing test. |
 
 ## Evidence from the spike (2026-12-08)
@@ -161,8 +227,8 @@ files under `dashboard/` (excluding `node_modules`).
 - **Two of the 5:** `InstanceRow.tsx` and `OriginBadge.tsx` are dead code
   that only tests import. Test side is correct for them.
 - **Three of the 5** are type-only files that the build erases:
-  `src/api/types.ts`, `src/graph/types.ts` and `src/vite-env.d.ts`. See the
-  first open point below.
+  `src/api/types.ts`, `src/graph/types.ts` and `src/vite-env.d.ts`. They
+  stay test side; see the second open point below.
 
 ### Replay of past fixes
 
@@ -206,38 +272,44 @@ These are what the scripts do not prove. The judge's prompt names each one:
 - the test is not weak, for example asserting against a shipped constant
   that the fix also changes (a file both shipped and read as an
   expectation);
-- flakes rarer than three in three;
+- a module that is both shipped and used by tests, where the fix changes
+  only the part tests use (the judge reads the changed export and its
+  production caller; kept rule 1 already refuses a fix that leaves the
+  production build byte-identical);
+- flakes rarer than three in three, and timing-dependent tests, with every
+  run's outcome recorded;
 - a red failure that predates the bug but that the fix also cures.
 
 ## Open points for review
 
-1. **Type-only files.** Under 0036 as written, erased type-only files are
-   test side. So a fix that changes an interface in `src/api/types.ts`
-   beside its implementation is refused by kept rule 1. Changing them cannot
-   change a run's outcome, because they are erased before anything runs,
-   and `tsc` checks both trees. The proposal is to let erased type-only
-   files change on either side. Until the owner answers that as a decision
-   request, the check applies 0036 as written and refuses such fixes, which
-   fails closed.
-2. **Build configuration in red.** 0035 lets red change config, which is
-   test side. A red commit that changes the build's configuration (the
-   `vite.config` build options, `package.json`, the lockfile, `tsconfig`)
-   could pull a test-side file into the head build. That would make the
-   file count as shipped, so the fix could edit it. The proposal is that
-   red may not change files that configure the production build, and that
-   such a change is a gap, as a Vitest config change already is. This
-   narrows 0035, so it goes to the owner as a decision request too.
-3. **Cost.** Each check makes nine alone runs: three red, three kept and
-   three revert. In the replay each run took seconds. They run under the
-   gates' test semaphore like every other gate run.
+1. **Build inputs.** 0035 lets red change config, which is test side. A red
+   commit that changes how the production build is made or which
+   dependencies it uses (a lockfile, a `vite.config` or a local file it
+   imports, a `tsconfig`, an `.env` file) can change what fails at red and
+   pull test-side files into the head build. The note freezes build inputs
+   on both sides and treats a needed change as a gap. This narrows 0035, so
+   it goes to the owner as a decision request. Until it is answered, the
+   check applies the narrower rule, which fails closed.
+2. **Type-only files stay test side**, as 0036 says. The spike found three
+   (`src/api/types.ts`, `src/graph/types.ts`, `src/vite-env.d.ts`) that the
+   build erases. Letting them change on either side was considered and
+   dropped: a test can read a type file as text, or derive its keys from it,
+   so a change beside the fix could move the expectation. A fix that needs
+   an interface change therefore stops as a gap, for the owner to decide
+   case by case.
+3. **Cost.** Each check makes two production builds (base and head) and
+   nine alone runs (three red, three kept, three revert). In the replay each
+   run took seconds. They run under the gates' test semaphore like every
+   other gate run.
 
 ## Build order
 
-1. A new branch from `main`. Port the carried-over pieces with their tests.
-2. Add the shipped-module plugin and the classifier, with tests built from
-   the spike's 42/5 disagreements.
-3. Add the red, kept and revert-tree checks, with the family cases above.
+1. The owner answers open point 1.
+2. A new branch from `main`. Port the carried-over pieces with their tests.
+3. Add the shipped-module plugin and the classifier, with tests built from
+   the spike's 42/5 disagreements and from `public/` assets.
+4. Add the red, kept and revert-tree checks, with the family cases above.
    Write each test red first, then mutation-check each guard.
-4. Review by a model family other than the author's.
-5. Close #82 with a pointer to the new PR, and keep its branch.
-6. Run ARB-fix on the three dashboard flakes (decision 0032).
+5. Review by a model family other than the author's.
+6. Close #82 with a pointer to the new PR, and keep its branch.
+7. Run ARB-fix on the three dashboard flakes (decision 0032).
