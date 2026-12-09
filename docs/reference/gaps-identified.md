@@ -4,6 +4,11 @@
 
 ## Open
 
+- [ ] **G-25 (Area 7, low, Review 2 / folded-in CA diagnostic): invalid PEM omits its filename.**
+  `adapter/arbcli/server.go:readCACert` returns nonempty bytes; `adapter/restclient/client.go:transportFor` rejects invalid PEM, but `adapter/arbcli/runner.go:RunContext.Connect` wraps that error without `sel.CACertPath`.
+  Reproduced with `arb --server http://127.0.0.1:1 --ca-cert /tmp/arb-area7-review-jre7qt_e/bad.pem version`: exit 2, USAGE, "CA certificate contains no PEM certificate", no filename. An overlay adding a path assertion to `adapter/arbcli/runner_test.go:TestRunBadCACertIsUsage` fails on bad.pem.
+  Next pass: preserve the selected filename in PEM-parse errors and pin it in that permanent test; retain zero network requests. This existing diagnostic sibling does not block Review 1 wiring (rules 5/7).
+
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -62,6 +67,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 7 / single:7/review1 — APPROVED by independent approver (eeebdac5).**
+  C1: `cmd/arbitron/main.go:domainStack.httpDeps` feeds `buildinfo.Version` into `adapter/http/server.go:NewRouterFromDeps` /health; `cmd/arb/main.go:processEnv` feeds CLI metadata. `cmd/arbitron/health_version_wiring_test.go:TestHealthVersionWiring_RealRouterReportsBuildinfoVersion` fails under an overlay emptying the production Version input; the unmodified real-router/binary version tests pass.
+  C2: `adapter/arbcli/runner.go:RunContext.Connect` constructs `restclient.New` from `SelectServer`, CA bytes and ARB_TOKEN without sending; `RunContext.Call` handshakes before Do. `adapter/arbcli/composite_session.go:compositeSession` runs before stream opens in both watches and interactive send; `runner_test.go:TestRunCompositeHandshakesOnceAndValidatesFirst` pins ordering/cache.
+  C3: `adapter/restclient/client.go:transportFor` loads system roots and appends the optional CA, retaining verification; production rg finds no InsecureSkipVerify in either client package. `client_test.go:TestTLSNeedsTheExtraCA`, `websocket_test.go:TestOpenStream_PrivateCAIsTrustedOnlyWhenSupplied`, and `adapter/arbcli/runner_test.go:TestRunTLSWithExtraCA` exercise actual TLS handshakes.
+  C4: `adapter/restclient/client.go:New/Client.Do/noRedirect` and `adapter/restclient/websocket.go:newWSDialer/openStream` share selected origin, transport and token; both redirect regressions fail with parent production files overlaid (websocket target receives bearer), and pass on HEAD. The parent restclient suite also passes with its original tests.
+  Folded-in: `adapter/arbcli/server.go:DefaultServerURL` targets localhost:8080, matching loopback/8080 in `adapter/config/loader.go:defaults`; real precedence/default/CA tests pass. Invalid-PEM filename omission is recorded separately as G-25; it does not defeat wiring.
+  Scenario evidence: `adapter/arbcli/handshake_test.go:TestHandshakeAcceptsNewerAPIVersion/TestHandshakeRefusesMissingOrOlderAPIVersion/TestHandshakeHealthFailures`, no-token/header and TLS tests, and real-root version/watch tests cover success, refusal, empty/malformed inputs, API boundaries and integration. Empty-input and redirect mutations demonstrably go red.
+  Verification (provided measurement fields were unresolved): `go build ./...` exits 0; `go test -count=1 ./adapter/restclient ./adapter/arbcli ./cmd/arb ./adapter/buildinfo ./adapter/http ./cmd/arbitron` exits 0 (all six suites, cmd/arbitron 342.544s). Focused real-router/version/watch tests also pass; overlay-only negative controls fail as expected. No regressions or broken builds observed.
 
 - **Area 6 / single:6/review2 — APPROVED by independent approver (5dfcaf3f).**
   C3: `adapter/http/workflow_handler.go:decodeWorkflowManifest` (full 1 MiB-bounded read, json.Unmarshal rejects trailing data, nil → 400) feeds Create/Update; `adapter/mcp/tools_workflow.go:manifestArg` refuses null. Red/green re-run: reverting both files makes `TestWorkflowManifestRESTRefusalsPreserveStorage`, `…RESTReadFailurePreservesStorage`, `…MCPNullRefusalPreservesStorage` fail; restored, all pass.
