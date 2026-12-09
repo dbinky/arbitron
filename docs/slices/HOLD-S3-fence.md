@@ -270,12 +270,12 @@ Not fenced, on purpose:
   workflow whose name has a row in this same scope and owner, and whose
   manifest has no id, gets the registered id written into its manifest,
   under the same lock and settlement as today's write. A shared-scope
-  manifest that already has a row is left as it is (decision 0045); it
-  resolves by its registry row. First-time registration is unchanged in
+  manifest with no id whose name already has a row is left as it is
+  (decision 0045); it resolves by its registry row. First-time registration is unchanged in
   both scopes: a clear start still registers an unregistered workflow and
-  writes its id, as today. A manifest that already has an id is never
-  rewritten by the backfill, and a row of another scope or owner is left
-  alone. So a held start changes no manifest, and the first clear start
+  writes its id, as today. When the name already has a registry row, a
+  manifest that already has an id is never rewritten by the backfill, and a
+  row of another scope or owner is left alone. So a held start changes no manifest, and the first clear start
   stores the same id the held start registered in a private manifest.
 - **Settlement before the snapshot.** `settleBeforeBoot` tolerates a
   destination it cannot settle and a deadline, so a healthy start does not
