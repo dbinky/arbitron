@@ -145,17 +145,18 @@ func waitTurnTerminal(t *testing.T, s *turnE2EStack, turnID uuid.UUID) string {
 	return status
 }
 
-// Paired seam 1, turn-runner direction: a committed REST cancel or pause must
-// reach an accepted turn whose provider never answers. The turn is durably
-// failed TURN_INTERRUPTED promptly (the upstream is never released), the run
-// keeps the lifecycle state, and the session's node execution is not written.
-func TestInteractiveTurnLifecycleSeam_CancelPauseInterruptsHeldTurn(t *testing.T) {
+// Paired seam 1, turn-runner direction: a committed REST cancel must reach an
+// accepted turn whose provider never answers. The turn is durably failed
+// TURN_INTERRUPTED promptly (the upstream is never released), the run stays
+// cancelled, and the session's node execution is not written. Pause is the
+// opposite (owner decision G-37): see
+// TestInteractiveTurnLifecycleSeam_PauseLetsHeldTurnFinish.
+func TestInteractiveTurnLifecycleSeam_CancelInterruptsHeldTurn(t *testing.T) {
 	for _, tc := range []struct {
 		action string
 		want   instance.State
 	}{
 		{"cancel", instance.StateCancelled},
-		{"pause", instance.StatePaused},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
@@ -201,4 +202,47 @@ func TestInteractiveTurnLifecycleSeam_CancelPauseInterruptsHeldTurn(t *testing.T
 			assert.Equal(t, instance.TurnFailed, got.Status, "a released upstream must not overwrite the interrupted receipt")
 		})
 	}
+}
+
+// Owner decision G-37: a committed REST pause lets an accepted turn finish, the
+// same as pause on agent steps (the deploy drain relies on it). The turn
+// completes with the provider's reply, the reply is recorded in the session's
+// conversation, and the run stays paused.
+func TestInteractiveTurnLifecycleSeam_PauseLetsHeldTurnFinish(t *testing.T) {
+	s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+	ctx := adminCtxForLocalUser(t, s.ds)
+	before, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	const reply = "reply finished after pause"
+	s.up.set("block", reply)
+
+	turnID := s.accept(t, "hold the provider")
+	s.up.waitEntered(t)
+
+	resp, body := turnHTTP(t, http.MethodPost, s.base+"/api/v1/instances/"+s.id.String()+"/pause", "")
+	require.Less(t, resp.StatusCode, 300, "pause accepted: %s", body)
+	inst, err := s.ds.instanceRepo.Get(ctx, s.id)
+	require.NoError(t, err)
+	require.Equal(t, instance.StatePaused, inst.State)
+
+	// The pause must not interrupt: the turn stays pending while the provider works.
+	require.Never(t, func() bool {
+		turn, err := s.ds.turnRepo.Get(ctx, s.id, turnID)
+		return err != nil || turn.Status != instance.TurnPending
+	}, 500*time.Millisecond, 25*time.Millisecond, "pause ended the held turn")
+
+	s.up.unblock()
+	require.Equal(t, string(instance.TurnCompleted), waitTurnTerminal(t, s, turnID))
+	code, tb := s.turn(t, turnID)
+	require.Equal(t, http.StatusOK, code, string(tb))
+	assert.Contains(t, string(tb), reply)
+
+	after, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.Contains(t, fmt.Sprint(after[0].LLMConversation), reply, "the finished turn's reply was not recorded")
+	got, err := s.ds.instanceRepo.Get(ctx, s.id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StatePaused, got.State, "a finished turn must not move the paused run")
 }

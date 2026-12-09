@@ -123,7 +123,6 @@ func (e *Engine) pauseDescendant(ctx context.Context, id, by uuid.UUID) (bool, e
 	if !ok {
 		return false, nil
 	}
-	e.interruptTurn(id)
 	e.eventBus.Publish(id, Event{Type: "instance.paused", Timestamp: time.Now()})
 	if inst.State == instance.StateRunning {
 		e.queueManager.NotifyCapacityFreed(context.Background())

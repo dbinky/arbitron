@@ -392,7 +392,7 @@ func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID,
 		// conversation corruption to roll back.
 		return &turnUpstreamError{err: err}
 	}
-	// An interrupt (run cancel/pause) that lands after the stream returned
+	// An interrupt (run cancel) that lands after the stream returned
 	// must still stop the turn before it writes the session's node execution.
 	if err := ctx.Err(); err != nil {
 		return err

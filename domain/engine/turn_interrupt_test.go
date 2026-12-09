@@ -29,27 +29,37 @@ func (r *recordingInterrupter) calls() []uuid.UUID {
 	return append([]uuid.UUID(nil), r.ids...)
 }
 
-// Committed cancel and pause of a waiting run reach the turn interrupter.
-func TestEngine_CancelPauseWaiting_InterruptsTurn(t *testing.T) {
-	for _, action := range []string{"cancel", "pause"} {
-		t.Run(action, func(t *testing.T) {
-			f := newTestFixtures()
-			eng := buildTimerEngine(t, f, &mockTimerScheduler{})
-			rec := &recordingInterrupter{}
-			eng.SetTurnInterrupter(rec)
-			f.workflowRepo.add(timerWorkflow("60"))
-			id, _, err := eng.Trigger(context.Background(), "timer-ops-wf", nil, "normal")
-			require.NoError(t, err)
-			waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateWaiting)
+// A committed cancel of a waiting run reaches the turn interrupter (G-37).
+func TestEngine_CancelWaiting_InterruptsTurn(t *testing.T) {
+	f := newTestFixtures()
+	eng := buildTimerEngine(t, f, &mockTimerScheduler{})
+	rec := &recordingInterrupter{}
+	eng.SetTurnInterrupter(rec)
+	f.workflowRepo.add(timerWorkflow("60"))
+	id, _, err := eng.Trigger(context.Background(), "timer-ops-wf", nil, "normal")
+	require.NoError(t, err)
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateWaiting)
 
-			if action == "cancel" {
-				require.NoError(t, eng.Cancel(bgAdmin(), id))
-			} else {
-				require.NoError(t, eng.Pause(bgAdmin(), id))
-			}
-			assert.Contains(t, rec.calls(), id)
-		})
-	}
+	require.NoError(t, eng.Cancel(bgAdmin(), id))
+	assert.Contains(t, rec.calls(), id)
+}
+
+// Owner decision G-37: pause lets an in-flight turn finish and record its
+// reply, as pause does for agent steps (the deploy drain relies on it), so a
+// committed pause never reaches the turn interrupter.
+func TestEngine_PauseWaiting_DoesNotInterruptTurn(t *testing.T) {
+	f := newTestFixtures()
+	eng := buildTimerEngine(t, f, &mockTimerScheduler{})
+	rec := &recordingInterrupter{}
+	eng.SetTurnInterrupter(rec)
+	f.workflowRepo.add(timerWorkflow("60"))
+	id, _, err := eng.Trigger(context.Background(), "timer-ops-wf", nil, "normal")
+	require.NoError(t, err)
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateWaiting)
+
+	require.NoError(t, eng.Pause(bgAdmin(), id))
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StatePaused)
+	assert.Empty(t, rec.calls())
 }
 
 // A refused lifecycle action must not interrupt the turn.

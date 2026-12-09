@@ -52,7 +52,7 @@ type Engine struct {
 	pinRelease       func(uuid.UUID)           // optional; drops a terminal run's cached pins
 	pinGate          ModelPinGate              // optional; serializes the pin capture against advancement and admin edits
 	// turnInterrupter cancels a run's in-flight interactive turn once a
-	// cancel or pause has been committed. Optional (nil in unit fakes); the
+	// cancel has been committed (pause lets the turn finish, G-37). Optional (nil in unit fakes); the
 	// composition root installs the conversation handler.
 	turnInterrupter atomic.Pointer[TurnInterrupter]
 	// spawnLinks is the link-addressed read surface. It is NEVER nil: NewEngine
@@ -231,12 +231,13 @@ func (e *Engine) SetPinCacheRelease(release func(uuid.UUID)) {
 }
 
 // TurnInterrupter cancels the in-flight interactive turn of a run, if any.
+// Only a committed cancel uses it; pause lets the turn finish (G-37).
 // It must not block: the turn records its own TURN_INTERRUPTED failure.
 type TurnInterrupter interface {
 	InterruptTurn(instanceID uuid.UUID)
 }
 
-// SetTurnInterrupter installs the hook that lets a committed cancel or pause
+// SetTurnInterrupter installs the hook that lets a committed cancel
 // reach a detached interactive turn, which otherwise listens only to the
 // server lifetime. A nil interrupter is rejected.
 func (e *Engine) SetTurnInterrupter(t TurnInterrupter) {
@@ -1892,7 +1893,8 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 	default:
 		return fmt.Errorf("instance %s is not running (state: %s): %w", instanceID, inst.State, instance.ErrNotRunning)
 	}
-	e.interruptTurn(instanceID)
+	// Pause never interrupts an in-flight interactive turn: the turn finishes
+	// and records its reply, as an agent step does (owner decision G-37).
 	e.recordIntervention(ctx, inst, instance.ActionPause, nil)
 	return nil
 }

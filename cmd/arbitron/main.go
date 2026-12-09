@@ -1547,7 +1547,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		return nil, errors.New("the conversation handler cannot complete interactive waits conditionally")
 	}
 	waitCompleter.SetWaitCompleter(queueRepo)
-	// A committed run cancel/pause must reach an accepted turn, whose context
+	// A committed run cancel must reach an accepted turn, whose context
 	// is otherwise detached from everything but the server lifetime.
 	turnInterrupter, ok := conversationHandler.(engine.TurnInterrupter)
 	if !ok {

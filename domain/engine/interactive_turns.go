@@ -304,7 +304,7 @@ func recordAcceptedTurn(ctx context.Context, store instance.InteractiveTurnRepos
 }
 
 // turnSlot is the per-instance in-flight guard value. It also carries the
-// turn's cancel, so a committed run cancel/pause reaches a turn whose context
+// turn's cancel, so a committed run cancel reaches a turn whose context
 // is detached from the request. An interrupt that arrives before the turn
 // attaches its cancel is remembered and applied on attach.
 type turnSlot struct {
@@ -341,8 +341,8 @@ func (h *conversationHandler) attachTurn(instanceID uuid.UUID, cancel context.Ca
 }
 
 // InterruptTurn cancels the instance's in-flight turn, if any; the turn then
-// stores TURN_INTERRUPTED. The engine calls it after committing a cancel or
-// pause. claimTurn stores the slot before re-reading state, so a turn racing
+// stores TURN_INTERRUPTED. The engine calls it after committing a cancel
+// (never a pause, G-37). claimTurn stores the slot before re-reading state, so a turn racing
 // that write either sees the new state or is interrupted here.
 func (h *conversationHandler) InterruptTurn(instanceID uuid.UUID) {
 	if v, ok := h.turnInProgress.Load(instanceID); ok {
