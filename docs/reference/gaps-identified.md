@@ -47,9 +47,9 @@
   G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
 
 
-- [ ] **G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
+- [ ] **[ESCALATION] G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
   `adapter/http/workflow_admin_handler.go:lifecycleErrorMessage` says "not authorized for this workflow operation" and maps ErrAlreadyExists/ErrHasRunningInstances/ErrArchived; `adapter/mcp/workflow_errors.go:workflowToolError` says "not authorized: <name>" and falls through to `ToolError(err)` for those. Codes/status match (TestMCPShapes_Workflows passes), message text does not. Decide whether text parity is required before changing either side.
-- [ ] **G-19 (Area 5, low): `audit.ActionWorkflowCreate` is declared but never recorded; group upsert/delete emit no audit event.**
+- [ ] **[ESCALATION] G-19 (Area 5, low): `audit.ActionWorkflowCreate` is declared but never recorded; group upsert/delete emit no audit event.**
   `grep -rn ActionWorkflowCreate` finds only `domain/audit/audit.go:20`. Create is outside Area 5's operation list (Area 6 may own it); group mutations have no action constant at all. Owner decision: should either be audited?
 
 ## Won't Fix
@@ -62,6 +62,15 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 5 / single:5/review1 — APPROVED by independent approver (59a28644).**
+  C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs SQLite-backed audit/workflow services; `domainStack.httpDeps` and `domainStack.mcpDeps` inject the same instances. `adapter/http/server.go:NewRouterFromDeps` mounts every admin route inside the existing auth group.
+  C2: `adapter/apiparity/rows.go:rowTable` and `adapter/arbcli/commands_workflow.go:workflowCommands` bind every listed operation. REST/MCP handlers delegate to the shared workflow service (audit delegates to `domain/audit/service.go:ListByTarget`); `cmd/arbitron/arb_workflow_commands_e2e_test.go:TestArbWorkflowAdminLifecycleAndAudit`, `TestArbWorkflowPublishVisibilityCopy`, `TestArbWorkflowUpdateValidateDelete` and `TestArbWorkflowGroupUpsertGetDelete` assert real filesystem/registry/publication/audit sinks.
+  C3: `adapter/arbcli/commands_workflow.go:runWorkflowGroupGet` selects the registered list/single routes; `cmd/arbitron/arb_workflow_commands_e2e_test.go:TestArbWorkflowGroupGetWithoutNodeIDListsGroups` and `TestArbWorkflowGroupUpsertGetDelete` exercise both over the production router.
+  C4: `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` compares success JSON and refusal codes through real services; `cmd/arbitron/mcp_shapes_admin_test.go:TestMCPShapes_Admin` includes workflow stats. `mcp_rest_shape_helpers_test.go:runShapeCase` uses separate identically seeded stacks for mutations, with no argument-ignoring service fake.
+  Folded items: `adapter/http/workflow_admin_errors_internal_test.go:TestLifecycleErrorMessage` pins request-derived messages and sanitization; `adapter/apimap/workflow_admin_test.go:TestGroupViews_KeepsEveryViewInOrder` pins every element/order. A temporary overlay dropping the final element makes the latter fail (exit 1).
+  Fed-input proof: replacing only `domainStack.httpDeps`' audit injection with nil makes `cmd/arbitron/workflow_admin_routes_e2e_test.go:TestWorkflowAdminRoutes_HTTPDepsCarryAuditService` fail (exit 1); the unmodified test passes. Both probes live outside the worktree.
+  Verification: `go test -timeout 30m ./...` exited 0 (all packages compile/pass); focused `go test -count=1 -timeout 5m` also passed apimap, HTTP, arbcli, workflow and cmd/arbitron lifecycle/group routing, producer checkers and MCP shapes. G-18/G-19 are policy escalations, set aside for this wiring lens. Only Area 5 Review 1 is ticked.
 
 - **Area 4 / single:4/review2 — APPROVED by independent approver (52b040b1).**
   verify-tests placeholders were unfilled, so the approver re-ran the tests by hand: `go build ./...` ok; `go test -count=1` passes for `./adapter/sqlite ./domain/engine ./domain/instance ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/arbcli` and for all of `./cmd/arbitron` (390 s). G-18 is gone.
