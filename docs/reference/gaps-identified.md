@@ -48,13 +48,6 @@
   `cmd/arbitron/interactive_turns.go:waitInteractiveTurns` logs after a false join and `main.go:close` closes SQLite anyway; `domain/engine/interactive_turns.go:completeTurn` and `failTurn` each permit a ten-second outcome write, so joining for ten seconds does not prove both writes finished.
   **[ESCALATION] single:1/review2:** the missing fixture must hold an outcome write past the join timeout, close the real stack, reopen without Start to inspect the actual row, then prove startup recovers any pending outcome as `TURN_INTERRUPTED`. Existing waiter-timeout and ordinary shutdown tests exercise these separately, not their overlap. Do not infer a join from the warning.
 
-- [ ] **G-13 (Area 2, med, for Review 2 failure lens): output filter limits.**
-  `adapter/arbcli/secrets.go:redactWriter` / `RunContext.redactBytes` filter each Write with `rc.credentials` (env token/key, credential-named secret args and document leaves, URL passwords), raw and JSON-escaped. Not filtered on 2xx output by design: `AddSecret` locators (catalog/webhook/base URLs, extras leaves, URL usernames/query/fragment), since servers return them (`TestArbSystemSettingsSecretSources`, `TestArbConnectionLifecycleStoresSealedKey`).
-  Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence.
-  **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
-  Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
-  G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
-
 
 - [ ] **[ESCALATION] G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
   `adapter/http/workflow_admin_handler.go:lifecycleErrorMessage` says "not authorized for this workflow operation" and maps ErrAlreadyExists/ErrHasRunningInstances/ErrArchived; `adapter/mcp/workflow_errors.go:workflowToolError` says "not authorized: <name>" and falls through to `ToolError(err)` for those. Codes/status match (TestMCPShapes_Workflows passes), message text does not. Decide whether text parity is required before changing either side.
@@ -693,6 +686,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-13 (Area 2)** — closed, owner decision 2026-12-09: URL locator parts the server returns on 2xx (username, query, fragment) stay unredacted, the password is filtered (`adapter/arbcli/redact_stream_test.go:TestRunLocatorPartsOnSuccessStayFaithfulToREST`, success + error sinks); `secrets.go` record-buffering/flush contract (held credential prefixes, held incomplete JSON documents, `flushOutput` before return and before `Fail`) pinned by `TestRedactWriter_SplitCredentialNeverLeaks`, `TestStructuredWriter_SplitDocumentsKeepJSONAwareRedaction` (one-char/overlapping/structural credentials at every split point), `TestStructuredWriter_CompleteDocumentsAreNotDelayed`, `TestStructuredWriter_FlushFailsClosed`, `TestRunContextFlushOutputReleasesHeldBytesBeforeFail`.
 
 - [x] **G-40 (paired:3)** — closed: `domain/engine/engine.go:Engine.run` now returns after a failed `SetCompleted` (no `instance.completed`, no notification/child-terminal hook); red→green real-router regression `cmd/arbitron/paired_watch_completion_write_test.go:TestWatchLifecycleSeam_FailedCompletionWriteNeverReportsSuccess` (plain + `--subtree`) exits 8 with canonical state running.
 
