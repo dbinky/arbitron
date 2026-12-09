@@ -4,6 +4,9 @@
 
 ## Open
 
+- [ ] **G-14 (Area 4, med, for Review 2 failure lens): priority validation is hand-copied per adapter; no cross-transport test pins it.**
+  Review 1 fixed `adapter/mcp/tools_instance.go:instanceTriggerHandler` (whitespace-only priority was 400 on MCP, normal on REST/engine) and routed MCP trigger/set_priority and `adapter/http/instance_handler.go:SetPriority` through `instance.ValidatePriority`. Still open: no cmd-level test drives the same bad/blank priority through REST, MCP and arb and compares status/code. Also unchecked: `adapter/http/workflow_handler.go:Trigger` L396 writes `err.Error()` for 500 while MCP sanitizes (`instanceInternalError`); confirm `WriteError` sanitizes.
+
 - [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
   `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
 

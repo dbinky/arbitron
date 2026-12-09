@@ -369,6 +369,27 @@ func TestInstanceTrigger(t *testing.T) {
 		assert.Contains(t, msg, "workflow not found")
 	})
 
+	t.Run("whitespace-only priority is the default, as on REST and in the engine", func(t *testing.T) {
+		// Engine.TriggerWithDepartment treats a whitespace-only priority as absent
+		// and REST POST /workflows/{name}/trigger forwards it untouched, so MCP
+		// must not answer 400 for an input the other transports accept.
+		var capturedPriority string
+		eng := &stubEngine{
+			triggerFn: func(_ string, _ map[string]any, priority string) (uuid.UUID, bool, error) {
+				capturedPriority = priority
+				return uuid.New(), true, nil
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_trigger", map[string]any{
+			"workflowName": "wf",
+			"priority":     "  ",
+		})
+
+		assert.False(t, result.IsError, "whitespace-only priority must behave like an omitted one")
+		assert.Equal(t, "normal", capturedPriority)
+	})
+
 	t.Run("invalid priority value returns error", func(t *testing.T) {
 		// Edge case: priority string not in {high, normal, low} must be rejected
 		// before reaching the engine; otherwise the invalid value is persisted to DB.

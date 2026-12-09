@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 
@@ -17,11 +16,6 @@ import (
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
-
-// isValidPriority reports whether p is one of the three accepted priority values.
-func isValidPriority(p string) bool {
-	return p == string(instance.PriorityHigh) || p == string(instance.PriorityNormal) || p == string(instance.PriorityLow)
-}
 
 // RegisterInstanceTools registers all instance management tools with the server.
 // Every tool returns the canonical REST body (adapter/apidto) of its parity row.
@@ -248,14 +242,16 @@ func instanceTriggerHandler(srv *Server) server.ToolHandlerFunc {
 		}
 
 		priority, _ := args["priority"].(string)
-		if priority == "" {
-			priority = string(instance.PriorityNormal) // REST default
+		// Absent means normal, and so does whitespace-only: the engine and REST
+		// treat both alike, so MCP must not refuse what they accept.
+		if strings.TrimSpace(priority) == "" {
+			priority = string(instance.PriorityNormal)
 		}
 		// DEP-TRIGGER-PRIORITY (owner decision 2026-12-04): REST rejects the same
 		// input with the same 400 BAD_REQUEST via instance.ValidatePriority
 		// (phase 2 task 15). Keep the invalid-priority parity case enabled.
-		if !isValidPriority(priority) {
-			return badRequest(fmt.Sprintf("invalid priority %q: must be high, normal, or low", priority)), nil
+		if err := instance.ValidatePriority(priority); err != nil {
+			return badRequest(err.Error()), nil
 		}
 
 		department, _ := args["department"].(string)
@@ -363,7 +359,7 @@ func instanceSetPriorityHandler(srv *Server) server.ToolHandlerFunc {
 		if priority == "" {
 			return badRequest("priority is required"), nil
 		}
-		if !isValidPriority(priority) {
+		if err := instance.ValidatePriority(priority); err != nil {
 			return badRequest("invalid priority: must be high, normal, or low"), nil
 		}
 		if err := srv.deps.Engine.SetPriority(ctx, id, priority); err != nil {
