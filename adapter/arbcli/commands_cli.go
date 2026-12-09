@@ -183,19 +183,19 @@ func commandInventory(table []Command) []inventoryEntry {
 			case SourceFlag, SourceWindow:
 				e.Flags = append(e.Flags, inventoryFlag{Name: inventoryFlagName(a), Type: inventoryFlagType(a), Required: a.Required, Description: a.Description})
 			case SourceDocument:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: a.Required, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "document", Flags: []string{a.Flag}, Env: "", Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: a.Required, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "document", Flags: []string{argFlagName(a)}, Env: "", Required: a.Required})
 			case SourceContent:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: false, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "content", Flags: []string{a.Flag}, Env: "", Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: false, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "content", Flags: []string{argFlagName(a)}, Env: "", Required: a.Required})
 			case SourceURL:
 				for _, f := range DerivedFlags(a) {
 					e.Flags = append(e.Flags, inventoryFlag{Name: f.Name, Type: f.Type, Required: false, Description: f.Description})
 				}
 				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "url", Flags: []string{argFlagName(a), argFlagName(a) + "-file"}, Env: "", Required: a.Required})
 			case SourceSecret:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: false, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "secret", Flags: []string{a.Flag}, Env: a.EnvVar, Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: false, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "secret", Flags: []string{argFlagName(a)}, Env: a.EnvVar, Required: a.Required})
 			case SourceInputs:
 				e.Flags = append(e.Flags,
 					inventoryFlag{Name: "input", Type: "key=value", Required: false, Description: "Input as key=value (string value; repeatable; wins over --inputs-json for the same key)"},

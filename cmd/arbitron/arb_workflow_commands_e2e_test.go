@@ -207,6 +207,38 @@ func TestArbWorkflowFilesRoundTripNestedPath(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 }
 
+// A wildcard file path is escaped segment by segment by arb and decoded by the
+// real router: spaces and non-ASCII characters must reach the stored file name
+// unchanged, in both the private workflow and @lib scopes.
+func TestArbWorkflowFilesRoundTripSpaceAndUnicodePath(t *testing.T) {
+	srv := startArbServer(t)
+	createWorkflowViaArb(t, srv, "cli-wf")
+	const path = "prompts/résumé notes.md"
+	content := "Résumé ✓\n"
+
+	srv.Reset()
+	stdout, stderr, code := runArb(t, srv.URL, content, nil, "workflow", "files", "write", "cli-wf", path)
+	ex := srv.LastAPI(t)
+	requireArbBinding(t, ex, "workflow_write_file", map[string]string{"name": "cli-wf", "*": path})
+	require.Equal(t, "/api/v1/workflows/cli-wf/files/prompts/r%C3%A9sum%C3%A9%20notes.md", ex.Path)
+	requireArbMirrorsREST(t, ex, stdout, stderr, code)
+	require.Equal(t, arbcli.ExitOK, code, stderr)
+	onDisk, err := os.ReadFile(filepath.Join(privateDir(srv.WorkspaceDir, "cli-wf"), "prompts", "résumé notes.md"))
+	require.NoError(t, err)
+	require.Equal(t, content, string(onDisk))
+
+	srv.Reset()
+	stdout, stderr, code = runArb(t, srv.URL, "", nil, "workflow", "files", "read", "cli-wf", path)
+	require.Equal(t, arbcli.ExitOK, code, stderr)
+	var fc struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &fc))
+	require.Equal(t, path, fc.Path)
+	require.Equal(t, content, fc.Content)
+}
+
 func TestArbLibraryFilesRoundTripMatchesMCP(t *testing.T) {
 	srv := startArbServer(t)
 	ctx := adminCtxForLocalUser(t, srv.DS)

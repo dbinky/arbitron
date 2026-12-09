@@ -42,6 +42,9 @@
   `cmd/arbitron/interactive_turns.go:waitInteractiveTurns` logs after a false join and `main.go:close` closes SQLite anyway; `domain/engine/interactive_turns.go:completeTurn` and `failTurn` each permit a ten-second outcome write, so joining for ten seconds does not prove both writes finished.
   **[ESCALATION] single:1/review2:** the missing fixture must hold an outcome write past the join timeout, close the real stack, reopen without Start to inspect the actual row, then prove startup recovers any pending outcome as `TURN_INTERRUPTED`. Existing waiter-timeout and ordinary shutdown tests exercise these separately, not their overlap. Do not infer a join from the warning.
 
+- [ ] **G-12 (Area 2, low, plan text): focus-areas check 4 describes "redacting writers" that do not exist.**
+  `adapter/arbcli/runner.go:run` builds `RunContext{Stdout: env.Stdout, Stderr: env.Stderr}` directly; the only client-side redaction is `RunContext.Fail` → `rc.redact` (code and message). 2xx bodies (`Emit`), help and watch frames (`reconnect.go:writeFrameLine`) are written unredacted, relying on server-side redaction (DEP-SECRET-OUTPUT, `requireNoArbSecret` e2e). Every error path reaches `Fail` (grep `writeErrorEnvelope`: only `Fail` and the Env-validation guard). Decision for Review 2/approver: accept the Fail-only design and correct the check text, or require stdout/stderr redaction (which would also mangle one-time plaintext shown by REST token creation, a non-arb surface).
+
 ## Won't Fix
 
 - Windows support, a terminal UI and bespoke shell completion: spec non-goals.
