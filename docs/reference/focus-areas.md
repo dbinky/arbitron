@@ -12,7 +12,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
 | 2 | Commands build the bound REST request and return canonical results or safe coded failures without exposing secrets | high | [x] | [x] |
 | 3 | Connection, profile, catalog and settings reads redact credentials, and a redacted value never overwrites a stored secret | high | [x] | [x] |
 | 4 | Instance reads and lifecycle controls give one canonical answer over REST, MCP and arb while hiding other users' private runs | high | [x] | [x] |
-| 5 | Workflow administration (archive, publish, visibility, transfer, rename, copy, duplicate, delete, audit, groups) is authorised and lands once | high | [x] | [ ] |
+| 5 | Workflow administration (archive, publish, visibility, transfer, rename, copy, duplicate, delete, audit, groups) is authorised and lands once | high | [x] | [x] |
 | 6 | Workflow and @lib content CRUD preserves authorization, exact REST scan scope and canonical reads | high | [ ] | [ ] |
 | 7 | arb uses the selected server with verified TLS and rejects unsupported API versions | high | [ ] | [ ] |
 | 8 | System queue, Teams and config administration is admin-gated and changes what queue admission enforces | high | [ ] | [ ] |

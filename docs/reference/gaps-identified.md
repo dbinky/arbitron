@@ -63,6 +63,11 @@
 
 ## Review evidence
 
+- **Area 5 / single:5/review2 — APPROVED by independent approver (4070d617).**
+  C3: `domain/workflow/admin_ops.go:transferSharedOwnership` re-reads the registry owner under the `mutateAdmin` lease and no-ops same-owner retries; both `transferOwnership` and `service_revision_move.go:transferRevision` route through it. Mutation check: neutralising `entry.OwnerID == newOwner` turns all six `shared_transfer_retry_test.go:TestServiceSharedTransfer_RetryLandsOnce` cases red (legacy/stamped × sequential/concurrent/write-failure); restored → green, also under `-race`.
+  G-21 recovery: `shared_removal_test.go:TestServiceSharedRemoval_UnpublishRegistryFailureRecoversWithDelete` passes; contract documented in `docs/install/README.md`. C1/C2/C4/C5 accepted as previously verified (b225d27c).
+  Re-ran: `go build ./...`; `go test ./domain/workflow ./adapter/http ./adapter/apimap ./adapter/mcp ./adapter/arbcli` and focused `./cmd/arbitron` admin/group/MCP-shape selection — all ok. G-18/G-19 remain owner-policy escalations, not blockers for this lens.
+
 - **Area 5 / single:5/review2 — shared-transfer retry repair and final failure assessment.**
   **[ESCALATION] single:5/review2:** approval required a current-owner check under the mutation lock, permanent SQLite sequential/concurrent retry evidence for stamped and legacy paths, and a defined final-step unpublish recovery contract. Those conditions are now met; G-18/G-19 still require owner decisions about message text and additional audit policy, as the prior approver recorded.
   C1: `domain/workflow/service.go:mutateAdmin/setVisibility` and `domain/audit/service.go:ListByTarget` refuse unauthorized mutation/audit access; `TestWorkflowAdminRoutes_RegularUserRefusedAtService`, canonical delete refusals, visibility handler cases and audit tests pass without mutation or success audit. Audit append remains explicitly best-effort.
