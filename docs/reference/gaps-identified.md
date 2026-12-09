@@ -63,6 +63,11 @@
 
 ## Review evidence
 
+- **Area 6 / single:6/review2 — APPROVED by independent approver (5dfcaf3f).**
+  C3: `adapter/http/workflow_handler.go:decodeWorkflowManifest` (full 1 MiB-bounded read, json.Unmarshal rejects trailing data, nil → 400) feeds Create/Update; `adapter/mcp/tools_workflow.go:manifestArg` refuses null. Red/green re-run: reverting both files makes `TestWorkflowManifestRESTRefusalsPreserveStorage`, `…RESTReadFailurePreservesStorage`, `…MCPNullRefusalPreservesStorage` fail; restored, all pass.
+  C1/C2/C4: `TestReadFileExact_OtherUsersPrivateNotFoundAndNotRead`, `TestReadFileExact_RejectsLibraryPaths`, `TestWorkflowRead_RevisionRaceReloadsOnce/ReloadReauthorizes` pass. C5: `install-lib.sh:158` `--max-redirs 0`; `bats tests/arb/install-lib.bats` passes.
+  Suites run by approver (measurement fields were unresolved placeholders): `go build ./...`; adapter/http, adapter/mcp, adapter/filesystem, domain/workflow, domain/layout, adapter/arbcli all ok; focused Area 6 cmd/arbitron selection ok.
+
 - **Area 6 / single:6/review2 — failure checks after G-23 repair.**
   C1: `domain/workflow/exact_scope_test.go:TestReadFileExact_OtherUsersPrivateNotFoundAndNotRead` and real-root `TestExactScopeE2E_*` pass: exact shared shadows are readable; foreign private reads stay not-found without touching the reader.
   C2: `adapter/filesystem/file_reader_scoped_test.go:TestReadScopedFile_RejectsEscapes/RejectsReservedNamesAndLibraryPaths`, `TestReadFileExact_RejectsLibraryPaths` and `adapter/http/canonical_results_test.go:TestWorkflowScope_RequestErrors` pass.
