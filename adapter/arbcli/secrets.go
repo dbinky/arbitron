@@ -88,32 +88,91 @@ func (rc *RunContext) redact(s string) string {
 // secrets, so output that bypasses Fail (success bodies, help, watch frames)
 // cannot echo a secret. The secret set is read at write time: values
 // registered while a command runs are covered.
+//
+// Buffering contract (G-13): a Write emits only the bytes that can no longer
+// be part of a credential occurrence. A tail that is a partial occurrence of
+// some credential form (raw or JSON-escaped), or that a complete occurrence
+// straddles, is held and prefixed to the next Write; Flush emits it, filtered.
+// A credential split across Writes therefore never reaches the sink, not even
+// in part. Run flushes every filtered writer before it returns and before
+// Fail writes the error envelope.
 type redactWriter struct {
-	rc *RunContext
-	w  io.Writer
+	rc      *RunContext
+	w       io.Writer
+	pending []byte
 }
 
-// Write reports len(p) when the whole filtered text was written, so callers
-// see the length they submitted rather than the redacted one.
+// Write reports len(p) when the filtered text it could release was written,
+// so callers see the length they submitted rather than the redacted one.
 func (r *redactWriter) Write(p []byte) (int, error) {
-	out := r.rc.redactBytes(p)
-	n, err := r.w.Write(out)
-	if err != nil {
-		return min(n, len(p)-1), err
-	}
-	if n < len(out) {
-		return min(n, len(p)-1), io.ErrShortWrite
+	buf := append(r.pending, p...)
+	cut := holdBack(buf, r.rc.credentialForms())
+	r.pending = append([]byte(nil), buf[cut:]...)
+	if err := writeFiltered(r.w, r.rc.redactBytes(buf[:cut])); err != nil {
+		return 0, err
 	}
 	return len(p), nil
+}
+
+// Flush writes the held tail through the byte filter.
+func (r *redactWriter) Flush() error {
+	held := r.pending
+	r.pending = nil
+	return writeFiltered(r.w, r.rc.redactBytes(held))
+}
+
+func writeFiltered(w io.Writer, out []byte) error {
+	if len(out) == 0 {
+		return nil
+	}
+	n, err := w.Write(out)
+	if err != nil {
+		return err
+	}
+	if n < len(out) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
+// holdBack returns the largest cut such that no occurrence of any form, whole
+// or truncated by the end of buf, straddles it. buf[:cut] filters exactly as
+// it would inside the complete stream; buf[cut:] must wait for more bytes.
+func holdBack(buf []byte, forms []string) int {
+	cut := len(buf)
+	for changed := true; changed; {
+		changed = false
+		for _, f := range forms {
+			for s := max(0, cut-len(f)+1); s < cut; s++ {
+				n := min(len(f), len(buf)-s)
+				if s+len(f) > cut && string(buf[s:s+n]) == f[:n] {
+					cut, changed = s, true
+					break
+				}
+			}
+		}
+	}
+	return cut
 }
 
 // redactBytes replaces every registered secret in one pass, longest first,
 // in its raw and JSON-escaped forms (a quote or backslash in a secret appears
 // escaped inside a JSON string). Replaced text is never rescanned.
 func (rc *RunContext) redactBytes(p []byte) []byte {
-	if len(rc.credentials) == 0 {
+	forms := rc.credentialForms()
+	if len(forms) == 0 || len(p) == 0 {
 		return p
 	}
+	pairs := make([]string, 0, 2*len(forms))
+	for _, f := range forms {
+		pairs = append(pairs, f, redactedText)
+	}
+	return []byte(strings.NewReplacer(pairs...).Replace(string(p)))
+}
+
+// credentialForms lists every registered credential in its raw and
+// JSON-escaped forms, longest first.
+func (rc *RunContext) credentialForms() []string {
 	var forms []string
 	seen := map[string]bool{}
 	add := func(s string) {
@@ -136,11 +195,7 @@ func (rc *RunContext) redactBytes(p []byte) []byte {
 		}
 	}
 	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
-	pairs := make([]string, 0, 2*len(forms))
-	for _, f := range forms {
-		pairs = append(pairs, f, redactedText)
-	}
-	return []byte(strings.NewReplacer(pairs...).Replace(string(p)))
+	return forms
 }
 
 // redactString replaces every registered credential inside one decoded text
@@ -254,26 +309,90 @@ func jsonStringLiteral(s string) []byte {
 }
 
 // structuredWriter is the sink for output that arb itself serialized as JSON
-// (success bodies, error-adjacent notices, watch frames, scan lines). Each
-// Write must carry one JSON document, or newline-delimited documents, so the
-// credential filter can run on decoded values instead of on JSON syntax. Text
-// that is not JSON never occurs here; if it ever does it is filtered as raw
-// bytes, which fails closed.
+// (success bodies, error-adjacent notices, watch frames, scan lines). The
+// credential filter runs on decoded values instead of on JSON syntax, so a
+// one-character, overlapping or JSON-structural credential cannot corrupt a
+// document.
+//
+// Buffering contract (G-13): bytes are released only when the buffered text
+// ends with a newline and forms complete JSON documents; an incomplete
+// document is held and prefixed to the next Write, so a document (and a
+// credential inside it) split across Writes is filtered whole. Text that can
+// never be JSON is filtered as raw bytes (fail closed) up to the point no
+// credential straddles, and Flush releases whatever is still held the same way.
 type structuredWriter struct {
-	rc *RunContext
-	w  io.Writer
+	rc      *RunContext
+	w       io.Writer
+	pending []byte
 }
 
 func (s *structuredWriter) Write(p []byte) (int, error) {
-	out := s.rc.redactStructured(p)
-	n, err := s.w.Write(out)
-	if err != nil {
-		return min(n, len(p)-1), err
+	buf := append(s.pending, p...)
+	var out []byte
+	switch {
+	case len(buf) == 0 || buf[len(buf)-1] != '\n':
+		s.pending = buf
+		return len(p), nil
+	case jsonDocumentsState(buf) == docsComplete:
+		out, s.pending = s.rc.redactStructured(buf), nil
+	case jsonDocumentsState(buf) == docsIncomplete:
+		s.pending = buf
+		return len(p), nil
+	default:
+		cut := holdBack(buf, s.rc.credentialForms())
+		out, s.pending = s.rc.redactStructured(buf[:cut]), append([]byte(nil), buf[cut:]...)
 	}
-	if n < len(out) {
-		return min(n, len(p)-1), io.ErrShortWrite
+	if err := writeFiltered(s.w, out); err != nil {
+		return 0, err
 	}
 	return len(p), nil
+}
+
+// Flush writes the held bytes, filtered as documents when they are complete
+// and as raw bytes otherwise.
+func (s *structuredWriter) Flush() error {
+	held := s.pending
+	s.pending = nil
+	if len(held) == 0 {
+		return nil
+	}
+	return writeFiltered(s.w, s.rc.redactStructured(held))
+}
+
+const (
+	docsComplete = iota
+	docsIncomplete
+	docsInvalid
+)
+
+// jsonDocumentsState reports whether buf is a sequence of complete JSON
+// documents, a prefix of one, or text that can never be JSON.
+func jsonDocumentsState(buf []byte) int {
+	dec := json.NewDecoder(bytes.NewReader(buf))
+	for {
+		var v json.RawMessage
+		switch err := dec.Decode(&v); {
+		case err == io.EOF:
+			return docsComplete
+		case err == io.ErrUnexpectedEOF:
+			return docsIncomplete
+		case err != nil:
+			return docsInvalid
+		}
+	}
+}
+
+// flushOutput releases every filtered writer's held bytes.
+func (rc *RunContext) flushOutput() error {
+	var first error
+	for _, w := range []io.Writer{rc.JSONOut, rc.Stdout, rc.JSONErr, rc.Stderr} {
+		if f, ok := w.(interface{ Flush() error }); ok {
+			if err := f.Flush(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
 }
 
 func (rc *RunContext) redactStructured(p []byte) []byte {

@@ -329,3 +329,30 @@ func crToolArg(tool, name string) bool {
 	}
 	return false
 }
+
+// G-43: GET /workflows skips a folder whose manifest the server cannot load
+// (malformed JSON or an I/O error), so check-refs never sees it. The scan
+// cannot report the folder itself, so its coverage statement must name the
+// exclusion instead of implying that complete:true covers every folder.
+func TestArbCheckRefsE2E_UnloadableWorkflowFolderIsNamedInCoverage(t *testing.T) {
+	removed := apiparity.RemovedTools()
+	require.NotEmpty(t, removed)
+	st := bootCheckRefsStack(t, func(ws string) {
+		crWrite(t, crPrivate(ws, "good-wf", "workflow.json"), crE2EManifest("good-wf"))
+		crWrite(t, crPrivate(ws, "broken-wf", "workflow.json"), `{"name":"broken-wf","nodes":[`)
+		crWrite(t, crPrivate(ws, "broken-wf", "prompt.md"), "call mcp__arbitron__"+removed[0]+"\n")
+	})
+
+	stdout, stderr, code := runArb(t, st.srv.URL, "", nil, "workflow", "check-refs")
+
+	require.Equal(t, 0, code, "stderr: %s", stderr)
+	assert.Empty(t, stdout, "the unloadable folder is not listed, so its reference is not scanned")
+	meta := crE2EMetaFrom(t, stderr)
+	require.Len(t, meta.CheckRefs.Workflows, 1)
+	assert.Equal(t, "good-wf", meta.CheckRefs.Workflows[0].Name)
+	assert.Contains(t, meta.CheckRefs.Coverage, "manifest the server cannot load",
+		"the coverage statement names the unlisted-folder exclusion")
+	assert.Contains(t, meta.CheckRefs.Coverage, "complete:true does not cover them")
+	assert.NotContains(t, meta.CheckRefs.Coverage, "In local mode this is complete coverage.",
+		"local mode is complete only for the folders the server can load")
+}

@@ -134,6 +134,9 @@ func (r runner) run(ctx context.Context, env Env) int {
 		return rc.Fail(helpErr)
 	}
 	if err == nil {
+		if ferr := rc.flushOutput(); ferr != nil {
+			return rc.Fail(ferr)
+		}
 		return ExitOK
 	}
 	var ce *CLIError
@@ -487,6 +490,7 @@ func (rc *RunContext) rawErr() io.Writer {
 // redacted, and returns the exit code.
 func (rc *RunContext) Fail(err error) int {
 	ce := asCLIError(err)
+	_ = rc.flushOutput() // held output precedes the envelope; its error cannot outrank err
 	dst := rc.Stderr
 	if rw, ok := dst.(*redactWriter); ok {
 		dst = rw.w // the envelope below is already redacted field by field

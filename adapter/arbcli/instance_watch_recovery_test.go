@@ -115,3 +115,55 @@ func TestInstanceWatch_PostReconnectSnapshotFailure(t *testing.T) {
 		})
 	}
 }
+
+// G-33: a transient failure of the subtree.inactive re-read must not end the
+// watch; reconciliation retries it, as the ticker and post-reconnect paths do.
+// A permanent refusal still stops at once.
+func TestInstanceWatch_SubtreeInactiveRereadToleratesTransientFailure(t *testing.T) {
+	previous := watchReconcileInterval
+	watchReconcileInterval = 20 * time.Millisecond
+	t.Cleanup(func() { watchReconcileInterval = previous })
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		exit   int
+		code   string
+	}{
+		{name: "unavailable is retried", status: 503, exit: ExitOK},
+		{name: "unauthorized stops", status: 401, exit: 4, code: "UNAUTHORIZED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newP4Server(t)
+			srv.handle("GET "+p4WSPath(p4RootID), p4ServeFrames(t,
+				p4SubtreeEvent("subtree.inactive", p4RootID, `{"rootInstanceId":"`+p4RootID+`","state":"completed"}`)))
+			var reads atomic.Int32
+			srv.handle("GET "+p4InstPath(p4RootID), func(w http.ResponseWriter, _ *http.Request) {
+				switch reads.Add(1) {
+				case 1:
+					p4JSON(w, 200, p4InstanceBody(p4RootID, "running"))
+				case 2: // the subtree.inactive re-read
+					p4JSON(w, tc.status, `{"error":"snapshot unavailable"}`)
+				default:
+					p4JSON(w, 200, p4InstanceBody(p4RootID, "completed"))
+				}
+			})
+
+			res := p4Run(t, srv.URL, p4Opts{}, "instance", "watch", p4RootID, "--subtree", "--timeout=2s")
+
+			require.Equal(t, tc.exit, res.Code, "stderr: %s", res.Stderr)
+			lines := p4Lines(t, res.Stdout)
+			require.NotEmpty(t, lines)
+			assert.Equal(t, "subtree.inactive", lines[0]["type"])
+			if tc.code != "" {
+				assert.Equal(t, tc.code, p4ErrorEnvelope(t, res.Stderr).Code)
+				assert.EqualValues(t, 2, reads.Load(), "permanent errors are not retried")
+				return
+			}
+			assert.Empty(t, res.Stderr)
+			assert.Equal(t, "arb.state", lines[len(lines)-1]["type"])
+			assert.Equal(t, "completed", lines[len(lines)-1]["data"].(map[string]any)["state"])
+			assert.GreaterOrEqual(t, reads.Load(), int32(3))
+		})
+	}
+}
