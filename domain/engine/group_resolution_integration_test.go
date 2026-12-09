@@ -283,10 +283,24 @@ func TestGroupResolutionBridge_GatherAndConversationReachFileAndPersistenceSinks
 			info, err := os.Stat(filepath.Join(parentDir, "shared.txt"))
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
-			latest, err := nodes.GetByInstanceAndNode(ctx, parent.ID, node)
-			require.NoError(t, err)
-			assert.False(t, engine.IsOpenGroupResolutionSession(latest.LLMConversation))
-			assert.Equal(t, 2, latest.Attempt)
+			if mode == "automatic-restart" {
+				executions, err := nodes.ListByInstance(ctx, parent.ID)
+				require.NoError(t, err)
+				var resolved []instance.NodeExecution
+				for _, execution := range executions {
+					if execution.NodeID == node && execution.Attempt == 2 {
+						resolved = append(resolved, execution)
+					}
+				}
+				require.Len(t, resolved, 1, "resolution writes exactly one attempt-2 execution")
+				assert.False(t, engine.IsOpenGroupResolutionSession(resolved[0].LLMConversation))
+				assert.Equal(t, 2, resolved[0].Attempt)
+			} else {
+				latest, err := nodes.GetByInstanceAndNode(ctx, parent.ID, node)
+				require.NoError(t, err)
+				assert.False(t, engine.IsOpenGroupResolutionSession(latest.LLMConversation))
+				assert.Equal(t, 2, latest.Attempt)
+			}
 			assert.Equal(t, wantOutcome, f.groups.snapshot(f.runID).Gather.Attempts[0].Outcome)
 			notices, err := notifications.List(ctx, notification.ListFilters{})
 			require.NoError(t, err)
