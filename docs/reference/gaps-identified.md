@@ -66,6 +66,12 @@
 
 ## Review evidence
 
+- **Area 12 / single:12/review2 — APPROVED by independent failure review of 7ef32e8f.** Only Review 2 ticked. Measurement placeholders were unresolved, so I ran every check myself.
+  C1/C2: `install.sh:_fetch_pair_to` checks both downloads with `verify_download` before `mv`. Pair tests 4/5/12 cover a missing CLI, a missing checksum entry and a CLI-only tamper. All of them keep the old pair and skip the restart.
+  C3: `download_binary`/`install_binary_system` return 2 on placement failure, and `run_upgrade`/`upgrade_shared` then `die` with "pair may be partial" and skip the restart. Pre-arb fixtures (pair #9, shared_pair #15) are covered. Mutation test: changing the placement `return 2` to `return 1` turns pair #8 and #9 red.
+  C4: `adapter/arbcli/handshake.go:RunContext.Handshake` gates only on apiVersion. `go test ./adapter/arbcli -run 'Test(MinAPIVersion|Handshake)'` is green.
+  G-35 fix: reverting `deploy/dev/arbdev.sh` to HEAD~1 turns arbdev #13/#14 and arbdev-pull #28/#29 red. Ran 16/16 pair+shared_pair and 76/76 arbdev+arbdev-pull. G-36 (doc pin) stays open as its own gap.
+
 - **[ESCALATION] Area 12 / single:12/review2 — convergence condition and failure-lens evidence.**
   To tick this box: missing/tampered CLI downloads must preserve the installed pair; placement failures must return 2 directly, skip restart and report possible partial placement; permanent pre-arb upgrade/cache fixtures and API-version-only compatibility evidence must pass. These conditions are now measured below; no owner decision or external dependency remains for this scoped review. G-36 remains a separate guidance defect.
   Baseline before production edits: `bats tests/install/pair.bats tests/install/shared_pair.bats` passed 14/14; `bats tests/deploy/arbdev.bats --filter 'stage|deploy|current|redeploy'` passed 10/10; targeted handshake Go tests passed. No baseline failure was touched.
