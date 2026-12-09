@@ -365,6 +365,9 @@ func (rc *RunContext) Connect(ctx context.Context) error {
 		Transport: rc.Env.Transport,
 	})
 	if err != nil {
+		if sel.CACertPath != "" {
+			return NewUsageError("CA certificate %s: %v", sel.CACertPath, err)
+		}
 		return NewUsageError("%v", err)
 	}
 	rc.Server, rc.Client = sel, client

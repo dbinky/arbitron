@@ -181,13 +181,14 @@ func TestSelectServerRejectsBadURLsWithoutEcho(t *testing.T) {
 	}
 	for _, raw := range bad {
 		for _, src := range []string{"flag", "env", "config"} {
-			flag, env, files := "", map[string]string{"XDG_CONFIG_HOME": "/xdg"}, map[string]string{}
+			flag, env, files := "", map[string]string{"XDG_CONFIG_HOME": "/xdg", EnvServer: "http://env.invalid"}, map[string]string{xdgConfig: "server: http://config.invalid\n"}
 			switch src {
 			case "flag":
 				flag = raw
 			case "env":
 				env["ARB_SERVER"] = raw
 			case "config":
+				delete(env, EnvServer)
 				files[xdgConfig] = "server: \"" + raw + "\"\n"
 			}
 			f := &fakeFS{files: files}

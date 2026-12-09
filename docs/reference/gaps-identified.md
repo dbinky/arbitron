@@ -4,11 +4,6 @@
 
 ## Open
 
-- [ ] **G-25 (Area 7, low, Review 2 / folded-in CA diagnostic): invalid PEM omits its filename.**
-  `adapter/arbcli/server.go:readCACert` returns nonempty bytes; `adapter/restclient/client.go:transportFor` rejects invalid PEM, but `adapter/arbcli/runner.go:RunContext.Connect` wraps that error without `sel.CACertPath`.
-  Reproduced with `arb --server http://127.0.0.1:1 --ca-cert /tmp/arb-area7-review-jre7qt_e/bad.pem version`: exit 2, USAGE, "CA certificate contains no PEM certificate", no filename. An overlay adding a path assertion to `adapter/arbcli/runner_test.go:TestRunBadCACertIsUsage` fails on bad.pem.
-  Next pass: preserve the selected filename in PEM-parse errors and pin it in that permanent test; retain zero network requests. This existing diagnostic sibling does not block Review 1 wiring (rules 5/7).
-
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -67,6 +62,20 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 7 / single:7/review2 — failure-lens evidence.**
+  Baseline: targeted arbcli/restclient selection, handshake, version, CA, TLS, transport and health tests passed before edits; no local baseline failure. All listed Area 7 files were read; no approval boxes changed.
+  C1: `adapter/arbcli/server.go:SelectServer` and `server_test.go:TestSelectServerRejectsBadURLsWithoutEcho` refuse invalid flag/env URLs even with valid lower-priority sources; precedence/default/empty config/nil collaborators also pass.
+  C2: `adapter/arbcli/handshake.go:RunContext.Handshake` rejects missing/null/old API or malformed/empty health before the API sink; `handshake_test.go:TestHandshakeAcceptsSupportedAPIVersionRegardlessOfBuild` and `commands_cli_test.go:TestVersionOutcomes` accept supported APIs with absent/dev/older builds.
+  C3: `adapter/arbcli/runner_test.go:TestRunUnreachableServerExits6NamingURL/TestRunTLSWithExtraCA` and `commands_cli_test.go:TestVersionUnreachableExits6AndNamesURL` pass, naming the attempted URL; actual TLS requires the supplied CA. `adapter/restclient/client_test.go:TestHealthBodyReadFailure/TestDoCancelledContextReturnsContextError` cover partial failure, body closure, cancellation and no retries.
+  C4/folded: `adapter/arbcli/runner.go:RunContext.Connect` preserves CA filename; `TestRunBadCACertIsUsage` fails on original production (invalid PEM, generic and version), passes now, and checks missing/empty/invalid files, exit 2/status 0 and zero network requests. DefaultServerURL matches loopback:8080 in `adapter/config/loader.go:defaults`.
+  C5: `adapter/restclient/client_test.go:TestDoDoesNotFollowRedirectsOrForwardTheToken` passes with an actual second origin receiving zero requests/token; `TestHandshakeHealthFailures/redirect` and `TestVersionOutcomes/redirect` pass with HTTP_307/exit 1. `rg -n 'DefaultServerURL|readCACert|CACertPath|MinAPIVersion|CheckRedirect|InsecureSkipVerify' adapter/arbcli adapter/restclient --glob '*.go' --glob '!**/*_test.go'` confirms selected-path inputs/redirect guard and no verification bypass.
+  Verification: `go test -timeout 90s ./adapter/arbcli ./adapter/restclient -run 'Test(SelectServer|ConfigPath|ReadCACert|MinAPIVersion|Handshake|Version|Run(ServerPrecedence|DefaultServerIsLocalhost8080|TLSWithExtraCA|BadCACertIsUsage|UnreachableServerExits6NamingURL)|Do|Health|New|TLS|ErrorFromResponse|ExitForStatus)' -count=1` exits 0 in both packages; `git diff --check` passes. No whole suite was run; full-suite baseline comparison remains with verify-tests.
+  Recommend: approve single:7/review2 — all five failure checks pass; G-25 closed with a red/green production-input regression and no new targeted failures.
+
+- **[ESCALATION] Area 7 / single:7/review2 — convergence condition.**
+  Approval requires `adapter/arbcli/runner.go:RunContext.Connect` to preserve the selected CA filename when `adapter/restclient/client.go:transportFor` rejects PEM, with a permanent `runner_test.go:TestRunBadCACertIsUsage` assertion for exit 2, filename and zero requests.
+  Failure checks 1–5 also need measured selection refusal, health/API boundaries independent of build version, unreachable/TLS exit 6 and redirect refusal/status mapping. No owner decision or external dependency is needed; G-25 is a local diagnostic fix. These conditions are now measured below; the escalation is resolved.
 
 - **Area 7 / single:7/review1 — APPROVED by independent approver (eeebdac5).**
   C1: `cmd/arbitron/main.go:domainStack.httpDeps` feeds `buildinfo.Version` into `adapter/http/server.go:NewRouterFromDeps` /health; `cmd/arb/main.go:processEnv` feeds CLI metadata. `cmd/arbitron/health_version_wiring_test.go:TestHealthVersionWiring_RealRouterReportsBuildinfoVersion` fails under an overlay emptying the production Version input; the unmodified real-router/binary version tests pass.
@@ -381,6 +390,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-25 (Area 7, Review 2):** `adapter/arbcli/runner.go:RunContext.Connect` now names the selected CA file on PEM rejection; `runner_test.go:TestRunBadCACertIsUsage` proved red before the fix and green after it for generic/version commands, exit 2/status 0 and zero requests.
 
 - [x] **G-24 (Area 7, review1 check 4):** `adapter/restclient/client.go:New` and `websocket.go:newWSDialer` followed redirects with Go's default policy, which forwards `Authorization` to another port/scheme of the same host (token to a non-selected origin, incl. https->http). Both clients now use `noRedirect` (`http.ErrUseLastResponse`); regressions `TestDoDoesNotFollowRedirectsOrForwardTheToken` and `TestOpenStream_DoesNotFollowRedirectsOrForwardTheToken` failed before the fix. Review 2 check 5 (redirect) is covered; it should re-check only the exit code mapping of a 3xx via `errorFromResponse`.
 
