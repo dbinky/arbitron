@@ -62,6 +62,14 @@
 
 ## Review evidence
 
+- **Area 9 / single:9/review1 (wiring lens) — no defects found, no production change.**
+  C1: `grep -rn 'OwnerScope('` shows only `adapter/http/notification_handler.go:37` and `adapter/mcp/tools_system.go:355` as production callers. Both delegate to `domain/notification/authz.go:OwnerScope`.
+  C2: all notification, user and schedule rows in `adapter/arbcli/commands_admin.go` have `Tool` names that match the `apiparity/rows.go` rows. `cmd/arbitron/arb_admin_commands_e2e_test.go` drives each through `requireArbBinding` against the real router. Token rows carry `cliExclusionTokenMgmt` and have no arb command.
+  C3: `Users: ds.userSvc` is set in both `cmd/arbitron/main.go` deps (MCP ~477, REST ~521). The admin gate sits in `domain/instance/user_service.go:SetRole` and is shared by both transports. `sqlite/user_repo` is reached via `NewUserService(userRepo, ...)` (main.go:704).
+  C4: `TestMCPShapes_Admin` has seeded and non-owner cases for notification, schedule, token and user rows.
+  Folded: `rest_only.go:33-34` records the legacy 204 for schedule delete and token revoke. `rows.go` binds the canonical `?result=json` forms.
+  Targeted `go test` passed for cmd/arbitron (admin/shapes), adapter/{http,mcp,apiparity,arbcli,sqlite}, domain/notification.
+
 - **Area 8 / single:8/review2 — APPROVED by independent approver (f1487116).**
   C5 (the G-28 blocker) is now pinned. I applied my own overlays, treating the marker as omitted (URL→nil, toggle applied). Service-only: `TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically` goes red. Service+REST (`server.go:SystemHandler.UpdateTeamsConfig`): the e2e REST subtests go red. Service+MCP (`tools_system.go:systemUpdateTeamsConfigHandler`): the e2e MCP subtests go red. Each adapter validates independently, so the e2e test survives a service-only mutation by design.
   C1–C4: no production code changed since 3f936f75 (`git diff --stat 3f936f75 HEAD` = tests/docs only), so the earlier approver's evidence stands.
