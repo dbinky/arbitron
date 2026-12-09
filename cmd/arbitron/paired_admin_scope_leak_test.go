@@ -69,3 +69,51 @@ func TestPairedAdminScope_FailedRelocationNeverLeaksOldScopeFiles(t *testing.T) 
 }
 
 func errorsIsPending(err error) bool { return errors.Is(err, workflow.ErrMutationPending) }
+
+// G-38: the effective file listing (MCP/arb `workflow files list`) must settle
+// each candidate scope like the content reads do. After a committed transfer
+// whose relocation failed, the former owner's listing must not name the moved
+// workflow's files from the vacated private scope.
+func TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles(t *testing.T) {
+	old := layoutRenderReviewerFactory
+	t.Cleanup(func() { layoutRenderReviewerFactory = old })
+	layoutRenderReviewerFactory = func(*config.Config, *slog.Logger) (layout.Renderer, layout.Reviewer, func(), error) {
+		return layouttest.NewFakeRenderer(), layouttest.NewFakeReviewer(), nil, nil
+	}
+	e := newLayoutE2EEnv(t, layoutE2EOptions{})
+	ds, _ := e.boot(t)
+	ctx := adminCtxForLocalUser(t, ds)
+	const name, rel = "moved-listed", "secret-name.md"
+
+	require.NoError(t, ds.workflowSvc.Create(ctx, name, layoutE2EWorkflow(name, "Moved")))
+	require.NoError(t, ds.workflowSvc.WriteFile(ctx, name, rel, []byte("x")))
+	oldPath := e.privatePath(name)
+	layoutE2EWaitTerminal(t, ds, layoutE2ESavedRevision(t, oldPath))
+	before, err := ds.workflowSvc.ListFiles(ctx, name)
+	require.NoError(t, err)
+	require.Contains(t, before, rel, "precondition: the owner lists the file before the transfer")
+
+	_, err = ds.db.Exec(`CREATE TRIGGER relocate_outage BEFORE UPDATE OF scope_kind,owner_id,workflow_name ON layout_revisions BEGIN SELECT RAISE(ABORT,'relocation outage'); END`)
+	require.NoError(t, err)
+	owner := uuid.New()
+	require.NoError(t, ds.workflowSvc.TransferOwnership(ctx, name, owner), "identity committed; relocation is left to recovery")
+	require.FileExists(t, filepath.Join(filepath.Dir(oldPath), rel), "precondition: the failed relocation left the source tree")
+
+	listed, err := ds.workflowSvc.ListFiles(ctx, name)
+	require.Error(t, err, "effective listing named %v from the vacated scope", listed)
+	require.NotContains(t, listed, rel)
+	exactListed, err := ds.workflowSvc.ListFilesExact(ctx, workflow.Private(localDefaultUser), name)
+	require.Error(t, err, "exact listing named %v from the vacated scope", exactListed)
+
+	_, err = ds.db.Exec("DROP TRIGGER relocate_outage")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		_, err := ds.workflowSvc.ListFiles(ctx, name)
+		return err != nil && !errorsIsPending(err)
+	}, 20*time.Second, 50*time.Millisecond, "recovery must finish the relocation")
+	require.NoDirExists(t, filepath.Dir(oldPath))
+	movedCtx := identity.WithIdentity(context.Background(), identity.Identity{UserID: owner, Role: identity.RoleAdmin})
+	got, err := ds.workflowSvc.ListFiles(movedCtx, name)
+	require.NoError(t, err)
+	require.Contains(t, got, rel)
+}

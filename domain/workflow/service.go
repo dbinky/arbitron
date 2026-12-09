@@ -544,7 +544,10 @@ func (s *Service) ListFiles(ctx context.Context, name string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := ListFilesVisibleFiltered(ctx, s.repo, id.UserID, name, s.auditingFilter(id))
+	// Settle each candidate like ReadFile and ListFilesExact: a scope vacated by
+	// a committed rename/transfer whose relocation failed must not list the
+	// moved workflow's files (G-38).
+	files, _, err := listFilesVisibleSettled(ctx, s.repo, id.UserID, name, s.auditingFilter(id), s.settledExists)
 	return files, err
 }
 
