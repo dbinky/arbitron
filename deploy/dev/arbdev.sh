@@ -259,39 +259,23 @@ bound_here() {
 }
 
 # ensure_hold_flag: dev's config names the server hold flag the promotion
-# rehearsal uses ($HOLD_FLAG), under queue, exactly once. An older config gets
-# the line; a config or env file naming any other flag is refused.
+# rehearsal uses ($HOLD_FLAG): exactly one holdflagpath line, that line, in
+# the one block `queue:` section. init writes it into a new config; an
+# existing config is never edited here (a wrong edit would stop dev from
+# starting), so a config without it, or naming another flag, is refused with
+# the line to add. An env file may not override it.
 ensure_hold_flag() {
-  local c="$ROOT/home/.arbitron/config.yaml" e="$ROOT/home/.arbitron/arbitron.env" line n
+  local c="$ROOT/home/.arbitron/config.yaml" e="$ROOT/home/.arbitron/arbitron.env" line hdr fix
   line="  holdflagpath: \"$HOLD_FLAG\""
+  hdr='^queue:[[:space:]]*(#.*)?$'
+  fix="add this line under the queue: section of $c, by hand: $line"
   if [ -f "$e" ] && grep -q '^[[:space:]]*\(export[[:space:]]\+\)\?ARBITRON_QUEUE_HOLDFLAGPATH=' "$e"; then
     die "$e sets ARBITRON_QUEUE_HOLDFLAGPATH; dev's hold flag is set in config.yaml only (queue.holdflagpath: $HOLD_FLAG)"
   fi
-  local hdr='^queue:[[:space:]]*(#.*)?$' new
-  # Edited only in the layout init writes: a block queue section whose
-  # entries are indented two spaces. Anything else is left for a person.
-  n="$(grep -c '^queue:' "$c" || true)"
-  if [ "$n" -gt 1 ] || { [ "$n" -eq 1 ] && ! grep -qE "$hdr" "$c"; }; then
-    die "$c: the queue section is not one plain block; add queue.holdflagpath: $HOLD_FLAG by hand"
-  fi
-  n="$(grep -c 'holdflagpath' "$c" || true)"
-  if [ "$n" -eq 0 ]; then
-    if awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q && /^ / && !/^  [^ ]/ {bad=1} END{exit !bad}' "$c"; then
-      die "$c: the queue entries are not indented two spaces; add queue.holdflagpath: $HOLD_FLAG by hand"
-    fi
-    new="$(mktemp "$c.XXXXXX")"
-    if grep -qE "$hdr" "$c"; then
-      awk -v h="$hdr" -v l="$line" '{ print } $0 ~ h { print l }' "$c" > "$new"
-    else
-      { cat "$c"; printf 'queue:\n%s\n' "$line"; } > "$new"
-    fi
-    # Rewrite in place, so the file keeps its mode and owner.
-    cat "$new" > "$c"; rm -f "$new"
-    n=1
-  fi
-  if [ "$n" -ne 1 ] || [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -ne 1 ]; then
-    die "$c: queue.holdflagpath must be exactly $HOLD_FLAG (once, under queue)"
-  fi
+  [ "$(grep -c 'holdflagpath' "$c" || true)" -eq 1 ] &&
+    [ "$(grep -cE '^["'"'"']?queue["'"'"']?[[:space:]]*:' "$c" || true)" -eq 1 ] &&
+    [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -eq 1 ] ||
+    die "$c: queue.holdflagpath must be exactly $HOLD_FLAG, once, under one block queue: section; $fix"
 }
 
 # do_deploy <sha|ref>: builds/current names what the container runs. The

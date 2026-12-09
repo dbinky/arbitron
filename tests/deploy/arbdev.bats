@@ -262,75 +262,54 @@ FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
   [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q && /holdflagpath/' "$c" | wc -l)" -eq 1 ]
 }
 
-@test "deploy adds the hold flag path to an older config, under queue, once" {
+@test "deploy and init refuse, writing nothing, a config without the hold flag path" {
   "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  sed -i '/holdflagpath/d' "$c"
-  run "$SCRIPT" deploy "$SHA1"
-  [ "$status" -eq 0 ]
-  [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q && /holdflagpath/' "$c" | wc -l)" -eq 1 ]
-  grep -qxF "$FLAG_LINE" "$c"
-  run "$SCRIPT" deploy "$SHA1"
-  [ "$(grep -c holdflagpath "$c")" -eq 1 ]
-}
-
-@test "deploy adds a queue section when an older config has none" {
-  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
-  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  awk '/^queue:/{s=1;next} s && /^ /{next} {s=0; print}' "$c" > "$c.new" && mv "$c.new" "$c"
-  ! grep -q '^queue:' "$c"
-  run "$SCRIPT" deploy "$SHA1"
-  [ "$status" -eq 0 ]
-  grep -q '^queue:' "$c"
-  grep -qxF "$FLAG_LINE" "$c"
-}
-
-@test "deploy adds the flag under a commented queue header and keeps its limits" {
-  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
-  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  sed -i '/holdflagpath/d; s/^queue:$/queue: # concurrency limits/' "$c"
-  run "$SCRIPT" deploy "$SHA1"
-  [ "$status" -eq 0 ]
-  [ "$(grep -c '^queue:' "$c")" -eq 1 ]
-  [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q' "$c" | grep -c 'globalcap: 16\|perusercap: 8\|holdflagpath')" -eq 3 ]
-}
-
-@test "deploy refuses, unchanged, a queue section it cannot edit safely" {
-  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
-  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  for variant in four inline two; do
-    "$SCRIPT" init >/dev/null
-    sed -i '/holdflagpath/d' "$c"
-    if [ "$variant" = four ]; then sed -i 's/^  \(globalcap\|perusercap\)/    \1/' "$c"
-    elif [ "$variant" = inline ]; then awk '/^queue:/{print "queue: {globalcap: 16, perusercap: 8}"; s=1; next} s && /^ /{next} {s=0; print}' "$c" > "$c.n" && mv "$c.n" "$c"
-    else printf 'queue:\n  globalcap: 4\n' >> "$c"; fi
+  for variant in noline noqueue nonewline quoted; do
+    rm -f "$c"; "$SCRIPT" init >/dev/null
+    case "$variant" in
+      noline) sed -i '/holdflagpath/d' "$c" ;;
+      noqueue) awk '/^queue:/{s=1;next} s && /^ /{next} {s=0; print}' "$c" > "$c.n" && mv "$c.n" "$c" ;;
+      nonewline) sed -i '/holdflagpath/d' "$c"; printf 'x: 1' >> "$c" ;;
+      quoted) sed -i '/holdflagpath/d; s/^queue:/"queue":/' "$c" ;;
+    esac
     cp "$c" "$BATS_TEST_TMPDIR/before"
     : > "$DOCKER_LOG"
     run "$SCRIPT" deploy "$SHA1"
     [ "$status" -ne 0 ]
     [[ "$output" == *"holdflagpath"* ]]
     cmp -s "$c" "$BATS_TEST_TMPDIR/before"
-    ! grep -q "up -d\|restart" "$DOCKER_LOG"
-    rm -f "$c"
+    ! grep -q "up -d\\|restart" "$DOCKER_LOG"
+    run "$SCRIPT" init
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"holdflagpath"* ]]
+    cmp -s "$c" "$BATS_TEST_TMPDIR/before"
   done
 }
 
-@test "adding the flag path keeps the config's file mode" {
+@test "deploy accepts the flag path under a commented queue header" {
   "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  sed -i "/holdflagpath/d" "$c"; chmod 640 "$c"
+  sed -i 's/^queue:$/queue: # concurrency limits/' "$c"
   run "$SCRIPT" deploy "$SHA1"
   [ "$status" -eq 0 ]
-  [ "$(stat -c %a "$c")" = 640 ]
 }
 
-@test "init on an existing config adds the flag path too" {
-  "$SCRIPT" init
+@test "deploy refuses the flag path outside queue or given twice" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  sed -i '/holdflagpath/d' "$c"
-  run "$SCRIPT" init
-  [ "$status" -eq 0 ]
-  grep -qxF "$FLAG_LINE" "$c"
+  for variant in outside twice also dupkey; do
+    rm -f "$c"; "$SCRIPT" init >/dev/null
+    case "$variant" in
+      outside) sed -i '/holdflagpath/d' "$c"; printf 'other:\n%s\n' "$FLAG_LINE" >> "$c" ;;
+      twice) printf 'queue:\n%s\n' "$FLAG_LINE" >> "$c" ;;
+      also) printf 'other:\n%s\n' "$FLAG_LINE" >> "$c" ;;
+      dupkey) printf '"queue": {}\n' >> "$c" ;;
+    esac
+    run "$SCRIPT" deploy "$SHA1"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"holdflagpath"* ]]
+  done
 }
 
 @test "deploy refuses a config or env file that names another hold flag" {
