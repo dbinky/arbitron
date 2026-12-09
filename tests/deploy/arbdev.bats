@@ -285,6 +285,25 @@ FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
   grep -qxF "$FLAG_LINE" "$c"
 }
 
+@test "deploy adds the flag under a commented queue header and keeps its limits" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i '/holdflagpath/d; s/^queue:$/queue: # concurrency limits/' "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^queue:' "$c")" -eq 1 ]
+  [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q' "$c" | grep -c 'globalcap: 16\|perusercap: 8\|holdflagpath')" -eq 3 ]
+}
+
+@test "init on an existing config adds the flag path too" {
+  "$SCRIPT" init
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i '/holdflagpath/d' "$c"
+  run "$SCRIPT" init
+  [ "$status" -eq 0 ]
+  grep -qxF "$FLAG_LINE" "$c"
+}
+
 @test "deploy refuses a config or env file that names another hold flag" {
   "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"

@@ -77,6 +77,10 @@ ROOT="${ARB_DEV_ROOT:-$HOME/.arbitron-dev}"
 DOCKER="${ARB_DEV_DOCKER:-docker}"
 GO="${ARB_DEV_GO:-go}"
 PORT="${ARB_DEV_PORT:-9090}"
+# One decimal reading of the port for bash, curl and the socket lookup.
+if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PORT" -gt 65535 ]; then
+  echo "arbdev: ARB_DEV_PORT must be a plain decimal port (1-65535), not '$PORT'" >&2; exit 64
+fi
 HEALTH_URL="${ARB_DEV_HEALTH_URL:-http://127.0.0.1:$PORT/api/v1/health}"
 HEALTH_TIMEOUT="${ARB_DEV_HEALTH_TIMEOUT:-120}"
 GH_REPO="${ARB_DEV_GH_REPO:-dbinky/arbitron}"
@@ -86,6 +90,7 @@ SYSTEMCTL="${ARB_DEV_SYSTEMCTL:-sudo systemctl}"
 SYSTEMD_ANALYZE="${ARB_DEV_SYSTEMD_ANALYZE-systemd-analyze}"
 LOCK_WAIT="${ARB_DEV_LOCK_WAIT:-1800}"
 PROC="${ARB_DEV_PROC:-/proc}"
+SYSTEMCTL_SHOW="${ARB_DEV_SYSTEMCTL_SHOW:-systemctl}"
 # The server hold flag (HOLD-S1), as the container sees it. promote-prod.sh's
 # dev rehearsal creates and removes it; nothing else does.
 HOLD_FLAG=/home/arbitron/.arbitron/server-hold
@@ -159,6 +164,7 @@ queue:
 YAML
     echo "arbdev: wrote $h/config.yaml"
   fi
+  ensure_hold_flag
   if [ ! -f "$h/arbitron.env" ]; then
     ( umask 077
       { echo "# Arbitron dev secrets: sourced by the container entrypoint. Never commit."
@@ -232,7 +238,8 @@ is_active() {
   local a="$ROOT/builds/active.json"
   [ -f "$a" ] && [ -f "$ROOT/builds/$1/BUILD.json" ] &&
     [ "$(readlink "$ROOT/builds/current" 2>/dev/null)" = "$1" ] &&
-    jq -e --arg sha "$1" --arg b "$(build_id "$1")" '.sha == $sha and .build == $b' "$a" >/dev/null 2>&1
+    jq -e --arg sha "$1" --arg b "$(build_id "$1")" '.sha == $sha and .build == $b
+      and (.activation | type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$a" >/dev/null 2>&1
 }
 
 # deactivate_if <sha>: drop the activation record when it names <sha>.
@@ -260,14 +267,18 @@ ensure_hold_flag() {
   if [ -f "$e" ] && grep -q '^[[:space:]]*\(export[[:space:]]\+\)\?ARBITRON_QUEUE_HOLDFLAGPATH=' "$e"; then
     die "$e sets ARBITRON_QUEUE_HOLDFLAGPATH; dev's hold flag is set in config.yaml only (queue.holdflagpath: $HOLD_FLAG)"
   fi
+  local hdr='^queue:[[:space:]]*(#.*)?$'
+  [ "$(grep -cE "$hdr" "$c" || true)" -le 1 ] || die "$c has more than one queue section"
   n="$(grep -c 'holdflagpath' "$c" || true)"
   if [ "$n" -eq 0 ]; then
-    if grep -q '^queue:[[:space:]]*$' "$c"; then
-      sed -i "/^queue:[[:space:]]*\$/a\\$line" "$c"
+    if grep -qE "$hdr" "$c"; then
+      awk -v h="$hdr" -v l="$line" '{ print } $0 ~ h { print l }' "$c" > "$c.tmp" && mv -f "$c.tmp" "$c"
     else
       printf 'queue:\n%s\n' "$line" >> "$c"
     fi
-  elif [ "$n" -ne 1 ] || [ "$(awk '/^queue:[[:space:]]*$/{q=1;next} /^[^ ]/{q=0} q' "$c" | grep -cxF "$line")" -ne 1 ]; then
+    n=1
+  fi
+  if [ "$n" -ne 1 ] || [ "$(awk -v h="$hdr" '$0 ~ h {q=1;next} /^[^ #]/{q=0} q' "$c" | grep -cxF "$line")" -ne 1 ]; then
     die "$c: queue.holdflagpath must be exactly $HOLD_FLAG (once, under queue)"
   fi
 }
@@ -378,10 +389,12 @@ server_pid() {
 # running exactly builds/<sha>/arbitron, and BASE_URL names that port. Prints
 # the URL to use. Nothing is sent to the port before this passes.
 verify_endpoint() {
-  local sha="$1" pid url hexport inodes f l
+  local sha="$1" pid url hexport inodes f l ns
   url="http://127.0.0.1:$PORT"
   [ "$BASE_URL" = "$url" ] || die "base URL $BASE_URL is not dev's own port ($url); not running the canary set"
   pid="$(server_pid)"
+  ns="$(readlink "$PROC/$pid/ns/net" 2>/dev/null)" && [ "$ns" = "$(readlink "$PROC/self/ns/net" 2>/dev/null)" ] ||
+    die "the dev server is not in this host's network namespace; not running the canary set"
   [ "$(sha256sum < "$PROC/$pid/exe" | cut -d' ' -f1)" = "$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" ] ||
     die "the dev server's binary is not build $sha's; not running the canary set"
   hexport="$(printf '%04X' "$PORT")"
@@ -390,9 +403,13 @@ verify_endpoint() {
     l="$(readlink "$f" 2>/dev/null)" || continue
     case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
   done
+  # Every listener on the port must be the server's, and one of them must
+  # take IPv4 loopback: 0.0.0.0 or 127.0.0.1 (tcp), or :: (tcp6, dual stack).
   awk -v p="$hexport" -v ino="$inodes" '
-    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] == p) { seen = 1; if (index(ino, " " $10 " ") == 0) bad = 1 } }
-    END { exit !(seen && !bad) }' "$PROC/$pid/net/tcp" "$PROC/$pid/net/tcp6" 2>/dev/null ||
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] == p) {
+      if (index(ino, " " $10 " ") == 0) bad = 1
+      else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000") lo = 1 } }
+    END { exit !(lo && !bad) }' "$PROC/$pid/net/tcp" "$PROC/$pid/net/tcp6" 2>/dev/null ||
     die "port $PORT is not held (only) by the dev container's arbitron serve; not running the canary set"
   echo "$url"
 }
@@ -436,7 +453,7 @@ run_canary() {
     rm -f "$raw"
   fi
   relink_canary "$d" "canary/$(basename "$out")"
-  rm -f "$d/canary-pending"
+  if [ "$by" = post-deploy ]; then rm -f "$d/canary-pending"; fi
   if [ -z "$reason" ] && [ "$rc" = 0 ]; then
     printf '%s %s canary pass\n' "$(now)" "$sha" >> "$ROOT/builds/deployed.log"
     return 0
@@ -462,13 +479,22 @@ main_head() {
 # Anything else, including round-1 cache entries, is fetched again.
 ci_staged() {
   local b="$ROOT/builds/$1/BUILD.json"
-  [ -x "$ROOT/builds/$1/arbitron" ] && [ -f "$b" ] &&
+  [ -x "$ROOT/builds/$1/arbitron" ] && [ -f "$b" ] && kept_sums_match "$1" &&
     jq -e --arg sha "$1" --arg repo "$GH_REPO" '
       .sha == $sha and (.run_id | type == "number") and (.run_attempt | type == "number")
       and .source == "ci:\($repo):run/\(.run_id)/attempt/\(.run_attempt)"
       and (.artifact.id | type == "number")
       and .artifact.name == "arbitron-linux-amd64-\($sha)-\(.run_attempt)"
       and (.artifact.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$b" >/dev/null 2>&1
+}
+
+# kept_sums_match <sha>: the kept checksum list names the staged server and
+# CLI exactly. (BUILD.json is not compared: staging adds its binding fields.)
+kept_sums_match() {
+  local d="$ROOT/builds/$1"
+  [ -f "$d/SHA256SUMS" ] && [ -x "$d/arb" ] &&
+    grep -qxF "$(sha256sum < "$d/arbitron" | cut -d' ' -f1)  arbitron" "$d/SHA256SUMS" &&
+    grep -qxF "$(sha256sum < "$d/arb" | cut -d' ' -f1)  arb" "$d/SHA256SUMS"
 }
 
 # find_run <sha>: the newest successful build.yml push run on main for <sha>,
@@ -566,7 +592,14 @@ do_canary() {
   local by=manual cur
   case "${1:-}" in
     "") ;;
-    --timer) by=timer ;;
+    --timer)
+      # Only the canary timer's own unit run may say timer: systemd gives the
+      # service its invocation id, which must be the unit's current one.
+      local inv
+      inv="$($SYSTEMCTL_SHOW show -p InvocationID --value arbitron-dev-canary.service 2>/dev/null || true)"
+      [ -n "${INVOCATION_ID:-}" ] && [ "$inv" = "$INVOCATION_ID" ] ||
+        die "--timer is only for the canary timer's unit (arbitron-dev-canary.service)"
+      by=timer ;;
     *) die "usage: arbdev.sh canary [--timer]" ;;
   esac
   in_maintenance && return 0

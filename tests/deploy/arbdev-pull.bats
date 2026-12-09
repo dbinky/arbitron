@@ -89,9 +89,16 @@ fake_server() {
   ln -s "$exe" "$p/101/exe"
   ln -s 'socket:[55555]' "$p/101/fd/7"
   ln -s 'pipe:[123]' "$p/101/fd/1"
-  local hdr='  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode'
-  printf '%s\n   0: 00000000:2382 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1 0 100 0 0 10 0\n' "$hdr" "$ino" > "$p/101/net/tcp"
-  printf '%s\n' "$hdr" > "$p/101/net/tcp6"
+  mkdir -p "$p/self/ns" "$p/101/ns"
+  ln -s 'net:[4026531840]' "$p/self/ns/net"; ln -s 'net:[4026531840]' "$p/101/ns/net"
+  printf '%s\n' "$TCP_HDR" > "$p/101/net/tcp6"
+  { printf '%s\n' "$TCP_HDR"; listen_line 00000000 "$ino"; } > "$p/101/net/tcp"
+}
+TCP_HDR='  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode'
+# listen_line <hex address> <inode> [hex port]: one LISTEN row.
+listen_line() {
+  printf '   0: %s:%s %s:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1 0 100 0 0 10 0\n' \
+    "$1" "${3:-2382}" "$(printf '0%.0s' $(seq ${#1}))" "$2"
 }
 
 active() { jq -r "$1" "$ARB_DEV_ROOT/builds/active.json"; }
@@ -870,15 +877,115 @@ reports() { ls "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary" 2>/dev/null | wc -l; }
   [ "$(jq -r .started_by "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = post-deploy ]
 }
 
-@test "the canary timer's reports say timer; an unknown canary option is refused" {
+# timer_ctx <unit invocation id>: systemctl show reports the canary unit's
+# current invocation.
+timer_ctx() {
+  export SHOW_LOG="$BATS_TEST_TMPDIR/show.log" UNIT_INV="$1"
+  printf '#!/bin/bash\necho "$*" >> "$SHOW_LOG"\n[ "$*" = "show -p InvocationID --value arbitron-dev-canary.service" ] && echo "$UNIT_INV"\n' > "$STUB_DIR/sdshow"
+  chmod +x "$STUB_DIR/sdshow"; export ARB_DEV_SYSTEMCTL_SHOW="$STUB_DIR/sdshow"
+}
+
+@test "a canary run by the timer's unit says timer" {
   "$SCRIPT" pull >/dev/null
-  run "$SCRIPT" canary --timer
+  timer_ctx 0123abcd
+  INVOCATION_ID=0123abcd run "$SCRIPT" canary --timer
   [ "$status" -eq 0 ]
   [ "$(jq -r .started_by "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = timer ]
-  n="$(reports)"
+}
+
+@test "canary --timer outside the timer's unit is refused and runs nothing" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  timer_ctx 0123abcd
+  run "$SCRIPT" canary --timer
+  refused_endpoint "timer"
+  INVOCATION_ID=ffff0000 run "$SCRIPT" canary --timer
+  refused_endpoint "timer"
+  timer_ctx ""
+  INVOCATION_ID="" run "$SCRIPT" canary --timer
+  refused_endpoint "timer"
+}
+
+@test "an unknown canary option is refused" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
   run "$SCRIPT" canary --bogus
-  [ "$status" -ne 0 ]
-  [ "$(reports)" -eq "$n" ]
+  refused_endpoint "usage"
+}
+
+@test "only the post-deploy run clears a pending canary" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  touch "$d/canary-pending"
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]
+  [ -e "$d/canary-pending" ]
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ ! -e "$d/canary-pending" ]
+  [ "$(jq -r .started_by "$d/canary.json")" = post-deploy ]
+}
+
+@test "a build deployed by older tooling is fetched and activated again before any canary" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  rm -f "$d/SHA256SUMS"
+  jq 'del(.activation)' "$ARB_DEV_ROOT/builds/active.json" > "$BATS_TEST_TMPDIR/a" && mv "$BATS_TEST_TMPDIR/a" "$ARB_DEV_ROOT/builds/active.json"
+  rm -f "$CANARY_RAN"; n="$(reports)"
+  run "$SCRIPT" canary
+  refused_endpoint "activation"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ -f "$d/SHA256SUMS" ]
+  [ "$(downloads)" -eq 2 ]
+  [[ "$(active .activation)" =~ ^[0-9a-f-]{36}$ ]]
+  [ "$(jq -r .activation "$d/canary.json")" = "$(active .activation)" ]
+}
+
+@test "a CI build whose kept checksum list does not match its binary is fetched again" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  sed -i 's/^[0-9a-f]\{64\}  arbitron$/'"$(printf '0%.0s' {1..64})"'  arbitron/' "$d/SHA256SUMS"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ "$(downloads)" -eq 2 ]
+  cmp -s "$d/SHA256SUMS" "$ART/SHA256SUMS"
+}
+
+@test "a canary refuses when the server is in another network namespace" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  ln -sfn 'net:[4026532999]' "$ARB_DEV_PROC/101/ns/net"
+  run "$SCRIPT" canary
+  refused_endpoint "namespace"
+}
+
+@test "a canary refuses when the server's listener does not serve IPv4 loopback" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  { printf '%s\n' "$TCP_HDR"; listen_line 0A00A8C0 55555; } > "$ARB_DEV_PROC/101/net/tcp"   # a LAN address only
+  run "$SCRIPT" canary
+  refused_endpoint "port 9090"
+}
+
+@test "a canary refuses an owned tcp6 listener beside a foreign tcp one" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  { printf '%s\n' "$TCP_HDR"; listen_line 0100007F 99999; } > "$ARB_DEV_PROC/101/net/tcp"
+  { printf '%s\n' "$TCP_HDR"; listen_line 00000000000000000000000000000000 55555; } > "$ARB_DEV_PROC/101/net/tcp6"
+  run "$SCRIPT" canary
+  refused_endpoint "port 9090"
+}
+
+@test "a canary accepts the server's dual-stack tcp6 listener" {
+  "$SCRIPT" pull >/dev/null
+  printf '%s\n' "$TCP_HDR" > "$ARB_DEV_PROC/101/net/tcp"
+  { printf '%s\n' "$TCP_HDR"; listen_line 00000000000000000000000000000000 55555; } > "$ARB_DEV_PROC/101/net/tcp6"
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]
+}
+
+@test "a port that is not plain decimal is refused before anything runs" {
+  for p in 021602 0x2382 70000 0 9090x; do
+    ARB_DEV_PORT="$p" run "$SCRIPT" status
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ARB_DEV_PORT"* ]]
+  done
 }
 
 @test "install-timer runs the canary timer as canary --timer" {
