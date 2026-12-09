@@ -69,6 +69,11 @@
 
 ## Review evidence
 
+- **Area 6 / single:6/review2 — WITHHELD by independent approver (07579810).**
+  Check 3 not met, independently confirmed: `adapter/http/workflow_handler.go:WorkflowHandler.Update` (L646-654) and `Create` (L610-612) use a single `json.NewDecoder(...).Decode(&wf)` — `null` decodes to a zero Workflow without error, trailing values are never read (so no EOF check and the 1 MiB `MaxBytesReader` never trips on a suffix), then `wf.Name = name` and `domain/workflow/service.go:Service.Update` writes it with no structural validation → 200 and overwritten manifest.
+  Next pass: decode via `api_body.go:decodeJSONObject`-style bounded read (reject null/non-object/trailing/oversized with 400) before both writes; refuse `null` in `adapter/mcp/tools_workflow.go:manifestArg`; add REST create/update tests asserting 400 AND unchanged `workflow.json` bytes/revision. G-23 is a concrete fix, not a human ruling — its [ESCALATION] tag does not apply.
+  Checks 1, 2, 4, 5 and the G-22 fix (`domain/workflow/file_read.go:Service.ReadFile`, `TestReadFile_*`, `TestWorkflowFileVisibility_OrdinaryReads`) look sound on read; not re-run since the box is withheld on check 3.
+
 - **Area 6 / single:6/review2 — failure assessment.**
   Check 1: `exact_scope_test.go:TestReadFileExact_OtherUsersPrivateNotFoundAndNotRead` and real-root `TestExactScopeE2E_*` pass; shared shadows remain addressable. Check 2: `file_reader_scoped_test.go:TestReadScopedFile_RejectsEscapes/RejectsReservedNamesAndLibraryPaths`, `exact_scope_test.go:TestReadFileExact_RejectsLibraryPaths`, and `canonical_results_test.go:TestWorkflowScope_RequestErrors` pass.
   Check 3 fails: G-23's external real-root probe observes 200 plus changed manifest bytes for null, trailing JSON and oversized suffix. This pre-existing defect is separate from the authorization repair; stop after one fix per protocol.
