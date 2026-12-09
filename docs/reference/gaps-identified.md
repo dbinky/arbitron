@@ -10,9 +10,6 @@
 - [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
   `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
 
-- [ ] **G-3 (Area 3, med): the dashboard suite has no baseline.**
-  `.arbitron/pipeline/arb-cli.baseline.json` records the dashboard suite as `INCOMPLETE: dashboard node_modules not installed`. The branch changed `dashboard/src/routes/Settings.tsx` (save sends `catalogUrl` only when changed), `src/test-setup.ts` and `vitest.config.ts`. Until `cd dashboard && npx tsc --noEmit && npx vitest run` has a recorded result, a dashboard regression cannot be told from a pre-existing failure. Record one before approving Area 3's dashboard checks.
-
 - [ ] **G-6 (Area 1, high): turn failure classification and recovery constants are not pinned.**
   Mutation survivors `harden:domain/engine/interactive_turns.go` L75, L254, L325 (negations in `ClassifyTurnFailure`, `History` and `interruptedCause`), L59 (`turnStoreTimeout`, 10 s) and `cmd/arbitron/interactive_turns.go` L14, L17 (`interactiveTurnRetention`, `interactiveTurnShutdownTimeout`) survive. An interrupted turn could be classified as an upstream failure, or pruning could delete within the retention window, with tests green.
   Review 1 (wiring) pass: the `cmd/arbitron` constants are now pinned by `TestInteractiveTurnConstantsArePromisedValues` (7 d, 10 s; the old close test compared the constant with itself). Still open: `ClassifyTurnFailure` L75, `History` L254, `interruptedCause` L325, `turnStoreTimeout` L59.
@@ -54,6 +51,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 3 / single:3/review1 — independent approval of e8ec971a: APPROVED.**
+  C1: `adapter/http/connection_handler.go:Get/List`, `adapter/mcp/tools_connection.go:connectionGetHandler/connectionListHandler` and `tools_system.go:publicSettings` use `adapter/apimap/connection.go:Connection` / `system.go:SystemSettings`; profile/catalog/policy handlers also use canonical projections. No direct credential-bearing domain serialization found.
+  C2: `cmd/arbitron/main.go:initDomain` constructs SQLite-backed connection/profile/settings services; `domainStack.httpDeps/mcpDeps` share them and conditionally inject the same catalog admin. `connection_routes_wiring_test.go:TestConnectionRoutesWiring_RealRouterLifecycleAndSinks` verifies stored metadata and sealed keys; a nil-Connections overlay fails with 404 instead of 201.
+  C3: `domain/settings/service.go:Service.Update` rejects query/fragment markers before storage; `service_test.go:TestSystemSettings_RedactedCatalogPlaceholderIsInvalid` checks the stored URL survives. `adapter/apimap/system_test.go:TestRedactedMarkersAgree` pins both domain markers.
+  C4: `domain/provider/connection_service.go:ConnectionService.UpdatePatch` merges stored extras or refuses URL markers before `store.Update`, under the production execution gate; `redacted.go:mergeRedactedExtras` copies input. Reverting this method with a Go overlay makes the new domain, REST and MCP round-trip tests fail; unmodified suites pass. G-15 remains a separate Review 2 gap.
+  C5: `adapter/arbcli/commands_admin.go:adminCommands` binds connection/profile/catalog/policy/settings tools through `adapter/apiparity/rows.go:rowTable`; `runner.go:Run` uses `apiparity.Lookup`. `cmd/arbitron/arb_admin_commands_e2e_test.go:TestArbSystemSettingsSecretSources` verifies real requests, SQLite secrets and redacted stdout.
+  Folded: `dashboard/src/routes/Settings.tsx:ModelAnnouncementSettings` omits unchanged catalogUrl; Settings tests pass. Timing/GraphView changes retain assertions; arranged Go-parity skips only outside a repository (all 101 files ran here). `test/lunaroute/pi_controls_helpers_test.go:piControlsVersionVerdict` runs reviewed pi even at release gate; version/schema command exits 0. `domain/modelcatalog/probe_schedule_test.go:TestSelectorRetainsUnknownAttemptOnBudgetDeadline` retains call/evidence assertions; package passes.
+  Scenarios: happy create/read and successful updates reach the lifecycle sinks above; edge cases (empty extras/lists) in `adapter/apimap/connection_test.go:TestConnectionMapper_EmptyExtrasAreOmitted/TestConnectionsMapper_NeverNil`; failure cases refuse placeholders above; upstream errors in `cmd/arbitron/model_catalog_routes_e2e_test.go:TestModelCatalogRoutes_FetchFailureRedactedThroughRealRouter`. The catalog success test asserts the actual settings URL reaches the fetcher.
+  Verification: supplied measurement fields were unresolved; approver ran `go test -count=1` for domain/provider, domain/settings, adapter/apimap, adapter/http, adapter/mcp, adapter/arbcli and adapter/apiparity (all exit 0), plus focused real-root/arb/provider-shape tests in cmd/arbitron (exit 0, 6.8s). The broader nine-package Go run also exits 0 (full cmd/arbitron: 398.2s). `npx tsc --noEmit && npx vitest run` exits 0: 101 files, 1573 tests. Both negative-control overlays exit 1 as expected; production files unchanged.
 
 - **Area 2 / single:2/review2 — independent approval of c9a71a9a: APPROVED.**
   C5: `exitcodes_test.go:TestExitForStatus` now covers 199/200/299/300/399/400/499/500/599/600 + 401/403/404. Approver re-ran six `go test -overlay` boundary mutants of `exitcodes.go:ExitForStatus` (`<=299/499/599`→`<`, `>=200/400/500`→`>`): all FAIL. `go test ./adapter/arbcli -count=1` ok (14.4s), run by approver.
@@ -186,6 +193,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-3 closed (single:3/review1): approver installed locked dashboard dependencies with `npm ci --ignore-scripts`; `npx tsc --noEmit && npx vitest run` exits 0 (101 files, 1573 tests), including `dashboard/src/routes/Settings.test.tsx`. Historical branch-point dashboard results remain unavailable; current result is now measured.
 
 - G-1 closed (single:3/review1): `domain/provider/redacted.go` + `connection_service.go:UpdatePatch` merge-preserve a bare `REDACTED` extra from the stored value, and refuse (`ErrRedactedValue`, 400 `BAD_REQUEST` via `apimap/classify_phase2.go`) a marker with no stored value, or a marker in a base-URL/extra URL query or fragment. Tests: `connection_service_test.go:UpdatePatch_Redacted*`, `http/connection_handler_test.go:ReadEditWriteKeepsStoredSecrets`, `mcp/tools_connection_test.go:RedactedExtraKeepsStoredSecret`, `apimap/system_test.go:TestRedactedMarkersAgree`.
 
