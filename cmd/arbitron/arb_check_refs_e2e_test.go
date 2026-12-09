@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/adapter/apiparity"
+	"github.com/arbitron/arbitron/adapter/arbcli"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
 )
 
@@ -265,7 +266,9 @@ func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t 
 	for _, r := range apiparity.CompatibilityRules() {
 		switch r.Kind {
 		case "removed_key", "renamed_key":
-			if keyRule == nil {
+			// A key that is still an argument of its tool is never confirmed:
+			// pick a response key that can be.
+			if keyRule == nil && strings.HasPrefix(r.Path, "$") && !crToolArg(r.Tool, crKey(r.Path)) {
 				keyRule = &r
 			}
 		case "changed_value", "changed_envelope":
@@ -309,4 +312,20 @@ func TestArbCheckRefsE2E_CompatRulesYieldConfirmedCandidateAndChangedFindings(t 
 	for _, request := range st.seen() {
 		assert.True(t, strings.HasPrefix(request, "GET "), request)
 	}
+}
+
+// crToolArg reports whether name is a current MCP argument of tool, per the
+// arb command table (which the parity guard keeps equal to the MCP schemas).
+func crToolArg(tool, name string) bool {
+	for _, c := range arbcli.CommandTable() {
+		if c.Tool != tool {
+			continue
+		}
+		for _, a := range c.Args {
+			if a.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }

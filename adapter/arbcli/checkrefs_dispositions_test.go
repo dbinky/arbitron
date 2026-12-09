@@ -24,7 +24,7 @@ func crDispositionFixture() crFixture {
 }
 
 func crDispositionRules(t *testing.T) {
-	crWithRules(t, nil, apiparity.CompatRule{Tool: "system_settings_update", Kind: "renamed_key", Path: "args.teams_webhook_url", Replacement: "args.teamsWebhookUrl"})
+	crWithRules(t, nil, apiparity.CompatRule{Tool: "system_settings_update", Kind: "renamed_key", Path: "$.teams_webhook_url", Replacement: "$.teamsWebhookUrl"})
 }
 
 func writeDispositions(t *testing.T, ds []refDisposition) string {

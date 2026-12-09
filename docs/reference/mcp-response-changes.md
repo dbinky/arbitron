@@ -29,8 +29,14 @@ It reports each reference to a removed tool or obsolete field as one JSON line
 exits `0` when clean and `5` when there are findings. A `candidate` finding is
 an obsolete key found without the tool's name in the same file, but with the tool
 named in another file of the same workflow/scope or `@lib` scope; review it
-before deciding it is a real reference. Keys are not reported when the tool is
-named nowhere in that scan unit. Wildcard rules without a matchable token are
+before deciding it is a real reference. A key that is still a current MCP
+argument of the tool (`id` for `instance_retry`, `context_window` for
+`profile_create`) is always a `candidate`: naming the tool in the same file
+cannot confirm it, because that is also how every caller spells the argument.
+An argument whose name differs only in REST (the "REST name only" rows below)
+is not reported. Keys are not reported when the tool is
+named nowhere in that scan unit. `--dispositions <file>` retires triaged
+candidates; confirmed findings are never retired. Wildcard rules without a matchable token are
 listed in `unscanned_rules` on the stderr coverage line; they do not produce
 findings. Repair content through the normal workflow and `@lib` update paths.
 
@@ -259,8 +265,8 @@ Use `arb instance watch` and `arb system watch` instead:
 |---|---|---|---|---|
 | all tools | changed envelope | `$` | — | tool errors: the plain-text MCP error becomes {"error":{"code":…,"message":…}} using the REST classifier's code |
 | `connection_create` | renamed key | `$.connection.base_url` | `$.connection.baseUrl` | — |
-| `connection_create` | renamed key | `args.api_key` | `args.apiKey` | — |
-| `connection_create` | renamed key | `args.base_url` | `args.baseUrl` | — |
+| `connection_create` | REST name only | `args.api_key` | `args.apiKey` | MCP argument unchanged: keep api_key; REST spells it apiKey |
+| `connection_create` | REST name only | `args.base_url` | `args.baseUrl` | MCP argument unchanged: keep base_url; REST spells it baseUrl |
 | `connection_get` | changed value | `$.base_url` | — | — |
 | `connection_get` | renamed key | `$.base_url` | `$.baseUrl` | — |
 | `connection_list` | changed value | `$[].base_url` | — | — |
@@ -270,8 +276,8 @@ Use `arb instance watch` and `arb system watch` instead:
 | `connection_models` | renamed key | `$.models[].output_tokens` | `$.models[].outputTokens` | — |
 | `connection_models` | renamed key | `$.models[].request_settings` | `$.models[].requestSettings` | — |
 | `connection_update` | renamed key | `$.connection.base_url` | `$.connection.baseUrl` | — |
-| `connection_update` | renamed key | `args.api_key` | `args.apiKey` | — |
-| `connection_update` | renamed key | `args.base_url` | `args.baseUrl` | — |
+| `connection_update` | REST name only | `args.api_key` | `args.apiKey` | MCP argument unchanged: keep api_key; REST spells it apiKey |
+| `connection_update` | REST name only | `args.base_url` | `args.baseUrl` | MCP argument unchanged: keep base_url; REST spells it baseUrl |
 | `instance_cancel` | removed key | `$.id` | — | — |
 | `instance_get` | renamed key | `$.CompletedAt` | `$.completedAt` | — |
 | `instance_get` | renamed key | `$.CreatedAt` | `$.createdAt` | — |
@@ -348,8 +354,8 @@ Use `arb instance watch` and `arb system watch` instead:
 | `model_catalog_refresh` | renamed key | `$.slice_status` | `$.sliceStatus` | — |
 | `model_identity_policy_get` | renamed key | `$.rules[].version_groups` | `$.rules[].versionGroups` | — |
 | `model_identity_policy_update` | renamed key | `$.rules[].version_groups` | `$.rules[].versionGroups` | — |
-| `model_identity_policy_update` | renamed key | `args.expected_revision` | `args.expectedRevision` | — |
-| `model_identity_policy_update` | renamed key | `args.rules[].version_groups` | `args.rules[].versionGroups` | — |
+| `model_identity_policy_update` | REST name only | `args.expected_revision` | `args.expectedRevision` | MCP argument unchanged: keep expected_revision; REST spells it expectedRevision |
+| `model_identity_policy_update` | REST name only | `args.rules[].version_groups` | `args.rules[].versionGroups` | MCP argument unchanged: keep version_groups; REST spells it versionGroups |
 | `notification_dismiss` | removed key | `$.id` | — | — |
 | `notification_list` | changed envelope | `$` | — | — |
 | `notification_mark_read` | changed value | `$.status` | — | — |
@@ -358,7 +364,7 @@ Use `arb instance watch` and `arb system watch` instead:
 | `profile_create` | renamed key | `$.profile.connection_ref` | `$.profile.connectionRef` | — |
 | `profile_create` | renamed key | `$.profile.context_window` | `$.profile.contextWindow` | — |
 | `profile_create` | renamed key | `$.profile.selection_mode` | `$.profile.selectionMode` | — |
-| `profile_create` | renamed key | `args.connection_ref` | `args.connectionRef` | — |
+| `profile_create` | REST name only | `args.connection_ref` | `args.connectionRef` | MCP argument unchanged: keep connection_ref; REST spells it connectionRef |
 | `profile_get` | renamed key | `$.connection_ref` | `$.connectionRef` | — |
 | `profile_get` | renamed key | `$.context_window` | `$.contextWindow` | — |
 | `profile_get` | renamed key | `$.selection_mode` | `$.selectionMode` | — |
@@ -369,7 +375,7 @@ Use `arb instance watch` and `arb system watch` instead:
 | `profile_update` | renamed key | `$.profile.connection_ref` | `$.profile.connectionRef` | — |
 | `profile_update` | renamed key | `$.profile.context_window` | `$.profile.contextWindow` | — |
 | `profile_update` | renamed key | `$.profile.selection_mode` | `$.profile.selectionMode` | — |
-| `profile_update` | renamed key | `args.connection_ref` | `args.connectionRef` | — |
+| `profile_update` | REST name only | `args.connection_ref` | `args.connectionRef` | MCP argument unchanged: keep connection_ref; REST spells it connectionRef |
 | `provider_capabilities` | renamed key | `$.claude-cli.context_tiers` | `$.claude-cli.contextTiers` | — |
 | `provider_capabilities` | renamed key | `$.claude-cli.effort_levels` | `$.claude-cli.effortLevels` | — |
 | `provider_capabilities` | renamed key | `$.claude-code.context_tiers` | `$.claude-code.contextTiers` | — |

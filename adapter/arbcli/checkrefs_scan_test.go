@@ -2,6 +2,7 @@ package arbcli
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -135,6 +136,16 @@ func TestLoadCheckRules_UsesTheHistoricalRemovedToolsAndEveryCompatRule(t *testi
 		}
 		content := rule.Tool
 		kind, token := findingChangedResponse, rule.Tool
+		if newKey, err := ruleKey(rule.Replacement); err == nil && strings.HasPrefix(rule.Path, "args.") && !rules.currentArgs[rule.Tool][newKey] {
+			key, err := ruleKey(rule.Path)
+			require.NoError(t, err)
+			// The MCP argument kept its name (only REST spells it differently):
+			// the rule is loaded but, by itself, never reports a finding.
+			only, err := buildCheckRules(nil, []apiparity.CompatRule{rule})
+			require.NoError(t, err)
+			assert.Empty(t, scanContent(crSrc, content+"\n"+key, only.withCurrentArgs(CommandTable())), "%+v", rule)
+			continue
+		}
 		if rule.Kind == "removed_key" || rule.Kind == "renamed_key" {
 			key, err := ruleKey(rule.Path)
 			require.NoError(t, err)

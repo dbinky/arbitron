@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arbitron/arbitron/adapter/apiparity"
+	"github.com/arbitron/arbitron/adapter/arbcli"
 )
 
 const (
@@ -70,7 +71,34 @@ func mdCode(s string) string {
 	return fence + s + fence
 }
 
-func renderCompatBlock(rules []apiparity.CompatRule, removed []string) (string, error) {
+// argName is the last segment of an args.* path (args.rules[].version_groups
+// → version_groups).
+func argName(path string) string {
+	name := path[strings.LastIndex(path, ".")+1:]
+	return strings.TrimSuffix(name, "[]")
+}
+
+// mcpArgFromCommands reports whether name is a current top-level MCP argument
+// of tool, per the arb command table the parity guard keeps equal to the MCP
+// schemas.
+func mcpArgFromCommands(tool, name string) bool {
+	for _, c := range arbcli.CommandTable() {
+		if c.Tool != tool {
+			continue
+		}
+		for _, a := range c.Args {
+			if a.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// renderCompatBlock renders the generated table. mcpArg reports whether a name
+// is a current MCP argument of a tool; an args.* rule whose new name is not is
+// a REST-only spelling difference, not an MCP rename.
+func renderCompatBlock(rules []apiparity.CompatRule, removed []string, mcpArg func(tool, name string) bool) (string, error) {
 	sorted := append([]apiparity.CompatRule(nil), rules...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
@@ -99,6 +127,15 @@ func renderCompatBlock(rules []apiparity.CompatRule, removed []string) (string, 
 			return "", fmt.Errorf("compat rule for %s has unknown kind %q", r.Tool, r.Kind)
 		}
 		note := strings.ReplaceAll(mdCell(r.Note), "`", "&#96;")
+		if strings.HasPrefix(r.Path, "args.") && (mcpArg == nil || !mcpArg(r.Tool, argName(r.Replacement))) {
+			label = "REST name only"
+			restOnly := fmt.Sprintf("MCP argument unchanged: keep %s; REST spells it %s", argName(r.Path), argName(r.Replacement))
+			if note == "" {
+				note = restOnly
+			} else {
+				note = restOnly + ". " + note
+			}
+		}
 		if note == "" {
 			note = "—"
 		}
@@ -125,7 +162,7 @@ func TestRenderCompatBlock_EscapesAndSorts(t *testing.T) {
 		{Tool: "zeta_tool", Kind: "renamed_key", Path: "a|b", Replacement: "aB", Note: "line one\r\nline two | `detail`"},
 		{Tool: "alpha_tool", Kind: "removed_key", Path: "Weird`Key"},
 		{Tool: apiparity.AllTools, Kind: apiparity.KindChangedEnvelope, Path: "$", Note: "tool errors"},
-	}, []string{"system_subscribe", "instance_subscribe"})
+	}, []string{"system_subscribe", "instance_subscribe"}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -154,11 +191,33 @@ func TestRenderCompatBlock_EscapesAndSorts(t *testing.T) {
 	}
 }
 
+// An args.* rule records an MCP argument whose REST body name differs. Unless
+// the new name is now the MCP argument, MCP callers must keep the old name, so
+// the row must not read as an MCP rename.
+func TestRenderCompatBlock_RequestRowsSayWhetherMCPChanged(t *testing.T) {
+	mcpArg := func(tool, name string) bool { return tool == "settings_tool" && name == "newName" }
+	got, err := renderCompatBlock([]apiparity.CompatRule{
+		{Tool: "profile_tool", Kind: "renamed_key", Path: "args.connection_ref", Replacement: "args.connectionRef"},
+		{Tool: "settings_tool", Kind: "renamed_key", Path: "args.old_name", Replacement: "args.newName"},
+	}, nil, mcpArg)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, want := range []string{
+		"| `profile_tool` | REST name only | `args.connection_ref` | `args.connectionRef` | MCP argument unchanged: keep connection_ref; REST spells it connectionRef |",
+		"| `settings_tool` | renamed key | `args.old_name` | `args.newName` | — |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered block lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestRenderCompatBlock_RejectsUnknownKindAndRemovedTool(t *testing.T) {
-	if _, err := renderCompatBlock([]apiparity.CompatRule{{Tool: "x", Kind: "reshaped", Path: "p"}}, nil); err == nil {
+	if _, err := renderCompatBlock([]apiparity.CompatRule{{Tool: "x", Kind: "reshaped", Path: "p"}}, nil, nil); err == nil {
 		t.Error("an unknown rule kind must not render")
 	}
-	if _, err := renderCompatBlock(nil, []string{"made_up_tool"}); err == nil {
+	if _, err := renderCompatBlock(nil, []string{"made_up_tool"}, nil); err == nil {
 		t.Error("a removed tool without a replacement must not render")
 	}
 }
@@ -245,7 +304,7 @@ func TestReleaseNotesCoverCompatRules(t *testing.T) {
 	if len(rules) == 0 || len(removed) == 0 {
 		t.Fatalf("frozen rule data is empty: %d compat rules, %d removed tools", len(rules), len(removed))
 	}
-	want, err := renderCompatBlock(rules, removed)
+	want, err := renderCompatBlock(rules, removed, mcpArgFromCommands)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
