@@ -71,6 +71,14 @@ func TestGroupViews_NilIsEmptyArray(t *testing.T) {
 	assert.Equal(t, `[]`, string(b))
 }
 
+func TestGroupViews_KeepsEveryViewInOrder(t *testing.T) {
+	in := []workflow.GroupView{{NodeID: "b"}, {NodeID: "a"}, {NodeID: "c"}}
+	got, err := apimap.GroupViews(in)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"b", "a", "c"}, []string{got[0].NodeID, got[1].NodeID, got[2].NodeID})
+}
+
 func TestGroupView_NilViewIsAnError(t *testing.T) {
 	_, err := apimap.GroupView(nil)
 	assert.Error(t, err)

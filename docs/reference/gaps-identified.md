@@ -47,6 +47,11 @@
   G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
 
 
+- [ ] **G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
+  `adapter/http/workflow_admin_handler.go:lifecycleErrorMessage` says "not authorized for this workflow operation" and maps ErrAlreadyExists/ErrHasRunningInstances/ErrArchived; `adapter/mcp/workflow_errors.go:workflowToolError` says "not authorized: <name>" and falls through to `ToolError(err)` for those. Codes/status match (TestMCPShapes_Workflows passes), message text does not. Decide whether text parity is required before changing either side.
+- [ ] **G-19 (Area 5, low): `audit.ActionWorkflowCreate` is declared but never recorded; group upsert/delete emit no audit event.**
+  `grep -rn ActionWorkflowCreate` finds only `domain/audit/audit.go:20`. Create is outside Area 5's operation list (Area 6 may own it); group mutations have no action constant at all. Owner decision: should either be audited?
+
 ## Won't Fix
 
 - Windows support, a terminal UI and bespoke shell completion: spec non-goals.
