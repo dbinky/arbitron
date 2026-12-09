@@ -182,14 +182,36 @@ func TestPersistInteractiveTurnAtNode_WaitingWritesWithoutChangingTheRun(t *test
 	assert.Equal(t, before.UpdatedAt, got.UpdatedAt)
 }
 
-func TestPersistInteractiveTurnAtNode_RefusedWhenNotWaitingAtNode(t *testing.T) {
+// Owner decision G-37: a pause lets an in-flight turn finish and record its
+// reply, so a non-completing reply is written while the run is paused at the
+// session node, and the run stays paused.
+func TestPersistInteractiveTurnAtNode_PausedAtNodeRecordsTheReply(t *testing.T) {
+	s := newWaitSession(t, "work", instance.StatePaused)
+	before, err := s.instRepo.Get(context.Background(), s.id)
+	require.NoError(t, err)
+	reply := s.lateTurn()
+
+	ok, err := s.queueRepo.PersistInteractiveTurnAtNode(context.Background(), s.id, "work", reply)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	assert.Equal(t, reply.LLMConversation, s.storedExec(t).LLMConversation)
+	got, err := s.instRepo.Get(context.Background(), s.id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StatePaused, got.State, "recording the reply leaves the run paused")
+	assert.Equal(t, before.Variables, got.Variables)
+	assert.Equal(t, before.UpdatedAt, got.UpdatedAt)
+}
+
+func TestPersistInteractiveTurnAtNode_RefusedWhenNotWaitingOrPausedAtNode(t *testing.T) {
 	for name, tc := range map[string]struct {
 		node  string
 		state instance.State
 	}{
-		"paused":    {"work", instance.StatePaused},
-		"cancelled": {"work", instance.StateCancelled},
-		"elsewhere": {"later", instance.StateWaiting},
+		"cancelled":        {"work", instance.StateCancelled},
+		"elsewhere":        {"later", instance.StateWaiting},
+		"paused elsewhere": {"later", instance.StatePaused},
+		"running":          {"work", instance.StateRunning},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newWaitSession(t, tc.node, tc.state)

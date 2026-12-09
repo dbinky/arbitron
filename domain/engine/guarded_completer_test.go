@@ -41,6 +41,12 @@ func newGuardedCompleter(instances instance.InstanceRepository, nodes instance.N
 var _ instance.InteractiveWaitCompleter = (*guardedCompleter)(nil)
 
 func (c *guardedCompleter) waiting(ctx context.Context, id uuid.UUID, nodeID string) (bool, error) {
+	return c.atNode(ctx, id, nodeID, instance.StateWaiting)
+}
+
+// atNode mirrors the SQLite guard: the run is in one of states at nodeID.
+// A reply is also recorded while paused there (owner decision G-37).
+func (c *guardedCompleter) atNode(ctx context.Context, id uuid.UUID, nodeID string, states ...instance.State) (bool, error) {
 	if c.beforeGuard != nil {
 		c.beforeGuard()
 	}
@@ -48,7 +54,15 @@ func (c *guardedCompleter) waiting(ctx context.Context, id uuid.UUID, nodeID str
 	if err != nil {
 		return false, err
 	}
-	return inst.State == instance.StateWaiting && inst.CurrentNodeID != nil && *inst.CurrentNodeID == nodeID, nil
+	if inst.CurrentNodeID == nil || *inst.CurrentNodeID != nodeID {
+		return false, nil
+	}
+	for _, st := range states {
+		if inst.State == st {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // writeAtomically applies write; if it fails, restore puts back what it changed.
@@ -105,7 +119,7 @@ func (c *guardedCompleter) PersistInteractiveTurnAtNode(ctx context.Context, id 
 	if exec == nil || nodeID == "" {
 		return false, errors.New("guardedCompleter: node execution and node id are required")
 	}
-	ok, err := c.waiting(ctx, id, nodeID)
+	ok, err := c.atNode(ctx, id, nodeID, instance.StateWaiting, instance.StatePaused)
 	if err != nil || !ok {
 		if err == nil {
 			c.refusals++

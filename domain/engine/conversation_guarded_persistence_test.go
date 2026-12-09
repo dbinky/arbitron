@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -99,15 +100,39 @@ func TestGuardedPersistence_RefusedCompletionLeavesEverythingUnchanged(t *testin
 	assert.Equal(t, 1, refusals)
 }
 
-func TestGuardedPersistence_RefusedNonCompletingReplyLeavesHistoryUnchanged(t *testing.T) {
+// Owner decision G-37: a pause lets an in-flight turn finish and record its
+// reply. A non-completing reply that lands after the pause is stored in the
+// session's history and the run stays paused, with no wake.
+func TestGuardedPersistence_PausedNonCompletingReplyIsRecorded(t *testing.T) {
 	f := newGuardedFixture(t)
 	f.llm.streamCallFn = cannedStreamWithSession([]string{"a late reply"}, "s-late")
 	f.pauseDuringTurn()
 
 	err := f.handler.HandleMessage(convoCtx(), f.id, "hello")
 
+	require.NoError(t, err)
+	assert.Contains(t, fmt.Sprint(f.stored().LLMConversation), "a late reply", "the finished reply is in the session history")
+	run := f.run()
+	assert.Equal(t, instance.StatePaused, run.State)
+	assert.Empty(t, run.Variables)
+	assert.Zero(t, f.queue.notifyCalls, "a recorded reply never wakes a paused run")
+	_, persists, refusals := f.completer.counts()
+	assert.Equal(t, 1, persists)
+	assert.Zero(t, refusals)
+}
+
+// A cancel that lands during the turn still refuses the reply.
+func TestGuardedPersistence_CancelledNonCompletingReplyLeavesHistoryUnchanged(t *testing.T) {
+	f := newGuardedFixture(t)
+	f.llm.streamCallFn = cannedStreamWithSession([]string{"a late reply"}, "s-late")
+	f.completer.beforeGuard = func() {
+		require.NoError(t, f.instances.UpdateState(context.Background(), f.id, instance.StateCancelled))
+	}
+
+	err := f.handler.HandleMessage(convoCtx(), f.id, "hello")
+
 	require.ErrorIs(t, err, instance.ErrNotInteractiveWait)
-	f.assertNothingPersisted(instance.StatePaused)
+	f.assertNothingPersisted(instance.StateCancelled)
 	_, persists, refusals := f.completer.counts()
 	assert.Zero(t, persists)
 	assert.Equal(t, 1, refusals)
