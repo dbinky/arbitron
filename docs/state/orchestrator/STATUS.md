@@ -27,7 +27,7 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 
 ## Blocked
 
-- The owner: DR-006 question 3 (which credential the trusted user holds) is being confirmed. The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on the rebuilt Vitest check (DR-012, answered).
+- The owner: ARB-slice's doer (DeepSeek failed three passes today; switch to GPT?), which holds RR-automatic-restart and the HOLD-S3 resume; whether to trim the Vitest design note after Astra round 2; DR-006 question 3 (which credential the trusted user holds); DR-013 (what ARB keeps after a run). The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on the rebuilt Vitest check (DR-012, answered).
 
 ## Decision requests
 
@@ -44,6 +44,7 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 - Owner decisions in session, 2026-12-07: fix all of Astra's findings on #85 (rounds 7 and 8) and #82 (rounds 12 and 13, no cap); switch ARB-fix's doer to GPT after three DeepSeek turn failures.
 - DR-009: answered 2026-12-09 (all recommendations); [records 0041–0044](../../decisions/). A follow-up hold slice (exact-scope operations, the `@lib` hold code) lands before `promote-prod.sh`.
 - DR-012: answered 2026-12-08 (all recommendations); [records 0035–0038](../../decisions/). The Vitest check is rebuilt as one variable on a new branch from main; #82 closes. A throwaway spike tests the design against this repository first.
+- DR-013: open (2026-12-09), from the owner's question on cleanup: expiring failed and cancelled workspaces, removing ARB's per-run clones, and pushing the attempt branch after every accepted pass.
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
