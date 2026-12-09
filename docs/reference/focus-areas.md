@@ -9,7 +9,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
 | # | Focus Area | Risk | Review 1 Status | Review 2 Status |
 |---|---|---|---|---|
 | 1 | Interactive messages return their own durable completed or failed turn across REST, MCP and arb | high | [x] | [x] |
-| 2 | Commands build the bound REST request and return canonical results or safe coded failures without exposing secrets | high | [ ] | [ ] |
+| 2 | Commands build the bound REST request and return canonical results or safe coded failures without exposing secrets | high | [x] | [ ] |
 | 3 | Connection, profile, catalog and settings reads redact credentials, and a redacted value never overwrites a stored secret | high | [ ] | [ ] |
 | 4 | Instance reads and lifecycle controls give one canonical answer over REST, MCP and arb while hiding other users' private runs | high | [ ] | [ ] |
 | 5 | Workflow administration (archive, publish, visibility, transfer, rename, copy, duplicate, delete, audit, groups) is authorised and lands once | high | [ ] | [ ] |
