@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/arbcli"
+	adapthttp "github.com/arbitron/arbitron/adapter/http"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
+	"github.com/arbitron/arbitron/domain/instance"
 )
 
 // callMCPToolAsync issues a tools/call from a goroutine (no testing.T use off
@@ -87,9 +91,25 @@ func TestMCPInteractiveOverlapCodesMatchREST(t *testing.T) {
 	assert.Equal(t, "CONFLICT", overlap.Code)
 	assert.Equal(t, restOverlap, overlap.Code)
 
-	_, restEnd := restErr(t, router, ctx, shapeREST{Method: http.MethodPost, Target: "/instances/" + id.String() + "/interact/end"})
+	// G-10, owner decision 2026-12-09 (supersedes DEP-INTERACTIVE-END-CODES):
+	// ending while a turn is in flight is 409 CONFLICT on every surface, the
+	// same as abandon, and arb exits with its conflict code.
+	const turnInProgress = "a turn is in progress; wait for the current response"
+	endStatus, endBody := restDo(t, router, ctx, shapeREST{Method: http.MethodPost, Target: "/instances/" + id.String() + "/interact/end"})
+	require.Equal(t, http.StatusConflict, endStatus, string(endBody))
+	require.JSONEq(t, `{"code":"CONFLICT","error":"`+turnInProgress+`"}`, string(endBody))
 	mcpEnd := mcpErr(t, srv, ctx, "interactive_end_session", map[string]any{"instanceId": id.String()})
-	assert.Equal(t, restEnd, mcpEnd.Code, "end during a turn keeps REST's documented code (DEP-INTERACTIVE-END-CODES)")
+	assert.Equal(t, "CONFLICT", mcpEnd.Code)
+	assert.Equal(t, turnInProgress, mcpEnd.Message)
+	live := httptest.NewServer(adapthttp.NewRouterFromDeps(ds.httpDeps()))
+	t.Cleanup(live.Close)
+	stdout, stderr, code := runArb(t, live.URL, "", nil, "interactive", "end", id.String())
+	assert.Equal(t, arbcli.ExitRejected, code, stderr)
+	assert.Empty(t, stdout)
+	assert.Equal(t, arbErrorEnvelope{Code: "CONFLICT", Message: turnInProgress, Status: http.StatusConflict}, decodeArbError(t, stderr))
+	inst, err := ds.instanceRepo.Get(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StateWaiting, inst.State, "a refused end leaves the session waiting")
 
 	once.Do(func() { close(release) })
 	var raw []byte

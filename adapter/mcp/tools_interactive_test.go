@@ -349,7 +349,7 @@ func TestInteractiveEndAndAbandon_ErrorsMirrorREST(t *testing.T) {
 	}{
 		{fmt.Errorf("conversation: %w", instance.ErrNotFound), "NOT_FOUND", false},
 		{fmt.Errorf("conversation: %w", instance.ErrNotInteractiveWait), "CONFLICT", false},
-		{fmt.Errorf("conversation: %w", instance.ErrInteractiveTurnInProgress), "INTERNAL_ERROR", true},
+		{fmt.Errorf("conversation: %w", instance.ErrInteractiveTurnInProgress), "CONFLICT", false}, // G-10, owner decision 2026-12-09
 		{fmt.Errorf("conversation: %w", instance.ErrForbidden), "INTERNAL_ERROR", true},
 		{errors.New("persist empty output: database is locked"), "INTERNAL_ERROR", true},
 	}

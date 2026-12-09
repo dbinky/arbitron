@@ -37,10 +37,6 @@
   **[ESCALATION] single:1/review2:** choose and implement exclusive runtime ownership of a database, or durable live-owner detection that recovers only orphan turns. Merely skipping stdio recovery leaves process-local `conversation.go:turnInProgress` guards independent.
   Approval requires a two-stack fixture: hold an accepted turn on stack A, start stack B on the same DB, and prove A's own completed result survives (or B is refused before recovery); separately prove restart still fails truly orphaned turns. No production collaborator currently establishes that distinction.
 
-- [ ] **G-10 (Area 1, med): failure check 12 conflicts with the retained session-end wire contract.**
-  `domain/engine/conversation.go:EndSession` rejects an in-flight turn, but `adapter/http/interactive_handler.go:EndSession` and `adapter/mcp/tools_interactive.go:endSessionError` project it as sanitized 500 `INTERNAL_ERROR`; abandon projects `CONFLICT`.
-  **[ESCALATION] single:1/review2:** owner must authorize matching REST/MCP conflict projection, or explicitly reconcile check 12 with DEP-INTERACTIVE-END-CODES (`docs/plans/arb-cli/2026-12-04-phase-5-task-6.md:1477`), which preserves the existing override and requires an owner decision for a wire change. `TestMCPInteractiveOverlapCodesMatchREST` presently verifies equality, not a conflict code for end.
-
 - [ ] **G-11 (Area 1, med): shutdown join-timeout recovery lacks database-sink evidence.**
   `cmd/arbitron/interactive_turns.go:waitInteractiveTurns` logs after a false join and `main.go:close` closes SQLite anyway; `domain/engine/interactive_turns.go:completeTurn` and `failTurn` each permit a ten-second outcome write, so joining for ten seconds does not prove both writes finished.
   **[ESCALATION] single:1/review2:** the missing fixture must hold an outcome write past the join timeout, close the real stack, reopen without Start to inspect the actual row, then prove startup recovers any pending outcome as `TURN_INTERRUPTED`. Existing waiter-timeout and ordinary shutdown tests exercise these separately, not their overlap. Do not infer a join from the warning.
@@ -689,6 +685,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-10 (Area 1, med)** — closed (owner decision 2026-12-09, supersedes DEP-INTERACTIVE-END-CODES): ending during an in-flight turn is 409 `CONFLICT` on REST (`adapter/http/interactive_handler.go:EndSession`) and MCP (`adapter/mcp/tools_interactive.go:endSessionError`), as abandon; arb exits 5. Pinned by `cmd/arbitron/mcp_interactive_wiring_test.go:TestMCPInteractiveOverlapCodesMatchREST` (asserts CONFLICT on REST, MCP and arb, run still waiting), `adapter/http:TestInteractiveHandler_EndDuringTurnIsConflictLikeAbandon`, `adapter/mcp:TestInteractiveEndAndAbandon_ErrorsMirrorREST`.
 
 - [x] **G-31 (Area 9, low)** — closed (owner decision 2026-12-09): run-now on a missing or deleted workflow is 404 `NOT_FOUND` on REST, MCP and arb (exit 3); `domain/schedule/service.go:Service.RunNow` replaces the trigger chain with `workflow not found: "<name>"` and `adapter/apimap/classify_schedule.go` maps `workflow.ErrNotFound`. Pinned by `cmd/arbitron/schedule_missing_workflow_test.go:TestScheduleMissingWorkflowRefusesRunNow`, `domain/schedule:TestService_RunNow_MissingWorkflowIsNotFound`, `adapter/apimap:TestClassifySchedule_EverySentinel`.
 

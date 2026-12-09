@@ -79,14 +79,17 @@ func turnFailure(turn instance.InteractiveTurn) *gomcp.CallToolResult {
 
 // endSessionError mirrors the documented local override of REST
 // POST /instances/{id}/interact/end (adapter/http/interactive_handler.go:
-// InteractiveHandler.EndSession): only not-found and not-waiting are client
-// errors there; every other failure is a sanitized INTERNAL_ERROR.
+// InteractiveHandler.EndSession): not-found, not-waiting and a turn in flight
+// (owner decision 2026-12-09, G-10: CONFLICT, as abandon) are client errors
+// there; every other failure is a sanitized INTERNAL_ERROR.
 func endSessionError(err error) *gomcp.CallToolResult {
 	switch {
 	case errors.Is(err, instance.ErrNotFound):
 		return ToolErrorCode("NOT_FOUND", "instance not found")
 	case errors.Is(err, instance.ErrNotInteractiveWait):
 		return ToolErrorCode("CONFLICT", "no active interactive session")
+	case errors.Is(err, instance.ErrInteractiveTurnInProgress):
+		return ToolErrorCode("CONFLICT", "a turn is in progress; wait for the current response")
 	default:
 		return sanitizedInternal(err)
 	}

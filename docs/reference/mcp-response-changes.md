@@ -109,6 +109,10 @@ Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
 - `schedule_run_now` (`POST /schedules/{id}/run`) on a schedule whose workflow
   is missing or deleted returns 404 `NOT_FOUND` instead of a sanitized 500
   `INTERNAL_ERROR`; `arb schedule run-now` exits 3.
+- `interactive_end_session` (`POST /instances/{id}/interact/end`) while a turn
+  is in flight returns 409 `CONFLICT` ("a turn is in progress; wait for the
+  current response"), the same as abandon, instead of a sanitized 500
+  `INTERNAL_ERROR`; `arb interactive end` exits 5.
 
 ### Other per-tool behaviour changes
 
