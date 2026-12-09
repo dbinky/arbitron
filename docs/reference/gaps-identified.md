@@ -20,15 +20,10 @@
 - [ ] **G-7 (Area 11, med): check-refs' ignored-window detection is not pinned.**
   Mutation survivors `harden:adapter/arbcli/checkrefs.go` L432, L434 in `listWorkflows` (the checks that refuse a page longer than the limit or a repeated page) survive. If they regress, a server that ignores `offset` yields a silently partial scan reported as clean.
 
-- [ ] **G-28 (Area 8, med, blocks single:8/review2 C5): the Teams redaction-marker refusal on `system_update_teams_config` is unpinned.**
-  `domain/settings/system_admin.go:UpdateTeamsConfig` refuses `config.RedactedSecret` only incidentally (`ValidateTeamsWebhookURL`: no https scheme). No committed test covers that refusal on this path. The marker tests in `domain/settings/service_test.go` and `tools_system_settings_test.go` cover `settings.Service.Update`/`system_settings_update`, which is a different path. Approver mutation (overlay: marker → `upd.WebhookURL = nil`, i.e. "keep existing" + toggle applied) survives `./domain/settings ./adapter/http ./adapter/mcp ./cmd/arbitron` all green.
-  Converges when: a permanent test (service level in `system_admin_test.go`, plus REST `/system/config/teams` and MCP `system_update_teams_config`) sends `{"webhookUrl":"**REDACTED**","enabled":<toggle>}` and asserts ErrInvalid/400/BAD_REQUEST with the stored URL and enabled flag unchanged. It must go red under that mutation.
-
 - [ ] **[ESCALATION] G-26 (Area 8, med, failure lens folded numeric inputs): queue-cap representations disagree on range.**
   `adapter/mcp/tools_system.go:queueCapArg` limits float64 to MaxInt32, while its string/int branches and `adapter/http/server.go:updateQueueConfigRequest` accept Go ints. On this 64-bit build, 2147483648 succeeds via REST and MCP string but numeric MCP returns BAD_REQUEST, independently for both caps; the rejected numeric call preserves the sink.
   Diagnostic: `go test -timeout 45s -overlay /tmp/arb-area8-failure-xp4hq_gv/overlay.json ./cmd/arbitron -run '^TestArea8Probe' -count=1 -v` fails only `TestArea8ProbeCapRepresentationParity/{globalCap,perUserCap}`; the overlay is temporary, not a committed suite failure or branch-point baseline failure.
   **Convergence condition for single:8/review2:** use one checked Go-int range for accepted cap representations and retain permanent REST/MCP/arb fixtures at 2147483648, the representable int boundary, overflow, fractions and negatives, asserting both result codes and unchanged caps on refusal. No external dependency is missing; the remaining work is the shared bounds check and its permanent fixture. A narrower common limit would require an explicit contract decision across REST and MCP strings too.
-  Stop after this pass's complete-body validation fix; do not repeat the already-resolved G-8 investigation.
 
 - [ ] **G-9 (Area 1, high, for Review 2 failure lens): a second process on the same DB fails the live server's pending turns.**
   `cmd/arbitron/main.go:startMCPStack` (stdio `arbitron mcp`) calls `ds.Start` → `cmd/arbitron/interactive_turns.go:startInteractiveTurns` → `InteractiveTurnRepo.FailPending`, which updates EVERY `pending` row (`WHERE status = ?`, no owner). Both `serve` and `mcp` default to `database.path: ./arbitron.db`, so launching an MCP client while `serve` is mid-turn marks the serve process's running turn `TURN_INTERRUPTED`; the turn's later `Complete` is refused by the pending-only guard. Needs an owner/boot-id column or a stdio-skip decision (not invented here).
@@ -66,6 +61,20 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **[ESCALATION] Area 8 / single:8/review2 — remaining convergence condition.**
+  `adapter/mcp/tools_system.go:queueCapArg` must use the same checked Go-int range for numeric/string caps as `adapter/http/server.go:updateQueueConfigRequest`; retain permanent REST/MCP/arb fixtures at 2147483648, the representable boundary, overflow, fractions and negatives, with unchanged sinks on refusal (G-26).
+  No external dependency is missing. A narrower common range requires a contract decision across REST and MCP strings; merely loosening float64 conversion without checking overflow is insufficient.
+  This pass addresses only G-28's missing permanent Teams-marker fixtures and stops; G-26 remains open.
+
+- **Area 8 / single:8/review2 — permanent Teams-marker failure evidence.**
+  Baseline: focused SystemAdmin/QueueCapsStore/QueuePositions, HTTP/MCP/map and root queue/Teams/arb checks passed before edits; no baseline failure was encountered in this scope. No production behavior or approval box changed.
+  C1: `system_admin.go:applyQueueConfig/UpdateTeamsConfig` authorize before writes; focused role tests and 15 selected `TestMCPShapes_Admin` cases pass. Temporary `TestArea8ArbWritesRefusedWithoutMutation` verifies queue/Teams regular and anonymous calls exit 4 with both sinks unchanged (`go test -timeout 90s -overlay /tmp/area8-g28-mutations-nmax0s7t/arb_refusals.json ./cmd/arbitron -run '^TestArea8ArbWritesRefusedWithoutMutation$' -count=1 -v`).
+  C2/C3: focused `TestSystemAdmin_NegativeCapsAreInvalidAndChangeNothing/PatchKeepsUnsetCap/EvaluationSurvivesRequestCancellation/EvaluationFailureIsLoggedNotReturned/EvaluatesOnlyWhenRaised` pass; nil/zero and separate two-cap enforcement remain covered by `TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore`.
+  C4/folded positions: race checks pass for `QueueCapsStore.Swap/ReadLocked`, admission/evaluation/positions and concurrent REST/MCP updates; `rg -n 'ReadLocked|caps.Caps|Swap\(|UpdateConfig|requireAdmin|RedactedTeams'` confirms the guards and snapshot sites in the area files.
+  C5/G-28: `domain/settings/system_admin_test.go:TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically` and `cmd/arbitron/system_admin_e2e_test.go:TestSystemAdminE2E_RedactedTeamsUpdateIsRejectedAtomically` assert ErrInvalid / REST 400 BAD_REQUEST / MCP BAD_REQUEST and unchanged stored URL AND flag for both toggle directions. Three independent overlays treating the marker as omitted fail the respective service/REST/MCP tests at error/code and changed-flag assertions (`/tmp/area8-g28-mutations-nmax0s7t/{service,rest,mcp}.json`); production sources stay untouched.
+  Verification: `go test -race -timeout 120s ./domain/settings ./domain/config ./domain/queue ./adapter/http ./adapter/mcp ./adapter/apimap -run 'Test(SystemAdmin|QueueCapsStore|QueuePositions|SystemUpdateQueueConfig|SystemUpdateTeamsConfig|SystemConfig|Router_UpdateQueueConfig|Router_UpdateTeamsConfig|Router_GetConfig|TeamsConfigRedactsWebhook|QueueConfigMapsTodaysBytes)' -count=1` passed all six packages. Root `go test -race -timeout 120s ./cmd/arbitron -run '^Test(SystemAdminE2E_|MCPShapes_Admin$/system_(config|update_queue_config|update_teams_config)$|ArbSystemQueueConfigSendsNumbers$|ArbTeamsWebhookFromSecretSourcesNeverEchoed$|ArbAdminForbiddenAndUnauthenticated$)' -count=1` passed (14.472s); separate `go test -timeout 90s ./cmd/arbitron -run '^TestMCPShapes_Admin$/^system_(config|update_queue_config|update_teams_config)$' -count=1 -v` passed all 15 selected cases. Full suites left to verify-tests per instruction.
+  Recommend: no approval for single:8/review2 — numbered C1–C5 have passing evidence, but folded numeric-range parity and its permanent boundary/refusal fixtures remain unresolved (G-26; `rg -n 'math.MaxInt32|strconv.Atoi' adapter/mcp/tools_system.go` confirms incompatible ranges).
 
 - **Area 8 / single:8/review2 — WITHHELD by independent approver (3f936f75).**
   Build + `go test -race` on `domain/settings domain/config domain/queue adapter/http adapter/mcp adapter/apimap` and the Area 8 tests in `cmd/arbitron` are green. The new `TestSystemAdminRoutes_RejectsIncompleteJSONValidationBeforeMutation` is accepted (G-27).
@@ -427,6 +436,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-28 (Area 8)** closed: `domain/settings/system_admin_test.go:TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically` and `cmd/arbitron/system_admin_e2e_test.go:TestSystemAdminE2E_RedactedTeamsUpdateIsRejectedAtomically` permanently pin service/REST/MCP marker-plus-toggle refusal with both stored fields unchanged; all three marker-as-omitted mutations go red and unmodified-source race tests pass.
 
 - [x] **G-27 (Area 8)** closed: `adapter/http/server.go:SystemHandler.UpdateQueueConfig/UpdateTeamsConfig` validate the complete bounded non-null JSON object before mutation; `TestSystemAdminRoutes_RejectsIncompleteJSONValidationBeforeMutation` proves red/green rejection with unchanged queue/Teams sinks.
 - [x] **G-8 (Area 8)** closed: `domain/settings/system_admin_test.go:TestSystemAdmin_EvaluatesOnlyWhenRaised` already covers global/per-user raises, unlimited and equal caps; four production-overlay mutations now independently verified that each unlimited/equality branch is protected (all exit 1 at the intended assertions).

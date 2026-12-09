@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -55,6 +56,44 @@ func TestSystemAdminE2E_TeamsReachesSettingsStore(t *testing.T) {
 	teams := ds.settings.GetTeams()
 	assert.Equal(t, "https://example.invalid/webhook/SYNTHETIC-0001", teams.WebhookURL, "the notifier's SettingsStore is the sink")
 	assert.True(t, teams.Enabled)
+}
+
+// A redacted readback is not a replacement secret or an omitted field. Catch
+// either transport accepting the marker and applying the rest of the patch.
+func TestSystemAdminE2E_RedactedTeamsUpdateIsRejectedAtomically(t *testing.T) {
+	for _, transport := range []string{"REST", "MCP"} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(transport+"/enabled="+strconv.FormatBool(enabled), func(t *testing.T) {
+				ds, _ := bootGroupAuthoringStack(t)
+				url := "https://example.invalid/webhook/original"
+				ds.settings.SetTeams(&url, &enabled)
+				if transport == "REST" {
+					body, err := json.Marshal(map[string]any{"webhookUrl": config.RedactedSecret, "enabled": !enabled})
+					require.NoError(t, err)
+					rec := apiCall(t, apiRouterLocal(t, ds), http.MethodPut, "/api/v1/system/config/teams", body)
+					assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+					var got struct {
+						Code string `json:"code"`
+					}
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+					assert.Equal(t, "BAD_REQUEST", got.Code)
+				} else {
+					res := callMCPTool(t, newMCPServer(ds), adminCtxForLocalUser(t, ds), "system_update_teams_config",
+						map[string]any{"webhookUrl": config.RedactedSecret, "enabled": !enabled})
+					assert.True(t, res.IsError, mcpText(t, res))
+					var got struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &got))
+					assert.Equal(t, "BAD_REQUEST", got.Error.Code)
+				}
+				assert.Equal(t, config.TeamsConfig{WebhookURL: url, Enabled: enabled}, ds.settings.GetTeams(),
+					"a refused patch must preserve the notifier's URL and enabled flag")
+			})
+		}
+	}
 }
 
 func TestSystemAdminE2E_RegularUserForbidden(t *testing.T) {

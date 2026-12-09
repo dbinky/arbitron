@@ -297,6 +297,30 @@ func TestSystemAdmin_TeamsUnavailable(t *testing.T) {
 	require.ErrorIs(t, err, settings.ErrTeamsUnavailable)
 }
 
+// Treating the readback marker as an omitted URL would apply the toggle from
+// an invalid patch. Both fields must stay unchanged on rejection.
+func TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "enable"
+		if enabled {
+			name = "disable"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newAdminFixture(0, 0)
+			url := syntheticWebhook
+			f.store.SetTeams(&url, &enabled)
+			marker, toggle := config.RedactedSecret, !enabled
+
+			_, err := f.admin.UpdateTeamsConfig(adminCtx(), settings.TeamsUpdate{
+				WebhookURL: &marker, Enabled: &toggle,
+			})
+
+			assert.ErrorIs(t, err, settings.ErrInvalid)
+			assert.Equal(t, config.TeamsConfig{WebhookURL: syntheticWebhook, Enabled: enabled}, f.store.GetTeams())
+		})
+	}
+}
+
 func TestSystemAdmin_ReadConfigLockedRunsFn(t *testing.T) {
 	f := newAdminFixture(4, 4)
 	var seen config.QueueConfig
