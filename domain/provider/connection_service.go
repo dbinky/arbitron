@@ -138,31 +138,26 @@ func (s *ConnectionService) UpdatePatch(ctx context.Context, c Connection, extra
 		return ErrRedactedValue
 	}
 	return s.mutate(ctx, func(ctx context.Context) error {
+		existing, err := s.store.Get(ctx, c.Name)
+		if err != nil {
+			return err
+		}
+		// Userinfo is removed entirely on read, without a marker. Refuse an
+		// ambiguous write-back before changing metadata or rotating the key.
+		if isStrippedUserinfo(c.BaseURL, existing.BaseURL) {
+			return ErrRedactedValue
+		}
 		if extras != nil {
-			submitted := *extras
 			// Reads mask secret-looking extras as RedactedMarker; a write-back of
 			// that marker keeps the stored value instead of replacing it.
-			if hasRedactedMarker(submitted) {
-				existing, err := s.store.Get(ctx, c.Name)
-				if err != nil {
-					return err
-				}
-				merged, err := mergeRedactedExtras(submitted, existing.Extras)
-				if err != nil {
-					return err
-				}
-				submitted = merged
-			} else if _, err := mergeRedactedExtras(submitted, nil); err != nil {
-				return err
-			}
-			c.Extras = submitted
-		} else {
-			// Absent extras: preserve the stored map so a partial update never desyncs
-			// the sealed key from its non-secret credential metadata.
-			existing, err := s.store.Get(ctx, c.Name)
+			merged, err := mergeRedactedExtras(*extras, existing.Extras)
 			if err != nil {
 				return err
 			}
+			c.Extras = merged
+		} else {
+			// Absent extras: preserve the stored map so a partial update never desyncs
+			// the sealed key from its non-secret credential metadata.
 			c.Extras = existing.Extras
 		}
 		return s.store.Update(ctx, c, apiKey)

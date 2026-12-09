@@ -46,7 +46,7 @@ func valuesHaveMarker(values url.Values) bool {
 
 // mergeRedactedExtras returns submitted with every bare-marker value replaced by
 // the stored value for that key. A marker with no stored value, or a URL value
-// carrying the marker, is refused. The input map is not modified.
+// carrying the marker or stripped userinfo, is refused. The input map is not modified.
 func mergeRedactedExtras(submitted, stored map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(submitted))
 	for k, v := range submitted {
@@ -56,7 +56,7 @@ func mergeRedactedExtras(submitted, stored map[string]string) (map[string]string
 				return nil, ErrRedactedValue
 			}
 			v = existing
-		} else if hasRedactedURLValue(v) {
+		} else if hasRedactedURLValue(v) || isStrippedUserinfo(v, stored[k]) {
 			return nil, ErrRedactedValue
 		}
 		out[k] = v
@@ -64,11 +64,14 @@ func mergeRedactedExtras(submitted, stored map[string]string) (map[string]string
 	return out, nil
 }
 
-func hasRedactedMarker(extras map[string]string) bool {
-	for _, v := range extras {
-		if v == RedactedMarker {
-			return true
-		}
+// isStrippedUserinfo recognizes the read projection of a credential-bearing
+// URL. Rejecting this ambiguous value avoids silently removing stored credentials;
+// callers can still submit the original URL, new credentials, or a new endpoint.
+func isStrippedUserinfo(submitted, stored string) bool {
+	u, err := url.Parse(stored)
+	if err != nil || u.User == nil {
+		return false
 	}
-	return false
+	u.User = nil
+	return submitted == u.String()
 }

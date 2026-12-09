@@ -4,9 +4,6 @@
 
 ## Open
 
-- [ ] **G-15 (Area 3, med, for Review 2 failure lens): a base URL's userinfo is dropped silently on read-edit-write.**
-  `adapter/apimap/redact_url.go:RedactURLCredentials` strips userinfo from `baseUrl` on read without a marker, so `domain/provider/connection_service.go:UpdatePatch` cannot tell a write-back from an intentional edit; `url_policy.go` does not reject userinfo in `baseUrl`. A GET→PUT of a `https://u:pw@host` connection stores the URL without credentials. Decide: reject userinfo in base URLs, or preserve the stored userinfo when the submitted URL matches the stored one minus userinfo. Query/fragment markers and URL extras are already refused (G-1).
-
 - [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
   `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
 
@@ -51,6 +48,24 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 3 / single:3/review2 — failure lens.**
+  **[ESCALATION] single:3/review2:** the repeated-pass blocker was undefined handling of stripped userinfo and missing SQLite round-trip evidence. To tick this box, base URLs and URL extras read over REST/MCP/arb must survive update or the whole write must be refused, including key rotation. This unattended pass chooses refusal of an exact stored URL minus userinfo; the six-case sink fixture now supplies that evidence.
+  C1: `domain/provider/connection_service.go:UpdatePatch` reads and validates under the mutation lease before `store.Update`; `redacted.go:isStrippedUserinfo/mergeRedactedExtras` refuse ambiguous userinfo removal and URL markers, preserve stored bare-marker extras and copy submitted maps. `connection_userinfo_writeback_test.go:TestConnectionUserinfoWritebackRefusedAcrossTransports` failed in all six cases before the fix and now passes with unchanged SQLite metadata/revision and sealed key; explicit credentials and changed endpoints still pass existing lifecycle tests.
+  C2: `adapter/apimap/redact_url_test.go:TestRedactURLCredentials` passes malformed, opaque, fragment, empty and repeated-redaction cases, with exact URL spelling/idempotence assertions; `connection_test.go:TestConnectionMapper_RedactsURLsAndCopiesMetadata` checks no source-map mutation.
+  C3: `dashboard/src/routes/Settings.test.tsx:SettingsModelAnnouncements saves only the webhook when the loaded catalog URL is redacted` passes; the unchanged redacted catalog URL is omitted from the webhook-only save, and error/retry paths stay usable. Nine focused dashboard tests pass; historical dashboard baseline remains unavailable, as already recorded in closed G-3.
+  C4: `adapter/http/system_settings_test.go:TestModelSettingsHTTP` and `adapter/mcp/tools_system_settings_test.go:TestModelSettingsMCP` refuse anonymous/non-admin reads and writes without touching SQLite, preserve secrets on validation/storage failure and return matching codes. Connection/catalog/policy authorization tests pass; profile reads remain intentionally authenticated-user readable, with writes admin-only (`profile_handler_test.go:TestProfileHandler_WritesForbiddenForRegularUser`).
+  C5: `cmd/arbitron/model_catalog_routes_e2e_test.go:TestModelCatalogRoutes_FetchFailureRedactedThroughRealRouter` persists only a safe `fetch_failed` report and leaves the selected model unchanged; policy oversized-provider and malformed-numeric root tests preserve the durable policy through reopen. `adapter/http/identity_policy_handler_test.go:TestIdentityPolicyHandler_UpdateRejectsMalformedBodies` rejects numeric-string revisions before mutation.
+  Folded checks: dashboard diff against `22709990` changes waits/timeouts, retains assertions and runs Go geometry parity when `go.mod` exists; `test/lunaroute/pi_controls_version_test.go:TestPiControlsVersionVerdict` runs the reviewed pi even under release gating; `domain/modelcatalog/probe_schedule_test.go:TestSelectorRetainsUnknownAttemptOnBudgetDeadline` retains unknown evidence/cursor without advancement. Both focused Go tests pass.
+  `rg -n 'isStrippedUserinfo|mergeRedactedExtras|SetMutationGate\(' domain/provider cmd/arbitron/main.go` confirms both guards are production consumers under `main.go`'s shared gate; no exported collaborator or configuration was added. `git diff --check` passes. Review boxes are unchanged.
+  Recommend: approve single:3/review2 — six red-before/green-after SQLite transport cases plus focused redaction, authorization, settings rollback, catalog/policy and dashboard failure tests pass.
+
+- **Area 3 / single:3/review2 — completed validation commands (all exit 0).**
+  `go test -timeout 3m ./domain/provider ./domain/settings ./adapter/apimap ./adapter/http ./adapter/mcp -run 'Test(Connection|Paired_Connection|Redact|SystemSettings|Settings|ModelSettings|Profile|ModelCatalog|IdentityPolicy|ProviderTool)' -count=1`
+  `go test -timeout 3m ./cmd/arbitron -run '^Test(ConnectionUserinfo|ConnectionRoutes|ProfileRoutes|ModelCatalogRoutes|IdentityPolicy|ModelSettings|MCPShapes_Providers|ProviderToolSecrets|DEPSecretOutput|ArbConnection|ArbSystemSettings|ArbAdminForbidden)' -count=1`
+  `cd dashboard && npx vitest run src/routes/Settings.test.tsx`
+  `go test -timeout 3m ./test/lunaroute ./domain/modelcatalog -run '^Test(PiControlsVersionVerdict|SelectorRetainsUnknownAttemptOnBudgetDeadline)$' -count=1`
+  Pre-change focused connection/profile/settings/catalog/policy checks passed; the new userinfo fixture alone was intentionally red before its fix. No whole suite or baseline pi installed-schema test was rerun, and no claim is made about those results.
 
 - **Area 3 / single:3/review1 — independent approval of e8ec971a: APPROVED.**
   C1: `adapter/http/connection_handler.go:Get/List`, `adapter/mcp/tools_connection.go:connectionGetHandler/connectionListHandler` and `tools_system.go:publicSettings` use `adapter/apimap/connection.go:Connection` / `system.go:SystemSettings`; profile/catalog/policy handlers also use canonical projections. No direct credential-bearing domain serialization found.
@@ -193,6 +208,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-15 closed (single:3/review2): `domain/provider/connection_service.go:UpdatePatch` and `redacted.go:isStrippedUserinfo` refuse stripped-userinfo write-back in base URLs and extras before any write; six REST/MCP/arb SQLite round-trip cases preserve all metadata, revision and sealed key.
 
 - G-3 closed (single:3/review1): approver installed locked dashboard dependencies with `npm ci --ignore-scripts`; `npx tsc --noEmit && npx vitest run` exits 0 (101 files, 1573 tests), including `dashboard/src/routes/Settings.test.tsx`. Historical branch-point dashboard results remain unavailable; current result is now measured.
 
