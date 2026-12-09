@@ -40,7 +40,8 @@ of its path:
 - `ResolveDatabasePath(dbPath string) (string, error)` gives the one spelling used for the lock, `Open` and `initModelState`. `":memory:"` and `""` are returned verbatim before any filesystem work. Otherwise it splits the original string at its last `/` without cleaning it; a relative spelling (the shipped default is `./arbitron.db`) is prefixed with the working directory and `/` by string concatenation.
 - That unclean parent is resolved by the filesystem (`filepath.EvalSymlinks` on the raw parent string, which resolves each symlink before applying a following `..`); `filepath.Clean`, `Abs` or `Join` are never applied before that. The result is the resolved parent, `/`, and the base name.
 - So `/srv/current/../app.db`, with `/srv/current` a symlink to `/data/releases/v1`, resolves to `/data/releases/app.db`, as the kernel would open it, and two names for one directory give one lock.
-- Refused, with an error that is not `ErrDatabaseInUse` and before creating anything: a path starting with `file:` or containing `?` (SQLite connection-string forms), a final component that is a symlink, and an existing database file with more than one hard link.
+- A final component that is a symlink is followed (decision 0056): the result is `filepath.EvalSymlinks` of the resolved path, so the lock, `Open` and `initModelState` all use the file it points to. A dangling final symlink is an error.
+- Refused (decision 0056), with an error that is not `ErrDatabaseInUse`, that says why, and before creating anything: a path starting with `file:` or containing `?` (SQLite connection-string forms), and an existing database file with more than one hard link.
 
 Lock file. `OwnerLockPath(dbPath string) (string, error)` returns
 `<resolved directory>/<base name>.owner.lock`, with the same refusals. A shell
@@ -51,7 +52,7 @@ Acquire. `AcquireOwner(dbPath string) (*OwnerLock, error)`:
 
 - `":memory:"` and `""` return a no-op lock: every acquire succeeds and `Release` does nothing.
 - Otherwise it opens the lock file with `O_RDWR|O_CREATE|O_CLOEXEC|O_NOFOLLOW` and mode `0600`, checks with `Fstat` that it is a regular file with exactly one link (else it closes it and refuses, writing nothing), and takes `flock(LOCK_EX|LOCK_NB)`.
-- `flock` is the lock `flock(1)` takes, so `flock -n <db>.owner.lock` in a script and this call exclude each other across processes. Close-on-exec means child processes never inherit it, so the lock ends with its owner.
+- `flock(2)` is the lock `flock(1)` takes, so `flock -n <db>.owner.lock` in a script and this call exclude each other across processes; the shell side is tested with `promote-prod.sh`, not in Go. Close-on-exec means child processes never inherit it, so the lock ends with its owner.
 - Taken: an error with `errors.Is(err, ErrDatabaseInUse)`, naming the database path, the lock path and the pid read from the lock file (best-effort); the descriptor is closed.
 - Any other failure (a missing directory, a permission error, a refused path form) returns that error, not `ErrDatabaseInUse`.
 - On success, only after the checks and the lock, it truncates the file and writes the holder's pid and a newline (diagnostic only).
@@ -89,10 +90,11 @@ Existing tests:
 - [ ] In the same test: after `Release` the file still exists and a new acquire succeeds on the same file (`os.SameFile` before and after); `Release` twice and on a nil `*OwnerLock` return nil; `":memory:"` and `""` acquire twice without error.
 - [ ] In the same test: two databases in one directory are held at once; a path through a symlinked directory contends with the real one; `./x.db` after `t.Chdir` contends with its absolute spelling; eight goroutines acquiring at once give one success and seven `ErrDatabaseInUse`.
 - [ ] Add `TestResolveDatabasePath`: `./x.db` after `t.Chdir` gives the absolute path; with `<tmp>/link` a symlink to `<tmp>/real/v1`, `<tmp>/link/../app.db` gives `<tmp>/real/app.db` (not `<tmp>/app.db`), and acquiring that spelling contends with `<tmp>/real/app.db`; a missing parent is an error; `":memory:"` and `""` come back verbatim.
-- [ ] In the same test, refused with an error that is not `ErrDatabaseInUse` and no lock file created: a `file:` path, a path with `?`, a database file that is a symlink, one with a second hard link, and a missing directory. A lock file that is a symlink to a file is refused and that file's bytes are unchanged. See it fail to compile.
+- [ ] In the same test: a database path that is a symlink to `<tmp>/real.db` gives `<tmp>/real.db`, and acquiring it contends with `<tmp>/real.db`; a dangling final symlink is an error.
+- [ ] In the same test, refused with an error that is not `ErrDatabaseInUse` and no lock file created: a `file:` path, a path with `?`, a database file with a second hard link, and a missing directory. A lock file that is a symlink to a file is refused and that file's bytes are unchanged. See it fail to compile.
 - [ ] Add `TestAcquireOwner_CrossProcess`: re-exec the test binary (`-test.run=TestOwnerLockHelperProcess`, env vars for the path, a ready file and a mode). Mode hold: the helper acquires, writes the ready file and blocks until stdin closes; the parent is refused with the helper's pid; after the helper exits the parent acquires.
 - [ ] In the same test, mode orphan: the helper acquires, starts `sleep 30` as its own child, writes the child's pid to the ready file and exits without `Release`; while that child is alive the parent acquires; a cleanup kills the child.
-- [ ] In the same test, with `flock(1)` on PATH (skip otherwise): `flock -n <literal lock path> true` fails while the parent holds the lock and succeeds after `Release`; while a shell holds it (`flock -n <literal lock path> sleep 30`, confirmed held), the parent is refused with `ErrDatabaseInUse`. See it fail.
+- [ ] In the same test, mode raw: the helper takes `syscall.Flock(LOCK_EX|LOCK_NB)` itself on the literal lock path (as `flock(1)` would) and blocks until stdin closes; the parent is refused with `ErrDatabaseInUse`; after the helper exits the parent acquires. See it fail.
 - [ ] Implement `ResolveDatabasePath`, `OwnerLockPath`, `AcquireOwner`, `OwnerLock.Release` and `ErrDatabaseInUse` in `adapter/sqlite/owner_lock.go` as the contract says; make every test in `adapter/sqlite` pass.
 - [ ] Run `go test -race ./adapter/sqlite/` and `gofmt -l adapter/sqlite`.
 
