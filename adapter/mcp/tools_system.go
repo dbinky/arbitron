@@ -371,13 +371,14 @@ func notificationNumberArg(raw any) (int, bool) {
 	}
 }
 
-// publishNotificationEvent mirrors adapter/http/notification_handler.go: the
-// system scope (uuid.Nil) tells open dashboards the badge changed.
-func publishNotificationEvent(srv *Server, eventType string, data any) {
+// publishNotificationEvent publishes an event built by the shared apimap
+// constructors (the same ones adapter/http/notification_handler.go uses) on the
+// system scope (uuid.Nil), which tells open dashboards the badge changed.
+func publishNotificationEvent(srv *Server, event engine.Event) {
 	if srv.deps.EventBus == nil {
 		return
 	}
-	srv.deps.EventBus.Publish(uuid.Nil, engine.Event{Type: eventType, Timestamp: time.Now(), Data: data})
+	srv.deps.EventBus.Publish(uuid.Nil, event)
 }
 
 func notificationListHandler(srv *Server) server.ToolHandlerFunc {
@@ -446,7 +447,7 @@ func notificationMarkReadHandler(srv *Server) server.ToolHandlerFunc {
 		if err := srv.deps.Notifications.MarkAllRead(ctx, mcpNotifOwnerID(ctx)); err != nil {
 			return adminInternalError("INTERNAL_ERROR", "failed to mark notifications read: "+err.Error()), nil
 		}
-		publishNotificationEvent(srv, "notification.read", nil)
+		publishNotificationEvent(srv, apimap.NotificationReadEvent(time.Now()))
 		return MarshalResult(apidto.StatusResult{Status: "ok"})
 	}
 }
@@ -466,7 +467,7 @@ func notificationDismissHandler(srv *Server) server.ToolHandlerFunc {
 			}
 			return adminInternalError("INTERNAL_ERROR", "failed to dismiss notification: "+err.Error()), nil
 		}
-		publishNotificationEvent(srv, "notification.dismissed", map[string]any{"id": id.String()})
+		publishNotificationEvent(srv, apimap.NotificationDismissedEvent(id, time.Now()))
 		return MarshalResult(apidto.StatusResult{Status: "dismissed"})
 	}
 }
