@@ -124,6 +124,10 @@ func (w *instanceWatch) run(ctx context.Context) error {
 				if ev.frame.Type == subtreeInactiveType {
 					snap, err := w.snapshot(ctx)
 					if err != nil {
+						// Like the ticker: a transient read is retried by reconciliation.
+						if transientReadError(err) && ctx.Err() == nil {
+							continue
+						}
 						return stopError(ctx, err, false)
 					}
 					if isTerminalRunState(snap.state) {

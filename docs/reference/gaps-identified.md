@@ -13,7 +13,6 @@
 - [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
-- [ ] **G-33 (Area 10, low, sibling of G-32): the `subtree.inactive` snapshot re-read has no transient guard.** `adapter/arbcli/instance_watch.go:instanceWatch.run`, `ev.frame.Type == subtreeInactiveType` branch: a 503 or unreachable snapshot there returns `stopError` right away. The ticker and post-reconnect paths instead `continue` on `transientReadError`. To close: apply the same guard and add a regression that is red without it, or record why exiting is intended.
 - [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
   `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
 
@@ -686,6 +685,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-33 (Area 10)** — closed: `adapter/arbcli/instance_watch.go:instanceWatch.run`'s `subtree.inactive` re-read now `continue`s on `transientReadError` like the ticker and post-reconnect paths; red-without-guard (exit 6) `adapter/arbcli/instance_watch_recovery_test.go:TestInstanceWatch_SubtreeInactiveRereadToleratesTransientFailure` (503 retried to `completed`, 401 still stops with exit 4).
 
 - [x] **G-13 (Area 2)** — closed, owner decision 2026-12-09: URL locator parts the server returns on 2xx (username, query, fragment) stay unredacted, the password is filtered (`adapter/arbcli/redact_stream_test.go:TestRunLocatorPartsOnSuccessStayFaithfulToREST`, success + error sinks); `secrets.go` record-buffering/flush contract (held credential prefixes, held incomplete JSON documents, `flushOutput` before return and before `Fail`) pinned by `TestRedactWriter_SplitCredentialNeverLeaks`, `TestStructuredWriter_SplitDocumentsKeepJSONAwareRedaction` (one-char/overlapping/structural credentials at every split point), `TestStructuredWriter_CompleteDocumentsAreNotDelayed`, `TestStructuredWriter_FlushFailsClosed`, `TestRunContextFlushOutputReleasesHeldBytesBeforeFail`.
 
