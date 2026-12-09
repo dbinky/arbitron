@@ -44,20 +44,21 @@ change between releases. See [Releases](https://github.com/dbinky/arbitron/relea
 
 ## Install
 
-One command installs the latest release as a background service, checksum- and
-signature-verifies the binary, writes the config, and health-checks the
-server:
+One command installs the latest release as a background service, checksum-verifies
+the server and CLI binaries (with optional signature verification), writes the
+config, and health-checks the server:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | bash
 ```
 
 The installer covers three setups: macOS local, Linux local, and a Linux
-shared server. Pin a version with `ARBITRON_VERSION=x.y.z`, and script every
-prompt for unattended installs. See [docs/install/](docs/install/README.md),
-plus the guides for [upgrading](docs/install/upgrading.md),
-[security](docs/install/security.md) and
-[tunnels and TLS](docs/install/tunnels-and-tls.md).
+shared server. It also installs `arb`, the command-line client, next to the
+server binary and verifies it the same way. Pin a version with
+`ARBITRON_VERSION=x.y.z`, and script every prompt for unattended installs. See
+[docs/install/](docs/install/README.md), plus the guides for
+[upgrading](docs/install/upgrading.md), [security](docs/install/security.md)
+and [tunnels and TLS](docs/install/tunnels-and-tls.md).
 
 ### Build from source
 
@@ -68,6 +69,7 @@ git clone https://github.com/dbinky/arbitron.git
 cd arbitron
 make ui      # build the dashboard and embed it
 make build   # produces ./arbitron (CGO_ENABLED=0, pure-Go SQLite)
+CGO_ENABLED=0 go build -o arb ./cmd/arb   # the arb command-line client
 ./arbitron serve
 ```
 
@@ -84,16 +86,29 @@ harnesses current.
 
 1. Start the server: `arbitron serve` (the installer does this for you). The
    dashboard is at `http://localhost:8080`, the REST API under `/api/v1`.
-2. Connect Claude Code (or any MCP client) to the MCP server:
+2. Drive it with `arb`, the recommended path for agents and scripts:
+
+   ```bash
+   arb version                                # CLI and server versions
+   arb workflow list
+   arb instance trigger <workflow> --quiet    # prints the new instance id
+   arb instance watch <instance-id>           # streams events; exit 0 when the run completes
+   ```
+
+   `arb commands --json` describes every command. See
+   [The `arb` command-line client](docs/install/README.md#the-arb-command-line-client)
+   for server selection, output and exit codes.
+3. MCP clients work too: the MCP server stays fully supported. Connect Claude
+   Code (or any MCP client):
 
    ```bash
    claude mcp add --transport http arbitron http://localhost:8080/mcp
    ```
 
    `arbitron mcp` serves the same tools over stdio.
-3. Ask your agent to list the workflows, then trigger one, for example
+4. Ask your agent to list the workflows, then trigger one, for example
    `commit-review` with a repo, a commit SHA and a reviewer model. Watch it run
-   in the dashboard.
+   in the dashboard or with `arb instance watch <instance-id>`.
 
 The bundled workflows are seeded on first start. They reference model
 profiles by alias; each sample's `PROFILES.md` lists the profiles it expects.
@@ -164,9 +179,12 @@ LunaRoute supports chat and the codex and pi agent backends; see
 
 ## Interfaces
 
-- **MCP server** — the main interface: authoring, running and inspecting
-  workflows, profiles, connections, schedules, notifications and interactive
-  sessions.
+- **`arb` CLI** — the recommended interface for agents and scripts: REST API
+  operations with JSON output, stable exit codes, live `arb instance watch`
+  and a waiting `arb interactive send`. Token management stays MCP/REST-only.
+- **MCP server** — authoring, running and inspecting workflows, profiles,
+  connections, schedules, notifications and interactive sessions from any MCP
+  client; fully supported.
 - **Dashboard** — React app embedded in the binary: workflow graphs with
   automatic layout, live run views with streamed agent output, the run queue,
   interactive sessions and admin settings.
@@ -193,6 +211,8 @@ Hexagonal (ports and adapters), in Go:
   SQLite (via sqlc), filesystem storage, auth, notifications, observability
   (OpenTelemetry), the embedded dashboard.
 - `cmd/arbitron/` — the CLI and composition root.
+- `cmd/arb/` — the `arb` command-line client (commands in `adapter/arbcli`,
+  REST and websocket client in `adapter/restclient`).
 - `dashboard/` — React 19 + Vite source for the embedded UI.
 - `samples/` — bundled workflows; `samples/_lib/` seeds the shared library.
 - `docs/` — install and setup guides, plus the specs, designs and plans the

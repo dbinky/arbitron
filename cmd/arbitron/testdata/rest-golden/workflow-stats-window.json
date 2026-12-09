@@ -1,0 +1,15 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows/arb-golden/stats?from=2000-01-01T00:00:00Z&to=2000-01-02T00:00:00Z"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "avgDurationSeconds": 0,
+    "failureCount": 0,
+    "successCount": 0,
+    "totalRuns": 0
+  }
+}

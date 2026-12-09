@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/system/config/teams",
+    "body": "{\"enabled\":false}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "enabled": false,
+    "webhookUrl": "**REDACTED**"
+  }
+}

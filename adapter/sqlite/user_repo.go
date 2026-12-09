@@ -32,17 +32,22 @@ func NewUserRepo(db *sql.DB) *UserRepo {
 // toDomainUser maps the (identically-shaped) generated user row columns to the
 // domain User. The sqlc queries return distinct per-query row structs, so the
 // caller passes the individual columns.
-func toDomainUser(id string, subject, email sql.NullString, username, role string) (*instance.User, error) {
+func toDomainUser(id string, subject, email sql.NullString, username, role, created string) (*instance.User, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return nil, err
 	}
+	createdAt, err := parseTime(created)
+	if err != nil {
+		return nil, err
+	}
 	return &instance.User{
-		ID:       uid,
-		Subject:  nullStringToPtr(subject),
-		Email:    nullStringToPtr(email),
-		Username: username,
-		Role:     identity.Role(role),
+		CreatedAt: createdAt,
+		ID:        uid,
+		Subject:   nullStringToPtr(subject),
+		Email:     nullStringToPtr(email),
+		Username:  username,
+		Role:      identity.Role(role),
 	}, nil
 }
 
@@ -66,7 +71,7 @@ func (r *UserRepo) GetByID(ctx context.Context, id uuid.UUID) (*instance.User, e
 	if err != nil {
 		return nil, fmt.Errorf("getting user %s: %w", id, err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 // UsersByID batch-resolves users by ID in a single query using a parameterized
@@ -85,7 +90,7 @@ func (r *UserRepo) UsersByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUI
 		placeholders[i] = "?"
 		args[i] = uuidToString(id)
 	}
-	query := `SELECT id, subject, email, username, role FROM users WHERE id IN (` +
+	query := `SELECT id, subject, email, username, role, created_at FROM users WHERE id IN (` +
 		strings.Join(placeholders, ",") + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -93,12 +98,12 @@ func (r *UserRepo) UsersByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUI
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, username, role string
+		var id, username, role, created string
 		var subject, email sql.NullString
-		if err := rows.Scan(&id, &subject, &email, &username, &role); err != nil {
+		if err := rows.Scan(&id, &subject, &email, &username, &role, &created); err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
 		}
-		u, err := toDomainUser(id, subject, email, username, role)
+		u, err := toDomainUser(id, subject, email, username, role, created)
 		if err != nil {
 			return nil, fmt.Errorf("converting user row: %w", err)
 		}
@@ -124,7 +129,7 @@ func (r *UserRepo) GetBySubject(ctx context.Context, subject string) (*instance.
 	if err != nil {
 		return nil, fmt.Errorf("getting user by subject: %w", err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*instance.User, error) {
@@ -144,7 +149,7 @@ func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*instance.User
 	if err != nil {
 		return nil, fmt.Errorf("getting user by email: %w", err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 func (r *UserRepo) Create(ctx context.Context, u *instance.User) error {
@@ -179,7 +184,7 @@ func (r *UserRepo) List(ctx context.Context) ([]instance.User, error) {
 	}
 	out := make([]instance.User, 0, len(rows))
 	for _, row := range rows {
-		u, err := toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+		u, err := toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("listing users: %w", err)
 		}

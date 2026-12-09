@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/schedules/{inst.missing}/run"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "schedule \"<inst.missing>\": schedule not found"
+  }
+}

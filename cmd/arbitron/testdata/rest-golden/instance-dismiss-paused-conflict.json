@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.paused}/dismiss"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "only completed or failed instances can be dismissed"
+  }
+}

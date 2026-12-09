@@ -586,3 +586,37 @@ EOS
   [ "$status" -eq 0 ]
   [ "$(field .skip_reason)" = "no changed source files" ]
 }
+
+# --- Generated (minified) files
+
+# long_line <n> : one line of n characters, the shape of a minified bundle
+long_line() { awk -v n="$1" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "a"; print s }'; }
+
+@test "a generated (minified) file is not a target; the hand-written source still is" {
+  stub stryker "10.1.1"
+  write web/src/a.ts
+  write dist/assets/main.js "$(long_line 2500)"
+  run_it "$(snap "$(cls js dist/assets/main.js web/src/a.ts)")"
+  [ "$status" -eq 0 ]
+  [ "$(lang js | jq -r .status)" = "runnable" ]
+  [ "$(lang js | jq -c .targets)" = '["web/src/a.ts"]' ]
+  [[ "$(field '.warnings | join(" ")')" == *"dist/assets/main.js"* ]]
+}
+
+@test "only generated files changed: the language is skipped with the reason and never probed" {
+  # No stryker stub: a probe would fail the run with an install hint.
+  write dist/assets/main.js "$(long_line 2500)"
+  run_it "$(snap "$(cls js dist/assets/main.js)")"
+  [ "$status" -eq 0 ]
+  [ "$(lang js | jq -r .status)" = "skipped" ]
+  [[ "$(lang js | jq -r .reason)" == *"generated"* ]]
+  [ "$(field .runnable_count)" = "0" ]
+}
+
+@test "a long line just under the limit is still hand-written source" {
+  stub stryker "10.1.1"
+  write web/src/a.ts "$(long_line 2000)"
+  run_it "$(snap "$(cls js web/src/a.ts)")"
+  [ "$status" -eq 0 ]
+  [ "$(lang js | jq -c .targets)" = '["web/src/a.ts"]' ]
+}

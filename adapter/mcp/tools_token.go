@@ -8,6 +8,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/google/uuid"
 )
@@ -53,6 +54,8 @@ func RegisterTokenTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("token_list",
 			gomcp.WithDescription("List the calling user's tokens (metadata only; never returns the secret or hash)."),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		tokenListHandler(srv),
 	)
@@ -103,14 +106,19 @@ func tokenCreateHandler(srv *Server) server.ToolHandlerFunc {
 }
 
 func tokenListHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, _ gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.Tokens == nil {
 			return gomcp.NewToolResultError("token service not available"), nil
+		}
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
 		toks, err := srv.deps.Tokens.List(ctx)
 		if err != nil {
 			return tokenErrorResult(err), nil
 		}
+		toks = apimap.WindowTokens(toks, window)
 		metas := make([]tokenMeta, 0, len(toks))
 		for _, t := range toks {
 			metas = append(metas, tokenMetaOf(t))

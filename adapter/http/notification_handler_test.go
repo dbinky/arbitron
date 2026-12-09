@@ -611,14 +611,15 @@ func TestNotificationHandler_OwnerScoping(t *testing.T) {
 		assert.Nil(t, repo.capturedListOwnerID)
 	})
 
-	t.Run("no identity in context yields nil OwnerID (local mode)", func(t *testing.T) {
+	t.Run("no identity in context fails closed", func(t *testing.T) {
 		repo := &captureNotificationRepo{}
 		h := adapthttp.NewNotificationHandler(repo)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/notifications", nil)
 		h.List(httptest.NewRecorder(), req)
 
-		assert.Nil(t, repo.capturedListOwnerID)
+		require.NotNil(t, repo.capturedListOwnerID)
+		assert.Equal(t, uuid.Nil, *repo.capturedListOwnerID)
 	})
 
 	t.Run("non-admin UnreadCount passes OwnerID to repo", func(t *testing.T) {

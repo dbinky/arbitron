@@ -529,7 +529,8 @@ describe('GraphView — arranged instance layout (shared renderer)', () => {
       />,
     )
     await waitFor(() => expect(document.querySelector('[data-layout-mode="arranged"]')).not.toBeNull())
-    expect(setCenterSpy).toHaveBeenCalledWith(140, 240, { zoom: 0.9 })
+    // The mount centre runs in an effect after the layout commits: await it too.
+    await waitFor(() => expect(setCenterSpy).toHaveBeenCalledWith(140, 240, { zoom: 0.9 }))
     expect(setCenterSpy).not.toHaveBeenCalledWith(140, 180, expect.anything())
   })
 
@@ -552,8 +553,9 @@ describe('GraphView — arranged instance layout (shared renderer)', () => {
     }
     render(<Harness />)
     await waitFor(() => expect(document.querySelector('[data-layout-mode="arranged"]')).not.toBeNull())
-    // Mount centre on a: box {40,40,180,52} → (130, 66).
-    expect(setCenterSpy).toHaveBeenCalledWith(130, 66, { zoom: 0.9 })
+    // Mount centre on a: box {40,40,180,52} → (130, 66). It runs in an effect
+    // after the layout commits, so it is awaited too.
+    await waitFor(() => expect(setCenterSpy).toHaveBeenCalledWith(130, 66, { zoom: 0.9 }))
     setCenterSpy.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'advance' }))
     // c: box {40,400,320,160} → (200, 480); NODE_WIDTH/NODE_HEIGHT would give (140, 440).
@@ -666,7 +668,9 @@ describe('GraphView — arranged instance layout (shared renderer)', () => {
     )
     await waitFor(() => expect(document.querySelector('[data-layout-mode="arranged"]')).not.toBeNull())
     // Completed run with no trace and no sink (c → b loops) anchors on the source node a: (130, 66).
-    expect(setCenterSpy).toHaveBeenCalledTimes(2)
+    // The re-centre runs in an effect after the arranged layout commits, so it
+    // is awaited too: a busy machine can observe the layout before the effect.
+    await waitFor(() => expect(setCenterSpy).toHaveBeenCalledTimes(2))
     expect(setCenterSpy).toHaveBeenLastCalledWith(130, 66, { zoom: 0.9 })
   })
 

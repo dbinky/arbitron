@@ -13,6 +13,13 @@ DOCS="${REPO_ROOT}/docs/install"
 
 SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
 
+# The method idea doc is scanned for phase-5 claims only: its historical text
+# names `arb login`.
+ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running.md" "${DOCS}"/*.md)
+METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
+SUBSCRIBE_CLAIM='(subscribe[^.]*(removed|deleted|gone|no longer|deprecated|retired))|((removed|deleted|deprecated|retired)[^.]*subscribe)'
+MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|now match|now return)'
+
 @test "docs/install exists with the four expected files" {
   for f in README.md upgrading.md security.md tunnels-and-tls.md; do
     [ -f "${DOCS}/${f}" ] || { echo "missing ${DOCS}/${f}"; return 1; }
@@ -73,4 +80,100 @@ SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
   run shellcheck -S warning "$tmp"
   rm -f "$tmp"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "arb docs make no claim that MCP changed or that the subscribe tools are gone" {
+  set -o pipefail
+  printf 'The subscribe tools were removed.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
+  printf 'instance_subscribe is deprecated in favour of arb.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
+  printf 'We deleted system_subscribe.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
+  printf 'MCP response shapes have changed.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
+  printf 'The MCP output now matches REST.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
+  ! printf 'Call `instance_subscribe` to begin streaming events.\n' | grep -qiE "$SUBSCRIBE_CLAIM" || false
+  ! printf 'The MCP server stays fully supported for MCP clients.\n' | grep -qiE "$MCP_CHANGE_CLAIM" || false
+
+  run grep -niE "$SUBSCRIBE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
+  [ "$status" -eq 1 ] || { echo "subscribe-removal claim: $output"; return 1; }
+  run grep -niE "$MCP_CHANGE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
+  [ "$status" -eq 1 ] || { echo "MCP-change claim: $output"; return 1; }
+  grep -qF '`instance_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '`system_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF 'claude mcp add --transport http arbitron http://localhost:8080/mcp' "${REPO_ROOT}/README.md"
+}
+
+@test "every arb command the docs show exists in arb commands --json" {
+  set -o pipefail
+  command -v go >/dev/null || { echo "go is required"; return 1; }
+  command -v jq >/dev/null || { echo "jq is required"; return 1; }
+  local IFS=' '
+  bin="${BATS_TEST_TMPDIR}/arb"
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$bin" ./cmd/arb) || { echo "go build ./cmd/arb failed"; return 1; }
+  "$bin" commands --json > "${BATS_TEST_TMPDIR}/inventory.json"
+  paths="${BATS_TEST_TMPDIR}/paths"
+  jq -r '.[] | .path | if type == "array" then join(" ") else . end | sub("^arb "; "")' \
+    "${BATS_TEST_TMPDIR}/inventory.json" | LC_ALL=C sort -u > "$paths"
+  grep -qxF 'instance watch' "$paths"
+  grep -qxF 'interactive send' "$paths"
+  grep -qxF 'workflow check-refs' "$paths"
+  # Cobra built-ins and the inventory command itself.
+  printf '%s\n' version commands help completion >> "$paths"
+
+  uses="${BATS_TEST_TMPDIR}/uses"; : > "$uses"
+  for f in "${ARB_DOCS[@]}"; do
+    rel="${f#"$REPO_ROOT"/}"
+    grep -oE '`arb [^`]*`' "$f" | sed -E 's/^`arb //; s/`$//' | sed "s|^|${rel}: |" >> "$uses" || true
+    grep -E '^[[:space:]]*(\$ )?arb ' "$f" | sed -E 's/^[[:space:]]*(\$ )?arb //' | sed "s|^|${rel}: |" >> "$uses" || true
+  done
+
+  found=0; bad=0
+  while IFS= read -r line; do
+    src="${line%%: *}"; rest="${line#*: }"
+    IFS=' ' read -r -a toks <<<"$rest"
+    words=()
+    for w in "${toks[@]}"; do
+      [[ "$w" =~ ^[a-z][a-z0-9-]*$ ]] || break
+      words+=("$w")
+    done
+    [ "${#words[@]}" -gt 0 ] || continue
+    found=$((found + 1))
+    ok=0
+    for ((i = ${#words[@]}; i > 0; i--)); do
+      if grep -qxF "${words[*]:0:i}" "$paths"; then ok=1; break; fi
+    done
+    # A bare group is fine; extra words after a group are not.
+    if [ "$ok" -eq 0 ] && grep -q "^${words[*]} " "$paths"; then ok=1; fi
+    [ "$ok" -eq 1 ] || { echo "$src: 'arb ${words[*]}' is not a command in arb commands --json"; bad=$((bad + 1)); }
+  done < "$uses"
+  [ "$found" -ge 10 ] || { echo "only $found arb uses found in the docs"; return 1; }
+  [ "$bad" -eq 0 ]
+}
+
+@test "the arb guide covers install, server selection, scripting, exit codes 0-8, watch and interactive" {
+  guide="${DOCS}/README.md"
+  grep -qxF '## The `arb` command-line client' "$guide"
+  for h in '### Install' '### Choosing the server' '### Output and scripting contract' '### Exit codes' '### Watching runs' '### Interactive steps' '### Checking workflows for retired references'; do
+    grep -qxF "$h" "$guide" || { echo "missing heading: $h"; return 1; }
+  done
+  for code in 0 1 2 3 4 5 6 7 8 130; do
+    grep -qE "^\| ${code} \|" "$guide" || { echo "missing exit code row: $code"; return 1; }
+  done
+  grep -qF '| CLI | `~/.arbitron/bin/arb` |' "$guide"
+  grep -qF '| CLI | `/usr/local/bin/arb` (`0755 root:root`) |' "$guide"
+  grep -qF '`arb_<version>_<os>_<arch>`' "${DOCS}/security.md"
+  grep -qF '`~/.arbitron/bin/arb`' "${DOCS}/upgrading.md"
+  grep -qF '`/usr/local/bin/arb`' "${DOCS}/upgrading.md"
+  grep -qiE '`arb`.*recommended' "${REPO_ROOT}/README.md"
+  grep -qiE 'MCP server.*(stays|remains) (fully )?supported' "${REPO_ROOT}/README.md"
+  grep -qxF '## Driving Arbitron: `arb` first' "${REPO_ROOT}/AGENTS.md"
+  grep -qF 'docs/install/README.md#the-arb-command-line-client' "${REPO_ROOT}/AGENTS.md"
+  grep -qxF '## Using `arb` (recommended)' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '../install/README.md#the-arb-command-line-client' "$METHOD_DOC"
+}
+
+@test "installers.yml reruns the docs tests when an arb doc changes" {
+  for p in "'README.md'" "'AGENTS.md'" "'plugin/skills/workflow-running.md'" "'docs/ideas/arbitron-method.md'"; do
+    [ "$(grep -cxF "      - $p" "${REPO_ROOT}/.github/workflows/installers.yml")" -eq 2 ] || {
+      echo "path filter $p not in both push and pull_request"; return 1
+    }
+  done
 }

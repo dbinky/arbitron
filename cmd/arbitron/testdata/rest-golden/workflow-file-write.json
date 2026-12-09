@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/workflows/arb-golden-new/files/notes.md",
+    "body": "note\n"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "status": "written"
+  }
+}

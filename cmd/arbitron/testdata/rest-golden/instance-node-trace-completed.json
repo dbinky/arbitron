@@ -1,0 +1,30 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.completed}/trace/t1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "attempt": 1,
+    "completedAt": "<time>",
+    "id": "<exec.completed>",
+    "instanceId": "<inst.completed>",
+    "llmConversation": {
+      "turns": []
+    },
+    "llmModel": "claude-sonnet-4-5",
+    "llmTokensIn": 12,
+    "llmTokensOut": 34,
+    "nodeId": "t1",
+    "output": {
+      "prepared": true
+    },
+    "resolvedInputs": {
+      "topic": "golden"
+    },
+    "startedAt": "<time>",
+    "status": "succeeded"
+  }
+}

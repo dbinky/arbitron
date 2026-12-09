@@ -86,6 +86,9 @@ LEFT JOIN instances i ON i.id = n.instance_id`
 	}
 
 	query += " ORDER BY n.created_at DESC"
+	if filters.StableOrder {
+		query += ", n.id ASC"
+	}
 	query += " LIMIT ? OFFSET ?"
 	args = append(args, limit, filters.Offset)
 

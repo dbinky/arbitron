@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/provider"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -22,6 +23,8 @@ func registerConnectionModelsTool(srv *Server) {
 		gomcp.NewTool("connection_models",
 			gomcp.WithDescription(connectionModelsDescription),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Connection name")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		connectionModelsHandler(srv),
 	)
@@ -36,6 +39,10 @@ func connectionModelsHandler(srv *Server) server.ToolHandlerFunc {
 		if name == "" {
 			return gomcp.NewToolResultError("name is required"), nil
 		}
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
+		}
 		view, err := srv.deps.ModelDiscovery.Discover(ctx, name)
 		if err != nil {
 			// Arbitrary store/probe errors can contain foreign credentials that a
@@ -44,6 +51,7 @@ func connectionModelsHandler(srv *Server) server.ToolHandlerFunc {
 			connLogger(srv).Warn("connection_models failed", slog.String("connection", name))
 			return discoveryErrorResult(name, err), nil
 		}
+		view.Models = apimap.ApplyWindow(view.Models, window)
 		return MarshalResult(view)
 	}
 }

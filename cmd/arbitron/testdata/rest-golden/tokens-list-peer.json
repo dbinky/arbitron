@@ -1,0 +1,17 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "GET",
+    "path": "/api/v1/tokens"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "created_at": "<time>",
+      "id": "<uuid>",
+      "label": "peer-golden",
+      "prefix": "<token-prefix>"
+    }
+  ]
+}

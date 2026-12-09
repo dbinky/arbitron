@@ -1,0 +1,67 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances?state=completed&includeDismissed=true"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "completedAt": "<time>",
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": false,
+      "friendlyStep": "Finish",
+      "id": "<inst.peer>",
+      "ownerId": "<user.peer>",
+      "priority": "normal",
+      "retryCount": 0,
+      "runName": "peer — arb-golden",
+      "state": "completed",
+      "submitterIdentity": "peer@example.invalid",
+      "submitterName": "peer",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "private",
+      "workflowName": "arb-golden"
+    },
+    {
+      "completedAt": "<time>",
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": false,
+      "friendlyStep": "Finish",
+      "id": "<inst.public>",
+      "ownerId": "<user.owner2>",
+      "priority": "normal",
+      "retryCount": 0,
+      "runName": "public — arb-golden",
+      "state": "completed",
+      "submitterIdentity": "owner2@example.invalid",
+      "submitterName": "owner2",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "public",
+      "workflowName": "arb-golden"
+    },
+    {
+      "completedAt": "<time>",
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": true,
+      "friendlyStep": "Finish",
+      "id": "<inst.completed>",
+      "ownerId": "<user.local>",
+      "priority": "normal",
+      "retryCount": 1,
+      "runName": "golden — arb-golden",
+      "state": "completed",
+      "submitterName": "local",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "private",
+      "workflowName": "arb-golden"
+    }
+  ]
+}

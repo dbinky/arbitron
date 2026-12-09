@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"nhooyr.io/websocket"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -259,26 +260,19 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 	}
 
 	if handlerErr != nil {
-		// Map domain errors to generic client-safe messages. Internal details
-		// (DB errors, state machine internals) are logged server-side only.
-		var (
-			clientMsg  string
-			clientCode string
-		)
+		// Use the same client-safe mapping as stored turn failures. Log only
+		// identifiers and stable codes, never credential-bearing error chains.
+		// Only a maintenance hold carries a code to the client, so it can tell a
+		// temporary hold from a real failure.
+		code, clientMsg := engine.ClassifyTurnFailure(handlerErr)
+		var clientCode string
 		switch {
-		case errors.Is(handlerErr, instance.ErrNotFound):
-			clientMsg = "Session not found"
-		case errors.Is(handlerErr, instance.ErrNotInteractiveWait):
-			clientMsg = "No active interactive session"
 		case errors.Is(handlerErr, engine.ErrNotResolutionSession):
 			clientMsg = "Only a gather conflict-resolution session can be abandoned."
-		case errors.Is(handlerErr, engine.ErrMaintenanceHold):
-			// Work started by hand is refused while the server is held. The code
-			// lets the client distinguish a temporary hold from a real failure.
-			clientMsg = "The server is held for maintenance; try again after it is released."
-			clientCode = "MAINTENANCE_HOLD"
-		case errors.Is(handlerErr, instance.ErrInteractiveTurnInProgress):
-			clientMsg = "A turn is already in progress; wait for the current response before sending again."
+		case code == engine.TurnCodeMaintenanceHold:
+			// Work started by hand is refused while the server is held.
+			clientCode = code
+		case code == "CONFLICT":
 			// Not a server fault — a benign double-send/retry. Log at Warn (never
 			// slog.Error, so it doesn't page on-call) with instanceID + caller for
 			// abuse/retry-storm visibility.
@@ -287,9 +281,8 @@ func (h *StreamHandler) routeInteractive(ctx context.Context, conn *websocket.Co
 				caller = id.UserID.String()
 			}
 			slog.Warn("interactive turn-in-progress rejected", "instanceID", instanceID, "type", msg.Type, "caller", caller)
-		default:
-			clientMsg = "An error occurred processing your request"
-			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "error", handlerErr)
+		case code != "NOT_FOUND" && code != "NOT_INTERACTIVE_WAIT":
+			slog.Error("interactive handler error", "instanceID", instanceID, "type", msg.Type, "code", code)
 		}
 
 		h.writeInteractiveError(ctx, conn, writeMu, clientMsg, clientCode, source)
@@ -343,7 +336,7 @@ func (h *StreamHandler) interactiveHistoryEvent(ctx context.Context, inst *insta
 	nodeID := *inst.CurrentNodeID
 
 	// A group wait is interactive only when its record is an open resolution.
-	interactive := isInteractiveNode(inst.WorkflowSnapshot, nodeID)
+	interactive := apimap.IsInteractiveNode(inst.WorkflowSnapshot, nodeID)
 	if !interactive && !isGroupNode(inst.WorkflowSnapshot, nodeID) {
 		return engine.Event{}, false
 	}

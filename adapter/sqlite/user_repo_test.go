@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -12,6 +13,49 @@ import (
 )
 
 func ptr(s string) *string { return &s }
+
+func TestUserRepo_CreatedAtComesFromStoredColumn(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewUserRepo(db.DB)
+	ctx := context.Background()
+	u := &instance.User{ID: uuid.New(), Username: "stored-time", Role: identity.RoleUser, Subject: ptr("stored-sub"), Email: ptr("stored@example.invalid")}
+	require.NoError(t, repo.Create(ctx, u))
+	at := time.Date(2020, 2, 3, 4, 5, 6, 123000000, time.UTC)
+	_, err := db.DB.Exec(`UPDATE users SET created_at = ? WHERE id = ?`, at.Format(time.RFC3339Nano), u.ID.String())
+	require.NoError(t, err)
+	getters := map[string]func() (*instance.User, error){
+		"id":      func() (*instance.User, error) { return repo.GetByID(ctx, u.ID) },
+		"subject": func() (*instance.User, error) { return repo.GetBySubject(ctx, *u.Subject) },
+		"email":   func() (*instance.User, error) { return repo.GetByEmail(ctx, *u.Email) },
+		"batch": func() (*instance.User, error) {
+			rows, err := repo.UsersByID(ctx, []uuid.UUID{u.ID})
+			row := rows[u.ID]
+			return &row, err
+		},
+		"list": func() (*instance.User, error) {
+			rows, err := repo.List(ctx)
+			for _, row := range rows {
+				if row.ID == u.ID {
+					return &row, err
+				}
+			}
+			return nil, err
+		},
+	}
+	for name, get := range getters {
+		t.Run(name, func(t *testing.T) {
+			row, err := get()
+			require.NoError(t, err)
+			require.NotNil(t, row)
+			assert.True(t, at.Equal(row.CreatedAt), "stored timestamp: %v", row.CreatedAt)
+		})
+	}
+	_, err = db.DB.Exec(`UPDATE users SET created_at = 'not-a-time' WHERE id = ?`, u.ID.String())
+	require.NoError(t, err)
+	for name, get := range getters {
+		t.Run(name+" malformed", func(t *testing.T) { _, err := get(); require.Error(t, err) })
+	}
+}
 
 // Happy path: create then read back by id and by subject.
 func TestUserRepo_Create_GetByID_RoundTrip(t *testing.T) {

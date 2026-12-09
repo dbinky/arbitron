@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/system/config/teams",
+    "body": "{\"webhookUrl\":\"http://example.invalid/x\"}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "webhookUrl must be an absolute https URL"
+  }
+}

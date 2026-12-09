@@ -1,0 +1,11 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "DELETE",
+    "path": "/api/v1/workflows/arb-golden-new"
+  },
+  "status": 204,
+  "contentType": "",
+  "empty": true,
+  "body": null
+}

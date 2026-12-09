@@ -12,8 +12,10 @@ original install (sudo / root on Linux).
 
 ## Upgrade
 
-Upgrade downloads the new binary, **checksum-verifies** it, swaps it in, and
-restarts the service. Your **config, data, and secrets are preserved**.
+Upgrade downloads the new server binary and the matching `arb` CLI,
+**checksum-verifies** both, swaps them in, and restarts the service. If either
+download or check fails, neither binary is replaced and the service is not
+restarted. Your **config, data, and secrets are preserved**.
 
 Pin a target version with `ARBITRON_VERSION`; otherwise the latest release is
 used:
@@ -23,7 +25,8 @@ ARBITRON_VERSION=1.3.0 curl -fsSL https://raw.githubusercontent.com/dbinky/arbit
 ```
 
 Check the running version any time with `arbitron version` (prints version,
-commit, and build date).
+commit, and build date). `arb version` prints the CLI's own version and, when
+the server is reachable, the server's.
 
 > ### ⚠️ Forward-only database migrations
 >
@@ -229,15 +232,16 @@ a shared server.
 
 ## Uninstall
 
-Uninstall stops and removes the **service**, the **binary**, and the
-**config**, then **prompts before removing data** (default **keep**).
+Uninstall stops and removes the **service**, the **binaries** (`arbitron` and
+`arb`), and the **config**, then **prompts before removing data** (default
+**keep**).
 
 What is removed per scenario:
 
 | Scenario | Always removed | Prompted (default keep) |
 |---|---|---|
-| macOS / Linux local | LaunchAgent/systemd unit, `~/.arbitron/bin/arbitron`, `config.yaml` | data, workspaces, logs, **and `arbitron.env`** |
-| Linux shared | systemd unit, `/usr/local/bin/arbitron`, `/etc/arbitron/config.yaml` + `arbitron.env` | data (`/var/lib/arbitron`); **also** the `arbitron` service account |
+| macOS / Linux local | LaunchAgent/systemd unit, `~/.arbitron/bin/arbitron`, `~/.arbitron/bin/arb`, `config.yaml` | data, workspaces, logs, **and `arbitron.env`** |
+| Linux shared | systemd unit, `/usr/local/bin/arbitron`, `/usr/local/bin/arb`, `/etc/arbitron/config.yaml` + `arbitron.env` | data (`/var/lib/arbitron`); **also** the `arbitron` service account |
 
 On Linux shared, removing the service account is a **separate prompt**
 (default keep). On Linux local/macOS, choosing to remove data also removes the

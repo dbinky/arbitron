@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/system/config/queue",
+    "body": "{\"globalCap\":5,\"perUserCap\":5}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "globalCap": 5,
+    "perUserCap": 5
+  }
+}

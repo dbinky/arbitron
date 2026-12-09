@@ -15,6 +15,25 @@ Use this skill when the user wants to:
 - Manage a workflow instance (pause, cancel, retry, rerun, change priority)
 - Reconnect to a workflow from a previous session
 
+## Using `arb` (recommended)
+
+When the `arb` CLI is on PATH, prefer it: it costs no context until called and works the same from every harness. `arb commands --json` lists its commands; streaming uses watch commands and token management stays MCP/REST-only. The MCP tools remain supported and are documented below.
+
+| Task                           | Command                                                      |
+| ------------------------------ | ------------------------------------------------------------ |
+| Find workflows                 | `arb workflow list`                                          |
+| Read a workflow and its inputs | `arb workflow get <workflow>`                                |
+| Start a run                    | `arb instance trigger <workflow> --input key=value --quiet`  |
+| Check a run                    | `arb instance get <instance-id>`                             |
+| Follow a run to the end        | `arb instance watch <instance-id> --timeout 30m`             |
+| Follow a run and its children  | `arb instance watch <instance-id> --subtree`                 |
+| Reply in an interactive step   | `arb interactive send <instance-id> "<message>"`             |
+| Read the conversation          | `arb interactive history <instance-id>`                      |
+| Pause, resume or cancel        | `arb instance pause <instance-id>`, `arb instance resume <instance-id>`, `arb instance cancel <instance-id>` |
+| Retry or rerun                 | `arb instance retry <instance-id>`, `arb instance rerun <instance-id>` |
+
+`arb instance watch` prints one JSON event per line and exits 0 when the run completes, 7 when it fails or is cancelled, and 8 when `--timeout` expires. `arb interactive send` waits for the reply by default; `--no-wait` returns once the turn is accepted. Errors are one JSON object on stderr.
+
 ## Available MCP tools
 
 ### Discovery

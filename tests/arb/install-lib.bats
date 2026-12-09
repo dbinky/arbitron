@@ -4,11 +4,16 @@ bats_require_minimum_version 1.5.0
 
 load helpers
 
-# The stub curl plays the server's MCP endpoint. It records every request as
-# one JSON line in $T/requests.ndjson: {url, method, session, auth, body} and
-# answers by method. Knobs: INIT_CODE (HTTP status of initialize), NO_SESSION,
-# SSE (answer as an event stream), TOOL_ERROR_PATH (that path gets isError),
-# REPLY_SCOPE (scope echoed by workflow_write_file, default private).
+REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+
+# The stub curl plays the server's REST @lib file route. It records every
+# request as one JSON line in $T/requests.ndjson: {url, method, auth,
+# contentType, body} where body names a copy of the uploaded bytes in $T. Only
+# */api/v1/workflows/@lib/files/* is routed; anything else is a 404 envelope.
+# Knobs: WRITE_CODE (HTTP status of a write, default 200), FAIL_PATH/FAIL_CODE
+# (that path is refused with that status and an error envelope), REPLY_SCOPE
+# (scope echoed back, default the query's), REPLY_RAW (verbatim reply body),
+# CURL_EXIT (curl fails like an unreachable host: prints 000, exits non-zero).
 setup() {
   arb_setup
   isolate_path
@@ -17,52 +22,47 @@ setup() {
   mkdir -p "$L"
   printf '#!/bin/sh\necho a\n' > "$L/a.sh"
   printf '# Preamble\n\nText with "quotes" and a\ttab.\n' > "$L/preamble.md"
-  export INIT_CODE=200 NO_SESSION="" SSE="" TOOL_ERROR_PATH="" REPLY_SCOPE=private
+  export WRITE_CODE=200 FAIL_PATH="" FAIL_CODE=403 REPLY_SCOPE="" REPLY_RAW="" CURL_EXIT=""
   unset ARBITRON_TOKEN
   cat > "$T/stubs/curl" <<'EOF'
 #!/bin/sh
-out=""; hdr=""; data=""; url=""; session=""; auth=""
+out=""; data=""; url=""; auth=""; ctype=""; method=""
 printf '%s\n' "$*" >> "$STUB_T/curl.argv"
+if [ -n "$CURL_EXIT" ]; then printf '000'; exit "$CURL_EXIT"; fi
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
-    -D) hdr="$2"; shift ;;
+    -X) method="$2"; shift ;;
     --data-binary) data="${2#@}"; shift ;;
     -H)
       h="$2"
       case "$h" in @*) h="$(cat "${h#@}")" ;; esac
-      s="$(printf '%s\n' "$h" | sed -n 's/^Mcp-Session-Id: //p')"; [ -z "$s" ] || session="$s"
-      printf '%s\n' "$h" | grep -q '^Authorization: ' && auth="$(printf '%s\n' "$h" | sed -n 's/^Authorization: //p')"
+      a="$(printf '%s\n' "$h" | sed -n 's/^Authorization: //p')"; [ -z "$a" ] || auth="$a"
+      c="$(printf '%s\n' "$h" | sed -n 's/^Content-Type: //p')"; [ -z "$c" ] || ctype="$c"
       shift ;;
-    -w|--max-time|-X) shift ;;
+    -w|-D|--max-time|--proto|--max-redirs|--noproxy) shift ;;
     http*) url="$1" ;;
   esac
   shift
 done
-body="$(cat "$data")"
-jq -nc --arg u "$url" --arg s "$session" --arg a "$auth" --argjson b "$body" \
-  '{url:$u, session:$s, auth:$a, method:$b.method, body:$b}' >> "$STUB_T/requests.ndjson"
-method="$(printf '%s' "$body" | jq -r .method)"
-id="$(printf '%s' "$body" | jq -c '.id // null')"
-: > "$hdr"
-case "$method" in
-  initialize)
-    [ -n "$NO_SESSION" ] || printf 'Mcp-Session-Id: sess-123\r\n' >> "$hdr"
-    reply="$(jq -nc --argjson id "$id" '{jsonrpc:"2.0", id:$id, result:{protocolVersion:"2025-03-26", capabilities:{}}}')"
-    code="$INIT_CODE" ;;
-  notifications/initialized) : > "$out"; printf '202'; exit 0 ;;
-  tools/call)
-    p="$(printf '%s' "$body" | jq -r .params.arguments.path)"
-    if [ "$p" = "$TOOL_ERROR_PATH" ]; then
-      reply="$(jq -nc --argjson id "$id" '{jsonrpc:"2.0", id:$id, result:{isError:true, content:[{type:"text", text:"denied"}]}}')"
-    else
-      reply="$(jq -nc --argjson id "$id" --arg p "$p" --arg sc "$REPLY_SCOPE" \
-        '{jsonrpc:"2.0", id:$id, result:{content:[{type:"text", text:({status:"written", name:"@lib", scope:$sc, path:$p} | tojson)}]}}')"
-    fi
-    code=200 ;;
+n=0; [ -f "$STUB_T/requests.ndjson" ] && n="$(wc -l < "$STUB_T/requests.ndjson" | tr -d ' ')"
+cp "$data" "$STUB_T/body.$n"
+jq -nc --arg u "$url" --arg m "$method" --arg a "$auth" --arg c "$ctype" --arg b "body.$n" \
+  '{url:$u, method:$m, auth:$a, contentType:$c, body:$b}' >> "$STUB_T/requests.ndjson"
+case "$url" in
+  */api/v1/workflows/@lib/files/*) ;;
+  *) printf '{"error":"not found","code":"NOT_FOUND"}\n' > "$out"; printf '404'; exit 0 ;;
 esac
-if [ -n "$SSE" ]; then printf 'event: message\ndata: %s\n\n' "$reply" > "$out"; else printf '%s\n' "$reply" > "$out"; fi
-printf '%s' "$code"
+rest="${url#*/api/v1/workflows/@lib/files/}"
+path="${rest%%\?*}"
+query=""; case "$rest" in *\?*) query="${rest#*\?}" ;; esac
+scope="$(printf '%s' "$query" | sed -n 's/^scope=//p')"
+if [ -n "$REPLY_RAW" ]; then printf '%s\n' "$REPLY_RAW" > "$out"; printf '%s' "$WRITE_CODE"; exit 0; fi
+if [ -n "$FAIL_PATH" ] && [ "$path" = "$FAIL_PATH" ]; then
+  printf '{"error":"private library write denied","code":"FORBIDDEN"}\n' > "$out"; printf '%s' "$FAIL_CODE"; exit 0
+fi
+jq -nc --arg sc "${REPLY_SCOPE:-$scope}" --arg p "$path" '{status:"written", name:"@lib", scope:$sc, path:$p}' > "$out"
+printf '%s' "$WRITE_CODE"
 EOF
   chmod +x "$T/stubs/curl"
   export STUB_T="$T"
@@ -90,40 +90,43 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
 
 # --- Happy path
 
-@test "writes every lib file to the private @lib under arb/ over MCP" {
+@test "writes every lib file to the private @lib under arb/ over REST" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 0 ]
-  [ "$(reqs 'map(.method) | join(",")')" = "initialize,notifications/initialized,tools/call,tools/call" ]
-  [ "$(reqs '[.[] | select(.method=="tools/call") | .body.params.name] | unique | join(",")')" = workflow_write_file ]
-  [ "$(reqs '[.[] | select(.method=="tools/call") | .body.params.arguments.path] | join(",")')" = "arb/a.sh,arb/preamble.md" ]
-  [ "$(reqs '[.[] | select(.method=="tools/call") | .body.params.arguments.name] | unique | join(",")')" = "@lib" ]
+  [ "$(reqs 'map(.method) | join(",")')" = "PUT,PUT" ]
+  [ "$(reqs 'map(.url) | join(",")')" = "http://127.0.0.1:8080/api/v1/workflows/@lib/files/arb/a.sh?scope=private,http://127.0.0.1:8080/api/v1/workflows/@lib/files/arb/preamble.md?scope=private" ]
 }
 
 @test "the scope is always explicitly private" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
-  [ "$(reqs '[.[] | select(.method=="tools/call") | .body.params.arguments.scope] | unique | join(",")')" = private ]
+  [ "$status" -eq 0 ]
+  [ "$(reqs '[.[] | .url | test("\\?scope=private$")] | unique | map(tostring) | join(",")')" = true ]
 }
 
-@test "file content is sent byte for byte" {
+@test "file content is sent byte for byte as a raw body" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
-  jq -sj '.[] | select(.body.params.arguments.path=="arb/preamble.md") | .body.params.arguments.content' \
-    "$T/requests.ndjson" > "$T/sent"
-  cmp "$T/sent" "$L/preamble.md"
+  [ "$status" -eq 0 ]
+  b="$(reqs '.[] | select(.url | test("/arb/preamble\\.md\\?")) | .body')"
+  cmp "$T/$b" "$L/preamble.md"
+  b="$(reqs '.[] | select(.url | test("/arb/a\\.sh\\?")) | .body')"
+  cmp "$T/$b" "$L/a.sh"
+  [ "$(reqs 'map(.contentType) | unique | join(",")')" = "application/octet-stream" ]
 }
 
-@test "requests go to <base>/mcp and carry the session id after initialize" {
+@test "requests go to <base>/api/v1/workflows/@lib/files and never to the MCP endpoint" {
   inst --base-url http://127.0.0.1:8080/ --lib-dir "$L"
-  [ "$(reqs 'map(.url) | unique | join(",")')" = "http://127.0.0.1:8080/mcp" ]
-  [ "$(reqs '.[0].session')" = "" ]
-  [ "$(reqs '.[1:] | map(.session) | unique | join(",")')" = sess-123 ]
+  [ "$status" -eq 0 ]
+  [ "$(reqs '[.[] | .url | startswith("http://127.0.0.1:8080/api/v1/workflows/@lib/files/arb/")] | all')" = true ]
+  ! grep -q '/mcp' "$T/curl.argv" || false
+  ! grep -qE 'initialize|tools/call|Mcp-Session-Id' "$T"/body.* || false
 }
 
 @test "ARBITRON_TOKEN is sent as a bearer header and never on the command line" {
-  ARBITRON_TOKEN=tok-secret-value inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  ARBITRON_TOKEN=sk-test-SYNTHETIC-0001 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 0 ]
-  [ "$(reqs 'map(.auth) | unique | join(",")')" = "Bearer tok-secret-value" ]
-  ! grep -q tok-secret-value "$T/curl.argv" || false
-  [[ "$output$stderr" != *tok-secret-value* ]]
+  [ "$(reqs 'map(.auth) | unique | join(",")')" = "Bearer sk-test-SYNTHETIC-0001" ]
+  ! grep -q sk-test-SYNTHETIC-0001 "$T/curl.argv" || false
+  [[ "$output$stderr" != *sk-test-SYNTHETIC-0001* ]]
 }
 
 @test "without a token no Authorization header is sent" {
@@ -131,15 +134,11 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   [ "$(reqs 'map(.auth) | unique | join(",")')" = "" ]
 }
 
-@test "an event-stream response is parsed" {
-  SSE=1 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
-  [ "$status" -eq 0 ]
-}
-
 @test "reports each file written" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [[ "$output" == *"wrote @lib/arb/a.sh (private)"* ]]
   [[ "$output" == *"wrote @lib/arb/preamble.md (private)"* ]]
+  [[ "$output" == *"installed 2 file(s) into the private @lib/arb/ at http://127.0.0.1:8080"* ]]
 }
 
 @test "the default lib dir is scripts/arb/lib and every file there is listed" {
@@ -152,11 +151,13 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
 
 # --- Dry run
 
-@test "--dry-run lists the files and makes no request" {
+@test "--dry-run lists the files with their REST target and makes no request" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L" --dry-run
   [ "$status" -eq 0 ]
-  [[ "$output" == *"would write @lib/arb/a.sh (private)"* ]]
+  [[ "$output" == *"would write @lib/arb/a.sh (private) via PUT http://127.0.0.1:8080/api/v1/workflows/@lib/files/arb/a.sh?scope=private"* ]]
+  [[ "$output" == *"dry run: 2 file(s), nothing sent"* ]]
   [ ! -e "$T/requests.ndjson" ]
+  [ ! -e "$T/curl.argv" ]
 }
 
 @test "--dry-run needs no curl" {
@@ -167,27 +168,41 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
 
 # --- Errors
 
-@test "a tool error stops the install and names the file" {
-  TOOL_ERROR_PATH=arb/a.sh inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+@test "a refused write stops the install and names the file and the server's message" {
+  FAIL_PATH=arb/a.sh FAIL_CODE=403 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *arb/a.sh* ]]
-  [ "$(reqs '[.[] | select(.method=="tools/call")] | length')" = 1 ]
+  [[ "$stderr" == *"write of arb/a.sh failed: HTTP 403: private library write denied"* ]]
+  [ "$(reqs 'length')" = 1 ]
 }
 
 @test "a reply that did not write the private scope fails" {
   REPLY_SCOPE=shared inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 1 ]
-}
-
-@test "a non-200 initialize fails" {
-  INIT_CODE=401 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
-  [ "$status" -eq 1 ]
   [ "$(reqs 'length')" = 1 ]
 }
 
-@test "no session id fails" {
-  NO_SESSION=1 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+@test "a 200 reply that is not a written confirmation fails" {
+  for raw in '{"status":"ok"}' 'not json' '[]' '{"status":"written","path":"arb/other.sh"}'; do
+    rm -f "$T/requests.ndjson"
+    REPLY_RAW="$raw" inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+    [ "$status" -eq 1 ] || { echo "accepted: $raw"; return 1; }
+    [[ "$stderr" == *"write of arb/a.sh failed: HTTP 200"* ]]
+  done
+}
+
+@test "a redirect is never followed and fails the write" {
+  WRITE_CODE=302 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 1 ]
+  [[ "$stderr" == *"write of arb/a.sh failed: HTTP 302"* ]]
+  [ "$(reqs 'length')" = 1 ]
+  ! grep -qE '(^| )(-L|--location)( |$)' "$T/curl.argv" || false
+}
+
+@test "an unreachable server fails with HTTP 000" {
+  CURL_EXIT=7 inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"write of arb/a.sh failed: HTTP 000"* ]]
+  [ "$(wc -l < "$T/curl.argv")" -eq 1 ]
 }
 
 @test "missing curl fails" {
@@ -227,6 +242,12 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   mkdir -p "$L/sub"; printf 'x\n' > "$L/sub/x.sh"
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 2 ]
+}
+
+@test "no shell script in the repository posts to the MCP endpoint" {
+  run grep -rlE '(/mcp([^a-z_/]|$)|tools/call|notifications/initialized|Mcp-Session-Id)' \
+    --include='*.sh' --include='*.bash' "$REPO_ROOT/scripts" "$REPO_ROOT/deploy" "$REPO_ROOT/test"
+  [ "$status" -eq 1 ] || { echo "MCP posting found in: $output"; return 1; }
 }
 
 # --- PR #22 review round 2: the trusted tools come from main
@@ -309,10 +330,13 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
 @test "a failed install leaves the recorded api-url as it was" {
   mkdir -p "$T/trusted"
   printf 'http://127.0.0.1:8080/api/v1\n' > "$T/trusted/api-url"
-  INIT_CODE=500 inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  WRITE_CODE=500 inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
   [ "$status" -eq 1 ]
   [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
-  TOOL_ERROR_PATH=arb/preamble.md inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  FAIL_PATH=arb/preamble.md inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
+  CURL_EXIT=28 inst --base-url http://127.0.0.1:9090 --lib-dir "$L"
   [ "$status" -eq 1 ]
   [ "$(cat "$T/trusted/api-url")" = "http://127.0.0.1:8080/api/v1" ]
 }
@@ -363,14 +387,17 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
   grep -q main-docs-paths "$T/trusted/bin/docs-paths.sh"
 }
 
-@test "MCP requests never read a curlrc or follow redirects; an api-url install also uses no proxy and http only" {
+@test "REST requests never read a curlrc, follow redirects or run unbounded; an api-url install also uses no proxy and http only" {
   inst --base-url http://127.0.0.1:8080 --lib-dir "$L"
   [ "$status" -eq 0 ]
+  [ "$(wc -l < "$T/curl.argv")" -eq 2 ]
   while IFS= read -r a; do
     [[ "$a" == "-q "* ]]
     [[ "$a" == *"--noproxy * "* ]]
     [[ "$a" == *"--proto =http "* ]]
     [[ "$a" == *"--max-redirs 0 "* ]]
+    [[ "$a" == *"--max-time 60 "* ]]
+    [[ "$a" == *"-X PUT "* ]]
   done < "$T/curl.argv"
   : > "$T/curl.argv"
   inst --base-url https://arb.example --lib-dir "$L"
@@ -379,7 +406,9 @@ reqs() { jq -sr "$1" "$T/requests.ndjson"; }
     [[ "$a" == "-q "* ]]
     [[ "$a" == *"--proto =http,https "* ]]
     [[ "$a" == *"--max-redirs 0 "* ]]
+    [[ "$a" == *"--max-time 60 "* ]]
     [[ "$a" != *"--noproxy"* ]]
+    [[ "$a" == *" https://arb.example/api/v1/workflows/@lib/files/arb/"*"?scope=private" ]]
   done < "$T/curl.argv"
 }
 

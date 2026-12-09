@@ -2,12 +2,13 @@ package http
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
@@ -53,29 +54,28 @@ type scheduleRunNowRequest struct {
 	Force bool `json:"force,omitempty"`
 }
 
-// writeScheduleError maps schedule sentinels to HTTP status.
+// scheduleErrorSentinels are the schedule sentinels this handler maps, in
+// precedence order; anything else is 500 INTERNAL_ERROR.
+var scheduleErrorSentinels = []error{
+	schedule.ErrNotFound,
+	schedule.ErrExists,
+	schedule.ErrCreatorUnresolved,
+	schedule.ErrRunNowUnavailable,
+	schedule.ErrForbidden,
+	schedule.ErrNotAuthorizedWorkflow,
+	schedule.ErrInvalidCron,
+	schedule.ErrInvalidTimezone,
+	schedule.ErrEmptyWorkflow,
+	schedule.ErrDepartmentNotMember,
+	schedule.ErrQuotaExceeded,
+	schedule.ErrIntervalTooFrequent,
+}
+
+// writeScheduleError maps schedule sentinels to HTTP status via the shared
+// classifier. The message is always err.Error() (WriteError hides it for 5xx).
 func writeScheduleError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, schedule.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
-	case errors.Is(err, schedule.ErrExists):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
-	case errors.Is(err, schedule.ErrCreatorUnresolved):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
-	case errors.Is(err, schedule.ErrRunNowUnavailable):
-		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", err.Error())
-	case errors.Is(err, schedule.ErrForbidden), errors.Is(err, schedule.ErrNotAuthorizedWorkflow):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
-	case errors.Is(err, schedule.ErrInvalidCron),
-		errors.Is(err, schedule.ErrInvalidTimezone),
-		errors.Is(err, schedule.ErrEmptyWorkflow),
-		errors.Is(err, schedule.ErrDepartmentNotMember),
-		errors.Is(err, schedule.ErrQuotaExceeded),
-		errors.Is(err, schedule.ErrIntervalTooFrequent):
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
-	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-	}
+	c := apimap.ClassifyKnown(err, scheduleErrorSentinels...)
+	WriteError(w, c.Status, c.Code, err.Error())
 }
 
 func decodeScheduleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -118,7 +118,7 @@ func (h *ScheduleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, s.WireMap())
+	WriteJSON(w, http.StatusCreated, apimap.Schedule(&s))
 }
 
 // List handles GET /schedules. An optional ?workflowName= query narrows the
@@ -126,6 +126,10 @@ func (h *ScheduleHandler) Create(w http.ResponseWriter, r *http.Request) {
 // applied by the service from the request identity; the workflow filter only
 // shrinks that already-scoped set, so it is safe to take from the query.
 func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	opts := schedule.ListOptions{
 		WorkflowName: r.URL.Query().Get("workflowName"),
 	}
@@ -134,11 +138,7 @@ func (h *ScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	out := make([]map[string]any, 0, len(schedules))
-	for _, s := range schedules {
-		out = append(out, s.WireMap())
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"schedules": out})
+	WriteJSON(w, http.StatusOK, apimap.ScheduleList(apimap.WindowSchedules(schedules, win)))
 }
 
 // Get handles GET /schedules/{id}.
@@ -152,7 +152,7 @@ func (h *ScheduleHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Update handles PUT /schedules/{id}.
@@ -177,7 +177,7 @@ func (h *ScheduleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Enable handles POST /schedules/{id}/enable.
@@ -200,17 +200,25 @@ func (h *ScheduleHandler) setEnabled(w http.ResponseWriter, r *http.Request, ena
 		writeScheduleError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.WireMap())
+	WriteJSON(w, http.StatusOK, apimap.Schedule(&s))
 }
 
 // Delete handles DELETE /schedules/{id}.
 func (h *ScheduleHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	id, ok := scheduleIDParam(w, r)
 	if !ok {
 		return
 	}
 	if err := h.svc.Delete(r.Context(), id); err != nil {
 		writeScheduleError(w, err)
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.IDStatusResult{Status: "deleted", ID: id.String()})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -239,14 +247,11 @@ func (h *ScheduleHandler) RunNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !res.Fired {
-		WriteJSON(w, http.StatusOK, map[string]any{"fired": false})
+		WriteJSON(w, http.StatusOK, apimap.ScheduleRunResult(res))
 		return
 	}
 	// Point the caller at the created instance (HTTP-transport detail; the MCP
 	// surface has no equivalent). The path mirrors the instances route group.
 	w.Header().Set("Location", "/api/v1/instances/"+res.InstanceID.String())
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"instanceId": res.InstanceID.String(),
-		"fired":      true,
-	})
+	WriteJSON(w, http.StatusAccepted, apimap.ScheduleRunResult(res))
 }

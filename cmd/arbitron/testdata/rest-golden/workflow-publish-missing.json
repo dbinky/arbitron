@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/workflows/nope/publish",
+    "body": "{\"publishedName\":\"nope-shared\"}"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "workflow not found: nope"
+  }
+}

@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -166,6 +167,39 @@ func (r *FileReaderAdapter) ReadFile(owner uuid.UUID, workflowName, relativePath
 	}
 	return data, nil
 }
+
+// ReadScopedFile reads exactly one scope without private/shared fallback.
+// It uses the same containment and reserved-artifact settlement as ReadFile.
+func (r *FileReaderAdapter) ReadScopedFile(scope workflow.Scope, workflowName, relativePath string) ([]byte, error) {
+	if _, isLib, _ := workflow.ParseLibPath(relativePath); isLib {
+		return nil, fmt.Errorf("%w: library path %q in an exact-scope read", workflow.ErrInvalidFilePath, relativePath)
+	}
+	root, err := scopeRootDir(r.basePath, scope)
+	if err != nil {
+		return nil, err
+	}
+	full, err := r.safeJoin(root, workflowName, relativePath)
+	if err != nil {
+		if !errors.Is(err, workflow.ErrInvalidName) {
+			err = fmt.Errorf("%w: %w", workflow.ErrInvalidFilePath, err)
+		}
+		return nil, fmt.Errorf("reading file %q in workflow %q: %w", relativePath, workflowName, err)
+	}
+	var data []byte
+	err = r.settled(scope, workflowName, relativePath, func() (readErr error) {
+		data, readErr = os.ReadFile(full)
+		return readErr
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%w: %w", workflow.ErrFileNotFound, err)
+		}
+		return nil, fmt.Errorf("reading file %q in workflow %q: %w", relativePath, workflowName, err)
+	}
+	return data, nil
+}
+
+var _ workflow.ScopedFileReader = (*FileReaderAdapter)(nil)
 
 // ResolvePath returns the absolute path to a file within the named workflow's
 // directory, searching the owner's private partition first then the shared

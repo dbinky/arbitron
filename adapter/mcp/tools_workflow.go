@@ -10,6 +10,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -52,6 +53,8 @@ func RegisterWorkflowTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("workflow_list",
 			gomcp.WithDescription("List all available workflow definitions"),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		workflowListHandler(srv),
 	)
@@ -102,6 +105,8 @@ func RegisterWorkflowTools(srv *Server) {
 			gomcp.WithDescription("List files associated with a workflow. Name \"@lib\" lists the shared prompt library: {\"private\":[...],\"shared\":[...]}"),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 			gomcp.WithString("scope", gomcp.Description("Only with name \"@lib\": ignored for list, which always returns both private and shared")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		workflowListFilesHandler(srv),
 	)
@@ -224,6 +229,8 @@ func RegisterWorkflowTools(srv *Server) {
 		gomcp.NewTool("workflow_audit",
 			gomcp.WithDescription("List the audit trail for a workflow, newest first (admin only)"),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name to query the audit trail for")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		workflowAuditHandler(srv),
 	)
@@ -260,6 +267,10 @@ func mapLifecycleError(name string, err error) (*gomcp.CallToolResult, bool) {
 
 func workflowListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
+		}
 		summaries, err := workflowSvc(srv).List(ctx)
 		if err != nil {
 			if result := mutationPendingToolError(err); result != nil {
@@ -267,6 +278,7 @@ func workflowListHandler(srv *Server) server.ToolHandlerFunc {
 			}
 			return gomcp.NewToolResultError(fmt.Sprintf("failed to list workflows: %s", err)), nil
 		}
+		summaries = apimap.ApplyWindow(summaries, window)
 		if summaries == nil {
 			summaries = []workflow.WorkflowSummary{}
 		}
@@ -449,6 +461,10 @@ func workflowValidateHandler(srv *Server) server.ToolHandlerFunc {
 func workflowListFilesHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
+		window, refused := windowFromArgs(args)
+		if refused != nil {
+			return refused, nil
+		}
 		name, _ := args["name"].(string)
 		if name == "" {
 			return gomcp.NewToolResultError("name is required"), nil
@@ -458,7 +474,7 @@ func workflowListFilesHandler(srv *Server) server.ToolHandlerFunc {
 		if isLib, refused := routeLibrary(name, scope); refused != nil {
 			return refused, nil
 		} else if isLib {
-			return libraryListHandler(ctx, srv, scope)
+			return libraryListHandler(ctx, srv, scope, window)
 		}
 
 		if !safeWorkflowName(name) {
@@ -475,6 +491,7 @@ func workflowListFilesHandler(srv *Server) server.ToolHandlerFunc {
 			}
 			return gomcp.NewToolResultError(fmt.Sprintf("failed to list files: %s", err)), nil
 		}
+		files = apimap.ApplyWindow(files, window)
 		if files == nil {
 			files = []string{}
 		}
@@ -897,10 +914,15 @@ func workflowAuditHandler(srv *Server) server.ToolHandlerFunc {
 		if srv.deps.AuditSvc == nil {
 			return gomcp.NewToolResultError("audit trail is not available"), nil
 		}
+		window, refused := windowFromArgs(args)
+		if refused != nil {
+			return refused, nil
+		}
 		events, err := srv.deps.AuditSvc.ListByTarget(ctx, name)
 		if err != nil {
 			return gomcp.NewToolResultError(fmt.Sprintf("failed to query audit trail: %s", err)), nil
 		}
+		events = apimap.WindowAuditEvents(events, window)
 		if events == nil {
 			events = []audit.Event{}
 		}

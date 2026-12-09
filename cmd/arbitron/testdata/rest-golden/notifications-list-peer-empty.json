@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "GET",
+    "path": "/api/v1/notifications"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "hasMore": false,
+    "items": []
+  }
+}

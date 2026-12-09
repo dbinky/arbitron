@@ -1,0 +1,6 @@
+[
+  "instance_subscribe",
+  "instance_unsubscribe",
+  "system_subscribe",
+  "system_unsubscribe"
+]

@@ -238,7 +238,7 @@ bwrap_base() {
   done
   add --ro-bind /usr /usr
   for e in /etc/ssl /etc/ca-certificates /etc/pki /etc/alternatives /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d \
-           /etc/localtime /etc/nsswitch.conf /etc/passwd /etc/group /etc/os-release /etc/mime.types /etc/java* /etc/dotnet; do
+           /etc/localtime /etc/nsswitch.conf /etc/hosts /etc/host.conf /etc/passwd /etc/group /etc/os-release /etc/mime.types /etc/java* /etc/dotnet; do
     [ -e "$e" ] && add --ro-bind "$e" "$e"
   done
   return 0
@@ -380,8 +380,12 @@ CACHE_SRC=""
 REALHOME="${HOME:-}"
 if [ -n "$REALHOME" ] && [ -d "$REALHOME" ]; then
   REALHOME="$(canon "$REALHOME")"
+  # .npm-global is npm's recommended user-level prefix (`npm config set prefix
+  # ~/.npm-global`): its bin/ entries are symlinks into lib/node_modules, so both
+  # are needed. Its etc/npmrc (registry tokens) is not, like ~/.npmrc.
   for rel in go/pkg/mod go/bin .cargo/bin .cargo/registry .rustup .m2/repository .nuget/packages .dotnet \
-             .local/share/pipx .local/pipx .local/bin .pyenv .volta .nvm .asdf .sdkman/candidates; do
+             .local/share/pipx .local/pipx .local/bin .pyenv .volta .nvm .asdf .sdkman/candidates \
+             .npm-global/bin .npm-global/lib/node_modules; do
     [ -e "$REALHOME/$rel" ] || continue
     mkdir -p "$HOME_S/$(dirname "$rel")"
     ln -s "$REALHOME/$rel" "$HOME_S/$rel" 2>/dev/null || true

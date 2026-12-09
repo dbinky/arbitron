@@ -54,7 +54,10 @@ func (ds *domainStack) Start(ctx context.Context) error {
 	// Bootstrap and manual work use the same coordinator-owned context. Closing
 	// it on lifecycle cancellation also joins work whose caller has gone away.
 	stop := context.AfterFunc(ctx, ds.modelRefresh.coordinator.Close)
-	err := ds.startWork(ctx)
+	err := ds.startInteractiveTurns(ctx)
+	if err == nil {
+		err = ds.startWork(ctx)
+	}
 	if err == nil {
 		err = ctx.Err()
 	}

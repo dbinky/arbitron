@@ -1,0 +1,25 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.failed}/trace"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "attempt": 2,
+      "error": {
+        "message": "boom"
+      },
+      "id": "<exec.failed>",
+      "instanceId": "<inst.failed>",
+      "nodeId": "t2",
+      "scriptExitCode": 2,
+      "scriptStderr": "err",
+      "scriptStdout": "out",
+      "startedAt": "<time>",
+      "status": "failed"
+    }
+  ]
+}

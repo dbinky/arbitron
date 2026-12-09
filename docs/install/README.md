@@ -7,6 +7,9 @@ Arbitron ships as a **single self-contained binary** with two subcommands —
 MCP server). The binary builds with `CGO_ENABLED=0`, uses pure-Go SQLite, and
 embeds the dashboard SPA. Core workflow saving and execution do not require a browser;
 rendered workflow auto-arrangement has the additional runtime prerequisite below.
+Every release also ships `arb`, a separate command-line client for the REST
+API, which the installer puts next to the server (see
+[The `arb` command-line client](#the-arb-command-line-client)).
 
 The only external tools the installer resolves are for the **agent features**
 (the `claude-cli` provider path): `node`, the `claude` CLI, `git`, and `gh`
@@ -24,9 +27,9 @@ for the full rationale.
 
 The script detects your OS/arch, asks whether you want a **Local** (per-user) or
 **Shared** (system-wide) install, resolves dependencies, runs a short
-plain-language Q&A, downloads and **checksum-verifies** the binary, writes the
-config and secrets, registers a reboot-persistent service, health-checks it, and
-prints a summary.
+plain-language Q&A, downloads and **checksum-verifies** the server binary and
+the `arb` CLI, writes the config and secrets, registers a reboot-persistent
+service, health-checks it, and prints a summary.
 
 ### Pin a version
 
@@ -116,6 +119,121 @@ TTY (or set `ARBITRON_SKIP_CLAUDE_LOGIN=1` explicitly); authenticate later with
 (require a cosign signature), `ARBITRON_HEALTH_RETRIES` / `ARBITRON_HEALTH_SLEEP`
 (post-install health-check tuning), `ARBITRON_CLAUDE_PATH` (pre-resolved `claude`
 binary), `ARBITRON_PKG_SUDO`.
+
+## The `arb` command-line client
+
+`arb` is the recommended way for agents, scripts and people at a terminal to
+drive a running Arbitron server. It talks only to the REST API and prints JSON.
+`arb commands --json` lists the supported operations; token management remains
+MCP/REST-only, and streaming uses the watch commands below.
+The MCP server stays fully supported for MCP clients; `arb` sits beside it.
+
+### Install
+
+The installer puts `arb` next to `arbitron`:
+
+| Install | Path |
+|---|---|
+| macOS / Linux local | `~/.arbitron/bin/arb` |
+| Linux shared | `/usr/local/bin/arb` (`0755 root:root`) |
+
+Both binaries come from the same release and are checked against the same
+signed `SHA256SUMS` (artifacts `arbitron_<version>_<os>_<arch>` and
+`arb_<version>_<os>_<arch>`). If either download or checksum fails, neither
+binary is replaced. Upgrade and uninstall handle both. `arb version` prints the
+CLI's version, commit and build date, and the server's version when the server
+is reachable.
+
+### Choosing the server
+
+Requests go to the first of:
+
+1. `--server <url>`
+2. the `ARB_SERVER` environment variable
+3. `server` in `$XDG_CONFIG_HOME/arb/config.yaml` (or `~/.config/arb/config.yaml`
+   when `XDG_CONFIG_HOME` is unset)
+4. `http://localhost:8080`
+
+A server behind a private certificate authority needs `--ca-cert <file>`,
+`ARB_CA_CERT`, or `ca_cert` in the same config file. There is no option to
+skip certificate verification. The config file holds only `server` and
+`ca_cert`, and `arb` never writes it. Version 1 targets local mode; if
+`ARB_TOKEN` is set, it is sent as a bearer token.
+
+### Output and scripting contract
+
+- **Success:** the server's JSON on stdout — indented on a terminal, compact
+  when piped. Pipe it to `jq`.
+- **`--table`:** a plain table for people. Its columns are not a contract.
+- **`--quiet`:** create and trigger commands print only the new identifier,
+  for example `arb instance trigger <workflow> --quiet`.
+- **Errors:** one JSON object on stderr, for example
+  `{"error":{"code":"NOT_FOUND","message":"instance not found","status":404}}`.
+- **Inputs:** documents and file contents come from `--file <path>` or
+  `--file -` (stdin); trigger inputs from `--input key=value` and
+  `--inputs-json '<json>'`. Secrets only come from files, stdin or the
+  environment (`--api-key-file -`, `ARB_API_KEY`), never from a flag value.
+- **Lists:** `--limit` and `--offset` pass straight through; there is no
+  automatic paging.
+- **Discovery:** `arb commands --json` describes every command (path,
+  positionals, flags, inputs) without contacting the server.
+
+### Exit codes
+
+| Exit | Meaning |
+|---|---|
+| 0 | Success; a watched run completed; `system watch` was interrupted |
+| 1 | Unexpected error, unparseable response, or unsupported server version |
+| 2 | Invalid usage; no request was sent |
+| 3 | Not found (404) |
+| 4 | Not authorized (401, 403) |
+| 5 | Request rejected (400, 409, 422, other 4xx); `workflow check-refs` found references |
+| 6 | Server unreachable, a 5xx, or a live stream lost after three reconnection attempts |
+| 7 | The watched run, or the run behind an interactive turn, failed or was cancelled |
+| 8 | `--timeout` expired |
+| 130 | Ctrl-C during `instance watch` or a waiting `interactive send`; the run or turn continues on the server |
+
+### Watching runs
+
+```bash
+arb instance watch <instance-id> --timeout 30m
+arb instance watch <instance-id> --subtree
+arb system watch
+```
+
+Each output line is one JSON event. Lines that `arb` adds itself have the
+types `arb.state` (a snapshot of the run) and `arb.reconnecting`. The watch
+ends when the run ends: exit 0 when it completes, 7 when it fails or is
+cancelled. With `--subtree`, child runs' events are included, but only the
+watched run ends the watch. If the connection drops, `arb` reconnects up to
+three times (after 1 s, 2 s and 4 s) and re-reads the run, so a run that ended
+during the gap is still reported; events sent during the gap are not replayed.
+`system watch` streams every event you are allowed to see until you press
+Ctrl-C.
+
+### Interactive steps
+
+```bash
+arb interactive send <instance-id> "Summarise the findings"
+arb interactive send <instance-id> "Looks good" --no-wait
+arb interactive history <instance-id>
+```
+
+By default the send waits and prints the completed turn as JSON — the
+assistant's reply, or the step's result when the conversation finishes — then
+exits 0. `--no-wait` returns as soon as the server accepts the message.
+`--timeout` bounds the wait (exit 8); the turn keeps going on the server, and
+`arb` never resends a message after a connection failure.
+
+### Checking workflows for retired references
+
+`arb workflow check-refs` reads your workflows and both `@lib` scopes and
+prints one JSON finding per line for every reference to an MCP tool or field
+that a planned release retires. It writes nothing. Exit 0 means the scope it
+reports as JSON on stderr (your private and visible shared content, not other
+users' private content) was fully scanned and is clean; exit 5 means there are
+findings to fix. Findings are based on the embedded release rules; this is not
+a general workflow validator.
 
 ## Browser for workflow auto-arrangement
 
@@ -272,6 +390,7 @@ starts at login and is kept alive.
 | | Path |
 |---|---|
 | Binary | `~/.arbitron/bin/arbitron` |
+| CLI | `~/.arbitron/bin/arb` |
 | Config | `~/.arbitron/config.yaml` |
 | Data / DB | `~/.arbitron/data/` (`arbitron.db`) |
 | Workspaces | `~/.arbitron/workspaces/` |
@@ -325,6 +444,7 @@ you are root.)
 | | Path |
 |---|---|
 | Binary | `~/.arbitron/bin/arbitron` |
+| CLI | `~/.arbitron/bin/arb` |
 | Config | `~/.arbitron/config.yaml` |
 | Data / DB | `~/.arbitron/data/` (`arbitron.db`) |
 | Workspaces | `~/.arbitron/workspaces/` |
@@ -367,6 +487,7 @@ and public TLS exposure.
 | | Path |
 |---|---|
 | Binary | `/usr/local/bin/arbitron` (`0755 root:root`) |
+| CLI | `/usr/local/bin/arb` (`0755 root:root`) |
 | Config | `/etc/arbitron/config.yaml` (`0644 root:root`, **secret-free**) |
 | Data / DB | `/var/lib/arbitron/` (`0750`, owned by the service account) — `arbitron.db` |
 | Workspaces | `/var/lib/arbitron/workspaces/` |

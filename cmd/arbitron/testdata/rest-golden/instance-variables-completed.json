@@ -1,0 +1,18 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.completed}/variables"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "finished": true,
+    "id": "00000000-0000-0000-0000-000000000123",
+    "prefix": "user-prefix",
+    "prepared": true,
+    "revision": "user-revision",
+    "topic": "golden",
+    "when": "2026-01-02T03:04:05Z"
+  }
+}

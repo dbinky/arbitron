@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -112,7 +113,7 @@ func TestTokenHandler_CreateThenList_HappyPath(t *testing.T) {
 	h.Create(w, tokenReq(http.MethodPost, "/tokens", `{"label":"ci"}`, uid, ""))
 	require.Equal(t, http.StatusCreated, w.Code)
 
-	var created createTokenResponse
+	var created apidto.TokenCreated
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
 	assert.True(t, strings.HasPrefix(created.Plaintext, "arb_"))
 	assert.NotEmpty(t, created.Token.Prefix)
@@ -129,7 +130,7 @@ func TestTokenHandler_CreateThenList_HappyPath(t *testing.T) {
 	assert.NotContains(t, body, "token_hash", "list must not include token_hash")
 	assert.NotContains(t, body, plaintext, "list must not echo the plaintext")
 
-	var list []tokenView
+	var list []apidto.Token
 	require.NoError(t, json.Unmarshal([]byte(body), &list))
 	require.Len(t, list, 1)
 	assert.Equal(t, "ci", list[0].Label)
@@ -162,7 +163,7 @@ func TestTokenHandler_Revoke_HappyPath(t *testing.T) {
 	wc := httptest.NewRecorder()
 	h.Create(wc, tokenReq(http.MethodPost, "/tokens", `{"label":"laptop"}`, uid, ""))
 	require.Equal(t, http.StatusCreated, wc.Code)
-	var created createTokenResponse
+	var created apidto.TokenCreated
 	require.NoError(t, json.Unmarshal(wc.Body.Bytes(), &created))
 	tokID := created.Token.ID
 
@@ -210,7 +211,7 @@ func TestTokenHandler_Isolation(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Create(w, tokenReq(http.MethodPost, "/tokens", `{"label":"a-tok"}`, aUID, ""))
 	require.Equal(t, http.StatusCreated, w.Code)
-	var created createTokenResponse
+	var created apidto.TokenCreated
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
 	aTokenID := created.Token.ID
 

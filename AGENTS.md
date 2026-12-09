@@ -13,6 +13,7 @@ The project was previously Claude-oriented, but the current codebase is not Clau
 - `domain/` contains business logic and ports. Keep concrete adapter imports out of domain packages.
 - `adapter/` contains implementations for CLI/API providers, HTTP, MCP, SQLite, filesystem, config, event bus, notifications, dashboard embedding, probes, and observability.
 - `cmd/arbitron/` is the Cobra composition root and CLI entry point.
+- `cmd/arb/` is the composition root of the `arb` REST client; its command table, runner and exit codes live in `adapter/arbcli`, its HTTP and websocket client in `adapter/restclient`.
 - `dashboard/` is the React/Vite dashboard source. Built assets are copied into `adapter/dashboard/dist` and embedded by Go.
 - `samples/` contains bundled sample workflows. `examples/` contains worked examples.
 - `docs/specs/`, `docs/designs/`, and `docs/plans/` contain much of the product and implementation history.
@@ -26,7 +27,7 @@ The intended layering is hexagonal: domain defines ports, adapters satisfy ports
 - Dashboard test gate: from `dashboard/`, run `npx tsc --noEmit` and `npx vitest run`.
 - Full local gate: `make test-all`.
 - Dashboard build: `make ui`. Run this after dashboard source changes so `adapter/dashboard/dist` stays in sync with embedded assets.
-- Release artifacts are built with `make dist`; installer and release tests use `bats`/`shellcheck` targets from the Makefile.
+- Release artifacts are built with `make dist`: `arbitron_<version>_<os>_<arch>` and `arb_<version>_<os>_<arch>` for each platform, all listed in one `SHA256SUMS`; installer and release tests use `bats`/`shellcheck` targets from the Makefile.
 
 Core workflow node type constants live in `domain/workflow/workflow.go`. The code currently uses:
 
@@ -95,6 +96,17 @@ The feature pipeline is split into stage workflows under `samples/`: `ideate`, `
 - **Tamper gate.** Stages that must not edit their own tests or contracts use the shared `@lib` tamper gate: the `tamper-gate` script, the `tamper-judge` prompt, and the `tamper-verdict` script. `harden`, `implement` and `ralph-loop` wire it. Reference the files as `@lib/...`. `_lib` files are seeded into the shared library at boot (once; admin edits are never overwritten) and live-read at run time.
 - **Spawns.** Every `spawn_workflow` in the parent is fully mapped: each child input is passed explicitly through `inputs`, and each needed result is read from `childOutput`. Nothing is inherited implicitly.
 
+## Driving Arbitron: `arb` first
+
+`arb` is the recommended way for agents and scripts to drive a running server. It talks only to the REST API, prints JSON on stdout and one JSON error object on stderr, and uses stable exit codes; see [the `arb` guide](docs/install/README.md#the-arb-command-line-client). The MCP server remains supported for MCP clients.
+
+- **Discover:** `arb commands --json` lists every command with its positionals, flags and inputs, without contacting the server. Token management remains MCP/REST-only; there are no token CLI commands.
+- **Server:** `--server`, then `ARB_SERVER`, then `$XDG_CONFIG_HOME/arb/config.yaml` (or `~/.config/arb/config.yaml`), then `http://localhost:8080`.
+- **Run and wait:** `arb instance trigger <workflow> --quiet` prints the new instance id; `arb instance watch <instance-id>` streams one JSON event per line and exits 0 when the run completes, 7 when it fails or is cancelled, 8 when `--timeout` expires.
+- **Interactive steps:** `arb interactive send <instance-id> "<message>"` waits for the completed turn by default; `--no-wait` returns once the server accepts it.
+- **Secrets:** never pass a secret as a flag value; use `--api-key-file -` (stdin) or `ARB_API_KEY` for connection keys.
+- **Before a release that retires MCP references:** `arb workflow check-refs` lists references in your workflows and both `@lib` scopes (exit 5 when there are findings).
+
 ## Authorization, Visibility, and Multi-User State
 
 The current branch has active work around workflow visibility, departments, origin stamping, intervention audit, and dashboard catalog filtering. Relevant packages include:
@@ -132,6 +144,7 @@ Instance workspaces are managed through the `WorkspaceManager` port. Agent nodes
 - **Naming.** The `@lib/` prefix is case-sensitive. `_lib` and `@lib` are reserved (case-insensitively) and can never be a workflow name. Paths are validated strictly: no traversal, absolute paths, backslashes or empty components, and no top-level `workflow.json`/`layout.json`. Containment and symlinks fail closed.
 - **Live reads.** Lib files are read at run time, not snapshotted into an instance. A broken lib edit breaks every workflow that references it, including running instances. Lib scripts need tests and should change via PRs, not by hand on a live server.
 - **MCP.** Use `workflow_list_files`, `workflow_read_file`, `workflow_write_file` and `workflow_delete_file` with `name: "@lib"` and an optional `scope` (`private` or `shared`). Without `scope`, write and delete act on the private library, a read is an effective read (private then shared), and a list ignores `scope` and returns both. Writing or deleting in `shared` requires admin and is audited (`lib.edit_shared`). The MCP write size limit also applies to lib files. `scope` is only valid with `name: "@lib"`.
+- **arb.** The same rules apply through `arb workflow files list @lib`, `arb workflow files read @lib <path>`, `arb workflow files write @lib <path> --scope private` and `arb workflow files delete @lib <path>`. `scripts/arb/install-lib.sh` writes the ARB library into your private `@lib/arb/` over the same REST route.
 - **Publish gotcha.** A published (shared) workflow resolves `@lib/...` for each run owner, so put the lib files in `shared` BEFORE publishing a workflow that uses them; files only in your private lib will not be found by other users.
 - **Script gotcha: cwd.** A lib script runs with its cwd inside `_lib`, possibly the SHARED one. Scripts must write via absolute paths taken from stdin (e.g. `work_dir`), never relative paths.
 - **Script gotcha: siblings.** `$(dirname "$0")` finds sibling files only in the same scope as the script; there is no fallback to the shared library.

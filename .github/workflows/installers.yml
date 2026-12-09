@@ -13,9 +13,22 @@ on:
       - 'tests/release/**'
       - 'Makefile'
       - 'cmd/arbitron/**'
+      - 'cmd/arb/**'
+      - 'adapter/arbcli/**'
+      - 'adapter/restclient/**'
+      - 'adapter/buildinfo/**'
+      - 'adapter/apidto/**'
+      - 'adapter/apiparity/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/build.yml'
+      - 'deploy/dev/arbdev.sh'
       - 'go.mod'
       - 'go.sum'
       - 'docs/install/**'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'plugin/skills/workflow-running.md'
+      - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
   pull_request:
     paths:
@@ -24,9 +37,22 @@ on:
       - 'tests/release/**'
       - 'Makefile'
       - 'cmd/arbitron/**'
+      - 'cmd/arb/**'
+      - 'adapter/arbcli/**'
+      - 'adapter/restclient/**'
+      - 'adapter/buildinfo/**'
+      - 'adapter/apidto/**'
+      - 'adapter/apiparity/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/build.yml'
+      - 'deploy/dev/arbdev.sh'
       - 'go.mod'
       - 'go.sum'
       - 'docs/install/**'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'plugin/skills/workflow-running.md'
+      - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
 
 jobs:
@@ -74,7 +100,7 @@ jobs:
       - name: Install bats
         run: |
           sudo apt-get update
-          sudo apt-get install -y bats
+          sudo apt-get install -y bats jq
 
       - name: make test-release
         run: make test-release

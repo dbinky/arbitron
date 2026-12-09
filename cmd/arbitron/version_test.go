@@ -8,6 +8,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 )
 
 // Happy path: the "version" subcommand is registered on the root command,
@@ -36,9 +38,9 @@ func TestVersionCommand_PrintsStampedVars(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 
 	got := out.String()
-	assert.Contains(t, got, version, "output must contain the stamped version var")
-	assert.Contains(t, got, commit, "output must contain the stamped commit var")
-	assert.Contains(t, got, date, "output must contain the stamped date var")
+	assert.Contains(t, got, buildinfo.Version, "output must contain the stamped version var")
+	assert.Contains(t, got, buildinfo.Commit, "output must contain the stamped commit var")
+	assert.Contains(t, got, buildinfo.Date, "output must contain the stamped date var")
 	assert.NotEmpty(t, strings.TrimSpace(got), "version output must be non-empty")
 }
 
@@ -46,9 +48,9 @@ func TestVersionCommand_PrintsStampedVars(t *testing.T) {
 // `go run`/`go test` binary reports a sane, non-empty version rather than an
 // empty string.
 func TestVersionVars_DefaultToDevSentinels(t *testing.T) {
-	assert.Equal(t, "dev", version, "unstamped version must default to dev")
-	assert.Equal(t, "none", commit, "unstamped commit must default to none")
-	assert.Equal(t, "unknown", date, "unstamped date must default to unknown")
+	assert.Equal(t, "dev", buildinfo.Version, "unstamped version must default to dev")
+	assert.Equal(t, "none", buildinfo.Commit, "unstamped commit must default to none")
+	assert.Equal(t, "unknown", buildinfo.Date, "unstamped date must default to unknown")
 }
 
 // Wiring: the root command's cobra Version field is set so `--version` works,
@@ -57,13 +59,13 @@ func TestVersionVars_DefaultToDevSentinels(t *testing.T) {
 // is executed, so we exercise it through Execute and assert the output.
 func TestRootCommand_VersionFieldSet(t *testing.T) {
 	root := newRootCmd()
-	assert.Equal(t, version, root.Version, "root.Version must track the stamped version var")
+	assert.Equal(t, buildinfo.Version, root.Version, "root.Version must track the stamped version var")
 
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetArgs([]string{"--version"})
 	require.NoError(t, root.Execute())
-	assert.Contains(t, out.String(), version, "--version must print the stamped version")
+	assert.Contains(t, out.String(), buildinfo.Version, "--version must print the stamped version")
 }
 
 // Output stream: the command must honor a redirected output stream (writes to
@@ -75,7 +77,7 @@ func TestVersionCommand_HonorsOutputStream(t *testing.T) {
 	root.SetArgs([]string{"version"})
 
 	require.NoError(t, root.Execute())
-	assert.Contains(t, out.String(), version)
+	assert.Contains(t, out.String(), buildinfo.Version)
 }
 
 // Format contract: the output of versionString() must follow the exact pattern
@@ -111,20 +113,20 @@ func TestVersionCommand_And_FlagProduceSameOutput(t *testing.T) {
 		"'version' subcommand and '--version' flag must print identical text")
 }
 
-// Ldflags simulation: stamp the package vars with realistic values (mirroring
+// Ldflags simulation: stamp the build-info vars with realistic values (mirroring
 // what the Makefile -ldflags injection would produce) and verify versionString
 // still matches the format contract. This catches any regression where a
 // stamped value (e.g. a semver with dots or a git hash with hex chars) would
 // break the format regexp.
 func TestVersionString_WithStampedValues(t *testing.T) {
-	orig := version
-	origC := commit
-	origD := date
-	t.Cleanup(func() { version = orig; commit = origC; date = origD })
+	orig := buildinfo.Version
+	origC := buildinfo.Commit
+	origD := buildinfo.Date
+	t.Cleanup(func() { buildinfo.Version = orig; buildinfo.Commit = origC; buildinfo.Date = origD })
 
-	version = "1.2.3"
-	commit = "abc1234"
-	date = "2026-06-05T00:00:00Z"
+	buildinfo.Version = "1.2.3"
+	buildinfo.Commit = "abc1234"
+	buildinfo.Date = "2026-06-05T00:00:00Z"
 
 	got := versionString()
 	assert.Equal(t, "arbitron 1.2.3 (commit abc1234, built 2026-06-05T00:00:00Z)", got)

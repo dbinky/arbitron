@@ -2,6 +2,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 // Compile-time assertion: WorkflowRepo satisfies workflow.Repository.
 var _ workflow.Repository = (*WorkflowRepo)(nil)
+var _ workflow.ManifestRepository = (*WorkflowRepo)(nil)
 
 // userScopeDirMode is the permission applied to the per-user partition root
 // (and its users/ parent). It mirrors workspace.go's per-instance dir mode:
@@ -119,7 +121,15 @@ func (r *WorkflowRepo) resolveWorkflowDir(scope workflow.Scope, name string) (st
 func (r *WorkflowRepo) SetReadSettler(s workflow.DestinationSettler) { r.readSettler = s }
 
 // Load reads and parses the workflow.json file from the named subdirectory.
-func (r *WorkflowRepo) load(_ context.Context, scope workflow.Scope, name string) (*workflow.Workflow, error) {
+func (r *WorkflowRepo) load(ctx context.Context, scope workflow.Scope, name string) (*workflow.Workflow, error) {
+	data, err := r.readManifest(ctx, scope, name)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWorkflow(data, name)
+}
+
+func (r *WorkflowRepo) readManifest(_ context.Context, scope workflow.Scope, name string) ([]byte, error) {
 	wfDir, err := r.resolveWorkflowDir(scope, name)
 	if err != nil {
 		// Load historically returns ErrNotFound for invalid names.
@@ -135,11 +145,19 @@ func (r *WorkflowRepo) load(_ context.Context, scope workflow.Scope, name string
 		return nil, fmt.Errorf("reading workflow %q: %w", name, err)
 	}
 
+	return data, nil
+}
+
+func decodeWorkflow(data []byte, name string) (*workflow.Workflow, error) {
 	var wf workflow.Workflow
-	if err := json.Unmarshal(data, &wf); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&wf); err != nil {
 		return nil, fmt.Errorf("parsing workflow %q: %w", name, err)
 	}
-
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("parsing workflow %q: trailing manifest data", name)
+	}
 	return &wf, nil
 }
 
