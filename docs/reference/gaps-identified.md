@@ -1,15 +1,13 @@
 # Gaps Identified — arb CLI
 
-**Rule:** records are at most ten lines; closed items are moved under `## Review evidence — single:6/review1 (wiring lens)
-
-- No wiring gap found. `cmd/arbitron/main.go:798` `SetScopedFileReader(fileReader)` (raw `*WorkflowRepo` also supplies `LoadManifest`); `main.go:1659` `NewWorkflowReadService`, fed to REST (`:450`) and MCP (`:497`) deps.
-- Mutation proof: commenting out `SetScopedFileReader` fails `TestExactScopeE2E_OtherUsersPrivateIsNotFound` (500); removing `WorkflowRead: ds.workflowRead` fails `TestMCPDeps_WorkflowReadWired`, `TestWorkflowRead_*`.
-- `RouteLibrary`/`ParseLibraryScope` are the only routing rule (`mcp/tools_workflow.go:455-558`, `http/library_routes.go:22,46`). Exact `workflowScope` consumers: `workflow_handler.go:230,731,791`, `layout/query_exact.go`, `arbcli/checkrefs.go:459,484`.
-- Note (not a gap): a missing scoped reader surfaces as a 500 via `writeReadFileError`, not 503; unreachable in production.
-
-## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
+**Rule:** records are at most ten lines; closed items are moved under `## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
 
 ## Open
+
+- [ ] **G-22 (Area 6, high, for Review 2 failure lens): ordinary workflow file reads bypass department visibility.**
+  `adapter/http/workflow_handler.go:WorkflowHandler.ReadFile` and `adapter/mcp/tools_workflow.go:workflowReadFileHandler` call `adapter/filesystem/file_reader.go:FileReaderAdapter.ReadFile` directly; its shared fallback never consults `domain/workflow/service.go:auditingFilter`.
+  Reproduced against the real root: write `secret.md`, publish `restricted` with department `default`, request as a `sales` user. Manifest and file list return 404; ordinary REST file read returns 200 with the bytes and MCP returns the same content. Diagnostic `TestArea6ProbeOrdinaryFileVisibility` exits 1 via `/tmp/arb-area6-review-c86zg7s8/ordinary-visibility.json`; no repository tests were changed. This path is unchanged by refinement 4d542b41.
+  Route ordinary file reads through service visibility before reading bytes, preserving effective private/shared selection and @lib semantics; retain a REST/MCP/arb outsider regression. Separate failure-lens defect, not a failure of Review 1 checks C1–C4.
 
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
@@ -69,6 +67,22 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 6 / single:6/review1 — APPROVED by independent approver (4d542b41).**
+  C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` supplies the real filesystem repo, `SetScopedFileReader`, layout query and `NewWorkflowReadService`; `domainStack.httpDeps/mcpDeps` feed HTTP `NewRouterFromDeps` and MCP `workflowGetHandler`. `cmd/arbitron/mcp_workflow_read_wiring_test.go:TestMCPDeps_WorkflowReadWired` proves the same non-nil reader reaches both.
+  C2: `adapter/http/result_query.go:parseWorkflowScope` feeds `WorkflowHandler.Get/ListFiles/ReadFile` → `Service.LoadExact/ListFilesExact/ReadFileExact`; `adapter/arbcli/checkrefs.go:listWorkflows/scanWorkflow` supplies catalog scope. `cmd/arbitron/exact_scope_e2e_test.go:TestExactScopeE2E_ShadowedSharedCopyThroughRealRouter` proves exact shared bytes; `mcp_shapes_workflows_test.go:workflowShapeCases` proves ordinary reads still choose private. `adapter/arbcli/commands_workflow.go:workflowCommands` exposes scope only for @lib.
+  C3: both transports use `domain/workflow/library_route.go:RouteLibrary/ParseLibraryScope`; `cmd/arbitron/library_wiring.go:wireLibrary` supplies the real store. `cmd/arbitron/library_rest_e2e_test.go:TestRESTLibE2E_SharedWriteReachesDiskAndMCP` asserts disk bytes, cross-transport reads and SQLite audit; private roundtrip/admin refusal also pass.
+  C4: `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows/checkSavedWorkflowRaw` compares create/validate/get/update/files through real transports and independently reads saved graphs/revisions. `canonical_results_e2e_test.go:TestCanonicalE2E_WorkflowFileRoundTrip` and `arb_workflow_commands_e2e_test.go:TestArbWorkflowFilesRoundTripNestedPath/TestArbLibraryFilesRoundTripMatchesMCP` verify writes, readback, deletes and CLI output.
+  Folded: `adapter/filesystem/workflow_operations.go:WorkflowRepo.LoadManifest` → `domain/workflow/manifest_read.go:Service.ReadManifest` → `domain/layout/workflow_read.go:WorkflowReadService.Read`; `cmd/arbitron/workflow_read_numbers_test.go:TestWorkflowRead_EngineAndCanonicalNumbers` proves engine float64, exact canonical lexemes and unchanged legacy bytes. `install_lib_rest_e2e_test.go:TestInstallLibWritesPrivateLibOverREST` runs the actual installer against the root and verifies private bytes/routes; canonical roundtrip also pins legacy file responses.
+  Mutation evidence: three selected tests passed with `-count=1`; temporary overlays replacing scoped reader, HTTP read service and MCP read service with nil each exited 1 in `TestExactScopeE2E_ShadowedSharedCopyThroughRealRouter`, `TestWorkflowRead_CanonicalIncludesRetainedArrangement`, and `TestMCPDeps_WorkflowReadWired` respectively. No production file or committed test changed.
+  Verification: focused `go test -count=1 -timeout 3m ./cmd/arbitron` selection covering exact scopes, canonical reads, library, installer, MCP shapes and arb passed (21.640s); fresh `go test -count=1 -timeout 2m ./adapter/apimap ./adapter/arbcli` passed; `bats tests/arb/install-lib.bats` passed 37/37. `go test -timeout 10m ./domain/workflow ./domain/layout ./adapter/filesystem ./adapter/http ./adapter/mcp ./adapter/arbcli ./cmd/arbitron` exited 0 (full cmd suite 389.442s); no committed-suite failure or build failure observed.
+  G-22 is a separate failure-lens sibling; C1–C4/folded wiring criteria are met. Supplied measurement fields were unresolved placeholders; these checks were run independently.
+
+- **Area 6 / single:6/review1 — refinement claims (4d542b41).**
+- No wiring gap found. `cmd/arbitron/main.go:798` `SetScopedFileReader(fileReader)` (raw `*WorkflowRepo` also supplies `LoadManifest`); `main.go:1659` `NewWorkflowReadService`, fed to REST (`:450`) and MCP (`:497`) deps.
+- Mutation proof: commenting out `SetScopedFileReader` fails `TestExactScopeE2E_OtherUsersPrivateIsNotFound` (500); removing `WorkflowRead: ds.workflowRead` fails `TestMCPDeps_WorkflowReadWired`, `TestWorkflowRead_*`.
+- `RouteLibrary`/`ParseLibraryScope` are the only routing rule (`mcp/tools_workflow.go:455-558`, `http/library_routes.go:22,46`). Exact `workflowScope` consumers: `workflow_handler.go:230,731,791`, `layout/query_exact.go`, `arbcli/checkrefs.go:459,484`.
+- Note (not a gap): a missing scoped reader surfaces as a 500 via `writeReadFileError`, not 503; unreachable in production.
 
 - **Area 5 / single:5/review2 — APPROVED by independent approver (4070d617).**
   C3: `domain/workflow/admin_ops.go:transferSharedOwnership` re-reads the registry owner under the `mutateAdmin` lease and no-ops same-owner retries; both `transferOwnership` and `service_revision_move.go:transferRevision` route through it. Mutation check: neutralising `entry.OwnerID == newOwner` turns all six `shared_transfer_retry_test.go:TestServiceSharedTransfer_RetryLandsOnce` cases red (legacy/stamped × sequential/concurrent/write-failure); restored → green, also under `-race`.
