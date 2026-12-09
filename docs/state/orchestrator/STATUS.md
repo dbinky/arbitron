@@ -23,11 +23,11 @@ Updated 2026-12-07. Overwritten on every bookkeeping pass.
 
 ## In flight
 
-Two `ARB-slice` reruns with the doer limit raised to two hours: RR-automatic-restart `76422eec` and the HOLD-S3 resume `406432bd`. See [inflight.md](inflight.md).
+`ARB-slice` runs: RR-automatic-restart `76422eec` (DeepSeek doer, two-hour limit) and the HOLD-S3 resume `56b25af9` (GLM doer, 0054). See [inflight.md](inflight.md).
 
 ## Blocked
 
-- The owner: DR-014 (making the promotion window exclusive); until answered, `promote-prod.sh` is built, tested and dry-run on dev but refuses prod. The owner delegated the open choices on 2026-12-09 ("do the needful"): ARB-slice's doer keeps DeepSeek with a two-hour limit (two of its three failures were one-hour timeouts; DeepSeek succeeds elsewhere); the Vitest note is trimmed; the documented promotion order stands (exact-scope slice and the dev change-set rehearsal before first prod use); `promote-prod.sh`'s first version is narrowed.
+- Nothing on the owner. `promote-prod.sh` acts on prod only after the data lock (0052) and the token fence (0053) ship and are promoted; until then it is built, tested and dry-run on dev and refuses prod.
 
 ## Decision requests
 
@@ -45,11 +45,12 @@ Two `ARB-slice` reruns with the doer limit raised to two hours: RR-automatic-res
 - DR-009: answered 2026-12-09 (all recommendations); [records 0041–0044](../../decisions/). A follow-up hold slice (exact-scope operations, the `@lib` hold code) lands before `promote-prod.sh`.
 - DR-012: answered 2026-12-08 (all recommendations); [records 0035–0038](../../decisions/). The Vitest check is rebuilt as one variable on a new branch from main; #82 closes. A throwaway spike tests the design against this repository first.
 - DR-013: answered 2026-12-09 (recommendations, delegated); [records 0048–0050](../../decisions/). The engine setting, the clone cleanup script and the per-pass push are built through ARB runs.
-- DR-014: open (2026-12-09), from the `promote-prod.sh` review: a data lock against a second server, and the hold fencing pause and resume to the promotion's token.
+- DR-014: answered 2026-12-09 (1A, 2A); [records 0052–0053](../../decisions/). One data-lock implementation lands on main through an ARB run, and the arb-cli branch adopts it.
+- Owner decisions in session, 2026-12-09: PR #85 commits per target ([0051](../../decisions/0051-epic-dispatcher-commits-per-target.md)); ARB-slice's doer is GLM after a third DeepSeek failure ([0054](../../decisions/0054-arb-slice-doer-is-glm.md)).
 - DR-004: answered 2026-12-04 (all recommendations); [records 0009–0012](../../decisions/). ARB-epic merges nothing unattended until the token split (0009) lands; the 400-attempt cap (0011) is a dispatcher change still to make.
 
 ## Next 3 actions
 
-1. PR #85: the owner picks a commit model (keep and harden, commit per target, or a write-ahead journal); then a design note revising DR-007's commit rule, its review, and the rework.
-2. The Vitest check (0035–0038): the spike supported the design; the design note is in Astra review. Then the rebuild from main and ARB-fix runs for the dashboard flakes.
-3. ARB-fix for automatic-restart again (0046), then the remaining branch regressions. The HOLD-S3 resume (0045); the exact-scope hold slice (0041, 0044); then `promote-prod.sh` (0042, 0043) and its dev dry run.
+1. The data lock (0052) as a slice through ARB-slice, then the token fence (0053). PR #85: a design note revising DR-007's commit rule for commit per target (0051), its review, and the rework.
+2. The Vitest check (0035–0038): design note merged (#119); the owner's build-input decision request, then the rebuild from main and ARB-fix runs for the dashboard flakes.
+3. `promote-prod.sh`: design note merged (#120); the `arbdev.sh` evidence prerequisites are in cross-family review; then the script, its bats tests and the dev dry run. The exact-scope hold slice (0041, 0044) after the HOLD-S3 resume.
