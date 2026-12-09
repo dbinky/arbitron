@@ -27,7 +27,7 @@ No `ARB-*` runs. See [inflight.md](inflight.md).
 
 ## Blocked
 
-- The owner: DR-006 question 3 (which credential the trusted user holds) is being confirmed. The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on the rebuilt Vitest check (DR-012, answered).
+- The owner: ARB-slice's doer (DeepSeek failed three passes today; switch to GPT?), which holds RR-automatic-restart and the HOLD-S3 resume; whether to trim the Vitest design note after Astra round 2; DR-006 question 3 (which credential the trusted user holds); DR-013 (what ARB keeps after a run). The ARB-epic smoke waits on PR #85's commit model; the dashboard flakes wait on the rebuilt Vitest check (DR-012, answered).
 
 ## Decision requests
 
