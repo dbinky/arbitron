@@ -4,6 +4,8 @@
 
 ## Open
 
+- [ ] **G-38 (paired:2, med, Area 5 ↔ Area 6): effective file listing still serves a vacated scope while its relocation is pending.** `domain/workflow/resolve.go:ListFilesVisibleFiltered` calls `repo.ListFiles` (lock only, no read settlement) per candidate; after a committed transfer/rename whose `service_revision_move.go:finishRelocation` relocation step failed, the former owner's MCP/arb `workflow files list` lists the moved workflow's file names until worker recovery deletes the source. Content reads and `ListFilesExact` are now settled (see review evidence); apply `Service.settledExists` per candidate there too, with a red-first real-root regression modelled on `cmd/arbitron/paired_admin_scope_leak_test.go`.
+- [ ] **G-39 (paired:2, low, Area 5 ↔ Area 6): no real-router test reads a moved workflow at its old and new scopes.** After a successful rename/transfer/publish, nothing drives REST `GET /workflows/{name}?result=json&workflowScope=…` and `/files/{rel}?workflowScope=…` at both old and new scopes, plus the MCP/arb effective read, through `WorkflowReadService.Read`. Guards exist (`exact_scope.go:exactScopeVisible`, source deletion under both locks in `finishRelocation`, revision-keyed arrangement in `reader.go:Reader.view`), but the TRACE is not pinned end to end.
 - [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
@@ -65,6 +67,12 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **paired:2 — refinement (Area 5 administration ↔ Area 6 scoped content).**
+  BREAK reproduced: a transfer whose post-commit `RelocateArrangements` failed (`finishRelocation` logs and returns nil) left the source tree plus its relocation intent; ordinary files skip settlement (`adapter/filesystem/file_reader.go:settled`), so the former owner read the moved file via `ReadFileExact(Private(old))` and effective `ReadFile`.
+  Fix: `domain/workflow/exact_scope.go:Service.settledExists` runs `LoadManifest` (lock + `CommitSource.Settle`) before `ReadFileExact`/`ListFilesExact`, and per candidate in `file_read.go:Service.ReadFile`; a pending intent is `ErrMutationPending` (503).
+  Regression: `cmd/arbitron/paired_admin_scope_leak_test.go` (real root, SQLite trigger outage) — red before the fix, red when only the effective-read guard is removed, green after; recovery then removes the source and the new owner reads at `Private(new)`.
+  Open: G-38 (effective listing), G-39 (success-path TRACE not pinned end to end). `TestRevisionStamperAcknowledgedSeedResume` failed once in a package run and passed in isolation (flake, unrelated).
 
 - **paired:1 — APPROVED by independent review of 700927db; only row 1 ticked.** SHARED run state/context and pending turn rows traced in both directions; G-37's closure verified.
   A→B: `adapter/http/instance_handler.go:Cancel/Pause` reaches `domain/engine/engine.go:cancelAuthorized/pauseOwn`; `domain/engine/pause_cascade.go:pauseDescendant` also interrupts after a successful state write. `cmd/arbitron/main.go:initDomainWithModelDependencies` requires and installs the same conversation handler as `TurnInterrupter`.

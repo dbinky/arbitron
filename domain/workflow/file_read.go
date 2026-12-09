@@ -25,6 +25,11 @@ func (s *Service) ReadFile(ctx context.Context, name, rel string) ([]byte, error
 		if err := s.exactScopeVisible(ctx, id, scope, name); err != nil {
 			return nil, err
 		}
+		// Settle the candidate first: a pending relocation at it stops the read
+		// rather than serving a vacated tree or falling through.
+		if _, err := s.settledExists(ctx, scope, name); err != nil {
+			return nil, err
+		}
 		data, err := s.scopedFiles.ReadScopedFile(scope, name, rel)
 		if err == nil {
 			return data, nil
