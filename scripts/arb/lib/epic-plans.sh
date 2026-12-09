@@ -42,13 +42,22 @@
 #              escapes and holding only plain strings: this epic, and 1 to 64
 #              distinct ids, each the whole string [A-Za-z0-9][A-Za-z0-9._-]*,
 #              at most 60 characters. The directory holds exactly index.json
-#              and one <id>.md per listed id, all regular files (mode 100644
-#              or 100755): no symlink, subdirectory or other file.
+#              and one <id>.md per listed id, all regular, non-executable
+#              files (mode 100644, as publication requires): no executable,
+#              symlink, subdirectory or other file.
 #              The directory holds at most 130 entries.
+#   merged_changed  a slice already merged (state.json) whose plan path or
+#              SHA-256 changed: restore it; new work takes a new slice id.
+#   history    HEAD does not descend from the base, the plans change nothing
+#              against it, or a commit since it that
+#              publication would refuse (trust.sh arb_plans_history: a merge, a
+#              path outside docs/slices/<epic>/, a non-100644 file, even one
+#              later fixed): rewrite the commits on the base.
 #   size       a plan over 2 MiB (checked before anything parses it); more
 #              than 512 consumed names across the epic, or more than 2048
 #              producer lookups (each slice's consumed names times its direct
-#              dependencies, summed), checked before slice-check runs.
+#              dependencies, summed), checked before slice-check runs; or plans whose
+#              critic input (--critic-pack) would be over 512 KiB together.
 #   format     plan-strict.pl refuses the plan (encoding, a lossy, unknown or
 #              repeated key, an unsafe or over-long value, a task or step in
 #              a fence, an inexact checkbox, too many tasks, steps or halts),
@@ -280,12 +289,14 @@ while read -r _mode _type _oid _name; do
   case "$_name" in
     index.json)
       case "$_mode $_type" in
-        "100644 blob"|"100755 blob") INDEX_OID="$_oid" ;;
+        "100644 blob") INDEX_OID="$_oid" ;;
+        "100755 blob") reject_now index "index.json is executable: publication needs mode 100644 in every commit, so a new commit cannot fix it; rewrite the local commits since the base so that none adds it executable" ;;
         *) reject_now index "index.json is not a regular file" ;;
       esac ;;
     *.md)
       case "$_mode $_type" in
-        "100644 blob"|"100755 blob")
+        "100755 blob") reject_now index "$_name is executable: publication needs mode 100644 in every commit, so a new commit cannot fix it; rewrite the local commits since the base so that none adds it executable" ;;
+        "100644 blob")
           _psz="$(tg cat-file -s "$_oid" 2>/dev/null)" || fail "cannot read the size of $_name at HEAD"
           case "$_psz" in ''|*[!0-9]*) fail "cannot read the size of $_name at HEAD" ;; esac
           [ "${#_psz}" -le 7 ] && [ "$_psz" -le 2097152 ] || OVERSIZE="$OVERSIZE $_name"
@@ -316,11 +327,11 @@ jq -se --arg e "$EPIC" '
   length == 1 and (.[0] | type) == "object" and (.[0] | keys) == ["epic", "slices"]
   and .[0].epic == $e
   and (.[0].slices | type) == "array" and (.[0].slices | length) > 0 and (.[0].slices | length) <= 64
-  and (.[0].slices | all(type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z")))
+  and (.[0].slices | all(type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z") and ascii_downcase != "plans"))
   and (.[0].slices | unique | length) == (.[0].slices | length)' "$TMP/index.json" >/dev/null 2>&1 || _jrc=$?
 case "$_jrc" in
   0) ;;
-  1|2|4|5) reject_now index "index.json is not {epic: \"$EPIC\", slices: [1 to 64 distinct ids]} and nothing else" ;;
+  1|2|4|5) reject_now index "index.json is not {epic: \"$EPIC\", slices: [1 to 64 distinct ids, none named plans]} and nothing else" ;;
   *) fail "cannot check index.json" ;;
 esac
 IDS="$(jq -r '.slices[]' "$TMP/index.json")"
@@ -473,6 +484,50 @@ jq -s --arg e "$EPIC" --argjson scopes "$SCOPES_JSON" --arg dir "$DIR/" --arg tg
 jq '.slices' "$TMP/epic.json" > "$TMP/slices.json" && jq '.viol' "$TMP/epic.json" > "$TMP/viol.json" ||
   fail "cannot read the epic rules' result"
 if [ "$(jq 'length' "$TMP/viol.json")" -gt 0 ]; then
+  emit reject "$TMP/slices.json" "$TMP/viol.json"
+fi
+# A slice already merged keeps the plan it was built against: changed
+# requirements are new work under a new slice id (the merged one is skipped).
+_st="$TR/epics/$EPIC/state.json"
+if [ -f "$_st" ] && [ ! -L "$_st" ] && arb_strict_json "$_st"; then
+  jq -c --slurpfile st "$_st" '
+    ((($st[0].retired // {}) + ($st[0].slices // {})) | if type == "object" then with_entries(select((.value | type) == "object"
+       and .value.status == "merged")) else {} end) as $m
+    | [.[] | select($m[.id] != null and ($m[.id].plan_sha256 != .plan_sha256 or $m[.id].file != .file))
+      | {slice: .id, rule: "merged_changed", detail: "slice \(.id) is already merged against another version of its plan; restore that plan, and put new work in a new slice id"}]' \
+    "$TMP/slices.json" > "$TMP/mviol.json" || fail "cannot compare the merged slices' plans"
+  [ "$(jq 'length' "$TMP/mviol.json")" -eq 0 ] || emit reject "$TMP/slices.json" "$TMP/mviol.json"
+elif [ -e "$_st" ] || [ -L "$_st" ]; then
+  fail "the epic's state.json is unreadable"
+fi
+
+# Every commit since the base, by publication's rule (trust.sh
+# arb_plans_history): a commit that ever touched a path outside the epic's
+# slice directory, or added an executable plan, is rewritten before approval.
+_rc=0; _why="$(arb_plans_history tg "$INIT_BASE" "$ARB_HEAD" "$EPIC" "$TMP")" || _rc=$?
+case "$_rc" in
+  0) ;;
+  1) jq -n --arg d "$_why; rewrite the local commits since the base (never push) so that no commit does this" \
+       '[{slice: null, rule: "history", detail: $d}]' > "$TMP/viol.json" || fail "cannot build the result"
+     emit reject "$TMP/slices.json" "$TMP/viol.json" ;;
+  *) fail "cannot check the commits since the base: $_why" ;;
+esac
+
+# The critic's input (epic-dispatch.sh --critic-pack) holds every plan's text
+# and must stay within 512 KiB: built here the same way from the snapshot, so
+# plans too long together are a size reject with a correction round, never a
+# failure after the check has passed.
+: > "$TMP/pack.jsonl"
+jq -c '.[] | {id, file, plan_sha256}' "$TMP/slices.json" > "$TMP/prow.jsonl" || fail "cannot size the critic's input"
+while IFS= read -r _row; do
+  _f="$(printf '%s' "$_row" | jq -r .file)" || fail "cannot size the critic's input"
+  jq -Rsc --argjson r "$_row" '{id: $r.id, file: $r.file, plan_sha256: $r.plan_sha256, text: .}' < "$SNAP/$_f" \
+    >> "$TMP/pack.jsonl" || fail "cannot size the critic's input"
+done < "$TMP/prow.jsonl"
+jq -sc --arg c "$ARB_HEAD" '{commit: $c, plans: .}' "$TMP/pack.jsonl" > "$TMP/pack.json" || fail "cannot size the critic's input"
+if [ "$(wc -c < "$TMP/pack.json")" -gt 524288 ]; then
+  jq -n '[{slice: null, rule: "size", detail: "the plans together are over 512 KiB as the critic'"'"'s input; shorten them or split the epic"}]' \
+    > "$TMP/viol.json" || fail "cannot build the result"
   emit reject "$TMP/slices.json" "$TMP/viol.json"
 fi
 emit pass "$TMP/slices.json" "$TMP/viol.json"
