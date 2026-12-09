@@ -49,13 +49,14 @@ type RunContext struct {
 	Quiet                bool
 	QuietAbsentWhenFalse string // selected command policy, copied before execution
 
-	serverFlag string
-	caFlag     string
-	handshook  bool
-	health     apidto.Health
-	secrets    []string
-	command    Command
-	cobra      *cobra.Command
+	serverFlag  string
+	caFlag      string
+	handshook   bool
+	health      apidto.Health
+	secrets     []string // diagnostics (Fail) redaction, longest first
+	credentials []string // subset also filtered from every output write
+	command     Command
+	cobra       *cobra.Command
 }
 
 // runner is Run's body with its two inputs explicit, so tests can drive the
@@ -84,9 +85,13 @@ func (r runner) run(ctx context.Context, env Env) int {
 	if env.Sleep == nil {
 		env.Sleep = sleepContext
 	}
-	rc := &RunContext{Env: &env, Stdout: env.Stdout, Stderr: env.Stderr, Terminal: env.StdoutIsTerminal}
-	rc.AddSecret(env.Getenv(EnvToken))
-	rc.AddSecret(env.Getenv(EnvAPIKey))
+	rc := &RunContext{Env: &env, Terminal: env.StdoutIsTerminal}
+	// Every byte arb writes goes through the secret filter, so a registered
+	// secret echoed in a success body, help or a watch frame is redacted.
+	rc.Stdout = &redactWriter{rc: rc, w: env.Stdout}
+	rc.Stderr = &redactWriter{rc: rc, w: env.Stderr}
+	rc.addCredential(env.Getenv(EnvToken))
+	rc.addCredential(env.Getenv(EnvAPIKey))
 	if err := validateTable(r.table, r.lookup); err != nil {
 		return rc.Fail(NewInternalError("invalid command table: %v", err))
 	}
@@ -97,8 +102,8 @@ func (r runner) run(ctx context.Context, env Env) int {
 	}
 	root.SetArgs(args)
 	root.SetIn(env.Stdin)
-	root.SetOut(env.Stdout)
-	root.SetErr(env.Stderr)
+	root.SetOut(rc.Stdout)
+	root.SetErr(rc.Stderr)
 	// Cobra's help callback cannot return a writer error. Render first so
 	// help has the same checked, single-write output contract as API output.
 	help := root.HelpFunc()
@@ -428,7 +433,11 @@ func (rc *RunContext) Emit(resp *restclient.Response, quietField string) error {
 // redacted, and returns the exit code.
 func (rc *RunContext) Fail(err error) int {
 	ce := asCLIError(err)
-	_ = writeErrorEnvelope(rc.Stderr, &CLIError{Code: rc.redact(ce.Code), Message: rc.redact(ce.Message), Status: ce.Status, Exit: ce.Exit})
+	dst := rc.Stderr
+	if rw, ok := dst.(*redactWriter); ok {
+		dst = rw.w // the envelope below is already redacted field by field
+	}
+	_ = writeErrorEnvelope(dst, &CLIError{Code: rc.redact(ce.Code), Message: rc.redact(ce.Message), Status: ce.Status, Exit: ce.Exit})
 	return ce.Exit
 }
 

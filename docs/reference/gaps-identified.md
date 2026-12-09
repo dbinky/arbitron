@@ -42,12 +42,10 @@
   `cmd/arbitron/interactive_turns.go:waitInteractiveTurns` logs after a false join and `main.go:close` closes SQLite anyway; `domain/engine/interactive_turns.go:completeTurn` and `failTurn` each permit a ten-second outcome write, so joining for ten seconds does not prove both writes finished.
   **[ESCALATION] single:1/review2:** the missing fixture must hold an outcome write past the join timeout, close the real stack, reopen without Start to inspect the actual row, then prove startup recovers any pending outcome as `TURN_INTERRUPTED`. Existing waiter-timeout and ordinary shutdown tests exercise these separately, not their overlap. Do not infer a join from the warning.
 
-- [ ] **G-12 (Area 2, high): Review 1 checks 4 and 8 have no redaction connection to successful output.**
-  `adapter/arbcli/runner.go:runner.run` registers environment secrets but assigns raw Env writers to RunContext and Cobra; `RunContext.Emit` passes raw stdout to JSON/table/quiet output. Only `RunContext.Fail` calls `redact`.
-  Independent full-Run probe: stdin API key reaches POST `/api/v1/connections`; an HTTP fixture echoes that exact submitted key in a 200 `connection.name`. JSON, `--table` and `--quiet` each exit 0 and print the registered key. This demonstrates missing CLI output filtering, not a claim that the real connection handler leaks keys.
-  `cmd/arbitron/arb_cli_e2e_test.go:TestArbAcceptanceSecretsNeverReachOutput` verifies server-redacted fields and error diagnostics; it never feeds a registered secret into a success sink. `adapter/arbcli/reconnect.go:writeFrameLine` and Cobra help also retain raw writers.
-  Next pass: connect registered-secret redaction to the invocation's output writers before Cobra/commands execute, covering JSON/table/quiet/help and shared frame output; preserve valid JSON and writer-error handling. Add a success-echo regression that fails on this HEAD and passes with that wiring.
-  This is a concrete wiring requirement of the assigned checks, not a deferred Review 2 decision. REST-only token creation has no arb command (`adapter/arbcli/commands_admin.go:adminCommands`), so CLI writer wiring need not change its one-time token response.
+- [ ] **G-13 (Area 2, med, for Review 2 failure lens): output filter limits.**
+  `adapter/arbcli/secrets.go:redactWriter` / `RunContext.redactBytes` filter each Write with `rc.credentials` (env token/key, credential-named secret args and document leaves, URL passwords), raw and JSON-escaped. Not filtered on 2xx output by design: `AddSecret` locators (catalog/webhook/base URLs, extras leaves, URL usernames/query/fragment), since servers return them (`TestArbSystemSettingsSecretSources`, `TestArbConnectionLifecycleStoresSealedKey`).
+  Open for failure lens: a secret split across two Writes is not caught (arb writes whole lines/bodies today); a secret made only of JSON structural characters would corrupt redacted JSON; one-character secrets redact every occurrence. Decide whether locator query/fragment values need output redaction.
+
 
 ## Won't Fix
 
@@ -129,5 +127,7 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-12 closed (single:2/review1): `runner.run` wraps Stdout/Stderr (and Cobra out/err) in `redactWriter`; `Fail` writes the underlying writer to avoid double redaction. Tests: `redact_output_test.go` (fail on previous HEAD).
 
 - **Area 1 / reconnect polling starvation:** `adapter/arbcli/interactive_send.go:interactiveSend.reconnect` polls the accepted turn and run during shared reconnect backoff/dial, then cancels and joins the worker; `TestInteractiveSend_PollsDuringReconnectBackoff` failed before the fix (completed/failed/cancelled all exited 8) and now passes, including timeout/interrupt cleanup and exactly one POST.
