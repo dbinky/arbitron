@@ -132,8 +132,10 @@ flag is written, and refuses otherwise.
 
 The numbers are §9b's. `state.json` in the promotion directory is written,
 synced and renamed **before** each operation it describes. `run` and
-`recover` take one lock file, so only one of them acts at a time. Against
-prod, both refuse unless they run inside the transient unit
+`recover` take one lock file, so only one of them acts at a time. Both
+check their target before reading any journal or acting: against prod, in
+this version, both refuse outright (see "Scope and order"). When prod use is
+enabled later, both also refuse unless they run inside the transient unit
 `arbitron-promote` (`systemd-run`), so a closed terminal cannot strand a
 stopped server; `--foreground` exists for tests and dev only.
 
@@ -142,7 +144,8 @@ stopped server; `--foreground` exists for tests and dev only.
    - No flag exists.
    - The exclusive-use check passes (see "Exclusive use").
    - No change set is given.
-2. **Hold.** Write the flag atomically with `by`, `reason`, `started_at`,
+2. **Hold.** Create the flag exclusively (it must not exist; never replace
+   one) and atomically with `by`, `reason`, `started_at`,
    `build`, `promotion_id` and no `token_id`. Under HOLD-S3 that denies
    every writer, which is right for a build-only promotion. Then:
    - **Later promotions:** wait for `held: true`.
@@ -181,14 +184,19 @@ stopped server; `--foreground` exists for tests and dev only.
       paused row, then the exclusive-use check.
    2. `sudo systemctl stop arbitron`. The unit must be inactive, with no
       holder of the data.
-   3. Back up with `sqlite3 <db> ".backup <copy>"`. This works from the
+   3. Confirm the database path still has the device and inode bound to
+      `MainPID` before the stop. Back up with `sqlite3` opening the source
+      read-only (`file:<db>?mode=ro` as a URI), then `.backup <copy>`. A
+      missing source fails without creating a file. This works from the
       stopped file and replays any WAL, so a clean close and a kept WAL both
       work. Check the copy with `PRAGMA integrity_check`.
    4. Open the stopped source read-only (the file bound to `MainPID` before
       the stop) and compare it with the copy: the same `schema_migrations`
       set and the same `instances` row count. Record both.
-   5. **Reconcile.** In the stopped image, list every instance that is
-      `running` or was created after the manifest and is not in it. On the
+   5. **Reconcile.** Compare the stopped image with the final sweep, for
+      every instance: any that is `running`, was created after the
+      manifest, or changed state or gained a node execution since the final
+      sweep (a queued run that started and finished in the gap included). On the
       first promotion these are the admissions the unheld window let
       through. They are reported by id, for review before any retry.
    6. Copy the old binary to `arbitron.prev-<id>`.
@@ -221,8 +229,9 @@ stopped server; `--foreground` exists for tests and dev only.
      the flag present and everything paused. The backup and the old binary
      are kept for the owner. Nothing is restored automatically.
 
-   The cutoff is written to `state.json` before the first resume request,
-   on the success path and on the binary-rollback path alike. After it, a
+   The cutoff is written to `state.json` before the first resume request or
+   the flag's removal, whichever comes first, on the success path and on
+   the binary-rollback path alike. After it, a
    problem is fixed forward, or rolled back by binary only when no
    migration ran (§9b). A binary rollback after release is a new
    promotion of the old binary: a fresh hold, pause and drain first.
@@ -295,8 +304,9 @@ not in the table stops for the owner.
 | Last recorded phase | Observed | Action |
 |---|---|---|
 | hold, pause or drain | unit active, old digest, own flag | step 10 for acknowledged own pauses only |
-| stop or backup | unit inactive, old binary in place | start it held, verify as in step 9, then step 10 |
-| swap (install recorded, start not verified) | any | stop the unit, then decide as in step 9 from the migration sets |
+| stop or backup | unit inactive; installed binary has the old digest; own flag present; the effective hold configuration (config and unit environment) names that flag | start it held, verify as in step 9, then step 10 |
+| stop or backup, first promotion before the config line | unit inactive, no config line | stop for the owner (starting would run unheld) |
+| swap (install recorded, start not verified) | unit inactive, or active with the old or new recorded digest; own flag present | stop the unit if active, then decide as in step 9 from the migration sets |
 | post-swap passed (cutoff recorded) | unit active, new digest, held | step 10 |
 | resume in progress | — | per instance, below |
 | `needs_owner`, failed rollback | — | stop for the owner |
@@ -313,7 +323,24 @@ again. Every other outstanding intent goes to the owner.
 
 - the artifact and canary bindings (not a prior rehearsal);
 - the expected container, image, build and mounts;
-- the dev flag path.
+- **the endpoint.** The API address is derived from the running dev
+  container's process (its listening socket, read through `/proc`), not
+  from a URL setting, and must answer with the dev build's version. Any
+  other listener on that address, prod included, refuses the rehearsal
+  before its first state-changing request;
+- the dev flag path, with no server flag present there. The rehearsal
+  creates the server flag exclusively (no overwrite), as it does the
+  wrapper's marker;
+- **its own runs only.** Dev must have no non-terminal instance the
+  rehearsal did not create. The rehearsal pauses and resumes only runs it
+  started for the purpose, so pause ownership never depends on intervention
+  history.
+
+On prod, and in `recover`, a pause the script cannot prove is its own is
+left for the owner. Intervention history alone is not proof, because the
+owner's own actions on their runs are not recorded there. DR-014 question 2
+removes the ambiguity by fencing pause and resume to the promotion's token
+while held.
 
 It then runs steps 2 to 5 against dev, with Docker as the service manager.
 After the backup it starts the container held, and checks, in order:
@@ -369,7 +396,22 @@ The script is bash, `set -euo pipefail` and shellcheck-clean.
     resume: the requests it sends are asserted, with no repeated resume;
   - an instance admitted after the final unheld sweep: reported by id;
   - a rehearsal that finds a foreign dev marker, refused;
-  - an old binary that restarts unheld after a rollback: `needs_owner`.
+  - an old binary that restarts unheld after a rollback: `needs_owner`;
+  - `recover` given a plausible prod journal: zero service, flag and
+    instance changes;
+  - recovery whose observations do not match its row (another binary, a
+    missing own flag, no config line yet): zero service actions;
+  - death just after the flag's removal with nothing resumed: the cutoff is
+    on disk and recovery keeps the released state;
+  - a rehearsal whose address is served by a prod stand-in: refused, with
+    zero writes to that listener;
+  - an operator's server flag already present on dev: refused, with the
+    flag's bytes and the held queue unchanged;
+  - a dev instance the rehearsal did not create: refused;
+  - a queued run that starts and finishes between the final sweep and the
+    stop: reported by id;
+  - a backup source missing after the stop: refused, and the path stays
+    absent.
 - **Mutation checks.** Each guard is mutation-checked.
 - **For real.** The dry run runs for real on dev, through `arbdev.sh
   rehearse`.
