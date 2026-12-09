@@ -1,15 +1,6 @@
 # Gaps Identified — arb CLI
 
-**Rule:** records are at most ten lines; closed items are moved under `- **Area 10 / single:10/review1 — wiring lens, no defects found.**
-  C1: `restclient/websocket.go:OpenInstanceStream/OpenSystemStream` dial `/instances/{id}/ws[?subtree=1]` and `/ws`, both registered in `adapter/http/server.go:310,430` and `apiparity/rest_only.go`; bearer token, TLS transport and no-redirect pinned by `websocket_test.go`.
-  C2: `reconnect.go:reconnectStream` is the only reconnect path (`instance_watch.go:run`, `system_watch.go:runSystemWatch`); `TestInstanceWatch_/TestSystemWatch_ReconnectsThreeTimesThenExits6NamingTheServer` assert 1s/2s/4s, attempt/maxAttempts/delayMs lines, exit 6.
-  C3: `instanceWatch.run` snapshots after opening the socket; `watchReconcileInterval` is only overridden in `instance_watch_test.go:178`, so the 5 s ticker is the production default.
-  C4: `server.go:276` builds `SystemStreamHandler` with the real bus and instance repo; `canSee` admin/owner/fail-closed covered in `system_stream_handler_test.go`. Subtree streaming is wired by `cmd/arbitron/main.go:545` into `server.go:274`.
-  C5: `arb_watch_e2e_test.go:bootWatchStack` uses `initStartedDomain` + `ds.httpDeps()` (the production builder) and drives completed/failed/cancelled/finished/unknown/timeout/subtree runs; `arb_system_watch_e2e_test.go` drives real runs to stdout and Ctrl-C exit 0. `cmd/arb/main.go:processEnv` feeds `Interrupt: ctx.Done()` from the SIGINT/SIGTERM context.
-  Verification: `go build ./...`; `go test -count=1 ./adapter/arbcli ./adapter/restclient`, `./adapter/http -run 'Stream|System|WebSocket'`, `./cmd/arbitron -run 'ArbInstanceWatchE2E|ArbSystemWatchE2E'` all pass.
-  Note for review 2 (not a defect): the e2e stack runs in local/admin mode only, so non-admin scoping and a real-server drop/reconnect are proven at handler and fake-server level, not end to end.
-
-## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
+**Rule:** records are at most ten lines; closed items are moved under `## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
 
 ## Open
 
@@ -73,6 +64,25 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 10 / single:10/review1 — APPROVED by independent wiring review of 81f3bb6b.**
+  C1: `adapter/arbcli/runner.go:RunContext.Connect` feeds selected URL/CA/token/transport to `adapter/restclient/client.go:New`; `websocket.go:OpenInstanceStream/OpenSystemStream` dial the routes registered by `adapter/http/server.go:NewRouterFromDeps` and listed in `adapter/apiparity/rest_only.go:restOnlyTable`. Path/token/subtree/private-CA/redirect tests pass.
+  C2: `adapter/arbcli/instance_watch.go:instanceWatch.run` and `system_watch.go:runSystemWatch` both call `reconnect.go:reconnectStream`; `ReconnectDelays` is 1s/2s/4s and each attempt writes attempt/maxAttempts/delayMs through `writeArbLine`. Both reconnect fixtures pass.
+  C3/folded: `adapter/arbcli/instance_watch.go:instanceWatch.run` opens/buffers, reads `snapshot`, immediately finishes terminal runs, and starts the production 5s `watchReconcileInterval` ticker; finished-run and dropped-terminal reconciliation fixtures pass.
+  C4: `cmd/arbitron/main.go:initDomainWithModelDependencies` supplies one real bus to the engine and `domainStack.httpDeps`; `adapter/http/server.go:NewRouterFromDeps` injects that bus and SQLite instances into `SystemStreamHandler`. `system_stream_handler.go:HandleWebSocket/canSee` enforces identity, admin/all, owner/only and unresolved/drop; scoping tests pass.
+  C5: `cmd/arbitron/arb_watch_e2e_test.go:bootWatchStack` boots the production domain/router; its completed/failed/cancelled/unknown/finished/timeout/subtree tests cover happy, failure, negative, edge and composition scenarios. `arb_system_watch_e2e_test.go:TestArbSystemWatchE2E_StreamsVisibleEventsUntilInterrupt` proves real engine events reach stdout; `cmd/arb/main.go:processEnv` wires signal cancellation.
+  Load-bearing producer proven: temporary Go overlay replaces only `cmd/arbitron/main.go:domainStack.httpDeps`'s EventBus with an empty `eventbus.New()`; `TestArbInstanceWatchE2E_CompletedRunStreamsEventsAndExits0` exits 1 at its live-node-event assertion despite reconciliation observing completed. Unmodified watch E2E tests exit 0.
+  Measurement placeholders were unfilled: fresh `go build ./...`; `go test -count=1 -timeout 10m ./adapter/arbcli ./adapter/restclient ./adapter/http ./cmd/arbitron`; `go test -count=1 -timeout 2m ./cmd/arb ./adapter/apiparity`; and the separate watch E2E run all exit 0. No production or test files changed by this review.
+  Repaired this pass's malformed ledger header and moved its evidence under Review evidence. C1–C5 and both folded inputs demonstrated; only Area 10 Review 1 ticked, no new wiring gap.
+
+- **Area 10 / single:10/review1 — wiring lens, no defects found.**
+  C1: `restclient/websocket.go:OpenInstanceStream/OpenSystemStream` dial `/instances/{id}/ws[?subtree=1]` and `/ws`, both registered in `adapter/http/server.go:310,430` and `apiparity/rest_only.go`; bearer token, TLS transport and no-redirect pinned by `websocket_test.go`.
+  C2: `reconnect.go:reconnectStream` is the only reconnect path (`instance_watch.go:run`, `system_watch.go:runSystemWatch`); `TestInstanceWatch_/TestSystemWatch_ReconnectsThreeTimesThenExits6NamingTheServer` assert 1s/2s/4s, attempt/maxAttempts/delayMs lines, exit 6.
+  C3: `instanceWatch.run` snapshots after opening the socket; `watchReconcileInterval` is only overridden in `instance_watch_test.go:178`, so the 5 s ticker is the production default.
+  C4: `server.go:276` builds `SystemStreamHandler` with the real bus and instance repo; `canSee` admin/owner/fail-closed covered in `system_stream_handler_test.go`. Subtree streaming is wired by `cmd/arbitron/main.go:545` into `server.go:274`.
+  C5: `arb_watch_e2e_test.go:bootWatchStack` uses `initStartedDomain` + `ds.httpDeps()` (the production builder) and drives completed/failed/cancelled/finished/unknown/timeout/subtree runs; `arb_system_watch_e2e_test.go` drives real runs to stdout and Ctrl-C exit 0. `cmd/arb/main.go:processEnv` feeds `Interrupt: ctx.Done()` from the SIGINT/SIGTERM context.
+  Verification: `go build ./...`; `go test -count=1 ./adapter/arbcli ./adapter/restclient`, `./adapter/http -run 'Stream|System|WebSocket'`, `./cmd/arbitron -run 'ArbInstanceWatchE2E|ArbSystemWatchE2E'` all pass.
+  Note for review 2 (not a defect): the e2e stack runs in local/admin mode only, so non-admin scoping and a real-server drop/reconnect are proven at handler and fake-server level, not end to end.
 
 - **Area 9 / single:9/review2 — APPROVED by independent approver (77af6ac6).**
   verify-tests placeholders unfilled → measured by hand: `go build ./...` ok; `go test ./adapter/{http,mcp,sqlite,arbcli} ./domain/{notification,schedule}` ok; cmd `TestScheduleMissingWorkflowRefusesRunNow|TestUserRoleConcurrentDemotionKeepsLastAdmin|TestMCPShapes_Admin|TestArb{Schedule,User,Notification}Commands` ok.

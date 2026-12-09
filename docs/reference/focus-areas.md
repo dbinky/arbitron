@@ -17,7 +17,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
 | 7 | arb uses the selected server with verified TLS and rejects unsupported API versions | high | [x] | [x] |
 | 8 | System queue, Teams and config administration is admin-gated and changes what queue admission enforces | high | [x] | [x] |
 | 9 | Notifications, schedules, users and tokens keep their owner scoping across REST, MCP and arb | high | [x] | [x] |
-| 10 | arb instance watch and system watch stream visible events to a documented exit under the shared reconnect policy | med | [ ] | [ ] |
+| 10 | arb instance watch and system watch stream visible events to a documented exit under the shared reconnect policy | med | [x] | [ ] |
 | 11 | arb workflow check-refs reads every visible workflow and @lib and reports removed tools and obsolete fields without writing | med | [ ] | [ ] |
 | 12 | arb is built, released, installed and verified beside arbitron with matching version stamps | med | [ ] | [ ] |
 
