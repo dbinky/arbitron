@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.canceltarget}/cancel"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "state": "cancelled",
+    "status": "cancelled"
+  }
+}

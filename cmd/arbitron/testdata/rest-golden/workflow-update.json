@@ -1,0 +1,49 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/workflows/arb-golden-new",
+    "body": "{\"name\":\"ignored\",\"description\":\"updated by golden\",\"inputs\":[],\"nodes\":[{\"id\":\"n1\",\"type\":\"transform\",\"entrypoint\":true,\"config\":{\"operations\":[{\"variable\":\"x\",\"operation\":\"set\",\"value\":2}]}}],\"edges\":[]}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "author": "",
+    "defaultErrorBehavior": {},
+    "description": "updated by golden",
+    "edges": [],
+    "id": "<uuid>",
+    "inputs": [],
+    "name": "arb-golden-new",
+    "nodes": [
+      {
+        "config": {
+          "operations": [
+            {
+              "operation": "set",
+              "value": 2,
+              "variable": "x"
+            }
+          ]
+        },
+        "description": "",
+        "entrypoint": true,
+        "errorBehavior": {},
+        "id": "n1",
+        "label": "",
+        "type": "transform"
+      }
+    ],
+    "presentation": {
+      "name": "arb-golden-new",
+      "ownerId": "<user.local>",
+      "reason": "update",
+      "retained": {
+        "source": "none"
+      },
+      "revision": "<revision>",
+      "savedAt": "<time>",
+      "scope": "private"
+    }
+  }
+}

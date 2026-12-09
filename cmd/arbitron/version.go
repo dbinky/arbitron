@@ -4,24 +4,18 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-)
 
-// Build-time version metadata. These are overridden at build time with
-// -ldflags "-X main.version=… -X main.commit=… -X main.date=…" (see the
-// Makefile dist/release targets and the release workflow). When unstamped (a
-// plain `go build`/`go run`/`go test`) they carry dev sentinels so the binary
-// always reports a sane, non-empty version.
-var (
-	version = "dev"
-	commit  = "none"
-	date    = "unknown"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 )
 
 // versionString renders the human-readable version line embedded in the binary.
-// It is the single source of truth shared by the `version` subcommand and the
+// The metadata lives in adapter/buildinfo (stamped with -ldflags
+// "-X github.com/arbitron/arbitron/adapter/buildinfo.Version=…" and its
+// siblings; see the Makefile DIST_LDFLAGS and .github/workflows/build.yml). It
+// is the single source of truth shared by the `version` subcommand and the
 // root `--version` template so both surfaces print identical text.
 func versionString() string {
-	return fmt.Sprintf("arbitron %s (commit %s, built %s)", version, commit, date)
+	return buildinfo.Line("arbitron")
 }
 
 // newVersionCmd builds the `version` subcommand. It prints the ldflags-stamped

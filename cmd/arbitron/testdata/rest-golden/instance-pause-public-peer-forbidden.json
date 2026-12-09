@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.public}/pause"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "body": {
+    "code": "FORBIDDEN",
+    "error": "instance <inst.public>: identity: forbidden"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.completed}/variables/history"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "capturedAt": "<time>",
+      "id": "<snap.completed>",
+      "instanceId": "<inst.completed>",
+      "nodeId": "t1",
+      "variables": {
+        "prepared": true,
+        "topic": "golden"
+      }
+    }
+  ]
+}

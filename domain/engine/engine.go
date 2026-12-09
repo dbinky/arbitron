@@ -548,6 +548,9 @@ func (e *Engine) TriggerWithDepartment(ctx context.Context, workflowName string,
 	if strings.TrimSpace(priority) == "" {
 		priority = string(instance.PriorityNormal)
 	}
+	if err := instance.ValidatePriority(priority); err != nil {
+		return uuid.Nil, false, err
+	}
 	spec := triggerSpec{
 		workflowName:       workflowName,
 		variables:          variables,

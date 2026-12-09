@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,13 @@ func pinLayoutE2EEnv(t *testing.T) {
 	for _, key := range []string{"ARBITRON_LAYOUT_MAXATTEMPTS", "ARBITRON_LAYOUT_BROWSERPATH", "ARBITRON_LAYOUT_ARTIFACTDIR", "ARBITRON_LAYOUT_BROWSERNOSANDBOX", "ARBITRON_SAMPLES_SEED", "ARBITRON_SAMPLES_SOURCEDIR"} {
 		unsetenvForTest(t, key)
 	}
+}
+
+// pinParityWorldEnv pins shared inputs before parity subtests run in parallel.
+func pinParityWorldEnv(t *testing.T) {
+	t.Helper()
+	pinSinkRootEnv(t)
+	setenvForTest(t, "ARBITRON_LAYOUT_BROWSERPATH", filepath.Join(t.TempDir(), "no-such-browser"))
 }
 
 // pinSinkRootEnv sets the master key every bootSinkRoot stack boots with.

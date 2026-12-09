@@ -33,7 +33,7 @@ _stage_externals() {
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_1.0.0_%s_%s\n" "$(printf BIN | shasum -a 256 | cut -d" " -f1)" "$OS_TOKEN" "$ARCH_TOKEN" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf BIN | shasum -a 256 | cut -d" " -f1)"; printf "%s  arbitron_1.0.0_%s_%s\n%s  arb_1.0.0_%s_%s\n" "$h" "$OS_TOKEN" "$ARCH_TOKEN" "$h" "$OS_TOKEN" "$ARCH_TOKEN" > "$dest" ;;
       *releases*)   printf "BIN" > "$dest" ;;
       *)            echo 200 ;;   # health check
     esac
@@ -56,6 +56,7 @@ _assert_artifacts() {
   [ "$nbytes" = "32" ]
   # binary installed + executable
   [ -x "$(layout_bin)/arbitron" ]
+  [ -x "$(layout_bin)/arb" ]
 }
 
 @test "fresh macOS install produces all artifacts and passes health check" {

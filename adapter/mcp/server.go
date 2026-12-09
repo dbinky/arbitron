@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/settings"
+
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -34,6 +37,15 @@ func NewServer(name, version string) *Server {
 // NewServerWithDeps constructs a new MCP Server pre-wired with domain dependencies.
 func NewServerWithDeps(name, version string, deps *Deps) *Server {
 	srv := NewServer(name, version)
+	// Legacy callers may omit the shared services; production supplies both.
+	if deps != nil && deps.Config != nil {
+		if deps.QueueCaps == nil {
+			deps.QueueCaps = config.NewQueueCapsStore(deps.Config)
+		}
+		if deps.SystemAdmin == nil {
+			deps.SystemAdmin = settings.NewSystemAdmin(deps.Settings, deps.QueueManager, deps.QueueCaps)
+		}
+	}
 	srv.deps = deps
 	if deps != nil && deps.EventBus != nil {
 		srv.subs = NewSubscriptionManager(deps.EventBus)

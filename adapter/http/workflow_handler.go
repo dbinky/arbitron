@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,9 +13,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -51,12 +53,13 @@ func writeSharedReadOnlyOrNotFound(w http.ResponseWriter, name string, err error
 	if writeMutationPending(w, err) {
 		return true
 	}
-	switch {
-	case errors.Is(err, workflow.ErrSharedReadOnly):
-		WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
+	c := apimap.ClassifyKnown(err, workflow.ErrSharedReadOnly, workflow.ErrNotFound)
+	switch c.Code {
+	case "CONFLICT":
+		WriteError(w, c.Status, c.Code, err.Error())
 		return true
-	case errors.Is(err, workflow.ErrNotFound):
-		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
+	case "NOT_FOUND":
+		WriteError(w, c.Status, c.Code, "workflow not found: "+name)
 		return true
 	}
 	return false
@@ -85,6 +88,7 @@ type workflowStatsReader interface {
 type WorkflowHandler struct {
 	repo           workflow.Repository
 	wfSvc          *workflow.Service
+	workflowRead   *layout.WorkflowReadService
 	service        TriggerService
 	fileReader     engine.FileReader
 	stats          workflowStatsReader
@@ -137,6 +141,11 @@ func (h *WorkflowHandler) SetWorkflowService(svc *workflow.Service) {
 	}
 }
 
+// SetWorkflowRead installs the shared authorized canonical workflow reader.
+func (h *WorkflowHandler) SetWorkflowRead(svc *layout.WorkflowReadService) {
+	h.workflowRead = svc
+}
+
 // triggerRequest is the JSON body for triggering a workflow.
 type triggerRequest struct {
 	Variables map[string]any `json:"variables"`
@@ -157,25 +166,71 @@ func safeWorkflowName(name string) bool {
 
 // List handles GET /workflows and returns a JSON array of workflow summaries.
 func (h *WorkflowHandler) List(w http.ResponseWriter, r *http.Request) {
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	summaries, err := h.wfSvc.List(r.Context())
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list workflows")
 		return
 	}
-	if summaries == nil {
-		summaries = []workflow.WorkflowSummary{}
+	WriteJSON(w, http.StatusOK, apimap.WorkflowSummaries(apimap.ApplyWindow(summaries, win)))
+}
+
+// writeWorkflowDefinition writes the domain manifest through the shared projection.
+func writeWorkflowDefinition(w http.ResponseWriter, status int, wf *workflow.Workflow) {
+	def, err := apimap.WorkflowDefinition(wf)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode workflow")
+		return
 	}
-	WriteJSON(w, http.StatusOK, summaries)
+	WriteJSON(w, status, def)
+}
+
+// writeWorkflowRead writes the canonical projection without changing the legacy writer.
+func writeWorkflowRead(w http.ResponseWriter, wf *workflow.Workflow, view layout.View) {
+	out, err := apimap.WorkflowRead(wf, view)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode workflow")
+		return
+	}
+	WriteJSON(w, http.StatusOK, out)
 }
 
 // Get handles GET /workflows/{name} and returns the full workflow definition.
 func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
 		return
 	}
-	wf, err := h.wfSvc.Load(r.Context(), name)
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	if scope != nil && urlParam(r, "name") == workflow.LibraryRefName {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", restLibraryWorkflowScopeRefusal)
+		return
+	}
+	var wf *workflow.Workflow
+	var view layout.View
+	var err error
+	if jsonResult {
+		if h.workflowRead == nil {
+			WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "workflow read service unavailable")
+			return
+		}
+		wf, view, err = h.workflowRead.Read(r.Context(), name, scope)
+	} else if scope != nil {
+		wf, err = h.wfSvc.LoadExact(r.Context(), *scope, name)
+	} else {
+		wf, err = h.wfSvc.Load(r.Context(), name)
+	}
 	if err != nil {
 		if errors.Is(err, workflow.ErrNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -187,7 +242,11 @@ func (h *WorkflowHandler) Get(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load workflow")
 		return
 	}
-	WriteJSON(w, http.StatusOK, wf)
+	if jsonResult {
+		writeWorkflowRead(w, wf, view)
+		return
+	}
+	writeWorkflowDefinition(w, http.StatusOK, wf)
 }
 
 // GroupLayout handles GET /workflows/{name}/group-layout using the same
@@ -257,15 +316,7 @@ func (h *WorkflowHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	// Use the same caller-scoped group and spawn checks as MCP validation.
 	opts := h.wfSvc.GroupValidateOptions(r.Context())
 	errs := workflow.Validate(wf, checker, h.profileChecker, h.connChecker, opts...)
-	valid := !hasHardValidationError(errs)
-	if errs == nil {
-		errs = []workflow.ValidationError{}
-	}
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"valid":  valid,
-		"errors": errs,
-	})
+	WriteJSON(w, http.StatusOK, apimap.ValidationResult(!hasHardValidationError(errs), errs))
 }
 
 // hasHardValidationError reports whether any finding gates validity;
@@ -286,16 +337,7 @@ func writeGroupValidationError(w http.ResponseWriter, err error) bool {
 	if !errors.As(err, &gve) {
 		return false
 	}
-	errs := gve.Errors
-	if errs == nil {
-		errs = []workflow.ValidationError{}
-	}
-	WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
-		"error":  gve.Error(),
-		"code":   "GROUP_VALIDATION_FAILED",
-		"valid":  false,
-		"errors": errs,
-	})
+	WriteJSON(w, http.StatusUnprocessableEntity, apimap.GroupValidationFailure(gve))
 	return true
 }
 
@@ -332,6 +374,11 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
+		if errors.Is(err, instance.ErrInvalidPriority) {
+			classification := apimap.Classify(err)
+			WriteError(w, classification.Status, classification.Code, err.Error())
+			return
+		}
 		if errors.Is(err, engine.ErrInvalidDepartmentOverride) {
 			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 			return
@@ -357,10 +404,7 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		state = "running"
 	}
 
-	WriteJSON(w, status, map[string]any{
-		"instanceId": id.String(),
-		"state":      state,
-	})
+	WriteJSON(w, status, apidto.TriggerResult{InstanceID: id.String(), State: state})
 }
 
 // publishRequest is the JSON body for publishing a private workflow.
@@ -428,7 +472,7 @@ func (h *WorkflowHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "published", "name": req.PublishedName})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "published", Name: req.PublishedName})
 }
 
 // SetVisibility handles PUT /workflows/{name}/visibility and changes an existing
@@ -461,7 +505,7 @@ func (h *WorkflowHandler) SetVisibility(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "visibility_updated", "name": name})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "visibility_updated", Name: name})
 }
 
 // Copy handles POST /workflows/{name}/copy and copies a shared workflow into
@@ -501,7 +545,7 @@ func (h *WorkflowHandler) Copy(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "copied", "name": req.NewName})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "copied", Name: req.NewName})
 }
 
 // Stats handles GET /workflows/{name}/stats and returns execution statistics.
@@ -555,7 +599,7 @@ func (h *WorkflowHandler) Stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, stats)
+	WriteJSON(w, http.StatusOK, apimap.WorkflowStats(stats))
 }
 
 // Create handles POST /workflows and creates a new workflow definition.
@@ -585,7 +629,7 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create workflow")
 		return
 	}
-	WriteJSON(w, http.StatusCreated, wf)
+	writeWorkflowDefinition(w, http.StatusCreated, &wf)
 }
 
 // Update handles PUT /workflows/{name} and updates an existing workflow definition.
@@ -616,11 +660,15 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update workflow")
 		return
 	}
-	WriteJSON(w, http.StatusOK, wf)
+	writeWorkflowDefinition(w, http.StatusOK, &wf)
 }
 
 // Delete handles DELETE /workflows/{name} and removes a workflow definition.
 func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -645,19 +693,45 @@ func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.WorkflowLifecycleResult{Status: "deleted", Name: name})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // ListFiles handles GET /workflows/{name}/files and returns the list of files
 // in a workflow directory.
 func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryListFiles(w, r)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
 		return
 	}
 
-	files, err := h.wfSvc.ListFiles(r.Context(), name)
+	win, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	var files []string
+	var err error
+	if scope != nil {
+		files, err = h.wfSvc.ListFilesExact(r.Context(), *scope, name)
+	} else {
+		files, err = h.wfSvc.ListFiles(r.Context(), name)
+	}
 	if err != nil {
 		if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrInvalidName) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -666,6 +740,7 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list files")
 		return
 	}
+	files = apimap.ApplyWindow(files, win)
 	if files == nil {
 		files = []string{}
 	}
@@ -674,6 +749,18 @@ func (h *WorkflowHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 
 // ReadFile handles GET /workflows/{name}/files/* and returns the raw file contents.
 func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryReadFile(w, r, jsonResult)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -686,20 +773,35 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := h.fileReader.ReadFile(callerOwner(r.Context()), name, filePath)
+	scope, ok := parseWorkflowScope(w, r)
+	if !ok {
+		return
+	}
+	if scope != nil && !jsonResult {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "workflowScope requires result=json")
+		return
+	}
+	if scope != nil && (filePath == workflow.LibraryRefName || strings.HasPrefix(filePath, workflow.LibraryPathPrefix)) {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid library path: "+filePath)
+		return
+	}
+	var data []byte
+	var err error
+	if scope != nil {
+		data, err = h.wfSvc.ReadFileExact(r.Context(), *scope, name, filePath)
+	} else {
+		data, err = h.fileReader.ReadFile(callerOwner(r.Context()), name, filePath)
+	}
 	if err != nil {
-		if errors.Is(err, workflow.ErrInvalidLibPath) {
-			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid library path: "+filePath)
-			return
+		writeReadFileError(w, filePath, err)
+		return
+	}
+	if jsonResult {
+		out := apidto.FileContent{Workflow: name, Path: filePath, Content: string(data)}
+		if scope != nil {
+			out.Scope = workflowScopeLabel(*scope)
 		}
-		if errors.Is(err, workflow.ErrNotFound) || errors.Is(err, workflow.ErrFileNotFound) || errors.Is(err, workflow.ErrInvalidName) || errors.Is(err, os.ErrNotExist) {
-			WriteError(w, http.StatusNotFound, "NOT_FOUND", "file not found: "+filePath)
-			return
-		}
-		if writeMutationPending(w, err) {
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to read file")
+		WriteJSON(w, http.StatusOK, out)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -709,6 +811,18 @@ func (h *WorkflowHandler) ReadFile(w http.ResponseWriter, r *http.Request) {
 
 // WriteFile handles PUT /workflows/{name}/files/* and writes content to a file.
 func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryWriteFile(w, r, jsonResult)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -746,11 +860,27 @@ func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write file")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "written"})
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.FileMutationResult{Status: "written", Name: name, Path: filePath})
+		return
+	}
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "written"})
 }
 
 // DeleteFile handles DELETE /workflows/{name}/files/* and removes a file.
 func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
+	isLib, ok := routeLibraryRequest(w, r)
+	if !ok {
+		return
+	}
+	if isLib {
+		h.libraryDeleteFile(w, r, jsonResult)
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if !safeWorkflowName(name) {
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "workflow not found: "+name)
@@ -780,6 +910,10 @@ func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete file")
+		return
+	}
+	if jsonResult {
+		WriteJSON(w, http.StatusOK, apidto.FileMutationResult{Status: "deleted", Name: name, Path: filePath})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

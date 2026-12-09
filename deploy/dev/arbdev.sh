@@ -35,7 +35,7 @@
 #
 # Layout under ARB_DEV_ROOT (default ~/.arbitron-dev):
 #   home/                 bind-mounted at /home/arbitron (persistent)
-#   builds/<sha>/         arbitron, samples/, BUILD.json
+#   builds/<sha>/         arbitron, arb, samples/, BUILD.json
 #   builds/current        symlink to the <sha> the container runs
 #   builds/active.json    the exact build (sha + BUILD.json hash, artifact id
 #                         and digest) last brought up healthy; removed before
@@ -407,7 +407,7 @@ find_run() {
       | sort_by(.id) | last | if . then {id, run_attempt} else empty end'
 }
 
-ART_FILES="BUILD.json SHA256SUMS arbitron canary.tar.gz samples.tar.gz"
+ART_FILES="BUILD.json SHA256SUMS arb arbitron canary.tar.gz samples.tar.gz"
 
 # fetch_ci_build <sha> <run json>: fetch the run's artifact for its attempt,
 # bound by id and digest, check every byte against its manifest, and stage it
@@ -435,9 +435,9 @@ fetch_ci_build() {
   mkdir "$tmp/a"
   unzip -q "$tmp/a.zip" -d "$tmp/a"
   sums="$tmp/a/SHA256SUMS"
-  [ "$(wc -l < "$sums")" -eq 4 ] &&
-    [ "$(grep -cE '^[0-9a-f]{64}  (arbitron|samples\.tar\.gz|canary\.tar\.gz|BUILD\.json)$' "$sums")" -eq 4 ] &&
-    [ "$(cut -c67- "$sums" | LC_ALL=C sort -u | wc -l)" -eq 4 ] ||
+  [ "$(wc -l < "$sums")" -eq 5 ] &&
+    [ "$(grep -cE '^[0-9a-f]{64}  (arbitron|arb|samples\.tar\.gz|canary\.tar\.gz|BUILD\.json)$' "$sums")" -eq 5 ] &&
+    [ "$(cut -c67- "$sums" | LC_ALL=C sort -u | wc -l)" -eq 5 ] ||
     die "artifact checksum list is malformed; not deploying"
   ( cd "$tmp/a" && sha256sum --quiet --strict -c SHA256SUMS ) || die "artifact checksum mismatch; not deploying"
   jq -e --arg sha "$sha" --argjson run "$run_id" --argjson at "$attempt" \
@@ -447,6 +447,7 @@ fetch_ci_build() {
   d="$ROOT/builds/$sha"
   rm -rf "$d.partial"; mkdir -p "$d.partial/samples" "$d.partial/canary-set"
   install -m 0755 "$tmp/a/arbitron" "$d.partial/arbitron"
+  install -m 0755 "$tmp/a/arb" "$d.partial/arb"
   tar -xzf "$tmp/a/samples.tar.gz" -C "$d.partial/samples"
   tar -xzf "$tmp/a/canary.tar.gz" -C "$d.partial/canary-set"
   jq --arg src "ci:$GH_REPO:run/$run_id/attempt/$attempt" --arg at "$(now)" \

@@ -1,0 +1,93 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.paused}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "createdAt": "<time>",
+    "currentNodeId": "t2",
+    "id": "<inst.paused>",
+    "interactiveActive": false,
+    "interactiveNodeId": null,
+    "layout": {
+      "attemptLimit": 0,
+      "attemptsUsed": 0,
+      "available": true,
+      "displayStatus": "legacy",
+      "findings": [],
+      "jobGeneration": 0,
+      "provenance": "legacy",
+      "resultGeneration": 0,
+      "retained": {
+        "source": "none"
+      },
+      "retryEligible": false,
+      "savedRevision": "",
+      "unreviewed": true
+    },
+    "originalVariables": {
+      "topic": "golden"
+    },
+    "ownerId": "<user.local>",
+    "priority": "normal",
+    "state": "paused",
+    "updatedAt": "<time>",
+    "variables": {
+      "topic": "golden"
+    },
+    "visibility": "private",
+    "workflowName": "arb-golden",
+    "workflowSnapshot": {
+      "description": "REST characterization fixture",
+      "edges": [
+        {
+          "source": "t1",
+          "target": "t2"
+        }
+      ],
+      "inputs": [
+        {
+          "description": "subject",
+          "name": "topic",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "name": "arb-golden",
+      "nodes": [
+        {
+          "config": {
+            "operations": [
+              {
+                "operation": "set",
+                "value": true,
+                "variable": "prepared"
+              }
+            ]
+          },
+          "entrypoint": true,
+          "id": "t1",
+          "label": "Prepare",
+          "type": "transform"
+        },
+        {
+          "config": {
+            "operations": [
+              {
+                "operation": "set",
+                "value": true,
+                "variable": "finished"
+              }
+            ]
+          },
+          "id": "t2",
+          "label": "Finish",
+          "type": "transform"
+        }
+      ]
+    }
+  }
+}

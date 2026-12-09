@@ -95,10 +95,12 @@ timer_env() {
 }
 
 # make_artifact <sha> [canary exit code] [canary body]: the files build.yml
-# uploads, zipped as the artifact API serves them, plus a matching listing.
+# uploads (server, CLI, samples, canary set, BUILD.json, SHA256SUMS), zipped as
+# the artifact API serves them, plus a matching listing.
 make_artifact() {
   rm -rf "$ART"; mkdir -p "$ART" "$BATS_TEST_TMPDIR/src/samples/wf" "$BATS_TEST_TMPDIR/src/canary"
   printf '#!/bin/sh\necho arbitron\n' > "$ART/arbitron"; chmod +x "$ART/arbitron"
+  printf '#!/bin/sh\necho arb\n' > "$ART/arb"; chmod +x "$ART/arb"
   echo '{}' > "$BATS_TEST_TMPDIR/src/samples/wf/workflow.json"
   tar -czf "$ART/samples.tar.gz" -C "$BATS_TEST_TMPDIR/src/samples" .
   local rc="${2:-0}" body="${3:-}"
@@ -115,7 +117,7 @@ EOF
   tar -czf "$ART/canary.tar.gz" -C "$BATS_TEST_TMPDIR/src/canary" .
   jq -n --arg sha "$1" --argjson run "$RUN_ID" --argjson at "$ATTEMPT" \
     '{sha: $sha, run_id: $run, run_attempt: $at, os: "linux", arch: "amd64"}' > "$ART/BUILD.json"
-  (cd "$ART" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS)
+  (cd "$ART" && sha256sum arbitron arb samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS)
   rezip
 }
 
@@ -160,6 +162,9 @@ refused() {
   [ "$status" -eq 0 ]
   d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
   [ -x "$d/arbitron" ]
+  [ -x "$d/arb" ]
+  cmp -s "$d/arb" "$ART/arb"
+  [ "$(stat -c '%a' "$d/arb")" = 755 ]
   [ -f "$d/samples/wf/workflow.json" ]
   [ "$(jq -r .source "$d/BUILD.json")" = "ci:acme/arbitron:run/777/attempt/2" ]
   [ "$(jq -r .artifact.id "$d/BUILD.json")" = 4242 ]
@@ -172,6 +177,40 @@ refused() {
   [ "$(jq -r .pass "$d/canary.json")" = true ]
   [ "$(jq -r .build "$d/canary.json")" = "$(build_hash "$MAIN_SHA")" ]
   [ ! -e "$d/canary-pending" ]
+  [ "$(downloads)" -eq 1 ]
+}
+
+@test "pull stages the real build.yml artifact with byte-identical server and CLI" {
+  repo="$BATS_TEST_DIRNAME/../.."
+  MAIN_SHA="$(git -C "$repo" rev-parse HEAD)"
+  runs_ok
+  script="$(awk '
+    $0 == "      - name: Build the server and CLI binaries, samples and canary set" { step = 1; next }
+    step && $0 == "        run: |" { body = 1; next }
+    body && /^      - name:/ { exit }
+    body { sub(/^          /, ""); print }
+  ' "$repo/.github/workflows/build.yml")"
+  [ -n "$script" ]
+  rm -rf "$ART"
+  cd "$repo" || return 1
+  run env RUNNER_TEMP="$BATS_TEST_TMPDIR" GITHUB_SHA="$MAIN_SHA" GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT="$ATTEMPT" bash -c "$script"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  rezip
+  # Exercise fetching and staging without running the production canary against
+  # a fake server: a moved main must leave the verified build staged, not active.
+  printf '%s\n%s\n' "$MAIN_SHA" "$(printf 'd%.0s' {1..40})" > "$MAIN_SEQ"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"moved"* ]]
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  for family in arbitron arb; do
+    [ -x "$d/$family" ]
+    cmp -s "$d/$family" "$ART/$family"
+    [ "$(stat -c '%a' "$d/$family")" = 755 ]
+  done
+  jq -e --arg sha "$MAIN_SHA" '.sha == $sha and .run_id == 777 and .run_attempt == 2 and .artifact.id == 4242' "$d/BUILD.json" >/dev/null
+  [ ! -e "$ARB_DEV_ROOT/builds/current" ]
+  [ ! -s "$DOCKER_LOG" ]
   [ "$(downloads)" -eq 1 ]
 }
 
@@ -249,29 +288,44 @@ refused() {
 @test "pull refuses a malformed checksum list" {
   base="$(cat "$ART/SHA256SUMS")"
   for bad in "$(grep -v BUILD.json <<<"$base")" \
+             "$(grep -v '  arb$' <<<"$base")" \
              "$base"$'\n'"$(printf '0%.0s' {1..64})  extra" \
              "$(sed 's/  arbitron$/ *arbitron/' <<<"$base")" \
              "$(sed 's/  arbitron$/  .\/arbitron/' <<<"$base")" \
-             "$base"$'\n'"$(grep arbitron\$ <<<"$base")"; do
+             "$(sed 's/  arb$/ *arb/' <<<"$base")" \
+             "$base"$'\n'"$(grep arbitron\$ <<<"$base")" \
+             "$base"$'\n'"$(grep '  arb$' <<<"$base")"; do
     printf '%s\n' "$bad" > "$ART/SHA256SUMS"; rezip
     run "$SCRIPT" pull
     refused "checksum"
   done
 }
 
-@test "pull refuses an artifact with files beyond the five it should hold" {
+@test "pull refuses an artifact with files beyond the six it should hold" {
   echo x > "$ART/extra"; rezip
   run "$SCRIPT" pull
   refused "unexpected file"
+}
+
+@test "pull refuses an artifact without the arb CLI" {
+  rm -f "$ART/arb"; rezip
+  run "$SCRIPT" pull
+  refused "unexpected file"
+}
+
+@test "pull refuses an artifact whose arb does not match its checksum" {
+  echo tampered >> "$ART/arb"; rezip
+  run "$SCRIPT" pull
+  refused "checksum"
 }
 
 @test "pull refuses an artifact built from another commit, run or attempt" {
   for patch in '.sha = "cccccccccccccccccccccccccccccccccccccccc"' '.run_id = 778' '.run_attempt = 1'; do
     make_artifact "$MAIN_SHA"
     jq "$patch" "$ART/BUILD.json" > "$ART/BUILD.json.new"; mv "$ART/BUILD.json.new" "$ART/BUILD.json"
-    (cd "$ART" && sha256sum arbitron samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS); rezip
+    (cd "$ART" && sha256sum arbitron arb samples.tar.gz canary.tar.gz BUILD.json > SHA256SUMS); rezip
     run "$SCRIPT" pull
-    refused "BUILD.json"
+    refused "artifact BUILD.json does not name commit"
   done
 }
 

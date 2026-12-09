@@ -1,0 +1,10 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.paused}/trace"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": []
+}

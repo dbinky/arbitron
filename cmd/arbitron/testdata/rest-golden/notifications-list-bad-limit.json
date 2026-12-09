@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/notifications?limit=0"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "invalid limit parameter"
+  }
+}

@@ -1,0 +1,181 @@
+{
+  "slug": "arb-cli",
+  "base_branch": "main",
+  "branch": "dev-arb-cli-2026-12-04-c6e9ea51",
+  "stages": [
+    {
+      "stage": "ideate",
+      "status": "done",
+      "outputs": {
+        "slug": "arb-cli",
+        "branch": "dev-arb-cli-2026-12-04-c6e9ea51",
+        "idea_path": "docs/ideas/arbitron-cli.md",
+        "provided": true
+      },
+      "commit": "766eab5d0ed01d7780620d3124d7aedb77536560",
+      "finished_at": "2026-12-04T12:24:28Z",
+      "instance_id": "c6e9ea51-603f-4055-8477-302ea1d05be2",
+      "workflow": "feature-pipeline"
+    },
+    {
+      "stage": "spec",
+      "status": "done",
+      "outputs": {
+        "spec_path": "docs/specs/2026-12-04-arb-cli-spec.md"
+      },
+      "commit": "5112abdfe10598598038a59f7394c017eb1f0df3",
+      "finished_at": "2026-12-04T14:24:03Z",
+      "instance_id": "c75a4092-680a-4f61-959e-0908e9e89359",
+      "workflow": "spec"
+    },
+    {
+      "stage": "design",
+      "status": "done",
+      "outputs": {
+        "design_paths": [
+          "docs/designs/2026-12-04-arb-cli-design-phase-1.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-2.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-3.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-4.md",
+          "docs/designs/2026-12-04-arb-cli-design-phase-5.md"
+        ]
+      },
+      "commit": "638717d4080b2c1025a16d58d58a920151252602",
+      "finished_at": "2026-12-04T15:11:27Z",
+      "instance_id": "a5c548d8-2fcd-450d-8955-82e66a411ec0",
+      "workflow": "design"
+    },
+    {
+      "stage": "plan",
+      "status": "done",
+      "outputs": {
+        "plan_paths": [
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-1.md",
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-2.md",
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-3.md",
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-4.md",
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-5.md",
+          "docs/plans/arb-cli/2026-12-04-phase-1-task-6.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-1.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-2.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-3.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-4.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-5.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-6.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-7.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-8.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-9.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-10.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-11.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-12.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-13.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-14.md",
+          "docs/plans/arb-cli/2026-12-04-phase-2-task-15.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-1.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-2.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-3.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-4.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-5.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-6.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-7.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-8.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-9.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-10.md",
+          "docs/plans/arb-cli/2026-12-04-phase-3-task-11.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-1.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-2.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-3.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-4.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-5.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-6.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-7.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-8.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-9.md",
+          "docs/plans/arb-cli/2026-12-04-phase-4-task-10.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-1.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-2.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-3.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-4.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-5.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-6.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-7.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-8.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-9.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-10.md",
+          "docs/plans/arb-cli/2026-12-04-phase-5-task-11.md"
+        ],
+        "deps_resolved": true,
+        "deps_gaps": ""
+      },
+      "commit": "826a48827545e97c64227e216115674ecd98570a",
+      "finished_at": "2026-12-04T17:54:44Z",
+      "instance_id": "98919c7e-4c1f-4ecf-939d-e0595d20fb57",
+      "workflow": "plan"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 5 Task 1 blocked: the phase-4 split-point commit it depends on does not exist; the phase-4 provider-policy conflict and earlier parity/full-suite blockers are also still unresolved, so none of the 35 remaining tasks has an unblocked step.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "b11ef2b6acf91a3296b1c657ef50a57752ca5685",
+      "finished_at": "2026-12-05T06:30:58Z",
+      "instance_id": "4667c309-c2ab-4510-b2d7-0899444ee36b",
+      "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 Task 5 (workflow check-refs) blocked: the plan's compatibility rules conflict with the scanner contracts, and a missing split point blocks Phase 5; the pass changed no code and only committed blocker evidence (598d581); 35 tasks remaining.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "598d581e9c9f988955b1cedb4deac88092d20188",
+      "finished_at": "2026-12-06T14:51:29Z",
+      "instance_id": "ba9b11cb-c609-4960-a403-9d4250d949ec",
+      "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 Task 10 is blocked: browser/layout and parity-fixture failures that are not in the baseline keep the split point from being reached, and all later tasks depend on it. The pass recorded the same blockers again with no code changes and found no independent unblocked task; 12 tasks remain.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "a0f712de7fa7203478a8dd524ccd8e88d6f283d5",
+      "finished_at": "2026-12-07T18:20:47Z",
+      "instance_id": "0f18afc1-e78c-479b-876e-eb8042a179b0",
+      "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 task 10 (root end-to-end test / split point) is blocked because it needs phase 2 task 17, which isn't implemented and isn't among the plan inputs; the 11 phase 5 tasks after it all depend on that split point, so all 12 remaining tasks are blocked.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "2b4a8abf8bb3d6a81a6c2c2c32d5bb5d1742a515",
+      "finished_at": "2026-12-07T18:47:12Z",
+      "instance_id": "2c2f206c-f9f9-42dd-80bc-017ad700f66b",
+      "workflow": "implement"
+    },
+    {
+      "stage": "implement",
+      "status": "blocked",
+      "outputs": {
+        "status": "blocked",
+        "blocked_reason": "Phase 4 Task 10 Step 3a is blocked: browser isolation needs edits to the parent fixture, which is outside the authorized scope. The pass reports that all 11 later tasks depend on the split point that this step was meant to create; 12 tasks remaining.",
+        "baseline_path": ".arbitron/pipeline/arb-cli.baseline.json"
+      },
+      "commit": "ac4b8323d3fda572f9a4d41a52d6e7710fe147fa",
+      "finished_at": "2026-12-07T19:14:51Z",
+      "instance_id": "9e1970c3-84d0-4c12-9f59-c8cdaa507ce4",
+      "workflow": "implement"
+    }
+  ]
+}

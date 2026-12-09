@@ -10,6 +10,9 @@ import (
 	"github.com/arbitron/arbitron/domain/identity"
 )
 
+// RedactedURLMarker is the public URL placeholder, never a valid stored value.
+const RedactedURLMarker = "REDACTED"
+
 // Service separates admin-only public settings from trusted internal reads.
 type Service struct{ store SystemSettings }
 
@@ -69,6 +72,10 @@ func (s *Service) Update(ctx context.Context, patch Patch) (PublicValues, error)
 		if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 			return PublicValues{}, fmt.Errorf("%w: catalog URL must be an absolute HTTPS URL, without credentials", ErrInvalid)
 		}
+		fragmentValues, _ := url.ParseQuery(u.Fragment)
+		if u.Fragment == RedactedURLMarker || hasRedactedValue(u.Query()) || hasRedactedValue(fragmentValues) {
+			return PublicValues{}, fmt.Errorf("%w: catalog URL must not contain a redacted value", ErrInvalid)
+		}
 	}
 	if patch.TeamsWebhookURL != nil {
 		if *patch.TeamsWebhookURL == config.RedactedSecret {
@@ -83,6 +90,17 @@ func (s *Service) Update(ctx context.Context, patch Patch) (PublicValues, error)
 		return PublicValues{}, err
 	}
 	return publicValues(v), nil
+}
+
+func hasRedactedValue(values url.Values) bool {
+	for _, vs := range values {
+		for _, v := range vs {
+			if v == RedactedURLMarker {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReadInternal is a trusted port for background services; it never redacts or

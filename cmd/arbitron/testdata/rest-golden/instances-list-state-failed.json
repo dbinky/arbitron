@@ -1,0 +1,31 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances?state=failed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "completedAt": "<time>",
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": false,
+      "failedNodeId": "t2",
+      "friendlyStep": "Finish",
+      "id": "<inst.failed>",
+      "nodeType": "transform",
+      "ownerId": "<user.local>",
+      "priority": "normal",
+      "retryCount": 2,
+      "runName": "golden — arb-golden",
+      "state": "failed",
+      "submitterName": "local",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "private",
+      "workflowName": "arb-golden"
+    }
+  ]
+}

@@ -13,6 +13,8 @@ type ListFilters struct {
 	Dismissed *bool
 	Limit     int
 	Offset    int
+	// StableOrder adds an ID tie breaker before pagination for explicit windows.
+	StableOrder bool
 }
 
 // Repository defines the persistence operations for notifications.

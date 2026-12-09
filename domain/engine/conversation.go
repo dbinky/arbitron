@@ -91,6 +91,14 @@ type conversationHandler struct {
 	// maintenanceHold gates an interactive send while the server is held. Nil
 	// means no hold. Guarded by turnMu; set by the composition root.
 	maintenanceHold queue.Hold
+
+	// turnMu also protects accepted-turn dependencies and admission during
+	// shutdown. reserveDetached releases it before claimTurn takes it again,
+	// so the two uses never nest.
+	turns    instance.InteractiveTurnRepository
+	lifetime context.Context
+	closing  bool
+	detached sync.WaitGroup
 }
 
 // groupSessionTarget holds the validated session record and its staging directory.
@@ -282,51 +290,61 @@ func (h *conversationHandler) recordInteractiveIntervention(ctx context.Context,
 // HandleMessage processes a user message in an active interactive session.
 // It loads the instance and node execution, resumes the stored claude session
 // (sending only the new user message), streams the response, and detects
-// session completion via the result sentinel block.
+// session completion via the result sentinel block. It records no turn result.
 func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid.UUID, content string) error {
-	// 1. Load and validate instance state. This auth/state gate runs FIRST so an
-	// unauthorized caller (or a send to a non-waiting instance) gets the same
-	// ErrNotFound/ErrForbidden/ErrNotInteractiveWait it always would — it must not
-	// learn whether a turn is in flight (the guard below would otherwise leak that).
-	inst, nodeID, nodeConfig, group, err := h.loadAndValidate(ctx, instanceID)
+	ctx, target, err := h.claimTurn(ctx, instanceID)
 	if err != nil {
-		return err
-	}
-
-	// Scope the rest of the turn to this instance so the PinningResolver applies
-	// the run's trigger-time model pins when the profile is resolved below.
-	ctx = ContextWithInstanceID(ctx, instanceID)
-
-	// 1a. Reject an overlapping turn for this instance, and read the maintenance
-	// hold in the same critical section that registers the turn. A turn resumes a
-	// single stateful provider session (claude --resume); a second concurrent
-	// send would drive that session concurrently, which claude-cli mishandles (it
-	// queues the prompt and the session no-ops), permanently wedging the node.
-	// Acquired only after the auth/state gate above and released when this turn
-	// returns, so sequential turns are unaffected. The hold read and the
-	// registration are atomic with ActiveTurns, which is what lets the hold
-	// report's turn sample be honest. NOTE: this covers HandleMessage only;
-	// EndSession acquires the same guard separately.
-	if err := h.beginTurn(ctx, instanceID, true); err != nil {
 		return err
 	}
 	defer h.endTurn(instanceID)
+	return h.runTurn(ctx, instanceID, target, content, nil)
+}
 
-	// The preliminary read can become stale before the guard is acquired (for
-	// example, EndSession may have completed). Reload authorization, state and
-	// node config under the guard before any event, resolution or session write.
-	inst, nodeID, nodeConfig, group, err = h.loadAndValidate(ctx, instanceID)
-	if err != nil {
-		return err
+type turnTarget struct {
+	inst       *instance.Instance
+	nodeID     string
+	nodeConfig workflow.NodeConfig
+	group      *groupSessionTarget
+	nodeExec   *instance.NodeExecution
+}
+
+// claimTurn authorizes before checking the guard (no in-flight disclosure),
+// scopes model pins, then revalidates state and the exact session under the guard.
+// The caller owns the guard on success and must release it.
+func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUID) (context.Context, turnTarget, error) {
+	if _, _, _, _, err := h.loadAndValidate(ctx, instanceID); err != nil {
+		return ctx, turnTarget{}, err
 	}
-
-	// 2. Load the session record. A group conflict-resolution session lives on
-	// its OWN record (identified by group run, merge and attempt), not on
-	// whatever record is newest for the node.
+	ctx = ContextWithInstanceID(ctx, instanceID)
+	// Read the maintenance hold and register the turn in one critical section
+	// (beginTurn), so the hold report's turn sample stays honest. Every caller
+	// of claimTurn is a send, so a held server refuses it.
+	if err := h.beginTurn(ctx, instanceID, true); err != nil {
+		return ctx, turnTarget{}, err
+	}
+	inst, nodeID, nodeConfig, group, err := h.loadAndValidate(ctx, instanceID)
+	if err != nil {
+		h.endTurn(instanceID)
+		return ctx, turnTarget{}, err
+	}
 	nodeExec, err := h.sessionExecution(ctx, instanceID, nodeID, group)
 	if err != nil {
-		return err
+		h.endTurn(instanceID)
+		return ctx, turnTarget{}, err
 	}
+	return ctx, turnTarget{inst: inst, nodeID: nodeID, nodeConfig: nodeConfig, group: group, nodeExec: nodeExec}, nil
+}
+
+type turnOutcome struct {
+	reply            string
+	sessionCompleted bool
+	output           map[string]any
+}
+
+// runTurn persists a claimed turn before recording and publishing its outcome.
+// Provider/sentinel failures preserve the original text and errors.Is chain.
+func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID, target turnTarget, content string, record func(turnOutcome) error) error {
+	inst, nodeID, nodeConfig, group, nodeExec := target.inst, target.nodeID, target.nodeConfig, target.group, target.nodeExec
 
 	// 3. Parse conversation history.
 	messages := parseConversation(nodeExec.LLMConversation)
@@ -401,7 +419,7 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 	if err != nil {
 		// LLM failed -- the user message was never persisted, so there is no
 		// conversation corruption to roll back.
-		return err
+		return &turnUpstreamError{err: err}
 	}
 
 	// claude returns a session id on each turn; if the stream did not carry
@@ -424,7 +442,7 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 		var sentErr error
 		sentinelOutput, completed, sentErr = extractSentinelResult(fullResponse, nonce)
 		if sentErr != nil {
-			return sentErr
+			return &turnUpstreamError{err: sentErr}
 		}
 	}
 
@@ -434,10 +452,16 @@ func (h *conversationHandler) HandleMessage(ctx context.Context, instanceID uuid
 		"content": fullResponse,
 	})
 
-	if completed {
-		return h.handleSessionCompletion(ctx, instanceID, nodeID, nodeExec, messages, persistSessionID, sentinelOutput, group)
+	beforePublish := func() error {
+		if record != nil {
+			return record(turnOutcome{reply: fullResponse, sessionCompleted: completed, output: sentinelOutput})
+		}
+		return nil
 	}
-	return h.handleNormalResponse(ctx, instanceID, nodeExec, messages, persistSessionID, fullResponse, group)
+	if completed {
+		return h.handleSessionCompletion(ctx, instanceID, nodeID, nodeExec, messages, persistSessionID, sentinelOutput, group, beforePublish)
+	}
+	return h.handleNormalResponse(ctx, instanceID, nodeExec, messages, persistSessionID, fullResponse, group, beforePublish)
 }
 
 // EndSession handles user-initiated session termination. It captures existing
@@ -489,7 +513,7 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	}
 
 	// 4. Complete the session (shared with handleSessionCompletion).
-	if err := h.completeSession(ctx, inst, instanceID, nodeID, output, "user_ended", group, false); err != nil {
+	if err := h.completeSession(ctx, inst, instanceID, nodeID, output, "user_ended", group, false, nil); err != nil {
 		return nil, err
 	}
 
@@ -516,7 +540,7 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 	if output == nil {
 		output = map[string]any{}
 	}
-	return h.completeSession(ctx, inst, instanceID, nodeID, output, "abandoned", group, true)
+	return h.completeSession(ctx, inst, instanceID, nodeID, output, "abandoned", group, true, nil)
 }
 
 // sessionExecution returns the record the call addresses: the open group
@@ -536,11 +560,13 @@ func (h *conversationHandler) sessionExecution(ctx context.Context, instanceID u
 // (tool call) and user-initiated session termination:
 //   - Update instance variables with output namespaced under node ID
 //   - Transition to queued
-//   - Publish interactive.ended event
+//   - Record an accepted turn's receipt (beforePublish, when non-nil)
+//   - Publish interactive.ended only when receipt storage succeeded
 //   - Notify capacity freed
 //
 // A group conflict-resolution session (group != nil) is dispatched to
-// completeGroupSession instead.
+// completeGroupSession instead. A receipt error is returned only AFTER pin
+// release and queue wake, so a storage outage never strands a completed workflow.
 func (h *conversationHandler) completeSession(
 	ctx context.Context,
 	inst *instance.Instance,
@@ -550,9 +576,10 @@ func (h *conversationHandler) completeSession(
 	reason string,
 	group *groupSessionTarget,
 	abandoned bool,
+	beforePublish func() error,
 ) error {
 	if group != nil {
-		return h.completeGroupSession(ctx, inst, instanceID, nodeID, output, reason, group, abandoned)
+		return h.completeGroupSession(ctx, inst, instanceID, nodeID, output, reason, group, abandoned, beforePublish)
 	}
 
 	// 1. Update instance variables with output namespaced under node ID.
@@ -570,6 +597,12 @@ func (h *conversationHandler) completeSession(
 		return fmt.Errorf("conversation: transition to queued: %w", err)
 	}
 
+	// Receipt failure suppresses only notification, never durable continuation.
+	var receiptErr error
+	if beforePublish != nil {
+		receiptErr = beforePublish()
+	}
+
 	// 3. Publish interactive.ended event, tagging the actor when an admin
 	// (non-owner) ended the session, and record an attribution row.
 	endedData := map[string]any{
@@ -581,11 +614,13 @@ func (h *conversationHandler) completeSession(
 		r := reason
 		h.recordInteractiveIntervention(ctx, inst, instance.ActionInteractiveEnded, &r)
 	}
-	h.eventBus.Publish(instanceID, Event{
-		Type:      EventTypeInteractiveEnded,
-		Timestamp: time.Now(),
-		Data:      endedData,
-	})
+	if receiptErr == nil {
+		h.eventBus.Publish(instanceID, Event{
+			Type:      EventTypeInteractiveEnded,
+			Timestamp: time.Now(),
+			Data:      endedData,
+		})
+	}
 
 	// 4. The session is over: drop the run's cached pins (reloaded on demand).
 	if h.pinRelease != nil {
@@ -595,7 +630,7 @@ func (h *conversationHandler) completeSession(
 	// 5. Notify capacity freed.
 	h.queueMgr.NotifyCapacityFreed(ctx)
 
-	return nil
+	return receiptErr
 }
 
 // completeGroupSession ends a group conflict-resolution session. It does NOT
@@ -605,6 +640,8 @@ func (h *conversationHandler) completeSession(
 // node (never a cancelled parent). The completer runs FIRST so a failure
 // leaves the session open for a retry; a repeated end then finds the attempt
 // already ended (completer no-op) or the session record closed (gate rejects).
+// beforePublish records a receipt after closure and before interactive.ended;
+// its failure cannot undo or repeat the completer's durable continuation.
 func (h *conversationHandler) completeGroupSession(
 	ctx context.Context,
 	inst *instance.Instance,
@@ -614,6 +651,7 @@ func (h *conversationHandler) completeGroupSession(
 	reason string,
 	group *groupSessionTarget,
 	abandoned bool,
+	beforePublish func() error,
 ) error {
 	id, ok := GroupResolutionIdentityOf(group.exec.LLMConversation)
 	if !ok {
@@ -631,6 +669,10 @@ func (h *conversationHandler) completeGroupSession(
 	if err := h.persistGroupSession(ctx, exec); err != nil {
 		return fmt.Errorf("conversation: close group resolution session: %w", err)
 	}
+	var receiptErr error
+	if beforePublish != nil {
+		receiptErr = beforePublish()
+	}
 	endedData := map[string]any{
 		"reason":      reason,
 		"output":      output,
@@ -641,12 +683,14 @@ func (h *conversationHandler) completeGroupSession(
 		r := reason
 		h.recordInteractiveIntervention(ctx, inst, instance.ActionInteractiveEnded, &r)
 	}
-	conversationEvents(h.eventBus, exec.LLMConversation, nodeID).Publish(instanceID, Event{
-		Type:      EventTypeInteractiveEnded,
-		Timestamp: time.Now(),
-		Data:      endedData,
-	})
-	return nil
+	if receiptErr == nil {
+		conversationEvents(h.eventBus, exec.LLMConversation, nodeID).Publish(instanceID, Event{
+			Type:      EventTypeInteractiveEnded,
+			Timestamp: time.Now(),
+			Data:      endedData,
+		})
+	}
+	return receiptErr
 }
 
 // streamChatResponse calls the LLM with streaming and consumes the stream,
@@ -888,7 +932,8 @@ func nextConversation(prev map[string]any, sessionID string, messages []map[stri
 }
 
 // handleSessionCompletion processes a session completion signalled by the
-// result sentinel block in the LLM response.
+// result sentinel block in the LLM response. beforePublish runs after durable
+// completion and before interactive.ended.
 func (h *conversationHandler) handleSessionCompletion(
 	ctx context.Context,
 	instanceID uuid.UUID,
@@ -898,6 +943,7 @@ func (h *conversationHandler) handleSessionCompletion(
 	sessionID string,
 	output map[string]any,
 	group *groupSessionTarget,
+	beforePublish func() error,
 ) error {
 	// 1. Persist the conversation (assistant message already appended by the
 	//    caller) with the refreshed session id. Carry the nonce (and any group
@@ -920,11 +966,12 @@ func (h *conversationHandler) handleSessionCompletion(
 	}
 
 	// 5. Complete the session (shared steps).
-	return h.completeSession(ctx, inst, instanceID, nodeID, output, "llm_completed", group, false)
+	return h.completeSession(ctx, inst, instanceID, nodeID, output, "llm_completed", group, false, beforePublish)
 }
 
 // handleNormalResponse persists the assistant's text response to the
 // conversation (already appended by the caller) with the refreshed session id.
+// beforePublish runs after persistence and before the assistant message event.
 func (h *conversationHandler) handleNormalResponse(
 	ctx context.Context,
 	instanceID uuid.UUID,
@@ -933,6 +980,7 @@ func (h *conversationHandler) handleNormalResponse(
 	sessionID string,
 	fullResponse string,
 	group *groupSessionTarget,
+	beforePublish func() error,
 ) error {
 	// 1. Persist the conversation with the refreshed session id. Carry the
 	//    nonce (and any group session identity) forward so subsequent turns
@@ -942,6 +990,13 @@ func (h *conversationHandler) handleNormalResponse(
 	// 2. Persist (a group session closed during the stream stays closed).
 	if err := h.persistTurn(ctx, nodeExec, group); err != nil {
 		return fmt.Errorf("conversation: persist assistant response: %w", err)
+	}
+
+	// Never announce an outcome that the receipt store did not commit.
+	if beforePublish != nil {
+		if err := beforePublish(); err != nil {
+			return err
+		}
 	}
 
 	// 3. Publish interactive.message event for assistant.

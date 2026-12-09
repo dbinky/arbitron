@@ -10,7 +10,8 @@ _sandbox_system_paths() {
   export ARB_LIB="$TEST_SANDBOX/var/lib/arbitron"
   export ARB_LOG="$TEST_SANDBOX/var/log/arbitron"
   export ARB_SYSTEMD_UNIT_PATH="$TEST_SANDBOX/etc/systemd/system/arbitron.service"
-  mkdir -p "$ARB_ETC" "$ARB_LIB" "$ARB_LOG" "$(dirname "$ARB_SYSTEMD_UNIT_PATH")"
+  export ARB_PREFIX_BIN="$TEST_SANDBOX/usr/local/bin"
+  mkdir -p "$ARB_ETC" "$ARB_LIB" "$ARB_LOG" "$(dirname "$ARB_SYSTEMD_UNIT_PATH")" "$ARB_PREFIX_BIN"
 }
 
 setup() {
@@ -53,7 +54,7 @@ _unit() { printf '%s\n' "$ARB_SYSTEMD_UNIT_PATH"; }
 
 @test "unit ExecStart passes serve --config the system config" {
   write_systemd_unit
-  grep -qF "ExecStart=/usr/local/bin/arbitron serve --config $ARB_ETC/config.yaml" "$(_unit)"
+  grep -qF "ExecStart=$ARB_PREFIX_BIN/arbitron serve --config $ARB_ETC/config.yaml" "$(_unit)"
 }
 
 @test "unit contains the hardening directives incl ReadWritePaths lib+log" {
@@ -152,7 +153,7 @@ _stage_upgrade_curl() {
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_1.0.0_linux_amd64\n" "$(printf BIN | shasum -a 256 | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf BIN | shasum -a 256 | cut -d" " -f1)"; printf "%s  arbitron_1.0.0_linux_amd64\n%s  arb_1.0.0_linux_amd64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "BIN" > "$dest" ;;
       *)            echo 200 ;;
     esac
@@ -166,6 +167,7 @@ _stage_upgrade_curl() {
   run upgrade_shared
   [ "$status" -eq 0 ]
   grep -qE "install .*-m 0?755 .*/usr/local/bin/arbitron" "$MOCK_LOG"
+  grep -qE "install .*-m 0?755 .*/usr/local/bin/arb$" "$MOCK_LOG"
   grep -q "systemctl restart arbitron" "$MOCK_LOG"
   ! grep -q "write_shared_config" "$MOCK_LOG"
 }
@@ -204,7 +206,7 @@ EOF
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_1.0.0_linux_amd64\n" "$(printf BIN | shasum -a 256 | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf BIN | shasum -a 256 | cut -d" " -f1)"; printf "%s  arbitron_1.0.0_linux_amd64\n%s  arb_1.0.0_linux_amd64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "TAMPERED" > "$dest" ;;
       *)            echo 200 ;;
     esac
@@ -212,6 +214,7 @@ EOF
   run upgrade_shared
   [ "$status" -ne 0 ]
   ! grep -qE "install .*/arbitron" "$MOCK_LOG"
+  ! grep -qE "install .*/arb$" "$MOCK_LOG" || false
 }
 
 # --- reconfigure -------------------------------------------------------------
@@ -261,8 +264,10 @@ EOF
 
 @test "uninstall disables unit, removes unit/binary/config, daemon-reloads" {
   : >"$(_unit)"
+  printf 'OLD' >"$ARB_PREFIX_BIN/arb"
   run uninstall_shared
   [ "$status" -eq 0 ]
+  [ ! -e "$ARB_PREFIX_BIN/arb" ]
   grep -q "systemctl disable --now arbitron" "$MOCK_LOG"
   grep -q "systemctl daemon-reload" "$MOCK_LOG"
   grep -qF "rm" "$MOCK_LOG"

@@ -40,18 +40,29 @@ func withWorkflow[T any](r *WorkflowRepo, ctx context.Context, scope workflow.Sc
 }
 
 func (r *WorkflowRepo) Load(ctx context.Context, scope workflow.Scope, name string) (*workflow.Workflow, error) {
+	data, err := r.LoadManifest(ctx, scope, name)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWorkflow(data, name)
+}
+
+// LoadManifest captures the stored bytes under the same mutation lock and
+// recovery settlement as Load. Canonical readers decode these independently;
+// the engine always receives ordinary float64 values from Load.
+func (r *WorkflowRepo) LoadManifest(ctx context.Context, scope workflow.Scope, name string) ([]byte, error) {
 	key, err := r.lockKey(workflow.MutationTarget{Scope: scope, Name: name})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", workflow.ErrNotFound, name)
 	}
 	internal := r.owns(ctx, key)
-	return withWorkflow(r, ctx, scope, name, func(owned context.Context) (*workflow.Workflow, error) {
+	return withWorkflow(r, ctx, scope, name, func(owned context.Context) ([]byte, error) {
 		if !internal && r.readSettler != nil {
 			if err := r.readSettler.Settle(owned, scope, name); err != nil {
 				return nil, &readSettlementError{err}
 			}
 		}
-		return r.load(owned, scope, name)
+		return r.readManifest(owned, scope, name)
 	})
 }
 func (r *WorkflowRepo) Create(ctx context.Context, s workflow.Scope, n string, w *workflow.Workflow) error {

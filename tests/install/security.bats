@@ -26,7 +26,7 @@ _good_curl() {
   install_fake curl '
     for a in "$@"; do prev="$last"; last="$a"; if [ "$prev" = "-o" ]; then dest="$a"; fi; done
     case "$*" in
-      *SHA256SUMS*) printf "%s  arbitron_1.0.0_linux_amd64\n" "$(printf BIN | sha256sum | cut -d" " -f1)" > "$dest" ;;
+      *SHA256SUMS*) h="$(printf BIN | sha256sum | cut -d" " -f1)"; printf "%s  arbitron_1.0.0_linux_amd64\n%s  arb_1.0.0_linux_amd64\n" "$h" "$h" > "$dest" ;;
       *releases*)   printf "BIN" > "$dest" ;;
       *)            echo 200 ;;
     esac
@@ -65,6 +65,7 @@ _good_curl() {
   run run_fresh
   [ "$status" -ne 0 ]
   [ ! -e "$(layout_bin)/arbitron" ]
+  [ ! -e "$(layout_bin)/arb" ]
   [ ! -f "$HOME/.config/systemd/user/arbitron.service" ]
 }
 

@@ -1,0 +1,999 @@
+[
+  {
+    "tool": "*",
+    "kind": "changed_envelope",
+    "path": "$",
+    "note": "tool errors: the plain-text MCP error becomes {\"error\":{\"code\":…,\"message\":…}} using the REST classifier's code"
+  },
+  {
+    "tool": "connection_create",
+    "kind": "renamed_key",
+    "path": "$.connection.base_url",
+    "replacement": "$.connection.baseUrl"
+  },
+  {
+    "tool": "connection_create",
+    "kind": "renamed_key",
+    "path": "args.api_key",
+    "replacement": "args.apiKey"
+  },
+  {
+    "tool": "connection_create",
+    "kind": "renamed_key",
+    "path": "args.base_url",
+    "replacement": "args.baseUrl"
+  },
+  {
+    "tool": "connection_get",
+    "kind": "changed_value",
+    "path": "$.base_url"
+  },
+  {
+    "tool": "connection_get",
+    "kind": "renamed_key",
+    "path": "$.base_url",
+    "replacement": "$.baseUrl"
+  },
+  {
+    "tool": "connection_list",
+    "kind": "changed_value",
+    "path": "$[].base_url"
+  },
+  {
+    "tool": "connection_list",
+    "kind": "renamed_key",
+    "path": "$[].base_url",
+    "replacement": "$[].baseUrl"
+  },
+  {
+    "tool": "connection_models",
+    "kind": "renamed_key",
+    "path": "$.listing_supported",
+    "replacement": "$.listingSupported"
+  },
+  {
+    "tool": "connection_models",
+    "kind": "renamed_key",
+    "path": "$.models[].context_tokens",
+    "replacement": "$.models[].contextTokens"
+  },
+  {
+    "tool": "connection_models",
+    "kind": "renamed_key",
+    "path": "$.models[].output_tokens",
+    "replacement": "$.models[].outputTokens"
+  },
+  {
+    "tool": "connection_models",
+    "kind": "renamed_key",
+    "path": "$.models[].request_settings",
+    "replacement": "$.models[].requestSettings"
+  },
+  {
+    "tool": "connection_update",
+    "kind": "renamed_key",
+    "path": "$.connection.base_url",
+    "replacement": "$.connection.baseUrl"
+  },
+  {
+    "tool": "connection_update",
+    "kind": "renamed_key",
+    "path": "args.api_key",
+    "replacement": "args.apiKey"
+  },
+  {
+    "tool": "connection_update",
+    "kind": "renamed_key",
+    "path": "args.base_url",
+    "replacement": "args.baseUrl"
+  },
+  {
+    "tool": "instance_cancel",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.CompletedAt",
+    "replacement": "$.completedAt"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.CreatedAt",
+    "replacement": "$.createdAt"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.CurrentNodeID",
+    "replacement": "$.currentNodeId"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.Department"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.FailedNodeID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.GroupRunID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.GroupTaskKey"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.GroupTaskKind"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.ID",
+    "replacement": "$.id"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ModelPinRouteConnections"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ModelPinRoutes"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ModelPins"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ModelPinsVersion"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.OriginalVariables",
+    "replacement": "$.originalVariables"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.OwnerID",
+    "replacement": "$.ownerId"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ParentInstanceID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ParentNodeID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.Priority",
+    "replacement": "$.priority"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.QueuedAt",
+    "replacement": "$.queuedAt"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.ScheduleID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.SpawnDepth"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.SpawnMode"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.State",
+    "replacement": "$.state"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.TriggerSource"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.UpdatedAt",
+    "replacement": "$.updatedAt"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.Variables",
+    "replacement": "$.variables"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.Visibility",
+    "replacement": "$.visibility"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.WaitingUntil"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.WebhookReceivedAt"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.WebhookSecretHash"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.WebhookToken"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "removed_key",
+    "path": "$.WorkflowID"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.WorkflowName",
+    "replacement": "$.workflowName"
+  },
+  {
+    "tool": "instance_get",
+    "kind": "renamed_key",
+    "path": "$.WorkflowSnapshot",
+    "replacement": "$.workflowSnapshot"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].Backend"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].ChildCount"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].Effort"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].FailedNodeID"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "renamed_key",
+    "path": "$[].FriendlyStep",
+    "replacement": "$[].friendlyStep"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].GitRef"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].Model"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "renamed_key",
+    "path": "$[].NodeType",
+    "replacement": "$[].nodeType"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].Provider"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].QueuePosition"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "renamed_key",
+    "path": "$[].RetryCount",
+    "replacement": "$[].retryCount"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "renamed_key",
+    "path": "$[].RunName",
+    "replacement": "$[].runName"
+  },
+  {
+    "tool": "instance_list",
+    "kind": "removed_key",
+    "path": "$[].Submitter"
+  },
+  {
+    "tool": "instance_pause",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_rerun",
+    "kind": "removed_key",
+    "path": "$.newId"
+  },
+  {
+    "tool": "instance_rerun",
+    "kind": "removed_key",
+    "path": "$.status"
+  },
+  {
+    "tool": "instance_resume",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_retry",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_set_priority",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_set_priority",
+    "kind": "removed_key",
+    "path": "$.priority"
+  },
+  {
+    "tool": "instance_set_priority",
+    "kind": "changed_value",
+    "path": "$.status"
+  },
+  {
+    "tool": "instance_trigger",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "instance_trigger",
+    "kind": "removed_key",
+    "path": "$.queued"
+  },
+  {
+    "tool": "interactive_get_history",
+    "kind": "removed_key",
+    "path": "$.messages"
+  },
+  {
+    "tool": "interactive_get_history",
+    "kind": "removed_key",
+    "path": "$.nonce"
+  },
+  {
+    "tool": "interactive_get_history",
+    "kind": "removed_key",
+    "path": "$.sessionId"
+  },
+  {
+    "tool": "interactive_send_message",
+    "kind": "changed_envelope",
+    "path": "$",
+    "note": "MCP replied {\"status\":\"sent\",\"instanceId\":…}; the canonical result is the accepted turn's InteractiveTurnResult"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "changed_value",
+    "path": "$.entries"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "changed_value",
+    "path": "$.reports[].changes"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "renamed_key",
+    "path": "$.reports[].path_status",
+    "replacement": "$.reports[].pathStatus"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "renamed_key",
+    "path": "$.reports[].publication_pending",
+    "replacement": "$.reports[].publicationPending"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "renamed_key",
+    "path": "$.reports[].slice_status",
+    "replacement": "$.reports[].sliceStatus"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "changed_value",
+    "path": "$.unmatched_targets"
+  },
+  {
+    "tool": "model_catalog_list",
+    "kind": "renamed_key",
+    "path": "$.unmatched_targets",
+    "replacement": "$.unmatchedTargets"
+  },
+  {
+    "tool": "model_catalog_refresh",
+    "kind": "changed_value",
+    "path": "$.changes"
+  },
+  {
+    "tool": "model_catalog_refresh",
+    "kind": "renamed_key",
+    "path": "$.path_status",
+    "replacement": "$.pathStatus"
+  },
+  {
+    "tool": "model_catalog_refresh",
+    "kind": "renamed_key",
+    "path": "$.publication_pending",
+    "replacement": "$.publicationPending"
+  },
+  {
+    "tool": "model_catalog_refresh",
+    "kind": "renamed_key",
+    "path": "$.slice_status",
+    "replacement": "$.sliceStatus"
+  },
+  {
+    "tool": "model_identity_policy_get",
+    "kind": "renamed_key",
+    "path": "$.rules[].version_groups",
+    "replacement": "$.rules[].versionGroups"
+  },
+  {
+    "tool": "model_identity_policy_update",
+    "kind": "renamed_key",
+    "path": "$.rules[].version_groups",
+    "replacement": "$.rules[].versionGroups"
+  },
+  {
+    "tool": "model_identity_policy_update",
+    "kind": "renamed_key",
+    "path": "args.expected_revision",
+    "replacement": "args.expectedRevision"
+  },
+  {
+    "tool": "model_identity_policy_update",
+    "kind": "renamed_key",
+    "path": "args.rules[].version_groups",
+    "replacement": "args.rules[].versionGroups"
+  },
+  {
+    "tool": "notification_dismiss",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "notification_list",
+    "kind": "changed_envelope",
+    "path": "$"
+  },
+  {
+    "tool": "notification_mark_read",
+    "kind": "changed_value",
+    "path": "$.status"
+  },
+  {
+    "tool": "notification_unread_count",
+    "kind": "removed_key",
+    "path": "$.unreadCount"
+  },
+  {
+    "tool": "profile_create",
+    "kind": "renamed_key",
+    "path": "$.effective.context_window",
+    "replacement": "$.effective.contextWindow"
+  },
+  {
+    "tool": "profile_create",
+    "kind": "renamed_key",
+    "path": "$.profile.connection_ref",
+    "replacement": "$.profile.connectionRef"
+  },
+  {
+    "tool": "profile_create",
+    "kind": "renamed_key",
+    "path": "$.profile.context_window",
+    "replacement": "$.profile.contextWindow"
+  },
+  {
+    "tool": "profile_create",
+    "kind": "renamed_key",
+    "path": "$.profile.selection_mode",
+    "replacement": "$.profile.selectionMode"
+  },
+  {
+    "tool": "profile_create",
+    "kind": "renamed_key",
+    "path": "args.connection_ref",
+    "replacement": "args.connectionRef"
+  },
+  {
+    "tool": "profile_get",
+    "kind": "renamed_key",
+    "path": "$.connection_ref",
+    "replacement": "$.connectionRef"
+  },
+  {
+    "tool": "profile_get",
+    "kind": "renamed_key",
+    "path": "$.context_window",
+    "replacement": "$.contextWindow"
+  },
+  {
+    "tool": "profile_get",
+    "kind": "renamed_key",
+    "path": "$.selection_mode",
+    "replacement": "$.selectionMode"
+  },
+  {
+    "tool": "profile_list",
+    "kind": "renamed_key",
+    "path": "$[].connection_ref",
+    "replacement": "$[].connectionRef"
+  },
+  {
+    "tool": "profile_list",
+    "kind": "renamed_key",
+    "path": "$[].context_window",
+    "replacement": "$[].contextWindow"
+  },
+  {
+    "tool": "profile_list",
+    "kind": "renamed_key",
+    "path": "$[].selection_mode",
+    "replacement": "$[].selectionMode"
+  },
+  {
+    "tool": "profile_update",
+    "kind": "renamed_key",
+    "path": "$.effective.context_window",
+    "replacement": "$.effective.contextWindow"
+  },
+  {
+    "tool": "profile_update",
+    "kind": "renamed_key",
+    "path": "$.profile.connection_ref",
+    "replacement": "$.profile.connectionRef"
+  },
+  {
+    "tool": "profile_update",
+    "kind": "renamed_key",
+    "path": "$.profile.context_window",
+    "replacement": "$.profile.contextWindow"
+  },
+  {
+    "tool": "profile_update",
+    "kind": "renamed_key",
+    "path": "$.profile.selection_mode",
+    "replacement": "$.profile.selectionMode"
+  },
+  {
+    "tool": "profile_update",
+    "kind": "renamed_key",
+    "path": "args.connection_ref",
+    "replacement": "args.connectionRef"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-cli.context_tiers",
+    "replacement": "$.claude-cli.contextTiers"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-cli.effort_levels",
+    "replacement": "$.claude-cli.effortLevels"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-code.context_tiers",
+    "replacement": "$.claude-code.contextTiers"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-code.effort_levels",
+    "replacement": "$.claude-code.effortLevels"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-code.model_overrides",
+    "replacement": "$.claude-code.modelOverrides"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-code.model_overrides.sonnet-4.6.effort_floor",
+    "replacement": "$.claude-code.model_overrides.sonnet-4.6.effortFloor"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.claude-code.model_overrides.sonnet-4.6.effort_levels",
+    "replacement": "$.claude-code.model_overrides.sonnet-4.6.effortLevels"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.codex.context_tiers",
+    "replacement": "$.codex.contextTiers"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.codex.effort_levels",
+    "replacement": "$.codex.effortLevels"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.opencode.context_tiers",
+    "replacement": "$.opencode.contextTiers"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.opencode.effort_levels",
+    "replacement": "$.opencode.effortLevels"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.pi.context_tiers",
+    "replacement": "$.pi.contextTiers"
+  },
+  {
+    "tool": "provider_capabilities",
+    "kind": "renamed_key",
+    "path": "$.pi.effort_levels",
+    "replacement": "$.pi.effortLevels"
+  },
+  {
+    "tool": "system_settings_update",
+    "kind": "renamed_key",
+    "path": "args.catalog_url",
+    "replacement": "args.catalogUrl"
+  },
+  {
+    "tool": "system_settings_update",
+    "kind": "renamed_key",
+    "path": "args.teams_webhook_url",
+    "replacement": "args.teamsWebhookUrl"
+  },
+  {
+    "tool": "system_update_queue_config",
+    "kind": "removed_key",
+    "path": "$.status"
+  },
+  {
+    "tool": "system_update_teams_config",
+    "kind": "removed_key",
+    "path": "$.status"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].Attempt",
+    "replacement": "$[].attempt"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].CompletedAt",
+    "replacement": "$[].completedAt"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].Error"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].ID",
+    "replacement": "$[].id"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].InstanceID",
+    "replacement": "$[].instanceId"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].LLMConversation"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].LLMModel"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].LLMTokensIn"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].LLMTokensOut"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].NodeID",
+    "replacement": "$[].nodeId"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].Output",
+    "replacement": "$[].output"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].ResolvedInputs",
+    "replacement": "$[].resolvedInputs"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].ScriptExitCode"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].ScriptStderr"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "removed_key",
+    "path": "$[].ScriptStdout"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].StartedAt",
+    "replacement": "$[].startedAt"
+  },
+  {
+    "tool": "trace_get",
+    "kind": "renamed_key",
+    "path": "$[].Status",
+    "replacement": "$[].status"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.Attempt",
+    "replacement": "$.attempt"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.CompletedAt",
+    "replacement": "$.completedAt"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.Error"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.ID",
+    "replacement": "$.id"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.InstanceID",
+    "replacement": "$.instanceId"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.LLMConversation"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.LLMModel"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.LLMTokensIn"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.LLMTokensOut"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.NodeID",
+    "replacement": "$.nodeId"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.Output"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.ResolvedInputs",
+    "replacement": "$.resolvedInputs"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.ScriptExitCode"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.ScriptStderr"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "removed_key",
+    "path": "$.ScriptStdout"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.StartedAt",
+    "replacement": "$.startedAt"
+  },
+  {
+    "tool": "trace_get_node",
+    "kind": "renamed_key",
+    "path": "$.Status",
+    "replacement": "$.status"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "renamed_key",
+    "path": "$[].Action",
+    "replacement": "$[].action"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "renamed_key",
+    "path": "$[].ActorUserID",
+    "replacement": "$[].actorUserId"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "renamed_key",
+    "path": "$[].CreatedAt",
+    "replacement": "$[].createdAt"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "removed_key",
+    "path": "$[].Detail"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "renamed_key",
+    "path": "$[].ID",
+    "replacement": "$[].id"
+  },
+  {
+    "tool": "trace_interventions",
+    "kind": "renamed_key",
+    "path": "$[].InstanceID",
+    "replacement": "$[].instanceId"
+  },
+  {
+    "tool": "user_set_role",
+    "kind": "removed_key",
+    "path": "$.id"
+  },
+  {
+    "tool": "user_set_role",
+    "kind": "removed_key",
+    "path": "$.role"
+  },
+  {
+    "tool": "variables_history",
+    "kind": "renamed_key",
+    "path": "$[].CapturedAt",
+    "replacement": "$[].capturedAt"
+  },
+  {
+    "tool": "variables_history",
+    "kind": "renamed_key",
+    "path": "$[].ID",
+    "replacement": "$[].id"
+  },
+  {
+    "tool": "variables_history",
+    "kind": "renamed_key",
+    "path": "$[].InstanceID",
+    "replacement": "$[].instanceId"
+  },
+  {
+    "tool": "variables_history",
+    "kind": "renamed_key",
+    "path": "$[].NodeID",
+    "replacement": "$[].nodeId"
+  },
+  {
+    "tool": "variables_history",
+    "kind": "renamed_key",
+    "path": "$[].Variables",
+    "replacement": "$[].variables"
+  },
+  {
+    "tool": "workflow_create",
+    "kind": "removed_key",
+    "path": "$.status"
+  },
+  {
+    "tool": "workflow_read_file",
+    "kind": "changed_envelope",
+    "path": "$",
+    "note": "MCP returned raw text; the canonical result is a JSON document"
+  },
+  {
+    "tool": "workflow_update",
+    "kind": "removed_key",
+    "path": "$.status"
+  }
+]

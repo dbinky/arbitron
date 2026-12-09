@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances?activeDescendantAncestors=maybe"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "INVALID_FILTER",
+    "error": "activeDescendantAncestors must be true, false, 1 or 0"
+  }
+}

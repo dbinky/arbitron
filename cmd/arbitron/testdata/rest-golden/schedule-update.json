@@ -1,0 +1,24 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/schedules/{sched.created}",
+    "body": "{\"cronExpr\":\"0 0 2 1 *\"}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "createdAt": "<time>",
+    "creatorId": "<user.local>",
+    "cronExpr": "0 0 2 1 *",
+    "department": "",
+    "enabled": false,
+    "id": "<sched.created>",
+    "lastFiredAt": null,
+    "timezone": "UTC",
+    "updatedAt": "<time>",
+    "variables": {},
+    "workflowId": "<uuid>",
+    "workflowName": "arb-golden"
+  }
+}

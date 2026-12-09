@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,11 +11,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
-	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
-	"github.com/arbitron/arbitron/domain/layout"
-	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // InstanceService defines the engine methods needed by instance handlers.
@@ -48,14 +46,15 @@ type GraphStateService interface {
 
 // InstanceHandler handles REST API requests for instance operations.
 type InstanceHandler struct {
-	instances   instance.InstanceRepository
-	nodeExecs   instance.NodeExecutionRepository
-	snapshots   instance.VariableSnapshotRepository
-	service     InstanceService
-	dismissals  instance.DismissalRepository
-	currentUser CurrentUserResolver
-	layouts     LayoutQueryService
-	graphState  GraphStateService
+	instances    instance.InstanceRepository
+	nodeExecs    instance.NodeExecutionRepository
+	snapshots    instance.VariableSnapshotRepository
+	service      InstanceService
+	dismissals   instance.DismissalRepository
+	currentUser  CurrentUserResolver
+	layouts      LayoutQueryService
+	graphState   GraphStateService
+	instanceList *engine.InstanceListQuery
 }
 
 // NewInstanceHandler creates a new InstanceHandler with its dependencies.
@@ -98,230 +97,9 @@ func (h *InstanceHandler) SetGraphState(gs GraphStateService) {
 	h.graphState = gs
 }
 
-// instanceResponse is a JSON-friendly representation of an instance.
-type instanceResponse struct {
-	ID                string         `json:"id"`
-	OwnerID           string         `json:"ownerId"`
-	WorkflowName      string         `json:"workflowName"`
-	State             string         `json:"state"`
-	Priority          string         `json:"priority"`
-	Department        string         `json:"department,omitempty"`
-	Visibility        string         `json:"visibility,omitempty"`
-	Variables         map[string]any `json:"variables"`
-	OriginalVariables map[string]any `json:"originalVariables"`
-	CurrentNodeID     *string        `json:"currentNodeId,omitempty"`
-	FailedNodeID      *string        `json:"failedNodeId,omitempty"`
-	CreatedAt         string         `json:"createdAt"`
-	UpdatedAt         string         `json:"updatedAt"`
-	CompletedAt       *string        `json:"completedAt,omitempty"`
-	QueuedAt          *string        `json:"queuedAt,omitempty"`
-	WaitingUntil      *string        `json:"waitingUntil,omitempty"`
-	WebhookURL        *string        `json:"webhookUrl,omitempty"`
-	WebhookReceived   bool           `json:"webhookReceived,omitempty"`
-	WorkflowSnapshot  map[string]any `json:"workflowSnapshot,omitempty"`
-	InteractiveNodeID *string        `json:"interactiveNodeId"`
-	InteractiveActive bool           `json:"interactiveActive"`
-	Layout            *layout.View   `json:"layout,omitempty"`
-}
-
-func toInstanceResponse(inst *instance.Instance) instanceResponse {
-	resp := instanceResponse{
-		ID:                inst.ID.String(),
-		OwnerID:           inst.OwnerID.String(),
-		WorkflowName:      inst.WorkflowName,
-		State:             string(inst.State),
-		Priority:          string(inst.Priority),
-		Variables:         inst.Variables,
-		OriginalVariables: inst.OriginalVariables,
-		CurrentNodeID:     inst.CurrentNodeID,
-		FailedNodeID:      inst.FailedNodeID,
-		CreatedAt:         inst.CreatedAt.Format(APITimeFormat),
-		UpdatedAt:         inst.UpdatedAt.Format(APITimeFormat),
-		Department:        inst.Department,
-		Visibility:        string(inst.Visibility),
-	}
-	resp.WorkflowSnapshot = inst.WorkflowSnapshot
-	if inst.CompletedAt != nil {
-		s := inst.CompletedAt.Format(APITimeFormat)
-		resp.CompletedAt = &s
-	}
-	if inst.QueuedAt != nil {
-		s := inst.QueuedAt.Format(APITimeFormat)
-		resp.QueuedAt = &s
-	}
-	if inst.WaitingUntil != nil {
-		s := inst.WaitingUntil.Format(APITimeFormat)
-		resp.WaitingUntil = &s
-	}
-	if inst.WebhookToken != nil {
-		url := fmt.Sprintf("/api/v1/webhooks/wait/%s", *inst.WebhookToken)
-		resp.WebhookURL = &url
-	}
-	if inst.WebhookReceivedAt != nil {
-		resp.WebhookReceived = true
-	}
-
-	// Derive interactive state fields.
-	if inst.State == instance.StateWaiting && inst.CurrentNodeID != nil && *inst.CurrentNodeID != "" {
-		if isInteractiveNode(inst.WorkflowSnapshot, *inst.CurrentNodeID) {
-			nodeID := *inst.CurrentNodeID
-			resp.InteractiveNodeID = &nodeID
-			resp.InteractiveActive = true
-		}
-	}
-
-	return resp
-}
-
-// isInteractiveNode checks if the specified node in the workflow snapshot is
-// of type "interactive". Uses the shared engine.FindNodeByID helper.
-func isInteractiveNode(snapshot map[string]any, nodeID string) bool {
-	node, err := engine.FindNodeByID(snapshot, nodeID)
-	if err != nil {
-		return false
-	}
-	return workflow.IsInteractive(node.Type)
-}
-
-// summaryDTO is the JSON projection of a domain InstanceSummary (the list-item
-// shape). It is deliberately the lean list shape — NOT the heavy single-instance
-// instanceResponse used by Get. toSummaryDTO owns the timestamp/nil-pointer
-// Format(APITimeFormat) mapping so there is a single place that maps a summary,
-// killing the silent-field-drop trap of two parallel mappers.
-type summaryDTO struct {
-	ID            string  `json:"id"`
-	OwnerID       string  `json:"ownerId"`
-	WorkflowName  string  `json:"workflowName"`
-	State         string  `json:"state"`
-	Priority      string  `json:"priority"`
-	Department    string  `json:"department,omitempty"`
-	Visibility    string  `json:"visibility,omitempty"`
-	CurrentNodeID *string `json:"currentNodeId,omitempty"`
-	CreatedAt     string  `json:"createdAt"`
-	UpdatedAt     string  `json:"updatedAt"`
-	CompletedAt   *string `json:"completedAt,omitempty"`
-	QueuedAt      *string `json:"queuedAt,omitempty"`
-	TriggerSource string  `json:"triggerSource"`
-	ScheduleID    *string `json:"scheduleId,omitempty"`
-	// ParentInstanceID is the spawning parent run; omitted entirely for a root
-	// run so the dashboard can treat presence as "this row nests under something".
-	ParentInstanceID *string `json:"parentInstanceId,omitempty"`
-}
-
-func toSummaryDTO(s instance.InstanceSummary) summaryDTO {
-	dto := summaryDTO{
-		ID:            s.ID.String(),
-		OwnerID:       s.OwnerID.String(),
-		WorkflowName:  s.WorkflowName,
-		State:         string(s.State),
-		Priority:      string(s.Priority),
-		CurrentNodeID: s.CurrentNodeID,
-		CreatedAt:     s.CreatedAt.Format(APITimeFormat),
-		UpdatedAt:     s.UpdatedAt.Format(APITimeFormat),
-		Department:    s.Department,
-		Visibility:    string(s.Visibility),
-		TriggerSource: string(s.TriggerSource),
-	}
-	if s.CompletedAt != nil {
-		v := s.CompletedAt.Format(APITimeFormat)
-		dto.CompletedAt = &v
-	}
-	if s.QueuedAt != nil {
-		v := s.QueuedAt.Format(APITimeFormat)
-		dto.QueuedAt = &v
-	}
-	if s.ScheduleID != nil {
-		v := s.ScheduleID.String()
-		dto.ScheduleID = &v
-	}
-	if s.ParentInstanceID != nil {
-		v := s.ParentInstanceID.String()
-		dto.ParentInstanceID = &v
-	}
-	return dto
-}
-
-// summaryResponse is the list-item JSON: the summary DTO plus a per-user
-// "dismissed" flag. The flag is HTTP/view state and is intentionally not part of
-// the domain InstanceSummary. The DTO is embedded so its fields flatten into the
-// same JSON object the dashboard already consumes.
-type summaryResponse struct {
-	summaryDTO
-	Dismissed bool `json:"dismissed"`
-}
-
-func toSummaryResponse(s instance.InstanceSummary, dismissed bool) summaryResponse {
-	return summaryResponse{
-		summaryDTO: toSummaryDTO(s),
-		Dismissed:  dismissed,
-	}
-}
-
-// enrichedSummaryDTO is the JSON projection of instance.EnrichedInstanceSummary.
-// It embeds summaryDTO so the lean fields flatten into the same JSON object;
-// the enriched fields are additive. submitterName/submitterIdentity carry the
-// resolved owner (the HTTP layer renders "you" vs the name from authMode in
-// the dashboard, not here — the dashboard reads authMode from /me).
-type enrichedSummaryDTO struct {
-	summaryDTO
-	RunName           string  `json:"runName"`
-	FriendlyStep      string  `json:"friendlyStep,omitempty"`
-	Model             string  `json:"model,omitempty"`
-	Effort            string  `json:"effort,omitempty"`
-	Backend           string  `json:"backend,omitempty"`
-	Provider          string  `json:"provider,omitempty"`
-	NodeType          string  `json:"nodeType,omitempty"`
-	GitRef            string  `json:"gitRef,omitempty"`
-	RetryCount        int     `json:"retryCount"`
-	QueuePosition     int     `json:"queuePosition,omitempty"`
-	SubmitterName     string  `json:"submitterName,omitempty"`
-	SubmitterIdentity string  `json:"submitterIdentity,omitempty"`
-	FailedNodeID      *string `json:"failedNodeId,omitempty"`
-	// ChildCount is the number of spawned children the CALLER may see. Omitted
-	// when zero so a childless row renders no expander.
-	ChildCount int `json:"childCount,omitempty"`
-}
-
-// toEnrichedSummaryDTO projects an enriched summary to its JSON DTO. The
-// submitter's account identity (email) is PII and is only included when
-// revealIdentity is true (the viewer owns the run or is an admin); otherwise it
-// is withheld so a public/department-peer viewer cannot read another user's
-// account email.
-func toEnrichedSummaryDTO(e instance.EnrichedInstanceSummary, revealIdentity bool) enrichedSummaryDTO {
-	dto := enrichedSummaryDTO{
-		summaryDTO:    toSummaryDTO(e.InstanceSummary),
-		RunName:       e.RunName,
-		FriendlyStep:  e.FriendlyStep,
-		Model:         e.Model,
-		Effort:        e.Effort,
-		Backend:       e.Backend,
-		Provider:      e.Provider,
-		NodeType:      e.NodeType,
-		GitRef:        e.GitRef,
-		RetryCount:    e.RetryCount,
-		QueuePosition: e.QueuePosition,
-		SubmitterName: e.Submitter.Name,
-		FailedNodeID:  e.FailedNodeID,
-		ChildCount:    e.ChildCount,
-	}
-	if revealIdentity {
-		dto.SubmitterIdentity = e.Submitter.AccountIdentity
-	}
-	return dto
-}
-
-// enrichedResponse is the enriched list-item JSON: the enriched DTO plus the
-// per-user "dismissed" flag, mirroring summaryResponse.
-type enrichedResponse struct {
-	enrichedSummaryDTO
-	Dismissed bool `json:"dismissed"`
-}
-
-func toEnrichedResponse(e instance.EnrichedInstanceSummary, dismissed bool, revealIdentity bool) enrichedResponse {
-	return enrichedResponse{
-		enrichedSummaryDTO: toEnrichedSummaryDTO(e, revealIdentity),
-		Dismissed:          dismissed,
-	}
+// SetInstanceList wires the shared dismissal-aware list query.
+func (h *InstanceHandler) SetInstanceList(q *engine.InstanceListQuery) {
+	h.instanceList = q
 }
 
 // retryRequest is the optional JSON body for retrying an instance.
@@ -335,48 +113,32 @@ func parseInstanceID(r *http.Request) (uuid.UUID, error) {
 	return uuid.Parse(idStr)
 }
 
-// mapEngineError maps an engine error to the appropriate HTTP status code.
-func mapEngineError(err error) int {
+// engineErrorSentinels are the lifecycle sentinels the instance handlers map;
+// any other error stays 500 INTERNAL_ERROR (apimap.ClassifyKnown).
+var engineErrorSentinels = []error{
 	// A held server is temporarily unable to start work: 503 tells the client to
 	// come back after the release, where a conflict would look permanent.
-	if errors.Is(err, engine.ErrMaintenanceHold) {
-		return http.StatusServiceUnavailable
-	}
-	if errors.Is(err, instance.ErrNotFound) {
-		return http.StatusNotFound
-	}
-	if errors.Is(err, instance.ErrForbidden) {
-		return http.StatusForbidden
-	}
-	if errors.Is(err, instance.ErrNotRunning) ||
-		errors.Is(err, instance.ErrNotPaused) ||
-		errors.Is(err, instance.ErrNotFailed) ||
-		errors.Is(err, instance.ErrNotQueued) ||
-		errors.Is(err, instance.ErrNotWaiting) ||
-		errors.Is(err, instance.ErrCannotCancel) ||
-		errors.Is(err, instance.ErrCannotRetry) ||
-		errors.Is(err, instance.ErrCannotRerun) {
-		return http.StatusConflict
-	}
-	return http.StatusInternalServerError
+	engine.ErrMaintenanceHold,
+	instance.ErrNotFound,
+	instance.ErrForbidden,
+	instance.ErrNotRunning,
+	instance.ErrNotPaused,
+	instance.ErrNotFailed,
+	instance.ErrNotQueued,
+	instance.ErrNotWaiting,
+	instance.ErrCannotCancel,
+	instance.ErrCannotRetry,
+	instance.ErrCannotRerun,
 }
 
-// mapEngineErrorCode maps an engine error to an error code string.
+// mapEngineError maps an engine error to its HTTP status via the shared classifier.
+func mapEngineError(err error) int {
+	return apimap.ClassifyKnown(err, engineErrorSentinels...).Status
+}
+
+// mapEngineErrorCode maps an engine error to its REST code via the shared classifier.
 func mapEngineErrorCode(err error) string {
-	if errors.Is(err, engine.ErrMaintenanceHold) {
-		return "MAINTENANCE_HOLD"
-	}
-	status := mapEngineError(err)
-	switch status {
-	case http.StatusNotFound:
-		return "NOT_FOUND"
-	case http.StatusForbidden:
-		return "FORBIDDEN"
-	case http.StatusConflict:
-		return "CONFLICT"
-	default:
-		return "INTERNAL_ERROR"
-	}
+	return apimap.ClassifyKnown(err, engineErrorSentinels...).Code
 }
 
 const (
@@ -385,8 +147,7 @@ const (
 	// two endpoints provably act on the same set: "Dismiss All dismisses exactly
 	// what is listed." A client may request a smaller limit on List, but the
 	// default window — and the set DismissAll dismisses — is this constant.
-	sharedWindowLimit = 500
-	maxListLimit      = sharedWindowLimit
+	sharedWindowLimit = engine.InstanceListWindowLimit
 	maxRetryBodyBytes = 1 << 20 // 1 MiB
 )
 
@@ -403,7 +164,7 @@ func baseWindowFilters(state *instance.State, since *time.Time) instance.ListFil
 	}
 }
 
-// List handles GET /instances with optional query params for filtering.
+// List parses narrowing filters and projects the shared dismissal-aware query.
 func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 	var state *instance.State
 	if s := r.URL.Query().Get("state"); s != "" {
@@ -417,18 +178,12 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Start from the shared category base window so List and DismissAll agree on
-	// the limit/category; then layer List-only concerns (workflowName, paging,
-	// client limit override).
-	filters := baseWindowFilters(state, since)
+	filters := engine.InstanceListRequest{State: state, Since: since}
 	if wn := r.URL.Query().Get("workflowName"); wn != "" {
 		filters.WorkflowName = &wn
 	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
-			if parsed > maxListLimit {
-				parsed = maxListLimit
-			}
 			filters.Limit = parsed
 		}
 	}
@@ -466,16 +221,6 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	enriched, err := h.service.ListEnriched(r.Context(), filters)
-	if err != nil {
-		if errors.Is(err, instance.ErrNotFound) {
-			WriteJSON(w, http.StatusOK, []instance.EnrichedInstanceSummary{})
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list instances")
-		return
-	}
-
 	includeDismissed := false
 	if v := r.URL.Query().Get("includeDismissed"); v != "" {
 		if parsed, perr := strconv.ParseBool(v); perr == nil {
@@ -483,32 +228,32 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The dismissal seam is always non-nil (Null Object when disabled), so no
-	// nil-guard here: a disabled feature resolves the zero user and subtracts an
-	// empty dismissed set, leaving the list unchanged.
-	user, uerr := h.currentUser.CurrentUser(r)
-	if uerr != nil {
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve user")
-		return
+	filters.IncludeDismissed = includeDismissed
+	query := h.instanceList
+	if query == nil {
+		query = engine.NewInstanceListQueryFor(h.service, h.dismissals, func(context.Context) (uuid.UUID, error) {
+			return h.currentUser.CurrentUser(r)
+		})
 	}
-	dismissedIDs, err := h.dismissals.DismissedIDs(r.Context(), user)
+	page, err := query.List(r.Context(), filters)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load dismissals")
+		switch {
+		case errors.Is(err, instance.ErrNotFound):
+			WriteJSON(w, http.StatusOK, apidto.InstanceList{})
+		case errors.Is(err, engine.ErrInstanceListActingUser):
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve user")
+		case errors.Is(err, engine.ErrInstanceListDismissals):
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load dismissals")
+		default:
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list instances")
+		}
 		return
 	}
 
-	// The submitter's account identity (email) is PII: reveal it only to the run
-	// owner or an admin. An absent identity (hasViewer false) reveals nothing.
-	viewer, hasViewer := identity.FromContext(r.Context())
-
-	out := make([]enrichedResponse, 0, len(enriched))
-	for _, e := range enriched {
-		isDismissed := dismissedIDs[e.ID]
-		if isDismissed && !includeDismissed {
-			continue
-		}
-		revealIdentity := hasViewer && (viewer.IsAdmin() || viewer.UserID == e.OwnerID)
-		out = append(out, toEnrichedResponse(e, isDismissed, revealIdentity))
+	// Identity PII is revealed only to the owner or an admin by the mapper.
+	out := make(apidto.InstanceList, 0, len(page.Items))
+	for _, entry := range page.Items {
+		out = append(out, apimap.EnrichedListItem(r.Context(), entry.Summary, entry.Dismissed))
 	}
 	WriteJSON(w, http.StatusOK, out)
 }
@@ -531,55 +276,9 @@ func (h *InstanceHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := toInstanceResponse(inst)
-	view := h.instanceLayout(r, inst)
-	resp.Layout = &view
+	resp := apimap.Instance(inst)
+	resp.Layout = apimap.LayoutView(apimap.InstanceLayout(r.Context(), h.layouts, inst))
 	WriteJSON(w, http.StatusOK, resp)
-}
-
-// instanceLayout preserves the authorized snapshot's fallback when status is unavailable.
-func (h *InstanceHandler) instanceLayout(r *http.Request, inst *instance.Instance) layout.View {
-	var view layout.View
-	var err error
-	if h.layouts == nil {
-		err = errors.New("layout service not configured")
-	} else {
-		view, err = h.layouts.InstanceLayout(r.Context(), inst.ID)
-	}
-	if err == nil {
-		return view
-	}
-	// The instance itself was already authorized. Describe only status
-	// availability here; query causes can contain storage or policy details.
-	reason := "layout status unavailable; reload or retry"
-	switch {
-	case h.layouts == nil:
-		reason = "layout service not configured"
-	case errors.Is(err, workflow.ErrMutationPending):
-		reason = "workflow destination is awaiting durable mutation recovery; retry shortly"
-	case errors.Is(err, layout.ErrStoreUnavailable):
-		reason = "layout status store unavailable; retry later"
-	}
-	out := layout.View{
-		DisplayStatus:     layout.DisplayUnavailable,
-		Findings:          []layout.Finding{},
-		Provenance:        layout.ProvenanceLegacy,
-		Available:         false,
-		Unreviewed:        true,
-		AvailabilityError: reason,
-	}
-	if wf, decodeErr := engine.DecodeWorkflowSnapshot(inst.WorkflowSnapshot); decodeErr == nil {
-		graph, _ := layout.BuildGraph(wf)
-		out.Groups = graph.Groups
-		if wf.Presentation != nil {
-			retained := wf.Presentation.Retained
-			out.SavedRevision = wf.SavedRevision()
-			out.RetryEligible = out.SavedRevision != ""
-			out.Retained = &retained
-			out.Provenance = layout.ProvenanceRetainedPositions
-		}
-	}
-	return out
 }
 
 // GraphState handles GET /instances/{id}/graph-state. Error responses mirror
@@ -621,7 +320,7 @@ func (h *InstanceHandler) Pause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "paused"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "paused"})
 }
 
 // Resume handles POST /instances/{id}/resume.
@@ -638,7 +337,7 @@ func (h *InstanceHandler) Resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "resumed"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "resumed"})
 }
 
 // Cancel handles POST /instances/{id}/cancel.
@@ -657,10 +356,10 @@ func (h *InstanceHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 
 	// The cancel may have succeeded only by stopping descendants of a terminal
 	// parent whose own state is unchanged, so report the state it ended in.
-	resp := map[string]string{"status": "cancel_requested"}
+	resp := apidto.StatusResult{Status: "cancel_requested"}
 	if inst, err := h.service.GetInstance(r.Context(), id); err == nil && inst != nil {
-		resp["status"] = instance.CancelStatus(inst.State)
-		resp["state"] = string(inst.State)
+		resp.Status = instance.CancelStatus(inst.State)
+		resp.State = string(inst.State)
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -688,7 +387,7 @@ func (h *InstanceHandler) Retry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "retrying"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "retrying"})
 }
 
 // Rerun handles POST /instances/{id}/rerun.
@@ -706,10 +405,7 @@ func (h *InstanceHandler) Rerun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusCreated, map[string]any{
-		"instanceId": newID.String(),
-		"state":      "running",
-	})
+	WriteJSON(w, http.StatusCreated, apidto.RerunResult{InstanceID: newID.String(), State: "running"})
 }
 
 // isDismissibleState reports whether a state is dismissible (completed or
@@ -748,7 +444,7 @@ func (h *InstanceHandler) Dismiss(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to dismiss instance")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
 
 // Restore handles POST /instances/{id}/restore. Per-user; idempotent no-op if
@@ -768,7 +464,7 @@ func (h *InstanceHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to restore instance")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
 
 // DismissAll handles POST /instances/dismiss-all?state=failed|completed. It
@@ -818,54 +514,7 @@ func (h *InstanceHandler) DismissAll(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to dismiss instances")
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-// nodeExecutionResponse is a JSON-friendly representation of a node execution.
-type nodeExecutionResponse struct {
-	ID              string         `json:"id"`
-	InstanceID      string         `json:"instanceId"`
-	NodeID          string         `json:"nodeId"`
-	Attempt         int            `json:"attempt"`
-	Status          string         `json:"status"`
-	ResolvedInputs  map[string]any `json:"resolvedInputs,omitempty"`
-	Output          map[string]any `json:"output,omitempty"`
-	Error           map[string]any `json:"error,omitempty"`
-	LLMConversation map[string]any `json:"llmConversation,omitempty"`
-	LLMModel        *string        `json:"llmModel,omitempty"`
-	LLMTokensIn     *int           `json:"llmTokensIn,omitempty"`
-	LLMTokensOut    *int           `json:"llmTokensOut,omitempty"`
-	ScriptStdout    *string        `json:"scriptStdout,omitempty"`
-	ScriptStderr    *string        `json:"scriptStderr,omitempty"`
-	ScriptExitCode  *int           `json:"scriptExitCode,omitempty"`
-	StartedAt       string         `json:"startedAt"`
-	CompletedAt     *string        `json:"completedAt,omitempty"`
-}
-
-func toNodeExecutionResponse(exec *instance.NodeExecution) nodeExecutionResponse {
-	resp := nodeExecutionResponse{
-		ID:              exec.ID.String(),
-		InstanceID:      exec.InstanceID.String(),
-		NodeID:          exec.NodeID,
-		Attempt:         exec.Attempt,
-		Status:          string(exec.Status),
-		ResolvedInputs:  exec.ResolvedInputs,
-		Output:          exec.Output,
-		Error:           exec.Error,
-		LLMConversation: exec.LLMConversation,
-		LLMModel:        exec.LLMModel,
-		LLMTokensIn:     exec.LLMTokensIn,
-		LLMTokensOut:    exec.LLMTokensOut,
-		ScriptStdout:    exec.ScriptStdout,
-		ScriptStderr:    exec.ScriptStderr,
-		ScriptExitCode:  exec.ScriptExitCode,
-		StartedAt:       exec.StartedAt.Format(APITimeFormat),
-	}
-	if exec.CompletedAt != nil {
-		s := exec.CompletedAt.Format(APITimeFormat)
-		resp.CompletedAt = &s
-	}
-	return resp
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
 
 // GetTrace handles GET /instances/{id}/trace and returns ordered execution records.
@@ -876,6 +525,10 @@ func (h *InstanceHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	execs, err := h.service.GetTrace(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -886,11 +539,7 @@ func (h *InstanceHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := make([]nodeExecutionResponse, len(execs))
-	for i, exec := range execs {
-		resp[i] = toNodeExecutionResponse(&exec)
-	}
-	WriteJSON(w, http.StatusOK, resp)
+	WriteJSON(w, http.StatusOK, apimap.NodeExecutions(apimap.WindowNodeExecutions(execs, window)))
 }
 
 // GetNodeTrace handles GET /instances/{id}/trace/{nodeId} and returns a single node execution.
@@ -914,26 +563,7 @@ func (h *InstanceHandler) GetNodeTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, toNodeExecutionResponse(exec))
-}
-
-// variableSnapshotResponse is a JSON-friendly representation of a variable snapshot.
-type variableSnapshotResponse struct {
-	ID         string         `json:"id"`
-	InstanceID string         `json:"instanceId"`
-	NodeID     string         `json:"nodeId"`
-	Variables  map[string]any `json:"variables"`
-	CapturedAt string         `json:"capturedAt"`
-}
-
-func toVariableSnapshotResponse(snap *instance.VariableSnapshot) variableSnapshotResponse {
-	return variableSnapshotResponse{
-		ID:         snap.ID.String(),
-		InstanceID: snap.InstanceID.String(),
-		NodeID:     snap.NodeID,
-		Variables:  snap.Variables,
-		CapturedAt: snap.CapturedAt.Format(APITimeFormat),
-	}
+	WriteJSON(w, http.StatusOK, apimap.NodeExecution(exec))
 }
 
 // GetVariables handles GET /instances/{id}/variables and returns current instance variables.
@@ -966,6 +596,10 @@ func (h *InstanceHandler) GetVariableHistory(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	snaps, err := h.service.GetVariableHistory(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -976,32 +610,7 @@ func (h *InstanceHandler) GetVariableHistory(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	resp := make([]variableSnapshotResponse, len(snaps))
-	for i, snap := range snaps {
-		resp[i] = toVariableSnapshotResponse(&snap)
-	}
-	WriteJSON(w, http.StatusOK, resp)
-}
-
-// interventionResponse is a JSON-friendly representation of an intervention.
-type interventionResponse struct {
-	ID          string  `json:"id"`
-	InstanceID  string  `json:"instanceId"`
-	ActorUserID string  `json:"actorUserId"`
-	Action      string  `json:"action"`
-	Detail      *string `json:"detail,omitempty"`
-	CreatedAt   string  `json:"createdAt"`
-}
-
-func toInterventionResponse(iv *instance.Intervention) interventionResponse {
-	return interventionResponse{
-		ID:          iv.ID.String(),
-		InstanceID:  iv.InstanceID.String(),
-		ActorUserID: iv.ActorUserID.String(),
-		Action:      iv.Action,
-		Detail:      iv.Detail,
-		CreatedAt:   iv.CreatedAt.Format(APITimeFormat),
-	}
+	WriteJSON(w, http.StatusOK, apimap.VariableSnapshots(apimap.WindowVariableSnapshots(snaps, window)))
 }
 
 // GetInterventions handles GET /instances/{id}/interventions and returns the
@@ -1014,6 +623,10 @@ func (h *InstanceHandler) GetInterventions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	window, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
 	ivs, err := h.service.GetInterventions(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, instance.ErrNotFound) {
@@ -1024,11 +637,7 @@ func (h *InstanceHandler) GetInterventions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	resp := make([]interventionResponse, len(ivs))
-	for i := range ivs {
-		resp[i] = toInterventionResponse(&ivs[i])
-	}
-	WriteJSON(w, http.StatusOK, resp)
+	WriteJSON(w, http.StatusOK, apimap.Interventions(apimap.WindowInterventions(ivs, window)))
 }
 
 // priorityRequest is the JSON body for changing instance priority.
@@ -1070,5 +679,5 @@ func (h *InstanceHandler) SetPriority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "priority_updated"})
+	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "priority_updated"})
 }

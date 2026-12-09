@@ -51,8 +51,25 @@ _name_from_make_pattern() {
   grep -qF 'out=dist/arbitron_$(VERSION)_$${os}_$${arch}; \' "$MAKEFILE"
 }
 
+@test "the Makefile builds arb_<version>_<os>_<arch> from ./cmd/arb with the same ldflags" {
+  grep -qF 'out=dist/arb_$(VERSION)_$${os}_$${arch}; \' "$MAKEFILE"
+  grep -qF -- '-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arb || exit 1; \' "$MAKEFILE"
+  grep -qF -- '-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arbitron || exit 1; \' "$MAKEFILE"
+  # Checksums name their inputs explicitly — never a catch-all glob.
+  grep -qxF 'DIST_SUMMED := arbitron_$(VERSION)_* arbitron_samples_$(VERSION).tar.gz arb_$(VERSION)_*' "$MAKEFILE"
+  ! grep -qF 'sha256sum arbitron_* >' "$MAKEFILE" || false
+}
+
 @test "both builders agree on the artifact name (cross-copy conformance)" {
   [ "$(_name_from_sh)" = "$(_name_from_make_pattern)" ]
+}
+
+@test "install.sh arb artifact name matches the release tooling" {
+  run bash -c 'ARBITRON_INSTALL_LIB_ONLY=1 source "$1"; arb_artifact_name "$2" "$3" "$4"' _ \
+    "$INSTALL_SH" "$FIX_VERSION" "$FIX_OS" "$FIX_ARCH"
+  [ "$status" -eq 0 ]
+  [ "$output" = "arb_${FIX_VERSION}_${FIX_OS}_${FIX_ARCH}" ]
+  grep -qF 'out=dist/arb_$(VERSION)_$${os}_$${arch}; \' "$MAKEFILE"
 }
 
 @test "the release ships only macOS and Linux targets" {

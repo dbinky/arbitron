@@ -9,6 +9,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/provider"
 )
 
@@ -79,6 +80,8 @@ func RegisterConnectionTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("connection_list",
 			gomcp.WithDescription("List all connections' metadata. Never returns api_keys."),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		connectionListHandler(srv),
 	)
@@ -282,14 +285,19 @@ func connectionGetHandler(srv *Server) server.ToolHandlerFunc {
 }
 
 func connectionListHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, _ gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.ConnectionAdmin == nil {
 			return gomcp.NewToolResultError("connection service not available"), nil
+		}
+		window, refused := windowFromArgs(request.GetArguments())
+		if refused != nil {
+			return refused, nil
 		}
 		conns, err := srv.deps.ConnectionAdmin.List(ctx)
 		if err != nil {
 			return connErrorResult("list", "", err), nil
 		}
+		conns = apimap.ApplyWindow(conns, window)
 		metas := make([]connectionMeta, len(conns))
 		for i, c := range conns {
 			metas[i] = metaOf(c)

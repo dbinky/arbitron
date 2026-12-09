@@ -55,6 +55,8 @@ func RegisterSystemTools(srv *Server) {
 		gomcp.NewTool("notification_list",
 			gomcp.WithDescription("List notifications with optional dismissed filter"),
 			gomcp.WithBoolean("dismissed", gomcp.Description("Filter by dismissed state")),
+			gomcp.WithNumber("limit", gomcp.Description("Optional page size: an integer >= 1 (values above 100 are capped at 100). Omit for the default page of 20.")),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		notificationListHandler(srv),
 	)
@@ -177,7 +179,9 @@ func systemConfigHandler(srv *Server) server.ToolHandlerFunc {
 		// Teams webhook) are never echoed and a newly added Config field defaults
 		// to NOT exposed. This is the same projection the HTTP GET /system/config
 		// surface uses.
-		redacted := config.Redact(srv.deps.Config, srv.deps.Settings.GetTeams())
+		teams := srv.deps.Settings.GetTeams()
+		var redacted config.RedactedConfig
+		srv.deps.QueueCaps.ReadLocked(func() { redacted = config.Redact(srv.deps.Config, teams) })
 		redacted.Queue.RunningCount = running
 		redacted.Queue.QueuedCount = queued
 		redacted.Queue.WaitingCount = waiting
@@ -221,16 +225,13 @@ func systemUpdateQueueConfigHandler(srv *Server) server.ToolHandlerFunc {
 			return gomcp.NewToolResultError("perUserCap must be >= 0 (0 = unlimited)"), nil
 		}
 
-		// Record previous caps for conditional evaluation.
-		oldGlobalCap := srv.deps.Config.Queue.GlobalCap
-		oldPerUserCap := srv.deps.Config.Queue.PerUserCap
-
-		srv.deps.QueueManager.UpdateConfig(globalCap, perUserCap)
-
-		// Keep the in-memory Config consistent so system_config reads reflect
-		// the new values.
-		srv.deps.Config.Queue.GlobalCap = globalCap
-		srv.deps.Config.Queue.PerUserCap = perUserCap
+		// Legacy MCP keeps synchronous evaluation, but reads and mutates through
+		// the shared cap store/service rather than racing REST or admission.
+		before := srv.deps.QueueCaps.Caps()
+		oldGlobalCap, oldPerUserCap := before.GlobalCap, before.PerUserCap
+		if _, err := srv.deps.SystemAdmin.ApplyQueueConfigLegacy(ctx, globalCap, perUserCap); err != nil {
+			return gomcp.NewToolResultError(err.Error()), nil
+		}
 
 		// Only evaluate the queue when the cap was raised, matching the HTTP
 		// handler's conditional logic. Lowering a cap does not free slots.
@@ -298,27 +299,9 @@ func systemUpdateTeamsConfigHandler(srv *Server) server.ToolHandlerFunc {
 	}
 }
 
-// mcpNotifOwnerID returns the owner restriction for the calling MCP identity:
-// nil for admins (see all), &userID for non-admins (see own only).
-//
-// A MISSING identity fails CLOSED — it restricts to a non-matching owner
-// (uuid.Nil), never the unrestricted admin scope (nil). Today the auth middleware
-// always supplies an identity in org mode, but collapsing !ok into the admin-wide
-// scope was a latent cross-user disclosure the moment any path reached this
-// handler without the middleware. This matches the fail-closed convention every
-// other authz predicate uses (domain/engine/authz.go) (PR #21).
+// mcpNotifOwnerID applies the same fail-closed scope as REST.
 func mcpNotifOwnerID(ctx context.Context) *uuid.UUID {
-	id, ok := identity.FromContext(ctx)
-	if !ok {
-		// No identity ⇒ fail closed: restrict to an owner that matches no rows.
-		nilOwner := uuid.Nil
-		return &nilOwner
-	}
-	if id.IsAdmin() {
-		return nil // admin: no owner restriction (see all)
-	}
-	uid := id.UserID
-	return &uid
+	return notification.OwnerScope(ctx)
 }
 
 func notificationListHandler(srv *Server) server.ToolHandlerFunc {
@@ -328,7 +311,16 @@ func notificationListHandler(srv *Server) server.ToolHandlerFunc {
 		}
 		args := request.GetArguments()
 
+		window, refused := windowFromArgs(args)
+		if refused != nil {
+			return refused, nil
+		}
 		filters := notification.ListFilters{OwnerID: mcpNotifOwnerID(ctx)}
+		if window.Limit != nil {
+			filters.Limit = min(*window.Limit, 100)
+		}
+		filters.Offset = window.Offset
+		filters.StableOrder = window.Explicit()
 		if dismissed, ok := args["dismissed"]; ok {
 			if b, ok := dismissed.(bool); ok {
 				filters.Dismissed = &b

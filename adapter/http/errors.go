@@ -22,12 +22,12 @@ type ErrorResponse struct {
 }
 
 // WriteError writes a JSON error response with the given HTTP status code.
-// For 5xx errors, the actual message is logged server-side and a generic
-// message is returned to the client to avoid leaking internal details.
+// For 5xx errors, only status and stable code are logged; arbitrary service
+// details are omitted, and a generic message is returned to the client.
 func WriteError(w http.ResponseWriter, status int, code string, message string) {
 	responseMsg := message
 	if status >= 500 {
-		slog.Error("internal server error", "status", status, "code", code, "detail", message)
+		slog.Error("internal server error", "status", status, "code", code)
 		responseMsg = "internal server error"
 	}
 	w.Header().Set("Content-Type", "application/json")

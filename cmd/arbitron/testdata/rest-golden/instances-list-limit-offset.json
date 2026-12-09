@@ -1,0 +1,48 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances?limit=2&offset=1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": false,
+      "friendlyStep": "Finish",
+      "id": "<inst.canceltarget>",
+      "nodeType": "transform",
+      "ownerId": "<user.local>",
+      "priority": "normal",
+      "retryCount": 0,
+      "runName": "cancel — arb-golden",
+      "state": "paused",
+      "submitterName": "local",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "private",
+      "workflowName": "arb-golden"
+    },
+    {
+      "completedAt": "<time>",
+      "createdAt": "<time>",
+      "currentNodeId": "t2",
+      "dismissed": false,
+      "friendlyStep": "Finish",
+      "id": "<inst.peer>",
+      "ownerId": "<user.peer>",
+      "priority": "normal",
+      "retryCount": 0,
+      "runName": "peer — arb-golden",
+      "state": "completed",
+      "submitterIdentity": "peer@example.invalid",
+      "submitterName": "peer",
+      "triggerSource": "manual",
+      "updatedAt": "<time>",
+      "visibility": "private",
+      "workflowName": "arb-golden"
+    }
+  ]
+}

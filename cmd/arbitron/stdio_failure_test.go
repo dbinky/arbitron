@@ -61,11 +61,23 @@ func startStdioFailureCommand(t *testing.T, e *layoutE2EEnv, args ...string) *st
 	go func() {
 		defer close(scanned)
 		defer close(p.lines)
-		scanner := bufio.NewScanner(output)
-		for scanner.Scan() {
-			p.lines <- scanner.Text()
+		// tools/list includes the complete optional-window schemas and can be
+		// larger than Scanner's token buffer. Read whole protocol lines without
+		// imposing a transport limit unrelated to the cancellation assertion.
+		reader := bufio.NewReader(output)
+		for {
+			line, err := reader.ReadString('\n')
+			if len(line) > 0 {
+				p.lines <- strings.TrimSuffix(line, "\n")
+			}
+			if err != nil {
+				if err == io.EOF {
+					err = nil
+				}
+				p.scanErr <- err
+				return
+			}
 		}
-		p.scanErr <- scanner.Err()
 	}()
 	finished := make(chan struct{})
 	go func() {

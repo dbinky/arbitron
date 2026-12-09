@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
 )
@@ -56,7 +57,7 @@ func (h *InteractiveHandler) EndSession(w http.ResponseWriter, r *http.Request) 
 		output = map[string]any{}
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]any{"output": output})
+	WriteJSON(w, http.StatusOK, apidto.InteractiveEndResult{Output: output})
 }
 
 // AbandonSession handles POST /instances/{id}/interactive/abandon.
@@ -85,5 +86,5 @@ func (h *InteractiveHandler) AbandonSession(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"status": "abandoned", "instanceId": id.String()})
+	WriteJSON(w, http.StatusOK, apidto.InteractiveAbandonResult{Status: "abandoned", InstanceID: id.String()})
 }

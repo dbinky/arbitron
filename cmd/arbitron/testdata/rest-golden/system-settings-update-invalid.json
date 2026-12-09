@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/system/settings",
+    "body": "{\"teamsWebhookUrl\":\"http://example.invalid/x\"}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "INVALID_SETTINGS",
+    "error": "invalid system settings: webhook URL must be a valid HTTPS URL"
+  }
+}

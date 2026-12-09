@@ -11,6 +11,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -43,6 +44,8 @@ func registerWorkflowGroupTools(srv *Server) {
 			gomcp.WithDescription("Inspect parallel_group nodes (read-only): ordered tasks and config, continuation targets, computed branch-body node ids, nested groups, the enclosing group/task, and advisories. Omit nodeId to list every group in workflow order."),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 			gomcp.WithString("nodeId", gomcp.Description("Group node id; omit to list all groups")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		workflowGroupGetHandler(srv),
 	)
@@ -93,16 +96,24 @@ func workflowGroupGetHandler(srv *Server) server.ToolHandlerFunc {
 		if !safeWorkflowName(name) {
 			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
 		}
+		window, refused := windowFromArgs(args)
+		if refused != nil {
+			return refused, nil
+		}
 		nodeID, _ := args["nodeId"].(string)
 		if nodeID == "" {
 			list, err := workflowSvc(srv).ListGroups(ctx, name)
 			if err != nil {
 				return groupToolError(name, "list", err), nil
 			}
+			list = apimap.ApplyWindow(list, window)
 			if list == nil {
 				list = []workflow.GroupView{}
 			}
 			return MarshalResult(list)
+		}
+		if args["limit"] != nil || args["offset"] != nil {
+			return gomcp.NewToolResultError("limit and offset apply only when nodeId is omitted"), nil
 		}
 		view, err := workflowSvc(srv).GetGroup(ctx, name, nodeID)
 		if err != nil {
