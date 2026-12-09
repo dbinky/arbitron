@@ -349,3 +349,12 @@ type GroupRunRepository interface {
 type NodeAddressedWaker interface {
 	SetQueuedIfWaitingAtNode(ctx context.Context, id uuid.UUID, nodeID string, queuedAt time.Time) (bool, error)
 }
+
+// InteractiveWaitCompleter stores an ordinary interactive session's variables
+// and re-queues the run in ONE write, ONLY IF it is still waiting at nodeID.
+// A run cancelled or paused while a turn streamed is left untouched (false),
+// so a late session completion can never revive it. Satisfied by
+// *sqlite.QueueRepo.
+type InteractiveWaitCompleter interface {
+	CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any) (bool, error)
+}

@@ -1540,6 +1540,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		return nil, errors.New("the conversation handler cannot record accepted interactive turns")
 	}
 	turnService.SetTurnStore(turnRepo)
+	waitCompleter, ok := conversationHandler.(interface {
+		SetWaitCompleter(instance.InteractiveWaitCompleter)
+	})
+	if !ok {
+		return nil, errors.New("the conversation handler cannot complete interactive waits conditionally")
+	}
+	waitCompleter.SetWaitCompleter(queueRepo)
 	gatherer := engine.NewGroupGatherer(groupRunRepo, workingArea, groupResolution, bus)
 	groupExecutor.SetGatherer(gatherer)
 	groupPruner := engine.NewGroupResourcePruner(

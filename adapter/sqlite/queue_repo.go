@@ -172,6 +172,34 @@ func (r *QueueRepo) SetQueuedIfWaitingAtNode(ctx context.Context, id uuid.UUID, 
 	return n > 0, nil
 }
 
+// CompleteInteractiveWaitAtNode implements instance.InteractiveWaitCompleter.
+//
+// It is the interactive session's UpdateVariables + UpdateState(queued) made
+// one conditional UPDATE: a run an operator cancelled or paused (or that has
+// otherwise left nodeID) while a turn streamed keeps its state and variables.
+// queued_at is left as is, exactly as the unconditional pair did.
+func (r *QueueRepo) CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any) (bool, error) {
+	if nodeID == "" {
+		return false, fmt.Errorf("completing interactive wait of %s: node id is required", id)
+	}
+	varsJSON, err := toJSONString(variables)
+	if err != nil {
+		return false, fmt.Errorf("completing interactive wait of %s: marshalling variables: %w", id, err)
+	}
+	const q = `UPDATE instances
+  SET variables = ?, state = 'queued', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+  WHERE id = ? AND state = 'waiting' AND current_node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, varsJSON, uuidToString(id), nodeID)
+	if err != nil {
+		return false, fmt.Errorf("completing interactive wait of %s at node %q: %w", id, nodeID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("completing interactive wait of %s at node %q: %w", id, nodeID, err)
+	}
+	return n > 0, nil
+}
+
 // ListWaitingWithTimer returns the healthy rows plus an
 // *instance.CorruptPinsError when any row's pin record is corrupt.
 func (r *QueueRepo) ListWaitingWithTimer(ctx context.Context) ([]instance.Instance, error) {

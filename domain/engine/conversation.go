@@ -72,6 +72,11 @@ type conversationHandler struct {
 	// open: recovery may close it while a turn streams outside the gather gate.
 	groupSessions instance.OpenSessionRecordUpdater
 
+	// waitCompleter makes an ordinary session's completion conditional on the
+	// run still waiting at the session node. Nil (unit fakes only) keeps the
+	// legacy unconditional writes; the composition root always installs it.
+	waitCompleter instance.InteractiveWaitCompleter
+
 	// turnInProgress enforces at most one in-flight interactive operation per
 	// instance by mutual exclusion *with rejection* — overlapping calls are
 	// refused, not queued/serialized. A turn drives a single stateful provider
@@ -117,6 +122,15 @@ func NewConversationHandler(
 		eventBus:  eventBus,
 		queueMgr:  queueMgr,
 	}
+}
+
+// SetWaitCompleter installs the conditional completion write, so a late turn
+// cannot revive a run cancelled or paused while it streamed.
+func (h *conversationHandler) SetWaitCompleter(c instance.InteractiveWaitCompleter) {
+	if c == nil {
+		panic("engine: conversation SetWaitCompleter requires a non-nil completer")
+	}
+	h.waitCompleter = c
 }
 
 // SetInterventions wires the intervention audit repository so admin
@@ -519,13 +533,25 @@ func (h *conversationHandler) completeSession(
 		vars = map[string]any{}
 	}
 	vars[nodeID] = output
-	if err := h.instances.UpdateVariables(ctx, instanceID, vars); err != nil {
-		return fmt.Errorf("conversation: update instance variables: %w", err)
-	}
+	if h.waitCompleter != nil {
+		// 1-2. One conditional write: an operator's cancel or pause that
+		// landed while the turn streamed wins, and the run is left untouched.
+		ok, err := h.waitCompleter.CompleteInteractiveWaitAtNode(ctx, instanceID, nodeID, vars)
+		if err != nil {
+			return fmt.Errorf("conversation: complete interactive wait: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("conversation: instance %s is no longer waiting at %s: %w", instanceID, nodeID, instance.ErrNotInteractiveWait)
+		}
+	} else {
+		if err := h.instances.UpdateVariables(ctx, instanceID, vars); err != nil {
+			return fmt.Errorf("conversation: update instance variables: %w", err)
+		}
 
-	// 2. Transition to queued.
-	if err := h.instances.UpdateState(ctx, instanceID, instance.StateQueued); err != nil {
-		return fmt.Errorf("conversation: transition to queued: %w", err)
+		// 2. Transition to queued.
+		if err := h.instances.UpdateState(ctx, instanceID, instance.StateQueued); err != nil {
+			return fmt.Errorf("conversation: transition to queued: %w", err)
+		}
 	}
 
 	// Receipt failure suppresses only notification, never durable continuation.
