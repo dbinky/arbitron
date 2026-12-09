@@ -3,6 +3,9 @@ package arbcli
 import (
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -109,4 +112,65 @@ func TestCheckRefs_ExactFullPageTerminatesOnEmptyPage(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"limit=2&offset=0", "limit=2&offset=2"}, queries)
+}
+
+// paired:5 — offset paging has no server snapshot. When an entry already
+// returned on page 1 disappears before page 2 (deleted, renamed, transferred,
+// hidden or made unloadable), every later entry shifts left by one and the
+// entry that crosses the page boundary is never listed. That stays safe only
+// because listWorkflows finishes before any exact read: the vanished entry is
+// still in the walk, and its exact-scope read then fails. A scanner that read
+// each page as it arrived would have consumed the vanished entry early and
+// reported the shifted entry's scope complete and clean.
+func TestCheckRefs_EntryVanishingBetweenPagesFailsTheScan(t *testing.T) {
+	crWithPageSize(t, 2)
+	fx := crFindingsFixture()
+	var mu sync.Mutex
+	deleted := false
+	vanished := func(r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return deleted && strings.HasPrefix(r.URL.Path, "/api/v1/workflows/wf-a") && r.URL.Query().Get("workflowScope") == "private"
+	}
+	fx.Reply = func(r *http.Request) (string, bool) {
+		if r.URL.Path != "/api/v1/workflows" {
+			return "", false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if off > 0 {
+			deleted = true // wf-a (private) disappears just before page 2 is served
+		}
+		all := []string{`{"name":"wf-a","scope":"private"}`, `{"name":"wf-a","scope":"shared"}`, `{"name":"wf-b","scope":"private"}`}
+		if deleted {
+			all = all[1:]
+		}
+		page := all[min(off, len(all)):]
+		page = page[:min(2, len(page))]
+		return "[" + strings.Join(page, ",") + "]", true
+	}
+	fx.Fail = func(r *http.Request) int {
+		if vanished(r) {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	srv := newCRServer(t, fx)
+
+	res := p4Run(t, srv.URL, p4Opts{}, "workflow", "check-refs")
+
+	require.Equal(t, ExitNotFound, res.Code, res.Stderr)
+	require.Contains(t, p4ErrorEnvelope(t, res.Stderr).Message, "wf-a (private)")
+	require.Empty(t, res.Stdout, "no partial findings")
+	require.Nil(t, crMetaFrom(t, res.Stderr), "an incomplete scan never claims coverage")
+	var lists []string
+	for _, req := range srv.requests() {
+		require.Equal(t, http.MethodGet, req.Method)
+		if req.Path == "/api/v1/workflows" {
+			lists = append(lists, req.Query)
+		}
+		require.NotEqual(t, "/api/v1/workflows/wf-b", req.Path, "the shifted entry was never listed, so it must not be read")
+	}
+	require.Equal(t, []string{"limit=2&offset=0", "limit=2&offset=2"}, lists, "the walk ended on the short second page that skipped wf-b")
 }
