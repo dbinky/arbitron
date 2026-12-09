@@ -63,8 +63,8 @@ func RegisterSystemTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("system_update_queue_config",
 			gomcp.WithDescription("Update queue configuration caps (admin only)"),
-			gomcp.WithString("globalCap", gomcp.Required(), gomcp.Description("Global concurrency cap (0 = unlimited)")),
-			gomcp.WithString("perUserCap", gomcp.Required(), gomcp.Description("Per-user concurrency cap (0 = unlimited)")),
+			gomcp.WithString("globalCap", gomcp.Required(), gomcp.Description("Global concurrency cap, 1 to 256")),
+			gomcp.WithString("perUserCap", gomcp.Required(), gomcp.Description("Per-user concurrency cap, 1 to 256")),
 		),
 		systemUpdateQueueConfigHandler(srv),
 	)

@@ -185,3 +185,63 @@ it('SettingsModelAnnouncements surfaces load and save faults without echoing sec
   expect(await card.findByText('storage unavailable')).toBeInTheDocument()
   expect(card.queryByText(/test-secret/)).not.toBeInTheDocument()
 })
+
+// G-26 (owner decision 2026-12-09): queue caps accept exactly 1..256.
+it('bounds the queue cap inputs to 1..256', async () => {
+  vi.mocked(api.system.getConfig).mockResolvedValue(baseConfig as never)
+  render(<Settings />)
+
+  const global = await screen.findByLabelText('Global Cap')
+  const perUser = screen.getByLabelText('Per-User Cap')
+  for (const input of [global, perUser]) {
+    expect(input).toHaveAttribute('min', '1')
+    expect(input).toHaveAttribute('max', '256')
+    expect(input).toHaveAttribute('step', '1')
+  }
+  expect(global).toHaveValue(20)
+  expect(perUser).toHaveValue(5)
+})
+
+it('saves in-range queue caps, including the 256 bound', async () => {
+  vi.mocked(api.system.getConfig).mockResolvedValue(baseConfig as never)
+  vi.mocked(api.system.updateQueueConfig).mockResolvedValue({ globalCap: 256, perUserCap: 1 } as never)
+  render(<Settings />)
+
+  const global = await screen.findByLabelText('Global Cap')
+  await userEvent.clear(global)
+  await userEvent.type(global, '256')
+  const perUser = screen.getByLabelText('Per-User Cap')
+  await userEvent.clear(perUser)
+  await userEvent.type(perUser, '1')
+  await userEvent.click(screen.getAllByRole('button', { name: /save/i })[0])
+
+  await waitFor(() => expect(api.system.updateQueueConfig).toHaveBeenCalledWith(256, 1))
+})
+
+it.each(['0', '257'])('refuses to save an out-of-range queue cap (%s)', async (value) => {
+  vi.mocked(api.system.getConfig).mockResolvedValue(baseConfig as never)
+  render(<Settings />)
+
+  const global = await screen.findByLabelText('Global Cap')
+  await userEvent.clear(global)
+  await userEvent.type(global, value)
+
+  const save = screen.getAllByRole('button', { name: /save/i })[0]
+  expect(save).toBeDisabled()
+  expect(screen.getByText('Caps must be whole numbers from 1 to 256.')).toBeInTheDocument()
+  await userEvent.click(save)
+  expect(api.system.updateQueueConfig).not.toHaveBeenCalled()
+})
+
+// A stored 0 (config.yaml "unlimited") still loads and is shown as it is, but
+// cannot be written back until it is in range.
+it('shows a stored unlimited (0) cap and blocks saving it', async () => {
+  vi.mocked(api.system.getConfig).mockResolvedValue({
+    ...baseConfig,
+    queue: { ...baseConfig.queue, globalCap: 0 },
+  } as never)
+  render(<Settings />)
+
+  expect(await screen.findByLabelText('Global Cap')).toHaveValue(0)
+  expect(screen.getAllByRole('button', { name: /save/i })[0]).toBeDisabled()
+})

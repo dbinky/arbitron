@@ -118,11 +118,15 @@ func TestSystemAdminRoutes_ValidationTextsUnchanged(t *testing.T) {
 	f := newSARFixture(t)
 	as := restAs(f.router, restAdmin)
 	for _, tc := range []struct{ path, body, want string }{
-		{"/api/v1/system/config/queue", `{"globalCap":-1}`, "globalCap must be >= 0 (0 = unlimited)"},
-		{"/api/v1/system/config/queue", `{"perUserCap":-1}`, "perUserCap must be >= 0 (0 = unlimited)"},
-		// G-26: the shared range's upper bound, independent of the platform int.
-		{"/api/v1/system/config/queue", `{"globalCap":2147483648}`, "globalCap must be <= 2147483647"},
-		{"/api/v1/system/config/queue", `{"perUserCap":2147483648}`, "perUserCap must be <= 2147483647"},
+		// G-26 (owner decision 2026-12-09): both caps accept exactly 1..256.
+		{"/api/v1/system/config/queue", `{"globalCap":-1}`, "globalCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"perUserCap":-1}`, "perUserCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"globalCap":0}`, "globalCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"perUserCap":0}`, "perUserCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"globalCap":257}`, "globalCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"perUserCap":257}`, "perUserCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"globalCap":2147483648}`, "globalCap must be between 1 and 256"},
+		{"/api/v1/system/config/queue", `{"perUserCap":2147483648}`, "perUserCap must be between 1 and 256"},
 		{"/api/v1/system/config/teams", `{"webhookUrl":"http://example.invalid/webhook/SYNTHETIC-0002"}`, "webhookUrl must be an absolute https URL"},
 	} {
 		rec := restDo(t, as, http.MethodPut, tc.path, []byte(tc.body))
