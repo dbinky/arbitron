@@ -58,6 +58,12 @@
 
 ## Review evidence
 
+- **Area 4 / single:4/review2 — APPROVED by independent approver (52b040b1).**
+  verify-tests placeholders were unfilled, so the approver re-ran the tests by hand: `go build ./...` ok; `go test -count=1` passes for `./adapter/sqlite ./domain/engine ./domain/instance ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/arbcli` and for all of `./cmd/arbitron` (390 s). G-18 is gone.
+  C5 mutation: removing `AND state IN ('running','waiting')` from `adapter/sqlite/instance_repo.go:UpdateState` turns `TestInstanceRepo_DirectPause*`, `TestPauseTerminalRace_PreservesWinningTerminalState` and `TestInstancePauseCancelOrderingAcrossTransports` red; restored.
+  C1–C4: goldens `instance-{get,pause}-private-peer-404`, `instance-pause-public-peer-forbidden`, `instance-*-completed-conflict`, `instance-priority-invalid`, `instance-*-bad-id/body`; `adapter/arbcli/exitcodes_test.go:TestExitForStatus`; `domain/engine/instance_list_query_test.go:TestInstanceListQuery_WindowDefaultsAndClamp`; `git diff 7a1df74b -- rest-golden/instance*.json` is empty.
+  The 52b040b1 fixture edits only add a queued→running step before paused. No assertions changed. G-17 (stale resume vs cancel) and G-14 stay open as sibling or wiring follow-ups under rule 5.
+
 - **Area 4 / single:4/review2 — G-18 regression repair and bounded escalation.**
   **[ESCALATION]** The box requires measured passing evidence for failure checks 1–5 and no new SQLite failures: paused fixtures must reach their original list/wake/group assertions without weakening `adapter/sqlite/instance_repo.go:UpdateState`'s running/waiting guard. These conditions are now measured; no owner decision or missing dependency prevents this scoped approval.
   Before edits, the three G-18 tests failed at queued-to-paused setup (six paused subcases), reproducing a NEW failure against the supplied baseline. Each fixture now transitions queued → running → paused using real repository calls; no assertion or production code changed.
