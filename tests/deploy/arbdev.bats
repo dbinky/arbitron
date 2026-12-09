@@ -137,24 +137,33 @@ prestage() { # prestage <sha>: fake a staged build without compiling
 
 @test "stage builds the binary, copies samples without tests, writes BUILD.json and exits cleanly" {
   # A ref with a samples/ tree; a stub go that writes the -o target.
-  mkdir -p "$ARB_DEV_REPO/samples/wf" "$ARB_DEV_REPO/cmd/arbitron"
+  mkdir -p "$ARB_DEV_REPO/samples/wf" "$ARB_DEV_REPO/cmd/arbitron" "$ARB_DEV_REPO/cmd/arb"
   echo 'x' > "$ARB_DEV_REPO/samples/wf/workflow.json"
   echo 'x' > "$ARB_DEV_REPO/samples/wf/thing_test.go"
   echo 'package main' > "$ARB_DEV_REPO/cmd/arbitron/main.go"
+  echo 'package main' > "$ARB_DEV_REPO/cmd/arb/main.go"
   git -C "$ARB_DEV_REPO" add -A
   git -C "$ARB_DEV_REPO" -c user.email=t@t -c user.name=t commit -q -m three
   SHA3="$(git -C "$ARB_DEV_REPO" rev-parse HEAD)"
   cat > "$STUB_DIR/go" <<'EOF2'
 #!/bin/bash
+echo "$*" >> "$GO_LOG"
 while [ $# -gt 0 ]; do [ "$1" = -o ] && { printf '#!/bin/sh\n' > "$2"; chmod +x "$2"; }; shift; done
 EOF2
   chmod +x "$STUB_DIR/go"
   export ARB_DEV_GO="$STUB_DIR/go"
+  export GO_LOG="$BATS_TEST_TMPDIR/go.log"
   run "$SCRIPT" stage "$SHA3"
   [ "$status" -eq 0 ]
   [[ "$output" != *"unbound variable"* ]]
   d="$ARB_DEV_ROOT/builds/$SHA3"
   [ -x "$d/arbitron" ]
+  # The CLI is staged beside the server, both stamped with the same version.
+  [ -x "$d/arb" ]
+  [ "$(grep -c 'buildinfo.Version=' "$GO_LOG")" -eq 2 ]
+  [ "$(grep -o 'buildinfo.Version=[^ ]*' "$GO_LOG" | sort -u | wc -l)" -eq 1 ]
+  grep -q "buildinfo.Commit=$SHA3" "$GO_LOG"
+  grep -q './cmd/arb$' "$GO_LOG"
   [ -f "$d/samples/wf/workflow.json" ]
   [ ! -e "$d/samples/wf/thing_test.go" ]
   [ "$(jq -r .sha "$d/BUILD.json")" = "$SHA3" ]

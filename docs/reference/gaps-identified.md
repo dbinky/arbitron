@@ -531,6 +531,9 @@
 
 ## Closed
 
+- [x] **G-34 (Area 12, med, single:12/review1): local `arbdev.sh stage|deploy <ref>` built only `arbitron`, unstamped.** `deploy/dev/arbdev.sh:do_stage` never built `cmd/arb` (header and `fetch_ci_build` promise `builds/<sha>/arb`) and passed no `-ldflags`, so a locally staged pair reported `dev`/`none`. Fixed: it builds both with one `-X …/adapter/buildinfo.{Version,Commit,Date}` stamp (`local-<sha12>`); `tests/deploy/arbdev.bats` "stage builds the binary…" asserts `arb` exists, two stamped builds, identical Version (red before the fix).
+  Wiring lens verified: `Makefile:DIST_LDFLAGS`/`dist` and `build.yml` stamp both binaries; `release.yml` runs `make release`; `install.sh:_fetch_pair_to` fetches both against one SHA256SUMS and verifies each; `arb_artifact_name` matches the Makefile (`dist_naming.bats`, `artifact_name_conformance.bats` green). Unverified: `make check-ui-fresh` (npm rebuild) not run; `main-C8QB2jmS.js` is the bundle `index.html` references. Residual (not fixed): `entrypoint.sh` runs only `builds/current/arbitron`; `arb` is staged but not put on the container PATH.
+
 - **G-7 (Area 11, med):** closed by `adapter/arbcli/checkrefs_pagination_test.go:TestCheckRefs_PaginationFailuresStopBeforeScanning/TestCheckRefs_ExactFullPageTerminatesOnEmptyPage`; pagination guards now have independent sink evidence, and the surviving empty-page boundary is equivalent (see Area 11 Review 2 below).
 
 - **G-32 (Area 10, med):** closed by `adapter/arbcli/instance_watch.go:instanceWatch.run` transient post-reconnect snapshot handling and the ten-case `TestInstanceWatch_PostReconnectSnapshotFailure` regression; escalation convergence condition is met.
