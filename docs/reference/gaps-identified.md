@@ -52,6 +52,15 @@
 - [ ] **[ESCALATION] G-19 (Area 5, low): `audit.ActionWorkflowCreate` is declared but never recorded; group upsert/delete emit no audit event.**
   `grep -rn ActionWorkflowCreate` finds only `domain/audit/audit.go:20`. Create is outside Area 5's operation list (Area 6 may own it); group mutations have no action constant at all. Owner decision: should either be audited?
 
+- [ ] **G-20 (Area 5, med, Review 2): retrying a shared transfer records a second transfer.**
+  `domain/workflow/service_revision_move.go:transferRevision` always calls `Registry.SetOwner` and `audit.Record` for shared scope; `domain/workflow/admin_ops.go:transferOwnership` has the same legacy branch. Only private transfers short-circuit the current owner.
+  Real SQLite diagnostic `TestArea5ProbeSharedTransferRetry` makes two identical calls, then expects one `workflow.transfer_ownership` row: actual 2. `go test -count=1 -timeout 90s -overlay /tmp/arb-area5-transfer-s8i7t77x/overlay.json ./domain/workflow -run '^TestArea5ProbeSharedTransferRetry$'` exits 1. The overlay is diagnostic only, outside the committed suite.
+  **[ESCALATION] single:5/review2:** to tick this box, shared transfers must refuse or harmlessly complete same-owner retries without a second write/audit, with a permanent SQLite-backed sequential/concurrent retry fixture; also supply the final-step unpublish recovery contract/evidence in G-21. No external dependency blocks the shared-transfer guard. G-18/G-19 remain separate owner policy decisions; stop after this pass's removal repair.
+
+- [ ] **G-21 (Area 5, med, Review 2): failed final unpublish cleanup cannot be retried as unpublish.**
+  `domain/workflow/delete.go:unpublishWorkflow` removes the publication before `Registry.Delete`; if the latter fails, its next call returns `ErrNotFound` at the missing-publication check while the registry still reserves the name. `unpublish_test.go:TestService_Unpublish_RegistryDeleteFails_ErrorSurfaced` pins the leftover row but stops before retry.
+  `shared_removal_test.go:TestServiceSharedRemoval_MetadataFailureCanRetry` deliberately excludes that unpublish/registry combination; the repaired `Delete` can clean the remnant. Approval evidence must define/document that recovery contract or make same-operation retry finish safely, including real SQLite failure/retry/name-reuse assertions. This pass makes no claim of atomic deletion across stores.
+
 ## Won't Fix
 
 - Windows support, a terminal UI and bespoke shell completion: spec non-goals.
@@ -62,6 +71,16 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 5 / single:5/review2 — failure review and visibility-safe removal.**
+  Arrival baseline: focused workflow administration tests in `adapter/http`, `adapter/apimap`, `adapter/arbcli`, `adapter/mcp`, `domain/workflow` pass; `cmd/arbitron` workflow-admin/group-authoring/MCP-shape selection passes (7.351 s). No baseline failure pursued.
+  C1: service admin gates precede destructive operations; publication visibility changes permit publisher/relevant lead/admin by explicit policy. `TestWorkflowAdminRoutes_RegularUserRefusedAtService`, `TestCanonicalWorkflowDelete_AdminJSONRegularForbidden`, `TestWorkflowHandler_SetVisibility_*` and audit authorization tests pass with no refusal mutation/audit. `domain/audit/service.go:Record` is explicitly best-effort; refusals do not emit success events.
+  C2: `TestServiceRevisionCopyPublishAuthorizationAndCollision`, rename tests, active-run guard tests and real-router/arb lifecycle tests pass. `delete.go:deleteWorkflow/unpublishWorkflow` now retain publication visibility until files are gone; the new real SQLite/filesystem `TestServiceSharedRemoval_*` went red before the fix, then passed disk/cancellation/publication/registry failures, cleanup retry, final 404, surviving private source and exactly one removal audit. Four legacy assertions were updated because they required unsafe publication-first deletion.
+  C3: completed delete retries are 404 without another audit; private transfer has a same-owner no-op. Shared-transfer retry still emits two audits (G-20); final-step unpublish cleanup needs the explicit G-21 recovery contract. No approval for this lens while these remain.
+  C4: `TestWorkflowAdminHandler_GroupUpsertRejectsBadBodies`, `GroupUpsertOntoNonGroupNodeIs400`, `GroupUpsertValidationIs422`, group missing/delete tests and `TestWorkflowGroupTools_*` pass. A fresh group id is intentionally creatable; unknown continuation targets are 400, missing groups 404, invalid definitions 422 without persistence.
+  C5/folded: `TestService_Stats_InvertedRange_Rejected`, `WindowTooLarge_Rejected`, `TestWorkflowHandler_Stats`, `TestAPIErrors_ParseWindowAcceptsAndRejects`, audit/window shape cases, `TestLifecycleErrorMessage` and `TestGroupViews_KeepsEveryViewInOrder` pass. Nil audit/unavailable and empty group/audit cases remain covered.
+  Final verification completed: `go test -count=1 -timeout 2m ./domain/workflow` (3.730 s); `go test -count=1 -timeout 3m ./cmd/arbitron -run '^Test(WorkflowAdminRoutes_|MCPShapes_Workflows|MCPShapes_GroupValidationFindingsMatchREST|ArbWorkflow(AdminLifecycleAndAudit|PublishVisibilityCopy|UpdateValidateDelete|GroupUpsertGetDelete|StatsTimesAndUsage)|CanonicalE2E_WorkflowDelete)'` (6.469 s); focused HTTP/apimap/MCP/arbcli command recorded in the pass passes all four packages. Only the external G-20 diagnostic intentionally fails; no new committed-test failure observed. No approval boxes edited.
+  Recommend: no approval for single:5/review2 — G-20 shared-transfer retries still repeat mutation/audit, and G-21 final-step unpublish recovery lacks a permanent retry contract/fixture.
 
 - **Area 5 / single:5/review1 — APPROVED by independent approver (59a28644).**
   C1: `cmd/arbitron/main.go:initDomainWithModelDependencies` constructs SQLite-backed audit/workflow services; `domainStack.httpDeps` and `domainStack.mcpDeps` inject the same instances. `adapter/http/server.go:NewRouterFromDeps` mounts every admin route inside the existing auth group.
@@ -284,6 +303,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- Area 5 removal disclosure closed (`domain/workflow/delete.go:deleteWorkflow/unpublishWorkflow`): remove content before its visibility record; real SQLite/filesystem fault-and-retry tests pass, including cancellation and exactly one successful removal audit.
 
 - G-18 closed (single:4/review2): `instance_repo_active_ancestors_test.go:adaInst`, `queue_repo_node_wake_test.go:parentAt` and `group_dead_parent_test.go:TestGroupRunRepo_ListUnsettledIncludesDeadParentsActiveTasks` now reach paused through running; assertions and `InstanceRepo.UpdateState` guard are unchanged; `go test -timeout 2m ./adapter/sqlite -count=1` passes (43.225 s).
 
