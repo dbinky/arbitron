@@ -8,6 +8,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/schedule"
 )
 
@@ -64,4 +65,29 @@ func TestScheduleToolError_UnknownIsSanitizedInternal(t *testing.T) {
 	got := adminCodedDetail(t, scheduleToolError(errors.New("sqlite: /SYNTHETIC/path locked")))
 	require.Equal(t, "INTERNAL_ERROR", got.Code)
 	require.Equal(t, sanitizedInternalMessage, got.Message)
+}
+
+// The expected codes above are a boundary check, not a second implementation:
+// every sentinel must also agree with the shared classification both
+// transports render, and the 4xx/5xx split decides whether text is forwarded.
+func TestScheduleToolError_AgreesWithSharedClassification(t *testing.T) {
+	for _, s := range scheduleSentinelCodes {
+		t.Run(s.name, func(t *testing.T) {
+			wrapped := fmt.Errorf("schedule %q: %w", "x", s.err)
+			class := apimap.ClassifySchedule(wrapped)
+			got := adminCodedDetail(t, scheduleToolError(wrapped))
+			require.Equal(t, class.Code, got.Code)
+			if class.Status >= 500 {
+				require.Equal(t, sanitizedInternalMessage, got.Message, "5xx text is never forwarded")
+			} else {
+				require.Equal(t, wrapped.Error(), got.Message)
+			}
+		})
+	}
+}
+
+func TestScheduleToolError_PrecedenceMatchesSharedPolicy(t *testing.T) {
+	both := fmt.Errorf("%w: %w", schedule.ErrInvalidCron, schedule.ErrNotFound)
+	require.Equal(t, apimap.ClassifySchedule(both).Code, adminCodedDetail(t, scheduleToolError(both)).Code)
+	require.Equal(t, "NOT_FOUND", adminCodedDetail(t, scheduleToolError(both)).Code)
 }

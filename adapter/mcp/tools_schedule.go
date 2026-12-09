@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
@@ -84,27 +83,12 @@ func RegisterScheduleTools(srv *Server) {
 	}
 }
 
-// scheduleToolError mirrors adapter/http/schedule_handler.go:writeScheduleError.
+// scheduleToolError renders apimap.ClassifySchedule, the same classification
+// adapter/http/schedule_handler.go:writeScheduleError renders, so the two
+// transports share their sentinels, precedence, codes and 500 fallback. A 4xx
+// forwards the error text; a 5xx (run-now unavailable, unknown) is sanitized.
 func scheduleToolError(err error) *gomcp.CallToolResult {
-	switch {
-	case errors.Is(err, schedule.ErrNotFound):
-		return adminValidationError("NOT_FOUND", err)
-	case errors.Is(err, schedule.ErrExists), errors.Is(err, schedule.ErrCreatorUnresolved):
-		return adminValidationError("CONFLICT", err)
-	case errors.Is(err, schedule.ErrRunNowUnavailable):
-		return adminInternalError("UNAVAILABLE", err.Error())
-	case errors.Is(err, schedule.ErrForbidden), errors.Is(err, schedule.ErrNotAuthorizedWorkflow):
-		return adminValidationError("FORBIDDEN", err)
-	case errors.Is(err, schedule.ErrInvalidCron),
-		errors.Is(err, schedule.ErrInvalidTimezone),
-		errors.Is(err, schedule.ErrEmptyWorkflow),
-		errors.Is(err, schedule.ErrDepartmentNotMember),
-		errors.Is(err, schedule.ErrQuotaExceeded),
-		errors.Is(err, schedule.ErrIntervalTooFrequent):
-		return adminValidationError("BAD_REQUEST", err)
-	default:
-		return adminInternalError("INTERNAL_ERROR", err.Error())
-	}
+	return toolErrorFor(apimap.ClassifySchedule(err), err)
 }
 
 func parseVarsArg(args map[string]any) (map[string]any, error) {

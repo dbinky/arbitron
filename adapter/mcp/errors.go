@@ -36,7 +36,14 @@ func ToolError(err error) *gomcp.CallToolResult {
 		slog.Error("internal server error", "status", 500, "code", "INTERNAL_ERROR", "detail", "nil error passed to ToolError")
 		return ToolErrorCode("INTERNAL_ERROR", sanitizedInternalMessage)
 	}
-	c := apimap.Classify(err)
+	return toolErrorFor(apimap.Classify(err), err)
+}
+
+// toolErrorFor renders a classification a transport policy already chose
+// (apimap.Classify, or an operation-specific policy such as
+// apimap.ClassifySchedule) with ToolError's rules: a 4xx forwards err's text, a
+// 5xx logs only status and code and returns the sanitized message.
+func toolErrorFor(c apimap.Classification, err error) *gomcp.CallToolResult {
 	message := err.Error()
 	if c.Status >= 500 {
 		slog.Error("internal server error", "status", c.Status, "code", c.Code) // error text may contain credentials
