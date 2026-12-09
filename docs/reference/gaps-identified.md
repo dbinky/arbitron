@@ -368,6 +368,8 @@
 
 ## Closed
 
+- [x] **G-24 (Area 7, review1 check 4):** `adapter/restclient/client.go:New` and `websocket.go:newWSDialer` followed redirects with Go's default policy, which forwards `Authorization` to another port/scheme of the same host (token to a non-selected origin, incl. https->http). Both clients now use `noRedirect` (`http.ErrUseLastResponse`); regressions `TestDoDoesNotFollowRedirectsOrForwardTheToken` and `TestOpenStream_DoesNotFollowRedirectsOrForwardTheToken` failed before the fix. Review 2 check 5 (redirect) is covered; it should re-check only the exit code mapping of a 3xx via `errorFromResponse`.
+
 - [x] **G-23 (Area 6):** `adapter/http/workflow_handler.go:decodeWorkflowManifest` validates the complete bounded non-null object before Create/Update; MCP `manifestArg` refuses null, with permanent real-root red/green refusal, exact-limit and body-read-failure storage/revision regressions.
 
 - [x] **G-22 (Area 6):** `domain/workflow/file_read.go:Service.ReadFile` now authorizes every candidate scope; permanent real-root REST/MCP/arb outsider and private-shadow regressions pass after reproducing the leak before the fix.

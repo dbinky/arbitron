@@ -69,7 +69,7 @@ func newWSDialer(base string, transport http.RoundTripper, token string) *wsDial
 		base = "ws://" + strings.TrimPrefix(base, "http://")
 	}
 	// Stream lifetime is bounded by context, not http.Client.Timeout.
-	return &wsDialer{base: base, client: &http.Client{Transport: transport}, token: token}
+	return &wsDialer{base: base, client: &http.Client{Transport: transport, CheckRedirect: noRedirect}, token: token}
 }
 
 // OpenInstanceStream opens GET /api/v1/instances/{id}/ws, with ?subtree=1

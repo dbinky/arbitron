@@ -353,3 +353,23 @@ func TestStream_NextHonoursContextCancellation(t *testing.T) {
 	_, err = s.Next(ctx)
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+func TestOpenStream_DoesNotFollowRedirectsOrForwardTheToken(t *testing.T) {
+	var targetHits atomic.Int32
+	var targetAuth atomic.Value
+	target := wsTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		targetAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	})
+	origin := wsTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+
+	_, err := wsTestClient(t, origin.URL, wsTestToken).OpenSystemStream(wsTestCtx(t))
+	var ue *UpgradeError
+	require.ErrorAs(t, err, &ue)
+	assert.Equal(t, http.StatusTemporaryRedirect, ue.Status)
+	assert.EqualValues(t, 0, targetHits.Load(), "the redirect target must never be contacted")
+	assert.Nil(t, targetAuth.Load())
+}

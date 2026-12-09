@@ -397,3 +397,33 @@ func TestPackageHasNoVerificationBypass(t *testing.T) {
 		t.Fatal("no production source files checked")
 	}
 }
+
+// A redirect is never followed: Go's default policy still forwards
+// Authorization to another port of the same host, so the client must stop at
+// the 3xx and hand it back as a Response.
+func TestDoDoesNotFollowRedirectsOrForwardTheToken(t *testing.T) {
+	var other seen
+	otherSrv := recordingServer(t, http.StatusOK, `{"leaked":true}`, &other)
+	var origin seen
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin.calls++
+		origin.auth = r.Header.Get("Authorization")
+		http.Redirect(w, r, otherSrv.URL+"/api/v1/health", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(originSrv.Close)
+
+	c := mustNew(t, Config{BaseURL: originSrv.URL, Token: "tok-SYNTHETIC-0002"})
+	resp, err := c.Do(context.Background(), Request{Method: http.MethodGet, Path: "/health"})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if resp.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("status = %d, want the 307 handed back", resp.Status)
+	}
+	if origin.auth != "Bearer tok-SYNTHETIC-0002" || origin.calls != 1 {
+		t.Fatalf("origin saw %+v", origin)
+	}
+	if other.calls != 0 || other.auth != "" {
+		t.Fatalf("redirect target was contacted: %+v", other)
+	}
+}
