@@ -61,6 +61,12 @@
 
 ## Review evidence
 
+- **Area 2 / single:2/review2 — independent approval of 8baec6f0: WITHHELD.**
+  Verified: `runner.go:RunContext.Emit` → `table_output.go:writeTable`/`tableCell` filters before sanitize/truncate; `redact_output_test.go:TestRunTableRedactsBeforeCellFormatting` echoes the real POST apiKey. `go test ./adapter/arbcli -count=1` ok (14.3s) — run by approver; verify-tests placeholders were unsubstituted.
+  Missing C5: `exitcodes_test.go:TestExitForStatus` has no 199, 299, 300, 399, 499, 599 or 600 case (only 302/304 in 3xx), so G-4 boundary mutants still survive. Add those seven statuses (table test) to close it.
+  Missing C2: G-5 `secrets.go:readSecret` L137/L140 negation survivors not shown killed; `secrets_test.go:TestRunSecretSources` needs a file-and-env-both-set case and an omitted-vs-empty-file case that each go red under negation.
+  C3/C7 remainder is G-13 [ESCALATION] (owner contract); once C2/C5 land, judge C3 on `redact`/`redactBytes` tests for one-char/overlapping/escaped secrets and treat split-write as escalated, not blocking.
+
 - **Area 2 / single:2/review2 — failure pass, table transformation leak.**
   Before edits: `go test -timeout 3m ./adapter/arbcli -run 'Test(Secret|ReadSecret|RunRedacts|ExitForStatus|Redact)' -count=1` passed; no targeted pre-existing failure observed.
   C1/C2/C4: `inputs.go:planStdin` rejects competing readers before I/O; `readSecret` preserves omission/empty-file clear and trims one newline. Existing unknown/value-flag, UTF-8, window/time/document and cancellation/stream tests passed in the arbcli package run.
