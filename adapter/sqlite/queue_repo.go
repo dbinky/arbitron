@@ -198,7 +198,9 @@ func (r *QueueRepo) CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.U
 
 // PersistInteractiveTurnAtNode implements instance.InteractiveWaitCompleter for
 // a reply that does not complete the session: the node execution is written
-// only while the run is still waiting at nodeID, atomically with that check.
+// only while the run is waiting, or paused, at nodeID, atomically with that
+// check. A pause lets an in-flight turn finish and record its reply (owner
+// decision G-37); a cancelled run, or one that left nodeID, is refused.
 func (r *QueueRepo) PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UUID, nodeID string, exec *instance.NodeExecution) (bool, error) {
 	if err := checkInteractiveTurn(id, nodeID, exec); err != nil {
 		return false, fmt.Errorf("persisting interactive turn of %s: %w", id, err)
@@ -207,7 +209,7 @@ func (r *QueueRepo) PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UU
 	// statement, leaving the run row's content (including updated_at) as is.
 	return r.guardedInteractiveWrite(ctx, id, nodeID, exec, `UPDATE instances
   SET updated_at = updated_at
-  WHERE id = ? AND state = 'waiting' AND current_node_id = ?`, uuidToString(id), nodeID)
+  WHERE id = ? AND state IN ('waiting', 'paused') AND current_node_id = ?`, uuidToString(id), nodeID)
 }
 
 func checkInteractiveTurn(id uuid.UUID, nodeID string, exec *instance.NodeExecution) error {
