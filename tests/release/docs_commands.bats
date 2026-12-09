@@ -45,8 +45,34 @@ METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
   grep -qF "$SH_URL" "${REPO_ROOT}/install.sh"
 }
 
-@test "the ARBITRON_VERSION pin example uses the documented form" {
-  grep -qE "ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+ curl -fsSL ${SH_URL} \| bash" "${DOCS}/README.md"
+@test "every documented ARBITRON_VERSION pin reaches the installer process" {
+  # G-36: a string check cannot tell `ARBITRON_VERSION=x curl ... | bash` (the
+  # pin is set on curl only, so install.sh never sees it) from the working
+  # form. Run each documented pin line with curl stubbed to emit a script that
+  # reports the pin it receives, then require the right-hand bash to see it.
+  local stub="${BATS_TEST_TMPDIR}/stub"
+  mkdir -p "$stub"
+  cat > "${stub}/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' 'echo "pin=${ARBITRON_VERSION:-unset}"'
+STUB
+  chmod +x "${stub}/curl"
+
+  local found=0 f line want got
+  for f in "${DOCS}/README.md" "${DOCS}/upgrading.md"; do
+    local in_file=0
+    while IFS= read -r line; do
+      want="$(sed -nE 's/.*ARBITRON_VERSION=([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"$line")"
+      [ -n "$want" ] || { echo "no version in pin line: $line"; return 1; }
+      got="$(env -u ARBITRON_VERSION PATH="${stub}:${PATH}" bash -c "$line")"
+      [ "$got" = "pin=${want}" ] || {
+        echo "${f#"$REPO_ROOT"/}: '$line' gave '$got', want 'pin=${want}'"; return 1
+      }
+      found=$((found + 1)); in_file=1
+    done < <(grep -F "curl -fsSL ${SH_URL} |" "$f" | grep -E 'ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+')
+    [ "$in_file" -eq 1 ] || { echo "no pin example in ${f#"$REPO_ROOT"/}"; return 1; }
+  done
+  [ "$found" -ge 2 ]
 }
 
 @test "the cosign verify command documents the dbinky/arbitron trust root" {
@@ -73,7 +99,7 @@ METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
   tmp="$(mktemp)"
   {
     printf '#!/usr/bin/env bash\n'
-    grep -rhE '^(ARBITRON_VERSION=[^ ]+ )?curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| bash$' "${DOCS}"
+    grep -rhE '^curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| (ARBITRON_VERSION=[^ ]+ )?bash$' "${DOCS}"
   } > "$tmp"
   run shellcheck -S warning "$tmp"
   rm -f "$tmp"

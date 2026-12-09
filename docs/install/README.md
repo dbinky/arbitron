@@ -37,8 +37,11 @@ By default the script installs the **latest** release. Pin a specific version
 with `ARBITRON_VERSION`:
 
 ```bash
-ARBITRON_VERSION=1.2.3 curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | ARBITRON_VERSION=1.2.3 bash
 ```
+
+Set the variable on `bash`, as shown, not before `curl`: only the right-hand
+process runs the installer, so a pin placed on `curl` never reaches it.
 
 Check what is installed with `arbitron version` (prints version + commit + build
 date).

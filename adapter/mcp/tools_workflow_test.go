@@ -757,10 +757,9 @@ func (s mcpStubConnChecker) ConnectionExists(name string) bool { return s.presen
 
 func TestWorkflowListFiles(t *testing.T) {
 	t.Run("happy path returns files", func(t *testing.T) {
-		repo := &stubWorkflowRepo{
-			listFilesFn: func(_ context.Context, _ string) ([]string, error) {
-				return []string{"prompt.txt", "script.sh"}, nil
-			},
+		repo := repoWithWorkflows("wf1")
+		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
+			return []string{"prompt.txt", "script.sh"}, nil
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
 		result := callTool(t, srv, "workflow_list_files", map[string]any{"name": "wf1"})
@@ -769,6 +768,22 @@ func TestWorkflowListFiles(t *testing.T) {
 		text := extractText(t, result)
 		assert.Contains(t, text, "prompt.txt")
 		assert.Contains(t, text, "script.sh")
+	})
+
+	// The repository is authoritative about what is a workflow: a leftover
+	// directory whose files the store still lists, but that holds no workflow,
+	// is never listed (G-38).
+	t.Run("a directory that is not a workflow is not listed", func(t *testing.T) {
+		repo := &stubWorkflowRepo{
+			listFilesFn: func(_ context.Context, _ string) ([]string, error) {
+				return []string{"leftover.md"}, nil
+			},
+		}
+		srv := newWorkflowServer(repo, &stubFileReader{})
+		result := callTool(t, srv, "workflow_list_files", map[string]any{"name": "wf1"})
+
+		assert.True(t, result.IsError)
+		assert.NotContains(t, extractText(t, result), "leftover.md")
 	})
 
 	t.Run("missing name returns error", func(t *testing.T) {
@@ -781,10 +796,9 @@ func TestWorkflowListFiles(t *testing.T) {
 	})
 
 	t.Run("domain error returned as tool error", func(t *testing.T) {
-		repo := &stubWorkflowRepo{
-			listFilesFn: func(_ context.Context, _ string) ([]string, error) {
-				return nil, errors.New("no such workflow")
-			},
+		repo := repoWithWorkflows("x")
+		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
+			return nil, errors.New("no such workflow")
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
 		result := callTool(t, srv, "workflow_list_files", map[string]any{"name": "x"})
@@ -795,10 +809,9 @@ func TestWorkflowListFiles(t *testing.T) {
 	t.Run("nil repo result produces JSON array not null", func(t *testing.T) {
 		// Edge case: repo returns nil slice (zero files); handler must normalize to
 		// [] so LLM clients can iterate without a nil-dereference on a JSON null.
-		repo := &stubWorkflowRepo{
-			listFilesFn: func(_ context.Context, _ string) ([]string, error) {
-				return nil, nil
-			},
+		repo := repoWithWorkflows("empty-wf")
+		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
+			return nil, nil
 		}
 		srv := newWorkflowServer(repo, &stubFileReader{})
 		result := callTool(t, srv, "workflow_list_files", map[string]any{"name": "empty-wf"})
