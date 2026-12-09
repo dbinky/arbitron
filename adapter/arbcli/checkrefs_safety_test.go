@@ -94,3 +94,25 @@ func TestDispositions_RequireExactlyOneObjectWithRealArray(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, keys)
 }
+
+// check-refs must never be able to write: the structural guard refuses any
+// parity binding that is not GET, independent of what a fixture observes.
+func TestCheckRefsBindingsAreReadOnly(t *testing.T) {
+	want := map[string]string{
+		"workflow_list": "/workflows", "workflow_get": "/workflows/{name}",
+		"workflow_list_files": "/workflows/{name}/files", "workflow_read_file": "/workflows/{name}/files/*",
+	}
+	for tool, path := range want {
+		b, err := readOnlyBinding(tool)
+		require.NoError(t, err, tool)
+		require.Equal(t, http.MethodGet, b.Method, tool)
+		require.Equal(t, path, b.Path, tool)
+	}
+	for _, tool := range []string{"workflow_delete", "workflow_write_file", "workflow_create"} {
+		_, err := readOnlyBinding(tool)
+		var ce *CLIError
+		require.ErrorAs(t, err, &ce, tool)
+		require.Equal(t, ExitError, ce.Exit, tool)
+		require.Contains(t, ce.Message, "read-only", tool)
+	}
+}

@@ -23,6 +23,7 @@
 
 - [ ] **G-7 (Area 11, med): check-refs' ignored-window detection is not pinned.**
   Mutation survivors `harden:adapter/arbcli/checkrefs.go` L432, L434 in `listWorkflows` (the checks that refuse a page longer than the limit or a repeated page) survive. If they regress, a server that ignores `offset` yields a silently partial scan reported as clean.
+  Area 11 Review 1 (wiring) pass: wiring verified (loadCheckRules embedded; GET-only now structural via `checkrefs.go:readOnlyBinding` + `TestCheckRefsBindingsAreReadOnly`; e2e on real router). Window-detection pinning left for Review 2.
 
 - [ ] **[ESCALATION] G-26 (Area 8, med, failure lens folded numeric inputs): queue-cap representations disagree on range.**
   `adapter/mcp/tools_system.go:queueCapArg` limits float64 to MaxInt32, while its string/int branches and `adapter/http/server.go:updateQueueConfigRequest` accept Go ints. On this 64-bit build, 2147483648 succeeds via REST and MCP string but numeric MCP returns BAD_REQUEST, independently for both caps; the rejected numeric call preserves the sink.

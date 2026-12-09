@@ -308,7 +308,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 		tool string
 		dst  *apiparity.Binding
 	}{{"workflow_list", &c.list}, {"workflow_get", &c.def}, {"workflow_list_files", &c.files}, {"workflow_read_file", &c.read}} {
-		bnd, err := compositeBinding(b.tool, "")
+		bnd, err := readOnlyBinding(b.tool)
 		if err != nil {
 			return err
 		}
@@ -352,6 +352,19 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 		return &CLIError{Code: "FINDINGS", Message: fmt.Sprintf("%d reference(s) to removed tools or changed fields need review", len(findings)), Exit: ExitRejected}
 	}
 	return nil
+}
+
+// readOnlyBinding resolves a tool's JSON binding and refuses anything but GET,
+// so check-refs can never issue a mutating request even if a parity row changes.
+func readOnlyBinding(tool string) (apiparity.Binding, error) {
+	b, err := compositeBinding(tool, "")
+	if err != nil {
+		return b, err
+	}
+	if b.Method != "GET" {
+		return apiparity.Binding{}, &CLIError{Code: "INTERNAL", Message: fmt.Sprintf("check-refs is read-only: %s binds %s %s", tool, b.Method, b.Path), Exit: ExitError}
+	}
+	return b, nil
 }
 
 // scan walks the whole visible scope; any gap is an error.
