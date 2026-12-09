@@ -24,6 +24,47 @@ func TestMCPDeps_SystemAdminWired(t *testing.T) {
 	require.Same(t, ds.httpDeps().SystemAdmin, got, "MCP and REST must share one SystemAdmin")
 }
 
+// G-2: adapter/mcp/server.go builds a private QueueCapsStore when Deps.QueueCaps
+// is nil, which would silently give system_config reads a different lock than
+// the one queue admission and SystemAdmin swap under. Pin that production feeds
+// one store to MCP, SystemAdmin and the queue manager.
+func TestQueueCapsStore_OneInstanceFeedsMCPAndAdmission(t *testing.T) {
+	ds, _ := bootShapeStack(t)
+	require.NotNil(t, ds.queueCaps)
+	require.Same(t, ds.queueCaps, ds.mcpDeps().QueueCaps, "mcpDeps must pass the shared caps store, not let NewServerWithDeps build a private one")
+
+	// The queue manager swaps through its own store: if it did not hold the shared
+	// one, UpdateConfig would not wait for a reader holding the shared lock.
+	held := make(chan struct{})
+	release := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		ds.queueCaps.ReadLocked(func() {
+			close(held)
+			<-release
+		})
+	}()
+	<-held
+	updated := make(chan struct{})
+	go func() {
+		ds.queueMgr.UpdateConfig(5, 5)
+		close(updated)
+	}()
+	select {
+	case <-updated:
+		t.Fatal("queueMgr.UpdateConfig completed while the shared caps lock was held: the manager holds a different QueueCapsStore")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	<-readerDone
+	select {
+	case <-updated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("queueMgr.UpdateConfig never completed after the lock was released")
+	}
+}
+
 // SINK: writes made through newMCPServer(ds) are what REST reads back.
 func TestMCPSystemAdminWritesReachREST(t *testing.T) {
 	ds, _ := bootShapeStack(t)

@@ -13,9 +13,6 @@
   `adapter/mcp/tools_instance.go:instanceTriggerHandler` and both set-priority handlers now share `domain/instance/priority.go:ValidatePriority`; `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` already compares invalid-priority REST/MCP codes. Remaining coverage: one cmd-level bad/blank-priority matrix including arb's exit, and permanent MCP/REST cancelled-nil variables comparison (REST's `instance-variables-cancelled-nil.json` exists; this review's temporary overlay proved both return null).
   Resolved uncertainty: `adapter/http/errors.go:WriteError` replaces every 5xx message with "internal server error", including `adapter/http/workflow_handler.go:Trigger`; no raw trigger cause reaches the response. These failure-lens coverage gaps do not block Review 1 wiring.
 
-- [ ] **G-2 (Area 8, med): MCP builds a private queue-caps store when none is injected.**
-  `adapter/mcp/server.go:NewServerWithDeps` (L41-L45) creates `config.NewQueueCapsStore(deps.Config)` when `Deps.QueueCaps` is nil. Production injects the shared store (`cmd/arbitron/main.go:464`), but a root that forgets it gets MCP cap changes that admission never sees, with every test green. Either fail closed (unavailable) or prove `cmd/arbitron/mcp_admin_wiring_test.go` goes red when the field is omitted.
-
 - [ ] **G-6 (Area 1, high): turn failure classification and recovery constants are not pinned.**
   Mutation survivors `harden:domain/engine/interactive_turns.go` L75, L254, L325 (negations in `ClassifyTurnFailure`, `History` and `interruptedCause`), L59 (`turnStoreTimeout`, 10 s) and `cmd/arbitron/interactive_turns.go` L14, L17 (`interactiveTurnRetention`, `interactiveTurnShutdownTimeout`) survive. An interrupted turn could be classified as an upstream failure, or pruning could delete within the retention window, with tests green.
   Review 1 (wiring) pass: the `cmd/arbitron` constants are now pinned by `TestInteractiveTurnConstantsArePromisedValues` (7 d, 10 s; the old close test compared the constant with itself). Still open: `ClassifyTurnFailure` L75, `History` L254, `interruptedCause` L325, `turnStoreTimeout` L59.
@@ -398,6 +395,9 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-2 (Area 8)** closed by `cmd/arbitron/mcp_admin_wiring_test.go:TestQueueCapsStore_OneInstanceFeedsMCPAndAdmission`: asserts `mcpDeps().QueueCaps` is `ds.queueCaps` and, behaviourally, that `queueMgr.UpdateConfig` blocks while the shared store's `ReadLocked` is held (goes red if `main.go` drops `SetQueueCapsStore(caps)`; verified by mutation). The fallback in `adapter/mcp/server.go:41-45` and `adapter/http/server.go:288` still exist but only differ by lock identity (all stores wrap the one `*Config`), not by cap values.
+- Note (Area 8, low): `settings.SystemAdmin.ApplyQueueConfigLegacy` (`domain/settings/system_admin.go:104`) has no non-test caller; dead exported API, candidate for removal.
 
 - [x] **G-25 (Area 7, Review 2):** `adapter/arbcli/runner.go:RunContext.Connect` now names the selected CA file on PEM rejection; `runner_test.go:TestRunBadCACertIsUsage` proved red before the fix and green after it for generic/version commands, exit 2/status 0 and zero requests.
 
