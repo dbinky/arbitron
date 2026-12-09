@@ -318,10 +318,10 @@ FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
 @test "adding the flag path keeps the config's file mode" {
   "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
   c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
-  sed -i '/holdflagpath/d' "$c"; chmod 600 "$c"
+  sed -i "/holdflagpath/d" "$c"; chmod 640 "$c"
   run "$SCRIPT" deploy "$SHA1"
   [ "$status" -eq 0 ]
-  [ "$(stat -c %a "$c")" = 600 ]
+  [ "$(stat -c %a "$c")" = 640 ]
 }
 
 @test "init on an existing config adds the flag path too" {
