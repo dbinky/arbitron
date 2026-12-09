@@ -1327,17 +1327,20 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// the retention with size/file-count so the operator can see how
 		// much sensitive data is sitting on disk.
 		e.warnWorkspaceRetained(instanceID, "set_completed_failed")
-	} else {
-		e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
-		// Keep workspaces still needed by gathering or active descendants.
-		if e.retainGroupTaskWorkspace(ctx, inst) {
-			e.warnWorkspaceRetained(instanceID, "group_task_retained")
-		} else {
-			e.cleanupWorkspace(instanceID)
-		}
-		// A completed run may be somebody's awaited child.
-		e.OnChildTerminal(context.Background(), instanceID)
+		// The stored state is still live, so instance.completed must not be
+		// published: watchers (arb instance watch, subtree streams, the gather
+		// reconciler) treat it as durable success.
+		return
 	}
+	e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
+	// Keep workspaces still needed by gathering or active descendants.
+	if e.retainGroupTaskWorkspace(ctx, inst) {
+		e.warnWorkspaceRetained(instanceID, "group_task_retained")
+	} else {
+		e.cleanupWorkspace(instanceID)
+	}
+	// A completed run may be somebody's awaited child.
+	e.OnChildTerminal(context.Background(), instanceID)
 	e.eventBus.Publish(instanceID, Event{
 		Type:      EventTypeInstanceCompleted,
 		Timestamp: time.Now(),
