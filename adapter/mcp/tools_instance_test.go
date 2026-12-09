@@ -919,3 +919,7 @@ func TestInstanceCancel_ErrForbidden_IsError(t *testing.T) {
 	assert.NotContains(t, text, "not found",
 		"ErrForbidden must not be collapsed to ErrNotFound at the MCP adapter")
 }
+
+func (s *stubInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}

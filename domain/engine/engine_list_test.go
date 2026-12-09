@@ -166,3 +166,7 @@ func TestListInstances_NonAdmin_PerCallerOwnerFilter(t *testing.T) {
 	require.NotNil(t, repo.gotFilters.OwnerID)
 	assert.Equal(t, b, *repo.gotFilters.OwnerID, "a different non-admin gets a different owner filter")
 }
+
+func (r *recordingListRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	panic("unused")
+}

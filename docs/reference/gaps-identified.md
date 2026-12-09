@@ -17,11 +17,6 @@
 - [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
   `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
 
-- [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
-  `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
-  Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
-  **[ESCALATION] single:4/review2:** approval requires conditional resume writes that preserve a winning cancellation, no new walker/resume event on a lost transition, and a permanent passing SQLite race fixture at that boundary (cover running, timer/webhook and queued restoration paths). G-14's bad/blank-priority REST/MCP/arb matrix and cancelled-nil comparison must also become permanent. The pause-only fix supplies neither; no owner decision is required for preserving a terminal cancellation.
-
 - [ ] **G-14 (Area 4, med, for Review 2 failure lens): retain cross-transport priority and cancelled-nil regression coverage.**
   `adapter/mcp/tools_instance.go:instanceTriggerHandler` and both set-priority handlers now share `domain/instance/priority.go:ValidatePriority`; `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` already compares invalid-priority REST/MCP codes. Remaining coverage: one cmd-level bad/blank-priority matrix including arb's exit, and permanent MCP/REST cancelled-nil variables comparison (REST's `instance-variables-cancelled-nil.json` exists; this review's temporary overlay proved both return null).
   Resolved uncertainty: `adapter/http/errors.go:WriteError` replaces every 5xx message with "internal server error", including `adapter/http/workflow_handler.go:Trigger`; no raw trigger cause reaches the response. These failure-lens coverage gaps do not block Review 1 wiring.
@@ -54,7 +49,6 @@
   **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
   Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
   G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
-
 
 - [ ] **[ESCALATION] G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
   `adapter/http/workflow_admin_handler.go:lifecycleErrorMessage` says "not authorized for this workflow operation" and maps ErrAlreadyExists/ErrHasRunningInstances/ErrArchived; `adapter/mcp/workflow_errors.go:workflowToolError` says "not authorized: <name>" and falls through to `ToolError(err)` for those. Codes/status match (TestMCPShapes_Workflows passes), message text does not. Decide whether text parity is required before changing either side.
@@ -693,6 +687,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-17 (Area 4, high)** — closed: every resume restoration (`engine.go:resumeFromRunning/resumeFromTimerWait/resumeFromWebhookWait/restoreFromPause`) now writes through conditional `InstanceRepository.RestorePaused` (`adapter/sqlite/instance_repo.go`, `WHERE state = 'paused'`), so a cancel after the authorized read wins: `ErrNotPaused`, no walker, no resumed/failed event. Red→green real-SQLite race `domain/engine/resume_cancel_race_test.go:TestResumeCancelRace_PreservesWinningCancellation/{running,timer-pending,timer-expired,webhook-pending,webhook-received,webhook-expired,cascade-queued}` (control `TestResumeCancelRace_UncontendedResumeRestores`); storage half `adapter/sqlite/instance_restore_paused_test.go:TestInstanceRepo_RestorePausedOnlyFromPaused`. G-14's matrix stays under G-14.
 
 - [x] **G-40 (paired:3)** — closed: `domain/engine/engine.go:Engine.run` now returns after a failed `SetCompleted` (no `instance.completed`, no notification/child-terminal hook); red→green real-router regression `cmd/arbitron/paired_watch_completion_write_test.go:TestWatchLifecycleSeam_FailedCompletionWriteNeverReportsSuccess` (plain + `--subtree`) exits 8 with canonical state running.
 

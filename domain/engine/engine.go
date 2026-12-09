@@ -1902,6 +1902,11 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 //   - Timer not expired: transition back to waiting
 //
 // If the instance was paused from running (WaitingUntil is nil), resume normally.
+//
+// Every restoring write is conditional on the run still being paused
+// (InstanceRepository.RestorePaused): a cancellation that lands after the
+// authorized read below wins, and Resume returns ErrNotPaused with no walker,
+// no resumed event and no intervention record (G-17).
 func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
@@ -1951,7 +1956,7 @@ func (e *Engine) restoreFromPause(ctx context.Context, inst *instance.Instance, 
 	if inst.QueuedAt != nil {
 		queuedAt = *inst.QueuedAt
 	}
-	if err := e.queueRepo.SetQueued(ctx, inst.ID, queuedAt); err != nil {
+	if err := e.instances.RestorePaused(ctx, inst.ID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: queuedAt}); err != nil {
 		return fmt.Errorf("re-queueing %s: %w", inst.ID, err)
 	}
 	e.publishResumedEvent(inst.ID)
@@ -1976,8 +1981,7 @@ func (e *Engine) resumePaused(ctx context.Context, inst *instance.Instance) erro
 func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Webhook received while paused -> go to queued.
 	if inst.WebhookReceivedAt != nil {
-		now := time.Now()
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -1987,15 +1991,15 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 
 	// Webhook timeout expired while paused -> fail.
 	if inst.WaitingUntil != nil && time.Now().After(*inst.WaitingUntil) {
-		if e.webhookRegistry != nil {
-			e.webhookRegistry.Deactivate(*inst.WebhookToken)
-		}
 		failedNodeID := ""
 		if inst.CurrentNodeID != nil {
 			failedNodeID = *inst.CurrentNodeID
 		}
-		if err := e.instances.SetFailed(ctx, instanceID, failedNodeID); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateFailed, FailedNodeID: failedNodeID}); err != nil {
 			return fmt.Errorf("failed to fail expired webhook instance on resume: %w", err)
+		}
+		if e.webhookRegistry != nil {
+			e.webhookRegistry.Deactivate(*inst.WebhookToken)
 		}
 		e.eventBus.Publish(instanceID, Event{
 			Type:      EventTypeInstanceFailed,
@@ -2008,7 +2012,7 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 	}
 
 	// No webhook received and timeout not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2019,10 +2023,9 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Timer expired while paused -> go to queued.
 	if time.Now().After(*inst.WaitingUntil) {
-		now := time.Now()
 		// Keep waiting_until: the run reads it to complete the timer node
 		// (consumeFinishedWait) instead of arming a new timer.
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -2031,7 +2034,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 	}
 
 	// Timer has not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2050,7 +2053,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 // `running` and carries on, or it has already parked and a fresh walker starts.
 func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) error {
 	e.walkersMu.Lock()
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateRunning); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateRunning}); err != nil {
 		e.walkersMu.Unlock()
 		return fmt.Errorf("failed to update state: %w", err)
 	}

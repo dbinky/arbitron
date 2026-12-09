@@ -316,6 +316,36 @@ func (r *mockInstanceRepo) SetCompleted(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RestorePaused mirrors the real conditional write: only a still-paused run
+// moves, and a lost race writes nothing and reports ErrNotPaused. Running and
+// waiting go through UpdateState and failed through SetFailed so their error
+// injections and hooks keep applying.
+func (r *mockInstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	r.mu.Lock()
+	inst, ok := r.instances[id]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("instance not found: %s", id)
+	}
+	if inst.State != instance.StatePaused {
+		r.mu.Unlock()
+		return fmt.Errorf("restoring %s: %w", id, instance.ErrNotPaused)
+	}
+	if restore.State == instance.StateQueued {
+		at := restore.QueuedAt
+		inst.State = instance.StateQueued
+		inst.QueuedAt = &at
+		inst.UpdatedAt = time.Now()
+		r.mu.Unlock()
+		return nil
+	}
+	r.mu.Unlock()
+	if restore.State == instance.StateFailed {
+		return r.SetFailed(ctx, id, restore.FailedNodeID)
+	}
+	return r.UpdateState(ctx, id, restore.State)
+}
+
 func (r *mockInstanceRepo) ListRunning(_ context.Context) ([]instance.Instance, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

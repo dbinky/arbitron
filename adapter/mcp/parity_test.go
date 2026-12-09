@@ -146,3 +146,7 @@ func TestMCPRestParity_InstanceGetNonOwner(t *testing.T) {
 	assert.Equal(t, "NOT_FOUND", restErrResp.Code,
 		"REST non-owner error code must be NOT_FOUND, identical to a missing instance")
 }
+
+func (r *parityInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}

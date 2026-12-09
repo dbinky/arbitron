@@ -293,3 +293,7 @@ func TestMCPAuthzE2E_VariablesGet(t *testing.T) {
 		assert.False(t, result.IsError, "admin must be able to read any variables")
 	})
 }
+
+func (r *authzInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}
