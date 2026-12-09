@@ -53,9 +53,6 @@
 - [ ] **[ESCALATION] G-19 (Area 5, low): `audit.ActionWorkflowCreate` is declared but never recorded; group upsert/delete emit no audit event.**
   `grep -rn ActionWorkflowCreate` finds only `domain/audit/audit.go:20`. Create is outside Area 5's operation list (Area 6 may own it); group mutations have no action constant at all. Owner decision: should either be audited?
 
-- [ ] **G-43 (paired:5, low, Area 6 → Area 11, pre-existing list policy): an unloadable workflow folder is invisible to check-refs, which still reports complete.** `adapter/filesystem/workflow_repo.go:WorkflowRepo.List` skips any folder whose `Load` fails with anything other than settlement/cancel/pending (malformed JSON and also I/O errors such as EACCES/EIO), unchanged since merge-base 22709990. `domain/workflow/service.go:Service.List` → `GET /workflows` → `adapter/arbcli/checkrefs.go:checkRefs.listWorkflows` therefore never names it; its prompts/scripts go unscanned while `complete:true` is emitted. Malformed manifests cannot run, so the risk is small. A transient read error on a valid manifest is the real gap.
-  To close (pick one): make `List` return non-parse I/O errors (dashboard list then fails on one unreadable folder, which is a product decision), or have the coverage statement `checkrefs.go:checkRefsCoverage` name the exclusion explicitly, with a real-router test seeding a malformed folder.
-
 ## Won't Fix
 
 - Windows support, a terminal UI and bespoke shell completion: spec non-goals.
@@ -684,6 +681,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-43 (paired:5)** — closed via the entry's coverage option (no `WorkflowRepo.List` policy change): `adapter/arbcli/checkrefs.go:checkRefsCoverage` now states that folders whose manifest the server cannot load are skipped by GET /workflows, unscanned and outside `complete:true`, and local mode is "otherwise" complete; red-first real-router `cmd/arbitron/arb_check_refs_e2e_test.go:TestArbCheckRefsE2E_UnloadableWorkflowFolderIsNamedInCoverage` seeds a malformed folder holding a removed-tool reference. Naming the specific folder would need a server list change (product decision, not taken).
 
 - [x] **G-42 (paired:4)** — closed: `adapter/apiparity/rule_coverage_test.go:TestCompatRuleCoverage_EveryRetainedToolHasARuleOrReviewedEntry` requires every non-exempt row tool to have a tool-specific compat rule (the `*` envelope rule does not count) or a `reviewedUnchanged` entry citing its merge-base 22709990 handler (37 entries, all from paired:4's audit), and rejects stale entries; red with an empty list, guard logic pinned by `TestCompatRuleCoverage_GuardGoesRedForAnUncoveredTool`.
 

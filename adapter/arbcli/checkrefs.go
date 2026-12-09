@@ -33,9 +33,13 @@ const (
 	scopeShared            = "shared"
 )
 
-// checkRefsCoverage is the coverage boundary printed on stderr.
+// checkRefsCoverage is the coverage boundary printed on stderr. GET /workflows
+// skips a folder whose manifest cannot be loaded (G-43), so arb cannot name
+// such a folder; the statement names the exclusion instead.
 const checkRefsCoverage = "caller-visible scope only: the caller's private workflows and @lib files plus the shared workflows and @lib files visible to the caller. " +
-	"Other users' private workflows and libraries are not listed by the server and were not scanned; the scan is limited to the caller-visible scope (DEP-SCAN-SCOPE). In local mode this is complete coverage."
+	"Other users' private workflows and libraries are not listed by the server and were not scanned; the scan is limited to the caller-visible scope (DEP-SCAN-SCOPE). " +
+	"Workflow folders whose manifest the server cannot load (malformed JSON, or an I/O error while reading it) are skipped by GET /workflows, so they were neither listed nor scanned and complete:true does not cover them. " +
+	"In local mode this is otherwise complete coverage."
 
 // refFinding is one NDJSON finding. Field names and order are a published
 // contract (golden test).
