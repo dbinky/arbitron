@@ -14,9 +14,6 @@
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
 - [ ] **G-33 (Area 10, low, sibling of G-32): the `subtree.inactive` snapshot re-read has no transient guard.** `adapter/arbcli/instance_watch.go:instanceWatch.run`, `ev.frame.Type == subtreeInactiveType` branch: a 503 or unreachable snapshot there returns `stopError` right away. The ticker and post-reconnect paths instead `continue` on `transientReadError`. To close: apply the same guard and add a regression that is red without it, or record why exiting is intended.
-- [ ] **G-31 (Area 9, low, API polish): run-now on a missing workflow surfaces as 500 INTERNAL_ERROR (arb exit 6), not a 404/409 NOT_FOUND.**
-  `domain/schedule/runner.go:Runner.Fire` wraps `workflow.ErrNotFound` but `adapter/http/schedule_handler.go:RunNow` / `adapter/mcp/tools_schedule.go` don't map it; a client can't distinguish "workflow gone" from a server fault. Pinned as current behavior by `TestScheduleMissingWorkflowRefusesRunNow`; changing it is a policy choice — update that test if mapped.
-
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -54,7 +51,6 @@
   **[ESCALATION] single:2/review2:** approval needs a defined writer buffering/flush contract plus a split-write credential fixture, and JSON-aware redaction (or a safe coded refusal) demonstrated with one-character, overlapping and structural-character credentials; `redactWriter.Write` currently has neither cross-write state nor JSON token boundaries.
   Owner decision required: whether locator usernames/query/fragment leaves must be filtered on 2xx output, reconciling that with the retained locator-return contract above. Pin the chosen behavior in success/error sink fixtures; do not infer it from diagnostics-only registration.
   G-4's status/auth boundary evidence is now recorded under Closed. Source-selection and longest-first diagnostic coverage are recorded under closed G-5; neither establishes the writer/JSON/locator contracts above.
-
 
 - [ ] **[ESCALATION] G-18 (Area 5, low, for Review 2 failure lens): REST and MCP word lifecycle refusals differently.**
   `adapter/http/workflow_admin_handler.go:lifecycleErrorMessage` says "not authorized for this workflow operation" and maps ErrAlreadyExists/ErrHasRunningInstances/ErrArchived; `adapter/mcp/workflow_errors.go:workflowToolError` says "not authorized: <name>" and falls through to `ToolError(err)` for those. Codes/status match (TestMCPShapes_Workflows passes), message text does not. Decide whether text parity is required before changing either side.
@@ -693,6 +689,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-31 (Area 9, low)** — closed (owner decision 2026-12-09): run-now on a missing or deleted workflow is 404 `NOT_FOUND` on REST, MCP and arb (exit 3); `domain/schedule/service.go:Service.RunNow` replaces the trigger chain with `workflow not found: "<name>"` and `adapter/apimap/classify_schedule.go` maps `workflow.ErrNotFound`. Pinned by `cmd/arbitron/schedule_missing_workflow_test.go:TestScheduleMissingWorkflowRefusesRunNow`, `domain/schedule:TestService_RunNow_MissingWorkflowIsNotFound`, `adapter/apimap:TestClassifySchedule_EverySentinel`.
 
 - [x] **G-40 (paired:3)** — closed: `domain/engine/engine.go:Engine.run` now returns after a failed `SetCompleted` (no `instance.completed`, no notification/child-terminal hook); red→green real-router regression `cmd/arbitron/paired_watch_completion_write_test.go:TestWatchLifecycleSeam_FailedCompletionWriteNeverReportsSuccess` (plain + `--subtree`) exits 8 with canonical state running.
 

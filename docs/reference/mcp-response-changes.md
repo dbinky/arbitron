@@ -104,6 +104,12 @@ Token tools remain retained on MCP/REST and token creation returns its one-time
 plaintext there; `arb` has no token-management command and never prints a token
 (`DEP-TOKEN-POLICY`).
 
+Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
+
+- `schedule_run_now` (`POST /schedules/{id}/run`) on a schedule whose workflow
+  is missing or deleted returns 404 `NOT_FOUND` instead of a sanitized 500
+  `INTERNAL_ERROR`; `arb schedule run-now` exits 3.
+
 ### Other per-tool behaviour changes
 
 These follow from returning the REST result; the table at the end lists the

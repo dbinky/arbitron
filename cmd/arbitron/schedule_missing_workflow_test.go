@@ -15,6 +15,11 @@ import (
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
+// missingWorkflowRunNowMessage is the 404 message every transport carries when
+// run-now finds the schedule's workflow missing (G-31, owner decision
+// 2026-12-09: NOT_FOUND, not a sanitized 500).
+const missingWorkflowRunNowMessage = `workflow not found: "schedule-missing-workflow"`
+
 // A schedule may outlive its workflow, or be created before that workflow
 // exists. Catch a swallowed Runner.Fire trigger error at every client boundary,
 // and verify refusal does not create an instance or move the cron position.
@@ -106,21 +111,24 @@ func TestScheduleMissingWorkflowRefusesRunNow(t *testing.T) {
 					switch transport {
 					case "REST":
 						status, body := restDo(t, router, ctx, shapeREST{Method: http.MethodPost, Target: "/schedules/" + id.String() + "/run", Body: map[string]any{"force": force}})
-						require.Equal(t, http.StatusInternalServerError, status, string(body))
-						require.JSONEq(t, `{"code":"INTERNAL_ERROR","error":"internal server error"}`, string(body))
+						require.Equal(t, http.StatusNotFound, status, string(body))
+						var env struct{ Code, Error string }
+						require.NoError(t, json.Unmarshal(body, &env))
+						require.Equal(t, "NOT_FOUND", env.Code)
+						require.Equal(t, missingWorkflowRunNowMessage, env.Error)
 					case "MCP":
 						detail := mcpErr(t, mcp, ctx, "schedule_run_now", map[string]any{"id": id.String(), "force": force})
-						require.Equal(t, "INTERNAL_ERROR", detail.Code)
-						require.Equal(t, "internal server error", detail.Message)
+						require.Equal(t, "NOT_FOUND", detail.Code)
+						require.Equal(t, missingWorkflowRunNowMessage, detail.Message)
 					case "arb":
 						args := []string{"schedule", "run-now", id.String()}
 						if force {
 							args = append(args, "--force")
 						}
 						stdout, stderr, code := runArb(t, srv.URL, "", nil, args...)
-						require.Equal(t, arbcli.ExitUnavailable, code, stderr)
+						require.Equal(t, arbcli.ExitNotFound, code, stderr)
 						require.Empty(t, stdout)
-						require.Equal(t, arbErrorEnvelope{Code: "INTERNAL_ERROR", Message: "internal server error (server " + srv.URL + ")", Status: 500}, decodeArbError(t, stderr))
+						require.Equal(t, arbErrorEnvelope{Code: "NOT_FOUND", Message: missingWorkflowRunNowMessage, Status: 404}, decodeArbError(t, stderr))
 						requireArbMirrorsREST(t, srv.LastAPI(t), stdout, stderr, code)
 					}
 					after, err := repo.Get(ctx, id)

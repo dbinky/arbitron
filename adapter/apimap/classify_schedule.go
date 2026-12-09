@@ -1,6 +1,9 @@
 package apimap
 
-import "github.com/arbitron/arbitron/domain/schedule"
+import (
+	"github.com/arbitron/arbitron/domain/schedule"
+	"github.com/arbitron/arbitron/domain/workflow"
+)
 
 // scheduleSentinels are the schedule sentinels the schedule operations map, in
 // precedence order. Both transports render ClassifySchedule's answer, so the
@@ -19,6 +22,8 @@ var scheduleSentinels = []error{
 	schedule.ErrDepartmentNotMember,
 	schedule.ErrQuotaExceeded,
 	schedule.ErrIntervalTooFrequent,
+	// Run-now on a schedule whose workflow is missing or deleted (G-31).
+	workflow.ErrNotFound,
 }
 
 // ClassifySchedule classifies a schedule-operation error with the schedule
