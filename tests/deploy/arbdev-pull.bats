@@ -224,6 +224,44 @@ refused() {
   ! grep -q "artifacts" "$GH_LOG"
 }
 
+@test "pull repairs an active CI cache whose arb is missing or non-executable" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  for broken in missing non-executable; do
+    if [ "$broken" = missing ]; then rm "$d/arb"; else chmod 0644 "$d/arb"; fi
+    : > "$GH_LOG"
+    run "$SCRIPT" pull
+    [ "$status" -eq 0 ] || { echo "$broken: $output"; return 1; }
+    [[ "$output" != *"up to date"* ]]
+    [ "$(downloads)" -eq 1 ]
+    [ -x "$d/arb" ] && [ -x "$d/arbitron" ]
+    cmp "$d/arb" "$ART/arb"
+    [ "$(active .sha)" = "$MAIN_SHA" ]
+    [ "$(active .build)" = "$(build_hash "$MAIN_SHA")" ]
+    [ "$(jq -r .pass "$d/canary.json")" = true ]
+  done
+}
+
+@test "a failed CI cache repair preserves activation and does not deploy" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  cp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  cp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
+  rm "$d/arb"
+  echo tampered >> "$ART/arb"; rezip
+  : > "$DOCKER_LOG"
+  : > "$GH_LOG"
+  run "$SCRIPT" pull
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"checksum mismatch"* ]]
+  [ "$(downloads)" -eq 1 ]
+  cmp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  cmp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
+  [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$MAIN_SHA" ]
+  [ ! -e "$d/arb" ] && [ ! -e "$d.partial" ]
+  [ ! -s "$DOCKER_LOG" ]
+}
+
 @test "pull waits when main has no successful build yet" {
   echo '{"workflow_runs": []}' > "$RUNS_JSON"
   run "$SCRIPT" pull

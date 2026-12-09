@@ -179,7 +179,7 @@ do_stage() {
   local sha dir tmp pkg date ldflags
   sha="$(resolve_sha "$1")"
   dir="$ROOT/builds/$sha"
-  if [ -x "$dir/arbitron" ] && [ -f "$dir/BUILD.json" ]; then
+  if [ -x "$dir/arbitron" ] && [ -x "$dir/arb" ] && [ -f "$dir/BUILD.json" ]; then
     echo "arbdev: $sha already staged"; return 0
   fi
   tmp="$(mktemp -d)"
@@ -264,7 +264,7 @@ do_deploy() {
   sha="$(resolve_sha "$1")"
   do_stage "$sha"
   d="$ROOT/builds/$sha"
-  [ -x "$d/arbitron" ] || die "build $sha is not staged"
+  [ -x "$d/arbitron" ] && [ -x "$d/arb" ] || die "build $sha is not staged with both arbitron and arb"
   prev="$(jq -r '.sha // "none"' "$ROOT/builds/active.json" 2>/dev/null || echo none)"
   rm -f "$ROOT/builds/active.json"
   # A failed lookup must not fall through to `up -d`: Compose can leave the
@@ -392,7 +392,7 @@ main_head() {
 # Anything else, including round-1 cache entries, is fetched again.
 ci_staged() {
   local b="$ROOT/builds/$1/BUILD.json"
-  [ -x "$ROOT/builds/$1/arbitron" ] && [ -f "$b" ] &&
+  [ -x "$ROOT/builds/$1/arbitron" ] && [ -x "$ROOT/builds/$1/arb" ] && [ -f "$b" ] &&
     jq -e --arg sha "$1" --arg repo "$GH_REPO" '
       .sha == $sha and (.run_id | type == "number") and (.run_attempt | type == "number")
       and .source == "ci:\($repo):run/\(.run_id)/attempt/\(.run_attempt)"

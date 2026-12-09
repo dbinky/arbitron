@@ -4,9 +4,6 @@
 
 ## Open
 
-- [ ] **G-35 (Area 12, med, Review 2 sibling): a pre-arb staged cache is accepted without the CLI.** `deploy/dev/arbdev.sh:do_stage` returns success when only executable `arbitron` and `BUILD.json` exist; `do_deploy` also checks only the server. Reproduced independently with a server-only cache at HEAD; stage printed "already staged" and left `arb` absent.
-  Next failure review: require both executables before reusing a local cache, and retain a pre-arb-cache regression that fails against today's guard. Fresh local staging and CI artifact fetching both deliver the pair; this cache-input case does not withhold Review 1.
-
 - [ ] **G-36 (Area 12, low, install-guidance sibling): the documented version pin does not reach the installer.** `docs/install/upgrading.md:Upgrade` and `docs/install/README.md` put `ARBITRON_VERSION=...` on `curl` before `| bash`; `install.sh:arbitron_resolve_version` runs in the right-hand process and receives no pin. A local pipeline probe confirmed the variable is unset there.
   Apply the assignment to `bash` (or export it first), and replace `tests/release/docs_commands.bats`'s string-only pin assertion with an execution probe. The shipped pair-building/fetching paths reviewed here remain wired.
 
@@ -68,6 +65,23 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **[ESCALATION] Area 12 / single:12/review2 — convergence condition and failure-lens evidence.**
+  To tick this box: missing/tampered CLI downloads must preserve the installed pair; placement failures must return 2 directly, skip restart and report possible partial placement; permanent pre-arb upgrade/cache fixtures and API-version-only compatibility evidence must pass. These conditions are now measured below; no owner decision or external dependency remains for this scoped review. G-36 remains a separate guidance defect.
+  Baseline before production edits: `bats tests/install/pair.bats tests/install/shared_pair.bats` passed 14/14; `bats tests/deploy/arbdev.bats --filter 'stage|deploy|current|redeploy'` passed 10/10; targeted handshake Go tests passed. No baseline failure was touched.
+  C1/C2: `install.sh:_fetch_pair_to/verify_download` verifies both downloads before placement; pair/shared_pair tests assert missing CLI and CLI-only tampering preserve OLD-SERVER/OLD-CLI and skip restart, including missing checksum and absent pre-arb CLI sinks.
+  C3: `tests/install/{pair,shared_pair}.bats` placement matrices now require exact direct status 2 (upgrade wrappers die with 1); new pre-arb fixtures cover success, missing/tampered CLI and second placement failure, asserting OLD-SERVER + new CLI on partial placement, no restart, honest diagnostics and no debris. Completed `bats tests/install/pair.bats tests/install/shared_pair.bats`: 16/16 pass.
+  C4: `adapter/arbcli/handshake.go:RunContext.Handshake` gates only on apiVersion; `go test -timeout 2m ./adapter/arbcli -run 'Test(MinAPIVersion|Handshake)' -count=1` passed, including supported API with absent/dev/older build strings, missing/null/old API refusal and malformed/error health responses.
+  G-35: `deploy/dev/arbdev.sh:do_stage/ci_staged/do_deploy` now require executable arb alongside arbitron. Four new tests in `tests/deploy/{arbdev,arbdev-pull}.bats` failed against the old guards, then passed: repair missing/non-executable local/active-CI cache; preserve prior activation/current/server and never restart on compiler or artifact-verification failure. The full-pair prestage fixture now reflects the real cache contract.
+  Folded inputs were read: shared display metadata, go.mod dependency promotions, embedded index/entry bundle and install/upgrade/security guidance; this pass changes none of them. Existing bundle provenance is Review 1 evidence, not re-certified here; G-36 stays open.
+
+- **Area 12 / single:12/review2 — completed targeted validation.**
+  `bats tests/deploy/arbdev.bats --filter 'stage|deploy|current|redeploy|cached server|pre-arb cache'`: 12/12 pass.
+  `bats tests/deploy/arbdev-pull.bats --filter "^(pull (stages,|does nothing|repairs|waits|refuses|skips|does not activate|redeploys)|an unhealthy deploy|a local build|a CI build cached|replacing an active build|a failed restart|a failed compose lookup|a failed CI cache repair|a manual deploy waits|commands from another root)"`: 26/26 pass; includes missing/tampered artifact refusal, interrupted/failed deploy retry, main-head ordering and both locks.
+  `shellcheck deploy/dev/arbdev.sh` and `git diff --check` passed. Source searches: `rg -n 'fetch_pair_to|verify_download|return 2|pair may be partial|service_restart|systemctl restart' install.sh` and `rg -n 'apiVersion|APIVersion|Env.Version|h.Version' adapter/arbcli/handshake.go` confirm failure ordering and metadata-only fallback. No new exported collaborator/config was added.
+  Happy staging, successful pair replacement, download/checksum failure, compiler/placement error, and pre-arb/non-executable/concurrent edge scenarios have sink evidence. All commands finished in this pass; no whole-suite, external release or live deployment was run.
+
+Recommend: approve single:12/review2 — all four failure checks passed; cached-pair guards have red/green sink regressions, pre-arb placement semantics are pinned, and 54 targeted bats cases plus handshake tests passed.
 
 - **Area 12 / single:12/review1 — APPROVED by independent wiring review of 155546f9.** Only Review 1 ticked; supplied measurement placeholders were unresolved, so verification was run independently.
   C1: `Makefile:DIST_LDFLAGS/dist` stamps both targets; `.github/workflows/build.yml:jobs.build` uses one ldflags value for both; `release.yml:jobs.build` invokes `make release`. Real four-platform builds and the extracted CI build step passed.
@@ -546,6 +560,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-35 (Area 12):** closed by `deploy/dev/arbdev.sh:do_stage/ci_staged/do_deploy` executable-pair guards and four red/green regressions in `tests/deploy/{arbdev,arbdev-pull}.bats` covering incomplete-cache repair and failed-repair preservation.
 
 - [x] **G-34 (Area 12, med, single:12/review1): local `arbdev.sh stage|deploy <ref>` built only `arbitron`, unstamped.** `deploy/dev/arbdev.sh:do_stage` never built `cmd/arb` (header and `fetch_ci_build` promise `builds/<sha>/arb`) and passed no `-ldflags`, so a locally staged pair reported `dev`/`none`. Fixed: it builds both with one `-X …/adapter/buildinfo.{Version,Commit,Date}` stamp (`local-<sha12>`); `tests/deploy/arbdev.bats` "stage builds the binary…" asserts `arb` exists, two stamped builds, identical Version (red before the fix).
   Wiring lens verified: `Makefile:DIST_LDFLAGS`/`dist` and `build.yml` stamp both binaries; `release.yml` runs `make release`; `install.sh:_fetch_pair_to` fetches both against one SHA256SUMS and verifies each; `arb_artifact_name` matches the Makefile (`dist_naming.bats`, `artifact_name_conformance.bats` green). Unverified: `make check-ui-fresh` (npm rebuild) not run; `main-C8QB2jmS.js` is the bundle `index.html` references. Residual (not fixed): `entrypoint.sh` runs only `builds/current/arbitron`; `arb` is staged but not put on the container PATH.
