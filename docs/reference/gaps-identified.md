@@ -4,7 +4,7 @@
 
 ## Open
 
-- [ ] **[ESCALATION] G-29 (Area 9, med, failure check 4): missing-workflow schedule boundary lacks real-stack evidence.**
+- [ ] **G-29 (Area 9, med, failure check 4; approver: NOT an escalation — a pass can write the fixture): missing-workflow schedule boundary lacks real-stack evidence.**
   `domain/schedule/service.go:Create` treats workflow-ID resolution as best effort; `cmd/arbitron/main.go:scheduleCanTrigger.CanTrigger` allows names without a publication. `domain/schedule/runner.go:Fire` delegates the eventual trigger failure; missing schedule-ID tests do not exercise a missing workflow.
   To tick `single:9/review2`, retain a real SQLite/composition-root REST/MCP/arb fixture for a schedule referencing an absent/deleted workflow: pin create's retained behavior, then assert run-now's coded/sanitized refusal, no new instance, and unchanged `LastFiredAt`. Keep the existing invalid-cron and disabled-run-now coverage passing.
   No external dependency is missing and no new rejection policy is authorized here; characterize the existing boundary first. This pass stops after the independent last-admin race fix (G-30), without another production fix.
@@ -66,6 +66,12 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 9 / single:9/review2 — WITHHELD by independent approver (95d4d15f); C4 missing-workflow unproven.**
+  Verified: `go build ./...`; `go test -count=1 ./adapter/http ./adapter/mcp ./adapter/sqlite ./domain/instance ./domain/notification ./domain/schedule` ok; cmd `TestUserRoleConcurrentDemotionKeepsLastAdmin|TestMCPShapes_Admin|TestArbUserCommands|TestArbScheduleCommands` ok (verify-tests placeholders were unfilled, so measured by hand).
+  C1 `domain/notification/authz.go:OwnerScope`, C2 `TestNotificationRepo_IsolationByOwner`, C3 `adapter/sqlite/user_repo.go:UpdateRoleKeepingAdmin` (single-statement guard; G-30 fix sound), C5 token one-time plaintext: accepted.
+  C4 fails: `domain/schedule/runner.go:Runner.Fire` wraps the engine trigger error; only `runner_test.go:TestRunner_Fire_TriggerError` (generic error) and evaluator tests touch `workflow.ErrNotFound`. No REST/MCP/arb test drives `schedule_handler.go:RunNow` against a schedule whose workflow is absent, so the coded refusal and "no instance created" are unproven.
+  To tick: do G-29 — a real-stack test (create schedule, delete/omit workflow, run-now) asserting the coded status/code on REST+MCP(+arb exit), zero new instances, `LastFiredAt` unchanged; must go red if `Fire`'s error were swallowed.
 
 - **Area 9 / single:9/review2 — failure lens; one concurrency fix, remaining fixture escalated.**
   C1: `domain/notification/authz.go:OwnerScope` and `TestOwnerScope` restrict missing identity to `uuid.Nil`; REST/MCP adapters share it. C2: `adapter/sqlite/integration_test.go:TestNotificationRepo_IsolationByOwner` proves scoped mark-all and foreign-id dismiss refusal; handler/tool error and ownership selections pass.
