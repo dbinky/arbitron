@@ -4,9 +4,9 @@ title: While held, only the token named in the flag file may write workflows or 
 root_test: cmd/arbitron:TestMaintenanceHold_WriteFence_Root
 entry_point: initDomain
 depends_on: [HOLD-S1-queue, HOLD-S2-engine]
-scope_paths: [domain/identity/identity.go, domain/identity/identity_test.go, domain/workflow/write_fence.go, domain/workflow/write_fence_test.go, domain/workflow/write_fence_group_test.go, domain/workflow/service.go, domain/workflow/group_ops.go, domain/workflow/library_service.go, domain/workflow/backfill.go, domain/workflow/backfill_held_test.go, adapter/filesystem/flag_file_hold.go, adapter/filesystem/flag_file_fence.go, adapter/filesystem/flag_file_fence_test.go, adapter/http/auth_middleware.go, adapter/http/auth_middleware_test.go, adapter/http/auth_middleware_token_id_test.go, adapter/http/workflow_handler.go, adapter/http/workflow_handler_fence_test.go, adapter/mcp/write_fence_test.go, cmd/arbitron/, docs/slices/HOLD-S3-fence.md]
+scope_paths: [domain/identity/identity.go, domain/identity/identity_test.go, domain/workflow/write_fence.go, domain/workflow/write_fence_test.go, domain/workflow/write_fence_group_test.go, domain/workflow/service.go, domain/workflow/group_ops.go, domain/workflow/library_service.go, domain/workflow/backfill.go, domain/workflow/backfill_held_test.go, adapter/filesystem/flag_file_hold.go, adapter/filesystem/flag_file_fence.go, adapter/filesystem/flag_file_fence_test.go, adapter/http/auth_middleware.go, adapter/http/auth_middleware_test.go, adapter/http/auth_middleware_token_id_test.go, adapter/http/workflow_handler.go, adapter/http/workflow_handler_fence_test.go, adapter/http/workflow_admin_handler.go, adapter/http/library_routes.go, adapter/http/workflow_admin_fence_test.go, adapter/mcp/write_fence_test.go, cmd/arbitron/, docs/slices/HOLD-S3-fence.md]
 produces: [TokenID, ErrWriteFenced, WriteFence, SetWriteFence, FenceWriter]
-consumes: [initDomain, Service, BackfillRegistry, MutationGate, LibraryWrite, LibraryDelete, Identity, FromContext, LocalAdminIdentity, TokenRepository, HashToken, ParsePrefix, ErrUnauthenticated, ErrForbidden, AuthMiddleware, NewAuthMiddleware, WorkflowHandler, WriteError, RouterDeps, NewRouterFromDeps, RegisterAllTools, Hold, FlagFileHold, NewFlagFileHold, HoldFlagPath, NewEdgeAuthMiddleware, ErrMutationPending, startMCPStack]
+consumes: [initDomain, WriteJSON, ErrorResponse, Service, BackfillRegistry, MutationGate, LibraryWrite, LibraryDelete, Identity, FromContext, LocalAdminIdentity, TokenRepository, HashToken, ParsePrefix, ErrUnauthenticated, ErrForbidden, AuthMiddleware, NewAuthMiddleware, WorkflowHandler, WriteError, RouterDeps, NewRouterFromDeps, RegisterAllTools, Hold, FlagFileHold, NewFlagFileHold, HoldFlagPath, NewEdgeAuthMiddleware, ErrMutationPending, startMCPStack]
 ---
 
 # HOLD-S3-fence
@@ -61,15 +61,25 @@ place REST and MCP both go through. The write paths on base, each fenced:
   (`workflow_handler.go:448`), MCP `workflow_set_visibility` (`tools_workflow.go:685`).
 - `Service.Copy` (`service.go:803`): REST `POST /workflows/{name}/copy`
   (`workflow_handler.go:487`), MCP `workflow_copy` (`tools_workflow.go:721`).
-- MCP only: `Service.Rename` (`domain/workflow/rename.go:49`,
-  `tools_workflow.go:757`), `Service.Unpublish` (`delete.go:179`,
-  `tools_workflow.go:777`), `Service.Duplicate`, `Archive`, `Unarchive` and
+- `Service.Rename` (`domain/workflow/rename.go:49`), `Service.Unpublish`
+  (`delete.go:179`), `Service.Duplicate`, `Archive`, `Unarchive` and
   `TransferOwnership` (`domain/workflow/admin_ops.go:29`, `:109`, `:115`,
-  `:170`; `tools_workflow.go:804`, `:824`, `:844`, `:872`).
+  `:170`): MCP (`tools_workflow.go:757`, `:777`, `:804`, `:824`, `:844`,
+  `:872`) and REST `POST /workflows/{name}/rename`, `/duplicate`,
+  `/unpublish`, `/archive`, `/unarchive` and `/transfer`
+  (`adapter/http/server.go:370`-`:375`, `workflow_admin_handler.go`), whose
+  errors go through `writeLifecycleError` (`workflow_admin_handler.go:307`).
+- The group operations: MCP `workflow_group_upsert` and
+  `workflow_group_delete`, and REST `PUT` and `DELETE
+  /workflows/{name}/groups/{nodeId}` (`server.go:379`, `:380`), whose errors
+  go through `writeGroupError` (`workflow_admin_handler.go:341`).
 - `Service.LibraryWrite` and `Service.LibraryDelete`
   (`domain/workflow/library_service.go:94`, `:101`): MCP `workflow_write_file`
   and `workflow_delete_file` with `name: "@lib"`
-  (`adapter/mcp/tools_library.go:136`, `:150`). REST has no library route.
+  (`adapter/mcp/tools_library.go:136`, `:150`), and REST `PUT` and `DELETE
+  /workflows/@lib/files/*` (`workflow_handler.go:823`, `:881`, routed to
+  `library_routes.go`), whose errors go through `writeLibraryError`
+  (`library_routes.go:56`).
 
 Also covered: reading a bearer token in local mode (decision 0029), the
 token field of the flag file, the refusal on REST and on MCP, and the two
@@ -420,9 +430,18 @@ Not fenced, on purpose:
   replaced in tests.
 - **HTTP.** A refused write answers 503 with code `MAINTENANCE_HOLD` and the
   message `workflow and library writes are held for maintenance`, in the
-  existing error envelope, on all eight workflow write routes. One helper in
-  `workflow_handler.go` maps `errors.Is(err, workflow.ErrWriteFenced)` and
-  runs first in each of those handlers' error branches.
+  existing error envelope, on every workflow and library write route: the
+  eight workflow routes, the six lifecycle routes, the two group routes and
+  the two `@lib` file routes. One helper in `workflow_handler.go` maps
+  `errors.Is(err, workflow.ErrWriteFenced)` and writes the response with
+  `WriteJSON` and an `ErrorResponse` carrying `MAINTENANCE_HOLD` and the
+  fixed message, as `writeMutationPending` does: `WriteError` and
+  `writeClassifiedError` replace every 5xx message with `internal server
+  error` (`adapter/http/errors.go:27`). It runs first in the eight
+  workflow handlers' error branches and first in `writeLifecycleError`,
+  `writeGroupError` (`workflow_admin_handler.go`) and `writeLibraryError`
+  (`library_routes.go`), before their mutation-pending and classifier
+  branches.
 - **MCP.** No file under `adapter/mcp/` changes except a new test. Every
   workflow write tool already puts the service error's text into its error
   result, so a refused call is a tool error (`isError`) whose text contains
@@ -510,29 +529,20 @@ registration on a clear start is unchanged in both scopes.
 
 ## Decision requests
 
-Candidates only; nothing here is decided or built by this slice.
+The three candidates below went to the owner as DR-009, answered 1A, 2A,
+3A, 4A (decisions 0041-0044): exact-scope operations in a follow-up hold
+slice (0041), exclusive use through the service manager (0042), refusing a
+change with no byte-exact inverse (0043), and `MAINTENANCE_HOLD` on the two
+`@lib` MCP tools in that follow-up slice (0044). Nothing here is built by
+this slice.
 
-1. Exact-scope operations. Promotion needs to prove that each file's
-   snapshot and inverse act on the declared scope: that the other
-   candidate scope has no folder of that name (with or without a
-   manifest), no fallback file and no unresolved recovery; and to read and
-   delete one exact copy. Options: add read, list and delete operations
-   that name owner and scope; or let promotion inspect the workspace
-   directory itself; or forbid same-name private and shared workflows on a
-   promoted server. Until one is chosen promotion stops before its first
-   write whenever it cannot prove it. Reconciling an ambiguous create (the
-   proof rule) is a person's task until a decision says otherwise.
-2. Exclusive use of a workspace and database. Options: a process-level lock
-   every arbitron process takes at start (which an older build would not
-   honour); or control at the level of the service manager, with promotion
-   refusing when any other launch path exists; or a snapshot-time and
-   verify-time check that only narrows the window. Until one is chosen
-   promotion stops before the snapshot when it cannot establish control.
-3. A rollback for a supporting file added to a shared-only workflow (the
-   missing inverse in the NOTE above), a byte-preserving read and a restore
-   for files MCP cannot carry or that exceed the write limit (the second
-   missing inverse), and the `MAINTENANCE_HOLD` code on the two `@lib`
-   tools.
+Main has since gained part of what 0041 asks for: REST accepts
+`workflowScope=private|shared` on manifest reads, file lists and file reads
+with `result=json`, and a raw `GET /workflows/@lib/files/*?scope=shared`
+returns the stored bytes, invalid UTF-8 included. The follow-up slice
+narrows to what remains: access to an arbitrary owner's scope, an
+exact-scope delete of a workflow's supporting file, and restores above the
+write limit.
 
 ## Task 1: A request carries its token's id
 
@@ -625,7 +635,10 @@ Candidates only; nothing here is decided or built by this slice.
 - [ ] Case, each route: the same request while not held gets its normal status, and while held the caller whose identity carries the named token gets that same status; for create, update, file write, file delete and delete that status is 2xx (asserted as such) and the write is in the repository: authored manifest fields equal those sent, a written file is byte-identical, a deleted file or workflow is absent.
 - [ ] Case: while held, `GET /workflows`, `GET /workflows/{name}`, the file list, a file read and `POST /workflows/{name}/validate` of a seeded fixture answer 200. The manifest answers are compared on the authored fields (name, nodes, edges), not on bytes, since create stamps an id; the id is asserted separately as non-nil. The file read is compared byte for byte. Validate answers `valid: true` with no hard finding in `errors`.
 - [ ] Case: a missing workflow while held is 503 for the fenced caller and 404 for the token's caller.
-- [ ] Add the REST helper and call it first in the eight error branches; make it and every `adapter/http` test pass.
+- [ ] Add `TestWorkflowAdminHandler_WriteFenced` in `adapter/http/workflow_admin_fence_test.go`. Fixture: the fenced `workflow.Service` injected through `RouterDeps.WorkflowSvc`, with a writable registry, a publication store, a library store and an active-instance counter that returns zero, behind a held fake fence and driven through the root router. Both callers are admins and differ only in `TokenID` (lifecycle and shared-library authorization come before the fence). Seed a published workflow for unpublish and an archived one for unarchive. Routes: the six lifecycle routes (rename, duplicate, unpublish, archive, unarchive, transfer with `{"newOwner":"<a distinct non-nil UUID>"}`), the two group routes (`PUT` and `DELETE /workflows/{name}/groups/{nodeId}`) and the two `@lib` file routes (`PUT` and `DELETE /workflows/@lib/files/*`, each with `scope=private` and `scope=shared`). See it fail.
+- [ ] Case, each of those routes: a caller without the token gets 503, code `MAINTENANCE_HOLD`, the contract's exact message, and a body in the existing error envelope; nothing changed: the workflow keeps its name, owner, visibility and archive state; for rename and duplicate the proposed destination is absent from both the registry and the filesystem; for the group routes the stored manifest, edges included, is unchanged; a seeded file in each library scope is byte-identical and no file was added.
+- [ ] Case, each of those routes: while held, the caller whose identity carries the named token gets the route's exact success status: 200 for the six lifecycle routes, both group routes and the `@lib` PUT; 204 for the `@lib` DELETE, and 200 with `result=json`. The change is in the store: the new name exists and the old is gone (rename); the copy exists beside the unchanged source (duplicate); the state changed (unpublish, archive, unarchive); for transfer the registry owner is the new UUID, the workflow is in the new owner's folder and the old owner's folder no longer holds it; the group is written or gone in the stored manifest; the library file is byte-identical to what was sent, or absent.
+- [ ] Add the REST helper and call it first in the eight error branches and first in `writeLifecycleError`, `writeGroupError` and `writeLibraryError`; make both tests and every `adapter/http` test pass.
 - [ ] Run `go test ./adapter/http/` and `gofmt -l adapter/http`.
 - [ ] Add `TestWriteFence_Tools` in `adapter/mcp/write_fence_test.go`: a server from `NewServerWithDeps` and `RegisterAllTools` over a real `workflow.Service` (with a library store) and a held fake fence, called through the registered tool handlers.
 - [ ] Case: `workflow_create`, `workflow_update`, `workflow_delete`, `workflow_write_file`, `workflow_delete_file`, `workflow_publish`, `workflow_set_visibility`, `workflow_copy`, `workflow_rename`, `workflow_unpublish`, `workflow_duplicate`, `workflow_archive`, `workflow_unarchive`, `workflow_transfer_ownership`, `workflow_group_upsert` and `workflow_group_delete`, without the token: `isError` is true and the text contains the sentinel's exact text; nothing written.
