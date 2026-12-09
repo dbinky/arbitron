@@ -94,6 +94,13 @@
   Supporting checks: `go test -timeout 2m ./domain/engine ./adapter/sqlite ./adapter/http ./adapter/mcp ./adapter/apimap ./cmd/arbitron -run 'Test(AcceptMessage_|AcceptedTurn_|SendMessageSync_|WaitDetachedTurns_|TurnResult_|History_|ClassifyTurnFailure|InteractiveTurn|StartInteractiveTurns_|DomainStackClose_JoinsDetachedTurnsAfterCancel|InteractiveSendMessage_|InteractiveEnd|InteractiveAbandon|MCPInteractive|StatusForCode_TurnFailureCodes|ArbInteractiveSendE2E_)' -count=1` passed all six packages (root 8.192 s); no whole suites run.
   Recommend: no approval for single:1/review2 — G-9 requires runtime ownership policy and a two-stack recovery fixture; G-10 requires an owner decision on end-conflict compatibility; G-6 and timeout/DB-close sink evidence remain.
 
+- **Area 1 / single:1/review2 — APPROVED by independent reviewer (6683807e).**
+  Re-ran myself (verify placeholders unfilled → treated as low confidence): `go test -count=1 ./domain/engine ./adapter/sqlite ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/arbcli ./cmd/arbitron` all ok; `-race -count=3 ./adapter/arbcli -run ^TestInteractiveSend_` ok.
+  C10: reverted `interactive_send.go` to HEAD~1 → `TestInteractiveSend_PollsDuringReconnectBackoff` completed/failed/run_cancelled FAIL; restored → PASS. `interactiveSend.reconnect` cancels and joins its worker, closes an untransferred stream.
+  C2: bounded join `TestWaitDetachedTurns_TimesOutWhileTurnRuns`; sink-level `TestInteractiveTurnsE2E_ShutdownRecordsInterruptedTurn` reopens without Start and reads TURN_INTERRUPTED; a turn outliving the join stays pending and is failed by boot `FailPending` (C1 tests). G-11 overlap fixture = hardening, not a hole.
+  C12: engine `EndSession`/`AbandonSession` return `ErrInteractiveTurnInProgress` (`conversation_test.go:1000`, `conversation_abandon_test.go:102`); transport projection is G-10 (owner decision, rule 6).
+  G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
+
 ## Closed
 
 - **Area 1 / reconnect polling starvation:** `adapter/arbcli/interactive_send.go:interactiveSend.reconnect` polls the accepted turn and run during shared reconnect backoff/dial, then cancels and joins the worker; `TestInteractiveSend_PollsDuringReconnectBackoff` failed before the fix (completed/failed/cancelled all exited 8) and now passes, including timeout/interrupt cleanup and exactly one POST.
