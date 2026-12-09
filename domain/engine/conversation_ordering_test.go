@@ -74,7 +74,7 @@ func TestConversationHandler_EndSessionInvalidatesPendingOperation(t *testing.T)
 			llm.streamCallFn = cannedStreamWithSession([]string{"stale response"}, "s")
 			lookup := &conversationPinLookup{t: t, id: id}
 			resolver := provider.NewPinningResolver(interactiveResolver(), lookup, engine.InstanceIDFromContext).ForRun()
-			handler := engine.NewConversationHandler(barrier, nodeExecRepo, streamSelector(llm), resolver, bus, queue)
+			handler := newGuardedConversationHandler(barrier, nodeExecRepo, streamSelector(llm), resolver, bus, queue)
 			var released []uuid.UUID
 			handler.(pinReleaseSetter).SetPinCacheRelease(func(id uuid.UUID) { released = append(released, id) })
 
@@ -113,7 +113,7 @@ func TestConversationHandler_PendingOperationRechecksAuthorization(t *testing.T)
 				instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
 				barrier := &conversationReadBarrier{InstanceRepository: instRepo, read: make(chan struct{}), release: make(chan struct{})}
 				llm.streamCallFn = cannedStream([]string{"authorized retry"}, 1, 1)
-				handler := engine.NewConversationHandler(barrier, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+				handler := newGuardedConversationHandler(barrier, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
 				done, release := pendingConversationOperation(t, barrier, handler, id, operation)
 				instRepo.mu.Lock()
 				instRepo.instances[id].OwnerID = uuid.New()
@@ -157,7 +157,7 @@ func TestConversationHandler_ProtectedReadFaultRefusesAndAllowsRetry(t *testing.
 			stored.LLMConversation[engine.ConversationKeySessionID] = "s"
 			lookup := &conversationPinLookup{t: t, id: id}
 			resolver := provider.NewPinningResolver(interactiveResolver(), lookup, engine.InstanceIDFromContext).ForRun()
-			handler := engine.NewConversationHandler(barrier, nodeExecRepo, streamSelector(llm), resolver, bus, queue)
+			handler := newGuardedConversationHandler(barrier, nodeExecRepo, streamSelector(llm), resolver, bus, queue)
 			done, release := pendingConversationOperation(t, barrier, handler, id, operation)
 			fault := errors.New("protected instance read failed")
 			instRepo.mu.Lock()

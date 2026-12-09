@@ -41,6 +41,7 @@ func TestInteractiveTurnLifecycleSeam_LateSessionCompletionCannotReviveRun(t *te
 			require.Len(t, rows, 1)
 			nonce, ok := rows[0].LLMConversation[engine.ConversationKeyNonce].(string)
 			require.True(t, ok)
+			preTurn := rows[0]
 			s.up.set("block", fmt.Sprintf(`<arbitron:result:%s>{"summary":"late"}</arbitron:result:%s>`, nonce, nonce))
 
 			turnID := s.accept(t, "finish late")
@@ -68,8 +69,66 @@ func TestInteractiveTurnLifecycleSeam_LateSessionCompletionCannotReviveRun(t *te
 			require.NoError(t, err)
 			assert.Nil(t, got.Variables["observed"], "downstream sink must not run")
 			assert.Nil(t, got.Variables["work"], "late completion must not write the session output into the %s run", tc.action)
+
+			// The session record is the sink an operator reads after resume:
+			// the refused turn's output and history must not be stored there.
+			after, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+			require.NoError(t, err)
+			require.Len(t, after, 1)
+			assert.Nil(t, after[0].Output, "the refused session output must not be persisted on the node execution")
+			assert.Equal(t, preTurn.LLMConversation, after[0].LLMConversation, "the pre-turn history must be intact")
+			assert.NotContains(t, fmt.Sprint(after[0].LLMConversation), "late")
 		})
 	}
+}
+
+// A paused run that refused a late completion, once resumed, must behave as if
+// that turn never happened: history shows no late reply, and ending the session
+// yields the pre-turn (empty) output that downstream nodes then consume — never
+// the output the operator was told was refused.
+func TestInteractiveTurnLifecycleSeam_RefusedLateCompletionDoesNotSurviveResume(t *testing.T) {
+	s := bootTurnE2EWorkflow(t, turnDownstreamManifest)
+	s.ds.eng.SetTurnInterrupter(lostInterrupt{})
+	ctx := adminCtxForLocalUser(t, s.ds)
+	rows, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	preTurn := rows[0]
+	nonce, ok := preTurn.LLMConversation[engine.ConversationKeyNonce].(string)
+	require.True(t, ok)
+	s.up.set("block", fmt.Sprintf(`<arbitron:result:%s>{"summary":"late"}</arbitron:result:%s>`, nonce, nonce))
+
+	turnID := s.accept(t, "finish late")
+	s.up.waitEntered(t)
+	resp, body := turnHTTP(t, http.MethodPost, s.base+"/api/v1/instances/"+s.id.String()+"/pause", "")
+	require.Less(t, resp.StatusCode, 300, "pause accepted: %s", body)
+	s.up.unblock()
+	require.Equal(t, string(instance.TurnFailed), waitTurnTerminal(t, s, turnID))
+
+	resp, body = turnHTTP(t, http.MethodPost, s.base+"/api/v1/instances/"+s.id.String()+"/resume", "")
+	require.Less(t, resp.StatusCode, 300, "resume accepted: %s", body)
+	require.Eventually(t, func() bool {
+		got, err := s.ds.instanceRepo.Get(ctx, s.id)
+		return err == nil && got.State == instance.StateWaiting
+	}, 10*time.Second, 25*time.Millisecond, "a resumed interactive run waits at its session again")
+
+	code, history := turnHTTP(t, http.MethodGet, s.base+"/api/v1/instances/"+s.id.String()+"/interact/history", "")
+	require.Less(t, code.StatusCode, 300, string(history))
+	assert.NotContains(t, string(history), "late", "history must not show the refused reply")
+
+	resp, body = turnHTTP(t, http.MethodPost, s.base+"/api/v1/instances/"+s.id.String()+"/interact/end", "")
+	require.Less(t, resp.StatusCode, 300, "end session accepted: %s", body)
+	assert.NotContains(t, string(body), "late", "EndSession must not return the refused output")
+
+	final := waitTerminal(t, s.ds, s.id)
+	assert.NotEqual(t, "late", final.Variables["observed"], "downstream must not consume the refused output")
+	assert.NotEqual(t, map[string]any{"summary": "late"}, final.Variables["work"])
+	after, err := s.ds.nodeExecRepo.ListByInstance(ctx, s.id)
+	require.NoError(t, err)
+	for _, row := range after {
+		assert.NotEqual(t, map[string]any{"summary": "late"}, row.Output, "node %s stored the refused output", row.NodeID)
+	}
+	_ = preTurn
 }
 
 func waitTurnTerminal(t *testing.T, s *turnE2EStack, turnID uuid.UUID) string {

@@ -499,7 +499,8 @@ func (r *mockNodeExecutionRepo) GetByInstanceAndNode(_ context.Context, instance
 	defer r.mu.Unlock()
 	for _, e := range r.executions {
 		if e.InstanceID == instanceID && e.NodeID == nodeID {
-			return e, nil
+			cp := *e // like the real store: a read never aliases the stored record
+			return &cp, nil
 		}
 	}
 	return nil, fmt.Errorf("execution not found for instance %s node %s", instanceID, nodeID)

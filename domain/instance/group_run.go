@@ -350,11 +350,19 @@ type NodeAddressedWaker interface {
 	SetQueuedIfWaitingAtNode(ctx context.Context, id uuid.UUID, nodeID string, queuedAt time.Time) (bool, error)
 }
 
-// InteractiveWaitCompleter stores an ordinary interactive session's variables
-// and re-queues the run in ONE write, ONLY IF it is still waiting at nodeID.
-// A run cancelled or paused while a turn streamed is left untouched (false),
-// so a late session completion can never revive it. Satisfied by
-// *sqlite.QueueRepo.
+// InteractiveWaitCompleter is the durable write path of an ordinary interactive
+// session turn. Every method is guarded by "the run is still waiting at
+// nodeID" and applies ALL of its writes atomically: when the guard refuses
+// (false) or any write fails (error), no persisted record changed. A run an
+// operator cancelled or paused while a turn streamed therefore keeps its
+// pre-turn conversation, output, variables and state, so a late reply can
+// neither revive the run nor resurface as the session's output after resume.
+// Satisfied by *sqlite.QueueRepo.
 type InteractiveWaitCompleter interface {
-	CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any) (bool, error)
+	// CompleteInteractiveWaitAtNode persists exec (the node's conversation and
+	// output), stores the run's variables and re-queues it, in ONE transaction.
+	CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any, exec *NodeExecution) (bool, error)
+	// PersistInteractiveTurnAtNode persists exec alone (a reply that does not
+	// complete the session), under the same guard and atomicity.
+	PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UUID, nodeID string, exec *NodeExecution) (bool, error)
 }

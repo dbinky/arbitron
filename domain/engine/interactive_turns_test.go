@@ -209,6 +209,7 @@ type turnFixture struct {
 	nodeExecs  *mockNodeExecutionRepo
 	llm        *mockStreamingChatProvider
 	queue      *mockQueueManager
+	completer  *guardedCompleter
 	bus        *probeBus
 	store      *memTurnRepo
 	handler    engine.ConversationHandler
@@ -225,7 +226,7 @@ func newTurnFixture(t *testing.T, withStore, withLifetime bool) *turnFixture {
 	instRepo, nodeExecRepo, llm, _, queue, id := conversationTestSetup(t)
 	store := newMemTurnRepo()
 	bus := newProbeBus(store)
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+	h, completer := newGuardedConversationHandlerWith(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
 	if withStore {
 		h.(turnStoreSetter).SetTurnStore(store)
 	}
@@ -237,7 +238,7 @@ func newTurnFixture(t *testing.T, withStore, withLifetime bool) *turnFixture {
 		svc.SetLifetimeContext(life)
 	}
 	return &turnFixture{t: t, instances: instRepo, nodeExecs: nodeExecRepo, llm: llm, bus: bus, store: store,
-		handler: h, svc: svc, instanceID: id, lifetime: life, stop: stop, queue: queue}
+		handler: h, svc: svc, instanceID: id, lifetime: life, stop: stop, queue: queue, completer: completer}
 }
 
 func (f *turnFixture) waitStatus(turnID uuid.UUID, want instance.TurnStatus) instance.InteractiveTurn {
@@ -336,7 +337,9 @@ func TestAcceptMessage_ReturnsPendingReceiptThenCompletedResult(t *testing.T) {
 	assistant := f.bus.statusesAt("assistant")
 	require.Equal(t, []instance.TurnStatus{instance.TurnCompleted}, assistant,
 		"the result must be stored BEFORE the assistant interactive.message is published")
-	msgs := extractMessages(t, exec.LLMConversation)
+	stored, err := f.nodeExecs.GetByInstanceAndNode(context.Background(), f.instanceID, "interact")
+	require.NoError(t, err)
+	msgs := extractMessages(t, stored.LLMConversation)
 	assert.Equal(t, "Help me", msgs[len(msgs)-2]["content"])
 }
 

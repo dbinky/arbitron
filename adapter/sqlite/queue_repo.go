@@ -174,30 +174,83 @@ func (r *QueueRepo) SetQueuedIfWaitingAtNode(ctx context.Context, id uuid.UUID, 
 
 // CompleteInteractiveWaitAtNode implements instance.InteractiveWaitCompleter.
 //
-// It is the interactive session's UpdateVariables + UpdateState(queued) made
-// one conditional UPDATE: a run an operator cancelled or paused (or that has
-// otherwise left nodeID) while a turn streamed keeps its state and variables.
-// queued_at is left as is, exactly as the unconditional pair did.
-func (r *QueueRepo) CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any) (bool, error) {
-	if nodeID == "" {
-		return false, fmt.Errorf("completing interactive wait of %s: node id is required", id)
+// In ONE transaction it stores the run's variables and re-queues it (the
+// interactive session's UpdateVariables + UpdateState(queued) as a single
+// conditional UPDATE) and persists the session's node execution, so the
+// conversation/output and the run's continuation either both land or neither
+// does. A run an operator cancelled or paused (or that has otherwise left
+// nodeID) while a turn streamed keeps its state, variables, conversation and
+// output: the guard refuses (false) before anything else is written, and a
+// failed node-execution write rolls the run update back. queued_at is left as
+// is, exactly as the unconditional pair did.
+func (r *QueueRepo) CompleteInteractiveWaitAtNode(ctx context.Context, id uuid.UUID, nodeID string, variables map[string]any, exec *instance.NodeExecution) (bool, error) {
+	if err := checkInteractiveTurn(id, nodeID, exec); err != nil {
+		return false, fmt.Errorf("completing interactive wait of %s: %w", id, err)
 	}
 	varsJSON, err := toJSONString(variables)
 	if err != nil {
 		return false, fmt.Errorf("completing interactive wait of %s: marshalling variables: %w", id, err)
 	}
-	const q = `UPDATE instances
+	return r.guardedInteractiveWrite(ctx, id, nodeID, exec, `UPDATE instances
   SET variables = ?, state = 'queued', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
-  WHERE id = ? AND state = 'waiting' AND current_node_id = ?`
-	res, err := r.db.ExecContext(ctx, q, varsJSON, uuidToString(id), nodeID)
+  WHERE id = ? AND state = 'waiting' AND current_node_id = ?`, varsJSON, uuidToString(id), nodeID)
+}
+
+// PersistInteractiveTurnAtNode implements instance.InteractiveWaitCompleter for
+// a reply that does not complete the session: the node execution is written
+// only while the run is still waiting at nodeID, atomically with that check.
+func (r *QueueRepo) PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UUID, nodeID string, exec *instance.NodeExecution) (bool, error) {
+	if err := checkInteractiveTurn(id, nodeID, exec); err != nil {
+		return false, fmt.Errorf("persisting interactive turn of %s: %w", id, err)
+	}
+	// A no-op UPDATE takes the write lock and evaluates the guard in the same
+	// statement, leaving the run row's content (including updated_at) as is.
+	return r.guardedInteractiveWrite(ctx, id, nodeID, exec, `UPDATE instances
+  SET updated_at = updated_at
+  WHERE id = ? AND state = 'waiting' AND current_node_id = ?`, uuidToString(id), nodeID)
+}
+
+func checkInteractiveTurn(id uuid.UUID, nodeID string, exec *instance.NodeExecution) error {
+	switch {
+	case nodeID == "":
+		return errors.New("node id is required")
+	case exec == nil:
+		return errors.New("node execution is required")
+	case exec.InstanceID != id || exec.NodeID != nodeID:
+		return fmt.Errorf("node execution %s belongs to instance %s node %q, not instance %s node %q", exec.ID, exec.InstanceID, exec.NodeID, id, nodeID)
+	}
+	return nil
+}
+
+// guardedInteractiveWrite runs guard (the run-row UPDATE whose WHERE clause is
+// the "still waiting at nodeID" predicate) and then writes exec, in one
+// transaction. Nothing is committed unless the guard matched AND the node
+// execution was written.
+func (r *QueueRepo) guardedInteractiveWrite(ctx context.Context, id uuid.UUID, nodeID string, exec *instance.NodeExecution, guard string, args ...any) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("completing interactive wait of %s at node %q: %w", id, nodeID, err)
+		return false, fmt.Errorf("interactive turn of %s at node %q: begin: %w", id, nodeID, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after a successful Commit
+
+	res, err := tx.ExecContext(ctx, guard, args...)
+	if err != nil {
+		return false, fmt.Errorf("interactive turn of %s at node %q: %w", id, nodeID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("completing interactive wait of %s at node %q: %w", id, nodeID, err)
+		return false, fmt.Errorf("interactive turn of %s at node %q: %w", id, nodeID, err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if err := updateNodeExecutionIn(ctx, tx, exec); err != nil {
+		return false, fmt.Errorf("interactive turn of %s at node %q: %w", id, nodeID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("interactive turn of %s at node %q: commit: %w", id, nodeID, err)
+	}
+	return true, nil
 }
 
 // ListWaitingWithTimer returns the healthy rows plus an

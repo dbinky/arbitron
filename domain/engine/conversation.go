@@ -72,9 +72,12 @@ type conversationHandler struct {
 	// open: recovery may close it while a turn streams outside the gather gate.
 	groupSessions instance.OpenSessionRecordUpdater
 
-	// waitCompleter makes an ordinary session's completion conditional on the
-	// run still waiting at the session node. Nil (unit fakes only) keeps the
-	// legacy unconditional writes; the composition root always installs it.
+	// waitCompleter is the durable write path of an ordinary session: every
+	// turn record (reply or completion) and the completion's variables/queue
+	// transition are written through it, atomically and only while the run is
+	// still waiting at the session node. It is REQUIRED: without it an ordinary
+	// turn fails before writing anything (ErrWaitCompleterMissing); there is no
+	// unguarded fallback. The composition root installs it.
 	waitCompleter instance.InteractiveWaitCompleter
 
 	// turnInProgress enforces at most one in-flight interactive operation per
@@ -124,8 +127,24 @@ func NewConversationHandler(
 	}
 }
 
-// SetWaitCompleter installs the conditional completion write, so a late turn
-// cannot revive a run cancelled or paused while it streamed.
+// ErrWaitCompleterMissing is returned by an ordinary interactive turn when no
+// InteractiveWaitCompleter was installed. The guarded atomic write is the only
+// persistence path, so a missing collaborator fails the turn explicitly rather
+// than silently restoring the unguarded write that races an operator pause.
+var ErrWaitCompleterMissing = errors.New("conversation: no interactive wait completer installed")
+
+// requireWaitCompleter fails explicitly, before any write, when the guarded
+// persistence collaborator is absent.
+func (h *conversationHandler) requireWaitCompleter() (instance.InteractiveWaitCompleter, error) {
+	if h.waitCompleter == nil {
+		return nil, ErrWaitCompleterMissing
+	}
+	return h.waitCompleter, nil
+}
+
+// SetWaitCompleter installs the guarded, atomic turn write, so a late turn
+// cannot revive a run cancelled or paused while it streamed, nor leave its
+// output or history behind in the session record.
 func (h *conversationHandler) SetWaitCompleter(c instance.InteractiveWaitCompleter) {
 	if c == nil {
 		panic("engine: conversation SetWaitCompleter requires a non-nil completer")
@@ -460,17 +479,22 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	}
 
 	// 3. Determine output: use existing if present, otherwise empty object.
+	// A group session records the empty output on its own (open-guarded) write;
+	// an ordinary session's record is written by the completion itself, so the
+	// output and the run's continuation land together or not at all.
 	output := nodeExec.Output
 	if output == nil {
 		output = map[string]any{}
 		nodeExec.Output = output
-		if err := h.persistTurn(ctx, nodeExec, group); err != nil {
-			return nil, fmt.Errorf("conversation: persist empty output: %w", err)
+		if group != nil {
+			if err := h.persistTurn(ctx, nodeExec, group); err != nil {
+				return nil, fmt.Errorf("conversation: persist empty output: %w", err)
+			}
 		}
 	}
 
 	// 4. Complete the session (shared with handleSessionCompletion).
-	if err := h.completeSession(ctx, inst, instanceID, nodeID, output, "user_ended", group, false, nil); err != nil {
+	if err := h.completeSession(ctx, inst, instanceID, nodeID, output, "user_ended", group, false, nodeExec, nil); err != nil {
 		return nil, err
 	}
 
@@ -497,7 +521,7 @@ func (h *conversationHandler) AbandonSession(ctx context.Context, instanceID uui
 	if output == nil {
 		output = map[string]any{}
 	}
-	return h.completeSession(ctx, inst, instanceID, nodeID, output, "abandoned", group, true, nil)
+	return h.completeSession(ctx, inst, instanceID, nodeID, output, "abandoned", group, true, nil, nil)
 }
 
 // sessionExecution returns the record the call addresses: the open group
@@ -515,8 +539,9 @@ func (h *conversationHandler) sessionExecution(ctx context.Context, instanceID u
 
 // completeSession performs the shared completion steps for both LLM-initiated
 // (tool call) and user-initiated session termination:
-//   - Update instance variables with output namespaced under node ID
-//   - Transition to queued
+//   - Persist the node's conversation/output, update instance variables with
+//     output namespaced under node ID and transition to queued, as ONE guarded
+//     atomic write (exec; ordinary sessions only)
 //   - Record an accepted turn's receipt (beforePublish, when non-nil)
 //   - Publish interactive.ended only when receipt storage succeeded
 //   - Notify capacity freed
@@ -533,37 +558,36 @@ func (h *conversationHandler) completeSession(
 	reason string,
 	group *groupSessionTarget,
 	abandoned bool,
+	exec *instance.NodeExecution,
 	beforePublish func() error,
 ) error {
 	if group != nil {
 		return h.completeGroupSession(ctx, inst, instanceID, nodeID, output, reason, group, abandoned, beforePublish)
 	}
+	completer, err := h.requireWaitCompleter()
+	if err != nil {
+		return err
+	}
+	if exec == nil {
+		return fmt.Errorf("conversation: instance %s node %s: completing a session needs its node execution", instanceID, nodeID)
+	}
 
-	// 1. Update instance variables with output namespaced under node ID.
+	// 1-2. Persist the session record, store the output namespaced under the
+	// node ID and queue the run, in ONE guarded transaction: an operator's
+	// cancel or pause that landed while the turn streamed wins, and then no
+	// persisted record (run, conversation or output) has changed. No event is
+	// published and the queue is not woken for a refused or failed write.
 	vars := inst.Variables
 	if vars == nil {
 		vars = map[string]any{}
 	}
 	vars[nodeID] = output
-	if h.waitCompleter != nil {
-		// 1-2. One conditional write: an operator's cancel or pause that
-		// landed while the turn streamed wins, and the run is left untouched.
-		ok, err := h.waitCompleter.CompleteInteractiveWaitAtNode(ctx, instanceID, nodeID, vars)
-		if err != nil {
-			return fmt.Errorf("conversation: complete interactive wait: %w", err)
-		}
-		if !ok {
-			return fmt.Errorf("conversation: instance %s is no longer waiting at %s: %w", instanceID, nodeID, instance.ErrNotInteractiveWait)
-		}
-	} else {
-		if err := h.instances.UpdateVariables(ctx, instanceID, vars); err != nil {
-			return fmt.Errorf("conversation: update instance variables: %w", err)
-		}
-
-		// 2. Transition to queued.
-		if err := h.instances.UpdateState(ctx, instanceID, instance.StateQueued); err != nil {
-			return fmt.Errorf("conversation: transition to queued: %w", err)
-		}
+	ok, err := completer.CompleteInteractiveWaitAtNode(ctx, instanceID, nodeID, vars, exec)
+	if err != nil {
+		return fmt.Errorf("conversation: complete interactive wait: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("conversation: instance %s is no longer waiting at %s: %w", instanceID, nodeID, instance.ErrNotInteractiveWait)
 	}
 
 	// Receipt failure suppresses only notification, never durable continuation.
@@ -922,10 +946,15 @@ func (h *conversationHandler) handleSessionCompletion(
 	// 2. Store structured output on node execution.
 	nodeExec.Output = output
 
-	// 3. Persist node execution. A group session closed during the stream
-	//    (recovery) stays closed and is never completed by this turn.
-	if err := h.persistTurn(ctx, nodeExec, group); err != nil {
-		return fmt.Errorf("conversation: persist session completion: %w", err)
+	// 3. A group session persists its record first (a session closed during
+	//    the stream by recovery stays closed and is never completed by this
+	//    turn). An ordinary session's record is written by completeSession in
+	//    the same guarded transaction as the completion, so a refused
+	//    completion leaves the pre-turn history and output untouched.
+	if group != nil {
+		if err := h.persistTurn(ctx, nodeExec, group); err != nil {
+			return fmt.Errorf("conversation: persist session completion: %w", err)
+		}
 	}
 
 	// 4. Reload instance for fresh variables (avoids stale read).
@@ -935,7 +964,7 @@ func (h *conversationHandler) handleSessionCompletion(
 	}
 
 	// 5. Complete the session (shared steps).
-	return h.completeSession(ctx, inst, instanceID, nodeID, output, "llm_completed", group, false, beforePublish)
+	return h.completeSession(ctx, inst, instanceID, nodeID, output, "llm_completed", group, false, nodeExec, beforePublish)
 }
 
 // handleNormalResponse persists the assistant's text response to the
@@ -974,11 +1003,24 @@ func (h *conversationHandler) handleNormalResponse(
 	return nil
 }
 
-// persistTurn writes a turn's record: unconditionally for an interactive
-// node, guarded by "still open" for a group resolution session.
+// persistTurn writes a non-completing turn's record: guarded by "the run is
+// still waiting at the node" for an interactive node, and by "still open" for a
+// group resolution session. A refused write returns ErrNotInteractiveWait and
+// changes nothing.
 func (h *conversationHandler) persistTurn(ctx context.Context, exec *instance.NodeExecution, group *groupSessionTarget) error {
 	if group != nil {
 		return h.persistGroupSession(ctx, exec)
 	}
-	return h.nodeExecs.Update(ctx, exec)
+	completer, err := h.requireWaitCompleter()
+	if err != nil {
+		return err
+	}
+	ok, err := completer.PersistInteractiveTurnAtNode(ctx, exec.InstanceID, exec.NodeID, exec)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("conversation: instance %s is no longer waiting at %s: %w", exec.InstanceID, exec.NodeID, instance.ErrNotInteractiveWait)
+	}
+	return nil
 }
