@@ -49,6 +49,12 @@
 
 ## Review evidence
 
+- **Area 3 / single:3/review2 — independent approval of af450491: APPROVED.**
+  Re-ran: domain/provider, settings, apimap, http, mcp, arbcli and `cmd/arbitron -run 'Connection|Settings|Profile|Catalog|Identity|Redact|Userinfo'` all ok; `dashboard` `vitest run src/routes/Settings.test.tsx` 9/9.
+  C1: `domain/provider/connection_service.go:UpdatePatch` refuses `isStrippedUserinfo` (same `url.Parse`→`User=nil`→`String()` as `apimap/redact_url.go:RedactURLCredentials`) before `store.Update`; mutating `redacted.go:isStrippedUserinfo` to `return false` turns `cmd/arbitron/connection_userinfo_writeback_test.go:TestConnectionUserinfoWritebackRefusedAcrossTransports` red; restored, all 6 REST/MCP/arb × base/extra subtests pass with metadata, revision and sealed key unchanged.
+  C2 `apimap/redact_url_test.go:TestRedactURLCredentials` (unparseable, opaque, fragment, idempotence); C3 `Settings.test.tsx` "saves only the webhook…"; C4 `TestModelSettingsHTTP/MCP`, `TestProfileHandler_WritesForbiddenForRegularUser`; C5 `TestModelCatalogRoutes_FetchFailureRedactedThroughRealRouter`, `TestIdentityPolicyHandler_UpdateRejectsMalformedBodies` — all pass.
+  The [ESCALATION] above is resolved by the refusal choice; no new gap.
+
 - **Area 3 / single:3/review2 — failure lens.**
   **[ESCALATION] single:3/review2:** the repeated-pass blocker was undefined handling of stripped userinfo and missing SQLite round-trip evidence. To tick this box, base URLs and URL extras read over REST/MCP/arb must survive update or the whole write must be refused, including key rotation. This unattended pass chooses refusal of an exact stored URL minus userinfo; the six-case sink fixture now supplies that evidence.
   C1: `domain/provider/connection_service.go:UpdatePatch` reads and validates under the mutation lease before `store.Update`; `redacted.go:isStrippedUserinfo/mergeRedactedExtras` refuse ambiguous userinfo removal and URL markers, preserve stored bare-marker extras and copy submitted maps. `connection_userinfo_writeback_test.go:TestConnectionUserinfoWritebackRefusedAcrossTransports` failed in all six cases before the fix and now passes with unchanged SQLite metadata/revision and sealed key; explicit credentials and changed endpoints still pass existing lifecycle tests.
