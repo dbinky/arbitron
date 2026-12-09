@@ -69,6 +69,16 @@ Every changed path under `dashboard/` is one of three kinds.
   `testdata/`, `fixtures/`, `__snapshots__/` or `test-utils/`. If any of
   the base, red or head builds reads one of these, the check refuses: a
   red edit to it, and a head import that pulls it in.
+- **Two blunt refusals** close what the module list cannot see:
+  - **Symlinks.** Any change under `dashboard/` that adds, removes or
+    retargets a symlink is refused, on either side. Vite resolves links to
+    their real paths, so a link can change what runs while appearing in no
+    module list and leaving production bytes equal.
+  - **HTML references.** Every local path that `dashboard/index.html`
+    references (`src`, `href`, and the like) at base, red or head counts as
+    shipped, whether Vite emits it or inlines it. So a fixture first
+    referenced from the HTML at head is refused, like any head import of a
+    named fixture.
 
 Outside `dashboard/`, a path is allowed only if it is the generated
 `adapter/dashboard/dist`, which the embedded-dist gate checks against the
@@ -325,12 +335,27 @@ These are what the scripts do not prove. The judge's prompt names each one:
 
 1. The owner answers open point 1.
 2. A new branch from `main`. Port the carried-over pieces with their tests.
+   Two existing pieces need changing before any dashboard slice can run:
+   - **The plan format.** `slice-check.sh` accepts only a Go root
+     (`dir:TestName`), and `plan-strict.pl` has no `entry_module` key. Both
+     learn a dashboard root (a `dashboard/...test.ts` path) and
+     `entry_module`, with bats cases.
+   - **ARB-fix's red gate.** It runs `build,go-tests` only. A dashboard plan
+     must select the dashboard gate there, so red rule 4 has a result to
+     credit. That is a live edit to `ARB-fix`, mirrored in the export.
+
+   One dashboard plan is then taken through slice-check approval, red gate
+   selection and `repro-check` end to end before step 7.
 3. Add the shipped-module plugin, the classifier and the red build
    comparison, with tests built from the spike's 42/5 disagreements, from
    `public/` assets, and from three real-commit cases: a retargeted
    symlink, an asset inlined into `index.html`, and a red sample under
-   `presets/fixtures/` that a production glob includes and head narrows
-   (kept must refuse the red edit on recheck). Plus a two-file suite where
+   `presets/fixtures/` that a production glob includes while the emitted
+   bytes stay identical (for example a glob read only for its keys), so red
+   is recorded as passing first; head then narrows the glob, and kept must
+   refuse, naming the earlier red edit. Also a fixture first referenced
+   from `index.html` at head, refused, and a symlink retarget whose
+   production bytes are unchanged, refused. Plus a two-file suite where
    the full gate credits the failing root and an isolated run that collects
    both files is refused.
 4. Add the red, kept and revert-tree checks, with the family cases above.
