@@ -1,6 +1,15 @@
 # Gaps Identified — arb CLI
 
-**Rule:** records are at most ten lines; closed items are moved under `## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
+**Rule:** records are at most ten lines; closed items are moved under `- **Area 10 / single:10/review1 — wiring lens, no defects found.**
+  C1: `restclient/websocket.go:OpenInstanceStream/OpenSystemStream` dial `/instances/{id}/ws[?subtree=1]` and `/ws`, both registered in `adapter/http/server.go:310,430` and `apiparity/rest_only.go`; bearer token, TLS transport and no-redirect pinned by `websocket_test.go`.
+  C2: `reconnect.go:reconnectStream` is the only reconnect path (`instance_watch.go:run`, `system_watch.go:runSystemWatch`); `TestInstanceWatch_/TestSystemWatch_ReconnectsThreeTimesThenExits6NamingTheServer` assert 1s/2s/4s, attempt/maxAttempts/delayMs lines, exit 6.
+  C3: `instanceWatch.run` snapshots after opening the socket; `watchReconcileInterval` is only overridden in `instance_watch_test.go:178`, so the 5 s ticker is the production default.
+  C4: `server.go:276` builds `SystemStreamHandler` with the real bus and instance repo; `canSee` admin/owner/fail-closed covered in `system_stream_handler_test.go`. Subtree streaming is wired by `cmd/arbitron/main.go:545` into `server.go:274`.
+  C5: `arb_watch_e2e_test.go:bootWatchStack` uses `initStartedDomain` + `ds.httpDeps()` (the production builder) and drives completed/failed/cancelled/finished/unknown/timeout/subtree runs; `arb_system_watch_e2e_test.go` drives real runs to stdout and Ctrl-C exit 0. `cmd/arb/main.go:processEnv` feeds `Interrupt: ctx.Done()` from the SIGINT/SIGTERM context.
+  Verification: `go build ./...`; `go test -count=1 ./adapter/arbcli ./adapter/restclient`, `./adapter/http -run 'Stream|System|WebSocket'`, `./cmd/arbitron -run 'ArbInstanceWatchE2E|ArbSystemWatchE2E'` all pass.
+  Note for review 2 (not a defect): the e2e stack runs in local/admin mode only, so non-admin scoping and a real-server drop/reconnect are proven at handler and fake-server level, not end to end.
+
+## Closed` with a one-line note; the open list is what a pass reads. An unfed or no-op production path is never recorded as acceptable: fix it or escalate it to the owner.
 
 ## Open
 
