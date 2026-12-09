@@ -1,0 +1,20 @@
+Reading additional input from stdin...
+OpenAI Codex v0.172.0
+--------
+workdir: /home/rbroo/Repos/arbitron-docs
+model: gpt-6.2-astra
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: none
+reasoning summaries: none
+session id: 01a25af2-d41c-7361-bb6b-4e4802230c24
+--------
+user
+
+codex
+I’ll follow these instructions when working in `/home/rbroo/Repos/arbitron-docs`.
+tokens used
+7,664
+I’ll follow these instructions when working in `/home/rbroo/Repos/arbitron-docs`.
+rc=0
