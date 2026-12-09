@@ -85,6 +85,10 @@ SYSTEMD_DIR="${ARB_DEV_SYSTEMD_DIR:-/etc/systemd/system}"
 SYSTEMCTL="${ARB_DEV_SYSTEMCTL:-sudo systemctl}"
 SYSTEMD_ANALYZE="${ARB_DEV_SYSTEMD_ANALYZE-systemd-analyze}"
 LOCK_WAIT="${ARB_DEV_LOCK_WAIT:-1800}"
+PROC="${ARB_DEV_PROC:-/proc}"
+# The server hold flag (HOLD-S1), as the container sees it. promote-prod.sh's
+# dev rehearsal creates and removes it; nothing else does.
+HOLD_FLAG=/home/arbitron/.arbitron/server-hold
 # The container (arbitron-dev) is shared by every root on this docker
 # daemon, so commands that touch it also hold one lock per user, not per root.
 # The path comes from the account's home in the password database, not from
@@ -151,6 +155,7 @@ samples:
 queue:
   globalcap: 16
   perusercap: 8
+  holdflagpath: "/home/arbitron/.arbitron/server-hold"
 YAML
     echo "arbdev: wrote $h/config.yaml"
   fi
@@ -246,6 +251,27 @@ bound_here() {
   [ -n "$src" ] && { [ "$src" = "$want" ] || [ "$src" = "$(cd "$want" && pwd -P)" ]; }
 }
 
+# ensure_hold_flag: dev's config names the server hold flag the promotion
+# rehearsal uses ($HOLD_FLAG), under queue, exactly once. An older config gets
+# the line; a config or env file naming any other flag is refused.
+ensure_hold_flag() {
+  local c="$ROOT/home/.arbitron/config.yaml" e="$ROOT/home/.arbitron/arbitron.env" line n
+  line="  holdflagpath: \"$HOLD_FLAG\""
+  if [ -f "$e" ] && grep -q '^[[:space:]]*\(export[[:space:]]\+\)\?ARBITRON_QUEUE_HOLDFLAGPATH=' "$e"; then
+    die "$e sets ARBITRON_QUEUE_HOLDFLAGPATH; dev's hold flag is set in config.yaml only (queue.holdflagpath: $HOLD_FLAG)"
+  fi
+  n="$(grep -c 'holdflagpath' "$c" || true)"
+  if [ "$n" -eq 0 ]; then
+    if grep -q '^queue:[[:space:]]*$' "$c"; then
+      sed -i "/^queue:[[:space:]]*\$/a\\$line" "$c"
+    else
+      printf 'queue:\n%s\n' "$line" >> "$c"
+    fi
+  elif [ "$n" -ne 1 ] || [ "$(awk '/^queue:[[:space:]]*$/{q=1;next} /^[^ ]/{q=0} q' "$c" | grep -cxF "$line")" -ne 1 ]; then
+    die "$c: queue.holdflagpath must be exactly $HOLD_FLAG (once, under queue)"
+  fi
+}
+
 # do_deploy <sha|ref>: builds/current names what the container runs. The
 # activation record (builds/active.json) is removed before the restart and
 # written, naming the exact build, only once it answers its health check; so a
@@ -255,6 +281,7 @@ do_deploy() {
   [ $# -eq 1 ] || die "usage: arbdev.sh deploy [--force-maintenance] <sha|ref>"
   local sha prev d
   [ -f "$ROOT/home/.arbitron/config.yaml" ] || die "not initialised: run arbdev.sh init"
+  ensure_hold_flag
   sha="$(resolve_sha "$1")"
   do_stage "$sha"
   d="$ROOT/builds/$sha"
@@ -279,8 +306,11 @@ do_deploy() {
     die "$sha did not become healthy within ${HEALTH_TIMEOUT}s (see: arbdev.sh logs)"
   fi
   touch "$d/canary-pending"
+  # Each activation has its own id, so a redeploy of the same bytes makes the
+  # canary reports of earlier activations stale.
   jq -n --arg sha "$sha" --arg b "$(build_id "$sha")" --arg at "$(now)" --slurpfile build "$d/BUILD.json" \
-    '{sha: $sha, build: $b, artifact: ($build[0].artifact // null), source: $build[0].source, activated_at: $at}' \
+    --arg act "$(cat /proc/sys/kernel/random/uuid)" \
+    '{sha: $sha, build: $b, activation: $act, artifact: ($build[0].artifact // null), source: $build[0].source, activated_at: $at}' \
     > "$ROOT/builds/.active.json.tmp"
   mv -f "$ROOT/builds/.active.json.tmp" "$ROOT/builds/active.json"
   printf '%s %s deployed (previous %s) build %s\n' "$(now)" "$sha" "$prev" "$(build_id "$sha")" >> "$ROOT/builds/deployed.log"
@@ -325,23 +355,68 @@ manual() {
   "$fn" "$@"
 }
 
-# run_canary <sha>: run the build's own canary set against dev and keep the
-# result. It fails closed: a set that writes no report, a report that is not a
+# server_pid: the pid of the `arbitron serve` process inside the dev
+# container (a child of the container's init), on stdout; dies unless there
+# is exactly one.
+server_pid() {
+  local init kids k a0 a1 found=""
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container's process"
+  [[ "$init" =~ ^[1-9][0-9]*$ ]] || die "the dev container is not running"
+  kids="$(cat "$PROC/$init"/task/*/children 2>/dev/null || true)"
+  for k in $kids; do
+    { IFS= read -r -d '' a0 && IFS= read -r -d '' a1; } < "$PROC/$k/cmdline" 2>/dev/null || continue
+    if [ "$(basename "$a0")" = arbitron ] && [ "$a1" = serve ]; then
+      [ -z "$found" ] || die "more than one arbitron serve in the dev container"
+      found="$k"
+    fi
+  done
+  [ -n "$found" ] || die "no arbitron serve process in the dev container"
+  echo "$found"
+}
+
+# verify_endpoint <sha>: dev's port is held by the container's own server,
+# running exactly builds/<sha>/arbitron, and BASE_URL names that port. Prints
+# the URL to use. Nothing is sent to the port before this passes.
+verify_endpoint() {
+  local sha="$1" pid url hexport inodes f l
+  url="http://127.0.0.1:$PORT"
+  [ "$BASE_URL" = "$url" ] || die "base URL $BASE_URL is not dev's own port ($url); not running the canary set"
+  pid="$(server_pid)"
+  [ "$(sha256sum < "$PROC/$pid/exe" | cut -d' ' -f1)" = "$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" ] ||
+    die "the dev server's binary is not build $sha's; not running the canary set"
+  hexport="$(printf '%04X' "$PORT")"
+  inodes=" "
+  for f in "$PROC/$pid"/fd/*; do
+    l="$(readlink "$f" 2>/dev/null)" || continue
+    case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
+  done
+  awk -v p="$hexport" -v ino="$inodes" '
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] == p) { seen = 1; if (index(ino, " " $10 " ") == 0) bad = 1 } }
+    END { exit !(seen && !bad) }' "$PROC/$pid/net/tcp" "$PROC/$pid/net/tcp6" 2>/dev/null ||
+    die "port $PORT is not held (only) by the dev container's arbitron serve; not running the canary set"
+  echo "$url"
+}
+
+# run_canary <sha> <started_by>: run the build's own canary set against dev
+# and keep the result. Every report names the activation it ran against and
+# how it was started (post-deploy, timer or manual). It fails closed: a set that writes no report, a report that is not a
 # JSON object with a boolean pass, or a pass that disagrees with the exit
 # status all record a failure. Dies when the canaries did not pass.
 run_canary() {
-  local sha="$1" d set out raw rc reason="" build
+  local sha="$1" by="$2" d set out raw rc reason="" build act url
   d="$ROOT/builds/$sha"
   is_active "$sha" || die "build $sha has no completed activation of its staged bytes; not running its canary set"
   bound_here || die "the container serves builds from another root, not this root ($ROOT); not running its canary set"
+  url="$(verify_endpoint "$sha")"
   build="$(build_id "$sha")"
+  act="$(jq -r '.activation // ""' "$ROOT/builds/active.json")"
   set="$d/canary-set"
   mkdir -p "$d/canary"
   out="$d/canary/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM.json"
   raw="$out.raw"
   if [ -x "$set/run.sh" ]; then
     rc=0
-    "$set/run.sh" --base-url "$BASE_URL" --out "$raw" || rc=$?
+    "$set/run.sh" --base-url "$url" --out "$raw" || rc=$?
     if [ ! -s "$raw" ]; then
       reason="canary set wrote no report"
     elif ! jq -e 'type == "object" and (.pass | type == "boolean")' "$raw" >/dev/null 2>&1; then
@@ -353,10 +428,11 @@ run_canary() {
     rc=1 reason="build has no canary set"
   fi
   if [ -n "$reason" ]; then
-    jq -n --arg e "$reason" --argjson rc "$rc" --arg sha "$sha" --arg b "$build" \
-      '{pass: false, error: $e, exit: $rc, sha: $sha, build: $b}' > "$out"
+    jq -n --arg e "$reason" --argjson rc "$rc" --arg sha "$sha" --arg b "$build" --arg act "$act" --arg by "$by" \
+      '{pass: false, error: $e, exit: $rc, sha: $sha, build: $b, activation: $act, started_by: $by}' > "$out"
   else
-    jq --arg sha "$sha" --arg b "$build" '. + {sha: $sha, build: $b}' "$raw" > "$out"
+    jq --arg sha "$sha" --arg b "$build" --arg act "$act" --arg by "$by" \
+      '. + {sha: $sha, build: $b, activation: $act, started_by: $by}' "$raw" > "$out"
     rm -f "$raw"
   fi
   relink_canary "$d" "canary/$(basename "$out")"
@@ -448,6 +524,7 @@ fetch_ci_build() {
   rm -rf "$d.partial"; mkdir -p "$d.partial/samples" "$d.partial/canary-set"
   install -m 0755 "$tmp/a/arbitron" "$d.partial/arbitron"
   install -m 0755 "$tmp/a/arb" "$d.partial/arb"
+  install -m 0644 "$tmp/a/SHA256SUMS" "$d.partial/SHA256SUMS"
   tar -xzf "$tmp/a/samples.tar.gz" -C "$d.partial/samples"
   tar -xzf "$tmp/a/canary.tar.gz" -C "$d.partial/canary-set"
   jq --arg src "ci:$GH_REPO:run/$run_id/attempt/$attempt" --arg at "$(now)" \
@@ -468,7 +545,7 @@ do_pull() {
   main="$(main_head)"
   d="$ROOT/builds/$main"
   if ci_staged "$main" && is_active "$main" && bound_here; then
-    if [ -e "$d/canary-pending" ]; then run_canary "$main"; fi
+    if [ -e "$d/canary-pending" ]; then run_canary "$main" post-deploy; fi
     echo "arbdev: up to date at $main"; return 0
   fi
   if ! ci_staged "$main"; then
@@ -480,14 +557,21 @@ do_pull() {
     echo "arbdev: main moved on from $main; the next pull deploys the new head"; return 0
   fi
   do_deploy "$main"
-  run_canary "$main"
+  run_canary "$main" post-deploy
 }
 
+# do_canary [--timer]: the canary timer passes --timer; anything else is a
+# manual run.
 do_canary() {
+  local by=manual cur
+  case "${1:-}" in
+    "") ;;
+    --timer) by=timer ;;
+    *) die "usage: arbdev.sh canary [--timer]" ;;
+  esac
   in_maintenance && return 0
-  local cur
   cur="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
-  run_canary "$cur"
+  run_canary "$cur" "$by"
 }
 
 cmd_stage() { with_lock manual do_stage "$@"; }
@@ -497,7 +581,7 @@ cmd_maintenance() { with_lock do_maintenance "$@"; }
 # that waited out an install sees the units it published.
 paired() { units_paired; "$@"; }
 cmd_pull() { with_lock paired do_pull; }
-cmd_canary() { with_lock paired do_canary; }
+cmd_canary() { with_lock paired do_canary "$@"; }
 
 # sd_quote <value>: one double-quoted systemd word (\, " escaped; % doubled).
 sd_quote() {
@@ -521,7 +605,7 @@ render_units() {
       "$1" "$me" "$env" "$(sd_quote "$t/arbdev.sh")" "$2"
   }
   svc "Arbitron dev: deploy main's newest CI build and run its canaries" pull > "$o/arbitron-dev-pull.service"
-  svc "Arbitron dev: rerun the canary set against the current build" canary > "$o/arbitron-dev-canary.service"
+  svc "Arbitron dev: rerun the canary set against the current build" "canary --timer" > "$o/arbitron-dev-canary.service"
   printf '[Unit]\nDescription=Arbitron dev: poll main for a new build\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n' \
     > "$o/arbitron-dev-pull.timer"
   printf '[Unit]\nDescription=Arbitron dev: canary cycle every 6 hours\n\n[Timer]\nOnCalendar=*-*-* 00/6:30:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
@@ -634,7 +718,7 @@ main() {
     status) cmd_status ;;
     lock-path) printf '%s\n' "$CONTAINER_LOCK" ;;
     pull) cmd_pull ;;
-    canary) cmd_canary ;;
+    canary) cmd_canary "$@" ;;
     install-timer) with_lock cmd_install_timer ;;
     maintenance) cmd_maintenance "$@" ;;
     logs) compose logs -f arbitron ;;

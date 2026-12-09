@@ -250,3 +250,53 @@ EOF2
   grep -Eq '^\s+.*\bgcc\b' "$d"
   grep -Eq '^\s+.*\blibc6-dev\b' "$d"
 }
+
+# --- The server hold flag (docs/designs/2026-12-09-promote-prod.md) ---
+
+FLAG_LINE='  holdflagpath: "/home/arbitron/.arbitron/server-hold"'
+
+@test "init writes dev's server hold flag path under queue" {
+  "$SCRIPT" init
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  grep -qxF "$FLAG_LINE" "$c"
+  [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q && /holdflagpath/' "$c" | wc -l)" -eq 1 ]
+}
+
+@test "deploy adds the hold flag path to an older config, under queue, once" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i '/holdflagpath/d' "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -eq 0 ]
+  [ "$(awk '/^queue:/{q=1;next} /^[^ ]/{q=0} q && /holdflagpath/' "$c" | wc -l)" -eq 1 ]
+  grep -qxF "$FLAG_LINE" "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$(grep -c holdflagpath "$c")" -eq 1 ]
+}
+
+@test "deploy adds a queue section when an older config has none" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  awk '/^queue:/{s=1;next} s && /^ /{next} {s=0; print}' "$c" > "$c.new" && mv "$c.new" "$c"
+  ! grep -q '^queue:' "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -eq 0 ]
+  grep -q '^queue:' "$c"
+  grep -qxF "$FLAG_LINE" "$c"
+}
+
+@test "deploy refuses a config or env file that names another hold flag" {
+  "$SCRIPT" init; prestage "$SHA1"; touch "$HEALTH_FILE"
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i 's#server-hold"#elsewhere"#' "$c"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holdflagpath"* ]]
+  ! grep -q "up -d" "$DOCKER_LOG"
+  sed -i 's#elsewhere"#server-hold"#' "$c"
+  echo 'ARBITRON_QUEUE_HOLDFLAGPATH=/tmp/x' >> "$ARB_DEV_ROOT/home/.arbitron/arbitron.env"
+  run "$SCRIPT" deploy "$SHA1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ARBITRON_QUEUE_HOLDFLAGPATH"* ]]
+  ! grep -q "up -d" "$DOCKER_LOG"
+}

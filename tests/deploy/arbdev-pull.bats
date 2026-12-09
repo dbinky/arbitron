@@ -17,6 +17,8 @@ setup() {
 echo "$*" >> "$DOCKER_LOG"
 # `inspect` reports the container's builds mount: $STUB_MOUNT when set (one
 # value, or a file of values consumed per call), else this root's builds.
+# `inspect -f {{.State.Pid}}` reports the container's init pid (100).
+case "$*" in *State.Pid*) echo "${STUB_PID:-100}"; exit 0 ;; esac
 case "$*" in inspect*)
   if [ -f "${STUB_MOUNT:-/nonexistent}" ]; then head -1 "$STUB_MOUNT"; sed -i 1d "$STUB_MOUNT"
   else echo "${STUB_MOUNT:-$ARB_DEV_ROOT/builds}"; fi; exit 0 ;; esac
@@ -32,6 +34,12 @@ EOF
   touch "$BATS_TEST_TMPDIR/health"
   export ARB_DEV_HEALTH_URL="file://$BATS_TEST_TMPDIR/health"
   export ARB_DEV_REPO="$BATS_TEST_TMPDIR/norepo"   # pull needs no checkout
+  # A fake /proc: the container's init (100) has one child (101), an
+  # `arbitron serve` running the current build that owns the socket listening
+  # on dev's port (9090 = 0x2382).
+  export ARB_DEV_PROC="$BATS_TEST_TMPDIR/proc"
+  fake_server
+  export CANARY_RAN="$BATS_TEST_TMPDIR/canary.ran" CANARY_ARGS="$BATS_TEST_TMPDIR/canary.args"
 
   MAIN_SHA="$(printf 'a%.0s' {1..40})"
   export MAIN_SHA RUN_ID=777 ATTEMPT=2 ART_ID=4242
@@ -68,6 +76,22 @@ EOF
     printf '[Unit]\nDescription=fixture\n' > "$SYSTEMD_UNIT_PATH/$t.target"
   done
   "$SCRIPT" init >/dev/null
+}
+
+# fake_server [exe target] [listening inode] [argv0 argv1]: rebuild the fake
+# /proc. Defaults: the current build's binary, owning the listener.
+fake_server() {
+  local p="$ARB_DEV_PROC" exe="${1:-$ARB_DEV_ROOT/builds/current/arbitron}" ino="${2:-55555}"
+  local a0="${3:-/opt/arbitron/builds/current/arbitron}" a1="${4:-serve}"
+  rm -rf "$p"; mkdir -p "$p/100/task/100" "$p/101/fd" "$p/101/net"
+  echo "101 " > "$p/100/task/100/children"
+  printf '%s\0%s\0--config\0/home/arbitron/.arbitron/config.yaml\0' "$a0" "$a1" > "$p/101/cmdline"
+  ln -s "$exe" "$p/101/exe"
+  ln -s 'socket:[55555]' "$p/101/fd/7"
+  ln -s 'pipe:[123]' "$p/101/fd/1"
+  local hdr='  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode'
+  printf '%s\n   0: 00000000:2382 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1 0 100 0 0 10 0\n' "$hdr" "$ino" > "$p/101/net/tcp"
+  printf '%s\n' "$hdr" > "$p/101/net/tcp6"
 }
 
 active() { jq -r "$1" "$ARB_DEV_ROOT/builds/active.json"; }
@@ -109,6 +133,8 @@ make_artifact() {
   fi
   cat > "$BATS_TEST_TMPDIR/src/canary/run.sh" <<EOF
 #!/bin/bash
+[ -n "\${CANARY_RAN:-}" ] && touch "\$CANARY_RAN"
+[ -n "\${CANARY_ARGS:-}" ] && echo "\$*" > "\$CANARY_ARGS"
 out=""; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out="\$2"; shift; done
 $body
 exit $rc
@@ -543,8 +569,8 @@ refused() {
   u="$ARB_DEV_SYSTEMD_DIR"
   [ -x "$ARB_DEV_ROOT/tooling/arbdev.sh" ]
   [ -f "$ARB_DEV_ROOT/tooling/compose.yaml" ]
-  for s in pull canary; do
-    f="$u/arbitron-dev-$s.service"
+  for s in pull "canary --timer"; do
+    f="$u/arbitron-dev-${s%% *}.service"
     gen="$ARB_DEV_ROOT/$(readlink "$ARB_DEV_ROOT/tooling")"
     grep -qx "ExecStart=\"$gen/arbdev.sh\" $s" "$f"   # bound to its own generation
     grep -qx "Requires=docker.service" "$f"
@@ -796,4 +822,113 @@ refused() {
   wait "$holder"
   [ "$status" -eq 75 ]
   [ ! -s "$DOCKER_LOG" ]
+}
+
+# --- Evidence for promote-prod.sh (docs/designs/2026-12-09-promote-prod.md) ---
+
+reports() { ls "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary" 2>/dev/null | wc -l; }
+
+@test "pull keeps the artifact's checksum list beside the build" {
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  cmp -s "$ARB_DEV_ROOT/builds/$MAIN_SHA/SHA256SUMS" "$ART/SHA256SUMS"
+}
+
+@test "each deploy starts a new activation and its canary reports carry it" {
+  "$SCRIPT" pull >/dev/null
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  a1="$(active .activation)"
+  [[ "$a1" =~ ^[0-9a-f-]{36}$ ]]
+  [ "$(jq -r .activation "$d/canary.json")" = "$a1" ]
+  [ "$(jq -r .started_by "$d/canary.json")" = post-deploy ]
+  # The same bytes deployed again are a new activation.
+  "$SCRIPT" deploy "$MAIN_SHA" >/dev/null
+  a2="$(active .activation)"
+  [[ "$a2" =~ ^[0-9a-f-]{36}$ ]]
+  [ "$a2" != "$a1" ]
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .activation "$d/canary.json")" = "$a2" ]
+  [ "$(jq -r .started_by "$d/canary.json")" = manual ]
+}
+
+@test "a failing canary report carries its activation and how it was started" {
+  make_artifact "$MAIN_SHA" 0 ':'
+  run "$SCRIPT" pull
+  [ "$status" -ne 0 ]
+  d="$ARB_DEV_ROOT/builds/$MAIN_SHA"
+  [ "$(jq -r .pass "$d/canary.json")" = false ]
+  [ "$(jq -r .activation "$d/canary.json")" = "$(active .activation)" ]
+  [ "$(jq -r .started_by "$d/canary.json")" = post-deploy ]
+}
+
+@test "a pending canary rerun by the next pull is post-deploy" {
+  "$SCRIPT" pull >/dev/null
+  touch "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary-pending"
+  run "$SCRIPT" pull
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .started_by "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = post-deploy ]
+}
+
+@test "the canary timer's reports say timer; an unknown canary option is refused" {
+  "$SCRIPT" pull >/dev/null
+  run "$SCRIPT" canary --timer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .started_by "$ARB_DEV_ROOT/builds/$MAIN_SHA/canary.json")" = timer ]
+  n="$(reports)"
+  run "$SCRIPT" canary --bogus
+  [ "$status" -ne 0 ]
+  [ "$(reports)" -eq "$n" ]
+}
+
+@test "install-timer runs the canary timer as canary --timer" {
+  timer_env
+  run "$SCRIPT" install-timer
+  [ "$status" -eq 0 ]
+  grep -qE '^ExecStart=.*/arbdev\.sh" canary --timer$' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-canary.service"
+  grep -qE '^ExecStart=.*/arbdev\.sh" pull$' "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service"
+}
+
+@test "the canary set is pointed at dev's own port" {
+  "$SCRIPT" pull >/dev/null
+  [[ "$(cat "$CANARY_ARGS")" == *"--base-url http://127.0.0.1:9090 "* ]]
+}
+
+# refused_endpoint: the canary ran nothing and wrote no report.
+refused_endpoint() {
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$1"* ]]
+  [ ! -e "$CANARY_RAN" ]
+  [ "$(reports)" -eq "$n" ]
+}
+
+@test "a canary refuses when a stand-in, not dev's server, holds dev's port" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  fake_server "" 99999
+  run "$SCRIPT" canary
+  refused_endpoint "port 9090"
+}
+
+@test "a canary refuses when the server runs another binary than the build" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  printf '#!/bin/sh\necho other\n' > "$BATS_TEST_TMPDIR/other"
+  fake_server "$BATS_TEST_TMPDIR/other"
+  run "$SCRIPT" canary
+  refused_endpoint "binary"
+}
+
+@test "a canary refuses when the container runs no arbitron serve" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  fake_server "" "" /bin/sh -c
+  run "$SCRIPT" canary
+  refused_endpoint "arbitron serve"
+  rm -rf "$ARB_DEV_PROC/101"; echo "" > "$ARB_DEV_PROC/100/task/100/children"
+  run "$SCRIPT" canary
+  refused_endpoint "arbitron serve"
+}
+
+@test "a canary refuses a base URL other than dev's own port" {
+  "$SCRIPT" pull >/dev/null; rm -f "$CANARY_RAN"; n="$(reports)"
+  ARB_DEV_BASE_URL="http://127.0.0.1:9191" run "$SCRIPT" canary
+  refused_endpoint "base URL"
 }
