@@ -91,7 +91,9 @@ fix's imports pull into the build after red edited it is caught there.
 
 ### One run, one file, one attempt
 
-Every Vitest run the check makes is the same:
+Every isolated run the check makes (red, kept and revert) is the same. The
+full dashboard gate at red (red rule 4) collects every test file, as it
+always does.
 
 - The root file runs alone, from a fresh snapshot of the commit, with
   `--retry=0`.
@@ -111,11 +113,17 @@ outcomes across gate retries, for the judge.
 ### Red (0035)
 
 1. `base..red` changes only test-side files.
-2. At `red`, `npx tsc --noEmit --noCheck false --listFiles` passes, and its
+2. Red's production build output is byte-identical to base's (the whole
+   `vite build` output directory, built clean under the same conditions).
+   This is the direct form of "red changes nothing shipped", and it catches
+   what a path classifier can miss: a retargeted symlink, an asset Vite
+   inlines into the HTML, a sample a production glob picks up. A
+   difference refuses red.
+3. At `red`, `npx tsc --noEmit --noCheck false --listFiles` passes, and its
    file list includes every root file. A root that `tsconfig` excludes is
    refused.
-3. The full dashboard gate at `red` collects each root file and fails it.
-4. Each root file runs alone three times. Every time, at least one case
+4. The full dashboard gate at `red` collects each root file and fails it.
+5. Each root file runs alone three times. Every time, at least one case
    fails inside its own callback. The check records `F_red`: each failing
    case's title and the line in the root file where its failure was
    raised.
@@ -206,7 +214,7 @@ rebuild's tests include at least one case built from a real finding.
 |---|---|---|
 | Inputs: an expected file read via `?raw`, a glob, a symlink, a setup file or a plugin hook | Any change to it beside the fix is a test-side change in `red..head`, so it is refused. How the test reads it no longer matters. | A fix that also edits a fixture read through `import x from './golden.json?raw'` is refused by kept rule 1. |
 | Case identity: renumbered rows, a prepended failing row, duplicate titles, a case moved from another file | No script tracks a case across commits by identity. The scripts record each tree's titles, counts, failure lines and messages; the judge decides identity (see "Residuals"). | A root with two cases of the same title, one failing at red, passes red; at head, one still failing is refused by kept rule 4. A table that grows by a passing row at head is not refused by a script, and its evidence reaches the judge. |
-| Isolation: concurrency, case-level retry, a timer firing in the next case, a hook widening `include` | Every run uses the same command, `--retry=0`, and must collect exactly the root file. Three runs per side catch common flakes; rarer ones stay a judge residual. | A case that passes on its second attempt at head is refused. A case that fails one red run in three is refused. A config hook that adds a second file to the run is refused. |
+| Isolation: concurrency, case-level retry, a timer firing in the next case, a hook widening `include` | Every isolated run uses the same command, `--retry=0`, and must collect exactly the root file. Three runs per side catch common flakes; rarer ones stay a judge residual. | A case that passes on its second attempt at head is refused. A case that fails one red run in three is refused. A config hook that adds a second file to the run is refused. |
 | Wiring probe: a stubbed entry, a regenerated entry, a second file in the run | For ARB-fix the probe is replaced by the revert tree, which must fail again; the judge compares its failures with red's. | An `entry_module` change whose revert leaves the root green is refused by wiring rule 3. A revert that makes an unrelated case throw reaches the judge with both trees' failures recorded. |
 | Tests of the check: fixtures that could not come from their commits, ignored exit statuses | Each test builds real commits in a temporary repository and asserts the check's exit status and message. | Every case above runs against real commits; a mutation pass flips each guard and expects a failing test. |
 
@@ -317,8 +325,14 @@ These are what the scripts do not prove. The judge's prompt names each one:
 
 1. The owner answers open point 1.
 2. A new branch from `main`. Port the carried-over pieces with their tests.
-3. Add the shipped-module plugin and the classifier, with tests built from
-   the spike's 42/5 disagreements and from `public/` assets.
+3. Add the shipped-module plugin, the classifier and the red build
+   comparison, with tests built from the spike's 42/5 disagreements, from
+   `public/` assets, and from three real-commit cases: a retargeted
+   symlink, an asset inlined into `index.html`, and a red sample under
+   `presets/fixtures/` that a production glob includes and head narrows
+   (kept must refuse the red edit on recheck). Plus a two-file suite where
+   the full gate credits the failing root and an isolated run that collects
+   both files is refused.
 4. Add the red, kept and revert-tree checks, with the family cases above.
    Write each test red first, then mutation-check each guard.
 5. Review by a model family other than the author's.
