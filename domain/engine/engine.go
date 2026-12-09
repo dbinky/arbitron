@@ -1117,14 +1117,15 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		if r := recover(); r != nil {
 			// A panic in the run loop should not crash the process.
 			// Mark the instance as failed and log via event bus.
+			// Announce the failure only once it is stored (G-41).
 			if e.failInstance(ctx, instanceID, "") {
 				e.emitNotification(context.Background(), instanceID, workflowName, notification.TypeFailed)
+				e.eventBus.Publish(instanceID, Event{
+					Type:      EventTypeInstanceFailed,
+					Timestamp: time.Now(),
+					Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
+				})
 			}
-			e.eventBus.Publish(instanceID, Event{
-				Type:      EventTypeInstanceFailed,
-				Timestamp: time.Now(),
-				Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
-			})
 			capacityFreed = false // ensure we notify below
 		}
 		if !capacityFreed {
@@ -1491,14 +1492,16 @@ func (e *Engine) handleNodeError(
 		return "", true
 
 	default: // "halt" or unrecognized
+		// Announce the failure only once it is stored (G-41): a refused write
+		// leaves the run live, and watchers treat instance.failed as terminal.
 		if e.failInstance(ctx, instanceID, currentNodeID) {
 			e.emitNotification(ctx, instanceID, workflowName, notification.TypeFailed)
+			e.eventBus.Publish(instanceID, Event{
+				Type:      EventTypeInstanceFailed,
+				Timestamp: time.Now(),
+				Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
+			})
 		}
-		e.eventBus.Publish(instanceID, Event{
-			Type:      EventTypeInstanceFailed,
-			Timestamp: time.Now(),
-			Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
-		})
 		return "", true
 	}
 }

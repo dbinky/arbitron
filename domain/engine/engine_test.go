@@ -122,6 +122,9 @@ type mockInstanceRepo struct {
 	// terminal write commits. Tests use it to hold the write open while the
 	// failing walker is still inside failInstance.
 	beforeSetFailed func(id uuid.UUID)
+	// setFailedErr, when set, makes SetFailed refuse the terminal write
+	// (nothing is stored), as a rejected SQLite update would.
+	setFailedErr error
 	// beforeUpdateVariables, when set, runs at the start of UpdateVariables,
 	// before the write commits.
 	beforeUpdateVariables func(id uuid.UUID)
@@ -284,6 +287,10 @@ func (r *mockInstanceRepo) SetFailed(_ context.Context, id uuid.UUID, failedNode
 		hook(id)
 	}
 	r.mu.Lock()
+	if r.setFailedErr != nil {
+		r.mu.Unlock()
+		return r.setFailedErr
+	}
 	inst, ok := r.instances[id]
 	if !ok {
 		r.mu.Unlock()

@@ -156,14 +156,15 @@ func (e *Engine) finalizeGroupTask(ctx context.Context, inst *instance.Instance,
 	slog.Error("group task finalization failed; failing the task instead of completing it",
 		"instanceID", inst.ID, "groupRunID", *inst.GroupRunID, "error", msg)
 	e.recordFinalizationFailure(ctx, inst.ID, lastNodeID, msg)
+	// Announce the failure only once it is stored (G-41).
 	if e.failInstance(ctx, inst.ID, lastNodeID) {
 		e.emitNotification(ctx, inst.ID, workflowName, notification.TypeFailed)
+		e.eventBus.Publish(inst.ID, Event{
+			Type:      EventTypeInstanceFailed,
+			Timestamp: time.Now(),
+			Data:      map[string]any{"failedNodeId": lastNodeID, "error": msg},
+		})
 	}
-	e.eventBus.Publish(inst.ID, Event{
-		Type:      EventTypeInstanceFailed,
-		Timestamp: time.Now(),
-		Data:      map[string]any{"failedNodeId": lastNodeID, "error": msg},
-	})
 	return false
 }
 
