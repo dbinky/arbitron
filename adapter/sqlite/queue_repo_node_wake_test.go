@@ -20,6 +20,10 @@ func parentAt(t *testing.T, repo *InstanceRepo, nodeID string, state instance.St
 	p := newLinkedInstance(instance.SpawnLink{})
 	require.NoError(t, repo.Create(ctx, p))
 	require.NoError(t, repo.UpdateCurrentNode(ctx, p.ID, nodeID))
+	if state == instance.StatePaused {
+		// Match the engine's running -> paused transition.
+		require.NoError(t, repo.UpdateState(ctx, p.ID, instance.StateRunning))
+	}
 	require.NoError(t, repo.UpdateState(ctx, p.ID, state))
 	return p.ID
 }

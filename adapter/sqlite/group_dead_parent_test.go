@@ -39,6 +39,10 @@ func TestGroupRunRepo_ListUnsettledIncludesDeadParentsActiveTasks(t *testing.T) 
 						_, err = db.Exec(`DELETE FROM instances WHERE id = ?`, task.ChildInstanceID.String())
 						require.NoError(t, err)
 					} else {
+						if childState == instance.StatePaused {
+							// A queued task must start before it can be paused.
+							require.NoError(t, instances.UpdateState(ctx, task.ChildInstanceID, instance.StateRunning))
+						}
 						require.NoError(t, instances.UpdateState(ctx, task.ChildInstanceID, childState))
 					}
 				}

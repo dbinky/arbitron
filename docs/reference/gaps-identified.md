@@ -4,11 +4,6 @@
 
 ## Open
 
-- [ ] **G-18 (Area 4, high, BLOCKS single:4/review2): de33c99e regressed `adapter/sqlite` (green at HEAD~1, red at HEAD).**
-  `adapter/sqlite/instance_repo.go:UpdateState` now refuses `StatePaused` unless the row is running/waiting; three existing suite tests set rows to paused from queued via that method and now fail: `TestList_ActiveDescendantAncestors_EveryActiveStateCounts` (`instance_repo_active_ancestors_test.go:adaInst`), `TestSetQueuedIfWaitingAtNode_NonWaitingStatesAreNeverWoken` (`queue_repo_node_wake_test.go:parentAt`), `TestGroupRunRepo_ListUnsettledIncludesDeadParentsActiveTasks` (`group_dead_parent_test.go:42`).
-  Repro: `go test ./adapter/sqlite -count=1` → FAIL at HEAD, `ok` at ff53f4f1. Production callers (`domain/engine/engine.go:pauseOwn`) only pause from running/waiting, so the fix is likely right; either move the guard to a dedicated `PauseIfActive` method or update those fixtures to seed state directly — but the whole `adapter/sqlite` suite must exit 0.
-  Approver note: G-17 (stale resume vs cancel) is a sibling of check 5 (pause/cancel) and is NOT a blocker for this box under rule 5; G-14 cancelled-nil is wiring-lens. Once G-18 is green, checks 1–5 had evidence (see pass's review-evidence entry; C5 tests `TestPauseTerminalRace_PreservesWinningTerminalState`, `TestInstancePauseCancelOrderingAcrossTransports`, `TestInstanceRepo_DirectPause*` passed).
-
 - [ ] **G-17 (Area 4, high): stale resume still resurrects a cancelled run.**
   `domain/engine/engine.go:Resume` authorizes a paused snapshot before reading cascade markers; `resumeFromRunning` later calls unconditional `adapter/sqlite/instance_repo.go:UpdateState(running)`. `walkersMu` covers the write, but cancellation can finish before Resume acquires it.
   Reproduced with real SQLite: decorate `SpawnLinkRepository.CascadePausedBy` to call `Engine.Cancel` after Resume's authorized read; Resume returns nil, starts a walker, and the stored state becomes failed instead of retaining cancelled. Temporary `TestArea4ProbeResumeAfterCancel` fails both the conflict and final-state assertions (`go test -timeout 45s -overlay /tmp/arb-area4-probe-4cqqon_r/overlay.json ./domain/engine -run '^TestArea4ProbeResumeAfterCancel$' -count=1`). This overlay is diagnostic only, not part of the committed suite.
@@ -62,6 +57,22 @@
 - The two Teams webhook stores (`config.SettingsStore` run notifications versus `settings.Service` model-announcement webhook): pre-existing design, not changed by this branch.
 
 ## Review evidence
+
+- **Area 4 / single:4/review2 — G-18 regression repair and bounded escalation.**
+  **[ESCALATION]** The box requires measured passing evidence for failure checks 1–5 and no new SQLite failures: paused fixtures must reach their original list/wake/group assertions without weakening `adapter/sqlite/instance_repo.go:UpdateState`'s running/waiting guard. These conditions are now measured; no owner decision or missing dependency prevents this scoped approval.
+  Before edits, the three G-18 tests failed at queued-to-paused setup (six paused subcases), reproducing a NEW failure against the supplied baseline. Each fixture now transitions queued → running → paused using real repository calls; no assertion or production code changed.
+  C1: `TestMCPShapes_Instances`, `TestRESTGoldens` and `TestInstanceListE2E_DismissalAndVisibilityThroughRealRouter` pass private-peer hiding, visible-peer control denial and identity redaction; `adapter/arbcli/exitcodes_test.go:TestExitForStatus` passes 404→3 and 403→4.
+  C2/C3: `TestArbInstanceLifecycleCommandsReachTheirRoutes`, identifier/usage tests and goldens pass completed-run conflicts without changed variables/priority or extra runs, bad-id/parent/filter/body refusal and empty arrays. `git diff 7a1df74b -- 'cmd/arbitron/testdata/rest-golden/instance*.json'` is empty.
+  C4/C5: `TestInstanceListQuery_WindowDefaultsAndClamp`, real-sink shape windows, `TestPauseTerminalRace_PreservesWinningTerminalState` and `TestInstancePauseCancelOrderingAcrossTransports` pass. `rg -n 'UpdateState\(|StatePaused|ErrNotRunning' adapter/sqlite/instance_repo.go domain/engine/engine.go` confirms both direct pause branches retain the conditional write; nil/empty list producers would fail populated shape-window cases.
+  G-17's stale-resume race and G-14's permanent bad/blank-priority and cancelled-nil coverage remain open, with their existing precise escalation requirements; the preceding independent approver classified them as sibling/wiring follow-ups, not blockers for checks 1–5. No approval boxes edited.
+  Recommend: approve single:4/review2 — checks 1–5 pass and G-18's SQLite regression is removed without weakening the pause/cancel terminal-state guard.
+
+- **Area 4 / single:4/review2 — fresh targeted verification for G-18 repair.**
+  PASS: `go test -timeout 2m ./adapter/sqlite -count=1` (43.225 s), including all three repaired fixture tests and `TestInstanceRepo_DirectPause*` (ineligible/missing/deadline writes preserve stored rows).
+  PASS: `go test -timeout 120s ./cmd/arbitron -run '^TestMCPShapes_Instances$|^TestArbInstance(Lifecycle|Identifier|Usage)|^TestInstanceListE2E|^TestRESTGoldens$|^TestInstancePauseCancelOrderingAcrossTransports$' -count=1` (5.434 s).
+  PASS: `go test -timeout 90s ./domain/engine -run '^TestInstanceListQuery|^TestPauseTerminalRace_|^TestEngine_(Pause|Resume|Cancel|Retry|SetPriority)' -count=1` (0.634 s).
+  PASS: `go test -timeout 90s ./adapter/http ./adapter/mcp ./adapter/apimap ./adapter/arbcli -run '^TestInstance|^TestTrace|^TestVariables|^TestExitForStatus$|^TestClassify(_MatchesLegacyMapperTable|_TablePrecedence|Known_|_UnknownIsInternalError)' -count=1` (all four packages).
+  All commands completed in this pass; no whole-project suites were run. Files-list paths `adapter/http/instance_handler_response_test.go` and `adapter/mcp/tools_instance_parent_test.go` remain absent; current handler/list-query/shape tests supply their evidence. G-18 was the sole repair; no unrelated baseline failure was pursued.
 
 - **Area 4 / single:4/review2 — failure lens; pause race fixed, resume race remains.**
   C1: `adapter/apimap/classify.go:Classify` / `adapter/arbcli/exitcodes.go:ExitForStatus` and existing instance goldens/shapes retain private-peer NOT_FOUND and visible-peer FORBIDDEN. `TestInstanceListE2E_DismissalAndVisibilityThroughRealRouter` passes; submitter identity checks remain in `TestMCPShapes_Instances` and `TestRESTGoldens`.
@@ -253,6 +264,8 @@
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- G-18 closed (single:4/review2): `instance_repo_active_ancestors_test.go:adaInst`, `queue_repo_node_wake_test.go:parentAt` and `group_dead_parent_test.go:TestGroupRunRepo_ListUnsettledIncludesDeadParentsActiveTasks` now reach paused through running; assertions and `InstanceRepo.UpdateState` guard are unchanged; `go test -timeout 2m ./adapter/sqlite -count=1` passes (43.225 s).
 
 - G-16 closed (single:4/review2): `adapter/sqlite/instance_repo.go:UpdateState` atomically restricts direct pause to running/waiting; real SQLite terminal-race and REST/MCP/arb ordering regressions preserve cancellation, with no false pause event and no changes on expired writes.
 

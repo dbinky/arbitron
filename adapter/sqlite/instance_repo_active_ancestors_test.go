@@ -41,6 +41,10 @@ func adaInst(t *testing.T, repo *InstanceRepo, owner uuid.UUID, vis instance.Vis
 		inst.SpawnMode = instance.SpawnModeFireAndForget
 	}
 	require.NoError(t, repo.Create(ctx, inst))
+	if state == instance.StatePaused {
+		// Direct pause is only legal from running or waiting.
+		require.NoError(t, repo.UpdateState(ctx, inst.ID, instance.StateRunning))
+	}
 	if state != instance.StateQueued {
 		require.NoError(t, repo.UpdateState(ctx, inst.ID, state))
 	}
