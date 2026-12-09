@@ -356,7 +356,7 @@ These are what the scripts do not prove. The judge's prompt names each one:
      must select the dashboard gate there, so red rule 4 has a result to
      credit. That is a live edit to `ARB-fix`, mirrored in the export.
 
-   One dashboard plan, rooted in `src/routes/QueueView.groups.test.tsx`
+   One dashboard plan, rooted in `dashboard/src/routes/QueueView.groups.test.tsx`
    (the load-more case named for the rollout), is then taken through
    slice-check approval, a real reproduction doer run on the updated
    prompt (not a prepared red commit), red gate selection and
