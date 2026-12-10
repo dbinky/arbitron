@@ -269,19 +269,82 @@ yaml_queue_flag() {
 }
 
 # flag_path_for_unit <unit> <server-digest>: the hold flag path the unit's
-# server resolves. Prints it; prints nothing when the server would have none;
-# dies (unresolved) when that cannot be established. The program the unit
-# runs must hash to <server-digest> (a launcher of the same name could set
-# anything). While the unit runs, every file read here (the config, the
-# environment files, the unit file and drop-ins) must be older than the
-# running server's start, and systemd must not need a daemon-reload: the
-# server read its settings once, at start.
+# server uses. Prints it; prints nothing when the server has none; dies
+# (unresolved) when that cannot be established.
+#   - A running unit (MainPID > 0) is read from its process: /proc/<pid>/exe
+#     must hash to <server-digest>, and its own cmdline and environ (what it
+#     started with, byte for byte) select the flag variable or the config.
+#     Only the config's contents come from disk, and that file (the path and,
+#     through a link, its target) must predate the process's start.
+#   - A stopped unit is read from what systemd will start it with next: its
+#     ExecStart program (hashing to <server-digest>), environment and config.
 flag_path_for_unit() {
-  local show envs v cfg home user argv exe args files
+  local show pid
   [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind unit $1's program to"
   show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User \
-    -p MainPID -p ExecMainStartTimestamp -p FragmentPath -p DropInPaths -p NeedDaemonReload)" ||
+    -p MainPID -p ExecMainStartTimestamp -p NeedDaemonReload)" ||
     unresolved "cannot read unit $1"
+  pid="$(sed -n 's/^MainPID=//p' <<< "$show")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || unresolved "cannot read unit $1's main process"
+  if [ "$pid" != 0 ]; then flag_path_running "$show" "$pid" "$2"; else flag_path_stopped "$1" "$show" "$2"; fi
+}
+
+# flag_path_running <show> <pid> <server-digest>: see flag_path_for_unit.
+flag_path_running() {
+  local show="$1" pid="$2" P="${PROMOTE_PROC:-/proc}" args envs e n cfg="" flag="" nflag=0 home="" conf="" ts start target
+  [ "$(sha256sum < "$P/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$3" ] ||
+    unresolved "the running server (pid $pid) is not the expected server binary"
+  mapfile -d '' -t args < "$P/$pid/cmdline" || unresolved "cannot read the running server's arguments"
+  mapfile -d '' -t envs < "$P/$pid/environ" || unresolved "cannot read the running server's environment"
+  case "${#args[@]}" in
+    2) ;;
+    3) [[ "${args[2]}" == --config=* ]] && cfg="${args[2]#--config=}" && [ -n "$cfg" ] ;;
+    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" && [ -n "$cfg" ] ;;
+  esac
+  [ "${args[1]:-}" = serve ] && { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
+    unresolved "the running server was not started as 'arbitron serve [--config <path>]'"
+  for e in "${envs[@]}"; do
+    n="${e%%=*}"
+    if [[ "$n" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${n#ARBITRON_}")" = queue_holdflagpath ]; then
+      flag="${e#*=}"; nflag=$((nflag + 1))
+    fi
+    [ "$n" = ARBITRON_CONFIG ] && conf="${e#*=}"
+    [ "$n" = HOME ] && home="${e#*=}"
+  done
+  [ "$nflag" -le 1 ] || unresolved "the running server's environment sets the hold flag more than once"
+  if [ "$nflag" = 1 ]; then [ -z "$flag" ] || printf '%s\n' "$flag"; return 0; fi
+  [ -n "$cfg" ] || cfg="$conf"
+  if [ -z "$cfg" ]; then
+    [[ "$home" == /* ]] || unresolved "the running server's HOME is not an absolute path"
+    cfg="$home/.arbitron/config.yaml"
+  fi
+  [[ "$cfg" == /* ]] || unresolved "the config path $cfg is relative to the server's working directory"
+  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$show")"
+  # date -d "" is midnight today, and n/a means systemd has no record.
+  case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
+  start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
+  conf="$(yaml_queue_flag "$cfg")" || exit 1
+  target="$(readlink -f -- "$cfg")" || unresolved "cannot resolve the config path $cfg"
+  file_predates "$cfg" "$start" lstat || exit 1
+  file_predates "$target" "$start" stat || exit 1
+  if [ -n "$conf" ]; then conf="${conf#set:}"; [ -z "$conf" ] || printf '%s\n' "$conf"; fi
+}
+
+# file_predates <file> <epoch> <lstat|stat>: <file>'s mtime and ctime (of the
+# link itself, or of what it names) are before <epoch>, by whole seconds.
+file_predates() {
+  local m t
+  if [ "$3" = lstat ]; then m="$(stat -c '%Y %Z' -- "$1")"; else m="$(stat -L -c '%Y %Z' -- "$1")"; fi ||
+    unresolved "cannot read $1"
+  for t in $m; do
+    if [ "$t" -gt "$2" ]; then unresolved "$1 changed after the running server started; it may not be what the server uses"; fi
+    if [ "$t" = "$2" ]; then unresolved "$1 changed in the same second the running server started; restart the server once more so the order is certain"; fi
+  done
+}
+
+# flag_path_stopped <unit> <show> <server-digest>: see flag_path_for_unit.
+flag_path_stopped() {
+  local show="$2" envs v cfg home user argv exe args
   ! grep -qx 'NeedDaemonReload=yes' <<< "$show" || unresolved "unit $1 changed on disk since systemd loaded it (daemon-reload pending)"
   if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
   if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
@@ -303,17 +366,11 @@ flag_path_for_unit() {
   [[ "$exe" == /*/arbitron ]] && [ "${args[1]:-}" = serve ] &&
     { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
     unresolved "unit $1's ExecStart is not a direct '<path>/arbitron serve [--config <path>]'"
-  [ -f "$exe" ] && [ "$(sha256sum < "$exe" | cut -d' ' -f1)" = "$2" ] ||
+  [ -f "$exe" ] && [ "$(sha256sum < "$exe" | cut -d' ' -f1)" = "$3" ] ||
     unresolved "unit $1 runs $exe, which is not the expected server binary"
   envs="$(unit_environment "$show")" || exit 1
-  # The files this answer rests on, checked against the server's start below.
-  files="$(sed -n 's/^EnvironmentFiles=\(.*\) (ignore_errors=.*)$/\1/p; s/^FragmentPath=//p' <<< "$show")"
-  files="$files"$'\n'"$(sed -n 's/^DropInPaths=//p' <<< "$show" | tr ' ' '\n')"
   v="$(env_pick flag "$envs")" || exit 1
-  if [ -n "$v" ]; then
-    unit_files_settled "$show" "$files" || exit 1
-    v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0
-  fi
+  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
   if [ -z "$cfg" ]; then
     v="$(env_pick config "$envs")" || exit 1
     cfg="${v#set:}"
@@ -330,29 +387,7 @@ flag_path_for_unit() {
     cfg="$home/.arbitron/config.yaml"
   fi
   v="$(yaml_queue_flag "$cfg")" || exit 1
-  unit_files_settled "$show" "$files"$'\n'"$cfg" || exit 1
   if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; fi
-}
-
-# unit_files_settled <show> <files>: when the unit runs (MainPID > 0), every
-# existing file in <files> was last modified and changed before its main
-# process started; a stopped unit reads them at its next start, as they are.
-unit_files_settled() {
-  local pid ts start f m t
-  pid="$(sed -n 's/^MainPID=//p' <<< "$1")"
-  [[ "$pid" =~ ^[0-9]+$ ]] || unresolved "cannot read the unit's main process"
-  [ "$pid" != 0 ] || return 0
-  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$1")"
-  # date -d "" is midnight today, and n/a means systemd has no record.
-  case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
-  start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
-  while IFS= read -r f; do
-    [ -n "$f" ] && [ -e "$f" ] || continue
-    m="$(stat -c '%Y %Z' -- "$f")" || unresolved "cannot read $f"
-    for t in $m; do
-      [ "$t" -lt "$start" ] || unresolved "$f changed after the running server started; it may not be what the server uses"
-    done
-  done <<< "$2"
 }
 
 # check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and

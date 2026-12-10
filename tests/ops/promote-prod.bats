@@ -1049,53 +1049,148 @@ failing_cat() {
 # mtime, not ctime; the ctime check is covered with a stat stub).
 started() { date -d '+1 minute' '+%a %Y-%m-%d %H:%M:%S %Z'; }
 
-@test "a config edited after the running server started is unresolved" {
+# running <env-lines> [args...]: a fake /proc entry for pid 4242, started as
+# <args> (default: arbitron serve --config $U/config.yaml) with the
+# environment <env-lines> (one NAME=VALUE per line); exe is the unit's binary.
+running() {
+  local e="$1"; shift
+  local d="$BATS_TEST_TMPDIR/proc/4242"
+  mkdir -p "$d"
+  ln -sfn "$U/bin/arbitron" "$d/exe"
+  if [ $# -eq 0 ]; then set -- "$U/bin/arbitron" serve --config "$U/config.yaml"; fi
+  printf '%s\0' "$@" > "$d/cmdline"
+  : > "$d/environ"
+  while IFS= read -r l; do [ -n "$l" ] && printf '%s\0' "$l" >> "$d/environ"; done <<< "$e"
+  export PROMOTE_PROC="$BATS_TEST_TMPDIR/proc" UNIT_PID=4242 UNIT_START="$(started)"
+}
+
+@test "a running server's own environment decides, whatever the unit files say now" {
+  lib
+  # The drop-in that set the override was removed and systemd reloaded: the
+  # unit no longer shows it, but the process still has it.
+  unit "" "" $'queue:\n  holdflagpath: /srv/expected\n'
+  running $'HOME=/root\nARBITRON_QUEUE_HOLDFLAGPATH=/run/arbitron/hold'
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /run/arbitron/hold ]
+  running $'HOME=/root\nARBITRON_Queue_HoldFlagPath='
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  running $'HOME=/root'
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /srv/expected ]
+}
+
+@test "a running server that is not the expected binary, or was started otherwise, is unresolved" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
-  st="$(started)"
-  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
+  running $'HOME=/root'
+  run flag_path_for_unit arbitron "$(printf 'e%.0s' {1..64})"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the expected server binary"* ]]
+  running $'HOME=/root' "$U/bin/arbitron" serve --config "$U/config.yaml" --verbose
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"was not started as"* ]]
+  running $'HOME=/root' "$U/bin/arbitron" migrate
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"was not started as"* ]]
+  running $'HOME=/root' "$U/bin/arbitron" serve --config config.yaml
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"relative"* ]]
+  running $'HOME=/root\nARBITRON_QUEUE_HOLDFLAGPATH=/a\nARBITRON_queue_holdflagpath=/b'
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"more than once"* ]]
+}
+
+@test "a running server without --config reads ARBITRON_CONFIG, else its HOME's config" {
+  lib
+  unit "" "" ""
+  printf 'queue:\n  holdflagpath: /via/env\n' > "$U/other.yaml"
+  running "HOME=$BATS_TEST_TMPDIR"$'\n'"ARBITRON_CONFIG=$U/other.yaml" "$U/bin/arbitron" serve
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /via/env ]
+  mkdir -p "$BATS_TEST_TMPDIR/.arbitron"
+  printf 'queue:\n  holdflagpath: /via/home\n' > "$BATS_TEST_TMPDIR/.arbitron/config.yaml"
+  running "HOME=$BATS_TEST_TMPDIR" "$U/bin/arbitron" serve
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /via/home ]
+}
+
+@test "a config edited after the running server started is unresolved; a stopped unit reads it as it is" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  running $'HOME=/root'
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /srv/flag ]
   printf 'queue:\n  holdflagpath: /srv/edited\n' > "$U/config.yaml"; touch -d '+2 minutes' "$U/config.yaml"
-  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
-  [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
-  # A stopped unit reads the file as it is at its next start.
   run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
+  UNIT_PID=0 run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /srv/edited ]
+}
+
+@test "the target of a linked config edited after the start is unresolved" {
+  lib
+  unit "" "" ""
+  printf 'queue:\n  holdflagpath: /srv/flag\n' > "$U/real.yaml"
+  ln -s "$U/real.yaml" "$U/link.yaml"
+  running $'HOME=/root' "$U/bin/arbitron" serve --config "$U/link.yaml"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /srv/flag ]
+  printf 'queue:\n  holdflagpath: /srv/edited\n' > "$U/real.yaml"; touch -d '+2 minutes' "$U/real.yaml"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"real.yaml changed after"* ]]
 }
 
 @test "a config whose change time is after the start is unresolved, whatever its mtime" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
-  st="$(started)"
+  running $'HOME=/root'
   later="$(date -d '+2 minutes' +%s)" now="$(date +%s)"
-  # The config's mtime is before the start, its change time after it.
   printf '#!/bin/sh\ncase "$*" in *config.yaml*) ;; *) exec /usr/bin/stat "$@" ;; esac\nout=""\ncase "$*" in *%%Y*) out="%s" ;; esac\ncase "$*" in *%%Z*) out="${out:+$out }%s" ;; esac\necho "$out"\n' "$now" "$later" > "$STUB/stat"
   chmod +x "$STUB/stat"; hash -r
-  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
+  run flag_path_for_unit arbitron "$EXE_DG"
   /bin/rm -f "$STUB/stat"; hash -r
   [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
 }
 
-@test "an environment file, unit file or drop-in changed after the start is unresolved" {
+@test "a config changed in the same second the server started says to restart once more" {
   lib
-  unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/flag" $'queue:\n  maxconcurrent: 2\n'
-  printf '[Service]\n' > "$U/dropin.conf"
-  st="$(started)"
-  UNIT_PID=4242 UNIT_START="$st" UNIT_DROPINS="$U/dropin.conf" run flag_path_for_unit arbitron "$EXE_DG"
-  [ "$status" -eq 0 ]; [ "$output" = /env/flag ]
-  for f in arbitron.env arbitron.service dropin.conf; do
-    touch -d '-1 minute' "$U/arbitron.env" "$U/arbitron.service" "$U/dropin.conf"
-    touch -d '+2 minutes' "$U/$f"
-    UNIT_PID=4242 UNIT_START="$st" UNIT_DROPINS="$U/dropin.conf" run flag_path_for_unit arbitron "$EXE_DG"
-    [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
-  done
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  running $'HOME=/root'
+  ep="$(( $(date +%s) + 60 ))"
+  touch -d "@$ep" "$U/config.yaml"
+  UNIT_START="$(date -d "@$ep" '+%a %Y-%m-%d %H:%M:%S %Z')" run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"same second"* ]]
 }
 
-@test "a pending daemon-reload, or an unreadable start time for a running unit, is unresolved" {
+@test "a pending daemon-reload of a stopped unit, or an unreadable start time of a running one, is unresolved" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
   UNIT_RELOAD=yes run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"daemon-reload"* ]]
-  UNIT_PID=4242 UNIT_START="" run flag_path_for_unit arbitron "$EXE_DG"
+  running $'HOME=/root'
+  UNIT_START="" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot read when the running server started"* ]]
+}
+
+@test "a config link repointed after the start is unresolved, even to an older file" {
+  lib
+  unit "" "" ""
+  printf 'queue:\n  holdflagpath: /srv/flag\n' > "$U/a.yaml"
+  printf 'queue:\n  holdflagpath: /srv/other\n' > "$U/b.yaml"
+  ln -s "$U/a.yaml" "$U/link.yaml"
+  running $'HOME=/root' "$U/bin/arbitron" serve --config "$U/link.yaml"
+  ln -sfn "$U/b.yaml" "$U/link.yaml"; touch -h -d '+2 minutes' "$U/link.yaml"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"link.yaml changed after"* ]]
+}
+
+@test "a running server with no config named and a missing or relative HOME is unresolved" {
+  lib
+  unit "" "" ""
+  running $'PATH=/usr/bin' "$U/bin/arbitron" serve
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"HOME is not an absolute path"* ]]
+  running $'HOME=home/x' "$U/bin/arbitron" serve
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"HOME is not an absolute path"* ]]
 }
