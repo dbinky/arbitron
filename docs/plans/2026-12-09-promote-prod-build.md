@@ -123,8 +123,10 @@
 **Interfaces:** `arbdev.sh rehearse --recover <id>` runs under `with_lock`. It refuses unless the marker names `<id>`.
 - If no container is running, it first requires `builds/<sha>/arbitron` (the marker's recorded `sha`) to hash to the marker's `digest`. It then starts the container with a new `start_unverified <sha>` in `arbdev.sh`: `relink current`, then compose `up -d` or `restart`, with no health request.
 - Before any request, `verify_endpoint <sha>` proves that the restarted `arbitron serve` hashes to `digest` and alone owns dev's port. Only then does it call `wait_healthy` on that verified URL. `do_deploy` is not used here, because its `wait_healthy` curls `HEALTH_URL` before any endpoint check.
-- **Docker's own healthcheck** (compose.yaml) curls dev's port from inside the container as soon as it starts. So before starting anything, recovery requires that nothing listens on dev's port in the host network namespace (`/proc/net/tcp` and `tcp6`), and otherwise refuses with zero starts. A stand-in that binds the port after that check makes the container's server fail to bind. `verify_endpoint` then refuses, and the stand-in has received only Docker's probe of a container that never served.
-- The test counts requests at the stand-in itself: a real listener process that logs each connection. This covers both refusal cases. When the stand-in listens before recovery, it receives zero connections and the container is never started.
+- **Docker's own healthcheck** (compose.yaml) sends a read-only `GET /api/v1/health` to dev's port from inside the container. The design's requirement for a stand-in is **zero writes** ("a stand-in that takes dev's port while the container is stopped: zero writes to it"), so recovery guarantees the following:
+  - Before starting anything, it requires that nothing listens on dev's port in the host network namespace (`/proc/net/tcp` and `tcp6`). Otherwise it refuses, with no start and no request of any kind.
+  - Recovery itself sends nothing to the port before `verify_endpoint` passes, and nothing state-changing at all.
+  - A stand-in that binds after that check can receive only Docker's read-only probe. The container's server then fails to bind, so `verify_endpoint` refuses.
 - It removes the server flag only when the flag's `promotion_id` equals `<id>` and its bytes are unchanged. The digest is the one the dry run journaled in `$ARB_DEV_ROOT/rehearsals/<id>/state.json`.
 - It clears the marker only when the recorded build is serving and no flag is left.
 
@@ -133,7 +135,8 @@
   - `"recover after a stopped container restarts the expected build and clears the marker"`.
   - `"recover leaves a flag it did not write and keeps the marker"`.
   - `"a rehearsal failure after the stop, then pull with a newer build: the active build and container are untouched"`: `builds/current` and the docker log show no deploy.
-  - `"recover with a stand-in on dev's port sends it zero requests"`: the curl stub counts requests to the stand-in.
+  - `"recover with a stand-in on dev's port before it starts: zero connections, nothing started"`: a real listener process logs each connection it accepts, and the docker log shows no start.
+  - `"recover with a stand-in that binds after the port check: zero writes, and recovery refuses"`: the listener logs each request line, none is a write method, and the marker is kept.
   - `"recover refuses a staged binary that does not hash to the marker's digest, before starting anything"`.
 - [ ] Run, implement, run, mutate, then commit `feat(arbdev): rehearse --recover clears only once the expected build serves with no flag`.
 

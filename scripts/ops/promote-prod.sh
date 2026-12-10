@@ -272,21 +272,32 @@ yaml_queue_flag() {
 # Prints it; prints nothing when the server would have none; dies
 # (unresolved) when that cannot be established.
 flag_path_for_unit() {
-  local show envs v cfg home user argv
+  local show envs v cfg home user argv exe args
   show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User)" ||
     unresolved "cannot read unit $1"
   if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
   if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
+  # ExecStart first: only the program `<abs>/arbitron` (systemd's path=, the
+  # one it runs) with arguments `serve [--config <path>]` is understood; a
+  # wrapper (env, sh -c, a script) could set anything.
+  [ "$(grep -c '^ExecStart=' <<< "$show")" = 1 ] || unresolved "unit $1 does not have exactly one ExecStart"
+  argv="$(sed -n 's/^ExecStart=.* argv\[\]=\([^;]*\) ;.*/\1/p' <<< "$show")"
+  exe="$(sed -n 's/^ExecStart={ path=\([^ ;]*\) ;.*/\1/p' <<< "$show")"
+  [ -n "$argv" ] && [ -n "$exe" ] || unresolved "cannot read unit $1's ExecStart"
+  case "$argv" in *'$'*) unresolved "unit $1's ExecStart expands variables into its arguments" ;; esac
+  read -r -a args <<< "$argv"
+  cfg=""
+  case "${#args[@]}" in
+    2) ;;
+    3) [[ "${args[2]}" == --config=/* ]] && cfg="${args[2]#--config=}" ;;
+    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" ;;
+  esac
+  [[ "$exe" == /*/arbitron ]] && [ "${args[1]:-}" = serve ] &&
+    { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
+    unresolved "unit $1's ExecStart is not a direct '<path>/arbitron serve [--config <path>]'"
   envs="$(unit_environment "$show")" || exit 1
   v="$(env_pick flag "$envs")" || exit 1
   if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
-  argv="$(sed -n 's/^ExecStart=.* argv\[\]=\([^;]*\) ;.*/\1/p' <<< "$show")"
-  [ -n "$argv" ] || unresolved "cannot read unit $1's ExecStart"
-  [ "$(grep -c '^ExecStart=' <<< "$show")" = 1 ] || unresolved "unit $1 has more than one ExecStart"
-  case "$argv" in *'$'*) unresolved "unit $1's ExecStart expands variables into its arguments" ;; esac
-  [ "$(grep -o -- ' --config[= ]' <<< " $argv " | wc -l)" -le 1 ] || unresolved "unit $1's ExecStart names --config more than once"
-  cfg=""
-  if [[ " $argv " =~ \ --config[=\ ]([^[:space:]]+)\  ]]; then cfg="${BASH_REMATCH[1]}"; fi
   if [ -z "$cfg" ]; then
     v="$(env_pick config "$envs")" || exit 1
     cfg="${v#set:}"

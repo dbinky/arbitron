@@ -408,7 +408,7 @@ unit() {
 [ "\$1" = show ] || exit 1
 cat "$U/env.line"
 echo "EnvironmentFiles=$U/arbitron.env (ignore_errors=no)"
-echo "ExecStart={ path=/opt/arbitron ; argv[]=/opt/arbitron serve \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+echo "ExecStart={ path=\${UNIT_PATH:-/opt/arbitron} ; argv[]=\${UNIT_ARGV0:-/opt/arbitron serve} \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
 echo "UnsetEnvironment=\${UNIT_UNSET:-}"
 echo "PassEnvironment=\${UNIT_PASS:-}"
 echo "User=nobody"
@@ -969,7 +969,7 @@ failing_cat() {
   UNIT_ARGS='${ARBITRON_OPTS}' run flag_path_for_unit arbitron
   [ "$status" -ne 0 ]; [[ "$output" == *"expands variables"* ]]
   UNIT_ARGS="--config $U/config.yaml --config=/other.yaml" run flag_path_for_unit arbitron
-  [ "$status" -ne 0 ]; [[ "$output" == *"more than once"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
 }
 
 @test "a relevant variable passed in from the manager is unresolved" {
@@ -981,4 +981,39 @@ failing_cat() {
   [ "$status" -ne 0 ]
   UNIT_PASS="LANG" run flag_path_for_unit arbitron
   [ "$status" -eq 0 ]
+}
+
+# --- round 4 review ------------------------------------------------------------
+
+@test "an ExecStart wrapper is unresolved even when Environment= names the expected flag" {
+  lib
+  unit "ARBITRON_QUEUE_HOLDFLAGPATH=$HOME/.arbitron/maintenance" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_PATH=/usr/bin/env UNIT_ARGV0="/usr/bin/env ARBITRON_QUEUE_HOLDFLAGPATH=/run/arbitron/hold /usr/local/bin/arbitron serve" UNIT_ARGS="" \
+    run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+  UNIT_PATH=/bin/sh UNIT_ARGV0="/bin/sh -c /usr/local/bin/arbitron serve" UNIT_ARGS="" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+}
+
+@test "an ExecStart with another argument, another binary, or a relative path is unresolved" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_ARGS="--config $U/config.yaml --verbose" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+  UNIT_PATH=/opt/other UNIT_ARGV0="/opt/other serve" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+  UNIT_ARGV0="/opt/arbitron migrate" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+  UNIT_PATH=arbitron UNIT_ARGV0="arbitron serve" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+  # systemd's @ prefix: the program run is not argv[0].
+  UNIT_PATH=/usr/bin/env UNIT_ARGV0="/opt/arbitron serve" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
+}
+
+@test "a direct ExecStart like prod's resolves" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  UNIT_PATH=/srv/bin/arbitron UNIT_ARGV0="/srv/bin/arbitron serve" run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]; [ "$output" = /srv/flag ]
 }
