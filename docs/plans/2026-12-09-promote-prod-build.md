@@ -249,6 +249,11 @@
   - every system and user unit, loaded or not: `systemctl list-unit-files` plus `list-units --all`, for both managers. It runs `systemctl cat` on each unit and looks for the binary, config, database or workspace root;
   - each readable process's `fd/*`, `cwd`, `root` and file-backed `maps`.
 - `exclusive_use` runs at five points: before the hold, before the stop, after the stop, before the backup, and before a binary rollback.
+- The hold flag path, carried from PR 1's final review. `flag_path_for_unit` (PR 1) resolves a running server's config by path. Before prod uses its answer, `bind_server` also requires the following:
+  - **No link inside the config's link target.** If the config is a link, its target's directories must not pass through a link either. A release directory such as `current` that was switched after the start would select another file unseen.
+  - **The config looked up in the server's own view.** Resolve the config through the server's root and mount view, link target included, or refuse a config that is a link. An absolute link followed through `/proc/<pid>/root` restarts at the caller's root, so a bind mount the server sees can hide from the comparison.
+  - **The flag's directory, same in both views.** The flag's parent directory must name the same device and inode in the host view and in the server's view (`/proc/<pid>/root`). A unit's `BindPaths=` over that directory would put the host flag where the server never looks.
+  - **Cosmetic only:** a `/./` in the config path is refused today. Normalizing it is optional.
 
 - [ ] Write the failing tests:
   - `"a running digest that does not match --first-promotion is refused"`
@@ -260,6 +265,9 @@
   - `"an unreadable process entry fails the check"`
   - `"no passing rehearsal of the approved digest refuses"`
   - `"a redeploy of identical bytes invalidates the old rehearsal"`
+  - `"a config link whose target passes through a switched directory link is refused"`
+  - `"an absolute config link with a bind mount at its target, in the server's view, is refused"`
+  - `"a bind-mounted flag directory (another inode in the server's view) is refused"`
 - [ ] Run, implement, run, mutate, commit.
 
 ### Task 14: hold, pause, cascades, sweep, drain
