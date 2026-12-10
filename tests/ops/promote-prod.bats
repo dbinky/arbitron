@@ -1057,6 +1057,7 @@ running() {
   local d="$BATS_TEST_TMPDIR/proc/4242"
   mkdir -p "$d"
   ln -sfn "$U/bin/arbitron" "$d/exe"
+  ln -sfn / "$d/root"
   if [ $# -eq 0 ]; then set -- "$U/bin/arbitron" serve --config "$U/config.yaml"; fi
   printf '%s\0' "$@" > "$d/cmdline"
   : > "$d/environ"
@@ -1193,4 +1194,42 @@ running() {
   running $'HOME=home/x' "$U/bin/arbitron" serve
   run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"HOME is not an absolute path"* ]]
+}
+
+# --- round 7 review ------------------------------------------------------------
+
+@test "a config path through a parent-directory link is unresolved" {
+  lib
+  unit "" "" ""
+  mkdir -p "$U/relA" "$U/relB"
+  printf 'queue:\n  holdflagpath: /srv/a\n' > "$U/relA/config.yaml"
+  printf 'queue:\n  holdflagpath: /srv/b\n' > "$U/relB/config.yaml"
+  ln -s "$U/relA" "$U/current"
+  running $'HOME=/root' "$U/bin/arbitron" serve --config "$U/current/config.yaml"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"passes through a link"* ]]
+  running $'HOME=/root' "$U/bin/arbitron" serve --config "$U/relA/../relB/config.yaml"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"passes through a link or a .."* ]]
+}
+
+@test "a config the running server sees as another file (a bind mount) is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/expected\n'
+  running $'HOME=/root'
+  # The process's root holds its own file at the same path.
+  r="$BATS_TEST_TMPDIR/procroot"; mkdir -p "$r$U"
+  printf 'queue:\n  holdflagpath: /run/arbitron/hold\n' > "$r$U/config.yaml"
+  ln -sfn "$r" "$PROMOTE_PROC/4242/root"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"sees another file"* ]]
+}
+
+@test "a running server's flag override with a newline is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/x\n'
+  running $'HOME=/root'
+  printf 'HOME=/root\0ARBITRON_QUEUE_HOLDFLAGPATH=%s\n\0' "$HOME/.arbitron/maintenance" > "$PROMOTE_PROC/4242/environ"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"newline"* ]]
 }

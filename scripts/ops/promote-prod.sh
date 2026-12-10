@@ -312,6 +312,8 @@ flag_path_running() {
     [ "$n" = HOME ] && home="${e#*=}"
   done
   [ "$nflag" -le 1 ] || unresolved "the running server's environment sets the hold flag more than once"
+  # A newline would be lost when the caller captures the answer.
+  case "$flag$conf$home${args[*]}" in *$'\n'*) unresolved "the running server's settings contain a newline" ;; esac
   if [ "$nflag" = 1 ]; then [ -z "$flag" ] || printf '%s\n' "$flag"; return 0; fi
   [ -n "$cfg" ] || cfg="$conf"
   if [ -z "$cfg" ]; then
@@ -323,6 +325,14 @@ flag_path_running() {
   # date -d "" is midnight today, and n/a means systemd has no record.
   case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
   start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
+  # Only the last component may be a link (checked by time below): a parent
+  # link switched since the start would select another file unseen.
+  [ "$(readlink -f -- "$(dirname -- "$cfg")")" = "$(dirname -- "$cfg")" ] ||
+    unresolved "the config path $cfg passes through a link or a .. in its directory; name the real directory"
+  # The server sees the path in its own mount namespace (a unit's bind
+  # mount can put another file there): both views must be the same file.
+  [ "$(stat -L -c '%d:%i' -- "$P/$pid/root$cfg" 2>/dev/null)" = "$(stat -L -c '%d:%i' -- "$cfg" 2>/dev/null)" ] ||
+    unresolved "the running server sees another file (or none) at $cfg"
   conf="$(yaml_queue_flag "$cfg")" || exit 1
   target="$(readlink -f -- "$cfg")" || unresolved "cannot resolve the config path $cfg"
   file_predates "$cfg" "$start" lstat || exit 1
