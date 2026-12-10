@@ -34,6 +34,9 @@ STUB
   export ARB_DEV_PROC="$BATS_TEST_TMPDIR/proc"
   # This host's own timer units are never read here.
   export ARB_DEV_SYSTEMD_DIR="$BATS_TEST_TMPDIR/units"; mkdir -p "$ARB_DEV_SYSTEMD_DIR"
+  # systemd's view of the units: drop-ins from STUB_DROPINS (none by default).
+  printf '#!/bin/sh\necho "${STUB_DROPINS:-}"\n' > "$STUB_DIR/sdshow"; chmod +x "$STUB_DIR/sdshow"
+  export ARB_DEV_SYSTEMCTL_SHOW="$STUB_DIR/sdshow"
   # A decoy: if anything here used ARB_DEV_HEALTH_URL, this file would log it.
   DECOY="$BATS_TEST_TMPDIR/decoy"; : > "$DECOY"
   export ARB_DEV_HEALTH_URL="file://$DECOY"
@@ -791,4 +794,44 @@ swap_server() {
   done
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -eq 0 ]
+}
+
+# --- review round 4 ---------------------------------------------------------------
+
+this_root_units() {
+  for n in pull canary; do
+    printf '[Service]\nEnvironment="ARB_DEV_ROOT=%s"\nExecStart="%s" %s\n' "$ARB_DEV_ROOT" "$SCRIPT" "$n" > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-$n.service"
+  done
+}
+
+@test "rehearse refuses timer units with a drop-in, as systemd reports it or as a directory beside them" {
+  this_root_units
+  STUB_DROPINS=/etc/systemd/system/arbitron-dev-pull.service.d/pin.conf run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"has a drop-in"* ]]; [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
+  mkdir -p "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service.d"; : > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-pull.service.d/pin.conf"
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"has a drop-in"* ]]; [ ! -e "$M" ]
+}
+
+@test "rehearse refuses when systemd cannot report the drop-ins" {
+  this_root_units
+  printf '#!/bin/sh\nexit 1\n' > "$STUB_DIR/sdshow"
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot read"*"drop-ins"* ]]; [ ! -e "$M" ]
+}
+
+@test "a linked .arbitron (or home) is never trusted: no request, the hold kept" {
+  held "$ID"; echo abc123 > "$DOCKER_PS_ID"
+  mv "$ARB_DEV_ROOT/home/.arbitron" "$BATS_TEST_TMPDIR/state"; ln -s "$BATS_TEST_TMPDIR/state" "$ARB_DEV_ROOT/home/.arbitron"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"sees another directory"* ]]
+  [ -e "$H" ]; [ ! -s "$DEV_LOG" ]
+}
+
+@test "a refused recovery leaves no snapshot files behind" {
+  held "$ID"
+  export TMPDIR="$BATS_TEST_TMPDIR/tmp"; mkdir -p "$TMPDIR"
+  run "$SCRIPT" rehearse --recover 99999999-0000-4000-8000-000000000000
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$TMPDIR")" ]
 }

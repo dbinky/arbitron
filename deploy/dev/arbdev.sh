@@ -388,6 +388,10 @@ flag_state() {
 # the old one mounted under the same name).
 flag_dir_same() {
   local here there
+  # No links on the way (an absolute link would be followed from the host's
+  # root, not the server's): the home and its .arbitron are plain directories
+  # in both views.
+  [ ! -L "$ROOT/home" ] && [ ! -L "$ROOT/home/.arbitron" ] && [ ! -L "$PROC/$1/root${HOLD_FLAG%/*}" ] || return 1
   here="$(stat -L -c '%d:%i' -- "$ROOT/home/.arbitron" 2>/dev/null)" &&
     there="$(stat -L -c '%d:%i' -- "$PROC/$1/root${HOLD_FLAG%/*}" 2>/dev/null)" &&
     [ -n "$here" ] && [ "$here" = "$there" ]
@@ -397,11 +401,17 @@ flag_dir_same() {
 # for this root, or none are installed. A timer from another root, whatever
 # tooling generation it runs, honours only its own root's marker.
 timer_root_ok() {
-  local n want t
+  local n want t d
   want="Environment=$(sd_quote "ARB_DEV_ROOT=$ROOT")"
   for n in arbitron-dev-pull.service arbitron-dev-canary.service; do
     [ -e "$SYSTEMD_DIR/$n" ] || continue
     grep -qxF "$want" "$SYSTEMD_DIR/$n" || { echo "$SYSTEMD_DIR/$n runs for another root; rehearse from that root"; return 1; }
+    # What systemd runs is the unit plus its drop-ins; a drop-in can change
+    # the command or the root, so none is accepted.
+    d="$("$SYSTEMCTL_SHOW" show -p DropInPaths --value "$n" 2>/dev/null)" ||
+      { echo "cannot read $n's drop-ins from systemd"; return 1; }
+    [ -z "$d" ] && [ -z "$(ls -A "$SYSTEMD_DIR/$n.d" 2>/dev/null)" ] ||
+      { echo "$n has a drop-in that may change what it runs; remove it or rehearse by hand"; return 1; }
     # The tooling it runs must honour the container hold, or an older
     # generation could act on dev once this root's own marker is gone.
     # ExecStart="<path>" <cmd>, quoted by sd_quote: undo its escapes.
@@ -559,8 +569,9 @@ do_recover() {
   # (an interrupted wrapper or recovery may have removed it), must have the
   # same bytes. Each is read once, into a snapshot.
   cs="$(mktemp)"; ms="$(mktemp)"
+  # die exits the script, so the snapshots go on exit, refused or not.
   # shellcheck disable=SC2064
-  trap "rm -f '$cs' '$ms'" RETURN
+  trap "rm -f '$cs' '$ms'" EXIT
   csig="$(snapshot "$CONTAINER_HOLD" "$cs")" && marker_of "$cs" "$id" && [ "$(jq -r .root "$cs")" = "$ROOT" ] ||
     die "$CONTAINER_HOLD does not name rehearsal $id of this root; nothing done"
   if [ -e "$m" ] || [ -L "$m" ]; then
