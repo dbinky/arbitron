@@ -1242,3 +1242,149 @@ running() {
   run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"newline"* ]]
 }
+
+# --- the dry run against dev (PR 3) -----------------------------------------------
+
+teardown() {
+  local f
+  for f in "$BATS_TEST_TMPDIR"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+  true
+}
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+# fake_api <port> <dir>: the scripted dev API (tests/ops/fake-dev-api.py).
+fake_api() {
+  mkdir -p "$2"; : > "$2/requests"; [ -f "$2/routes.json" ] || echo '{}' > "$2/routes.json"
+  python3 "$BATS_TEST_DIRNAME/fake-dev-api.py" "$1" "$2" > "$2/out" 2>&1 &
+  echo $! > "$BATS_TEST_TMPDIR/api-$1.pid"
+  for _ in $(seq 50); do grep -q ready "$2/out" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+
+# route <dir> <"METHOD path"> <json-answer>: set one answer in <dir>/routes.json.
+route() { local t; t="$(mktemp)"; jq --arg k "$2" --argjson a "$3" '.[$k] = $a' "$1/routes.json" > "$t" && mv "$t" "$1/routes.json"; }
+requests() { grep -c . "$1/requests" || true; }
+
+# proc_server <pid> <exe> <port> <inode>: in the fake /proc, <pid> is an
+# `arbitron serve` running <exe>, in this host's network namespace, holding
+# socket <inode> listening on 127.0.0.1:<port>.
+proc_server() {
+  local p="$ARB_PROC/$1"
+  mkdir -p "$p/fd" "$p/ns" "$p/net"
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0' > "$p/cmdline"
+  ln -sfn "$2" "$p/exe"
+  ln -sfn "socket:[$4]" "$p/fd/7"
+  ln -sfn 'net:[4026531840]' "$p/ns/net"
+  printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n' > "$p/net/tcp"
+  printf '   0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1\n' "$3" "$4" >> "$p/net/tcp"
+  printf '  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n' > "$p/net/tcp6"
+}
+
+# dev_env: dev's root with build $SHA, a stub docker whose container runs
+# (init 100, `arbitron serve` 101) while $BATS_TEST_TMPDIR/running exists,
+# and dev's API on a free port.
+dev_env() {
+  export ARB_DEV_ROOT="$BATS_TEST_TMPDIR/devroot"
+  SHA="$(printf 'b%.0s' {1..40})"
+  local d="$ARB_DEV_ROOT/builds/$SHA"; mkdir -p "$d" "$ARB_DEV_ROOT/home/.arbitron"
+  printf '#!/bin/sh\necho dev\n' > "$d/arbitron"; chmod +x "$d/arbitron"
+  (cd "$d" && sha256sum arbitron > SHA256SUMS)
+  DIGEST="$(sha256sum < "$d/arbitron" | cut -d' ' -f1)"
+  STUB="${STUB:-$BATS_TEST_TMPDIR/stub}"; mkdir -p "$STUB"
+  export DOCKER_LOG="$BATS_TEST_TMPDIR/docker.log"; : > "$DOCKER_LOG"
+  cat > "$STUB/docker" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$DOCKER_LOG"
+[ -f "$(dirname "$0")/docker.hook" ] && . "$(dirname "$0")/docker.hook"
+case "$*" in *State.Pid*) if [ -e "$BATS_TEST_TMPDIR/running" ]; then echo 100; else echo 0; fi ;; esac
+exit 0
+STUB
+  chmod +x "$STUB/docker"; : > "$STUB/docker.hook"
+  export PROMOTE_DOCKER="$STUB/docker"
+  export ARB_PROC="$BATS_TEST_TMPDIR/proc"
+  mkdir -p "$ARB_PROC/self/ns" "$ARB_PROC/100/task/100"
+  ln -sfn 'net:[4026531840]' "$ARB_PROC/self/ns/net"
+  echo "101 " > "$ARB_PROC/100/task/100/children"
+  DEV_PORT="$(free_port)"; API="$BATS_TEST_TMPDIR/api"
+  proc_server 101 "$d/arbitron" "$DEV_PORT" 55555
+  : > "$BATS_TEST_TMPDIR/running"
+  fake_api "$DEV_PORT" "$API"
+  route "$API" "GET /api/v1/health" "{\"code\":200,\"body\":{\"status\":\"ok\",\"version\":\"main-${SHA:0:12}\",\"apiVersion\":1}}"
+  # The script was sourced before these were set.
+  PROC="$ARB_PROC" DOCKER="$PROMOTE_DOCKER"
+}
+
+@test "dev's endpoint is the port the container's server listens on, and it reports the build" {
+  lib; dev_env
+  run dev_endpoint "$SHA"
+  [ "$status" -eq 0 ]; [ "$output" = "http://127.0.0.1:$DEV_PORT" ]
+  [ "$(cat "$API/requests")" = "GET /api/v1/health" ]
+}
+
+@test "a rehearsal whose address is served by a prod stand-in is refused with zero writes to it" {
+  lib; dev_env
+  # The port's listening socket belongs to another process, not dev's server.
+  sed -i 's/ 55555 1$/ 66666 1/' "$ARB_PROC/101/net/tcp"
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]
+  [ "$(requests "$API")" = 0 ]
+}
+
+@test "a stand-in that takes dev's port while the container is stopped gets zero writes" {
+  lib; dev_env
+  rm "$BATS_TEST_TMPDIR/running"
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not running"* ]]
+  [ "$(requests "$API")" = 0 ]
+}
+
+@test "a restarted container is re-derived before any request" {
+  lib; dev_env
+  run dev_endpoint "$SHA"; [ "$status" -eq 0 ]
+  # The container restarts: its server is now 102, on another socket. A
+  # server running another binary gets nothing; the right one is found anew.
+  rm -rf "$ARB_PROC/101"; echo "102 " > "$ARB_PROC/100/task/100/children"
+  printf 'x' > "$BATS_TEST_TMPDIR/other"; proc_server 102 "$BATS_TEST_TMPDIR/other" "$DEV_PORT" 77777
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not build $SHA"* ]]
+  [ "$(requests "$API")" = 1 ]
+  proc_server 102 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$DEV_PORT" 77777
+  run dev_endpoint "$SHA"
+  [ "$status" -eq 0 ]; [ "$(requests "$API")" = 2 ]
+}
+
+@test "a server that reports another version is refused" {
+  lib; dev_env
+  route "$API" "GET /api/v1/health" '{"code":200,"body":{"status":"ok","version":"main-000000000000"}}'
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"version"* ]]
+}
+
+@test "a server listening on two loopback ports, neither named, is refused" {
+  lib; dev_env
+  printf '   1: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 55556 1\n' 8123 >> "$ARB_PROC/101/net/tcp"
+  ln -sfn 'socket:[55556]' "$ARB_PROC/101/fd/8"
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"exactly one loopback port"* ]]; [ "$(requests "$API")" = 0 ]
+  PORT="$DEV_PORT" run dev_endpoint "$SHA"
+  [ "$status" -eq 0 ]; [ "$output" = "http://127.0.0.1:$DEV_PORT" ]
+}
+
+@test "a server that changes while its health is asked is not credited" {
+  lib; dev_env
+  # docker is asked for the init pid again after the request: by then the
+  # server is another process.
+  printf 'case "$*" in *State.Pid*) n=$(( $(cat "%s/n" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/n"; [ $n -ge 2 ] && echo "102 " > "%s/100/task/100/children" ;; esac\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$ARB_PROC" > "$STUB/docker.hook"
+  proc_server 102 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$DEV_PORT" 55555
+  run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"changed"* ]]
+}
+
+@test "a named port the dev server does not hold is refused before any request" {
+  lib; dev_env
+  PORT="$(free_port)" run dev_endpoint "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"is not held (only) by the dev container"* ]]
+  [ "$(requests "$API")" = 0 ]
+}

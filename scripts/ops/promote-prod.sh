@@ -472,6 +472,86 @@ flag_remove_own() {
   sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
 }
 
+# --- dev (dry-run only) -------------------------------------------------------------
+# Dev's address is never taken from a setting: it is derived from the
+# listening socket of the dev container's own `arbitron serve` (read through
+# /proc), whose binary must be the build's, before any request is sent.
+
+DOCKER="${PROMOTE_DOCKER:-docker}"
+PROC="${ARB_PROC:-/proc}"
+
+# dev_server_pid: the one `arbitron serve` among the children of the dev
+# container's init.
+dev_server_pid() {
+  local init kids k a0 a1 found=""
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container's process"
+  [[ "$init" =~ ^[1-9][0-9]*$ ]] || die "the dev container is not running"
+  kids="$(cat "$PROC/$init"/task/*/children 2>/dev/null || true)"
+  for k in $kids; do
+    { IFS= read -r -d '' a0 && IFS= read -r -d '' a1; } < "$PROC/$k/cmdline" 2>/dev/null || continue
+    if [ "$(basename "$a0")" = arbitron ] && [ "$a1" = serve ]; then
+      [ -z "$found" ] || die "more than one arbitron serve in the dev container"
+      found="$k"
+    fi
+  done
+  [ -n "$found" ] || die "no arbitron serve process in the dev container"
+  echo "$found"
+}
+
+# dev_server_is <pid> <sha>: <pid> shares this host's network namespace and
+# runs build <sha>'s binary.
+dev_server_is() {
+  local ns
+  ns="$(readlink "$PROC/$1/ns/net" 2>/dev/null)" && [ "$ns" = "$(readlink "$PROC/self/ns/net" 2>/dev/null)" ] ||
+    die "the dev server is not in this host's network namespace"
+  [ "$(sha256sum < "$PROC/$1/exe" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum < "$ARB_DEV_ROOT/builds/$2/arbitron" | cut -d' ' -f1)" ] ||
+    die "the dev server's binary is not build $2's"
+}
+
+# dev_listen_port <pid>: the TCP port <pid> listens on that takes IPv4
+# loopback (0.0.0.0, 127.0.0.1 or ::), held by no other socket. With PORT
+# set (the rehearsal passes dev's port) it must be one of those; otherwise
+# there must be exactly one.
+dev_listen_port() {
+  local f l inodes=" " ports p
+  for f in "$PROC/$1"/fd/*; do
+    l="$(readlink "$f" 2>/dev/null)" || continue
+    case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
+  done
+  ports="$(awk -v ino="$inodes" '
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); p = a[n]
+      if (index(ino, " " $10 " ") == 0) other[p] = 1
+      else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000") lo[p] = 1 }
+    END { for (p in lo) if (!(p in other)) print p }' "$PROC/$1/net/tcp" "$PROC/$1/net/tcp6" 2>/dev/null)" ||
+    die "cannot read the dev server's sockets"
+  if [ -n "${PORT:-}" ]; then
+    [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || die "PORT '$PORT' is not a port"
+    p="$(printf '%04X' "$PORT")"
+    grep -qx "$p" <<< "$ports" || die "port $PORT is not held (only) by the dev container's arbitron serve"
+    echo "$PORT"; return 0
+  fi
+  [ "$(grep -c . <<< "$ports")" = 1 ] || die "the dev server does not listen on exactly one loopback port held only by it"
+  printf '%d\n' "0x$ports"
+}
+
+# dev_endpoint <sha>: dev's API address (http://127.0.0.1:<port>), derived
+# from the dev container's server process and checked before any request;
+# the health it reports must be build <sha>'s version, and the server and its
+# port must be unchanged after the request. Call it again after every start.
+dev_endpoint() {
+  local sha="$1" pid port url v
+  pid="$(dev_server_pid)" || exit 1
+  dev_server_is "$pid" "$sha"
+  port="$(dev_listen_port "$pid")" || exit 1
+  url="http://127.0.0.1:$port"
+  v="$(curl -q --noproxy '*' -fsS -m 5 "$url/api/v1/health" 2>/dev/null | jq -r '.version // empty' 2>/dev/null)" ||
+    die "dev's server at $url did not answer its health"
+  [ "$v" = "main-${sha:0:12}" ] || die "dev's server reports version '$v', not build $sha's (main-${sha:0:12})"
+  [ "$( (dev_server_pid) 2>/dev/null)" = "$pid" ] && [ "$( (dev_listen_port "$pid") 2>/dev/null)" = "$port" ] ||
+    die "the dev server changed while it was checked"
+  echo "$url"
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting. It uses
 # descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
 take_lock() {
