@@ -268,13 +268,21 @@ yaml_queue_flag() {
   printf 'set:%s' "$v"
 }
 
-# flag_path_for_unit <unit>: the hold flag path the unit's server resolves.
-# Prints it; prints nothing when the server would have none; dies
-# (unresolved) when that cannot be established.
+# flag_path_for_unit <unit> <server-digest>: the hold flag path the unit's
+# server resolves. Prints it; prints nothing when the server would have none;
+# dies (unresolved) when that cannot be established. The program the unit
+# runs must hash to <server-digest> (a launcher of the same name could set
+# anything). While the unit runs, every file read here (the config, the
+# environment files, the unit file and drop-ins) must be older than the
+# running server's start, and systemd must not need a daemon-reload: the
+# server read its settings once, at start.
 flag_path_for_unit() {
-  local show envs v cfg home user argv exe args
-  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User)" ||
+  local show envs v cfg home user argv exe args files
+  [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind unit $1's program to"
+  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User \
+    -p MainPID -p ExecMainStartTimestamp -p FragmentPath -p DropInPaths -p NeedDaemonReload)" ||
     unresolved "cannot read unit $1"
+  ! grep -qx 'NeedDaemonReload=yes' <<< "$show" || unresolved "unit $1 changed on disk since systemd loaded it (daemon-reload pending)"
   if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
   if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
   # ExecStart first: only the program `<abs>/arbitron` (systemd's path=, the
@@ -295,9 +303,17 @@ flag_path_for_unit() {
   [[ "$exe" == /*/arbitron ]] && [ "${args[1]:-}" = serve ] &&
     { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
     unresolved "unit $1's ExecStart is not a direct '<path>/arbitron serve [--config <path>]'"
+  [ -f "$exe" ] && [ "$(sha256sum < "$exe" | cut -d' ' -f1)" = "$2" ] ||
+    unresolved "unit $1 runs $exe, which is not the expected server binary"
   envs="$(unit_environment "$show")" || exit 1
+  # The files this answer rests on, checked against the server's start below.
+  files="$(sed -n 's/^EnvironmentFiles=\(.*\) (ignore_errors=.*)$/\1/p; s/^FragmentPath=//p' <<< "$show")"
+  files="$files"$'\n'"$(sed -n 's/^DropInPaths=//p' <<< "$show" | tr ' ' '\n')"
   v="$(env_pick flag "$envs")" || exit 1
-  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
+  if [ -n "$v" ]; then
+    unit_files_settled "$show" "$files" || exit 1
+    v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0
+  fi
   if [ -z "$cfg" ]; then
     v="$(env_pick config "$envs")" || exit 1
     cfg="${v#set:}"
@@ -314,7 +330,29 @@ flag_path_for_unit() {
     cfg="$home/.arbitron/config.yaml"
   fi
   v="$(yaml_queue_flag "$cfg")" || exit 1
+  unit_files_settled "$show" "$files"$'\n'"$cfg" || exit 1
   if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; fi
+}
+
+# unit_files_settled <show> <files>: when the unit runs (MainPID > 0), every
+# existing file in <files> was last modified and changed before its main
+# process started; a stopped unit reads them at its next start, as they are.
+unit_files_settled() {
+  local pid ts start f m t
+  pid="$(sed -n 's/^MainPID=//p' <<< "$1")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || unresolved "cannot read the unit's main process"
+  [ "$pid" != 0 ] || return 0
+  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$1")"
+  # date -d "" is midnight today, and n/a means systemd has no record.
+  case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
+  start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -e "$f" ] || continue
+    m="$(stat -c '%Y %Z' -- "$f")" || unresolved "cannot read $f"
+    for t in $m; do
+      [ "$t" -lt "$start" ] || unresolved "$f changed after the running server started; it may not be what the server uses"
+    done
+  done <<< "$2"
 }
 
 # check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and

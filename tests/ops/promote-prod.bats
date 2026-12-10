@@ -403,14 +403,22 @@ unit() {
   printf '%s\n' "${2:-}" > "$U/arbitron.env"
   printf '%s\n' "${3:-}" > "$U/config.yaml"
   printf 'Environment=HOME=%s %s\n' "$BATS_TEST_TMPDIR" "${1:-}" > "$U/env.line"
+  mkdir -p "$U/bin"; printf 'server binary\n' > "$U/bin/arbitron"
+  EXE_DG="$(sha256sum < "$U/bin/arbitron" | cut -d' ' -f1)"
+  printf '[Service]\n' > "$U/arbitron.service"
   cat > "$STUB/systemctl" <<SH
 #!/bin/sh
 [ "\$1" = show ] || exit 1
 cat "$U/env.line"
 echo "EnvironmentFiles=$U/arbitron.env (ignore_errors=no)"
-echo "ExecStart={ path=\${UNIT_PATH:-/opt/arbitron} ; argv[]=\${UNIT_ARGV0:-/opt/arbitron serve} \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+echo "ExecStart={ path=\${UNIT_PATH:-$U/bin/arbitron} ; argv[]=\${UNIT_ARGV0:-$U/bin/arbitron serve} \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
 echo "UnsetEnvironment=\${UNIT_UNSET:-}"
 echo "PassEnvironment=\${UNIT_PASS:-}"
+echo "MainPID=\${UNIT_PID:-0}"
+echo "ExecMainStartTimestamp=\${UNIT_START:-}"
+echo "FragmentPath=$U/arbitron.service"
+echo "DropInPaths=\${UNIT_DROPINS:-}"
+echo "NeedDaemonReload=\${UNIT_RELOAD:-no}"
 echo "User=nobody"
 SH
   chmod +x "$STUB/systemctl"; hash -r
@@ -419,7 +427,7 @@ SH
 @test "the flag path comes from the unit's config when nothing overrides it" {
   lib
   unit "" "" $'server:\n  port: 8080\nqueue:\n  maxconcurrent: 2\n  holdflagpath: "/srv/flag"\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]
   [ "$output" = /srv/flag ]
 }
@@ -427,15 +435,15 @@ SH
 @test "the unit's environment overrides the config, and its environment file overrides Environment= (systemd's order)" {
   lib
   unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/file" $'queue:\n  holdflagpath: /cfg\n'
-  [ "$(flag_path_for_unit arbitron)" = /env/file ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /env/file ]
   unit "ARBITRON_QUEUE_HOLDFLAGPATH=/env/unit" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/file" $'queue:\n  holdflagpath: /cfg\n'
-  [ "$(flag_path_for_unit arbitron)" = /env/file ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /env/file ]
 }
 
 @test "no flag path anywhere prints nothing" {
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -450,12 +458,12 @@ SH
              $'queue:\n  sub:\n    holdflagpath: /nested\n' \
              $'queue:\n  maxconcurrent: 2\nQueue:\n  holdflagpath: /x\n'; do
     unit "" "" "$cfg"
-    run flag_path_for_unit arbitron
+    run flag_path_for_unit arbitron "$EXE_DG"
     [ "$status" -ne 0 ]
     [[ "$output" == *"cannot establish"* ]]
   done
   unit "" "" $'queue:\n  maxconcurrent: 2\n# holdflagpath: /commented\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -463,7 +471,7 @@ SH
 @test "two holdflagpath lines are refused as ambiguous" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /a\n  holdflagpath: /b\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"more than once"* ]]
 }
@@ -740,15 +748,15 @@ SH
 @test "a quoted flag path keeps a # inside its quotes" {
   lib
   unit "" "" $'queue:\n  holdflagpath: "/srv/maintenance #1" # note\n'
-  [ "$(flag_path_for_unit arbitron)" = "/srv/maintenance #1" ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = "/srv/maintenance #1" ]
   unit "" "" $'queue:\n  holdflagpath: /srv/flag # note\n'
-  [ "$(flag_path_for_unit arbitron)" = /srv/flag ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /srv/flag ]
 }
 
 @test "a quoted value with an escape is unresolved" {
   lib
   unit "" "" $'queue:\n  holdflagpath: "/srv/a\\"b"\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot establish"* ]]
 }
@@ -756,10 +764,10 @@ SH
 @test "an environment file assignment with leading whitespace counts; export or spaces around = are unresolved" {
   lib
   unit "" "   ARBITRON_QUEUE_HOLDFLAGPATH=/env/ws" $'queue:\n  holdflagpath: /cfg\n'
-  [ "$(flag_path_for_unit arbitron)" = /env/ws ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /env/ws ]
   for line in "export ARBITRON_QUEUE_HOLDFLAGPATH=/env/ex" "ARBITRON_QUEUE_HOLDFLAGPATH = /other" "ARBITRON_CONFIG = /c.yaml"; do
     unit "" "$line" $'queue:\n  holdflagpath: /cfg\n'
-    run flag_path_for_unit arbitron
+    run flag_path_for_unit arbitron "$EXE_DG"
     [ "$status" -ne 0 ]
     [[ "$output" == *"cannot establish"* ]]
   done
@@ -768,13 +776,13 @@ SH
 @test "the flag variable matches in any case after ARBITRON_, as the loader lowercases it" {
   lib
   unit "" "ARBITRON_Queue_HoldFlagPath=/env/mixed" $'queue:\n  holdflagpath: /cfg\n'
-  [ "$(flag_path_for_unit arbitron)" = /env/mixed ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /env/mixed ]
 }
 
 @test "a flag variable set empty overrides the config: no flag" {
   lib
   unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=" $'queue:\n  holdflagpath: /cfg\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -782,16 +790,16 @@ SH
 @test "a quoted Environment= value, a continued line or an unset relevant variable is unresolved" {
   lib
   unit '"ARBITRON_QUEUE_HOLDFLAGPATH=/a b"' "" $'queue:\n  maxconcurrent: 2\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
   unit "" $'ARBITRON_QUEUE_HOLDFLAGPATH="/q"' $'queue:\n  maxconcurrent: 2\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
   unit "" $'X=1 \\\nARBITRON_QUEUE_HOLDFLAGPATH=/c' $'queue:\n  maxconcurrent: 2\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
   UNIT_UNSET=ARBITRON_QUEUE_HOLDFLAGPATH unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  UNIT_UNSET=ARBITRON_QUEUE_HOLDFLAGPATH run flag_path_for_unit arbitron
+  UNIT_UNSET=ARBITRON_QUEUE_HOLDFLAGPATH run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
 }
 
@@ -800,12 +808,12 @@ SH
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
   printf 'queue:\n  holdflagpath: /via/env\n' > "$U/other.yaml"
   printf 'ARBITRON_CONFIG=%s\n' "$U/other.yaml" > "$U/arbitron.env"
-  UNIT_ARGS="" run flag_path_for_unit arbitron
+  UNIT_ARGS="" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /via/env ]
   : > "$U/arbitron.env"
   mkdir -p "$BATS_TEST_TMPDIR/.arbitron"
   printf 'queue:\n  holdflagpath: /via/home\n' > "$BATS_TEST_TMPDIR/.arbitron/config.yaml"
-  UNIT_ARGS="" run flag_path_for_unit arbitron
+  UNIT_ARGS="" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /via/home ]
 }
 
@@ -813,7 +821,7 @@ SH
   lib
   unit "" "" ""
   printf 'queue:\n  holdflagpath: /eq\n' > "$U/eq.yaml"
-  UNIT_ARGS="--config=$U/eq.yaml" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config=$U/eq.yaml" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /eq ]
 }
 
@@ -849,7 +857,7 @@ SH
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
   sed -i "s#EnvironmentFiles=$U/arbitron.env (ignore_errors=no)#EnvironmentFiles=$U/*.env (ignore_errors=yes)#" "$STUB/systemctl"
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"glob"* ]]
 }
@@ -857,11 +865,11 @@ SH
 @test "a relative config path is unresolved" {
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  UNIT_ARGS="--config config.yaml" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config config.yaml" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"relative"* ]]
   printf 'ARBITRON_CONFIG=config.yaml\n' > "$U/arbitron.env"
-  UNIT_ARGS="" run flag_path_for_unit arbitron
+  UNIT_ARGS="" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"relative"* ]]
 }
@@ -870,10 +878,10 @@ SH
   lib
   unit "" "" ""
   mkdir "$U/dir.yaml"
-  UNIT_ARGS="--config $U/dir.yaml" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config $U/dir.yaml" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"as a file"* ]]
-  UNIT_ARGS="--config $U/missing.yaml" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config $U/missing.yaml" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"as a file"* ]]
 }
@@ -881,11 +889,11 @@ SH
 @test "a plain value continued on the next line is unresolved" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /srv/maintenance\n    backup\n  maxconcurrent: 2\n'
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"continues"* ]]
   unit "" "" $'queue:\n  holdflagpath: /srv/maintenance\n\n  maxconcurrent: 2\n'
-  [ "$(flag_path_for_unit arbitron)" = /srv/maintenance ]
+  [ "$(flag_path_for_unit arbitron "$EXE_DG")" = /srv/maintenance ]
 }
 
 @test "a flag edited only in its trailing newlines is never removed" {
@@ -941,7 +949,7 @@ failing_cat() {
   lib
   unit "" "" $'queue:\n  holdflagpath: /cfg\n'
   failing_cat "$U/config.yaml"
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   /bin/rm -f "$STUB/cat"; hash -r
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot read the config"* ]]
@@ -951,12 +959,12 @@ failing_cat() {
   lib
   unit "ARBITRON_QUEUE_HOLDFLAGPATH=/from/unit" "ARBITRON_QUEUE_HOLDFLAGPATH=/from/file" $'queue:\n  maxconcurrent: 2\n'
   failing_cat "$U/arbitron.env"
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   /bin/rm -f "$STUB/cat"; hash -r
   [ "$status" -ne 0 ]
   [[ "$output" == *"environment file"* ]]
   /bin/rm "$U/arbitron.env"; mkdir "$U/arbitron.env"
-  run flag_path_for_unit arbitron
+  run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
   [[ "$output" == *"environment file"* ]]
 }
@@ -964,22 +972,22 @@ failing_cat() {
 @test "an ExecStart that expands variables, or names --config twice, is unresolved" {
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  UNIT_ARGS='$ARBITRON_OPTS' run flag_path_for_unit arbitron
+  UNIT_ARGS='$ARBITRON_OPTS' run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"expands variables"* ]]
-  UNIT_ARGS='${ARBITRON_OPTS}' run flag_path_for_unit arbitron
+  UNIT_ARGS='${ARBITRON_OPTS}' run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"expands variables"* ]]
-  UNIT_ARGS="--config $U/config.yaml --config=/other.yaml" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config $U/config.yaml --config=/other.yaml" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
 }
 
 @test "a relevant variable passed in from the manager is unresolved" {
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  UNIT_PASS="ARBITRON_QUEUE_HOLDFLAGPATH" run flag_path_for_unit arbitron
+  UNIT_PASS="ARBITRON_QUEUE_HOLDFLAGPATH" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"inherits"* ]]
-  UNIT_PASS="ARBITRON_CONFIG" run flag_path_for_unit arbitron
+  UNIT_PASS="ARBITRON_CONFIG" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]
-  UNIT_PASS="LANG" run flag_path_for_unit arbitron
+  UNIT_PASS="LANG" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]
 }
 
@@ -989,31 +997,105 @@ failing_cat() {
   lib
   unit "ARBITRON_QUEUE_HOLDFLAGPATH=$HOME/.arbitron/maintenance" "" $'queue:\n  maxconcurrent: 2\n'
   UNIT_PATH=/usr/bin/env UNIT_ARGV0="/usr/bin/env ARBITRON_QUEUE_HOLDFLAGPATH=/run/arbitron/hold /usr/local/bin/arbitron serve" UNIT_ARGS="" \
-    run flag_path_for_unit arbitron
+    run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
-  UNIT_PATH=/bin/sh UNIT_ARGV0="/bin/sh -c /usr/local/bin/arbitron serve" UNIT_ARGS="" run flag_path_for_unit arbitron
+  UNIT_PATH=/bin/sh UNIT_ARGV0="/bin/sh -c /usr/local/bin/arbitron serve" UNIT_ARGS="" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
 }
 
 @test "an ExecStart with another argument, another binary, or a relative path is unresolved" {
   lib
   unit "" "" $'queue:\n  maxconcurrent: 2\n'
-  UNIT_ARGS="--config $U/config.yaml --verbose" run flag_path_for_unit arbitron
+  UNIT_ARGS="--config $U/config.yaml --verbose" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
-  UNIT_PATH=/opt/other UNIT_ARGV0="/opt/other serve" run flag_path_for_unit arbitron
+  UNIT_PATH=/opt/other UNIT_ARGV0="/opt/other serve" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
-  UNIT_ARGV0="/opt/arbitron migrate" run flag_path_for_unit arbitron
+  UNIT_ARGV0="/opt/arbitron migrate" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
-  UNIT_PATH=arbitron UNIT_ARGV0="arbitron serve" run flag_path_for_unit arbitron
+  UNIT_PATH=arbitron UNIT_ARGV0="arbitron serve" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
   # systemd's @ prefix: the program run is not argv[0].
-  UNIT_PATH=/usr/bin/env UNIT_ARGV0="/opt/arbitron serve" run flag_path_for_unit arbitron
+  UNIT_PATH=/usr/bin/env UNIT_ARGV0="/opt/arbitron serve" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -ne 0 ]; [[ "$output" == *"not a direct"* ]]
 }
 
 @test "a direct ExecStart like prod's resolves" {
   lib
   unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
-  UNIT_PATH=/srv/bin/arbitron UNIT_ARGV0="/srv/bin/arbitron serve" run flag_path_for_unit arbitron
+  mkdir -p "$U/srv/bin"; cp "$U/bin/arbitron" "$U/srv/bin/arbitron"
+  UNIT_PATH="$U/srv/bin/arbitron" UNIT_ARGV0="$U/srv/bin/arbitron serve" run flag_path_for_unit arbitron "$EXE_DG"
   [ "$status" -eq 0 ]; [ "$output" = /srv/flag ]
+}
+
+# --- round 5 review ------------------------------------------------------------
+
+@test "a launcher named arbitron that is not the expected server binary is unresolved" {
+  lib
+  unit "ARBITRON_QUEUE_HOLDFLAGPATH=$HOME/.arbitron/maintenance" "" $'queue:\n  maxconcurrent: 2\n'
+  printf '#!/bin/sh\nexec env ARBITRON_QUEUE_HOLDFLAGPATH=/run/arbitron/hold /opt/real/arbitron "$@"\n' > "$U/bin/arbitron"
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the expected server binary"* ]]
+}
+
+@test "without a server digest nothing resolves" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  run flag_path_for_unit arbitron ""
+  [ "$status" -ne 0 ]; [[ "$output" == *"server digest"* ]]
+}
+
+# A server "started" a minute from now: every file the test wrote is older.
+# A change after the start is simulated by an mtime past it (touch can move
+# mtime, not ctime; the ctime check is covered with a stat stub).
+started() { date -d '+1 minute' '+%a %Y-%m-%d %H:%M:%S %Z'; }
+
+@test "a config edited after the running server started is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  st="$(started)"
+  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /srv/flag ]
+  printf 'queue:\n  holdflagpath: /srv/edited\n' > "$U/config.yaml"; touch -d '+2 minutes' "$U/config.yaml"
+  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
+  # A stopped unit reads the file as it is at its next start.
+  run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /srv/edited ]
+}
+
+@test "a config whose change time is after the start is unresolved, whatever its mtime" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  st="$(started)"
+  later="$(date -d '+2 minutes' +%s)" now="$(date +%s)"
+  # The config's mtime is before the start, its change time after it.
+  printf '#!/bin/sh\ncase "$*" in *config.yaml*) ;; *) exec /usr/bin/stat "$@" ;; esac\nout=""\ncase "$*" in *%%Y*) out="%s" ;; esac\ncase "$*" in *%%Z*) out="${out:+$out }%s" ;; esac\necho "$out"\n' "$now" "$later" > "$STUB/stat"
+  chmod +x "$STUB/stat"; hash -r
+  UNIT_PID=4242 UNIT_START="$st" run flag_path_for_unit arbitron "$EXE_DG"
+  /bin/rm -f "$STUB/stat"; hash -r
+  [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
+}
+
+@test "an environment file, unit file or drop-in changed after the start is unresolved" {
+  lib
+  unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/flag" $'queue:\n  maxconcurrent: 2\n'
+  printf '[Service]\n' > "$U/dropin.conf"
+  st="$(started)"
+  UNIT_PID=4242 UNIT_START="$st" UNIT_DROPINS="$U/dropin.conf" run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -eq 0 ]; [ "$output" = /env/flag ]
+  for f in arbitron.env arbitron.service dropin.conf; do
+    touch -d '-1 minute' "$U/arbitron.env" "$U/arbitron.service" "$U/dropin.conf"
+    touch -d '+2 minutes' "$U/$f"
+    UNIT_PID=4242 UNIT_START="$st" UNIT_DROPINS="$U/dropin.conf" run flag_path_for_unit arbitron "$EXE_DG"
+    [ "$status" -ne 0 ]; [[ "$output" == *"after the running server started"* ]]
+  done
+}
+
+@test "a pending daemon-reload, or an unreadable start time for a running unit, is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag\n'
+  UNIT_RELOAD=yes run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"daemon-reload"* ]]
+  UNIT_PID=4242 UNIT_START="" run flag_path_for_unit arbitron "$EXE_DG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot read when the running server started"* ]]
 }

@@ -25,7 +25,7 @@
 
 1. **The journal at every death point.** A kill between "intent written" and "operation done" must leave `recover` able to decide from what it observes, or stop for the owner. Task 2's tests kill the script at each `journal_set` call.
 2. **A flag that is not ours.** An operator's flag, another promotion's flag, or a flag whose bytes changed must never be removed. Tasks 5, 9 and 15 each assert that the flag's bytes are unchanged.
-3. **A dev port served by something else.** Prod, a stand-in process or a restarted container on a new pid must get zero requests. Task 8 asserts a zero request count on the stand-in.
+3. **A dev port served by something else.** Prod, a stand-in process or a restarted container on a new pid must get zero requests from the script. Under the design's zero-writes rule, the only request a stand-in may receive is Docker's own read-only health probe (Task 7). Task 8 asserts a zero request count on the stand-in, and Task 7 counts at a real listener.
 4. **sqlite3 missing or old.** Without `sqlite3` (or with one lacking `.backup` and URI support), preconditions refuse before the hold. Task 3's test hides it from PATH.
 5. **Clock and sweep spacing.** A sleep cut short must not let two sweeps count as 10 s apart. Spacing is measured with `date +%s` before and after, never by trusting `sleep`. Task 14 stubs `sleep` to return at once.
 
