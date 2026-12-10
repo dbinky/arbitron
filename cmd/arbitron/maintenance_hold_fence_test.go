@@ -41,7 +41,17 @@ func TestMaintenanceHold_WriteFence_Root(t *testing.T) {
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
 	flagPath := filepath.Join(root, "maintenance-hold")
 
-	s := holdFenceBoot(t, root, workspaceDir, flagPath)
+	// Setup: boot the first stack through the real composition root, with the
+	// initDomain call in this test body.
+	s := &holdFenceStack{
+		t:            t,
+		workspaceDir: workspaceDir,
+		flagPath:     flagPath,
+		configPath:   maintenanceHoldConfig(t, root, workspaceDir, flagPath),
+	}
+	ds, err := initDomain(ctx, s.configPath)
+	require.NoError(t, err)
+	s.wireBooted(t, ds)
 
 	// Setup: mint tokens A and B, keeping each plaintext and id.
 	tokenA := s.mintToken(t, "fence-a")
@@ -727,6 +737,14 @@ func (s *holdFenceStack) bootAgain(t *testing.T) {
 	t.Helper()
 	ds, err := initDomain(context.Background(), s.configPath)
 	require.NoError(t, err)
+	s.wireBooted(t, ds)
+}
+
+// wireBooted finishes a boot: it registers the close cleanup on the stack's
+// own parent test, starts the stack, and rebuilds the router and the MCP
+// session on the freshly built domain stack.
+func (s *holdFenceStack) wireBooted(t *testing.T, ds *domainStack) {
+	t.Helper()
 	s.ds = ds
 	s.t.Cleanup(func() { ds.Close(context.Background()) })
 	ds.disableAutomaticDiscovery()
