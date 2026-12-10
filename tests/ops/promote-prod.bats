@@ -392,3 +392,149 @@ one_bad() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"active"* ]]
 }
+
+# --- the flag -----------------------------------------------------------------
+
+# unit [env] [envfile-lines] [config-lines]: a stub systemctl whose
+# `show <unit>` reports a unit like prod's: an EnvironmentFile, an
+# Environment, and ExecStart naming --config.
+unit() {
+  U="$BATS_TEST_TMPDIR/unit"; mkdir -p "$U"
+  printf '%s\n' "${2:-}" > "$U/arbitron.env"
+  printf '%s\n' "${3:-}" > "$U/config.yaml"
+  cat > "$STUB/systemctl" <<SH
+#!/bin/sh
+[ "\$1" = show ] || exit 1
+echo "Environment=HOME=$BATS_TEST_TMPDIR ${1:-}"
+echo "EnvironmentFiles=$U/arbitron.env (ignore_errors=no)"
+echo "ExecStart={ path=/opt/arbitron ; argv[]=/opt/arbitron serve --config $U/config.yaml ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+echo "User=nobody"
+SH
+  chmod +x "$STUB/systemctl"; hash -r
+}
+
+@test "the flag path comes from the unit's config when nothing overrides it" {
+  lib
+  unit "" "" $'server:\n  port: 8080\nqueue:\n  maxconcurrent: 2\n  holdflagpath: "/srv/flag"\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]
+  [ "$output" = /srv/flag ]
+}
+
+@test "the unit's environment overrides the config, and its environment file overrides Environment= (systemd's order)" {
+  lib
+  unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/file" $'queue:\n  holdflagpath: /cfg\n'
+  [ "$(flag_path_for_unit arbitron)" = /env/file ]
+  unit "ARBITRON_QUEUE_HOLDFLAGPATH=/env/unit" "ARBITRON_QUEUE_HOLDFLAGPATH=/env/file" $'queue:\n  holdflagpath: /cfg\n'
+  [ "$(flag_path_for_unit arbitron)" = /env/file ]
+}
+
+@test "no flag path anywhere prints nothing" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "a holdflagpath outside the queue section is not the flag" {
+  lib
+  unit "" "" $'other:\n  holdflagpath: /wrong\nqueue:\n  maxconcurrent: 2\n'
+  [ -z "$(flag_path_for_unit arbitron)" ]
+  unit "" "" $'queue:\n  maxconcurrent: 2\nother:\n  holdflagpath: /wrong\n'
+  [ -z "$(flag_path_for_unit arbitron)" ]
+}
+
+@test "two holdflagpath lines are refused as ambiguous" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /a\n  holdflagpath: /b\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ambiguous"* ]]
+}
+
+@test "a ~ flag path is refused" {
+  lib
+  run check_flag_path "~/.arbitron/maintenance" "$HOME/.arbitron/maintenance"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"literal ~"* ]]
+  run check_flag_path "/srv/~/maintenance" "/srv/~/maintenance"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"literal ~"* ]]
+}
+
+@test "a relative or wrong flag path is refused, the expected one passes" {
+  lib
+  run check_flag_path ".arbitron/maintenance" ".arbitron/maintenance"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not absolute"* ]]
+  run check_flag_path "/tmp/maintenance" "$HOME/.arbitron/maintenance"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"/tmp/maintenance"* ]]
+  run check_flag_path "" "$HOME/.arbitron/maintenance"
+  [ "$status" -ne 0 ]
+  run check_flag_path "$HOME/.arbitron/maintenance" "$HOME/.arbitron/maintenance"
+  [ "$status" -eq 0 ]
+}
+
+@test "the flag is created exclusively, recorded first, and carries the promotion id" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 "promote s1"
+  jq -e '.promotion_id == "p1" and .build == "s1" and .reason == "promote s1" and (.started_at | length > 0) and (has("token_id") | not)' "$F"
+  [ "$(journal_get .flag.path)" = "$F" ]
+  [ "$(journal_get .flag.digest)" = "$(sha256sum < "$F" | cut -d' ' -f1)" ]
+  [ "$(journal_get .flag.created)" = true ]
+}
+
+@test "an existing flag is never replaced" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  printf 'operator hold\n' > "$F"
+  run flag_create "$F" p1 s1 x
+  [ "$status" -ne 0 ]
+  [ "$(cat "$F")" = "operator hold" ]
+  [ "$(journal_get .flag.created)" != true ]
+}
+
+@test "our own flag is removed; a flag carrying another promotion id is never removed" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  flag_remove_own "$F" p1
+  [ ! -e "$F" ]
+  flag_create "$F" p1 s1 x
+  jq -c '.promotion_id = "p2"' "$F" > "$F.n"; mv "$F.n" "$F"
+  before="$(cat "$F")"
+  run flag_remove_own "$F" p1
+  [ "$status" -ne 0 ]
+  [ "$(cat "$F")" = "$before" ]
+}
+
+@test "a flag whose bytes changed is never removed, even with our id" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  jq -c '.reason = "edited"' "$F" > "$F.n"; mv "$F.n" "$F"
+  before="$(cat "$F")"
+  run flag_remove_own "$F" p1
+  [ "$status" -ne 0 ]
+  [ "$(cat "$F")" = "$before" ]
+}
+
+@test "removing an absent flag is refused" {
+  lib
+  run flag_remove_own "$BATS_TEST_TMPDIR/none" p1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no hold flag"* ]]
+}
+
+@test "removal under another promotion id is refused, even with the flag's bytes unchanged" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  run flag_remove_own "$F" p2
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not this promotion"* ]]
+  [ -e "$F" ]
+}

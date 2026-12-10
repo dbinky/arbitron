@@ -19,6 +19,7 @@
 # Design: docs/designs/2026-12-09-promote-prod.md.
 
 PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
+SYSTEMCTL="${PROMOTE_SYSTEMCTL:-systemctl}"
 TRANSIENT_UNIT=arbitron-promote.service
 
 die() { echo "promote-prod: $*" >&2; exit 1; }
@@ -140,6 +141,99 @@ bind_canaries() {
       '.pass == true and .sha == $sha and .build == $b and .activation == $act and .started_by == "timer"' "$f" >/dev/null 2>&1 && pass=1
   done
   [ -n "$pass" ] || die "build $sha has no passing timer canary of its current activation after its post-deploy canary"
+}
+
+# --- the flag --------------------------------------------------------------------
+
+# env_value <name> <assignments>: the value <name> last gets in <assignments>
+# (KEY=VALUE per line; an optional `export`, quotes stripped). Prints nothing,
+# and fails, when it is never set.
+env_value() {
+  awk -v k="$1" '
+    { sub(/^[ \t]*export[ \t]+/, "") }
+    index($0, k "=") == 1 { v = substr($0, length(k) + 2); gsub(/^["\x27]|["\x27][ \t]*$/, "", v); found = 1 }
+    END { if (found) print v; exit !found }' <<< "$2"
+}
+
+# yaml_queue_flag <config>: queue.holdflagpath from <config> (a top-level
+# block `queue:` section, entries indented two spaces). Prints nothing when
+# unset; dies when set more than once.
+yaml_queue_flag() {
+  local v
+  v="$(awk '
+    /^queue:[ \t]*(#.*)?$/ { q = 1; next }
+    /^[^ \t#]/ { q = 0 }
+    q && /^  holdflagpath:/ { s = $0; sub(/^  holdflagpath:[ \t]*/, "", s); sub(/[ \t]+#.*$/, "", s);
+      gsub(/^["\x27]|["\x27][ \t]*$/, "", s); print s }' "$1")"
+  [ "$(printf '%s' "$v" | grep -c '^')" -le 1 ] || die "$1 sets queue.holdflagpath more than once (ambiguous)"
+  printf '%s' "$v"
+}
+
+# flag_path_for_unit <unit>: the hold flag path the unit resolves, as systemd
+# builds its environment (Environment=, then each EnvironmentFile= overriding
+# it), else queue.holdflagpath from the config its ExecStart names. Prints
+# nothing when none is set.
+flag_path_for_unit() {
+  local show env files f cfg v="" all=""
+  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p ExecStart -p User)" || die "cannot read unit $1"
+  env="$(sed -n 's/^Environment=//p' <<< "$show" | tr ' ' '\n')"
+  all="$env"
+  files="$(sed -n 's/^EnvironmentFiles=\(.*\) (ignore_errors=.*)$/\1/p' <<< "$show")"
+  for f in $files; do
+    f="${f#-}"
+    [ -r "$f" ] || die "cannot read the unit's environment file $f"
+    all="$all"$'\n'"$(cat "$f")"
+  done
+  if v="$(env_value ARBITRON_QUEUE_HOLDFLAGPATH "$all")"; then printf '%s\n' "$v"; return 0; fi
+  cfg="$(sed -n 's/^ExecStart=.* argv\[\]=[^;]* --config \([^ ;]*\).*/\1/p' <<< "$show")"
+  [ -n "$cfg" ] || die "unit $1's ExecStart names no --config"
+  [ -r "$cfg" ] || die "cannot read the unit's config $cfg"
+  v="$(yaml_queue_flag "$cfg")" || exit 1
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
+
+# check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and
+# is exactly <expected> (the path the dispatcher and orchestrators watch).
+check_flag_path() {
+  case "$1" in
+    *"~"*) die "the hold flag path '$1' has a literal ~; it must be absolute" ;;
+    /*) ;;
+    *) die "the hold flag path '$1' is not absolute" ;;
+  esac
+  [ "$1" = "$2" ] || die "the hold flag path $1 is not $2, the path the orchestrators watch"
+}
+
+# flag_create <path> <promotion-id> <build> <reason>: record the flag, then
+# create it exclusively (never replacing one), then record that it exists.
+flag_create() {
+  local path="$1" body tmp dg
+  body="$(jq -cn --arg by "${USER:-$(id -un)}" --arg reason "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg build "$3" --arg id "$2" '{by: $by, reason: $reason, started_at: $at, build: $build, promotion_id: $id}')"
+  dg="$(printf '%s\n' "$body" | sha256sum | cut -d' ' -f1)"
+  journal_set "$(journal_get '.phase // "hold"')" "$(jq -cn --arg p "$path" --arg id "$2" --arg d "$dg" \
+    '{flag: {path: $p, promotion_id: $id, digest: $d, created: false}}')"
+  tmp="$(mktemp "$(dirname "$path")/.flag.XXXXXX")"
+  printf '%s\n' "$body" > "$tmp"
+  sync "$tmp"
+  if ! ln "$tmp" "$path" 2>/dev/null; then
+    rm -f "$tmp"
+    die "a hold flag already exists at $path; never replacing it"
+  fi
+  rm -f "$tmp"
+  sync "$(dirname "$path")"
+  journal_set "$(journal_get .phase)" '{"flag": {"created": true}}'
+}
+
+# flag_remove_own <path> <promotion-id>: remove the flag only when it carries
+# <promotion-id> and its bytes are exactly the ones this promotion wrote.
+flag_remove_own() {
+  local path="$1" dg
+  [ -f "$path" ] || die "no hold flag at $path to remove"
+  [ "$(jq -r .promotion_id "$path" 2>/dev/null)" = "$2" ] || die "the hold flag at $path is not this promotion's ($2); leaving it"
+  dg="$(sha256sum < "$path" | cut -d' ' -f1)"
+  [ "$dg" = "$(journal_get .flag.digest)" ] || die "the hold flag at $path changed since this promotion wrote it; leaving it"
+  rm -f "$path"
+  sync "$(dirname "$path")"
 }
 
 # take_lock: one run, dry-run or recover at a time, never waiting.
