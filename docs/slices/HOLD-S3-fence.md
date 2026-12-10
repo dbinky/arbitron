@@ -650,15 +650,15 @@ write limit.
 
 ## Task 7: A held start writes no workflow or library file
 
-- [ ] Add `TestMaintenanceHold_HeldStartWritesNothing` in `cmd/arbitron/maintenance_hold_boot_test.go`: a local-mode config with `queue.holdflagpath`, `samples.seed: true` and a temporary `samples.sourcedir` holding one sample workflow (a manifest and one script file) and one `_lib` file. See it fail.
-- [ ] Case, held: the flag exists (naming no token); `initDomain` then `Start` succeed; the sample workflow folder is absent from the shared scope, the `_lib` file is absent from the shared library, the seed ledger file names neither, and a `Load` of the sample answers not-found.
-- [ ] Case, the standalone MCP path: with that stack closed and the flag still present, `startMCPStack(ctx, configPath, ModelDependencies{})` on the same config succeeds and the same four assertions hold.
-- [ ] Case, the fixture seeds: remove the flag, close, start again: the `_lib` file and the sample's supporting file now exist with the source's bytes, the sample's manifest has the source's authored fields (name, nodes, edges) and a non-nil stamped id, and the ledger names both (so the held cases failed to seed because of the hold, not the fixture).
-- [ ] Case, flat store: a workspace with one flat workflow folder and no migration marker; a held start leaves the folder in place and writes no marker; a start without the flag moves it into the default user's private scope.
-- [ ] Case, the rest of startup still runs: a private workflow written to disk before the start, with no id in its `workflow.json`, loads through `ds.workflowSvc.Load` after a held start (the registry backfill is not skipped; that it leaves the manifest bytes alone is Task 8's, where the fence is wired).
-- [ ] Case, unset: with no `queue.holdflagpath`, a file at the path the other cases used does not stop seeding.
-- [ ] In `initDomain`, build the `FlagFileHold` before the flat-store migration and reuse that one instance where line 1135 builds it today; skip `migrateFlatStore` and `seedSampleWorkflows` (inside `seedWorkflows`, so both passes) when `Held` answers true, each with one info log line. Make it pass.
-- [ ] Run `go test ./cmd/arbitron/ -run 'MaintenanceHold|Seed|FlatStore|Migrate'` and `gofmt -l cmd/arbitron`; the existing seeding and migration tests and the HOLD-S1 and HOLD-S2 root tests pass unchanged.
+- [x] Add `TestMaintenanceHold_HeldStartWritesNothing` in `cmd/arbitron/maintenance_hold_boot_test.go`: a local-mode config with `queue.holdflagpath`, `samples.seed: true` and a temporary `samples.sourcedir` holding one sample workflow (a manifest and one script file) and one `_lib` file. See it fail.
+- [x] Case, held: the flag exists (naming no token); `initDomain` then `Start` succeed; the sample workflow folder is absent from the shared scope, the `_lib` file is absent from the shared library, the seed ledger file names neither, and a `Load` of the sample answers not-found.
+- [x] Case, the standalone MCP path: with that stack closed and the flag still present, `startMCPStack(ctx, configPath, ModelDependencies{})` on the same config succeeds and the same four assertions hold.
+- [x] Case, the fixture seeds: remove the flag, close, start again: the `_lib` file and the sample's supporting file now exist with the source's bytes, the sample's manifest has the source's authored fields (name, nodes, edges) and a non-nil stamped id, and the ledger names both (so the held cases failed to seed because of the hold, not the fixture).
+- [x] Case, flat store: a workspace with one flat workflow folder and no migration marker; a held start leaves the folder in place and writes no marker; a start without the flag moves it into the default user's private scope.
+- [x] Case, the rest of startup still runs: a private workflow written to disk before the start, with no id in its `workflow.json`, loads through `ds.workflowSvc.Load` after a held start (the registry backfill is not skipped; that it leaves the manifest bytes alone is Task 8's, where the fence is wired).
+- [x] Case, unset: with no `queue.holdflagpath`, a file at the path the other cases used does not stop seeding.
+- [x] In `initDomain`, build the `FlagFileHold` before the flat-store migration and reuse that one instance where line 1135 builds it today; skip `migrateFlatStore` and `seedSampleWorkflows` (inside `seedWorkflows`, so both passes) when `Held` answers true, each with one info log line. Make it pass.
+- [x] Run `go test ./cmd/arbitron/ -run 'MaintenanceHold|Seed|FlatStore|Migrate'` and `gofmt -l cmd/arbitron`; the existing seeding and migration tests and the HOLD-S1 and HOLD-S2 root tests pass unchanged.
 
 ## Task 8: Wiring, through the real stack
 

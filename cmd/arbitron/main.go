@@ -769,17 +769,34 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	workflowRepo := filesystem.NewWorkflowRepo(cfg.Workspace.Path)
 	fileReader := filesystem.NewFileReader(cfg.Workspace.Path)
 
+	// The maintenance flag-file hold is built BEFORE the flat-store migration
+	// and sample seeding: those are the two startup steps that can create a
+	// workflow or library path without a caller, and while the hold is on each
+	// reads Held live just before it would run and is skipped. One instance is
+	// shared by those skips and by the queue manager and hold consumers below,
+	// so the fence and the queue can never disagree about when the hold is on.
+	var flagHold *filesystem.FlagFileHold
+	if cfg.Queue.HoldFlagPath != "" {
+		flagHold = filesystem.NewFlagFileHold(cfg.Queue.HoldFlagPath)
+	}
 	// One-time, marker-guarded migration of any pre-existing flat workflow store
 	// into the default user's private workspace (users/<defaultUser>/). Runs
 	// after the DB migrations seed the default user and before serving begins.
+	// A held start skips it (a stat error counts as held): both this step and
+	// the seeding below are idempotent and run at the next start without the
+	// flag, so a held start writes no workflow file of its own.
 	flatMigrateUser, err := userRepo.GetDefaultUser(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolving default user for flat-store migration: %w", err)
 	}
-	if err := migrateFlatStore(cfg.Workspace.Path, flatMigrateUser); err != nil {
-		return nil, fmt.Errorf("flat-store migration: %w", err)
+	if flagHold != nil && flagHold.Held(ctx) {
+		logger.Info("maintenance hold: skipping flat-store migration while the flag file exists")
+	} else {
+		if err := migrateFlatStore(cfg.Workspace.Path, flatMigrateUser); err != nil {
+			return nil, fmt.Errorf("flat-store migration: %w", err)
+		}
+		logger.Info("flat-store migration complete", "defaultUser", flatMigrateUser)
 	}
-	logger.Info("flat-store migration complete", "defaultUser", flatMigrateUser)
 	// PublishedWorkflowRepo is the authority for the shared workspace's
 	// unique-name / publisher-only-overwrite rules and the PublisherLookup the
 	// Service uses to tag shared list entries with their publisher.
@@ -976,6 +993,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		// Combined with the seeder's re-entrancy, a crash-interrupted seed self-heals
 		// on the next boot instead of permanently failing with ErrAlreadyExists.
 		switch {
+		case cfg.Samples.Seed && cfg.Samples.SourceDir != "" && flagHold != nil && flagHold.Held(ctx):
+			// A held start writes no workflow or library file of its own, so the
+			// sample pass is skipped (read live here: this closure runs once from
+			// initDomain and again from Start, and the hold is answered for each
+			// pass as it starts). Both passes are idempotent and ledger-guarded,
+			// so the samples appear at the first start without the flag.
+			logger.Info("maintenance hold: skipping sample workflow seeding while the flag file exists")
 		case cfg.Samples.Seed && cfg.Samples.SourceDir != "":
 			if err := seedSampleWorkflows(ctx, cfg.Samples.SourceDir, cfg.Workspace.Path, workflowRepo, publishedRepo, ls.stamper, ls.mutations, identityRepo, libStore, fileReader, flatMigrateUser, logger, profileChecker); err != nil {
 				logger.Error("sample workflow seeding failed; continuing boot without samples", "err", err)
@@ -1169,8 +1193,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	queueMgr := queue.NewManager(queueRepo, instanceRepo, cfg, eng)
 	queueMgr.SetQueueCapsStore(caps)
 	var queueHold queue.Hold
-	if cfg.Queue.HoldFlagPath != "" {
-		flagHold := filesystem.NewFlagFileHold(cfg.Queue.HoldFlagPath)
+	if flagHold != nil {
+		// The one instance built before the flat-store migration: the queue's
+		// admission gate and the skipped startup steps read the same live hold.
 		queueMgr.SetHold(flagHold)
 		queueHold = flagHold
 	}
