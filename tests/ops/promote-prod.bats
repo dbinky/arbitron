@@ -402,12 +402,14 @@ unit() {
   U="$BATS_TEST_TMPDIR/unit"; mkdir -p "$U"
   printf '%s\n' "${2:-}" > "$U/arbitron.env"
   printf '%s\n' "${3:-}" > "$U/config.yaml"
+  printf 'Environment=HOME=%s %s\n' "$BATS_TEST_TMPDIR" "${1:-}" > "$U/env.line"
   cat > "$STUB/systemctl" <<SH
 #!/bin/sh
 [ "\$1" = show ] || exit 1
-echo "Environment=HOME=$BATS_TEST_TMPDIR ${1:-}"
+cat "$U/env.line"
 echo "EnvironmentFiles=$U/arbitron.env (ignore_errors=no)"
-echo "ExecStart={ path=/opt/arbitron ; argv[]=/opt/arbitron serve --config $U/config.yaml ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+echo "ExecStart={ path=/opt/arbitron ; argv[]=/opt/arbitron serve \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+echo "UnsetEnvironment=\${UNIT_UNSET:-}"
 echo "User=nobody"
 SH
   chmod +x "$STUB/systemctl"; hash -r
@@ -437,12 +439,24 @@ SH
   [ -z "$output" ]
 }
 
-@test "a holdflagpath outside the queue section is not the flag" {
+@test "a holdflagpath anywhere but the one queue line is unresolved, never taken as absent" {
   lib
-  unit "" "" $'other:\n  holdflagpath: /wrong\nqueue:\n  maxconcurrent: 2\n'
-  [ -z "$(flag_path_for_unit arbitron)" ]
-  unit "" "" $'queue:\n  maxconcurrent: 2\nother:\n  holdflagpath: /wrong\n'
-  [ -z "$(flag_path_for_unit arbitron)" ]
+  for cfg in $'other:\n  holdflagpath: /wrong\nqueue:\n  maxconcurrent: 2\n' \
+             $'queue:\n  maxconcurrent: 2\nother:\n  holdflagpath: /wrong\n' \
+             $'queue:\n  holdFlagPath: /camel\n' \
+             $'queue.holdflagpath: /dotted\n' \
+             $'queue: {holdflagpath: /flow}\n' \
+             $'queue:\n  sub:\n    holdflagpath: /nested\n' \
+             $'queue:\n  maxconcurrent: 2\nQueue:\n  holdflagpath: /x\n'; do
+    unit "" "" "$cfg"
+    run flag_path_for_unit arbitron
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot establish"* ]]
+  done
+  unit "" "" $'queue:\n  maxconcurrent: 2\n# holdflagpath: /commented\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "two holdflagpath lines are refused as ambiguous" {
@@ -450,7 +464,7 @@ SH
   unit "" "" $'queue:\n  holdflagpath: /a\n  holdflagpath: /b\n'
   run flag_path_for_unit arbitron
   [ "$status" -ne 0 ]
-  [[ "$output" == *"ambiguous"* ]]
+  [[ "$output" == *"more than once"* ]]
 }
 
 @test "a ~ flag path is refused" {
@@ -503,6 +517,7 @@ SH
   flag_create "$F" p1 s1 x
   flag_remove_own "$F" p1
   [ ! -e "$F" ]
+  rm "$PROMOTE_DIR/state.json"
   flag_create "$F" p1 s1 x
   jq -c '.promotion_id = "p2"' "$F" > "$F.n"; mv "$F.n" "$F"
   before="$(cat "$F")"
@@ -524,7 +539,10 @@ SH
 
 @test "removing an absent flag is refused" {
   lib
-  run flag_remove_own "$BATS_TEST_TMPDIR/none" p1
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  rm "$F"
+  run flag_remove_own "$F" p1
   [ "$status" -ne 0 ]
   [[ "$output" == *"no hold flag"* ]]
 }
@@ -537,4 +555,285 @@ SH
   [ "$status" -ne 0 ]
   [[ "$output" == *"not this promotion"* ]]
   [ -e "$F" ]
+}
+
+# --- round 1 review: the journal fails closed ------------------------------------
+
+@test "an empty or broken state.json is never treated as empty, and nothing is written over it" {
+  lib
+  : > "$PROMOTE_DIR/state.json"
+  run journal_set hold '{}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PROMOTE_DIR/state.json" ]
+  printf '{"a":1}{"b":2}\n' > "$PROMOTE_DIR/state.json"
+  run intent pause i1
+  [ "$status" -ne 0 ]
+  [ "$(cat "$PROMOTE_DIR/state.json")" = '{"a":1}{"b":2}' ]
+  run answer pause i1 200 x
+  [ "$status" -ne 0 ]
+  run journal_get .phase
+  [ "$status" -ne 0 ]
+}
+
+@test "a failing sync or rename fails the write" {
+  lib
+  journal_set hold '{"n":1}'
+  printf '#!/bin/sh\nexit 1\n' > "$STUB/sync"; chmod +x "$STUB/sync"; hash -r
+  run journal_set pause '{"n":2}'
+  [ "$status" -ne 0 ]
+  rm "$STUB/sync"
+  printf '#!/bin/sh\nexit 1\n' > "$STUB/mv"; chmod +x "$STUB/mv"; hash -r
+  run intent pause i1
+  [ "$status" -ne 0 ]
+  rm "$STUB/mv"; hash -r
+  jq -e '.n == 1' "$PROMOTE_DIR/state.json"
+}
+
+@test "journal_write refuses anything but one JSON object" {
+  lib
+  journal_set hold '{"n":1}'
+  for bad in '' 'null' '[1]' '{"a":1}{"b":2}' 'x'; do
+    run journal_write "$bad"
+    [ "$status" -ne 0 ]
+  done
+  jq -e '.n == 1' "$PROMOTE_DIR/state.json"
+}
+
+# --- round 1 review: the entry point -------------------------------------------
+
+@test "PROMOTE_SOURCE_ONLY does not skip the refusal when the script is executed" {
+  PROMOTE_SOURCE_ONLY=1 run "$SCRIPT" run --target prod
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"refusing to act on prod"* ]]
+}
+
+@test "a prod target anywhere refuses, even after another target" {
+  run "$SCRIPT" run --target "disposable:$D" --target prod --foreground
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"refusing to act on prod"* ]]
+}
+
+@test "a repeated option is refused" {
+  run "$SCRIPT" run --target "disposable:$D" --approve a --approve b --foreground
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"more than once"* ]]
+  no_journal
+}
+
+@test "--change-set is refused whatever its value, even empty" {
+  run "$SCRIPT" run --target "disposable:$D" --foreground --change-set ""
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"change set"* ]]
+  run "$SCRIPT" run --target "disposable:$D" --foreground --change-set
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"change set"* ]]
+  no_journal
+}
+
+# transient <cgroup-unit> <Transient> <InvocationID>: our cgroup, and a stub
+# systemctl reporting the unit.
+transient() {
+  STUB="$BATS_TEST_TMPDIR/stub"; mkdir -p "$STUB"
+  printf '0::/system.slice/%s\n' "$1" > "$BATS_TEST_TMPDIR/cgroup"
+  printf '#!/bin/sh\necho Transient=%s\necho InvocationID=%s\n' "$2" "$3" > "$STUB/systemctl"; chmod +x "$STUB/systemctl"
+  export PROMOTE_CGROUP="$BATS_TEST_TMPDIR/cgroup" PROMOTE_SYSTEMCTL="$STUB/systemctl"
+  export INVOCATION_ID=0123456789abcdef0123456789abcdef
+}
+
+@test "inside the transient unit, no --foreground is needed" {
+  transient arbitron-promote.service yes "$(printf '0123456789abcdef%.0s' 1 2)"
+  run "$SCRIPT" run --target "disposable:$D"
+  [[ "$output" != *"systemd-run"* ]]
+  [[ "$output" == *"not implemented"* ]]
+}
+
+@test "a persistent unit of the same name is not the transient unit" {
+  transient arbitron-promote.service no "$(printf '0123456789abcdef%.0s' 1 2)"
+  run "$SCRIPT" run --target "disposable:$D"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"systemd-run"* ]]
+}
+
+@test "another invocation of the unit, or another unit's cgroup, is not ours" {
+  transient arbitron-promote.service yes ffffffffffffffffffffffffffffffff
+  run "$SCRIPT" run --target "disposable:$D"
+  [[ "$output" == *"systemd-run"* ]]
+  transient other.service yes "$(printf '0123456789abcdef%.0s' 1 2)"
+  run "$SCRIPT" run --target "disposable:$D"
+  [[ "$output" == *"systemd-run"* ]]
+}
+
+@test "a redeploy while the canaries are read fails the binding" {
+  lib; canaried
+  # jq is called once per report; the stub redeploys (new activation) on the
+  # third call, after the activation was read and before the scan ends.
+  real_jq="$(command -v jq)"
+  cat > "$STUB/jq" <<SH
+#!/bin/bash
+n=\$(cat "$BATS_TEST_TMPDIR/jqn" 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > "$BATS_TEST_TMPDIR/jqn"
+if [ \$n = 3 ]; then "$real_jq" -c '.activation = "$A2"' "$B/active.json" > "$B/a.tmp" && mv "$B/a.tmp" "$B/active.json"; fi
+exec "$real_jq" "\$@"
+SH
+  chmod +x "$STUB/jq"; hash -r
+  run bind_canaries "$B" s1
+  rm "$STUB/jq"; hash -r
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed"* ]]
+}
+
+@test "a directory or a link to one at the flag path is never taken for the flag" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  mkdir "$F"
+  run flag_create "$F" p1 s1 x
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$F")" ]
+  rmdir "$F"; mkdir "$BATS_TEST_TMPDIR/d"; ln -s "$BATS_TEST_TMPDIR/d" "$F"
+  run flag_create "$F" p1 s1 x
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$BATS_TEST_TMPDIR/d")" ]
+  [ "$(journal_get '.flag // "none"')" = none ]
+}
+
+@test "a retried flag_create never overwrites the recorded digest" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  dg="$(journal_get .flag.digest)"
+  sleep 1
+  run flag_create "$F" p1 s1 x
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .flag.digest)" = "$dg" ]
+  flag_remove_own "$F" p1
+  [ ! -e "$F" ]
+}
+
+@test "a copy of our flag at another path is never removed" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  cp "$F" "$BATS_TEST_TMPDIR/copy"
+  run flag_remove_own "$BATS_TEST_TMPDIR/copy" p1
+  [ "$status" -ne 0 ]
+  [ -e "$BATS_TEST_TMPDIR/copy" ]
+}
+
+@test "a flag replaced while it is checked is left in place" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  # sha256sum runs after the bytes were read: an operator replaces the flag
+  # with an identical copy (a new file) at that moment.
+  real="$(command -v sha256sum)"
+  printf '#!/bin/sh\ncp "%s" "%s.op" && mv -f "%s.op" "%s"\nexec "%s" "$@"\n' "$F" "$F" "$F" "$F" "$real" > "$STUB/sha256sum"
+  chmod +x "$STUB/sha256sum"; hash -r
+  run flag_remove_own "$F" p1
+  rm "$STUB/sha256sum"; hash -r
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"replaced"* ]]
+  [ -e "$F" ]
+}
+
+# --- round 1 review: the flag path, as the server resolves it ---------------
+
+@test "a quoted flag path keeps a # inside its quotes" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: "/srv/maintenance #1" # note\n'
+  [ "$(flag_path_for_unit arbitron)" = "/srv/maintenance #1" ]
+  unit "" "" $'queue:\n  holdflagpath: /srv/flag # note\n'
+  [ "$(flag_path_for_unit arbitron)" = /srv/flag ]
+}
+
+@test "a quoted value with an escape is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: "/srv/a\\"b"\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot establish"* ]]
+}
+
+@test "an environment file assignment with leading whitespace or export counts" {
+  lib
+  unit "" "   ARBITRON_QUEUE_HOLDFLAGPATH=/env/ws" $'queue:\n  holdflagpath: /cfg\n'
+  [ "$(flag_path_for_unit arbitron)" = /env/ws ]
+  unit "" "export ARBITRON_QUEUE_HOLDFLAGPATH=/env/ex" $'queue:\n  holdflagpath: /cfg\n'
+  [ "$(flag_path_for_unit arbitron)" = /env/ex ]
+}
+
+@test "the flag variable matches in any case after ARBITRON_, as the loader lowercases it" {
+  lib
+  unit "" "ARBITRON_Queue_HoldFlagPath=/env/mixed" $'queue:\n  holdflagpath: /cfg\n'
+  [ "$(flag_path_for_unit arbitron)" = /env/mixed ]
+}
+
+@test "a flag variable set empty overrides the config: no flag" {
+  lib
+  unit "" "ARBITRON_QUEUE_HOLDFLAGPATH=" $'queue:\n  holdflagpath: /cfg\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "a quoted Environment= value, a continued line or an unset relevant variable is unresolved" {
+  lib
+  unit '"ARBITRON_QUEUE_HOLDFLAGPATH=/a b"' "" $'queue:\n  maxconcurrent: 2\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
+  unit "" $'ARBITRON_QUEUE_HOLDFLAGPATH="/q"' $'queue:\n  maxconcurrent: 2\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
+  unit "" $'X=1 \\\nARBITRON_QUEUE_HOLDFLAGPATH=/c' $'queue:\n  maxconcurrent: 2\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
+  UNIT_UNSET=ARBITRON_QUEUE_HOLDFLAGPATH unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_UNSET=ARBITRON_QUEUE_HOLDFLAGPATH run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot establish"* ]]
+}
+
+@test "without --config the server reads ARBITRON_CONFIG, else the home default" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  printf 'queue:\n  holdflagpath: /via/env\n' > "$U/other.yaml"
+  printf 'ARBITRON_CONFIG=%s\n' "$U/other.yaml" > "$U/arbitron.env"
+  UNIT_ARGS="" run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]; [ "$output" = /via/env ]
+  : > "$U/arbitron.env"
+  mkdir -p "$BATS_TEST_TMPDIR/.arbitron"
+  printf 'queue:\n  holdflagpath: /via/home\n' > "$BATS_TEST_TMPDIR/.arbitron/config.yaml"
+  UNIT_ARGS="" run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]; [ "$output" = /via/home ]
+}
+
+@test "--config=<path> is read like --config <path>" {
+  lib
+  unit "" "" ""
+  printf 'queue:\n  holdflagpath: /eq\n' > "$U/eq.yaml"
+  UNIT_ARGS="--config=$U/eq.yaml" run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]; [ "$output" = /eq ]
+}
+
+@test "a retry after the flag vanished still refuses, keeping the recorded digest" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  dg="$(journal_get .flag.digest)"
+  rm "$F"
+  sleep 1
+  run flag_create "$F" p1 s1 x
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already records"* ]]
+  [ "$(journal_get .flag.digest)" = "$dg" ]
+  [ ! -e "$F" ]
+}
+
+@test "a directory appearing at the flag path after the check is never linked into" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  real="$(command -v mktemp)"
+  printf '#!/bin/sh\nmkdir -p "%s"\nexec "%s" "$@"\n' "$F" "$real" > "$STUB/mktemp"; chmod +x "$STUB/mktemp"; hash -r
+  run flag_create "$F" p1 s1 x
+  rm "$STUB/mktemp"; hash -r
+  [ "$status" -ne 0 ]
+  [ -d "$F" ] && [ -z "$(ls -A "$F")" ]
+  [ "$(journal_get .flag.created)" = false ]
 }
