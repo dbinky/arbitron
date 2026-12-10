@@ -261,7 +261,7 @@ func TestResolveDatabasePath(t *testing.T) {
 	if err := os.Symlink(filepath.Join(tmp, "real", "v1"), filepath.Join(tmp, "link")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	viaLink := filepath.Join(tmp, "link", "..", "app.db")
+	viaLink := tmp + "/link/../app.db"
 	got, err = ResolveDatabasePath(viaLink)
 	if err != nil {
 		t.Fatalf("ResolveDatabasePath(%q): %v", viaLink, err)
@@ -343,10 +343,11 @@ func TestResolveDatabasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OwnerLockPath(dangling.db): %v", err)
 	}
-	if want := filepath.Join(tmp, "new.db.owner.lock"); danglingLockPath != want {
-		t.Fatalf("OwnerLockPath(dangling.db) = %q, want %q", danglingLockPath, want)
+	wantDanglingLock := filepath.Join(tmp, "new.db.owner.lock")
+	if danglingLockPath != wantDanglingLock {
+		t.Fatalf("OwnerLockPath(dangling.db) = %q, want %q", danglingLockPath, wantDanglingLock)
 	}
-	if _, err := os.Stat(want); err != nil {
+	if _, err := os.Stat(wantDanglingLock); err != nil {
 		t.Fatalf("lock file for dangling link target: %v", err)
 	}
 	if err := lockDangling.Release(); err != nil {
@@ -367,9 +368,9 @@ func TestResolveDatabasePath(t *testing.T) {
 	// Refusals: an error that is not ErrDatabaseInUse, and no lock file
 	// created.
 	refusals := []struct {
-		name    string
-		dbPath  string
-		noLock  string
+		name   string
+		dbPath string
+		noLock string
 	}{
 		{"file: prefix", "file:" + filepath.Join(tmp, "f.db"), filepath.Join(tmp, "f.db") + ".owner.lock"},
 		{"? in path", filepath.Join(tmp, "q.db") + "?mode=ro", filepath.Join(tmp, "q.db") + ".owner.lock"},
@@ -454,7 +455,9 @@ func TestOwnerLockHelperProcess(t *testing.T) {
 			t.Fatalf("helper stdin: %v", err)
 		}
 	case "orphan":
-		lock, err := AcquireOwner(dbPath)
+		// Acquire and never Release: this process exits holding the
+		// lock, which must end with it and not pass to the child below.
+		_, err := AcquireOwner(dbPath)
 		if err != nil {
 			t.Fatalf("helper acquire: %v", err)
 		}

@@ -95,8 +95,8 @@ Existing tests:
 - [x] Add `TestAcquireOwner_CrossProcess`: re-exec the test binary (`-test.run=TestOwnerLockHelperProcess`, env vars for the path, a ready file and a mode). Mode hold: the helper acquires, writes the ready file and blocks until stdin closes; the parent is refused with the helper's pid; after the helper exits the parent acquires.
 - [x] In the same test, mode orphan: the helper acquires, starts `sleep 30` as its own child, writes the child's pid to the ready file and exits without `Release`; while that child is alive the parent acquires; a cleanup kills the child.
 - [x] In the same test, mode raw: the helper takes `syscall.Flock(LOCK_EX|LOCK_NB)` itself on the literal lock path (as `flock(1)` would) and blocks until stdin closes; the parent is refused with `ErrDatabaseInUse`; after the helper exits the parent acquires. See it fail.
-- [ ] Implement `ResolveDatabasePath`, `OwnerLockPath`, `AcquireOwner`, `OwnerLock.Release` and `ErrDatabaseInUse` in `adapter/sqlite/owner_lock.go` as the contract says; make every test in `adapter/sqlite` pass.
-- [ ] Run `go test -race ./adapter/sqlite/` and `gofmt -l adapter/sqlite`.
+- [x] Implement `ResolveDatabasePath`, `OwnerLockPath`, `AcquireOwner`, `OwnerLock.Release` and `ErrDatabaseInUse` in `adapter/sqlite/owner_lock.go` as the contract says; make every test in `adapter/sqlite` pass.
+- [x] Run `go test -race ./adapter/sqlite/` and `gofmt -l adapter/sqlite`.
 
 ## Task 2: Wiring, the test peer and the existing tests
 
