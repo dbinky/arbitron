@@ -451,7 +451,13 @@ func assertReceiptDownstream(t *testing.T, ds *domainStack, id uuid.UUID) {
 	// trace on resume; the latter must not invoke the provider again.
 	assert.Equal(t, map[string]int{"work": 2, "sink": 1}, counts)
 	assert.Equal(t, 1, sessions, "the completed session must not initialize twice")
-	assert.False(t, ds.pinLookup.Cached(id), "completed run releases real cached pins")
+	// The walker makes the terminal state visible (SetCompleted) before it
+	// drops the run's cached pins: the release runs later in the same
+	// completion step, via OnChildTerminal. waitTerminal above can therefore
+	// observe `completed` while the walker still holds the pins, so an
+	// instantaneous check races the walker; wait for the release to land,
+	// then assert it.
+	require.Eventually(t, func() bool { return !ds.pinLookup.Cached(id) }, 10*time.Second, 5*time.Millisecond, "completed run releases real cached pins")
 }
 
 func TestInteractiveTurnsE2E_CompletionReceiptFailureStillRunsDownstream(t *testing.T) {
@@ -631,7 +637,9 @@ func testGroupReceiptOutage(t *testing.T, restart bool) {
 	calls, err := os.ReadFile(counter)
 	require.NoError(t, err)
 	assert.Equal(t, "call\n", string(calls), "exactly one accepted agent execution")
-	assert.False(t, ds.pinLookup.Cached(parentID))
+	// Same ordering as assertReceiptDownstream: the terminal state becomes
+	// visible before the walker's pin release, so wait for the release.
+	require.Eventually(t, func() bool { return !ds.pinLookup.Cached(parentID) }, 10*time.Second, 5*time.Millisecond, "completed parent run releases its cached pins")
 }
 
 func mapKeys(m map[string]any) []string {
