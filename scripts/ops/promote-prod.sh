@@ -761,7 +761,7 @@ hold_report() {
           (.walkers | type) == "array" and (.turns | type) == "array" and (.quiet_seconds | type) == "number" and
           has("last_instance_update") and
           (.last_instance_update == null or (.last_instance_update | type == "string" and
-            test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")))' <<< "${r#* }" >/dev/null 2>&1 ||
+            test("\\A[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")))' <<< "${r#* }" >/dev/null 2>&1 ||
     { echo "a malformed hold report"; return 1; }
   # A well-spelled clock must also be a real date and time (no February 31).
   c="$(jq -r '.last_instance_update // empty' <<< "${r#* }")"
@@ -845,7 +845,7 @@ dev_backup() {
   [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
   [ ! -e "$PROMOTE_DIR/backup.db" ] || die "a backup already exists in $PROMOTE_DIR"
   # An absolute source: the backup runs from another directory.
-  case "$host" in /*) ;; *) host="$PWD/$host" ;; esac
+  case "$host" in /*) ;; *) host="${PWD%/}/$host" ;; esac
   src="$(sqlite_ro "$host")"
   # Run from the rehearsal's directory, so no host path enters SQLite's
   # dot-command parser.
