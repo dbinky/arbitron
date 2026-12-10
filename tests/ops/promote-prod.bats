@@ -1258,7 +1258,7 @@ fake_api() {
   mkdir -p "$2"; : > "$2/requests"; [ -f "$2/routes.json" ] || echo '{}' > "$2/routes.json"
   python3 "$BATS_TEST_DIRNAME/fake-dev-api.py" "$1" "$2" > "$2/out" 2>&1 &
   echo $! > "$BATS_TEST_TMPDIR/api-$1.pid"
-  for _ in $(seq 50); do grep -q ready "$2/out" 2>/dev/null && return 0; sleep 0.1; done
+  for _ in $(seq 50); do grep -q ready "$2/out" 2>/dev/null && return 0; /bin/sleep 0.1; done
   return 1
 }
 
@@ -1413,6 +1413,7 @@ dev_ready() {
   ln -sfn /home/arbitron/.arbitron/data/arbitron.db "$p/fd/9"
   printf 'HOME=/home/arbitron\0PATH=/usr/bin\0' > "$p/environ"
   route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":200,"body":[]}'
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":200,"body":{"name":"ARB-promote-probe","nodes":[{"id":"probe","type":"script"}],"edges":[]}}'
 }
 
 # writes <api-dir>: the number of requests that are not GETs.
@@ -1754,4 +1755,212 @@ sqlite_lies() {
   run dry_run_steps "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"differs from its source"* ]]
   [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+# --- start held, check, release, record (Task 11) ----------------------------------
+
+PROBE=cccc0000-0000-4000-8000-0000000000aa
+WRITE_KEY="PUT /api/v1/workflows/@lib/files/promote-probe.txt"
+TRIGGER_KEY="POST /api/v1/workflows/ARB-promote-probe/trigger"
+
+# finish_ready: held_ready, the steps up to the backup done, a docker start
+# that starts the container, and a held server that answers as HOLD-S3 does.
+finish_ready() {
+  held_ready
+  dry_run_steps "$RID" > /dev/null
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  route "$API" "$WRITE_KEY" '{"code":503,"body":{"error":"internal server error","code":"MAINTENANCE_HOLD"}}'
+  route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
+  # Held until our flag goes, then released.
+  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true}}]"
+  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"id":"'$PROBE'","state":"queued"}},{"code":200,"body":{"id":"'$PROBE'","state":"running"}},{"code":200,"body":{"id":"'$PROBE'","state":"completed"}}]'
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"id":"e1","instanceId":"'$PROBE'","nodeId":"probe","attempt":1,"status":"completed"}]}'
+  : > "$API/requests"
+  REC="$ARB_DEV_ROOT/rehearsals/$RID.json"
+}
+
+@test "a held start refuses the fenced write, keeps the trigger queued, and passes once the probe completes" {
+  lib; finish_ready
+  run dry_run_finish "$RID"
+  [ "$status" -eq 0 ]
+  grep -qx 'start arbitron-dev' "$DOCKER_LOG"
+  jq -e --arg d "$DIGEST" --arg p "$PROBE" --arg a "$A1" \
+    '.pass == true and .digest == $d and .probe == $p and .activation == $a and (.completed_at | type == "string") and .migrations == []' "$REC"
+  [ ! -e "$FLAG" ]
+  # The order: the write and the trigger while held, the release, then the wait.
+  w="$(grep -n "^$WRITE_KEY" "$API/requests" | cut -d: -f1)"; t="$(grep -n "^$TRIGGER_KEY" "$API/requests" | cut -d: -f1)"
+  [ "$w" -lt "$t" ]
+  [ "$(pauses)" = 0 ]
+}
+
+@test "a write refused with another code fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "$WRITE_KEY" '{"code":403,"body":{"code":"FORBIDDEN"}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"MAINTENANCE_HOLD"* ]]
+  [ ! -e "$REC" ] || ! jq -e '.pass == true' "$REC"
+  [ "$(grep -c "^$TRIGGER_KEY" "$API/requests" || true)" = 0 ]
+  [ -e "$FLAG" ]
+}
+
+@test "a 503 with another code is not the hold" {
+  lib; finish_ready
+  route "$API" "$WRITE_KEY" '{"code":503,"body":{"code":"UNAVAILABLE"}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [ -e "$FLAG" ]
+}
+
+@test "a write that succeeds while held fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "$WRITE_KEY" '{"code":200,"body":{"status":"written"}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"while held"* ]]
+  [ -e "$FLAG" ]
+}
+
+@test "a trigger that starts while held fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "$TRIGGER_KEY" "{\"code\":201,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"running\"}}"
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"queued"* ]]
+  [ -e "$FLAG" ]
+}
+
+@test "a probe that leaves queued while still held fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE" '{"code":200,"body":{"state":"running"}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"queued"* ]]; [ -e "$FLAG" ]
+}
+
+@test "a start that is not held fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"held"* ]]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "the pass is written only after the queued instance completes with an execution" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[]}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"execution"* ]]
+  [ -f "$REC" ]; jq -e '.pass == false' "$REC"
+}
+
+@test "a probe cancelled while queued fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"state":"queued"}},{"code":200,"body":{"state":"cancelled"}}]'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"ended cancelled"* ]]
+  jq -e '.pass == false' "$REC"
+}
+
+@test "a probe that never completes fails after the wait" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE" '{"code":200,"body":{"state":"queued"}}'
+  SLEEP_STEP=10 run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not complete"* ]]
+  jq -e '.pass == false' "$REC"
+}
+
+@test "a hold that does not release fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/system/hold" "$HOLD_OK"
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"release"* ]]
+}
+
+@test "a server that starts on another endpoint after the restart is refused" {
+  lib; finish_ready
+  # docker start brings up a server that runs another binary.
+  printf 'x' > "$BATS_TEST_TMPDIR/other"
+  printf 'case "$*" in "start arbitron-dev") : > "%s/running"; rm -rf "%s/101"; echo "102 " > "%s/100/task/100/children" ;; esac\n' \
+    "$BATS_TEST_TMPDIR" "$ARB_PROC" "$ARB_PROC" > "$STUB/docker.hook"
+  proc_server 102 "$BATS_TEST_TMPDIR/other" "$DEV_PORT" 77777
+  SLEEP_STEP=10 run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [ "$(requests "$API")" = 0 ]; [ -e "$FLAG" ]
+}
+
+@test "the summary names no host, IP or home path" {
+  lib; finish_ready
+  run dry_run_finish "$RID"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "${lines[-1]}" > "$BATS_TEST_TMPDIR/summary.md"
+  [[ "${lines[-1]}" == *"$RID"* ]]
+  [[ "${lines[-1]}" != *"$BATS_TEST_TMPDIR"* ]]; [[ "${lines[-1]}" != *"127.0.0.1"* ]]; [[ "${lines[-1]}" != *"$HOME"* ]]
+  run bash "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" --files "$BATS_TEST_TMPDIR/summary.md"
+  [ "$status" -eq 0 ]
+}
+
+@test "a missing probe workflow is created before the hold, and never triggered there" {
+  lib; dev_ready
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":404,"body":{"code":"NOT_FOUND"}}'
+  route "$API" "POST /api/v1/workflows" '{"code":201,"body":{}}'
+  route "$API" "PUT /api/v1/workflows/ARB-promote-probe/files/probe.sh" '{"code":200,"body":{}}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^POST /api/v1/workflows$' "$API/requests")" = 1 ]
+  grep -q '"id":"probe","type":"script"' "$API/bodies"
+  [ "$(grep -c 'trigger' "$API/requests" || true)" = 0 ]
+}
+
+@test "a probe workflow of another shape is refused, never overwritten" {
+  lib; dev_ready
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":200,"body":{"name":"ARB-promote-probe","nodes":[{"id":"x","type":"agent_call"}]}}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the one-script-node probe"* ]]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "dry-run runs the whole rehearsal from the command line, in its own journal" {
+  lib; dev_ready; fake_clock
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,$HOLD_OK,$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true}}]"
+  route "$API" "$WRITE_KEY" '{"code":503,"body":{"code":"MAINTENANCE_HOLD"}}'
+  route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
+  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"state":"queued"}},{"code":200,"body":{"state":"completed"}}]'
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"nodeId":"probe","status":"completed"}]}'
+  run "$SCRIPT" dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
+  [ "$status" -eq 0 ]; [[ "${lines[-1]}" == *"Pass."* ]]
+  [ -f "$PROMOTE_ROOT/$RID/state.json" ]; [ -f "$PROMOTE_ROOT/$RID/backup.db" ]
+  jq -e '.pass == true' "$ARB_DEV_ROOT/rehearsals/$RID.json"
+  [ ! -e "$ARB_DEV_ROOT/home/.arbitron/server-hold" ]
+  run "$SCRIPT" dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
+  [ "$status" -ne 0 ]; [[ "$output" == *"never reused"* ]]
+}
+
+@test "a trigger answered 201, or 202 with another state, is not a queued trigger" {
+  lib; finish_ready
+  route "$API" "$TRIGGER_KEY" "{\"code\":201,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not stay queued"* ]]; [ -e "$FLAG" ]
+}
+
+@test "a trigger answered 202 but running is not a queued trigger" {
+  lib; finish_ready
+  route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"running\"}}"
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not stay queued"* ]]; [ -e "$FLAG" ]
+}
+
+@test "a start that is held but not configured fails the rehearsal" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":false,"walkers":[],"turns":[],"quiet":true}}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not start held and configured"* ]]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "dev coming back on another port is refused before any write" {
+  lib; finish_ready
+  p2="$(free_port)"; A2="$BATS_TEST_TMPDIR/api2"; mkdir -p "$A2"; echo '{}' > "$A2/routes.json"
+  fake_api "$p2" "$A2"
+  route "$A2" "GET /api/v1/health" "{\"code\":200,\"body\":{\"version\":\"main-${SHA:0:12}\"}}"
+  printf 'case "$*" in "start arbitron-dev") : > "%s/running" ;; esac\n' "$BATS_TEST_TMPDIR" > "$STUB/docker.hook"
+  proc_server 101 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$p2" 88888
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not its earlier endpoint"* ]]
+  [ "$(writes "$API")" = 0 ]; [ "$(writes "$A2")" = 0 ]; [ -e "$FLAG" ]
 }

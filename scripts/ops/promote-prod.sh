@@ -637,6 +637,26 @@ flag_absent() {
   [[ "$out" == *"No such file or directory"* ]] || die "cannot look up the server flag $1"
 }
 
+# dev_install_probe <url>: ARB-promote-probe, a one-script-node workflow the
+# rehearsal triggers while held, exists on dev: created (manifest and its
+# script) when absent, never triggered here. One of another shape refuses.
+dev_install_probe() {
+  local r code body m
+  r="$(dev_api GET "$1/api/v1/workflows/ARB-promote-probe")"; code="${r%% *}"; body="${r#* }"
+  case "$code" in
+    200)
+      jq -e '(.nodes | length) == 1 and .nodes[0].id == "probe" and .nodes[0].type == "script"' <<< "$body" >/dev/null 2>&1 ||
+        die "dev's ARB-promote-probe is not the one-script-node probe; fix or delete it by hand" ;;
+    404)
+      m='{"name":"ARB-promote-probe","description":"promote-prod.sh dry run: triggered while held, it must stay queued and complete once released. No LLM calls.","author":"promote-prod","inputs":[],"nodes":[{"id":"probe","type":"script","entrypoint":true,"label":"Probe","config":{"scriptFile":"probe.sh","timeoutSeconds":60}}],"edges":[]}'
+      r="$(dev_api POST "$1/api/v1/workflows" "$m")"
+      [ "${r%% *}" = 201 ] || die "cannot create ARB-promote-probe on dev (${r%% *})"
+      r="$(dev_api PUT "$1/api/v1/workflows/ARB-promote-probe/files/probe.sh" "$(printf '#!/bin/sh\necho probe\n')")"
+      [ "${r%% *}" = 200 ] || die "cannot write ARB-promote-probe's script on dev (${r%% *})" ;;
+    *) die "cannot look up ARB-promote-probe on dev ($code)" ;;
+  esac
+}
+
 # dev_preconditions <rehearsal-id> <approved-digest>: before anything is held
 # or stopped. This root's marker names the rehearsal; the build binds (its
 # artifact and its canaries); the container, its server and endpoint are
@@ -657,6 +677,7 @@ dev_preconditions() {
   db="$(dev_database "$pid")" || exit 1
   nt="$(dev_nonterminal "$url")" || exit 1
   [ -z "$nt" ] || die "dev has non-terminal instances the rehearsal did not create: $(tr '\n' ' ' <<< "$nt")"
+  dev_install_probe "$url"
   read -r -a db <<< "$db"
   journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --arg url "$url" \
     --arg p "${db[0]}" --arg h "${db[1]}" --arg i "${db[2]}" \
@@ -765,6 +786,102 @@ dry_run_steps() {
   dev_backup
 }
 
+HEALTH_WAIT=120
+PROBE_WAIT=120
+PROBE_WF=ARB-promote-probe
+
+# dev_api <method> <url> [body]: one request; prints "<http-code> <body>"
+# (the code 000 when there is no answer). Never through a proxy or a curl
+# config.
+dev_api() {
+  local out code
+  out="$(mktemp)"
+  code="$(curl -q --noproxy '*' -sS -m 10 -o "$out" -w '%{http_code}' -X "$1" \
+    ${3+-H 'Content-Type: application/json' --data-binary "$3"} "$2" 2>/dev/null)" || code="${code:-000}"
+  printf '%s %s' "$code" "$(cat "$out")"; rm -f "$out"
+}
+
+# dev_wait_endpoint <sha>: dev_endpoint, retried until it passes or
+# HEALTH_WAIT seconds (by the clock) have gone.
+dev_wait_endpoint() {
+  local start url
+  start="$(date +%s)"
+  until url="$( (dev_endpoint "$1") 2>/dev/null)"; do
+    [ $(( $(date +%s) - start )) -lt "$HEALTH_WAIT" ] || { dev_endpoint "$1"; die "dev did not become healthy"; }
+    sleep 2
+  done
+  echo "$url"
+}
+
+# hold_is <url> <true|false>: dev's hold report says held: <value>, and
+# configured.
+hold_is() {
+  dev_api GET "$1/api/v1/system/hold" | { read -r code body
+    [ "$code" = 200 ] && jq -e --argjson h "$2" '.held == $h and .configured == true' <<< "$body" >/dev/null 2>&1; }
+}
+
+# rehearsal_record <id> <json-patch>: merge into rehearsals/<id>.json,
+# written whole and renamed.
+rehearsal_record() {
+  local f="$ARB_DEV_ROOT/rehearsals/$1.json" cur
+  mkdir -p "$ARB_DEV_ROOT/rehearsals"
+  cur="$(cat "$f" 2>/dev/null || echo '{}')"
+  jq -c --argjson p "$2" '. * $p' <<< "$cur" > "$f.tmp" && sync "$f.tmp" && mv -f "$f.tmp" "$f" || die "cannot write $f"
+}
+
+# dry_run_finish <id>: after the backup. Start dev (still held by our flag),
+# re-derive its endpoint, and check, in order: held and configured; a valid
+# fenced write refused with MAINTENANCE_HOLD; a trigger of the probe that
+# stays queued. Record the build and migration set, release (remove our
+# flag), confirm released, and pass only once the probe instance completes
+# with one execution of its script node. Prints a redacted summary.
+dry_run_finish() {
+  local id="$1" sha dg url r code body probe start st n act
+  sha="$(journal_get .sha)"; dg="$(journal_get .digest)"
+  journal_set start '{"start": {"sent": true}}'
+  "$DOCKER" start arbitron-dev >/dev/null || die "docker start failed; dev stays held"
+  url="$(dev_wait_endpoint "$sha")" || exit 1
+  [ "$url" = "$(journal_get .url)" ] || die "dev came back on $url, not its earlier endpoint"
+  hold_is "$url" true || die "dev did not start held and configured; dev stays held"
+  r="$(dev_api PUT "$url/api/v1/workflows/@lib/files/promote-probe.txt" "probe $id")"; code="${r%% *}"; body="${r#* }"
+  case "$code" in
+    2??) die "a fenced write succeeded while held; dev stays held" ;;
+    503) [ "$(jq -r '.code // empty' <<< "$body" 2>/dev/null)" = MAINTENANCE_HOLD ] ||
+           die "the fenced write was refused with 503 but not MAINTENANCE_HOLD; dev stays held" ;;
+    *) die "the fenced write was refused with $code, not 503 MAINTENANCE_HOLD; dev stays held" ;;
+  esac
+  r="$(dev_api POST "$url/api/v1/workflows/$PROBE_WF/trigger" '{}')"; code="${r%% *}"; body="${r#* }"
+  probe="$(jq -r 'select(.state == "queued") | .instanceId // empty' <<< "$body" 2>/dev/null)"
+  [ "$code" = 202 ] && [[ "$probe" =~ ^[0-9a-f-]{36}$ ]] || die "a trigger while held did not stay queued ($code); dev stays held"
+  r="$(dev_api GET "$url/api/v1/instances/$probe")"
+  [ "${r%% *}" = 200 ] && [ "$(jq -r .state <<< "${r#* }" 2>/dev/null)" = queued ] ||
+    die "the probe instance $probe did not stay queued while held; dev stays held"
+  journal_set released "$(jq -cn --arg p "$probe" '{probe: $p}')"
+  rehearsal_record "$id" "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --arg p "$probe" \
+    --argjson m "$(journal_get '.backup.migrations')" \
+    '{rehearsal: $id, sha: $sha, digest: $dg, migrations: $m, probe: $p, pass: false}')"
+  flag_remove_own "$(dev_flag)" "$id"
+  hold_is "$url" false || die "dev did not release after the flag was removed"
+  start="$(date +%s)"
+  while :; do
+    r="$(dev_api GET "$url/api/v1/instances/$probe")"; st="$(jq -r '.state // empty' <<< "${r#* }" 2>/dev/null)"
+    case "$st" in
+      completed) break ;;
+      failed|cancelled) die "the probe instance $probe ended $st" ;;
+    esac
+    [ $(( $(date +%s) - start )) -lt "$PROBE_WAIT" ] || die "the probe instance $probe did not complete in ${PROBE_WAIT}s (last: ${st:-no answer})"
+    sleep 2
+  done
+  r="$(dev_api GET "$url/api/v1/instances/$probe/trace")"
+  n="$(jq '[.[] | select(.nodeId == "probe" and .status == "completed")] | length' <<< "${r#* }" 2>/dev/null)"
+  [ "${r%% *}" = 200 ] && [ "$n" = 1 ] || die "the probe instance $probe completed without one execution of its script node"
+  act="$(jq -r .activation "$ARB_DEV_ROOT/builds/active.json")"
+  rehearsal_record "$id" "$(jq -cn --arg a "$act" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{pass: true, activation: $a, completed_at: $at}')"
+  journal_set passed '{}'
+  printf 'Dev rehearsal %s of build %s (digest %s): held, drained by observation, stopped and backed up (%s migrations, %s instances); restarted held: a fenced write was refused with MAINTENANCE_HOLD and a trigger stayed queued; released, and the queued probe completed. Pass.\n' \
+    "$id" "${sha:0:12}" "${dg:0:12}" "$(journal_get '.backup.migrations | length')" "$(journal_get .backup.instances)"
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting. It uses
 # descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
 take_lock() {
@@ -783,6 +900,21 @@ in_transient_unit() {
   [ "$(sed -n 's#^0::.*/##p' "${PROMOTE_CGROUP:-/proc/self/cgroup}" 2>/dev/null)" = "$TRANSIENT_UNIT" ] || return 1
   show="$("$SYSTEMCTL" show "$TRANSIENT_UNIT" -p Transient -p InvocationID 2>/dev/null)" || return 1
   grep -qx 'Transient=yes' <<< "$show" && grep -qx "InvocationID=$INVOCATION_ID" <<< "$show"
+}
+
+# dry_run <rehearsal-id> <approved-digest>: the dev rehearsal, inside
+# `arbdev.sh rehearse` (which holds dev's locks and markers): its own journal,
+# the tools, the preconditions, the steps and the finish.
+dry_run() {
+  [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "--rehearsal must be the rehearsal's id (a uuid)"
+  [ -n "${ARB_DEV_ROOT:-}" ] && [ -d "$ARB_DEV_ROOT" ] || die "ARB_DEV_ROOT is not dev's root; run me from arbdev.sh rehearse"
+  export PROMOTE_DIR="$PROMOTE_ROOT/$1"
+  [ ! -e "$PROMOTE_DIR" ] || die "rehearsal $1 already has a journal at $PROMOTE_DIR; never reused"
+  mkdir -p "$PROMOTE_DIR"
+  bind_tools
+  dev_preconditions "$1" "$2" > /dev/null
+  dry_run_steps "$1"
+  dry_run_finish "$1"
 }
 
 main() {
@@ -819,7 +951,11 @@ main() {
     die "run me inside the transient unit: systemd-run --unit=${TRANSIENT_UNIT%.service} ... (or --foreground, for tests and dev only)"
   fi
   take_lock
-  : "$approve" "$first" "$rehearsal"
+  if [ "$cmd" = dry-run ]; then
+    dry_run "$rehearsal" "$approve"
+    return 0
+  fi
+  : "$first"
   die "$cmd: not implemented yet"
 }
 
