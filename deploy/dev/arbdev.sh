@@ -330,12 +330,18 @@ do_deploy() {
 
 # rehearse --approve <sha256>: promote-prod.sh's dry run against dev. It runs
 # under dev's root lock and the container lock (their descriptors, 9 and 7,
-# pass to the dry run, which checks they are held), behind its own marker:
-# $ROOT/maintenance, created without replacing anything, naming the
-# rehearsal, the build, its binary's digest, the activation and this
-# process. The marker is cleared after a pass, or after a failure once the
-# expected build serves again with no server flag left; otherwise it stays,
-# so pull and canary keep off dev until `rehearse --recover <id>`.
+# pass to the dry run, which checks they are held), behind two markers made
+# without replacing anything: $ROOT/maintenance, and $CONTAINER_HOLD beside
+# the container lock (the container is shared by every root, so another
+# root's timer must also keep off it). Both name the rehearsal, this root,
+# the build, its binary's digest, the activation and this process. They are
+# cleared after a pass, or after a failure once dev is clean (serving_clean);
+# otherwise they stay, so pull, canary, stage and deploy keep off dev until
+# `rehearse --recover <id>`.
+CONTAINER_HOLD="${CONTAINER_LOCK%.lock}.hold"
+# Docker's own healthcheck (compose.yaml) probes this port whatever PORT is.
+HEALTHCHECK_PORT=9090
+
 cmd_rehearse() {
   case "${1:-}" in
     --approve) [ $# -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "usage: arbdev.sh rehearse --approve <sha256>"
@@ -347,14 +353,87 @@ cmd_rehearse() {
   esac
 }
 
-# port_free: nothing listens on dev's port in this host's network namespace
-# (IPv4 and IPv6 tables; an unreadable IPv4 table is not free).
+# held_reason: why dev is held, if it is: this root's marker, or a
+# rehearsal's hold on the shared container (from any root).
+held_reason() {
+  if [ -e "$ROOT/maintenance" ] || [ -L "$ROOT/maintenance" ]; then echo "$ROOT/maintenance exists"; return 0; fi
+  if [ -e "$CONTAINER_HOLD" ] || [ -L "$CONTAINER_HOLD" ]; then
+    echo "the dev container is held by rehearsal $(jq -r '.rehearsal? // "?"' "$CONTAINER_HOLD" 2>/dev/null) of root $(jq -r '.root? // "?"' "$CONTAINER_HOLD" 2>/dev/null) ($CONTAINER_HOLD)"
+    return 0
+  fi
+  return 1
+}
+
+# sig <path>: the identity of a file: device, inode and the hash of its bytes.
+sig() { printf '%s:%s' "$(stat -c '%d:%i' -- "$1" 2>/dev/null)" "$(sha256sum < "$1" 2>/dev/null | cut -d' ' -f1)"; }
+
+# remove_if_sig <path> <sig>: remove <path> only while it is still <sig>.
+remove_if_sig() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sig "$1")" = "$2" ] && rm -f -- "$1"; }
+
+# marker_of <path> <id>: <path> is a regular file naming rehearsal <id>.
+marker_of() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(jq -r '.rehearsal? // empty' "$1" 2>/dev/null)" = "$2" ]; }
+
+# port_free: nothing listens on dev's port, nor on Docker's healthcheck port,
+# in this host's network namespace. Both tables must be read; a read error is
+# never "free".
 port_free() {
-  local hexport f files=()
-  hexport="$(printf '%04X' "$PORT")"
-  [ -r "$PROC/net/tcp" ] || return 1
-  for f in "$PROC/net/tcp" "$PROC/net/tcp6"; do [ -r "$f" ] && files+=("$f"); done
-  ! awk -v p="$hexport" 'FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if ((a[n] "") == (p "")) f = 1 } END { exit !f }' "${files[@]}"
+  local f p rc
+  for f in "$PROC/net/tcp" "$PROC/net/tcp6"; do
+    [ -f "$f" ] && [ -r "$f" ] || { echo "the host's socket table $f is unreadable"; return 1; }
+  done
+  for p in "$PORT" "$HEALTHCHECK_PORT"; do
+    rc=0
+    awk -v p="$(printf '%04X' "$p")" 'FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if ((a[n] "") == (p "")) f = 1 }
+      END { exit f ? 10 : 0 }' "$PROC/net/tcp" "$PROC/net/tcp6" || rc=$?
+    case "$rc" in
+      0) ;;
+      10) if [ "$p" = "$PORT" ]; then echo "something listens on dev's port $p"
+          else echo "something listens on port $p, where Docker's healthcheck probes"; fi; return 1 ;;
+      *) echo "cannot read the host's socket tables"; return 1 ;;
+    esac
+  done
+}
+
+# staged_is <sha> <digest>: builds/<sha>/arbitron is a regular file, reached
+# without links, whose bytes hash to <digest>.
+staged_is() {
+  local d="$ROOT/builds/$1"
+  [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/arbitron" ] && [ ! -L "$d/arbitron" ] &&
+    [ "$(sha256sum < "$d/arbitron" 2>/dev/null | cut -d' ' -f1)" = "$2" ]
+}
+
+# bound_home: the running container's home mount is this root's home/.
+bound_home() {
+  local src
+  src="$("$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Destination "/home/arbitron"}}{{.Source}}{{end}}{{end}}' arbitron-dev 2>/dev/null)" || return 1
+  [ -n "$src" ] && { [ "$src" = "$ROOT/home" ] || [ "$src" = "$(cd "$ROOT/home" && pwd -P)" ]; }
+}
+
+# verified_url <sha> <digest>: verify_endpoint, plus the server's own binary
+# hashing to <digest>. Prints dev's URL; dies otherwise. No network traffic.
+verified_url() {
+  local url pid
+  url="$(verify_endpoint "$1")" || exit 1
+  pid="$(server_pid)" || exit 1
+  [ "$(sha256sum < "$PROC/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] ||
+    die "the dev server's binary does not hash to the rehearsal's digest"
+  echo "$url"
+}
+
+# wait_verified_healthy <sha> <digest>: until HEALTH_TIMEOUT, wait for the
+# container's own server to hold dev's port (no traffic), and send each
+# health request only to that verified URL, re-verified before each attempt.
+wait_verified_healthy() {
+  local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) url
+  while :; do
+    if url="$( (verified_url "$1" "$2") 2>/dev/null)"; then
+      curl -fsS -m 5 "$url/api/v1/health" >/dev/null 2>&1 && return 0
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || break
+    sleep 1
+  done
+  verified_url "$1" "$2" > /dev/null
+  die "build $1 did not become healthy within ${HEALTH_TIMEOUT}s"
 }
 
 # start_unverified <sha>: point builds/current at <sha> and start the
@@ -365,84 +444,114 @@ start_unverified() {
   bound_here || die "the running container serves builds from another root, not this root ($ROOT)"
 }
 
-# rehearse --recover <id>: bring dev back after rehearsal <id> failed. A
-# stopped container is started only on the marker's build, whose staged
-# binary must still hash to the marker's digest, and only while nothing else
-# listens on dev's port. Nothing is sent to the port before verify_endpoint
-# proves the container's own server, that build, holds it. The server flag
-# is removed only when it is the one rehearsal <id> journaled, unchanged.
-# The marker is cleared only once that build is current, active, running and
-# serving with no flag.
-do_recover() {
-  local id="$1" m="$ROOT/maintenance" sha digest ids f st fdg
-  marker_is "$id" || die "$m does not name rehearsal $id; nothing done"
-  sha="$(jq -r .sha "$m")"; digest="$(jq -r .digest "$m")"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "$m does not record a build and digest; nothing done"
-  ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing started"
-  if [ -z "$ids" ]; then
-    [ "$(sha256sum < "$ROOT/builds/$sha/arbitron" 2>/dev/null | cut -d' ' -f1)" = "$digest" ] ||
-      die "builds/$sha/arbitron does not hash to the marker's digest; nothing started, $m kept"
-    port_free || die "something listens on dev's port $PORT (or the host's socket table is unreadable); nothing started, $m kept"
-    start_unverified "$sha"
-  fi
-  verify_endpoint "$sha" > /dev/null
-  wait_healthy || die "build $sha did not become healthy; $m kept"
-  f="$ROOT/home/.arbitron/server-hold"
-  if [ -e "$f" ] || [ -L "$f" ]; then
-    st="$ROOT/rehearsals/$id/state.json"
-    fdg="$(jq -r '.flag.digest // empty' "$st" 2>/dev/null || true)"
-    if [ -f "$f" ] && [ ! -L "$f" ] &&
-       [ "$(jq -r '.promotion_id? // empty' "$f" 2>/dev/null)" = "$id" ] &&
-       [ "$(sha256sum < "$f" | cut -d' ' -f1)" = "$fdg" ]; then
-      rm -f -- "$f"
-    else
-      die "the server flag $f is not this rehearsal's as journaled (or changed); left in place, $m kept"
-    fi
-  fi
-  is_active "$sha" || die "build $sha is not the active build (no activation record); redeploy it with arbdev.sh deploy --force-maintenance $sha, then recover again; $m kept"
-  serving_clean "$sha" "$digest" || die "dev is not serving $sha with no flag; $m kept"
-  rm -f "$m"
-  echo "arbdev: rehearsal $id recovered; dev serves $sha"
-}
-
-# serving_clean <sha> <digest>: builds/<sha> is current and active, the
-# container runs, its arbitron serve is <digest>, and no server flag is up.
+# serving_clean <sha> <digest>: builds/<sha> is current and active; the
+# container runs from this root's builds and home; its own arbitron serve is
+# <digest> and alone holds dev's port; and no server flag is up.
 serving_clean() {
-  local pid
   is_active "$1" || return 1
   [ -n "$(compose ps -q arbitron 2>/dev/null)" ] || return 1
-  pid="$(server_pid 2>/dev/null)" || return 1
-  [ "$(sha256sum < "$PROC/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] || return 1
+  bound_here && bound_home || return 1
+  ( verified_url "$1" "$2" ) >/dev/null 2>&1 || return 1
   [ ! -e "$ROOT/home/.arbitron/server-hold" ] && [ ! -L "$ROOT/home/.arbitron/server-hold" ]
 }
 
-# marker_is <id>: $ROOT/maintenance is still rehearsal <id>'s.
-marker_is() { [ -f "$ROOT/maintenance" ] && [ "$(jq -r '.rehearsal? // empty' "$ROOT/maintenance" 2>/dev/null)" = "$1" ]; }
+# remove_own_flag <path> <id> <digest>: remove the server flag only when the
+# file read through one descriptor names <id>, hashes to <digest>, and is
+# still the file at <path>.
+remove_own_flag() {
+  local f="$1" fd meta snap ok=1
+  # A regular file before opening it (a FIFO would block the open); after
+  # reading, the path must still be the very file read (a link is not).
+  [[ "$3" =~ ^[0-9a-f]{64}$ ]] && [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  exec {fd}< "$f" || return 1
+  meta="$(stat -L -c '%d:%i' "/proc/self/fd/$fd")"
+  snap="$(mktemp)"; cat "/proc/self/fd/$fd" > "$snap"
+  exec {fd}<&-
+  [ "$(jq -r '.promotion_id? // empty' "$snap" 2>/dev/null)" = "$2" ] &&
+    [ "$(sha256sum < "$snap" | cut -d' ' -f1)" = "$3" ] &&
+    [ "$(stat -c '%d:%i' -- "$f" 2>/dev/null)" = "$meta" ] && ok=0
+  rm -f "$snap"
+  [ "$ok" = 0 ] && rm -f -- "$f"
+}
+
+# clear_markers <id> <sig> <csig>: remove both markers, each only while it is
+# still exactly what this rehearsal made (or found on entry).
+clear_markers() {
+  remove_if_sig "$ROOT/maintenance" "$2" || die "rehearsal $1: $ROOT/maintenance changed; left as it is"
+  remove_if_sig "$CONTAINER_HOLD" "$3" || die "rehearsal $1: $CONTAINER_HOLD changed; left as it is"
+}
+
+# rehearse --recover <id>: bring dev back after rehearsal <id> failed. Both
+# markers must name <id> and this root. The staged binary must be a regular
+# file hashing to the marker's digest before anything else. A stopped
+# container is started only on that build, and only while nothing listens on
+# dev's port or Docker's healthcheck port. Every request goes to the URL
+# verified_url proves, re-verified before each attempt. The server flag is
+# removed only when it is the one rehearsal <id> journaled, unchanged. The
+# markers are cleared only once dev is clean.
+do_recover() {
+  local id="$1" m="$ROOT/maintenance" sha digest ids f fdg msig csig why
+  marker_of "$m" "$id" || die "$m does not name rehearsal $id; nothing done"
+  marker_of "$CONTAINER_HOLD" "$id" && [ "$(jq -r .root "$CONTAINER_HOLD")" = "$ROOT" ] ||
+    die "$CONTAINER_HOLD does not name rehearsal $id of this root; nothing done"
+  msig="$(sig "$m")"; csig="$(sig "$CONTAINER_HOLD")"
+  sha="$(jq -r .sha "$m")"; digest="$(jq -r .digest "$m")"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "$m does not record a build and digest; nothing done"
+  staged_is "$sha" "$digest" ||
+    die "builds/$sha/arbitron is not a regular file hashing to the marker's digest; nothing started, $m kept"
+  ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing started"
+  if [ -z "$ids" ]; then
+    why="$(port_free)" || die "$why; nothing started, $m kept"
+    start_unverified "$sha"
+  fi
+  wait_verified_healthy "$sha" "$digest"
+  f="$ROOT/home/.arbitron/server-hold"
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    fdg="$(jq -r '.flag.digest // empty' "$ROOT/rehearsals/$id/state.json" 2>/dev/null || true)"
+    remove_own_flag "$f" "$id" "$fdg" ||
+      die "the server flag $f is not this rehearsal's as journaled (or changed); left in place, $m kept"
+  fi
+  is_active "$sha" || die "build $sha is not the active build (no activation record); redeploy it with arbdev.sh deploy --force-maintenance $sha, then recover again; $m kept"
+  serving_clean "$sha" "$digest" || die "dev is not serving $sha cleanly (this root's mounts, its own listener, no flag); $m kept"
+  clear_markers "$id" "$msig" "$csig"
+  echo "arbdev: rehearsal $id recovered; dev serves $sha"
+}
 
 do_rehearse() {
-  local approve="$1" m="$ROOT/maintenance" sha digest act id tmp rc=0
+  local approve="$1" m="$ROOT/maintenance" sha digest act id tmp body why msig csig rc=0
   local promote="${ARB_DEV_PROMOTE:-$REPO/scripts/ops/promote-prod.sh}"
-  if [ -e "$m" ] || [ -L "$m" ]; then die "$m exists: dev is already held; nothing done"; fi
+  if why="$(held_reason)"; then die "$why: dev is already held; nothing done"; fi
   sha="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
   is_active "$sha" || die "builds/current ($sha) is not the active build; deploy it first"
   digest="$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" || die "cannot read build $sha"
+  staged_is "$sha" "$digest" || die "builds/$sha/arbitron is not a regular file reached without links"
   act="$(jq -r .activation "$ROOT/builds/active.json")"
   id="$(cat /proc/sys/kernel/random/uuid)"
-  tmp="$(mktemp "$ROOT/.maintenance.XXXXXX")" || die "cannot write in $ROOT"
-  jq -n --arg id "$id" --arg at "$(now)" --arg sha "$sha" --arg dg "$digest" --arg a "$act" --argjson pid $$ \
-    -c '{rehearsal: $id, started_at: $at, sha: $sha, digest: $dg, activation: $a, wrapper_pid: $pid}' > "$tmp" ||
-    { rm -f "$tmp"; die "cannot write the marker"; }
-  if ! ln -T "$tmp" "$m" 2>/dev/null; then rm -f "$tmp"; die "$m appeared: dev is already held; nothing done"; fi
-  rm -f "$tmp"
+  body="$(jq -n --arg id "$id" --arg at "$(now)" --arg root "$ROOT" --arg sha "$sha" --arg dg "$digest" --arg a "$act" --argjson pid $$ \
+    -c '{rehearsal: $id, root: $root, started_at: $at, sha: $sha, digest: $dg, activation: $a, wrapper_pid: $pid}')"
+  # The container hold first: a root that cannot take it never marks itself.
+  tmp="$(mktemp "${CONTAINER_HOLD}.XXXXXX")" || die "cannot write beside $CONTAINER_HOLD"
+  printf '%s\n' "$body" > "$tmp"
+  if ! ln -T "$tmp" "$CONTAINER_HOLD" 2>/dev/null; then rm -f "$tmp"; die "$CONTAINER_HOLD appeared: dev is already held; nothing done"; fi
+  rm -f "$tmp"; csig="$(sig "$CONTAINER_HOLD")"
+  tmp="$(mktemp "$ROOT/.maintenance.XXXXXX")" || { remove_if_sig "$CONTAINER_HOLD" "$csig"; die "cannot write in $ROOT"; }
+  printf '%s\n' "$body" > "$tmp"
+  if ! ln -T "$tmp" "$m" 2>/dev/null; then
+    rm -f "$tmp"; remove_if_sig "$CONTAINER_HOLD" "$csig"
+    die "$m appeared: dev is already held; nothing done"
+  fi
+  rm -f "$tmp"; msig="$(sig "$m")"
   echo "arbdev: rehearsal $id of $sha"
   PORT="$PORT" HOLD_FLAG="$HOLD_FLAG" ARB_DEV_ROOT="$ROOT" \
     "$promote" dry-run --target dev --rehearsal "$id" --approve "$approve" --foreground || rc=$?
-  marker_is "$id" || die "rehearsal $id: $m is no longer this rehearsal's marker; left as it is"
-  if [ "$rc" = 0 ]; then rm -f "$m"; echo "arbdev: rehearsal $id passed"; return 0; fi
+  [ "$(sig "$m")" = "$msig" ] && [ "$(sig "$CONTAINER_HOLD")" = "$csig" ] ||
+    die "rehearsal $id: its markers are no longer the ones it made; left as they are"
+  if [ "$rc" = 0 ]; then clear_markers "$id" "$msig" "$csig"; echo "arbdev: rehearsal $id passed"; return 0; fi
   if serving_clean "$sha" "$digest"; then
-    rm -f "$m"; die "rehearsal $id failed ($rc); dev serves $sha again with no flag, marker cleared"
+    clear_markers "$id" "$msig" "$csig"
+    die "rehearsal $id failed ($rc); dev serves $sha again with no flag, markers cleared"
   fi
-  die "rehearsal $id failed ($rc) and dev is not back on $sha with no flag; $m kept: arbdev.sh rehearse --recover $id"
+  die "rehearsal $id failed ($rc) and dev is not back on $sha cleanly; $m and $CONTAINER_HOLD kept: arbdev.sh rehearse --recover $id"
 }
 
 # with_lock <fn> [args]: every command that changes builds/ or the container
@@ -457,7 +566,8 @@ with_lock() {
 }
 
 in_maintenance() {
-  if [ -e "$ROOT/maintenance" ]; then echo "arbdev: $ROOT/maintenance exists; skipping"; return 0; fi
+  local why
+  if why="$(held_reason)"; then echo "arbdev: $why; skipping"; return 0; fi
   return 1
 }
 
@@ -465,7 +575,12 @@ in_maintenance() {
 # under the lock, so it waits for a running stage, deploy, pull or canary.
 do_maintenance() {
   case "${1:-}" in
-    on) : > "$ROOT/maintenance"; echo "arbdev: maintenance on ($ROOT/maintenance)" ;;
+    on)
+      # An existing marker (perhaps a failed rehearsal's) is kept as it is.
+      if [ -e "$ROOT/maintenance" ] || [ -L "$ROOT/maintenance" ]; then
+        echo "arbdev: maintenance already on ($ROOT/maintenance); left as it is"; return 0
+      fi
+      : > "$ROOT/maintenance"; echo "arbdev: maintenance on ($ROOT/maintenance)" ;;
     off)
       if [ -n "$(jq -r '.rehearsal? // empty' "$ROOT/maintenance" 2>/dev/null)" ]; then
         die "$ROOT/maintenance belongs to rehearsal $(jq -r .rehearsal "$ROOT/maintenance"); clear it with arbdev.sh rehearse --recover <id>"
@@ -478,11 +593,11 @@ do_maintenance() {
 # manual <fn> [--force-maintenance] [args]: stage and deploy refuse while dev
 # is held for a promotion; only the promotion script passes the override.
 manual() {
-  local fn="$1"; shift
+  local fn="$1" why; shift
   if [ "${1:-}" = --force-maintenance ]; then
     shift
-  elif [ -e "$ROOT/maintenance" ]; then
-    die "$ROOT/maintenance exists: dev is held for a promotion (--force-maintenance is for the promotion script)"
+  elif why="$(held_reason)"; then
+    die "$why: dev is held for a promotion (--force-maintenance is for the promotion script)"
   fi
   "$fn" "$@"
 }

@@ -472,11 +472,12 @@ flag_remove_own() {
   sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
 }
 
-# take_lock: one run, dry-run or recover at a time, never waiting.
+# take_lock: one run, dry-run or recover at a time, never waiting. It uses
+# descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
 take_lock() {
   mkdir -p "$PROMOTE_ROOT"
-  exec 9> "$PROMOTE_ROOT/.promote.lock"
-  flock -n 9 || die "another promotion holds $PROMOTE_ROOT/.promote.lock"
+  exec 6> "$PROMOTE_ROOT/.promote.lock"
+  flock -n 6 || die "another promotion holds $PROMOTE_ROOT/.promote.lock"
 }
 
 # in_transient_unit: this process runs inside the transient unit

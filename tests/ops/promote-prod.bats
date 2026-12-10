@@ -51,6 +51,15 @@ no_journal() { ! compgen -G "$PROMOTE_ROOT/*/state.json" >/dev/null; }
   no_journal
 }
 
+@test "the promotion lock leaves descriptors 9 and 7, which a dev rehearsal passes in, open" {
+  lib
+  exec 9> "$BATS_TEST_TMPDIR/dev.lock" 7> "$BATS_TEST_TMPDIR/container.lock"
+  take_lock
+  [ "$(readlink /proc/self/fd/9)" = "$BATS_TEST_TMPDIR/dev.lock" ]
+  [ "$(readlink /proc/self/fd/7)" = "$BATS_TEST_TMPDIR/container.lock" ]
+  exec 9>&- 7>&-
+}
+
 @test "run outside the transient unit is refused without --foreground" {
   run "$SCRIPT" run --target "disposable:$D"
   [ "$status" -ne 0 ]

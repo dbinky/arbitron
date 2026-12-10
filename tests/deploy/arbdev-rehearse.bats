@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # Tests for `arbdev.sh rehearse`: a promotion dry run against dev, run under
-# dev's root lock and the container lock, behind its own maintenance marker.
-# Docker, /proc and promote-prod.sh are stubbed.
+# dev's root lock and the container lock, behind its own markers (this
+# root's, and one on the shared container), and `rehearse --recover`.
+# Docker, /proc and promote-prod.sh are stubbed. Dev's server is a real HTTP
+# listener on a free port, so every health request lands somewhere counted,
+# and ARB_DEV_HEALTH_URL is a decoy that must never be used here.
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../../deploy/dev/arbdev.sh"
@@ -9,22 +12,39 @@ setup() {
   export ARB_DEV_HEALTH_TIMEOUT=2
   STUB_DIR="$BATS_TEST_TMPDIR/stub"; mkdir -p "$STUB_DIR"
   export DOCKER_LOG="$BATS_TEST_TMPDIR/docker.log" DOCKER_PS_ID="$BATS_TEST_TMPDIR/docker.psid"
+  # The container's init pid is 100 while it runs (DOCKER_PS_ID exists) and
+  # 0 while stopped. Its mounts are this root's builds and home unless
+  # STUB_HOME names another. A hook file lets a test act on `up`.
   cat > "$STUB_DIR/docker" <<'STUB'
 #!/bin/bash
 echo "$*" >> "$DOCKER_LOG"
-case "$*" in *State.Pid*) echo "${STUB_PID:-100}"; exit 0 ;; esac
+[ -f "$(dirname "$0")/docker.hook" ] && . "$(dirname "$0")/docker.hook"
+case "$*" in *State.Pid*) if [ -e "$DOCKER_PS_ID" ]; then echo 100; else echo 0; fi; exit 0 ;; esac
+case "$*" in *'"/home/arbitron"'*) echo "${STUB_HOME:-$ARB_DEV_ROOT/home}"; exit 0 ;; esac
 case "$*" in inspect*) echo "$ARB_DEV_ROOT/builds"; exit 0 ;; esac
 case " $* " in *" ps -q "*) [ -e "$DOCKER_PS_ID" ] && cat "$DOCKER_PS_ID" ;; esac
 exit 0
 STUB
   chmod +x "$STUB_DIR/docker"
+  : > "$STUB_DIR/docker.hook"
   export ARB_DEV_DOCKER="$STUB_DIR/docker"
   export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
-  touch "$BATS_TEST_TMPDIR/health"
-  export ARB_DEV_HEALTH_URL="file://$BATS_TEST_TMPDIR/health"
+  H="$BATS_TEST_TMPDIR/container.hold"
   export ARB_DEV_REPO="$BATS_TEST_TMPDIR/norepo"
   export ARB_DEV_PROC="$BATS_TEST_TMPDIR/proc"
+  # A decoy: if anything here used ARB_DEV_HEALTH_URL, this file would log it.
+  DECOY="$BATS_TEST_TMPDIR/decoy"; : > "$DECOY"
+  export ARB_DEV_HEALTH_URL="file://$DECOY"
+  # gh must never be called while dev is held.
+  export GH_LOG="$BATS_TEST_TMPDIR/gh.log"
+  printf '#!/bin/sh\necho "$*" >> "$GH_LOG"\nexit 9\n' > "$STUB_DIR/gh"; chmod +x "$STUB_DIR/gh"
   export PATH="$STUB_DIR:$PATH"
+
+  # Dev's server: a real HTTP listener answering the health path.
+  export ARB_DEV_PORT; ARB_DEV_PORT="$(free_port)"
+  DEV_LOG="$BATS_TEST_TMPDIR/dev.log"; : > "$DEV_LOG"
+  serve_health "$ARB_DEV_PORT" "$DEV_LOG"
+
   "$SCRIPT" init >/dev/null
 
   # The current build, active and serving.
@@ -43,18 +63,23 @@ STUB
   M="$ARB_DEV_ROOT/maintenance"
   FLAG="$ARB_DEV_ROOT/home/.arbitron/server-hold"
 
-  # The stub dry run records its arguments, its environment, whether it could
-  # take either lock and whether the marker was there; then it does what the
-  # test asks (PROMOTE_DO: a shell snippet) and exits PROMOTE_RC.
+  # The stub dry run records its arguments, its environment, its parent, what
+  # its descriptors 9 and 7 are and whether either lock could be taken, and
+  # the markers; then it does what the test asks (PROMOTE_DO) and exits
+  # PROMOTE_RC.
   export PROMOTE_REC="$BATS_TEST_TMPDIR/promote.rec"
   cat > "$STUB_DIR/promote" <<'STUB'
 #!/bin/bash
 {
   echo "args: $*"
   echo "env: ARB_DEV_ROOT=$ARB_DEV_ROOT PORT=$PORT HOLD_FLAG=$HOLD_FLAG"
+  echo "ppid: $PPID"
+  echo "fd9: $(readlink /proc/$$/fd/9)"
+  echo "fd7: $(readlink /proc/$$/fd/7)"
   if flock -n "$ARB_DEV_ROOT/.arbdev.lock" true; then echo "root lock: free"; else echo "root lock: held"; fi
   if flock -n "$ARB_DEV_CONTAINER_LOCK" true; then echo "container lock: free"; else echo "container lock: held"; fi
   echo "marker: $(cat "$ARB_DEV_ROOT/maintenance" 2>/dev/null)"
+  echo "hold: $(cat "${ARB_DEV_CONTAINER_LOCK%.lock}.hold" 2>/dev/null)"
 } >> "$PROMOTE_REC"
 eval "${PROMOTE_DO:-}"
 exit "${PROMOTE_RC:-0}"
@@ -63,13 +88,64 @@ STUB
   export ARB_DEV_PROMOTE="$STUB_DIR/promote"
 }
 
+teardown() {
+  local f
+  for f in "$BATS_TEST_TMPDIR"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+  true
+}
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+# serve_health <port> <log> [name]: a real HTTP server that answers 200 to
+# GET /api/v1/health and logs each request line; pid in <name>.pid.
+serve_health() {
+  local name="${3:-dev}"
+  python3 -c '
+import http.server, sys
+log = open(sys.argv[2], "a", buffering=1)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def handle_one_request(self):
+        super().handle_one_request()
+    def do_GET(self):
+        log.write("GET " + self.path + "\n")
+        self.send_response(200 if self.path == "/api/v1/health" else 404); self.end_headers()
+    def do_POST(self): log.write("POST " + self.path + "\n"); self.send_response(500); self.end_headers()
+s = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+print("ready", flush=True); s.serve_forever()
+' "$1" "$2" > "$BATS_TEST_TMPDIR/$name.out" 2>&1 &
+  echo $! > "$BATS_TEST_TMPDIR/$name.pid"
+  for _ in $(seq 50); do grep -q ready "$BATS_TEST_TMPDIR/$name.out" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+
+# listener <port> <log>: a real TCP listener (a stand-in) that logs each
+# connection and the first line it receives; pid in standin.pid.
+listener() {
+  python3 -c '
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8)
+log = open(sys.argv[2], "a", buffering=1)
+print("ready", flush=True)
+while True:
+    c, _ = s.accept(); log.write("connect\n"); c.settimeout(2)
+    try: log.write("line " + c.recv(4096).split(b"\r\n")[0].decode() + "\n")
+    except Exception: pass
+    c.close()
+' "$1" "$2" > "$BATS_TEST_TMPDIR/standin.out" 2>&1 &
+  echo $! > "$BATS_TEST_TMPDIR/standin.pid"
+  for _ in $(seq 50); do grep -q ready "$BATS_TEST_TMPDIR/standin.out" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+
 # fake_server <exe>: the container's init (100) has one `arbitron serve` (101)
 # running <exe>, in the host's network namespace, owning the listener on dev's
 # port. The host's own table ($PROC/net) starts with nothing listening.
 TCP_HDR='  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode'
 listen_line() {
   printf '   0: %s:%s %s:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1 0 100 0 0 10 0\n' \
-    "$1" "$(printf '%04X' "${3:-${ARB_DEV_PORT:-9090}}")" "$(printf '0%.0s' $(seq ${#1}))" "$2"
+    "$1" "$(printf '%04X' "${3:-$ARB_DEV_PORT}")" "$(printf '0%.0s' $(seq ${#1}))" "$2"
 }
 fake_server() {
   local p="$ARB_DEV_PROC"
@@ -84,12 +160,24 @@ fake_server() {
   printf '%s\n' "$TCP_HDR" > "$p/net/tcp"; printf '%s\n' "$TCP_HDR" > "$p/net/tcp6"
 }
 
+rec() { sed -n "s/^$1: //p" "$PROMOTE_REC"; }
+health_requests() { grep -c '^GET /api/v1/health$' "$DEV_LOG" || true; }
+
+# --- rehearse --approve ------------------------------------------------------------
+
 @test "rehearse refuses when a dev marker exists" {
   printf 'held by hand\n' > "$M"
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [[ "$output" == *"maintenance exists: dev is already held"* ]]
   [ "$(cat "$M")" = "held by hand" ]
-  [ ! -e "$PROMOTE_REC" ]
+  [ ! -e "$PROMOTE_REC" ]; [ ! -e "$H" ]
+}
+
+@test "rehearse refuses while another root's rehearsal holds the shared container" {
+  printf '{"rehearsal":"other","root":"/elsewhere"}\n' > "$H"
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"held by rehearsal other of root /elsewhere"* ]]
+  [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
 }
 
 @test "rehearse refuses a malformed approval or a missing one, touching nothing" {
@@ -97,7 +185,7 @@ fake_server() {
   [ "$status" -ne 0 ]; [[ "$output" == *"usage"* ]]
   run "$SCRIPT" rehearse
   [ "$status" -ne 0 ]; [[ "$output" == *"usage"* ]]
-  [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
+  [ ! -e "$M" ]; [ ! -e "$H" ]; [ ! -e "$PROMOTE_REC" ]
 }
 
 @test "rehearse refuses unless the current build is the active one" {
@@ -107,99 +195,148 @@ fake_server() {
   [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
 }
 
-@test "rehearse holds the dev lock and the container lock while the dry run runs" {
+@test "rehearse refuses a staged binary that is a link" {
+  mv "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$BATS_TEST_TMPDIR/real"
+  ln -s "$BATS_TEST_TMPDIR/real" "$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"without links"* ]]
+  [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
+}
+
+@test "the dry run inherits dev's lock and the container lock on 9 and 7, and both are held" {
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -eq 0 ]
-  grep -qx "root lock: held" "$PROMOTE_REC"
-  grep -qx "container lock: held" "$PROMOTE_REC"
+  [ "$(rec fd9)" = "$ARB_DEV_ROOT/.arbdev.lock" ]
+  [ "$(rec fd7)" = "$ARB_DEV_CONTAINER_LOCK" ]
+  [ "$(rec 'root lock')" = held ]; [ "$(rec 'container lock')" = held ]
 }
 
 @test "the dry run gets the rehearsal id, the approval, dev's root, port and flag, and runs in the foreground" {
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -eq 0 ]
-  marker="$(sed -n 's/^marker: //p' "$PROMOTE_REC")"
-  id="$(jq -r .rehearsal <<< "$marker")"
+  id="$(jq -r .rehearsal <<< "$(rec marker)")"
   [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
-  grep -qx "args: dry-run --target dev --rehearsal $id --approve $APPROVE --foreground" "$PROMOTE_REC"
-  grep -qx "env: ARB_DEV_ROOT=$ARB_DEV_ROOT PORT=9090 HOLD_FLAG=/home/arbitron/.arbitron/server-hold" "$PROMOTE_REC"
+  [ "$(rec args)" = "dry-run --target dev --rehearsal $id --approve $APPROVE --foreground" ]
+  [ "$(rec env)" = "ARB_DEV_ROOT=$ARB_DEV_ROOT PORT=$ARB_DEV_PORT HOLD_FLAG=/home/arbitron/.arbitron/server-hold" ]
 }
 
-@test "the marker names the rehearsal, the build, its digest, the activation and the wrapper" {
+@test "both markers name the rehearsal, this root, the build, its digest, the activation and the wrapper (the dry run's parent)" {
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -eq 0 ]
-  marker="$(sed -n 's/^marker: //p' "$PROMOTE_REC")"
-  jq -e --arg sha "$SHA" --arg dg "$DIGEST" --arg a "$ACT" \
-    '.sha == $sha and .digest == $dg and .activation == $a and (.wrapper_pid | type == "number")
-     and (.started_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' <<< "$marker"
+  for k in marker hold; do
+    jq -e --arg sha "$SHA" --arg dg "$DIGEST" --arg a "$ACT" --arg root "$ARB_DEV_ROOT" --argjson pp "$(rec ppid)" \
+      '.sha == $sha and .digest == $dg and .activation == $a and .root == $root and .wrapper_pid == $pp
+       and (.started_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' <<< "$(rec "$k")"
+  done
+  [ "$(rec marker)" = "$(rec hold)" ]
 }
 
-@test "a passing dry run clears the marker" {
+@test "a passing dry run clears both markers, and rehearse sends dev no request" {
   run "$SCRIPT" rehearse --approve "$APPROVE"
-  [ "$status" -eq 0 ]; [ ! -e "$M" ]
+  [ "$status" -eq 0 ]; [ ! -e "$M" ]; [ ! -e "$H" ]
+  [ ! -s "$DEV_LOG" ]
 }
 
-@test "a failure leaving the container stopped keeps the marker, so pull does nothing" {
+@test "a failure leaving the container stopped keeps both markers, so pull and canary do nothing, here or from another root" {
   PROMOTE_RC=3 PROMOTE_DO='rm -f "$DOCKER_PS_ID"' run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [[ "$output" == *"--recover"* ]]
-  [ -e "$M" ]
+  [ -e "$M" ]; [ -e "$H" ]
+  : > "$DOCKER_LOG"
   run "$SCRIPT" pull
-  [[ "$output" == *"maintenance exists; skipping"* ]]
+  [ "$status" -eq 0 ]; [[ "$output" == *"maintenance exists; skipping"* ]]
+  run "$SCRIPT" canary
+  [ "$status" -eq 0 ]; [[ "$output" == *"skipping"* ]]
+  ARB_DEV_ROOT="$BATS_TEST_TMPDIR/root-b" run "$SCRIPT" pull
+  [ "$status" -eq 0 ]; [[ "$output" == *"held by rehearsal"*"skipping"* ]]
+  ARB_DEV_ROOT="$BATS_TEST_TMPDIR/root-b" run "$SCRIPT" deploy "$SHA"
+  [ "$status" -ne 0 ]; [[ "$output" == *"held by rehearsal"* ]]
+  [ ! -e "$GH_LOG" ]
+  ! grep -qE ' (up|restart) ' "$DOCKER_LOG"
+  [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA" ]
 }
 
-@test "a failure leaving the server flag keeps the marker" {
+@test "a failure leaving the server flag keeps the markers" {
   PROMOTE_RC=3 PROMOTE_DO='printf x > "$ARB_DEV_ROOT/home/.arbitron/server-hold"' run "$SCRIPT" rehearse --approve "$APPROVE"
-  [ "$status" -ne 0 ]; [ -e "$M" ]
+  [ "$status" -ne 0 ]; [ -e "$M" ]; [ -e "$H" ]
 }
 
-@test "a failure leaving another build serving, or another build current, keeps the marker" {
+@test "a failure leaving another build serving, another build current, no listener, or another root's home keeps the markers" {
   o="$BATS_TEST_TMPDIR/other"; printf 'other\n' > "$o"
   PROMOTE_RC=3 PROMOTE_DO="ln -sfn '$o' '$ARB_DEV_PROC/101/exe'" run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [ -e "$M" ]
-  rm -f "$M"; fake_server "$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  rm -f "$M" "$H"; fake_server "$ARB_DEV_ROOT/builds/$SHA/arbitron"
   PROMOTE_RC=3 PROMOTE_DO='rm -f "$ARB_DEV_ROOT/builds/active.json"' run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [ -e "$M" ]
+  rm -f "$M" "$H"; jq -n --arg sha "$SHA" --arg b "$(sha256sum < "$ARB_DEV_ROOT/builds/$SHA/BUILD.json" | cut -d' ' -f1)" --arg a "$ACT" \
+    '{sha: $sha, build: $b, activation: $a}' > "$ARB_DEV_ROOT/builds/active.json"
+  # The server runs but has not bound dev's port.
+  PROMOTE_RC=3 PROMOTE_DO="rm -f '$ARB_DEV_PROC/101/fd/7'" run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [ -e "$M" ]
+  rm -f "$M" "$H"; fake_server "$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  STUB_HOME=/elsewhere/home PROMOTE_RC=3 run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [ -e "$M" ]
 }
 
-@test "a failure with the expected build serving and no flag clears the marker, and still fails" {
+@test "a failure with the expected build serving and no flag clears both markers, and still fails" {
   PROMOTE_RC=3 run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [[ "$output" == *"failed"* ]]
-  [ ! -e "$M" ]
+  [ ! -e "$M" ]; [ ! -e "$H" ]
   [ -e "$PROMOTE_REC" ]
 }
 
-@test "a marker replaced during the dry run is left alone" {
+@test "a marker replaced during the dry run is left alone, and so is the hold" {
   PROMOTE_DO='printf "{\"rehearsal\":\"someone-else\"}" > "$ARB_DEV_ROOT/maintenance"' run "$SCRIPT" rehearse --approve "$APPROVE"
-  [ "$status" -ne 0 ]; [[ "$output" == *"no longer"* ]]
-  [ "$(jq -r .rehearsal "$M")" = someone-else ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer the ones it made"* ]]
+  [ "$(jq -r .rehearsal "$M")" = someone-else ]; [ -e "$H" ]
 }
 
-@test "maintenance off will not clear a rehearsal's marker" {
+@test "a hold rewritten during the dry run (same name, new bytes) is left alone" {
+  PROMOTE_DO='jq -c ".x = 1" "${ARB_DEV_CONTAINER_LOCK%.lock}.hold" > /tmp/h.$$ && cat /tmp/h.$$ > "${ARB_DEV_CONTAINER_LOCK%.lock}.hold"; rm -f /tmp/h.$$' \
+    run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer the ones it made"* ]]
+  [ -e "$M" ]; [ "$(jq -r .x "$H")" = 1 ]
+}
+
+@test "maintenance on keeps a rehearsal's marker byte for byte, and off will not clear it" {
   PROMOTE_RC=3 PROMOTE_DO='rm -f "$DOCKER_PS_ID"' run "$SCRIPT" rehearse --approve "$APPROVE"
-  [ -e "$M" ]
+  [ -e "$M" ]; before="$(cat "$M")"
+  run "$SCRIPT" maintenance on
+  [ "$status" -eq 0 ]; [[ "$output" == *"left as it is"* ]]
+  [ "$(cat "$M")" = "$before" ]
   run "$SCRIPT" maintenance off
   [ "$status" -ne 0 ]; [[ "$output" == *"--recover"* ]]
-  [ -e "$M" ]
+  [ "$(cat "$M")" = "$before" ]
 }
 
 @test "a marker that appears just before ours is linked in is not replaced" {
-  # mktemp (the step before the link) lets another holder in.
-  printf '#!/bin/bash\nprintf "raced\\n" > "$ARB_DEV_ROOT/maintenance"\nexec /usr/bin/mktemp "$@"\n' > "$BATS_TEST_TMPDIR/stub/mktemp"
-  chmod +x "$BATS_TEST_TMPDIR/stub/mktemp"
+  # mktemp (the step before each link) lets another holder in.
+  printf '#!/bin/bash\ncase "$*" in *.maintenance.*) printf "raced\\n" > "$ARB_DEV_ROOT/maintenance" ;; esac\nexec /usr/bin/mktemp "$@"\n' > "$STUB_DIR/mktemp"
+  chmod +x "$STUB_DIR/mktemp"
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -ne 0 ]; [[ "$output" == *"appeared"* ]]
   [ "$(cat "$M")" = raced ]
+  [ ! -e "$H" ]                          # the hold it took is given back
   [ ! -e "$PROMOTE_REC" ]
   [ -z "$(ls -A "$ARB_DEV_ROOT" | grep '^\.maintenance\.')" ]
+}
+
+@test "a hold that appears just before ours is linked in is not replaced" {
+  printf '#!/bin/bash\ncase "$*" in *.hold.*) printf "raced\\n" > "${ARB_DEV_CONTAINER_LOCK%%.lock}.hold" ;; esac\nexec /usr/bin/mktemp "$@"\n' > "$STUB_DIR/mktemp"
+  chmod +x "$STUB_DIR/mktemp"
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"appeared"* ]]
+  [ "$(cat "$H")" = raced ]; [ ! -e "$M" ]; [ ! -e "$PROMOTE_REC" ]
 }
 
 # --- rehearse --recover ----------------------------------------------------------
 
 ID=0a1b2c3d-0000-4000-8000-123456789abc
-# held <id>: dev left behind by a failed rehearsal <id>: its marker, and the
-# container stopped.
+# held <id>: dev left behind by a failed rehearsal <id> of this root: both
+# markers, and the container stopped.
 held() {
-  jq -nc --arg id "$1" --arg sha "$SHA" --arg dg "$DIGEST" --arg a "$ACT" \
-    '{rehearsal: $id, started_at: "2026-12-09T00:00:00Z", sha: $sha, digest: $dg, activation: $a, wrapper_pid: 1}' > "$M"
+  jq -nc --arg id "$1" --arg sha "$SHA" --arg dg "$DIGEST" --arg a "$ACT" --arg root "$ARB_DEV_ROOT" \
+    '{rehearsal: $id, root: $root, started_at: "2026-12-09T00:00:00Z", sha: $sha, digest: $dg, activation: $a, wrapper_pid: 1}' > "$M"
+  cp "$M" "$H"
   rm -f "$DOCKER_PS_ID"
 }
 # flag_by <id>: the server flag rehearsal <id> wrote, and its journal entry.
@@ -209,41 +346,29 @@ flag_by() {
   jq -n --arg dg "$(sha256sum < "$FLAG" | cut -d' ' -f1)" --arg p "$FLAG" '{flag: {path: $p, digest: $dg, created: true}}' \
     > "$ARB_DEV_ROOT/rehearsals/$1/state.json"
 }
-# The docker stub starts the container (and its server) on `up`.
 started() { cat "$DOCKER_LOG" 2>/dev/null | grep -c ' up -d arbitron' || true; }
+# up_runs: `compose up` starts the container (its server then runs).
 up_runs() { printf '%s\n' 'case " $* " in *" up "*) echo abc123 > "$DOCKER_PS_ID" ;; esac' >> "$STUB_DIR/docker.hook"; }
-setup_hook() {
-  : > "$STUB_DIR/docker.hook"
-  sed -i '2a [ -f "$(dirname "$0")/docker.hook" ] && . "$(dirname "$0")/docker.hook"' "$STUB_DIR/docker"
-}
-
-# listener <port> <log>: a real TCP listener that logs each connection and
-# the first line it receives; its pid in $BATS_TEST_TMPDIR/listener.pid.
-listener() {
-  python3 -c '
-import socket, sys, threading
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8)
-log = open(sys.argv[2], "a", buffering=1)
-print("ready", flush=True)
-while True:
-    c, _ = s.accept(); log.write("connect\n"); c.settimeout(2)
-    try: log.write("line " + c.recv(4096).split(b"\r\n")[0].decode() + "\n")
-    except Exception: pass
-    c.close()
-' "$1" "$2" > "$BATS_TEST_TMPDIR/listener.out" 2>&1 &
-  echo $! > "$BATS_TEST_TMPDIR/listener.pid"
-  for _ in $(seq 50); do grep -q ready "$BATS_TEST_TMPDIR/listener.out" 2>/dev/null && return 0; sleep 0.1; done
-  return 1
-}
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-teardown() { [ -f "$BATS_TEST_TMPDIR/listener.pid" ] && kill "$(cat "$BATS_TEST_TMPDIR/listener.pid")" 2>/dev/null; true; }
 
 @test "recover with another id is refused" {
-  held "$ID"; setup_hook; up_runs
+  held "$ID"; up_runs
   run "$SCRIPT" rehearse --recover 99999999-0000-4000-8000-000000000000
   [ "$status" -ne 0 ]; [[ "$output" == *"does not name rehearsal"* ]]
   [ -e "$M" ]; [ "$(started)" = 0 ]
+}
+
+@test "recover refuses when the container hold is missing, another rehearsal's, or another root's" {
+  held "$ID"; up_runs
+  rm "$H"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not name rehearsal $ID of this root"* ]]
+  jq -c '.rehearsal = "x"' "$M" > "$H"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"of this root"* ]]
+  jq -c '.root = "/elsewhere"' "$M" > "$H"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"of this root"* ]]
+  [ "$(started)" = 0 ]; [ -e "$M" ]
 }
 
 @test "recover refuses a malformed id" {
@@ -252,101 +377,171 @@ teardown() { [ -f "$BATS_TEST_TMPDIR/listener.pid" ] && kill "$(cat "$BATS_TEST_
   [ "$status" -ne 0 ]; [[ "$output" == *"usage"* ]]
 }
 
-@test "recover after a stopped container restarts the expected build and clears the marker" {
-  held "$ID"; setup_hook; up_runs
+@test "recover after a stopped container restarts the expected build, checks health only at dev's verified port, and clears both markers" {
+  held "$ID"; up_runs
   ln -sfn "$(printf 'd%.0s' {1..40})" "$ARB_DEV_ROOT/builds/current"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -eq 0 ]
   [ "$(started)" = 1 ]
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA" ]
-  [ ! -e "$M" ]
+  [ ! -e "$M" ]; [ ! -e "$H" ]
+  [ "$(health_requests)" -ge 1 ]
+  ! grep -qv '^GET /api/v1/health$' "$DEV_LOG"
 }
 
-@test "recover with the container running starts nothing and clears the marker" {
+@test "recover with the container running starts nothing and clears both markers" {
   held "$ID"; echo abc123 > "$DOCKER_PS_ID"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -eq 0 ]; [ "$(started)" = 0 ]; [ ! -e "$M" ]
+  [ "$status" -eq 0 ]; [ "$(started)" = 0 ]; [ ! -e "$M" ]; [ ! -e "$H" ]
 }
 
-@test "recover removes the flag its rehearsal wrote, unchanged, and clears the marker" {
-  held "$ID"; setup_hook; up_runs; flag_by "$ID"
+@test "recover keeps the markers when the server does not answer its health check" {
+  held "$ID"; up_runs
+  kill "$(cat "$BATS_TEST_TMPDIR/dev.pid")"; rm "$BATS_TEST_TMPDIR/dev.pid"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -eq 0 ]; [ ! -e "$FLAG" ]; [ ! -e "$M" ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not become healthy"* ]]; [ -e "$M" ]; [ -e "$H" ]
 }
 
-@test "recover leaves a flag it did not write and keeps the marker" {
-  held "$ID"; setup_hook; up_runs
+@test "recover waits, without traffic, for the server to bind before its first health request" {
+  held "$ID"; up_runs
+  # The server binds a second after the container starts.
+  rm "$ARB_DEV_PROC/101/fd/7"
+  printf 'case " $* " in *" up "*) ( sleep 1; ln -s "socket:[55555]" "%s/101/fd/7" ) & ;; esac\n' "$ARB_DEV_PROC" >> "$STUB_DIR/docker.hook"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -eq 0 ]; [ ! -e "$M" ]
+}
+
+@test "recover removes the flag its rehearsal wrote, unchanged, and clears the markers" {
+  held "$ID"; up_runs; flag_by "$ID"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -eq 0 ]; [ ! -e "$FLAG" ]; [ ! -e "$M" ]; [ ! -e "$H" ]
+}
+
+@test "recover leaves a flag it did not write and keeps the markers" {
+  held "$ID"; up_runs
   flag_by 99999999-0000-4000-8000-000000000000
   mkdir -p "$ARB_DEV_ROOT/rehearsals/$ID"; cp "$ARB_DEV_ROOT/rehearsals/99999999-0000-4000-8000-000000000000/state.json" "$ARB_DEV_ROOT/rehearsals/$ID/"
   before="$(cat "$FLAG")"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]
-  [ "$(cat "$FLAG")" = "$before" ]; [ -e "$M" ]
+  [ "$(cat "$FLAG")" = "$before" ]; [ -e "$M" ]; [ -e "$H" ]
 }
 
-@test "recover leaves its own flag when its bytes changed, or no journal records it" {
-  held "$ID"; setup_hook; up_runs; flag_by "$ID"
+@test "recover leaves its own flag when its bytes changed, no journal records it, or it is a link" {
+  held "$ID"; up_runs; flag_by "$ID"
   printf '{"by":"promote-prod.sh","promotion_id":"%s","x":1}' "$ID" > "$FLAG"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]; [ -e "$FLAG" ]; [ -e "$M" ]
   flag_by "$ID"; rm "$ARB_DEV_ROOT/rehearsals/$ID/state.json"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]; [ -e "$FLAG" ]; [ -e "$M" ]
-  flag_by "$ID"; rm "$FLAG"; ln -s "$BATS_TEST_TMPDIR/elsewhere" "$FLAG"
+  flag_by "$ID"; mv "$FLAG" "$BATS_TEST_TMPDIR/copy"; ln -s "$BATS_TEST_TMPDIR/copy" "$FLAG"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]; [ -L "$FLAG" ]; [ -e "$M" ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]; [ -L "$FLAG" ]; [ -e "$BATS_TEST_TMPDIR/copy" ]; [ -e "$M" ]
 }
 
-@test "recover refuses a staged binary that does not hash to the marker's digest, before starting anything" {
-  held "$ID"; setup_hook; up_runs
+@test "recover leaves a flag replaced after it was read (another file at the path)" {
+  held "$ID"; up_runs; flag_by "$ID"
+  # stat is the last look before the unlink: the flag is swapped for a copy
+  # with the same bytes first.
+  printf '#!/bin/bash\ncase "$*" in "-c %%d:%%i -- "*server-hold) cp "%s" "%s.n"; mv -f "%s.n" "%s" ;; esac\nexec /usr/bin/stat "$@"\n' "$FLAG" "$FLAG" "$FLAG" "$FLAG" > "$STUB_DIR/stat"
+  chmod +x "$STUB_DIR/stat"
+  run "$SCRIPT" rehearse --recover "$ID"
+  rm -f "$STUB_DIR/stat"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]; [ -e "$FLAG" ]; [ -e "$M" ]
+}
+
+@test "recover refuses a staged binary that does not hash to the marker's digest, before starting anything or sending anything" {
+  held "$ID"; up_runs
   printf '#!/bin/sh\necho changed\n' > "$ARB_DEV_ROOT/builds/$SHA/arbitron"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"does not hash to"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"hashing to the marker's digest"* ]]
+  [ "$(started)" = 0 ]; [ -e "$M" ]; [ ! -s "$DEV_LOG" ]
+}
+
+@test "recover refuses a staged binary that is a link, even to the marker's bytes" {
+  held "$ID"; up_runs
+  mv "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$BATS_TEST_TMPDIR/real"
+  ln -s "$BATS_TEST_TMPDIR/real" "$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a regular file"* ]]
   [ "$(started)" = 0 ]; [ -e "$M" ]
 }
 
-@test "recover keeps the marker when the restarted server is not the expected build" {
-  held "$ID"; setup_hook; up_runs
+@test "with the container running a restaged build of the same sha, recover sends nothing and leaves the flag" {
+  held "$ID"; echo abc123 > "$DOCKER_PS_ID"; flag_by "$ID"
+  printf '#!/bin/sh\necho restaged\n' > "$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"hashing to the marker's digest"* ]]
+  [ ! -s "$DEV_LOG" ]; [ -e "$FLAG" ]; [ -e "$M" ]
+}
+
+@test "recover keeps the markers when the restarted server is not the expected build, and sends it nothing" {
+  held "$ID"; up_runs
   o="$BATS_TEST_TMPDIR/other"; printf 'other\n' > "$o"; ln -sfn "$o" "$ARB_DEV_PROC/101/exe"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"is not build $SHA's"* ]]; [ -e "$M" ]
+  [ ! -s "$DEV_LOG" ]
 }
 
-@test "recover keeps the marker when the build is no longer the active one" {
-  held "$ID"; setup_hook; up_runs
+@test "recover keeps the markers when the build is no longer the active one" {
+  held "$ID"; up_runs
   rm "$ARB_DEV_ROOT/builds/active.json"
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"--force-maintenance"* ]]; [ -e "$M" ]
 }
 
-@test "a rehearsal failure after the stop, then pull with a newer build: the active build and container are untouched" {
-  PROMOTE_RC=3 PROMOTE_DO='rm -f "$DOCKER_PS_ID"' run "$SCRIPT" rehearse --approve "$APPROVE"
-  [ -e "$M" ]
-  : > "$DOCKER_LOG"
-  run "$SCRIPT" pull
-  [[ "$output" == *"maintenance exists; skipping"* ]]
-  [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA" ]
-  ! grep -qE ' (up|restart) ' "$DOCKER_LOG"
+@test "recover keeps the markers when the container mounts another root's home" {
+  held "$ID"; up_runs
+  STUB_HOME=/elsewhere/home run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not serving $SHA cleanly"* ]]; [ -e "$M" ]; [ -e "$H" ]
+}
+
+@test "recover refuses a marker without a well-formed build and digest" {
+  held "$ID"; up_runs
+  jq -c '.sha = "../../etc"' "$M" > "$M.t" && mv "$M.t" "$M"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not record a build and digest"* ]]
+  [ "$(started)" = 0 ]; [ -e "$M" ]
+}
+
+@test "recover with either host socket table unreadable starts nothing" {
+  held "$ID"; up_runs
+  rm "$ARB_DEV_PROC/net/tcp6"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"tcp6 is unreadable"* ]]
+  printf '%s\n' "$TCP_HDR" > "$ARB_DEV_PROC/net/tcp6"; rm "$ARB_DEV_PROC/net/tcp"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"tcp is unreadable"* ]]
+  [ "$(started)" = 0 ]; [ -e "$M" ]
+}
+
+@test "recover starts nothing while something listens on Docker's healthcheck port" {
+  held "$ID"; up_runs
+  { printf '%s\n' "$TCP_HDR"; listen_line 0100007F 77777 9090; } > "$ARB_DEV_PROC/net/tcp"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"port 9090, where Docker's healthcheck probes"* ]]
+  [ "$(started)" = 0 ]; [ -e "$M" ]
 }
 
 @test "recover with a stand-in on dev's port before it starts: zero connections, nothing started" {
-  port="$(free_port)"; export ARB_DEV_PORT="$port"; unset ARB_DEV_HEALTH_URL
+  port="$(free_port)"; export ARB_DEV_PORT="$port"
   fake_server "$ARB_DEV_ROOT/builds/$SHA/arbitron"
   rm -rf "$ARB_DEV_PROC/net"; ln -s /proc/net "$ARB_DEV_PROC/net"    # the host's real table
   log="$BATS_TEST_TMPDIR/standin.log"; : > "$log"
   listener "$port" "$log"
-  held "$ID"; setup_hook; up_runs
+  held "$ID"; up_runs
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"listens on dev's port"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"listens on dev's port $port"* ]]
   [ "$(started)" = 0 ]; [ -e "$M" ]
   [ ! -s "$log" ]
 }
 
-@test "recover with a stand-in that binds after the port check: zero writes, and recovery refuses" {
-  port="$(free_port)"; export ARB_DEV_PORT="$port"; unset ARB_DEV_HEALTH_URL
+@test "recover with a stand-in that binds after the port check: no request reaches it, and recovery refuses" {
+  port="$(free_port)"; export ARB_DEV_PORT="$port"
   fake_server "$ARB_DEV_ROOT/builds/$SHA/arbitron"
   log="$BATS_TEST_TMPDIR/standin.log"; : > "$log"
-  held "$ID"; setup_hook; up_runs
+  held "$ID"; up_runs
   # The stand-in binds as the container starts, so the server cannot; the
   # server's view of the table is the host's real one.
   export -f listener; export BATS_TEST_TMPDIR
@@ -355,46 +550,52 @@ teardown() { [ -f "$BATS_TEST_TMPDIR/listener.pid" ] && kill "$(cat "$BATS_TEST_
   run "$SCRIPT" rehearse --recover "$ID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not held (only) by the dev container"* ]]
   [ -e "$M" ]
-  kill -0 "$(cat "$BATS_TEST_TMPDIR/listener.pid")"    # the stand-in really holds the port
-  ! grep -qE '^line (POST|PUT|PATCH|DELETE)' "$log"
-  ! grep -q '^connect' "$log"
+  kill -0 "$(cat "$BATS_TEST_TMPDIR/standin.pid")"    # the stand-in really holds the port
+  [ ! -s "$log" ]
 }
 
-@test "recover refuses a marker without a well-formed build and digest" {
-  held "$ID"; setup_hook; up_runs
-  jq -c '.sha = "../../etc"' "$M" > "$M.t" && mv "$M.t" "$M"
+@test "nothing here ever uses ARB_DEV_HEALTH_URL" {
+  held "$ID"; up_runs
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"does not record a build and digest"* ]]
+  [ "$status" -eq 0 ]
+  ARB_DEV_HEALTH_URL="http://127.0.0.1:1/never" run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -eq 0 ]
+  held "$ID"; up_runs
+  ARB_DEV_HEALTH_URL="http://127.0.0.1:1/never" run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -eq 0 ]
+}
+
+@test "a socket-table read error is never taken as a free port" {
+  held "$ID"; up_runs
+  printf '#!/bin/bash\ncase "$*" in *net/tcp*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$STUB_DIR/awk"; chmod +x "$STUB_DIR/awk"
+  run "$SCRIPT" rehearse --recover "$ID"
+  rm -f "$STUB_DIR/awk"
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot read the host's socket tables"* ]]
   [ "$(started)" = 0 ]; [ -e "$M" ]
 }
 
-@test "recover keeps the marker when the server does not become healthy" {
-  held "$ID"; setup_hook; up_runs
-  rm -f "$BATS_TEST_TMPDIR/health"
+@test "a build restaged as the container starts is never sent a request" {
+  held "$ID"; up_runs
+  # The staged bytes change and the server runs the new ones: it matches
+  # what is staged now, but not the rehearsal's digest.
+  printf 'case " $* " in *" up "*) printf "#!/bin/sh\\necho new\\n" > "%s" ;; esac\n' "$ARB_DEV_ROOT/builds/$SHA/arbitron" >> "$STUB_DIR/docker.hook"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"did not become healthy"* ]]; [ -e "$M" ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not hash to the rehearsal's digest"* ]]
+  [ ! -s "$DEV_LOG" ]; [ -e "$M" ]
 }
 
-@test "recover leaves a flag that is a link, even to the journaled bytes" {
-  held "$ID"; setup_hook; up_runs; flag_by "$ID"
-  mv "$FLAG" "$BATS_TEST_TMPDIR/copy"; ln -s "$BATS_TEST_TMPDIR/copy" "$FLAG"
+@test "a marker rewritten during recovery is left as it is" {
+  held "$ID"; up_runs
+  printf 'case " $* " in *" up "*) jq -c ".note = 1" "%s" > "%s.n" && cat "%s.n" > "%s" ;; esac\n' "$M" "$M" "$M" "$M" >> "$STUB_DIR/docker.hook"
   run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"not this rehearsal's"* ]]
-  [ -L "$FLAG" ]; [ -e "$BATS_TEST_TMPDIR/copy" ]; [ -e "$M" ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"maintenance changed; left as it is"* ]]
+  [ "$(jq -r .note "$M")" = 1 ]
 }
 
-@test "recover keeps the marker when the running server is a build other than the marker's digest" {
-  held "$ID"; echo abc123 > "$DOCKER_PS_ID"
-  # builds/<sha> was restaged with other bytes and the container runs them.
-  printf '#!/bin/sh\necho restaged\n' > "$ARB_DEV_ROOT/builds/$SHA/arbitron"
-  run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"not serving"* ]]; [ -e "$M" ]
-}
-
-@test "recover with the host's socket table unreadable starts nothing" {
-  held "$ID"; setup_hook; up_runs
-  rm "$ARB_DEV_PROC/net/tcp"
-  run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"unreadable"* ]]
-  [ "$(started)" = 0 ]; [ -e "$M" ]
+@test "a flag that is a FIFO is refused without blocking" {
+  held "$ID"; up_runs; flag_by "$ID"
+  rm "$FLAG"; mkfifo "$FLAG"
+  run timeout 30 "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [ "$status" -ne 124 ]; [[ "$output" == *"not this rehearsal's"* ]]
+  [ -p "$FLAG" ]; [ -e "$M" ]
 }
