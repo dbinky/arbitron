@@ -108,7 +108,7 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		base:  base,
 		token: cfg.Token,
-		http:  &http.Client{Transport: rt, Timeout: cfg.Timeout},
+		http:  &http.Client{Transport: rt, Timeout: cfg.Timeout, CheckRedirect: noRedirect},
 		ws:    newWSDialer(base, rt, cfg.Token),
 	}, nil
 }
@@ -245,6 +245,11 @@ func transportFor(cfg Config) (http.RoundTripper, error) {
 	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 	return t, nil
 }
+
+// noRedirect stops the client at the first 3xx so the response is returned
+// as is. The REST API never redirects, and Go's default policy would still
+// forward Authorization to another port or scheme of the same host.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func innerURLError(err error) error {
 	var ue *url.Error

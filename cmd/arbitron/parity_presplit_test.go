@@ -53,7 +53,9 @@ func TestParityPreSplit_InvalidTriggerPriority(t *testing.T) {
 			case "MCP":
 				result := callMCPTool(t, newMCPServer(ds), adminCtxForLocalUser(t, ds), "instance_trigger", map[string]any{"workflowName": "fx-basic", "priority": "urgent"})
 				assert.True(t, result.IsError)
-				assert.Equal(t, message, mcpText(t, result))
+				env := decodeToolErrorText(t, mcpText(t, result))
+				assert.Equal(t, "BAD_REQUEST", env.Code)
+				assert.Equal(t, message, env.Message)
 			case "engine":
 				_, _, err := ds.eng.TriggerWithDepartment(adminCtxForLocalUser(t, ds), "fx-basic", nil, "urgent", "")
 				assert.ErrorIs(t, err, instance.ErrInvalidPriority)
@@ -103,7 +105,7 @@ func TestParityPreSplit_NotificationWithoutIdentity(t *testing.T) {
 	})
 	srv := newMCPServer(ds)
 	for _, tc := range []struct{ tool, want string }{
-		{"notification_list", `[]`}, {"notification_unread_count", `{"unreadCount":0}`},
+		{"notification_list", `{"items":[],"hasMore":false}`}, {"notification_unread_count", `{"count":0}`},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			result := callMCPTool(t, srv, ctx, tc.tool, map[string]any{})

@@ -38,7 +38,7 @@ func TestConversationHandler_HandleMessage_TruncatedStreamPreservesConversation(
 				close(ch)
 				return ch, nil
 			}
-			handler := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), pinnedResolver{interactiveResolver()}, bus, queue)
+			handler := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), pinnedResolver{interactiveResolver()}, bus, queue)
 			var releases int
 			handler.(interface{ SetPinCacheRelease(func(uuid.UUID)) }).SetPinCacheRelease(func(uuid.UUID) { releases++ })
 			err = handler.HandleMessage(convoCtx(), id, "follow-up")

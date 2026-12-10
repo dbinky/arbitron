@@ -17,22 +17,25 @@ This skill handles trigger configuration only. For creating or editing workflow
 definitions, use the **workflow-authoring** skill. For running workflows, use
 the **workflow-running** skill.
 
-## Available MCP tools
+## How to reach Arbitron
 
-| Tool              | Purpose                                  |
-| ----------------- | ---------------------------------------- |
-| `workflow_list`   | Find workflows by name or browse all     |
-| `workflow_get`    | Read workflow definition and input schema |
-| `workflow_update` | Save trigger configuration changes       |
+Use the `arb` command-line client by default. If only the Arbitron MCP server is
+connected, use the MCP tool in the same row; it returns the same JSON.
+
+| Task                              | `arb` command                                        | MCP tool          |
+| --------------------------------- | ---------------------------------------------------- | ----------------- |
+| Find workflows                    | `arb workflow list`                                  | `workflow_list`   |
+| Read definition and input schema  | `arb workflow get <name>`                            | `workflow_get`    |
+| Save trigger configuration        | `arb workflow update <name> --file <manifest.json>`  | `workflow_update` |
 
 ## Conversational flow
 
 1. **Identify the workflow.** Ask the user which workflow they want to configure.
-   If they are unsure or give a partial name, call `workflow_list` to search and
-   present matching results.
+   If they are unsure or give a partial name, run `arb workflow list` to search
+   and present matching results.
 
-2. **Load the workflow.** Call `workflow_get` to retrieve the full definition,
-   including its input schema and current trigger configuration.
+2. **Load the workflow.** Run `arb workflow get <name>` to retrieve the full
+   definition, including its input schema and current trigger configuration.
 
 3. **Present the input schema.** Display each input clearly:
    - Name
@@ -50,7 +53,8 @@ the **workflow-running** skill.
    If the workflow already has a default priority, show it and ask if the user
    wants to change it.
 
-6. **Save.** Call `workflow_update` with the updated trigger configuration.
+6. **Save.** Write the updated manifest and run
+   `arb workflow update <name> --file <manifest.json>`.
 
 7. **Confirm.** Summarize what was configured: which defaults were set or
    changed, and the priority level.

@@ -79,7 +79,4 @@ func canonicalBinding(method, path string) Binding {
 	return Binding{Method: method, Path: path, Query: CanonicalQuery, Result: ResultJSON}
 }
 
-const (
-	exemptRemovedInPhase5 = "removed in phase 5"
-	cliExclusionTokenMgmt = "spec non-goal: token management"
-)
+const cliExclusionTokenMgmt = "spec non-goal: token management"

@@ -73,7 +73,7 @@ func runVersionCommand(ctx context.Context, rc *RunContext, _ []string) error {
 	if merr != nil {
 		return NewInternalError("encode version report: %s", merr)
 	}
-	if werr := WriteJSONValue(rc.Stdout, body, rc.Terminal); werr != nil {
+	if werr := WriteJSONValue(rc.jsonOut(), body, rc.Terminal); werr != nil {
 		return NewInternalError("write version report: %s", werr)
 	}
 	return failure
@@ -154,7 +154,10 @@ func runCommandsCommand(_ context.Context, rc *RunContext, _ []string) error {
 	if err != nil {
 		return NewInternalError("encode command inventory: %s", err)
 	}
-	if err := WriteJSONValue(rc.Stdout, body, rc.Terminal); err != nil {
+	// The inventory is static (generated from the command table, no runtime
+	// values), so it bypasses credential filtering: a short credential such as
+	// "true" must not corrupt its booleans.
+	if err := WriteJSONValue(rc.rawOut(), body, rc.Terminal); err != nil {
 		return NewInternalError("write command inventory: %s", err)
 	}
 	return nil
@@ -183,19 +186,19 @@ func commandInventory(table []Command) []inventoryEntry {
 			case SourceFlag, SourceWindow:
 				e.Flags = append(e.Flags, inventoryFlag{Name: inventoryFlagName(a), Type: inventoryFlagType(a), Required: a.Required, Description: a.Description})
 			case SourceDocument:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: a.Required, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "document", Flags: []string{a.Flag}, Env: "", Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: a.Required, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "document", Flags: []string{argFlagName(a)}, Env: "", Required: a.Required})
 			case SourceContent:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: false, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "content", Flags: []string{a.Flag}, Env: "", Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: false, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "content", Flags: []string{argFlagName(a)}, Env: "", Required: a.Required})
 			case SourceURL:
 				for _, f := range DerivedFlags(a) {
 					e.Flags = append(e.Flags, inventoryFlag{Name: f.Name, Type: f.Type, Required: false, Description: f.Description})
 				}
 				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "url", Flags: []string{argFlagName(a), argFlagName(a) + "-file"}, Env: "", Required: a.Required})
 			case SourceSecret:
-				e.Flags = append(e.Flags, inventoryFlag{Name: a.Flag, Type: "file", Required: false, Description: a.Description})
-				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "secret", Flags: []string{a.Flag}, Env: a.EnvVar, Required: a.Required})
+				e.Flags = append(e.Flags, inventoryFlag{Name: argFlagName(a), Type: "file", Required: false, Description: a.Description})
+				e.Inputs = append(e.Inputs, inventoryInput{Name: a.Name, Kind: "secret", Flags: []string{argFlagName(a)}, Env: a.EnvVar, Required: a.Required})
 			case SourceInputs:
 				e.Flags = append(e.Flags,
 					inventoryFlag{Name: "input", Type: "key=value", Required: false, Description: "Input as key=value (string value; repeatable; wins over --inputs-json for the same key)"},

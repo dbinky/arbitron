@@ -362,3 +362,7 @@ func TestInstanceEnricher_AccountIdentity_NoSubjectFallback(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func (r *enricherInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	panic("unused")
+}

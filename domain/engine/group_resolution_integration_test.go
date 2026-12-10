@@ -246,7 +246,7 @@ func TestGroupResolutionBridge_GatherAndConversationReachFileAndPersistenceSinks
 				assert.Equal(t, notification.TypeConflictResolution, notices[0].Type)
 				assert.Equal(t, parent.ID, notices[0].InstanceID)
 				require.NoError(t, instances.UpdateState(ctx, parent.ID, instance.StateWaiting))
-				handler := engine.NewConversationHandler(instances, nodes, selector, groupResolverResolver(), f.bus, qm)
+				handler := newGuardedConversationHandler(instances, nodes, selector, groupResolverResolver(), f.bus, qm)
 				handler.(groupResolutionSetter).SetGroupResolution(f.groups, bridge)
 				if abandon {
 					require.NoError(t, handler.AbandonSession(ctxAs(owner), parent.ID))

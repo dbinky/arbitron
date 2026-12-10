@@ -14,6 +14,7 @@ import (
 )
 
 var _ instance.UserRepository = (*UserRepo)(nil)
+var _ instance.UserRoleRepository = (*UserRepo)(nil)
 
 // UserRepo implements instance.UserRepository backed by SQLite.
 type UserRepo struct {
@@ -200,6 +201,30 @@ func (r *UserRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) er
 	})
 	if err != nil {
 		return fmt.Errorf("updating role for user %s: %w", id, err)
+	}
+	return nil
+}
+
+// UpdateRoleKeepingAdmin enforces the runtime API's demotion floor in the same
+// SQLite write as the role change, including across separate service processes.
+// The floor applies to every non-admin target role, not just 'user', so a future
+// role or a caller without the service allow-list cannot remove the last admin.
+func (r *UserRepo) UpdateRoleKeepingAdmin(ctx context.Context, id uuid.UUID, role string) error {
+	var savedRole string
+	err := r.db.QueryRowContext(ctx, `
+UPDATE users SET role = CASE
+ WHEN role = 'admin' AND ? <> 'admin'
+  AND (SELECT COUNT(*) FROM users WHERE role = 'admin') <= 1 THEN role
+ ELSE ? END
+WHERE id = ? RETURNING role`, role, role, uuidToString(id)).Scan(&savedRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return instance.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("updating guarded role for user %s: %w", id, err)
+	}
+	if savedRole != role {
+		return instance.ErrLastAdmin
 	}
 	return nil
 }

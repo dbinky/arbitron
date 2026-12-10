@@ -2,6 +2,7 @@ package arbcli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -481,6 +482,74 @@ func TestInteractiveSend_ReconnectExhaustionExits6(t *testing.T) {
 	assert.Equal(t, "UNREACHABLE", env.Code)
 	assert.Contains(t, env.Message, srv.URL)
 	p4AssertNoCancellation(t, srv)
+}
+
+// A blocked reconnect must not prevent REST from delivering the accepted
+// turn's outcome, detecting a run end, or honouring the caller's stop signal.
+func TestInteractiveSend_PollsDuringReconnectBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, turn, state, code string
+		exit                    int
+		interrupt               bool
+	}{
+		{"completed", p4Completed, "waiting", "", ExitOK, false},
+		{"failed", p4Failed("TURN_INTERRUPTED", 503), "waiting", "TURN_INTERRUPTED", ExitUnavailable, false},
+		{"run cancelled", p4Pending, "cancelled", "RUN_FAILED", ExitRunFailed, false},
+		{"timeout", p4Pending, "waiting", "TIMEOUT", ExitTimeout, false},
+		{"interrupt", p4Pending, "waiting", "INTERRUPTED", ExitInterrupted, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p4WithPoll(t, 10*time.Millisecond)
+			var reconnecting, joined atomic.Bool
+			interrupt := make(chan struct{})
+			ws := func(w http.ResponseWriter, r *http.Request) {
+				if c := p4Accept(t, w, r); c != nil {
+					_ = c.CloseNow()
+				}
+			}
+			turns := func(w http.ResponseWriter, _ *http.Request) {
+				body := p4Pending
+				if reconnecting.Load() {
+					body = tc.turn
+				}
+				p4JSON(w, 200, body)
+			}
+			srv := newP4Server(t)
+			srv.handle("GET "+p4WSPath(p4RootID), ws)
+			srv.handle("POST "+p4MessagesPath, p4AcceptMessage(t, "my answer", 202, p4Receipt))
+			srv.handle("GET "+p4TurnPath(p4TurnID), turns)
+			srv.handle("GET "+p4InstPath(p4RootID), func(w http.ResponseWriter, _ *http.Request) {
+				state := "waiting"
+				if reconnecting.Load() {
+					state = tc.state
+				}
+				p4JSON(w, 200, p4InstanceBody(p4RootID, state))
+			})
+			sleep := func(ctx context.Context, _ time.Duration) error {
+				reconnecting.Store(true)
+				if tc.interrupt {
+					close(interrupt)
+				}
+				<-ctx.Done()
+				joined.Store(true)
+				return ctx.Err()
+			}
+
+			res := p4Run(t, srv.URL, p4Opts{Sleep: sleep, Interrupt: interrupt},
+				"interactive", "send", p4RootID, "my answer", "--timeout", "500ms")
+
+			require.Equal(t, tc.exit, res.Code, "stderr: %s", res.Stderr)
+			if tc.exit == ExitOK {
+				assert.Equal(t, p4Compact(t, p4Completed)+"\n", res.Stdout)
+			} else {
+				assert.Empty(t, res.Stdout)
+				assert.Equal(t, tc.code, p4ErrorEnvelope(t, res.Stderr).Code)
+			}
+			assert.True(t, joined.Load(), "the reconnect worker must finish before the command returns")
+			assert.Equal(t, 1, srv.count("WS "+p4WSPath(p4RootID)), "the backoff never completed")
+			p4AssertNoCancellation(t, srv)
+		})
+	}
 }
 
 func TestInteractiveSend_PostTransportFailureIsNeverReposted(t *testing.T) {

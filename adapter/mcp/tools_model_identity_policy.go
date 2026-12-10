@@ -9,6 +9,7 @@ import (
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 )
@@ -35,52 +36,55 @@ func RegisterModelIdentityPolicyTools(srv *Server) {
 	), modelIdentityPolicyHandler(srv, true))
 }
 
+// modelIdentityPolicyError returns REST's code. Validation failures echo their
+// text, as REST does: modelidentity builds it from the submitted rules only.
 func modelIdentityPolicyError(err error) *gomcp.CallToolResult {
+	if errors.Is(err, modelidentity.ErrInvalid) && !errors.Is(err, identity.ErrUnauthenticated) && !errors.Is(err, identity.ErrForbidden) {
+		return ToolError(err)
+	}
+	message := "identity policy unavailable"
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		message = "authentication required"
 	case errors.Is(err, identity.ErrForbidden):
-		return gomcp.NewToolResultError("admin only")
-	case errors.Is(err, modelidentity.ErrInvalid):
-		return gomcp.NewToolResultError(err.Error())
+		message = "admin only"
 	case errors.Is(err, modelidentity.ErrConflict):
-		return gomcp.NewToolResultError("identity policy revision conflict: re-read the policy and retry")
-	default:
-		return gomcp.NewToolResultError("identity policy unavailable")
+		message = "identity policy revision conflict: re-read the policy and retry"
 	}
+	return providerToolError(err, message)
 }
 
 func modelIdentityPolicyHandler(srv *Server, update bool) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.IdentityPolicy == nil {
-			return gomcp.NewToolResultError("identity policy unavailable"), nil
+			return unavailable("identity policy"), nil
 		}
 		if !update {
 			policy, err := srv.deps.IdentityPolicy.Get(ctx)
 			if err != nil {
 				return modelIdentityPolicyError(err), nil
 			}
-			return MarshalResult(policy)
+			return MarshalResult(apimap.IdentityPolicy(policy))
 		}
 		args := request.GetArguments()
 		for key := range args {
 			if key != "expected_revision" && key != "rules" {
-				return gomcp.NewToolResultError("unknown identity policy field"), nil
+				return badRequest("unknown identity policy field"), nil
 			}
 		}
 		expected, err := parseRevision(args["expected_revision"])
 		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+			return badRequest(err.Error()), nil
 		}
 		rules, err := parsePolicyRules(args["rules"])
 		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+			return badRequest(err.Error()), nil
 		}
 		policy, err := srv.deps.IdentityPolicy.Update(ctx, expected, rules)
 		if err != nil {
 			return modelIdentityPolicyError(err), nil
 		}
-		return MarshalResult(policy)
+		return MarshalResult(apimap.IdentityPolicy(policy))
 	}
 }
 

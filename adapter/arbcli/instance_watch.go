@@ -115,7 +115,7 @@ func (w *instanceWatch) run(ctx context.Context) error {
 
 		case ev := <-events:
 			if ev.err == nil {
-				if err := writeFrameLine(w.rc.Stdout, ev.frame); err != nil {
+				if err := writeFrameLine(w.rc.jsonOut(), ev.frame); err != nil {
 					return err
 				}
 				if state, ok := w.rootTerminal(ev.frame); ok {
@@ -124,6 +124,10 @@ func (w *instanceWatch) run(ctx context.Context) error {
 				if ev.frame.Type == subtreeInactiveType {
 					snap, err := w.snapshot(ctx)
 					if err != nil {
+						// Like the ticker: a transient read is retried by reconciliation.
+						if transientReadError(err) && ctx.Err() == nil {
+							continue
+						}
 						return stopError(ctx, err, false)
 					}
 					if isTerminalRunState(snap.state) {
@@ -146,7 +150,7 @@ func (w *instanceWatch) run(ctx context.Context) error {
 					return stopError(ctx, err, false)
 				}
 			}
-			stream, err := reconnectStream(ctx, w.rc, w.rc.Stdout, w.open)
+			stream, err := reconnectStream(ctx, w.rc, w.rc.rawOut(), w.open)
 			if err != nil {
 				return stopError(ctx, err, false)
 			}
@@ -154,6 +158,11 @@ func (w *instanceWatch) run(ctx context.Context) error {
 			// Events in the gap are not replayed: re-read the root.
 			snap, err := w.snapshot(ctx)
 			if err != nil {
+				// The stream recovered even if the snapshot service has not.
+				// Keep buffered events and let the ticker retry transient reads.
+				if transientReadError(err) && ctx.Err() == nil {
+					continue
+				}
 				return stopError(ctx, err, false)
 			}
 			if isTerminalRunState(snap.state) {
@@ -192,7 +201,8 @@ func (w *instanceWatch) snapshot(ctx context.Context) (runSnapshot, error) {
 
 // finish prints the terminal snapshot as one arb.state line and maps it.
 func (w *instanceWatch) finish(s runSnapshot) error {
-	if err := writeArbLine(w.rc.Stdout, w.rc.Env, lineTypeState, s.body); err != nil {
+	// The arb.state envelope is arb's own; only the server snapshot is filtered.
+	if err := writeArbLine(w.rc.rawOut(), w.rc.Env, lineTypeState, w.rc.redactDocument(s.body)); err != nil {
 		return err
 	}
 	return runOutcome(w.id, s.state)

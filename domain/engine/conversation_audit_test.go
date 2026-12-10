@@ -23,7 +23,7 @@ func buildAuditedConversationHandler(
 	ivRepo instance.InterventionRepository,
 	recorder engine.AuditRecorder,
 ) engine.ConversationHandler {
-	h := engine.NewConversationHandler(
+	h := newGuardedConversationHandler(
 		instRepo, nodeExecRepo, streamSelector(llmProvider), interactiveResolver(), eventBus, queueMgr,
 	)
 	if s, ok := h.(interface {

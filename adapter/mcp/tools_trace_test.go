@@ -231,7 +231,7 @@ func TestTraceGetNode(t *testing.T) {
 	t.Run("domain error returned as tool error", func(t *testing.T) {
 		repo := &stubNodeExecRepo{
 			getByInstanceAndNode: func(_ context.Context, _ uuid.UUID, _ string) (*instance.NodeExecution, error) {
-				return nil, errors.New("exec not found")
+				return nil, fmt.Errorf("node execution instance=x node=step1: %w", instance.ErrNotFound)
 			},
 		}
 		srv := newTraceServer(repo, &stubSnapshotRepo{}, &stubInstanceRepo{})
@@ -240,11 +240,9 @@ func TestTraceGetNode(t *testing.T) {
 			"nodeId":     "step1",
 		})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "exec not found")
+		msg := requireToolErrorCode(t, result, "NOT_FOUND")
+		assert.Contains(t, msg, "node execution not found: step1")
 	})
-
 	t.Run("happy path returns node execution", func(t *testing.T) {
 		instID := uuid.New()
 		repo := &stubNodeExecRepo{

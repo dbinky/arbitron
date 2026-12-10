@@ -37,8 +37,7 @@ func TestLibTool_LocalModeIdentityCanWriteShared(t *testing.T) {
 	userCtx := libUserCtx(identity.Identity{UserID: groupOtherUser, Username: "bob", Role: identity.RoleUser})
 	res = callMCPTool(t, srv, userCtx, "workflow_write_file",
 		map[string]any{"name": "@lib", "path": "evil.md", "content": "x", "scope": "shared"})
-	assert.True(t, res.IsError)
-	assert.Equal(t, "the shared library requires admin", mcpText(t, res))
+	requireMCPCodedError(t, res, "FORBIDDEN", "the shared library requires admin")
 	assert.NoFileExists(t, filepath.Join(workspaceDir, "shared", "_lib", "evil.md"))
 }
 

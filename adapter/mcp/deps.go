@@ -53,6 +53,11 @@ type LayoutQueryService interface {
 	RetryInstance(ctx context.Context, id uuid.UUID, expectedRevision string) (layout.RetryAck, error)
 }
 
+// WorkflowReadService couples authorized manifests with revision-consistent arrangement summaries.
+type WorkflowReadService interface {
+	Read(ctx context.Context, name string, scope *workflow.Scope) (*workflow.Workflow, layout.View, error)
+}
+
 // QueueManagerPort defines the subset of queue.Manager that the MCP adapter
 // needs for queue configuration and evaluation.
 type QueueManagerPort interface {
@@ -76,7 +81,8 @@ type BackendHealthChecker interface {
 //   - Engine, Workflows, Instances, NodeExecs, Snapshots, FileReader, Config
 //
 // Optional fields (nil-safe; handlers guard against nil before use):
-//   - EventBus, QueueManager, QueueRepo, Notifications, ConversationHandler
+//   - EventBus, QueueManager, QueueRepo, Notifications, ConversationHandler,
+//     InteractiveTurns
 type Deps struct {
 	Engine    EngineService
 	Workflows workflow.Repository
@@ -84,23 +90,27 @@ type Deps struct {
 	// identity for the workflow_* tools. Optional: when nil, a default service
 	// over Workflows (no publisher lookup) is constructed lazily.
 	WorkflowSvc *workflow.Service
-	Instances   instance.InstanceRepository
-	NodeExecs   instance.NodeExecutionRepository
-	Snapshots   instance.VariableSnapshotRepository
-	FileReader  engine.FileReader
-	EventBus    engine.EventBus
-	Config      *config.Config
+	// WorkflowRead is the canonical read service shared with REST.
+	WorkflowRead WorkflowReadService
+	Instances    instance.InstanceRepository
+	NodeExecs    instance.NodeExecutionRepository
+	Snapshots    instance.VariableSnapshotRepository
+	FileReader   engine.FileReader
+	EventBus     engine.EventBus
+	Config       *config.Config
 	// SystemSettings persists catalog and model-announcement settings separately from run notifications.
 	SystemSettings *settings.Service
+	// SystemAdmin is shared with REST for admin-gated queue and Teams writes.
+	// When absent, the write tools report UNAVAILABLE.
+	SystemAdmin *settings.SystemAdmin
 	// IdentityPolicy is the admin-editable D2 model identity policy behind the
 	// model_identity_policy_* tools. Optional: nil makes those tools report unavailable.
 	IdentityPolicy *modelidentity.PolicyService
 	// ModelCatalog powers the admin-only model_catalog_list / model_catalog_refresh
 	// tools. Optional: nil makes those tools report unavailable.
 	ModelCatalog ModelCatalogAdmin
-	// QueueCaps and SystemAdmin share runtime mutations with REST and admission.
-	QueueCaps   *config.QueueCapsStore
-	SystemAdmin *settings.SystemAdmin
+	// QueueCaps shares runtime mutations with REST and admission.
+	QueueCaps *config.QueueCapsStore
 	// Settings is the synchronized owner of runtime-mutable Teams settings,
 	// shared with the HTTP adapter and the Teams notifier so all three route
 	// reads/writes through one mutex. Required for the system_config and
@@ -110,6 +120,12 @@ type Deps struct {
 	QueueRepo           instance.QueueRepository
 	Notifications       notification.Repository
 	ConversationHandler engine.ConversationHandler
+	// InteractiveTurns is the shared interactive turn service (phase 2): the
+	// synchronous captured-turn send behind interactive_send_message and the
+	// visibility-checked history read behind interactive_get_history. It is the
+	// same instance REST's /interact routes use. Optional: nil reports those
+	// tools as unavailable.
+	InteractiveTurns engine.InteractiveTurnService
 	// ProfileChecker resolves a node's model_profile alias to its capability
 	// kind during workflow validation. Optional: a nil checker skips the
 	// model_profile validation pass.
@@ -169,4 +185,8 @@ type Deps struct {
 	BackendHealth BackendHealthChecker
 	// Layouts powers arrangement summaries and retry tools. Nil reports explicit unavailability.
 	Layouts LayoutQueryService
+	// InstanceList is the dismissal-aware list query shared with REST
+	// GET /instances (same pointer as RouterDeps.InstanceList). Optional: nil
+	// makes instance_list report UNAVAILABLE.
+	InstanceList *engine.InstanceListQuery
 }

@@ -96,18 +96,6 @@ func TestRows_CLIExclusionOnlyOnTokenRows(t *testing.T) {
 	}, gated)
 }
 
-func TestRows_SubscribeRowsAreTheRemovedTools(t *testing.T) {
-	var exempt []string
-	for _, r := range apiparity.Rows() {
-		if r.Exempt != "" {
-			exempt = append(exempt, r.Tool)
-			assert.Equal(t, "removed in phase 5", r.Exempt, r.Tool)
-		}
-	}
-	assert.Equal(t, apiparity.RemovedTools(), exempt)
-	assert.Equal(t, []string{"instance_subscribe", "instance_unsubscribe", "system_subscribe", "system_unsubscribe"}, apiparity.RemovedTools())
-}
-
 func legacyKind(reason string) (apiparity.ResultKind, bool) {
 	for _, k := range []apiparity.ResultKind{apiparity.ResultLegacyRaw, apiparity.ResultLegacyNoContent, apiparity.ResultLegacyJSON} {
 		if strings.HasPrefix(reason, string(k)+": ") {

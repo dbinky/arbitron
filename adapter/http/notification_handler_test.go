@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -541,6 +542,68 @@ func TestNotificationHandler_Dismiss_PublishesEvent(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Empty(t, bus.published())
 	})
+}
+
+// The dismissed event carries the PARSED id in canonical form, whatever
+// spelling the URL used, and a refused or failed write publishes nothing.
+func TestNotificationHandler_Dismiss_EventIsCanonical(t *testing.T) {
+	id := uuid.New()
+	canonical := id.String()
+	for name, spelling := range map[string]string{
+		"canonical": canonical,
+		"upper":     strings.ToUpper(canonical),
+		"braced":    "{" + canonical + "}",
+		"urn":       "urn:uuid:" + canonical,
+		"bare hex":  strings.ReplaceAll(canonical, "-", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newMockNotificationRepo()
+			bus := &notifMockEventBus{}
+			h := adapthttp.NewNotificationHandler(repo)
+			h.SetEventBus(bus)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/x/dismiss", nil)
+			req = withChiURLParam(req, "id", spelling)
+			w := httptest.NewRecorder()
+			h.Dismiss(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, id, repo.dismissedID)
+			evts := bus.published()
+			require.Len(t, evts, 1)
+			assert.Equal(t, "notification.dismissed", evts[0].Type)
+			assert.Equal(t, map[string]any{"id": canonical}, evts[0].Data)
+		})
+	}
+}
+
+func TestNotificationHandler_Dismiss_NoEventForNotFoundOrBadID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id     string
+		err    error
+		status int
+	}{
+		"not found":        {uuid.NewString(), notification.ErrNotFound, http.StatusNotFound},
+		"not found, upper": {strings.ToUpper(uuid.NewString()), notification.ErrNotFound, http.StatusNotFound},
+		"storage failure":  {uuid.NewString(), fmt.Errorf("db error"), http.StatusInternalServerError},
+		"malformed id":     {"not-a-uuid", nil, http.StatusBadRequest},
+		"truncated braced": {"{" + uuid.NewString(), nil, http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newMockNotificationRepo()
+			repo.dismissErr = tc.err
+			bus := &notifMockEventBus{}
+			h := adapthttp.NewNotificationHandler(repo)
+			h.SetEventBus(bus)
+
+			req := withChiURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/notifications/x/dismiss", nil), "id", tc.id)
+			w := httptest.NewRecorder()
+			h.Dismiss(w, req)
+
+			assert.Equal(t, tc.status, w.Code)
+			assert.Empty(t, bus.published(), "no event unless the dismiss was written")
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

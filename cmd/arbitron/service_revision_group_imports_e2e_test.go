@@ -77,7 +77,7 @@ func TestServiceRevisionE2E_GroupImportsChildContractLockBoundary(t *testing.T) 
 			}
 			res := callMCPTool(t, server, ctx, "workflow_"+op, args)
 			require.True(t, res.IsError, mcpText(t, res))
-			require.Contains(t, groupCodes(decodeGroupValidation(t, mcpText(t, res)).Errors), "GROUP_CHECKER_UNAVAILABLE")
+			require.Contains(t, groupCodes(mcpGroupFindings(t, res).Errors), "GROUP_CHECKER_UNAVAILABLE")
 			after, err := os.ReadFile(sourcePath)
 			require.NoError(t, err)
 			require.Equal(t, before, after)

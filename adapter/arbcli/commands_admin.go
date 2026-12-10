@@ -171,8 +171,8 @@ func adminCommands() []Command {
 			Tool:  "system_settings_update",
 			Short: "Update the catalog URL and announcement webhook from secret files (admin only); omitted sources are retained, an empty file clears",
 			Args: []Arg{
-				{Name: "catalog_url", Type: "string", Description: "Absolute HTTPS catalog URL: --catalog-url-file <path> or - (stdin); omit to retain", Source: SourceSecret, Flag: "catalog-url-file", Dest: DestBody, DestName: "catalogUrl"},
-				{Name: "teams_webhook_url", Type: "string", Description: "Announcement webhook URL: --teams-webhook-url-file <path> or - (stdin); omit to retain, empty file to clear", Source: SourceSecret, Flag: "teams-webhook-url-file", Dest: DestBody, DestName: "teamsWebhookUrl"},
+				{Name: "catalogUrl", Type: "string", Description: "Absolute HTTPS catalog URL: --catalog-url-file <path> or - (stdin); omit to retain", Source: SourceSecret, Flag: "catalog-url-file", Dest: DestBody, DestName: "catalogUrl"},
+				{Name: "teamsWebhookUrl", Type: "string", Description: "Announcement webhook URL: --teams-webhook-url-file <path> or - (stdin); omit to retain, empty file to clear", Source: SourceSecret, Flag: "teams-webhook-url-file", Dest: DestBody, DestName: "teamsWebhookUrl"},
 			},
 		},
 		{
@@ -185,8 +185,8 @@ func adminCommands() []Command {
 			Tool:  "system_update_queue_config",
 			Short: "Update the queue concurrency caps (admin only)",
 			Args: []Arg{
-				{Name: "globalCap", Type: TypeInteger, Required: true, Description: "Global concurrency cap, an integer (0 = unlimited)", Source: SourceFlag, Flag: "global-cap", Dest: DestBody, DestName: "globalCap"},
-				{Name: "perUserCap", Type: TypeInteger, Required: true, Description: "Per-user concurrency cap, an integer (0 = unlimited)", Source: SourceFlag, Flag: "per-user-cap", Dest: DestBody, DestName: "perUserCap"},
+				{Name: "globalCap", Type: TypeInteger, Required: true, Description: "Global concurrency cap, an integer from 1 to 256", Source: SourceFlag, Flag: "global-cap", Dest: DestBody, DestName: "globalCap"},
+				{Name: "perUserCap", Type: TypeInteger, Required: true, Description: "Per-user concurrency cap, an integer from 1 to 256", Source: SourceFlag, Flag: "per-user-cap", Dest: DestBody, DestName: "perUserCap"},
 			},
 		},
 		{

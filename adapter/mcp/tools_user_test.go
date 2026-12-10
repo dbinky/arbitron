@@ -86,6 +86,26 @@ func (r *memUserRepo) CountAdmins(_ context.Context) (int, error) {
 	}
 	return n, nil
 }
+
+func (r *memUserRepo) UpdateRoleKeepingAdmin(_ context.Context, id uuid.UUID, role string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u := r.byID[id]; u != nil {
+		if u.Role == identity.RoleAdmin && role == "user" {
+			n := 0
+			for _, user := range r.byID {
+				if user.Role == identity.RoleAdmin {
+					n++
+				}
+			}
+			if n <= 1 {
+				return instance.ErrLastAdmin
+			}
+		}
+		u.Role = identity.Role(role)
+	}
+	return nil
+}
 func (r *memUserRepo) ListDepartments(_ context.Context, userID uuid.UUID) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -212,11 +232,11 @@ func TestUserTools_Security(t *testing.T) {
 
 	res, _ := userSetRoleHandler(srv)(userToolCtx(), callReq(map[string]any{"id": target.String(), "role": "admin"}))
 	require.True(t, res.IsError)
-	assert.Contains(t, toolText(t, res), "forbidden: admin only")
+	assert.JSONEq(t, `{"error":{"code":"FORBIDDEN","message":"admin only"}}`, toolText(t, res))
 
 	listRes, _ := userListHandler(srv)(userToolCtx(), callReq(nil))
 	require.True(t, listRes.IsError)
-	assert.Contains(t, toolText(t, listRes), "forbidden: admin only")
+	assert.JSONEq(t, `{"error":{"code":"FORBIDDEN","message":"admin only"}}`, toolText(t, listRes))
 
 	// Unauthenticated (no identity in context) — admin gate must reject before
 	// any repo access, returning "authentication required" on both tools.

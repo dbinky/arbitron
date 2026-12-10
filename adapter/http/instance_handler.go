@@ -665,10 +665,7 @@ func (h *InstanceHandler) SetPriority(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate priority value.
-	switch req.Priority {
-	case "high", "normal", "low":
-		// valid
-	default:
+	if err := instance.ValidatePriority(req.Priority); err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid priority: must be high, normal, or low")
 		return
 	}

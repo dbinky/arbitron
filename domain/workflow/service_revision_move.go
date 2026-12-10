@@ -244,11 +244,7 @@ func (s *Service) transferRevision(ctx context.Context, name string, newOwner uu
 		return MutationTarget{Scope: Private(newOwner), Name: name}
 	}, func(ctx context.Context, id uuid.UUID, scope Scope, target MutationTarget) error {
 		if scope.Kind == ScopeShared {
-			if err := s.registry.SetOwner(ctx, id, newOwner); err != nil {
-				return err
-			}
-			s.audit.Record(ctx, audit.ActionWorkflowTransfer, name, auditDetail(map[string]string{"to": newOwner.String(), "scope": ScopeLabelShared}))
-			return nil
+			return s.transferSharedOwnership(ctx, name, id, newOwner)
 		}
 		if scope == target.Scope {
 			return nil

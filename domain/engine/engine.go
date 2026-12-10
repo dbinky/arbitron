@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
@@ -55,6 +56,10 @@ type Engine struct {
 	modelSnapshotter provider.ModelSnapshotter // optional; when set, a trigger pins every model alias the run uses
 	pinRelease       func(uuid.UUID)           // optional; drops a terminal run's cached pins
 	pinGate          ModelPinGate              // optional; serializes the pin capture against advancement and admin edits
+	// turnInterrupter cancels a run's in-flight interactive turn once a
+	// cancel has been committed (pause lets the turn finish, G-37). Optional (nil in unit fakes); the
+	// composition root installs the conversation handler.
+	turnInterrupter atomic.Pointer[TurnInterrupter]
 	// spawnLinks is the link-addressed read surface. It is NEVER nil: NewEngine
 	// installs NoopSpawnLinks{} and SetSpawnLinks rejects nil, so the cancel
 	// cascade can never be silently downgraded to a no-op by a missed wiring
@@ -234,6 +239,32 @@ func (e *Engine) SetPinCacheRelease(release func(uuid.UUID)) {
 		panic("engine: SetPinCacheRelease requires a non-nil release func")
 	}
 	e.pinRelease = release
+}
+
+// TurnInterrupter cancels the in-flight interactive turn of a run, if any.
+// Only a committed cancel uses it; pause lets the turn finish (G-37).
+// It must not block: the turn records its own TURN_INTERRUPTED failure.
+type TurnInterrupter interface {
+	InterruptTurn(instanceID uuid.UUID)
+}
+
+// SetTurnInterrupter installs the hook that lets a committed cancel
+// reach a detached interactive turn, which otherwise listens only to the
+// server lifetime. A nil interrupter is rejected.
+func (e *Engine) SetTurnInterrupter(t TurnInterrupter) {
+	if t == nil {
+		panic("engine: SetTurnInterrupter requires a non-nil interrupter")
+	}
+	e.turnInterrupter.Store(&t)
+}
+
+// interruptTurn runs after the state write, and the turn side registers before
+// re-reading state (conversationHandler.claimTurn), so one of them always
+// observes the other: a turn admitted concurrently with the write still stops.
+func (e *Engine) interruptTurn(instanceID uuid.UUID) {
+	if t := e.turnInterrupter.Load(); t != nil {
+		(*t).InterruptTurn(instanceID)
+	}
 }
 
 // workflowModelAliases returns the distinct non-empty aliases of the serialized
@@ -1086,14 +1117,15 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		if r := recover(); r != nil {
 			// A panic in the run loop should not crash the process.
 			// Mark the instance as failed and log via event bus.
+			// Announce the failure only once it is stored (G-41).
 			if e.failInstance(ctx, instanceID, "") {
 				e.emitNotification(context.Background(), instanceID, workflowName, notification.TypeFailed)
+				e.eventBus.Publish(instanceID, Event{
+					Type:      EventTypeInstanceFailed,
+					Timestamp: time.Now(),
+					Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
+				})
 			}
-			e.eventBus.Publish(instanceID, Event{
-				Type:      EventTypeInstanceFailed,
-				Timestamp: time.Now(),
-				Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
-			})
 			capacityFreed = false // ensure we notify below
 		}
 		if !capacityFreed {
@@ -1293,17 +1325,20 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// the retention with size/file-count so the operator can see how
 		// much sensitive data is sitting on disk.
 		e.warnWorkspaceRetained(instanceID, "set_completed_failed")
-	} else {
-		e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
-		// Keep workspaces still needed by gathering or active descendants.
-		if e.retainGroupTaskWorkspace(ctx, inst) {
-			e.warnWorkspaceRetained(instanceID, "group_task_retained")
-		} else {
-			e.cleanupWorkspace(instanceID)
-		}
-		// A completed run may be somebody's awaited child.
-		e.OnChildTerminal(context.Background(), instanceID)
+		// The stored state is still live, so instance.completed must not be
+		// published: watchers (arb instance watch, subtree streams, the gather
+		// reconciler) treat it as durable success.
+		return
 	}
+	e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
+	// Keep workspaces still needed by gathering or active descendants.
+	if e.retainGroupTaskWorkspace(ctx, inst) {
+		e.warnWorkspaceRetained(instanceID, "group_task_retained")
+	} else {
+		e.cleanupWorkspace(instanceID)
+	}
+	// A completed run may be somebody's awaited child.
+	e.OnChildTerminal(context.Background(), instanceID)
 	e.eventBus.Publish(instanceID, Event{
 		Type:      EventTypeInstanceCompleted,
 		Timestamp: time.Now(),
@@ -1457,14 +1492,16 @@ func (e *Engine) handleNodeError(
 		return "", true
 
 	default: // "halt" or unrecognized
+		// Announce the failure only once it is stored (G-41): a refused write
+		// leaves the run live, and watchers treat instance.failed as terminal.
 		if e.failInstance(ctx, instanceID, currentNodeID) {
 			e.emitNotification(ctx, instanceID, workflowName, notification.TypeFailed)
+			e.eventBus.Publish(instanceID, Event{
+				Type:      EventTypeInstanceFailed,
+				Timestamp: time.Now(),
+				Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
+			})
 		}
-		e.eventBus.Publish(instanceID, Event{
-			Type:      EventTypeInstanceFailed,
-			Timestamp: time.Now(),
-			Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
-		})
 		return "", true
 	}
 }
@@ -1855,6 +1892,8 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 	default:
 		return fmt.Errorf("instance %s is not running (state: %s): %w", instanceID, inst.State, instance.ErrNotRunning)
 	}
+	// Pause never interrupts an in-flight interactive turn: the turn finishes
+	// and records its reply, as an agent step does (owner decision G-37).
 	e.recordIntervention(ctx, inst, instance.ActionPause, nil)
 	return nil
 }
@@ -1866,6 +1905,11 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 //   - Timer not expired: transition back to waiting
 //
 // If the instance was paused from running (WaitingUntil is nil), resume normally.
+//
+// Every restoring write is conditional on the run still being paused
+// (InstanceRepository.RestorePaused): a cancellation that lands after the
+// authorized read below wins, and Resume returns ErrNotPaused with no walker,
+// no resumed event and no intervention record (G-17).
 func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
@@ -1915,7 +1959,7 @@ func (e *Engine) restoreFromPause(ctx context.Context, inst *instance.Instance, 
 	if inst.QueuedAt != nil {
 		queuedAt = *inst.QueuedAt
 	}
-	if err := e.queueRepo.SetQueued(ctx, inst.ID, queuedAt); err != nil {
+	if err := e.instances.RestorePaused(ctx, inst.ID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: queuedAt}); err != nil {
 		return fmt.Errorf("re-queueing %s: %w", inst.ID, err)
 	}
 	e.publishResumedEvent(inst.ID)
@@ -1940,8 +1984,7 @@ func (e *Engine) resumePaused(ctx context.Context, inst *instance.Instance) erro
 func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Webhook received while paused -> go to queued.
 	if inst.WebhookReceivedAt != nil {
-		now := time.Now()
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -1951,15 +1994,15 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 
 	// Webhook timeout expired while paused -> fail.
 	if inst.WaitingUntil != nil && time.Now().After(*inst.WaitingUntil) {
-		if e.webhookRegistry != nil {
-			e.webhookRegistry.Deactivate(*inst.WebhookToken)
-		}
 		failedNodeID := ""
 		if inst.CurrentNodeID != nil {
 			failedNodeID = *inst.CurrentNodeID
 		}
-		if err := e.instances.SetFailed(ctx, instanceID, failedNodeID); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateFailed, FailedNodeID: failedNodeID}); err != nil {
 			return fmt.Errorf("failed to fail expired webhook instance on resume: %w", err)
+		}
+		if e.webhookRegistry != nil {
+			e.webhookRegistry.Deactivate(*inst.WebhookToken)
 		}
 		e.eventBus.Publish(instanceID, Event{
 			Type:      EventTypeInstanceFailed,
@@ -1972,7 +2015,7 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 	}
 
 	// No webhook received and timeout not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -1983,10 +2026,9 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Timer expired while paused -> go to queued.
 	if time.Now().After(*inst.WaitingUntil) {
-		now := time.Now()
 		// Keep waiting_until: the run reads it to complete the timer node
 		// (consumeFinishedWait) instead of arming a new timer.
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -1995,7 +2037,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 	}
 
 	// Timer has not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2014,7 +2056,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 // `running` and carries on, or it has already parked and a fresh walker starts.
 func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) error {
 	e.walkersMu.Lock()
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateRunning); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateRunning}); err != nil {
 		e.walkersMu.Unlock()
 		return fmt.Errorf("failed to update state: %w", err)
 	}
@@ -2208,6 +2250,7 @@ func (e *Engine) cancelAuthorized(ctx context.Context, instanceID uuid.UUID) err
 	default:
 		return fmt.Errorf("instance %s cannot be cancelled (state: %s): %w", instanceID, inst.State, instance.ErrCannotCancel)
 	}
+	e.interruptTurn(instanceID)
 	e.recordIntervention(ctx, inst, instance.ActionCancel, nil)
 	// A cancelled run may be somebody's awaited child; a cancelled child routes
 	// its parent through the failure port (there is no separate cancellation

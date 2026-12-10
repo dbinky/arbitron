@@ -41,12 +41,15 @@ func TestMarshalResult(t *testing.T) {
 		assert.Equal(t, "null", text.Text)
 	})
 
-	t.Run("returns error result for unmarshalable values", func(t *testing.T) {
+	t.Run("returns a coded internal error for unmarshalable values", func(t *testing.T) {
 		// Channels cannot be marshaled to JSON.
 		result, err := adaptmcp.MarshalResult(make(chan int))
 		require.NoError(t, err, "should not return a Go error")
 		require.NotNil(t, result)
 		assert.True(t, result.IsError, "result should be flagged as error")
+		text, ok := result.Content[0].(gomcp.TextContent)
+		require.True(t, ok)
+		assert.JSONEq(t, `{"error":{"code":"INTERNAL_ERROR","message":"internal server error"}}`, text.Text)
 	})
 }
 

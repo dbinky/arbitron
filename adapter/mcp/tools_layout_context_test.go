@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/layout"
@@ -34,7 +35,7 @@ func TestLayoutMCP_ForwardsIdentityAndCancellation(t *testing.T) {
 	id := identity.Identity{UserID: mcpTestUserID, Username: "layout-owner", Role: identity.RoleUser, Departments: []string{"engineering"}}
 	sentinel := &struct{ value string }{"private request value"}
 	instanceID := uuid.New()
-	for _, tool := range []string{"workflow_get", "workflow_layout_retry", "instance_layout_retry"} {
+	for _, tool := range []string{"workflow_layout_retry", "instance_layout_retry"} {
 		for _, canceled := range []bool{false, true} {
 			name := "active"
 			if canceled {
@@ -42,7 +43,6 @@ func TestLayoutMCP_ForwardsIdentityAndCancellation(t *testing.T) {
 			}
 			t.Run(tool+"/"+name, func(t *testing.T) {
 				layouts := newFakeMCPLayouts()
-				layouts.workflowViews["context-wf"] = layout.View{SavedRevision: "revision", Available: true, DisplayStatus: layout.DisplayComplete}
 				layouts.workflowRevs["context-wf"] = "revision"
 				layouts.instanceRevs[instanceID] = "revision"
 				srv := newLayoutToolServer(stampedRepo("context-wf", "revision"), layouts)
@@ -52,25 +52,11 @@ func TestLayoutMCP_ForwardsIdentityAndCancellation(t *testing.T) {
 					cancel()
 				}
 				res := callLayoutWithContext(t, srv, ctx, tool, map[string]any{"name": "context-wf", "id": instanceID.String(), "expectedRevision": "revision"})
-				if tool == "workflow_get" || !canceled {
-					require.False(t, res.IsError, extractText(t, res)) // workflow_get degrades status, not the manifest
-				}
 				if canceled {
-					if tool == "workflow_get" {
-						_, summary := decodeArrangement(t, extractText(t, res))
-						require.Equal(t, false, summary["available"])
-						require.Equal(t, "unavailable", summary["displayStatus"])
-						require.Equal(t, "layout status unavailable; reload or retry", summary["availabilityError"])
-					} else {
-						require.True(t, res.IsError)
-						require.Contains(t, extractText(t, res), context.Canceled.Error())
-						require.NotContains(t, extractText(t, res), "jobGeneration")
-					}
-				} else if tool == "workflow_get" {
-					_, summary := decodeArrangement(t, extractText(t, res))
-					require.Equal(t, true, summary["available"])
-					require.Equal(t, "revision", summary["savedRevision"])
+					requireToolErrorCode(t, res, apimap.Classify(context.Canceled).Code)
+					require.NotContains(t, extractText(t, res), "jobGeneration")
 				} else {
+					require.False(t, res.IsError, extractText(t, res))
 					var ack layout.RetryAck
 					require.NoError(t, json.Unmarshal([]byte(extractText(t, res)), &ack))
 					require.Equal(t, "revision", ack.SavedRevision)
@@ -84,6 +70,47 @@ func TestLayoutMCP_ForwardsIdentityAndCancellation(t *testing.T) {
 				require.Same(t, sentinel, contexts[0].Value(layoutContextKey{}))
 			})
 		}
+	}
+}
+
+// Retain the original workflow_get context/fallback assertions at the shared
+// read seam. The manifest fixture authorizes a settled read; cancellation here
+// reaches the query, whose failure must degrade status rather than the manifest.
+func TestWorkflowRead_ForwardsIdentityAndCancellation(t *testing.T) {
+	id := identity.Identity{UserID: mcpTestUserID, Username: "layout-owner", Role: identity.RoleUser, Departments: []string{"engineering"}}
+	sentinel := &struct{ value string }{"private request value"}
+	for _, canceled := range []bool{false, true} {
+		name := "active"
+		if canceled {
+			name = "canceled"
+		}
+		t.Run(name, func(t *testing.T) {
+			layouts := newFakeMCPLayouts()
+			layouts.workflowViews["context-wf"] = layout.View{SavedRevision: "revision", Available: true, DisplayStatus: layout.DisplayComplete}
+			srv := newLayoutToolServer(stampedRepo("context-wf", "revision"), layouts)
+			ctx, cancel := context.WithCancel(identity.WithIdentity(context.WithValue(context.Background(), layoutContextKey{}, sentinel), id))
+			defer cancel()
+			if canceled {
+				cancel()
+			}
+			res := callLayoutWithContext(t, srv, ctx, "workflow_get", map[string]any{"name": "context-wf"})
+			require.False(t, res.IsError, extractText(t, res))
+			_, summary := decodeArrangement(t, extractText(t, res))
+			if canceled {
+				require.Equal(t, false, summary["available"])
+				require.Equal(t, "unavailable", summary["displayStatus"])
+				require.Equal(t, "layout status unavailable; reload or retry", summary["availabilityError"])
+			} else {
+				require.Equal(t, true, summary["available"])
+				require.Equal(t, "revision", summary["savedRevision"])
+			}
+			contexts := layouts.recordedContexts()
+			require.Len(t, contexts, 1)
+			got, ok := identity.FromContext(contexts[0])
+			require.True(t, ok)
+			require.Equal(t, id, got)
+			require.Same(t, sentinel, contexts[0].Value(layoutContextKey{}))
+		})
 	}
 }
 

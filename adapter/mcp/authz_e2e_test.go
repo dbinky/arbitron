@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/arbitron/arbitron/adapter/eventbus"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
@@ -209,6 +208,7 @@ func TestMCPAuthzE2E_InstanceGet(t *testing.T) {
 	t.Run("non-owner non-admin gets tool error (existence not leaked)", func(t *testing.T) {
 		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerB), "instance_get", map[string]any{"id": instA.ID.String()})
 		assert.True(t, result.IsError, "non-owner must receive tool error")
+		requireToolErrorCode(t, result, "NOT_FOUND")
 	})
 
 	t.Run("admin can get any instance", func(t *testing.T) {
@@ -232,6 +232,7 @@ func TestMCPAuthzE2E_InstancePause(t *testing.T) {
 	t.Run("non-owner non-admin gets tool error for pause", func(t *testing.T) {
 		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerB), "instance_pause", map[string]any{"id": instA.ID.String()})
 		assert.True(t, result.IsError, "non-owner must not be able to pause another user's instance")
+		requireToolErrorCode(t, result, "NOT_FOUND")
 	})
 }
 
@@ -255,6 +256,7 @@ func TestMCPAuthzE2E_TraceGet(t *testing.T) {
 	t.Run("non-owner gets tool error (existence not leaked)", func(t *testing.T) {
 		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerB), "trace_get", map[string]any{"id": instA.ID.String()})
 		assert.True(t, result.IsError, "non-owner must receive tool error for trace read")
+		requireToolErrorCode(t, result, "NOT_FOUND")
 	})
 
 	t.Run("admin can read any trace", func(t *testing.T) {
@@ -283,6 +285,7 @@ func TestMCPAuthzE2E_VariablesGet(t *testing.T) {
 	t.Run("non-owner gets tool error (existence not leaked)", func(t *testing.T) {
 		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerB), "variables_get", map[string]any{"id": instA.ID.String()})
 		assert.True(t, result.IsError, "non-owner must not see another user's variables")
+		requireToolErrorCode(t, result, "NOT_FOUND")
 	})
 
 	t.Run("admin can read any variables", func(t *testing.T) {
@@ -291,75 +294,6 @@ func TestMCPAuthzE2E_VariablesGet(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// instance_list — non-admin sees only their own instances
-// ---------------------------------------------------------------------------
-
-func TestMCPAuthzE2E_InstanceList(t *testing.T) {
-	ownerA := uuid.New()
-	ownerB := uuid.New()
-	instA := newTestInstance(ownerA, "wf-a")
-	instB := newTestInstance(ownerB, "wf-b")
-
-	repo := newAuthzInstanceRepo(instA, instB)
-	srv := newAuthzMCPServer(repo)
-
-	t.Run("non-admin sees only own instances", func(t *testing.T) {
-		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerA), "instance_list", nil)
-		require.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, instA.ID.String(), "ownerA must see their own instance")
-		assert.NotContains(t, text, instB.ID.String(), "ownerA must not see ownerB's instance")
-	})
-
-	t.Run("admin sees all instances", func(t *testing.T) {
-		result := callToolCtx(t, srv, adminIdentityCtx(uuid.New()), "instance_list", nil)
-		require.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, instA.ID.String())
-		assert.Contains(t, text, instB.ID.String())
-	})
-}
-
-// ---------------------------------------------------------------------------
-// instance_subscribe — authorization check before creating the subscription
-// ---------------------------------------------------------------------------
-
-func TestMCPAuthzE2E_InstanceSubscribe(t *testing.T) {
-	// instance_subscribe must call Engine.GetInstance to authorize before accepting,
-	// mirroring what the HTTP WS handler does before websocket.Accept.
-	ownerA := uuid.New()
-	ownerB := uuid.New()
-	instA := newTestInstance(ownerA, "wf-a")
-
-	repo := newAuthzInstanceRepo(instA)
-	eng := newAuthzEngine(repo)
-	bus := eventbus.New()
-	deps := &adaptmcp.Deps{Engine: eng, Instances: repo, EventBus: bus}
-	srv := adaptmcp.NewServerWithDeps("test-authz-stream", "0.0.0", deps)
-	adaptmcp.RegisterInstanceTools(srv)
-	adaptmcp.RegisterStreamingTools(srv)
-
-	t.Run("owner can subscribe to their own instance", func(t *testing.T) {
-		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerA), "instance_subscribe", map[string]any{
-			"instanceId": instA.ID.String(),
-		})
-		assert.False(t, result.IsError, "owner must be able to subscribe to their own instance")
-	})
-
-	t.Run("non-owner gets tool error (existence not leaked)", func(t *testing.T) {
-		result := callToolCtx(t, srv, nonAdminIdentityCtx(ownerB), "instance_subscribe", map[string]any{
-			"instanceId": instA.ID.String(),
-		})
-		assert.True(t, result.IsError, "non-owner must be rejected before subscription is created")
-		text := extractText(t, result)
-		assert.Contains(t, text, "not found", "error must not reveal whether the instance exists")
-	})
-
-	t.Run("admin can subscribe to any instance", func(t *testing.T) {
-		result := callToolCtx(t, srv, adminIdentityCtx(uuid.New()), "instance_subscribe", map[string]any{
-			"instanceId": instA.ID.String(),
-		})
-		assert.False(t, result.IsError, "admin must be able to subscribe to any instance")
-	})
+func (r *authzInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
 }

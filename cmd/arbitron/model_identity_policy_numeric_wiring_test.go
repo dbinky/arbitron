@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
-	"github.com/arbitron/arbitron/domain/modelidentity"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,10 +41,10 @@ func TestIdentityPolicyMCPRejectsMalformedNumericGrammarRoot(t *testing.T) {
 	const submitted = `claude-opus-(\d+(?:\.\d+)*)`
 	res := call(1, submitted)
 	require.False(t, res.IsError, "%+v", res.Content)
-	var accepted modelidentity.IdentityPolicy
+	var accepted apidto.IdentityPolicy
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &accepted))
 	require.Equal(t, int64(2), accepted.Revision)
-	require.Equal(t, []modelidentity.PatternRule{{Providers: []string{"anthropic"}, Tier: "opus", Pattern: submitted, VersionGroups: []int{1}}}, accepted.Rules)
+	require.Equal(t, []apidto.PatternRule{{Providers: []string{"anthropic"}, Tier: "opus", Pattern: submitted, VersionGroups: []int{1}}}, accepted.Rules)
 
 	for _, capture := range []string{`(\d*)`, `(\.+)`, `([0-9.]+)`, `(\.\d+)`, `(\d+\.)`, `(\d+\.\.\d+)`, `(\d+|\.)`} {
 		t.Run(capture, func(t *testing.T) {
@@ -67,5 +68,5 @@ func TestIdentityPolicyMCPRejectsMalformedNumericGrammarRoot(t *testing.T) {
 	require.NoError(t, adaptsqlite.RunMigrations(reopened))
 	persisted, err := adaptsqlite.NewModelIdentityPolicyRepo(reopened).Snapshot(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, accepted, persisted, "reopen/migration must retain the submitted valid policy, not an invalid edit or seed")
+	assert.Equal(t, accepted, apimap.IdentityPolicy(persisted), "reopen/migration must retain the submitted valid policy, not an invalid edit or seed")
 }

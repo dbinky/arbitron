@@ -1149,6 +1149,10 @@ func (r *contentFileReader) ReadFile(owner uuid.UUID, workflowName, relativePath
 	return nil, nil
 }
 
+func (r *contentFileReader) ReadScopedFile(scope workflow.Scope, workflowName, relativePath string) ([]byte, error) {
+	return r.ReadFile(scope.OwnerID, workflowName, relativePath)
+}
+
 // ---------------------------------------------------------------------------
 // Tests: Create workflow
 // ---------------------------------------------------------------------------
@@ -1537,6 +1541,7 @@ func TestWorkflowHandler_Delete(t *testing.T) {
 func TestWorkflowHandler_ListFiles(t *testing.T) {
 	t.Run("returns file list as JSON array", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ListFiles lists only real workflows
 		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
 			return []string{"workflow.yaml", "scripts/run.sh"}, nil
 		}
@@ -1555,6 +1560,7 @@ func TestWorkflowHandler_ListFiles(t *testing.T) {
 
 	t.Run("returns empty array when no files", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ListFiles lists only real workflows
 		// Default listFilesFn returns []string{}
 		h := adapthttp.NewWorkflowHandler(repo, &mockWorkflowService{}, newMockFileReader(), nil)
 
@@ -1571,6 +1577,7 @@ func TestWorkflowHandler_ListFiles(t *testing.T) {
 
 	t.Run("returns empty array when repo returns nil slice", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ListFiles lists only real workflows
 		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
 			return nil, nil
 		}
@@ -1585,6 +1592,24 @@ func TestWorkflowHandler_ListFiles(t *testing.T) {
 		var resp []string
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 		assert.Empty(t, resp)
+	})
+
+	// A directory the repository does not know as a workflow is not listed,
+	// even when the store would list files for it (G-38).
+	t.Run("returns 404 when the repository has no such workflow", func(t *testing.T) {
+		repo := newCrudWorkflowRepo()
+		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
+			return []string{"leftover.md"}, nil
+		}
+		h := adapthttp.NewWorkflowHandler(repo, &mockWorkflowService{}, newMockFileReader(), nil)
+
+		req := httptest.NewRequest(http.MethodGet, "/workflows/test-wf/files", nil)
+		req = withChiURLParam(req, "name", "test-wf")
+		w := httptest.NewRecorder()
+		h.ListFiles(w, req)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		assert.NotContains(t, w.Body.String(), "leftover.md")
 	})
 
 	t.Run("returns 404 for non-existent workflow", func(t *testing.T) {
@@ -1604,6 +1629,7 @@ func TestWorkflowHandler_ListFiles(t *testing.T) {
 
 	t.Run("returns 500 for unexpected repo error", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ListFiles lists only real workflows
 		repo.listFilesFn = func(_ context.Context, _ string) ([]string, error) {
 			return nil, fmt.Errorf("disk error")
 		}
@@ -1635,8 +1661,28 @@ func TestWorkflowHandler_ListFiles(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWorkflowHandler_ReadFile(t *testing.T) {
+	// A directory the repository does not know as a workflow is not readable,
+	// even when the file reader would hand back bytes for it.
+	t.Run("returns 404 when the repository has no such workflow", func(t *testing.T) {
+		repo := newCrudWorkflowRepo()
+		fr := newContentFileReader()
+		fr.readFileFn = func(_, _ string) ([]byte, error) { return []byte("LEFTOVER-BYTES"), nil }
+		h := adapthttp.NewWorkflowHandler(repo, &mockWorkflowService{}, fr, nil)
+
+		req := httptest.NewRequest(http.MethodGet, "/workflows/test-wf/files/leftover.txt", nil)
+		req = withChiURLParam(req, "name", "test-wf")
+		rctx := chi.RouteContext(req.Context())
+		rctx.URLParams.Add("*", "leftover.txt")
+		w := httptest.NewRecorder()
+		h.ReadFile(w, req)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		assert.NotContains(t, w.Body.String(), "LEFTOVER-BYTES")
+	})
+
 	t.Run("returns raw file bytes with octet-stream content type", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ReadFile serves only real workflows
 		fr := newContentFileReader()
 		fr.readFileFn = func(wfName, path string) ([]byte, error) {
 			assert.Equal(t, "test-wf", wfName)
@@ -1659,6 +1705,7 @@ func TestWorkflowHandler_ReadFile(t *testing.T) {
 
 	t.Run("returns 404 for non-existent file", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ReadFile serves only real workflows
 		fr := newContentFileReader()
 		fr.readFileFn = func(_, _ string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: missing.sh", workflow.ErrFileNotFound)
@@ -1691,6 +1738,7 @@ func TestWorkflowHandler_ReadFile(t *testing.T) {
 
 	t.Run("returns 500 for unexpected read error", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ReadFile serves only real workflows
 		fr := newContentFileReader()
 		fr.readFileFn = func(_, _ string) ([]byte, error) {
 			return nil, fmt.Errorf("permission denied")
@@ -1726,6 +1774,7 @@ func TestWorkflowHandler_ReadFile(t *testing.T) {
 	// serve files from the wrong owner's partition without any other test catching it.
 	t.Run("caller identity UserID is forwarded to file reader as owner", func(t *testing.T) {
 		repo := newCrudWorkflowRepo()
+		repo.workflows["test-wf"] = &workflow.Workflow{Name: "test-wf"} // ReadFile serves only real workflows
 		fr := newContentFileReader()
 		fr.readFileFn = func(_, _ string) ([]byte, error) { return []byte("data"), nil }
 		h := adapthttp.NewWorkflowHandler(repo, &mockWorkflowService{}, fr, nil)

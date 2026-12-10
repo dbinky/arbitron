@@ -61,6 +61,8 @@ func connectionErrorMessage(name string, err error) string {
 		return fmt.Sprintf("connection %q: LunaRoute connections must use the hosted endpoint https://gw.lunaroute.com; leave baseUrl empty or set it to that root", name)
 	case errors.Is(err, provider.ErrInvalidBaseURL):
 		return fmt.Sprintf("connection %q: baseUrl must be an https URL on a public host", name)
+	case errors.Is(err, provider.ErrRedactedValue):
+		return fmt.Sprintf("connection %q: a value is the REDACTED placeholder from a read; resubmit the real value or omit the field", name)
 	case errors.Is(err, provider.ErrConnectionChangedConcurrently):
 		return fmt.Sprintf("connection %q changed concurrently; re-read it and retry", name)
 	default:

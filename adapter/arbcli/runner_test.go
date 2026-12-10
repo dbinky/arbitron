@@ -593,10 +593,17 @@ func TestRunBadCACertIsUsage(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("not a certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(t.TempDir(), "missing.pem"), bad} {
-		res := runTest(t, runOpts{env: onServer(f, nil)}, "thing", "get", "a", "--ca-cert", path)
-		if e := stderrEnvelope(t, res.stderr); res.code != ExitUsage || e.Code != CodeUsage {
-			t.Fatalf("%s: code=%d envelope=%+v", path, res.code, e)
+	empty := filepath.Join(t.TempDir(), "empty.pem")
+	if err := os.WriteFile(empty, []byte(" \n\t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(t.TempDir(), "missing.pem"), empty, bad} {
+		for _, args := range [][]string{{"thing", "get", "a"}, {"version"}} {
+			res := runTest(t, runOpts{table: append(testTable(), cliOnlyCommands()...), env: onServer(f, nil)}, append(args, "--ca-cert", path)...)
+			e := stderrEnvelope(t, res.stderr)
+			if res.code != ExitUsage || e.Code != CodeUsage || e.Status != 0 || !strings.Contains(e.Message, path) {
+				t.Errorf("%s %v: code=%d envelope=%+v, want local USAGE naming CA file", path, args, res.code, e)
+			}
 		}
 	}
 	if n := len(f.seen()); n != 0 {

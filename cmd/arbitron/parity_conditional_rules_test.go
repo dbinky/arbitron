@@ -27,18 +27,18 @@ func TestParityFixtures_ConditionalKeyRulesConflict(t *testing.T) {
 	}
 	states := map[string]bool{}
 	for _, row := range mcp {
-		// domain/instance.EnrichedInstanceSummary emits NodeType even when empty.
-		// apimap.EnrichedSummary copies it to apidto's omitempty nodeType field.
+		// Both live surfaces now use apidto's omitempty nodeType field.
+		assert.NotContains(t, row, "NodeType", "legacy domain keys must not return")
 		state := row["state"].(string)
 		states[state] = true
 		target, ok := byID[row["id"].(string)]
 		require.True(t, ok)
 		switch state {
 		case "waiting":
-			assert.Equal(t, "webhook_wait", row["NodeType"])
+			assert.Equal(t, "webhook_wait", row["nodeType"])
 			assert.Equal(t, "webhook_wait", target["nodeType"])
 		case "completed":
-			assert.Equal(t, "", row["NodeType"])
+			assert.NotContains(t, row, "nodeType")
 			_, exists := target["nodeType"]
 			assert.False(t, exists)
 		default:
@@ -46,7 +46,15 @@ func TestParityFixtures_ConditionalKeyRulesConflict(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]bool{"waiting": true, "completed": true}, states)
-	rules, problems := deriveRules(c.Tool, in, cp)
+	requireSameJSON(t, rest, mcp)
+	// Keep proving the frozen historical mixed-row derivation: convergence
+	// must not erase the compatibility rule used by check-refs/release notes.
+	legacy := parityCapture{
+		RESTStatus: 200,
+		MCPText:    `[{"NodeType":"webhook_wait"},{"NodeType":""}]`,
+		RESTBody:   []byte(`[{"nodeType":"webhook_wait"},{}]`),
+	}
+	rules, problems := deriveRules(c.Tool, in, legacy)
 	require.Empty(t, problems)
 	assert.Contains(t, rules, apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRenamedKey, Path: "$[].NodeType", Replacement: "$[].nodeType"})
 	assert.NotContains(t, rules, apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRemovedKey, Path: "$[].NodeType"})

@@ -116,14 +116,24 @@ function ModelAnnouncementSettings() {
   )
 }
 
+// Queue caps accept exactly 1..256 on every write path (G-26, owner decision
+// 2026-12-09). A stored value outside the range (config.yaml 0 = unlimited)
+// still loads and is shown, but cannot be saved back until it is in range.
+const MIN_QUEUE_CAP = 1
+const MAX_QUEUE_CAP = 256
+
+function queueCapValid(n: number): boolean {
+  return Number.isInteger(n) && n >= MIN_QUEUE_CAP && n <= MAX_QUEUE_CAP
+}
+
 export default function Settings() {
   const [config, setConfig] = useState<SystemConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   // Editable queue config fields.
-  const [globalCap, setGlobalCap] = useState(0)
-  const [perUserCap, setPerUserCap] = useState(0)
+  const [globalCap, setGlobalCap] = useState(MIN_QUEUE_CAP)
+  const [perUserCap, setPerUserCap] = useState(MIN_QUEUE_CAP)
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState<string | null>(null)
   const [saveErr, setSaveErr] = useState<string | null>(null)
@@ -205,7 +215,10 @@ export default function Settings() {
 
   const { connected } = useSystemWebSocket(handleWsEvent)
 
+  const capsValid = queueCapValid(globalCap) && queueCapValid(perUserCap)
+
   const handleSave = useCallback(async () => {
+    if (!queueCapValid(globalCap) || !queueCapValid(perUserCap)) return
     setSaving(true)
     setSaveMsg(null)
     setSaveErr(null)
@@ -274,7 +287,10 @@ export default function Settings() {
             <input
               className={styles.numberInput}
               type="number"
-              min={0}
+              aria-label="Global Cap"
+              min={MIN_QUEUE_CAP}
+              max={MAX_QUEUE_CAP}
+              step={1}
               value={globalCap}
               onChange={(e) => setGlobalCap(Number(e.target.value))}
             />
@@ -284,18 +300,26 @@ export default function Settings() {
             <input
               className={styles.numberInput}
               type="number"
-              min={0}
+              aria-label="Per-User Cap"
+              min={MIN_QUEUE_CAP}
+              max={MAX_QUEUE_CAP}
+              step={1}
               value={perUserCap}
               onChange={(e) => setPerUserCap(Number(e.target.value))}
             />
           </div>
           <div className={styles.saveRow}>
             {saveMsg && <span className={styles.saveMessage}>{saveMsg}</span>}
+            {!capsValid && (
+              <span className={styles.saveError}>
+                Caps must be whole numbers from {MIN_QUEUE_CAP} to {MAX_QUEUE_CAP}.
+              </span>
+            )}
             {saveErr && <span className={styles.saveError}>{saveErr}</span>}
             <button
               className={styles.saveButton}
               onClick={handleSave}
-              disabled={saving}
+              disabled={saving || !capsValid}
             >
               {saving ? 'Saving...' : 'Save'}
             </button>

@@ -75,5 +75,6 @@ func TestWorkflowGet_RevisionRaceLosesAccess(t *testing.T) {
 	}}
 	res := callTool(t, newLayoutToolServer(repo, port), "workflow_get", map[string]any{"name": "race"})
 	assert.True(t, res.IsError)
-	assert.Contains(t, extractText(t, res), "no longer accessible")
+	assert.Equal(t, "workflow not found: race", requireToolErrorCode(t, res, "NOT_FOUND"))
+	assert.NotContains(t, extractText(t, res), "presentation", "a lost authorization cannot return the reloaded manifest")
 }

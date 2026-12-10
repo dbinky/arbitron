@@ -1,0 +1,66 @@
+{
+ "suites": [
+  {
+   "name": "go",
+   "command": "go test -timeout 30m ./...",
+   "paths": [
+    "adapter",
+    "cmd",
+    "domain",
+    "plugin",
+    "test",
+    "go.mod",
+    "go.sum",
+    "Makefile"
+   ],
+   "build_ok": true,
+   "failed_count": 4,
+   "passed_count": 16217,
+   "failing_tests": [
+    "test/lunaroute > TestPiModelControlsInstalledSchema/glm-5.3",
+    "test/lunaroute > TestPiModelControlsInstalledSchema/glm-5.3-flash",
+    "test/lunaroute > TestPiModelControlsInstalledSchema/deepseek-4.1-flash",
+    "test/lunaroute > TestPiModelControlsInstalledSchema"
+   ]
+  },
+  {
+   "name": "scripts-bats",
+   "command": "bats $(find samples -name '*_test.bats')",
+   "paths": [
+    "samples"
+   ],
+   "build_ok": true,
+   "failed_count": 3,
+   "passed_count": 861,
+   "failing_tests": [
+    "bats 81: dotnet test (vstest.console <-> testhost over loopback) runs inside the sandbox",
+    "bats 713: concurrent append: a second clone pushes first, then one retry succeeds",
+    "bats 714: conflict again on retry exits 1"
+   ]
+  },
+  {
+   "name": "scripts-sh",
+   "command": "sh samples/**/scripts/*_test.sh",
+   "paths": [
+    "samples"
+   ],
+   "build_ok": true,
+   "failed_count": 0,
+   "passed_count": 23,
+   "failing_tests": []
+  },
+  {
+   "name": "dashboard",
+   "command": "cd dashboard && npx tsc --noEmit && npx vitest run",
+   "paths": [
+    "dashboard"
+   ],
+   "build_ok": false,
+   "failed_count": 0,
+   "passed_count": 0,
+   "failing_tests": [
+    "INCOMPLETE: dashboard node_modules not installed; not run (installing would write into ./work)"
+   ]
+  }
+ ]
+}

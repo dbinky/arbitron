@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/modelidentity"
@@ -44,9 +46,9 @@ func TestIdentityPolicyMCPRejectsOversizedProviderListRoot(t *testing.T) {
 	const submitted = `claude-opus-(\d+(?:\.\d+)*)`
 	res := call(1, modelidentity.MaxProvidersPerRule, submitted)
 	require.False(t, res.IsError, "%+v", res.Content)
-	var accepted modelidentity.IdentityPolicy
+	var accepted apidto.IdentityPolicy
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &accepted))
-	require.Equal(t, modelidentity.IdentityPolicy{Revision: 2, Rules: []modelidentity.PatternRule{
+	require.Equal(t, apidto.IdentityPolicy{Revision: 2, Rules: []apidto.PatternRule{
 		{Providers: []string{"anthropic"}, Tier: "opus", Pattern: submitted, VersionGroups: []int{1}},
 	}}, accepted)
 
@@ -56,7 +58,7 @@ func TestIdentityPolicyMCPRejectsOversizedProviderListRoot(t *testing.T) {
 	assert.Contains(t, res.Content[0].(gomcp.TextContent).Text, "providers are required")
 	internal, err := ds.IdentityPolicy.Snapshot(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, accepted, internal, "rejected input must leave the durable policy and revision unchanged")
+	assert.Equal(t, accepted, apimap.IdentityPolicy(internal), "rejected input must leave the durable policy and revision unchanged")
 
 	var dbPath string
 	require.NoError(t, ds.db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbPath))
@@ -66,5 +68,5 @@ func TestIdentityPolicyMCPRejectsOversizedProviderListRoot(t *testing.T) {
 	require.NoError(t, adaptsqlite.RunMigrations(reopened))
 	persisted, err := adaptsqlite.NewModelIdentityPolicyRepo(reopened).Snapshot(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, accepted, persisted, "reopen must retain the exact accepted submission, not the oversized edit or seed")
+	assert.Equal(t, accepted, apimap.IdentityPolicy(persisted), "reopen must retain the exact accepted submission, not the oversized edit or seed")
 }

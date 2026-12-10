@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/filesystem"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/layout"
@@ -50,8 +51,16 @@ func mcpStdioRead(t *testing.T, p *layoutStdioProcess, tool, name string) *workf
 	}
 	res := p.call(t, "read", tool, args)
 	require.False(t, res.IsError, mcpE2EText(t, res))
+	raw := []byte(mcpE2EText(t, res))
+	if tool == "workflow_read_file" {
+		var fc apidto.FileContent
+		require.NoError(t, json.Unmarshal(raw, &fc))
+		require.Equal(t, name, fc.Workflow)
+		require.Equal(t, "workflow.json", fc.Path)
+		raw = []byte(fc.Content)
+	}
 	var wf workflow.Workflow
-	require.NoError(t, json.Unmarshal([]byte(mcpE2EText(t, res)), &wf))
+	require.NoError(t, json.Unmarshal(raw, &wf))
 	if tool == "workflow_get" {
 		var out struct {
 			Arrangement layout.View `json:"arrangement"`
@@ -215,7 +224,7 @@ func TestLayoutMCPStdio_RenamePeerCrash(t *testing.T) {
 						"manifest": queryE2EJSON(t, layoutE2EWorkflow("renamed", "Must not commit"))}
 					res := p.call(t, tool, tool, args)
 					require.True(t, res.IsError, tool)
-					require.Equal(t, "workflow destination is awaiting durable mutation recovery; retry shortly", mcpE2EText(t, res), tool)
+					requireMCPCodedError(t, res, "UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly", tool)
 				}
 				after, err := os.ReadFile(visiblePath)
 				require.NoError(t, err)

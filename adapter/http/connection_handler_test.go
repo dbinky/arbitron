@@ -591,3 +591,34 @@ func TestConnectionModels_UnavailableAndUnexpectedErrors(t *testing.T) {
 		})
 	}
 }
+
+// G-1: a client that PUTs back what GET returned must not replace the stored
+// secret extra (masked as REDACTED on read) or the URL credentials.
+func TestConnectionRoutes_ReadEditWriteKeepsStoredSecrets(t *testing.T) {
+	store := newRestConnStore()
+	store.conns["bed"] = provider.Connection{
+		Name: "bed", Provider: "bedrock", BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+		Extras: map[string]string{"region": "us-east-1", "access-key-id": "AKIA-SYNTHETIC", "proxy": "https://u:pw@p.example.invalid/?token=real"},
+	}
+	admin := restAs(newConnRouter(store, restProfiles{}, nil), restAdmin)
+
+	rec := restDo(t, admin, http.MethodGet, "/api/v1/connections/bed", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	read := restJSON[apidto.Connection](t, rec)
+	require.Equal(t, "REDACTED", read.Extras["access-key-id"])
+
+	// Unchanged write-back with the URL extra still redacted: refused, nothing stored.
+	body := map[string]any{"provider": "bedrock", "baseUrl": read.BaseURL, "extras": read.Extras}
+	rec = restDo(t, admin, http.MethodPut, "/api/v1/connections/bed", createBody(t, body))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, "AKIA-SYNTHETIC", store.conns["bed"].Extras["access-key-id"])
+	assert.Equal(t, "https://u:pw@p.example.invalid/?token=real", store.conns["bed"].Extras["proxy"])
+
+	// Dropping the redacted URL extra, the masked secret merges back to the stored value.
+	delete(read.Extras, "proxy")
+	body["extras"] = read.Extras
+	rec = restDo(t, admin, http.MethodPut, "/api/v1/connections/bed", createBody(t, body))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, map[string]string{"region": "us-east-1", "access-key-id": "AKIA-SYNTHETIC"}, store.conns["bed"].Extras)
+	assertNoConnSecrets(t, rec.Body.String())
+}

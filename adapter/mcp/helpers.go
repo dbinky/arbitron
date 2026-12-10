@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -19,12 +20,14 @@ func safeWorkflowName(name string) bool {
 }
 
 // MarshalResult serializes any value as indented JSON and wraps it in a
-// CallToolResult. On marshal failure it returns a tool error result instead
-// of a Go error, so the MCP client always receives a well-formed response.
+// CallToolResult. On marshal failure it returns a coded INTERNAL_ERROR tool
+// error (only the operation and code are logged) instead of a Go error, so the
+// MCP client always receives a well-formed response.
 func MarshalResult(v any) (*gomcp.CallToolResult, error) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return gomcp.NewToolResultError(fmt.Sprintf("marshal error: %s", err)), nil
+		slog.Error("internal server error", "status", 500, "code", "INTERNAL_ERROR", "operation", "marshal tool result")
+		return ToolErrorCode("INTERNAL_ERROR", sanitizedInternalMessage), nil
 	}
 	return gomcp.NewToolResultText(string(data)), nil
 }

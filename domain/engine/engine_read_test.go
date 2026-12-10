@@ -223,3 +223,7 @@ func TestRead_NonOwner_NotFoundNoSubReads(t *testing.T) {
 	assert.Equal(t, 0, nodeRepo.getCalls)
 	assert.Equal(t, 0, snapRepo.listCalls, "variable history never read for a non-owner")
 }
+
+func (r *readGetRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	panic("unused")
+}

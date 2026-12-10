@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/provider"
 )
@@ -573,21 +574,17 @@ func TestConnectionCreate_ExtrasNonObject(t *testing.T) {
 	assert.Contains(t, strings.ToLower(extractText(t, res)), "object")
 }
 
-// Error: a bedrock connection with a missing region lands in the connErrorResult
-// default branch (no explicit bedrock case), producing "failed to create…".
-func TestConnectionCreate_BedrockValidationUsesDefaultBranch(t *testing.T) {
+// Missing Bedrock extras are a coded client error with secret-free guidance.
+func TestConnectionCreate_BedrockValidationIsCoded(t *testing.T) {
 	store := newFakeConnStore()
 	srv := newConnServer(t, store, nil)
 	res := callToolAdmin(t, srv, "connection_create", map[string]any{
-		"name":     "br",
-		"provider": "bedrock",
-		"base_url": "https://bedrock.local",
-		"api_key":  "sk-br",
-		// missing region + access-key-id in extras → ErrBedrockCredentialsRequired → default
+		"name": "br", "provider": "bedrock",
+		"base_url": "https://example.invalid/x", "api_key": "sk-test-SYNTHETIC-0001",
 	})
-	require.True(t, res.IsError)
-	body := strings.ToLower(extractText(t, res))
-	assert.Contains(t, body, "failed to create", "bedrock validation falls through to the default error branch")
+	msg := requireToolErrorCode(t, res, apimap.Classify(provider.ErrBedrockCredentialsRequired).Code)
+	assert.Contains(t, msg, "region and access-key-id")
+	assert.NotContains(t, msg, "sk-test-SYNTHETIC-0001")
 }
 
 // Paired integration (#19): the connErrorResult sentinel-to-message mapping is
@@ -669,4 +666,33 @@ func TestConnectionUpdate_ResponseDoesNotEchoKey(t *testing.T) {
 	body := extractText(t, res)
 	assert.NotContains(t, body, newKey, "update response must not echo the new key")
 	assert.NotContains(t, body, origKey, "update response must not echo the old key")
+}
+
+// G-1: connection_update with the REDACTED marker a read produced keeps the
+// stored secret; a marker with nothing stored behind it is a coded refusal.
+func TestConnectionUpdate_RedactedExtraKeepsStoredSecret(t *testing.T) {
+	store := newFakeConnStore()
+	srv := newConnServer(t, store, nil)
+	require.False(t, callToolAdmin(t, srv, "connection_create", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"api_key": "sealed-secret",
+		"extras":  map[string]any{"region": "us-east-1", "access-key-id": "AKIA-ORIG"},
+	}).IsError)
+
+	res := callToolAdmin(t, srv, "connection_update", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"extras": map[string]any{"region": "us-east-1", "access-key-id": "REDACTED"},
+	})
+	require.False(t, res.IsError, extractText(t, res))
+	got, err := store.Get(context.Background(), "bed")
+	require.NoError(t, err)
+	assert.Equal(t, "AKIA-ORIG", got.Extras["access-key-id"])
+
+	res = callToolAdmin(t, srv, "connection_update", map[string]any{
+		"name": "bed", "provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"extras": map[string]any{"region": "us-east-1", "access-key-id": "AKIA-ORIG", "proxy": "https://p.example.invalid/?token=REDACTED"},
+	})
+	requireToolErrorCode(t, res, apimap.Classify(provider.ErrRedactedValue).Code)
+	got, _ = store.Get(context.Background(), "bed")
+	assert.NotContains(t, got.Extras, "proxy")
 }

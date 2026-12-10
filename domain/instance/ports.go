@@ -25,6 +25,8 @@ type InstanceRepository interface {
 	Create(ctx context.Context, inst *Instance) error
 	Get(ctx context.Context, id uuid.UUID) (*Instance, error)
 	List(ctx context.Context, filters ListFilters) ([]InstanceSummary, error)
+	// A direct pause must atomically require running or waiting. A stale
+	// pause after a terminal transition returns ErrNotRunning without a write.
 	UpdateState(ctx context.Context, id uuid.UUID, state State) error
 	UpdateVariables(ctx context.Context, id uuid.UUID, variables map[string]any) error
 	UpdateCurrentNode(ctx context.Context, id uuid.UUID, nodeID string) error
@@ -32,6 +34,11 @@ type InstanceRepository interface {
 	// they must record its terminal receipt atomically (see TERMINAL RECEIPTS).
 	SetFailed(ctx context.Context, id uuid.UUID, failedNodeID string) error
 	SetCompleted(ctx context.Context, id uuid.UUID) error
+	// RestorePaused moves id out of paused to restore.State ONLY IF it is
+	// still paused, in one conditional write. Resume's authorized read can
+	// precede a cancellation; a stale resume must never overwrite it. When the
+	// row is no longer paused nothing is written and ErrNotPaused is returned.
+	RestorePaused(ctx context.Context, id uuid.UUID, restore PauseRestore) error
 	ListRunning(ctx context.Context) ([]Instance, error)
 	UpdatePriority(ctx context.Context, id uuid.UUID, priority Priority) error
 	SetWaiting(ctx context.Context, id uuid.UUID, waitingUntil *time.Time) error
@@ -157,4 +164,15 @@ type UserRepository interface {
 	// no-op. The provisioner calls this on every login to snapshot membership.
 	// (RBAC Phase 1)
 	ReplaceDepartments(ctx context.Context, userID uuid.UUID, departments []string) error
+}
+
+// PauseRestore is the state a resumed run returns to (see
+// InstanceRepository.RestorePaused).
+type PauseRestore struct {
+	// State is running, waiting, queued or failed.
+	State State
+	// QueuedAt is the queue position written when State is queued.
+	QueuedAt time.Time
+	// FailedNodeID is recorded when State is failed.
+	FailedNodeID string
 }

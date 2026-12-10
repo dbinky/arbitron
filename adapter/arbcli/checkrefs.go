@@ -33,9 +33,13 @@ const (
 	scopeShared            = "shared"
 )
 
-// checkRefsCoverage is the coverage boundary printed on stderr.
+// checkRefsCoverage is the coverage boundary printed on stderr. GET /workflows
+// skips a folder whose manifest cannot be loaded (G-43), so arb cannot name
+// such a folder; the statement names the exclusion instead.
 const checkRefsCoverage = "caller-visible scope only: the caller's private workflows and @lib files plus the shared workflows and @lib files visible to the caller. " +
-	"Other users' private workflows and libraries are not listed by the server and were not scanned; the scan is limited to the caller-visible scope (DEP-SCAN-SCOPE). In local mode this is complete coverage."
+	"Other users' private workflows and libraries are not listed by the server and were not scanned; the scan is limited to the caller-visible scope (DEP-SCAN-SCOPE). " +
+	"Workflow folders whose manifest the server cannot load (malformed JSON, or an I/O error while reading it) are skipped by GET /workflows, so they were neither listed nor scanned and complete:true does not cover them. " +
+	"In local mode this is otherwise complete coverage."
 
 // refFinding is one NDJSON finding. Field names and order are a published
 // contract (golden test).
@@ -52,7 +56,13 @@ type refFinding struct {
 
 type scanSource struct{ Workflow, Scope, File string }
 
-type fieldRule struct{ tool, key string }
+// fieldRule is one scannable key. newKey is set for an args.* rule: the
+// compatibility rules record every MCP argument whose REST body name differs,
+// and only those whose new name is now the MCP argument were renamed in MCP.
+type fieldRule struct {
+	tool, key string
+	newKey    string
+}
 
 type unscannedRule struct {
 	Tool string `json:"tool"`
@@ -67,6 +77,37 @@ type checkRules struct {
 	unscannedRules []unscannedRule
 	removedCount   int
 	compatCount    int
+	// currentArgs maps a tool to its current MCP argument names. A key that
+	// is one of them is never confirmed obsolete for that tool.
+	currentArgs map[string]map[string]bool
+}
+
+// withCurrentArgs records each command's MCP argument names under its tool.
+func (r checkRules) withCurrentArgs(cmds []Command) checkRules {
+	r.currentArgs = map[string]map[string]bool{}
+	for _, c := range cmds {
+		if c.Tool == "" {
+			continue
+		}
+		if r.currentArgs[c.Tool] == nil {
+			r.currentArgs[c.Tool] = map[string]bool{}
+		}
+		for _, a := range c.Args {
+			r.currentArgs[c.Tool][a.Name] = true
+		}
+	}
+	// A request rule whose new name is not the MCP argument shows MCP kept the
+	// old name, including nested names (args.rules[].version_groups) that the
+	// top-level command arguments do not list.
+	for _, fr := range r.fieldRules {
+		if fr.newKey != "" && !r.currentArgs[fr.tool][fr.newKey] {
+			if r.currentArgs[fr.tool] == nil {
+				r.currentArgs[fr.tool] = map[string]bool{}
+			}
+			r.currentArgs[fr.tool][fr.key] = true
+		}
+	}
+	return r
 }
 
 var (
@@ -80,7 +121,11 @@ var checkRefsRuleSource = loadCheckRules
 // loadCheckRules reads the persistent historical removed-tool list and the
 // frozen compatibility rules embedded in apiparity — never the active rows.
 func loadCheckRules() (checkRules, error) {
-	return buildCheckRules(apiparity.RemovedTools(), apiparity.CompatibilityRules())
+	r, err := buildCheckRules(apiparity.RemovedTools(), apiparity.CompatibilityRules())
+	if err != nil {
+		return checkRules{}, err
+	}
+	return r.withCurrentArgs(CommandTable()), nil
 }
 
 func buildCheckRules(removed []string, compat []apiparity.CompatRule) (checkRules, error) {
@@ -108,7 +153,13 @@ func buildCheckRules(removed []string, compat []apiparity.CompatRule) (checkRule
 			if err != nil {
 				return checkRules{}, err
 			}
-			r.fieldRules = append(r.fieldRules, fieldRule{tool: c.Tool, key: key})
+			fr := fieldRule{tool: c.Tool, key: key}
+			if strings.HasPrefix(c.Path, "args.") {
+				if fr.newKey, err = ruleKey(c.Replacement); err != nil {
+					return checkRules{}, fmt.Errorf("compatibility rule for %s: replacement: %w", c.Tool, err)
+				}
+			}
+			r.fieldRules = append(r.fieldRules, fr)
 		case "changed_value", "changed_envelope":
 			r.changedTools[c.Tool] = true
 		default:
@@ -208,9 +259,15 @@ func scanContentInUnit(src scanSource, content string, rules checkRules, unitNam
 				if fr.key != tok || !unitNamed[fr.tool] {
 					continue
 				}
+				if fr.newKey != "" && !rules.currentArgs[fr.tool][fr.newKey] {
+					// The MCP argument kept its old name; only REST spells it
+					// differently, so passing it is correct.
+					continue
+				}
+				current := rules.currentArgs[fr.tool][fr.key]
 				f := base
 				f.Kind, f.Tool, f.Confidence = findingObsoleteField, fr.tool, confidenceCandidate
-				if named[fr.tool] {
+				if named[fr.tool] && !current {
 					f.Confidence = confidenceConfirmed
 				}
 				add(f)
@@ -308,7 +365,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 		tool string
 		dst  *apiparity.Binding
 	}{{"workflow_list", &c.list}, {"workflow_get", &c.def}, {"workflow_list_files", &c.files}, {"workflow_read_file", &c.read}} {
-		bnd, err := compositeBinding(b.tool, "")
+		bnd, err := readOnlyBinding(b.tool)
 		if err != nil {
 			return err
 		}
@@ -331,7 +388,7 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(rc.Stdout, "%s\n", line); err != nil {
+		if _, err := fmt.Fprintf(rc.jsonOut(), "%s\n", line); err != nil {
 			return err
 		}
 	}
@@ -345,13 +402,26 @@ func runCheckRefs(ctx context.Context, rc *RunContext, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(rc.Stderr, "%s\n", meta); err != nil {
+	if _, err := fmt.Fprintf(rc.jsonErr(), "%s\n", meta); err != nil {
 		return err
 	}
 	if len(findings) > 0 {
 		return &CLIError{Code: "FINDINGS", Message: fmt.Sprintf("%d reference(s) to removed tools or changed fields need review", len(findings)), Exit: ExitRejected}
 	}
 	return nil
+}
+
+// readOnlyBinding resolves a tool's JSON binding and refuses anything but GET,
+// so check-refs can never issue a mutating request even if a parity row changes.
+func readOnlyBinding(tool string) (apiparity.Binding, error) {
+	b, err := compositeBinding(tool, "")
+	if err != nil {
+		return b, err
+	}
+	if b.Method != "GET" {
+		return apiparity.Binding{}, &CLIError{Code: "INTERNAL", Message: fmt.Sprintf("check-refs is read-only: %s binds %s %s", tool, b.Method, b.Path), Exit: ExitError}
+	}
+	return b, nil
 }
 
 // scan walks the whole visible scope; any gap is an error.

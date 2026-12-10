@@ -331,3 +331,20 @@ func TestResume_DirectResumeOfCascadePausedChild_ClearsMarker(t *testing.T) {
 
 	assert.Nil(t, c.pausedBy(t, child))
 }
+
+// Owner decision G-37: a cascaded pause, like a direct one, lets each
+// descendant's in-flight interactive turn finish, so it never reaches the
+// turn interrupter.
+func TestPause_CascadeDoesNotInterruptDescendantTurns(t *testing.T) {
+	c := newCascadeFixture(t)
+	rec := &recordingInterrupter{}
+	c.f.engine.SetTurnInterrupter(rec)
+	parent := c.run(t, instance.StateRunning)
+	child := c.run(t, instance.StateWaiting)
+	c.links.link(parent, child)
+
+	require.NoError(t, c.f.engine.Pause(c.ctx, parent))
+
+	assert.Equal(t, instance.StatePaused, c.stateOf(t, child))
+	assert.Empty(t, rec.calls())
+}

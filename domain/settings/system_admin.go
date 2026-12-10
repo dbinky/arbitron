@@ -109,17 +109,41 @@ func (a *SystemAdmin) ApplyQueueConfigLegacy(ctx context.Context, globalCap, per
 	return QueueConfigResult{GlobalCap: after.GlobalCap, PerUserCap: after.PerUserCap}, nil
 }
 
+// MinQueueCap and MaxQueueCap bound every queue cap written through the API
+// (G-26, owner decision 2026-12-09): both caps accept exactly 1..256 on every
+// transport. 0 ("unlimited") is no longer accepted as a write. A stored or
+// configured value outside the range (config.yaml 0 = unlimited) is not
+// re-validated: reads and the queue manager keep honouring it.
+const (
+	MinQueueCap = 1
+	MaxQueueCap = 256
+)
+
+// QueueCapProblem is the single checked range for a queue cap, MinQueueCap
+// through MaxQueueCap. It returns the refusal message, or "" when n is
+// accepted. REST, MCP (string and number) and the service all apply it.
+func QueueCapProblem(name string, n int64) string {
+	if n < MinQueueCap || n > MaxQueueCap {
+		return fmt.Sprintf("%s must be between %d and %d", name, MinQueueCap, MaxQueueCap)
+	}
+	return ""
+}
+
 func (a *SystemAdmin) applyQueueConfig(ctx context.Context, globalCap, perUserCap *int) (before, after config.QueueConfig, err error) {
 	if err = requireAdmin(ctx); err != nil {
 		return
 	}
-	if globalCap != nil && *globalCap < 0 {
-		err = fmt.Errorf("%w: globalCap must be >= 0 (0 = unlimited)", ErrInvalid)
-		return
+	if globalCap != nil {
+		if problem := QueueCapProblem("globalCap", int64(*globalCap)); problem != "" {
+			err = fmt.Errorf("%w: %s", ErrInvalid, problem)
+			return
+		}
 	}
-	if perUserCap != nil && *perUserCap < 0 {
-		err = fmt.Errorf("%w: perUserCap must be >= 0 (0 = unlimited)", ErrInvalid)
-		return
+	if perUserCap != nil {
+		if problem := QueueCapProblem("perUserCap", int64(*perUserCap)); problem != "" {
+			err = fmt.Errorf("%w: %s", ErrInvalid, problem)
+			return
+		}
 	}
 	if a.queue == nil || a.caps == nil {
 		err = ErrQueueUnavailable
@@ -133,7 +157,8 @@ func (a *SystemAdmin) applyQueueConfig(ctx context.Context, globalCap, perUserCa
 }
 
 // capRaised reports whether an update can free a queue slot: a cap grew, or a
-// limited cap became 0 (unlimited).
+// limited cap became 0 (unlimited). The API no longer writes 0, but a stored
+// 0 from config.yaml still means unlimited, so the rule stays total.
 func capRaised(before, after config.QueueConfig) bool {
 	return (after.GlobalCap == 0 && before.GlobalCap > 0) ||
 		after.GlobalCap > before.GlobalCap ||

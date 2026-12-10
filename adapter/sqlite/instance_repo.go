@@ -406,6 +406,24 @@ func (r *InstanceRepo) List(ctx context.Context, filters instance.ListFilters) (
 }
 
 func (r *InstanceRepo) UpdateState(ctx context.Context, id uuid.UUID, state instance.State) error {
+	if state == instance.StatePaused {
+		// Pause's authorized read can precede a cancellation or completion.
+		// Check eligibility in the write so a stale request cannot reopen it.
+		const q = `UPDATE instances SET state = 'paused', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+ WHERE id = ? AND state IN ('running','waiting')`
+		res, err := r.db.ExecContext(ctx, q, uuidToString(id))
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		if n == 0 {
+			return fmt.Errorf("pausing instance %s: %w", id, instance.ErrNotRunning)
+		}
+		return nil
+	}
 	err := r.queries.UpdateInstanceState(ctx, generated.UpdateInstanceStateParams{
 		ID:    uuidToString(id),
 		State: string(state),
@@ -457,6 +475,44 @@ func (r *InstanceRepo) SetCompleted(ctx context.Context, id uuid.UUID) error {
 	err := r.queries.SetInstanceCompleted(ctx, uuidToString(id))
 	if err != nil {
 		return fmt.Errorf("setting instance completed: %w", err)
+	}
+	return nil
+}
+
+// RestorePaused implements instance.InstanceRepository. The `state = 'paused'`
+// predicate is the whole point: a cancellation that commits after Resume's
+// authorized read wins, and this write then matches no row.
+func (r *InstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	var (
+		q    string
+		args []any
+	)
+	switch restore.State {
+	case instance.StateRunning, instance.StateWaiting:
+		q = `UPDATE instances SET state = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{string(restore.State), uuidToString(id)}
+	case instance.StateQueued:
+		q = `UPDATE instances SET state = 'queued', queued_at = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(timeToString(restore.QueuedAt)), uuidToString(id)}
+	case instance.StateFailed:
+		q = `UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = ` + updatedAtOnWrite + `, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(restore.FailedNodeID), uuidToString(id)}
+	default:
+		return fmt.Errorf("restoring paused instance %s: unsupported state %q", id, restore.State)
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("restoring paused instance %s: %w", id, instance.ErrNotPaused)
 	}
 	return nil
 }

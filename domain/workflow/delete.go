@@ -71,10 +71,12 @@ func (s *Service) guardNoActiveInstances(ctx context.Context, id uuid.UUID, name
 //  1. requireAdmin.
 //  2. Resolve id + scope from the registry. ErrNotFound if the name is unknown.
 //  3. Guard on non-terminal instances → ErrHasRunningInstances (nothing removed).
-//  4. Remove the publication record (if any) — best-effort, idempotent.
-//  5. Remove the name-keyed folder.
+//  4. Read the publication record (if any); lookup errors refuse the operation.
+//  5. Remove the name-keyed folder BEFORE its visibility record. A failed or
+//     interrupted folder removal must never turn restricted content public.
+//     A missing folder is retryable while the registry still holds the identity.
 //  6. Remove the registry row LAST, so a partial failure never leaves a dangling
-//     id whose folder is already gone (the registry row is the identity authority).
+//     folder with no identity. Publication cleanup precedes this final step.
 //
 // SINGLE PATH: the registry field is unconditionally populated (the real identity
 // registry in server mode, the LocalRegistry Null-Object in local mode), so Delete
@@ -120,22 +122,29 @@ func (s *Service) deleteWorkflow(ctx context.Context, name string) error {
 		return err
 	}
 
-	// Remove the publication record first (if the name is published). Idempotent:
-	// Delete on an unpublished name is a no-op. A shared workflow may carry one; a
-	// private workflow normally does not.
+	// Preflight publication lookup before touching either store. Keep its
+	// visibility restriction in place until the tree is completely removed.
+	published := false
 	if s.published != nil {
 		if _, ok, perr := s.published.PublicationOf(ctx, name); perr != nil {
 			return fmt.Errorf("looking up publication for %q: %w", name, perr)
-		} else if ok {
-			if derr := s.published.Delete(ctx, name); derr != nil {
-				return fmt.Errorf("removing publication for %q: %w", name, derr)
-			}
+		} else {
+			published = ok
 		}
 	}
 
-	// Remove the name-keyed folder.
+	// The registry remains authoritative if an earlier attempt removed the tree
+	// but failed to finish metadata cleanup. LocalRegistry instead resolves the
+	// folder itself, so local not-found semantics are unchanged.
 	if err := s.repo.Delete(ctx, scope, name); err != nil {
-		return fmt.Errorf("removing workflow folder %q: %w", name, err)
+		if s.localMode() || !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("removing workflow folder %q: %w", name, err)
+		}
+	}
+	if published {
+		if err := s.published.Delete(ctx, name); err != nil {
+			return fmt.Errorf("removing publication for %q: %w", name, err)
+		}
 	}
 
 	// Remove the registry row LAST (the identity authority). A failure here leaves
@@ -170,8 +179,9 @@ func (s *Service) deleteWorkflow(ctx context.Context, name string) error {
 // CROSS-STORE ORDERING:
 //  1. Resolve the shared name's registry id (so we can remove it in step 4).
 //  2. Guard on non-terminal instances → ErrHasRunningInstances (nothing removed).
-//  3. Remove the publication record.
-//  4. Remove the shared folder (ErrNotFound is idempotent).
+//  3. Remove the shared folder (ErrNotFound is idempotent), retaining the
+//     visibility restriction if removal fails or only partially completes.
+//  4. Remove the publication record only after the tree is gone.
 //  5. Remove the registry row LAST, matching Delete's ordering: the registry is
 //     the identity authority; removing it last means a failure at step 5 leaves a
 //     dangling id whose folder is already gone, which is preferable to a reachable
@@ -223,14 +233,14 @@ func (s *Service) unpublishWorkflow(ctx context.Context, name string) error {
 		}
 	}
 
-	// Step 3: remove the publication record.
-	if err := s.published.Delete(ctx, name); err != nil {
-		return fmt.Errorf("removing publication for %q: %w", name, err)
-	}
-
-	// Step 4: remove the shared folder (ErrNotFound is idempotent).
+	// Remove content before its visibility gate. Missing publication metadata is
+	// treated as public by readers, so removing it first would disclose any tree
+	// left behind by a failed or interrupted filesystem delete.
 	if err := s.repo.Delete(ctx, Shared(), name); err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("removing shared folder %q: %w", name, err)
+	}
+	if err := s.published.Delete(ctx, name); err != nil {
+		return fmt.Errorf("removing publication for %q: %w", name, err)
 	}
 
 	// Step 5: remove the shared registry row LAST so a re-publish under the same

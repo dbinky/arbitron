@@ -30,8 +30,9 @@ func TestLunaRouteProfileSaveWiring(t *testing.T) {
 			}
 			isErr, text := call("profile_create", args)
 			assert.True(t, isErr)
-			assert.Contains(t, text, tc.want)
-			assert.Contains(t, text, `model "`+tc.model+`"`)
+			msg := decodeToolErrorText(t, text).Message
+			assert.Contains(t, msg, tc.want)
+			assert.Contains(t, msg, `model "`+tc.model+`"`)
 			assert.NotContains(t, text, "lr_live_one")
 		})
 	}

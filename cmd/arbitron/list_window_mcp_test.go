@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
+	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -94,12 +97,6 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 		{"workflow_list_files", map[string]any{"name": "legacy-orphan"}, "", 2},
 		{"workflow_audit", map[string]any{"name": "legacy-orphan"}, "", 2},
 		{"workflow_group_get", map[string]any{"name": "legacy-orphan"}, "", 1},
-		{"user_list", nil, "", 2},
-		{"token_list", nil, "", 2},
-		{"schedule_list", nil, "schedules", 2},
-		{"notification_list", nil, "", 2},
-		{"connection_list", nil, "", 2},
-		{"profile_list", nil, "", 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -113,7 +110,7 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 			case "workflow_list_files":
 				want = []string{"a.md", "notes.md"}
 			case "workflow_audit":
-				key, want = "Detail", []string{`{"n":"2"}`, `{"n":"1"}`}
+				key, want = "detail", []string{`{"n":"2"}`, `{"n":"1"}`}
 			case "workflow_group_get":
 				key, want = "nodeId", []string{"fan"}
 			case "user_list":
@@ -137,7 +134,13 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 				} else {
 					var item map[string]json.RawMessage
 					require.NoError(t, json.Unmarshal(raw, &item))
-					require.NoError(t, json.Unmarshal(item[key], &value), "%s: %s", key, raw)
+					if tc.tool == "workflow_audit" {
+						var compact bytes.Buffer
+						require.NoError(t, json.Compact(&compact, item[key]))
+						value = compact.String()
+					} else {
+						require.NoError(t, json.Unmarshal(item[key], &value), "%s: %s", key, raw)
+					}
 				}
 				values = append(values, value)
 			}
@@ -153,11 +156,19 @@ func TestListWindowMCP_EveryWindowedToolSlicesItsServiceList(t *testing.T) {
 			for _, bad := range []map[string]any{{"limit": 0}, {"limit": "1"}, {"limit": 1.5}} {
 				res := callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, bad))
 				require.True(t, res.IsError, "%v", bad)
-				assert.Equal(t, "invalid list window: limit must be an integer >= 1", mcpText(t, res), "%v", bad)
+				if strings.HasPrefix(tc.tool, "workflow_") {
+					requireMCPCodedError(t, res, "BAD_REQUEST", "invalid list window: limit must be an integer >= 1", "%v", bad)
+				} else {
+					assert.Equal(t, "invalid list window: limit must be an integer >= 1", mcpText(t, res), "%v", bad)
+				}
 			}
 			res := callMCPTool(t, srv, admin, tc.tool, withArgs(tc.args, map[string]any{"offset": -1}))
 			require.True(t, res.IsError)
-			assert.Equal(t, "invalid list window: offset must be an integer >= 0", mcpText(t, res))
+			if strings.HasPrefix(tc.tool, "workflow_") {
+				requireMCPCodedError(t, res, "BAD_REQUEST", "invalid list window: offset must be an integer >= 0")
+			} else {
+				assert.Equal(t, "invalid list window: offset must be an integer >= 0", mcpText(t, res))
+			}
 		})
 	}
 }
@@ -181,13 +192,9 @@ func TestListWindowMCP_NoArgumentOutputIsUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, indent(groups), mcpText(t, callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan"})))
 
-	notifs, err := ds.notifRepo.List(admin, notification.ListFilters{})
-	require.NoError(t, err)
-	assert.Equal(t, indent(notifs), mcpText(t, callMCPTool(t, srv, admin, "notification_list", nil)))
-
 	events, err := ds.auditSvc.ListByTarget(admin, "legacy-orphan")
 	require.NoError(t, err)
-	assert.Equal(t, indent(events), mcpText(t, callMCPTool(t, srv, admin, "workflow_audit", map[string]any{"name": "legacy-orphan"})))
+	assert.Equal(t, indent(apimap.AuditEvents(events)), mcpText(t, callMCPTool(t, srv, admin, "workflow_audit", map[string]any{"name": "legacy-orphan"})), "preserve every event value under the canonical projection")
 
 	files, err := ds.workflowSvc.ListFiles(admin, "legacy-orphan")
 	require.NoError(t, err)
@@ -257,11 +264,11 @@ func TestListWindowMCP_LibWindowAndNodeIDGuard(t *testing.T) {
 
 	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan", "offset": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "limit and offset apply only when nodeId is omitted", mcpText(t, res))
+	requireMCPCodedError(t, res, "BAD_REQUEST", "limit and offset apply only when nodeId is omitted")
 	for _, args := range []map[string]any{{"limit": 1}, {"offset": 0}} {
 		res = callMCPTool(t, srv, admin, "workflow_group_get", withArgs(map[string]any{"name": "legacy-orphan", "nodeId": "fan"}, args))
 		require.True(t, res.IsError)
-		assert.Equal(t, "limit and offset apply only when nodeId is omitted", mcpText(t, res))
+		requireMCPCodedError(t, res, "BAD_REQUEST", "limit and offset apply only when nodeId is omitted")
 	}
 	res = callMCPTool(t, srv, admin, "workflow_group_get", map[string]any{"name": "legacy-orphan", "nodeId": "fan", "limit": nil, "offset": nil})
 	assert.False(t, res.IsError, mcpText(t, res))
@@ -274,7 +281,7 @@ func TestListWindowMCP_AdminOnlyListsStillRefuseRegularUsers(t *testing.T) {
 
 	res := callMCPTool(t, srv, regular, "connection_list", map[string]any{"limit": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "forbidden: admin only", mcpText(t, res))
+	assert.Equal(t, adaptmcp.ToolErrorDetail{Code: "FORBIDDEN", Message: "forbidden: admin only"}, decodeToolErrorText(t, mcpText(t, res)))
 	_, err := ds.connSvc.List(regular)
 	assert.ErrorIs(t, err, identity.ErrForbidden)
 
@@ -285,7 +292,7 @@ func TestListWindowMCP_AdminOnlyListsStillRefuseRegularUsers(t *testing.T) {
 
 	res = callMCPTool(t, srv, regular, "workflow_audit", map[string]any{"name": "legacy-orphan", "limit": 1})
 	require.True(t, res.IsError)
-	assert.Equal(t, "not authorized: workflow audit trail is admin-only", mcpText(t, res))
+	requireMCPCodedError(t, res, "FORBIDDEN", "not authorized: workflow audit trail is admin-only")
 
 	// Regular users succeed where MCP allows them, windowed after visibility.
 	other := identity.WithIdentity(context.Background(), apiRegular(groupOtherUser))
@@ -340,11 +347,7 @@ func TestListWindow_EqualTimestampPagesAcrossTransports(t *testing.T) {
 				res := apiCall(t, h, http.MethodGet, tc.path+"?limit=1&offset="+fmt.Sprint(offset), nil)
 				require.Equal(t, 200, res.Code, res.Body.String())
 				ritems := jsonItems(t, res.Body.Bytes(), tc.field)
-				field := tc.field
-				if tc.tool == "notification_list" {
-					field = ""
-				}
-				mitems := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, map[string]any{"limit": 1, "offset": offset}), field)
+				mitems := mcpItems(t, callMCPTool(t, srv, admin, tc.tool, map[string]any{"limit": 1, "offset": offset}), tc.field)
 				for _, items := range [][]json.RawMessage{ritems, mitems} {
 					require.Len(t, items, 1)
 					var v struct{ ID string }
@@ -376,7 +379,7 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
 
-	items := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 1, "offset": 1}), "")
+	items := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 1, "offset": 1}), "items")
 	require.Len(t, items, 1)
 	var n struct{ ID string }
 	require.NoError(t, json.Unmarshal(items[0], &n))
@@ -387,12 +390,44 @@ func TestListWindowMCP_NotificationExplicitWindowMatchesREST(t *testing.T) {
 	for i := 0; i < 105; i++ {
 		require.NoError(t, ds.notifRepo.Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeScheduleSkipped}))
 	}
-	defaults := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", nil), "")
+	defaults := mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", nil), "items")
 	assert.Len(t, defaults, 20, "omitting limit retains the default page")
 	// An explicit MCP limit above 100 is capped like REST's.
-	items = mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 500}), "")
+	items = mcpItems(t, callMCPTool(t, newMCPServer(ds), admin, "notification_list", map[string]any{"limit": 500}), "items")
 	assert.Len(t, items, 100)
 	rec = apiCall(t, apiRouterLocal(t, ds), http.MethodGet, "/api/v1/notifications?limit=500", nil)
 	require.Equal(t, 200, rec.Code)
 	assert.Len(t, jsonItems(t, rec.Body.Bytes(), "items"), 100)
+}
+
+// The converted provider lists retain their windows and return coded errors.
+func TestListWindowMCP_ProviderListsUseCodedWindowErrors(t *testing.T) {
+	ds, admin := bootListWindowStack(t)
+	srv := newMCPServer(ds)
+	limitErr := adaptmcp.ToolErrorDetail{Code: "BAD_REQUEST", Message: "invalid list window: limit must be an integer >= 1"}
+	offsetErr := adaptmcp.ToolErrorDetail{Code: "BAD_REQUEST", Message: "invalid list window: offset must be an integer >= 0"}
+	coded := func(t *testing.T, tool string, args map[string]any) adaptmcp.ToolErrorDetail {
+		t.Helper()
+		res := callMCPTool(t, srv, admin, tool, args)
+		require.True(t, res.IsError, "%s %v", tool, args)
+		return decodeToolErrorText(t, mcpText(t, res))
+	}
+	for _, tool := range []string{"connection_list", "profile_list"} {
+		t.Run(tool, func(t *testing.T) {
+			full := mcpItems(t, callMCPTool(t, srv, admin, tool, nil), "")
+			require.GreaterOrEqual(t, len(full), 2)
+			got := mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"limit": 1, "offset": 1}), "")
+			assert.Equal(t, windowOf(full, 1, 1), got)
+			got = mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"limit": 1}), "")
+			assert.Equal(t, windowOf(full, 0, 1), got)
+			got = mcpItems(t, callMCPTool(t, srv, admin, tool, map[string]any{"offset": 99}), "")
+			assert.Empty(t, got)
+			for _, bad := range []map[string]any{{"limit": 0}, {"limit": "1"}, {"limit": 1.5}} {
+				assert.Equal(t, limitErr, coded(t, tool, bad), "%v", bad)
+			}
+			assert.Equal(t, offsetErr, coded(t, tool, map[string]any{"offset": -1}))
+		})
+	}
+	assert.Equal(t, offsetErr, coded(t, "connection_models", map[string]any{"name": "ghost-conn", "offset": -1}))
+	assert.Equal(t, limitErr, coded(t, "model_catalog_list", map[string]any{"limit": 0}))
 }

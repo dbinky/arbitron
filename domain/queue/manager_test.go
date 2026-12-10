@@ -798,3 +798,7 @@ func TestUpdateConfig_UnlimitedCaps(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, canStart)
 }
+
+func (r *mockInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}

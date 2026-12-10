@@ -129,9 +129,9 @@ func TestProfileTools_SelectionFieldsRoundTrip(t *testing.T) {
 		"alias": "pin", "kind": "agent", "backend": "claude-code", "model": "sonnet-4.6",
 	}))
 	profile := created["profile"].(map[string]any)
-	assert.Equal(t, "pinned", profile["selection_mode"])
+	assert.Equal(t, "pinned", profile["selectionMode"])
 	assert.EqualValues(t, 1, profile["revision"], "create reports the stored revision, not the request's 0")
-	assert.NotContains(t, profile, "follow_target")
+	assert.NotContains(t, profile, "followTarget")
 
 	got := decodeProfileResult(t, callToolAdmin(t, srv, "profile_get", map[string]any{"alias": "pin"}))
 	assert.EqualValues(t, 1, got["revision"])
@@ -183,7 +183,7 @@ func TestProfileCreate_FollowingFailsClosed(t *testing.T) {
 		adaptmcp.RegisterProfileTools(srv)
 		res := callToolAdmin(t, srv, "profile_create", args)
 		require.True(t, res.IsError)
-		assert.Contains(t, extractText(t, res), "model selection ports not configured")
+		requireCodedToolError(t, res, provider.ErrSelectionPortsMissing, "model selection ports not configured")
 		assert.NotContains(t, extractText(t, res), "profile operation failed")
 		_, err := store.Get(context.Background(), "follow")
 		assert.ErrorIs(t, err, provider.ErrProfileNotFound)

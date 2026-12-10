@@ -42,17 +42,26 @@ func TestHandshakeRefusesMissingOrOlderAPIVersion(t *testing.T) {
 	}
 }
 
-func TestHandshakeAcceptsNewerAPIVersion(t *testing.T) {
-	f := newFake(t, false, healthJSON(`{"status":"ok","version":"3.0.0","apiVersion":2}`), func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.EscapedPath() != "/api/v1/things/a" {
-			writeJSON(w, 404, `{"error":"x","code":"NOT_FOUND"}`)
-			return
-		}
-		writeJSON(w, 200, `{"ok":true}`)
-	})
-	res := runTest(t, runOpts{env: onServer(f, nil)}, "thing", "get", "a")
-	if res.code != 0 || res.stdout != `{"ok":true}`+"\n" || len(f.seen()) != 2 {
-		t.Fatalf("code=%d stdout=%q seen=%+v", res.code, res.stdout, f.seen())
+func TestHandshakeAcceptsSupportedAPIVersionRegardlessOfBuild(t *testing.T) {
+	for name, health := range map[string]string{
+		"newer API":    `{"status":"ok","version":"3.0.0","apiVersion":2}`,
+		"absent build": `{"status":"ok","apiVersion":1}`,
+		"dev build":    `{"status":"ok","version":"dev","apiVersion":1}`,
+		"older build":  `{"status":"ok","version":"0.0.1","apiVersion":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t, false, healthJSON(health), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.EscapedPath() != "/api/v1/things/a" {
+					writeJSON(w, 404, `{"error":"x","code":"NOT_FOUND"}`)
+					return
+				}
+				writeJSON(w, 200, `{"ok":true}`)
+			})
+			res := runTest(t, runOpts{env: onServer(f, nil)}, "thing", "get", "a")
+			if res.code != 0 || res.stdout != `{"ok":true}`+"\n" || len(f.seen()) != 2 {
+				t.Fatalf("code=%d stdout=%q seen=%+v", res.code, res.stdout, f.seen())
+			}
+		})
 	}
 }
 
@@ -95,6 +104,12 @@ func TestHandshakeHealthFailures(t *testing.T) {
 			_, _ = w.Write([]byte("<html>down</html>"))
 		}, ExitUnavailable, "UNAVAILABLE"},
 		{"malformed 200", healthJSON(`<html>ok</html>`), ExitError, CodeInternal},
+		{"null 200", healthJSON(`null`), ExitError, CodeInternal},
+		{"empty 200", healthJSON(``), ExitError, CodeInternal},
+		{"wrong apiVersion type", healthJSON(`{"apiVersion":"1"}`), ExitError, CodeInternal},
+		{"redirect", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://127.0.0.1:1/api/v1/health", http.StatusTemporaryRedirect)
+		}, ExitError, "HTTP_307"},
 		{"404 (no health route)", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }, ExitNotFound, "NOT_FOUND"},
 	}
 	for _, tc := range cases {

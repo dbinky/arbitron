@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -57,6 +58,44 @@ func TestSystemAdminE2E_TeamsReachesSettingsStore(t *testing.T) {
 	assert.True(t, teams.Enabled)
 }
 
+// A redacted readback is not a replacement secret or an omitted field. Catch
+// either transport accepting the marker and applying the rest of the patch.
+func TestSystemAdminE2E_RedactedTeamsUpdateIsRejectedAtomically(t *testing.T) {
+	for _, transport := range []string{"REST", "MCP"} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(transport+"/enabled="+strconv.FormatBool(enabled), func(t *testing.T) {
+				ds, _ := bootGroupAuthoringStack(t)
+				url := "https://example.invalid/webhook/original"
+				ds.settings.SetTeams(&url, &enabled)
+				if transport == "REST" {
+					body, err := json.Marshal(map[string]any{"webhookUrl": config.RedactedSecret, "enabled": !enabled})
+					require.NoError(t, err)
+					rec := apiCall(t, apiRouterLocal(t, ds), http.MethodPut, "/api/v1/system/config/teams", body)
+					assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+					var got struct {
+						Code string `json:"code"`
+					}
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+					assert.Equal(t, "BAD_REQUEST", got.Code)
+				} else {
+					res := callMCPTool(t, newMCPServer(ds), adminCtxForLocalUser(t, ds), "system_update_teams_config",
+						map[string]any{"webhookUrl": config.RedactedSecret, "enabled": !enabled})
+					assert.True(t, res.IsError, mcpText(t, res))
+					var got struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &got))
+					assert.Equal(t, "BAD_REQUEST", got.Error.Code)
+				}
+				assert.Equal(t, config.TeamsConfig{WebhookURL: url, Enabled: enabled}, ds.settings.GetTeams(),
+					"a refused patch must preserve the notifier's URL and enabled flag")
+			})
+		}
+	}
+}
+
 func TestSystemAdminE2E_RegularUserForbidden(t *testing.T) {
 	ds, _ := bootGroupAuthoringStack(t)
 	regular := apiRouterAs(t, ds, apiRegular(apiRegularUser))
@@ -94,7 +133,7 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 		t.Helper()
 		res := callMCPTool(t, srv, ctx, "system_update_queue_config", map[string]any{"globalCap": g, "perUserCap": p})
 		require.False(t, res.IsError, mcpText(t, res))
-		assert.JSONEq(t, `{"status":"updated","globalCap":7,"perUserCap":3}`, mcpText(t, res))
+		assert.JSONEq(t, `{"globalCap":7,"perUserCap":3}`, mcpText(t, res))
 	}
 
 	// Repository sinks supply real running counts: per-user cap 3 must deny
@@ -113,7 +152,7 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 
 	// Each barrier overlaps the independent partial patches with actual
 	// admission/evaluation and both transports' config readers. Some rounds
-	// also overlap a legacy full MCP mutation of the same desired caps.
+	// also overlap a full MCP mutation of the same desired caps.
 	for round := range 30 {
 		patch(`{"globalCap":5,"perUserCap":5}`)
 		start := make(chan struct{})
@@ -194,14 +233,14 @@ func TestSystemAdminE2E_ConcurrentPartialCapsAndAdmissionUseOneStore(t *testing.
 	require.NoError(t, err)
 	require.True(t, allowed)
 
-	// Legacy MCP evaluation is synchronous, still returns its old failure text,
-	// and keeps the mutation. A cancelled DB query is a real evaluation failure.
+	// MCP now shares REST's asynchronous evaluation: cancelling the request
+	// cannot undo the cap mutation or leak a database evaluation error.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	res := callMCPTool(t, srv, cancelled, "system_update_queue_config", map[string]any{"globalCap": "8", "perUserCap": "4"})
-	require.True(t, res.IsError, mcpText(t, res))
-	assert.Contains(t, mcpText(t, res), "config updated but evaluation failed:")
-	assert.Contains(t, mcpText(t, res), "context canceled")
+	require.False(t, res.IsError, mcpText(t, res))
+	assert.JSONEq(t, `{"globalCap":8,"perUserCap":4}`, mcpText(t, res))
+	assert.NotContains(t, mcpText(t, res), "context canceled")
 	require.Equal(t, config.QueueConfig{GlobalCap: 8, PerUserCap: 4}, mcpCaps())
 
 	// Explicit identity checks make omission of root transport wiring visible;

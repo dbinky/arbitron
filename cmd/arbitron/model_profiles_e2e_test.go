@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -21,7 +22,7 @@ import (
 
 func assertPublicationPending(t *testing.T, result gomcp.CallToolResult) {
 	t.Helper()
-	var report modelcatalog.PublicRefreshReport
+	var report apidto.RefreshReport
 	require.NoError(t, json.Unmarshal([]byte(result.Content[0].(gomcp.TextContent).Text), &report))
 	require.True(t, report.PublicationPending, "a failed publication must never report success")
 }

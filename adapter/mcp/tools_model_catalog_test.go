@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
@@ -40,11 +41,11 @@ func TestModelCatalogToolsRenderServiceResults(t *testing.T) {
 
 	res := callToolCtx(t, srv, admin, "model_catalog_list", nil)
 	require.False(t, res.IsError, policyToolText(t, res))
-	assert.Contains(t, policyToolText(t, res), `"canonical_id": "vendor/m"`)
+	assert.JSONEq(t, canonicalJSON(t, apimap.CatalogView(modelcatalog.PublicCatalogView{Entries: []modelcatalog.PublicCatalogEntry{{CanonicalID: "vendor/m", Usability: "confirmed"}}})), policyToolText(t, res))
 
 	res = callToolCtx(t, srv, admin, "model_catalog_refresh", nil)
 	require.False(t, res.IsError, policyToolText(t, res))
-	assert.Contains(t, policyToolText(t, res), `"id": "r1"`)
+	assert.JSONEq(t, canonicalJSON(t, apimap.RefreshReport(modelcatalog.PublicRefreshReport{ID: "r1"})), policyToolText(t, res))
 	assert.Equal(t, 1, fake.refreshCalls)
 }
 
@@ -58,7 +59,7 @@ func TestModelCatalogToolsMapErrorsWithoutLeakingDetail(t *testing.T) {
 		"closed":    {modelcatalog.ErrRefreshClosed, "shutting down"},
 		"busy":      {errors.Join(errors.New("SECRET"), modelcatalog.ErrRefreshBusy), "already in progress"},
 		"cancelled": {context.Canceled, "cancelled"},
-		"raw fetch": {errors.New(`Get "https://catalog.example/api.json?token=SECRET": dial tcp`), "unavailable"},
+		"raw fetch": {errors.New(`Get "https://example.invalid/api.json?token=SECRET": dial tcp`), "unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeCatalogAdmin{listErr: tc.err, refreshErr: tc.err}
@@ -66,9 +67,7 @@ func TestModelCatalogToolsMapErrorsWithoutLeakingDetail(t *testing.T) {
 			adaptmcp.RegisterModelCatalogTools(srv)
 			for _, tool := range []string{"model_catalog_list", "model_catalog_refresh"} {
 				res := callToolCtx(t, srv, admin, tool, nil)
-				require.True(t, res.IsError)
-				text := policyToolText(t, res)
-				assert.Contains(t, text, tc.want)
+				text := requireCodedToolError(t, res, tc.err, tc.want)
 				assert.NotContains(t, text, "SECRET")
 			}
 		})

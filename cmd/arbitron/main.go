@@ -462,6 +462,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		Engine:              ds.eng,
 		Workflows:           ds.workflowRepo,
 		WorkflowSvc:         ds.workflowSvc,
+		WorkflowRead:        ds.workflowRead,
 		AuditSvc:            ds.auditSvc,
 		Instances:           ds.instanceRepo,
 		NodeExecs:           ds.nodeExecRepo,
@@ -471,14 +472,15 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		Config:              ds.cfg,
 		Settings:            ds.settings,
 		SystemSettings:      ds.SystemSettings,
+		SystemAdmin:         ds.systemAdmin,
 		IdentityPolicy:      ds.IdentityPolicy,
 		ModelCatalog:        modelCatalog,
 		QueueManager:        ds.queueMgr,
 		QueueCaps:           ds.queueCaps,
-		SystemAdmin:         ds.systemAdmin,
 		QueueRepo:           ds.queueRepo,
 		Notifications:       ds.notifRepo,
 		ConversationHandler: ds.conversationHandler,
+		InteractiveTurns:    ds.interactiveTurns,
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
 		Connections:         ds.connStore,
@@ -491,6 +493,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		ScheduleService:     ds.scheduleSvc,
 		Logger:              ds.logger,
 		BackendHealth:       ds.backendHealth,
+		InstanceList:        ds.instanceListQuery,
 	}
 	if q := ds.layoutQuery(); q != nil {
 		deps.Layouts = q
@@ -1586,6 +1589,20 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		return nil, errors.New("the conversation handler cannot record accepted interactive turns")
 	}
 	turnService.SetTurnStore(turnRepo)
+	waitCompleter, ok := conversationHandler.(interface {
+		SetWaitCompleter(instance.InteractiveWaitCompleter)
+	})
+	if !ok {
+		return nil, errors.New("the conversation handler cannot complete interactive waits conditionally")
+	}
+	waitCompleter.SetWaitCompleter(queueRepo)
+	// A committed run cancel must reach an accepted turn, whose context
+	// is otherwise detached from everything but the server lifetime.
+	turnInterrupter, ok := conversationHandler.(engine.TurnInterrupter)
+	if !ok {
+		return nil, errors.New("the conversation handler cannot interrupt in-flight interactive turns")
+	}
+	eng.SetTurnInterrupter(turnInterrupter)
 	gatherer := engine.NewGroupGatherer(groupRunRepo, workingArea, groupResolution, bus)
 	groupExecutor.SetGatherer(gatherer)
 	groupPruner := engine.NewGroupResourcePruner(

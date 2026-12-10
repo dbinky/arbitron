@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptercrypto "github.com/arbitron/arbitron/adapter/crypto"
 	"github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/identity"
@@ -40,11 +42,10 @@ func TestConnectionCreate_LunaRouteStoredEcho(t *testing.T) {
 	res, err := connectionCreateHandler(srv)(ctx, req)
 	require.NoError(t, err)
 	require.False(t, res.IsError, resultText(t, res))
-	var response struct {
-		Connection connectionMeta `json:"connection"`
-	}
+	var response apidto.ConnectionMutation
 	require.NoError(t, json.Unmarshal([]byte(resultText(t, res)), &response))
-	assert.Equal(t, "https://gw.lunaroute.com", response.Connection.BaseURL)
+	assert.Equal(t, "created", response.Status)
+	assert.Equal(t, provider.LunaRouteHostedRoot, response.Connection.BaseURL)
 	assert.Equal(t, "lunaroute", response.Connection.Provider)
 	assert.NotContains(t, resultText(t, res), "lr_ECHO_SECRET")
 	assert.NotContains(t, logs.String(), "lr_ECHO_SECRET")
@@ -124,7 +125,7 @@ func TestConnectionLunaRoutePersistenceErrorsDoNotDiscloseKeys(t *testing.T) {
 			got, err := reader.Get(ctx, "lr")
 			if stage == "deleted" {
 				require.ErrorIs(t, err, provider.ErrConnectionNotFound)
-				assert.Contains(t, resultText(t, res), `connection "lr" not found`)
+				assert.Equal(t, `connection "lr" not found`, providerToolErrorDetail(t, res).Message)
 				return
 			}
 			require.NoError(t, err)
@@ -143,19 +144,19 @@ func TestConnErrorResult_LunaRouteSentinels(t *testing.T) {
 		provider.ErrLunaRouteKeyPrefix:              `start with "lr_"`,
 		provider.ErrLunaRouteKeyRequired:            "lr_ api_key",
 		provider.ErrLunaRouteDestinationKeyRequired: "destination provider",
-		provider.ErrLunaRouteEndpoint:               "https://gw.lunaroute.com",
+		provider.ErrLunaRouteEndpoint:               provider.LunaRouteHostedRoot,
 		provider.ErrConnectionChangedConcurrently:   "retry",
 	}
 	for sentinel, want := range cases {
 		t.Run(sentinel.Error(), func(t *testing.T) {
 			// Even a wrapped error containing a secret must map to static guidance.
-			r := connErrorResult("create", "lr", fmt.Errorf("lr_SUBMITTED_SECRET: %w", sentinel))
-			require.True(t, r.IsError)
-			text := resultText(t, r)
-			assert.Contains(t, text, want)
-			assert.Contains(t, text, `"lr"`)
-			assert.NotContains(t, text, "failed to create", "mapped, not the generic fallback")
-			assert.NotContains(t, text, "lr_SUBMITTED_SECRET")
+			err := fmt.Errorf("%s: %w", providerTestKey, sentinel)
+			got := providerToolErrorDetail(t, connErrorResult("create", "lr", err))
+			assert.Equal(t, apimap.Classify(err).Code, got.Code)
+			assert.Contains(t, got.Message, want)
+			assert.Contains(t, got.Message, `"lr"`)
+			assert.NotContains(t, got.Message, "failed to create", "mapped, not the generic fallback")
+			assert.NotContains(t, got.Message, providerTestKey)
 		})
 	}
 }

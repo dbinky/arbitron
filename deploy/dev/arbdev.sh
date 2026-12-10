@@ -191,17 +191,23 @@ resolve_sha() {
 
 do_stage() {
   [ $# -eq 1 ] || die "usage: arbdev.sh stage <ref>"
-  local sha dir tmp
+  local sha dir tmp pkg date ldflags
   sha="$(resolve_sha "$1")"
   dir="$ROOT/builds/$sha"
-  if [ -x "$dir/arbitron" ] && [ -f "$dir/BUILD.json" ]; then
+  if [ -x "$dir/arbitron" ] && [ -x "$dir/arb" ] && [ -f "$dir/BUILD.json" ]; then
     echo "arbdev: $sha already staged"; return 0
   fi
   tmp="$(mktemp -d)"
   rm -rf "$dir.partial"
   mkdir -p "$dir.partial/samples"
+  # Both binaries get the same stamp, as CI's build.yml gives them, so
+  # `arb version` and `arbitron version` agree on a locally staged build.
+  pkg=github.com/arbitron/arbitron/adapter/buildinfo
+  date="$(git -C "$REPO" show -s --format=%cI "$sha" 2>/dev/null || echo unknown)"
+  ldflags="-s -w -buildid= -X $pkg.Version=local-${sha:0:12} -X $pkg.Commit=$sha -X $pkg.Date=$date"
   if ! { git -C "$REPO" archive "$sha" | tar -x -C "$tmp" \
-         && ( cd "$tmp" && CGO_ENABLED=0 "$GO" build -trimpath -o "$dir.partial/arbitron" ./cmd/arbitron ) \
+         && ( cd "$tmp" && CGO_ENABLED=0 "$GO" build -trimpath -ldflags "$ldflags" -o "$dir.partial/arbitron" ./cmd/arbitron ) \
+         && ( cd "$tmp" && CGO_ENABLED=0 "$GO" build -trimpath -ldflags "$ldflags" -o "$dir.partial/arb" ./cmd/arb ) \
          && ( cd "$tmp/samples" && tar -c --exclude='*_test.go' . ) | tar -x -C "$dir.partial/samples" \
          && jq -n --arg sha "$sha" --arg at "$(now)" --arg src "local:$REPO" \
               '{sha: $sha, built_at: $at, source: $src}' > "$dir.partial/BUILD.json"; }; then
@@ -296,7 +302,7 @@ do_deploy() {
   sha="$(resolve_sha "$1")"
   do_stage "$sha"
   d="$ROOT/builds/$sha"
-  [ -x "$d/arbitron" ] || die "build $sha is not staged"
+  [ -x "$d/arbitron" ] && [ -x "$d/arb" ] || die "build $sha is not staged with both arbitron and arb"
   prev="$(jq -r '.sha // "none"' "$ROOT/builds/active.json" 2>/dev/null || echo none)"
   rm -f "$ROOT/builds/active.json"
   # A failed lookup must not fall through to `up -d`: Compose can leave the
@@ -809,7 +815,7 @@ main_head() {
 # Anything else, including round-1 cache entries, is fetched again.
 ci_staged() {
   local b="$ROOT/builds/$1/BUILD.json"
-  [ -x "$ROOT/builds/$1/arbitron" ] && [ -f "$b" ] && kept_sums_match "$1" &&
+  [ -x "$ROOT/builds/$1/arbitron" ] && [ -x "$ROOT/builds/$1/arb" ] && [ -f "$b" ] && kept_sums_match "$1" &&
     jq -e --arg sha "$1" --arg repo "$GH_REPO" '
       .sha == $sha and (.run_id | type == "number") and (.run_attempt | type == "number")
       and .source == "ci:\($repo):run/\(.run_id)/attempt/\(.run_attempt)"

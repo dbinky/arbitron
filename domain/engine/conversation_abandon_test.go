@@ -149,7 +149,7 @@ func newAbandonChain(t *testing.T) *abandonChain {
 	c.bridge = engine.NewGroupResolutionBridge(f.groups, c.instances, c.nodeExecs, groupResolverResolver(), selector,
 		newOwnerScopedFileReader(), &recordingNotifier{}, f.bus, &fakeNodeWaker{instances: c.instances}, c.queue, groupResolverTimeout)
 	c.gatherer = engine.NewGroupGatherer(f.groups, f.area, c.bridge, f.bus)
-	c.handler = engine.NewConversationHandler(c.instances, c.nodeExecs, selector, groupResolverResolver(), f.bus, c.queue)
+	c.handler = newGuardedConversationHandler(c.instances, c.nodeExecs, selector, groupResolverResolver(), f.bus, c.queue)
 	c.handler.(groupResolutionSetter).SetGroupResolution(f.groups, c.bridge)
 	return c
 }
