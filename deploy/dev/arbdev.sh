@@ -27,6 +27,7 @@
 #   arbdev.sh rehearse --approve <sha256>
 #                                   run promote-prod.sh's dry run against dev
 #                                   under dev's locks and its own marker
+#   arbdev.sh rehearse --recover <id>   bring dev back after a failed one
 #   arbdev.sh stage|deploy --force-maintenance ...
 #                                   for the promotion script only: act while
 #                                   dev is held
@@ -339,8 +340,69 @@ cmd_rehearse() {
   case "${1:-}" in
     --approve) [ $# -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "usage: arbdev.sh rehearse --approve <sha256>"
       with_lock do_rehearse "$2" ;;
-    *) die "usage: arbdev.sh rehearse --approve <sha256>" ;;
+    --recover) [ $# -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+        die "usage: arbdev.sh rehearse --recover <rehearsal id>"
+      with_lock do_recover "$2" ;;
+    *) die "usage: arbdev.sh rehearse --approve <sha256> | --recover <id>" ;;
   esac
+}
+
+# port_free: nothing listens on dev's port in this host's network namespace
+# (IPv4 and IPv6 tables; an unreadable IPv4 table is not free).
+port_free() {
+  local hexport f files=()
+  hexport="$(printf '%04X' "$PORT")"
+  [ -r "$PROC/net/tcp" ] || return 1
+  for f in "$PROC/net/tcp" "$PROC/net/tcp6"; do [ -r "$f" ] && files+=("$f"); done
+  ! awk -v p="$hexport" 'FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if ((a[n] "") == (p "")) f = 1 } END { exit !f }' "${files[@]}"
+}
+
+# start_unverified <sha>: point builds/current at <sha> and start the
+# container, sending nothing to dev's port (no health check).
+start_unverified() {
+  relink current "$1"
+  compose up -d arbitron || die "the container did not start"
+  bound_here || die "the running container serves builds from another root, not this root ($ROOT)"
+}
+
+# rehearse --recover <id>: bring dev back after rehearsal <id> failed. A
+# stopped container is started only on the marker's build, whose staged
+# binary must still hash to the marker's digest, and only while nothing else
+# listens on dev's port. Nothing is sent to the port before verify_endpoint
+# proves the container's own server, that build, holds it. The server flag
+# is removed only when it is the one rehearsal <id> journaled, unchanged.
+# The marker is cleared only once that build is current, active, running and
+# serving with no flag.
+do_recover() {
+  local id="$1" m="$ROOT/maintenance" sha digest ids f st fdg
+  marker_is "$id" || die "$m does not name rehearsal $id; nothing done"
+  sha="$(jq -r .sha "$m")"; digest="$(jq -r .digest "$m")"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "$m does not record a build and digest; nothing done"
+  ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing started"
+  if [ -z "$ids" ]; then
+    [ "$(sha256sum < "$ROOT/builds/$sha/arbitron" 2>/dev/null | cut -d' ' -f1)" = "$digest" ] ||
+      die "builds/$sha/arbitron does not hash to the marker's digest; nothing started, $m kept"
+    port_free || die "something listens on dev's port $PORT (or the host's socket table is unreadable); nothing started, $m kept"
+    start_unverified "$sha"
+  fi
+  verify_endpoint "$sha" > /dev/null
+  wait_healthy || die "build $sha did not become healthy; $m kept"
+  f="$ROOT/home/.arbitron/server-hold"
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    st="$ROOT/rehearsals/$id/state.json"
+    fdg="$(jq -r '.flag.digest // empty' "$st" 2>/dev/null || true)"
+    if [ -f "$f" ] && [ ! -L "$f" ] &&
+       [ "$(jq -r '.promotion_id? // empty' "$f" 2>/dev/null)" = "$id" ] &&
+       [ "$(sha256sum < "$f" | cut -d' ' -f1)" = "$fdg" ]; then
+      rm -f -- "$f"
+    else
+      die "the server flag $f is not this rehearsal's as journaled (or changed); left in place, $m kept"
+    fi
+  fi
+  is_active "$sha" || die "build $sha is not the active build (no activation record); redeploy it with arbdev.sh deploy --force-maintenance $sha, then recover again; $m kept"
+  serving_clean "$sha" "$digest" || die "dev is not serving $sha with no flag; $m kept"
+  rm -f "$m"
+  echo "arbdev: rehearsal $id recovered; dev serves $sha"
 }
 
 # serving_clean <sha> <digest>: builds/<sha> is current and active, the
@@ -819,7 +881,7 @@ main() {
     maintenance) cmd_maintenance "$@" ;;
     rehearse) cmd_rehearse "$@" ;;
     logs) compose logs -f arbitron ;;
-    *) sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
+    *) sed -n '2,56p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
   esac
 }
 
