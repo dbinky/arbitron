@@ -552,6 +552,118 @@ dev_endpoint() {
   echo "$url"
 }
 
+DEV_HOME=/home/arbitron
+
+# dev_container_ok: the dev container runs the image arbdev.sh picks (the
+# local layer when <root>/local-image/Dockerfile exists), with its builds and
+# home mounts bound to this root's.
+dev_container_ok() {
+  local want img src d
+  if [ -f "$ARB_DEV_ROOT/local-image/Dockerfile" ]; then want=arbitron-dev-tools:local; else want=arbitron-dev-tools:latest; fi
+  img="$("$DOCKER" inspect -f '{{.Config.Image}}' arbitron-dev 2>/dev/null)" || die "cannot inspect the dev container"
+  [ "$img" = "$want" ] || die "the dev container runs image '$img', not $want"
+  for d in /opt/arbitron/builds:builds "$DEV_HOME:home"; do
+    src="$("$DOCKER" inspect -f "{{range .Mounts}}{{if eq .Destination \"${d%%:*}\"}}{{.Source}}{{end}}{{end}}" arbitron-dev 2>/dev/null)" ||
+      die "cannot inspect the dev container's mounts"
+    [ -n "$src" ] && { [ "$src" = "$ARB_DEV_ROOT/${d#*:}" ] || [ "$src" = "$(cd "$ARB_DEV_ROOT/${d#*:}" && pwd -P)" ]; } ||
+      die "the dev container's ${d%%:*} mount is '$src', not this root's ${d#*:}"
+  done
+}
+
+# yaml_db_path <config>: database.path from dev's config, strictly: one plain
+# block `database:` section, one `  path:` line in it, a quoted or plain
+# scalar. Anything else dies.
+yaml_db_path() {
+  local c="$1" body line
+  body="$(cat -- "$c" 2>/dev/null)" || die "cannot read dev's config $c"
+  [ "$(grep -ciE '^["\x27]?database["\x27]?[[:space:]]*:' <<< "$body" || true)" = 1 ] &&
+    grep -qE '^database:[[:space:]]*(#.*)?$' <<< "$body" || die "$c has no single plain database: section"
+  line="$(awk '/^database:[ \t]*(#.*)?$/ { d = 1; next } /^[^ \t#]/ { d = 0 } d && /^[ \t]+[^ \t#]/' <<< "$body")"
+  [ "$(grep -c . <<< "$line")" = 1 ] && [[ "$line" == "  path:"* ]] || die "$c's database: section is not exactly one path line"
+  line="${line#  path:}"; line="${line#"${line%%[![:space:]]*}"}"
+  if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]] ||
+     [[ "$line" =~ ^([^[:space:]\"\'\#\&\*\!\|\>\{\[][^[:space:]]*)([[:space:]]+#.*)?[[:space:]]*$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    die "$c's database.path is in a form this script does not parse"
+  fi
+}
+
+# dev_database <pid>: the database the dev server <pid> uses: its config is
+# the default one (a plain `arbitron serve`, HOME the home mount, no
+# ARBITRON_CONFIG or ARBITRON_DATABASE* in its environment), the path in it
+# lies in the home mount, the server holds that path open, and it names the
+# same file (device and inode) in the server's view and on the host.
+# Prints "<path> <host-path> <dev:inode>".
+dev_database() {
+  local pid="$1" a env path host here there f held=""
+  a="$(tr '\0' ' ' < "$PROC/$pid/cmdline" 2>/dev/null)" || die "cannot read the dev server's command line"
+  [ "${a#* }" = "serve " ] || die "the dev server is not a plain 'arbitron serve' ($a)"
+  env="$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null)" || die "cannot read the dev server's environment"
+  ! grep -qiE '^ARBITRON_(CONFIG|DATABASE)' <<< "$env" && grep -qx "HOME=$DEV_HOME" <<< "$env" &&
+    [ "$(grep -c '^HOME=' <<< "$env")" = 1 ] || die "the dev server's environment chooses its own config, database or home"
+  path="$(yaml_db_path "$ARB_DEV_ROOT/home/.arbitron/config.yaml")" || exit 1
+  case "$path" in "$DEV_HOME"/*) ;; *) die "dev's database.path '$path' is not in the home mount ($DEV_HOME)" ;; esac
+  case "$path/" in */../*|*/./*|*//*) die "dev's database.path '$path' is not a plain path" ;; esac
+  host="$ARB_DEV_ROOT/home${path#"$DEV_HOME"}"
+  for f in "$PROC/$pid"/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = "$path" ] && held=1; done
+  [ -n "$held" ] || die "the dev server does not hold $path open"
+  here="$(stat -L -c %d:%i -- "$host" 2>/dev/null)" && there="$(stat -L -c %d:%i -- "$PROC/$pid/root$path" 2>/dev/null)" &&
+    [ "$here" = "$there" ] || die "the dev server's $path is another file than $host"
+  echo "$path $host $here"
+}
+
+# dev_nonterminal <url>: the ids of dev's instances in a non-terminal state,
+# read to the last page (dismissed ones included). Dies unless every page is
+# a list of instances.
+dev_nonterminal() {
+  local off=0 page n
+  while :; do
+    page="$(curl -q --noproxy '*' -fsS -m 10 "$1/api/v1/instances?includeDismissed=true&limit=100&offset=$off" 2>/dev/null)" ||
+      die "cannot list dev's instances"
+    n="$(jq -e 'if type == "array" and all(.[]; (.id | type == "string") and (.state | type == "string")) then length else error("bad") end' <<< "$page" 2>/dev/null)" ||
+      die "dev's instance list is not a list of instances"
+    jq -r '.[] | select(.state | IN("completed", "failed", "cancelled") | not) | "\(.id) (\(.state))"' <<< "$page"
+    [ "$n" -ge 100 ] || return 0
+    off=$((off + 100))
+  done
+}
+
+# flag_absent <path>: no file, link or directory at <path>; a lookup that
+# fails for any other reason dies (it is never taken as absent).
+flag_absent() {
+  local out
+  if out="$(stat -c %F -- "$1" 2>&1)"; then die "a server flag already exists at $1; dev is held by someone else"; fi
+  [[ "$out" == *"No such file or directory"* ]] || die "cannot look up the server flag $1"
+}
+
+# dev_preconditions <rehearsal-id> <approved-digest>: before anything is held
+# or stopped. This root's marker names the rehearsal; the build binds (its
+# artifact and its canaries); the container, its server and endpoint are
+# dev's own; the database is bound by device and inode; no server flag; no
+# non-terminal instance. Records it all in the journal; prints the sha.
+dev_preconditions() {
+  local id="$1" m="$ARB_DEV_ROOT/maintenance" sha dg pid url db nt
+  jq -e --arg id "$id" --arg r "$ARB_DEV_ROOT" '.rehearsal == $id and .root == $r' "$m" >/dev/null 2>&1 ||
+    die "$m does not name rehearsal $id of this root (a foreign marker); nothing done"
+  sha="$(jq -r .sha "$m")"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "$m names no build"
+  dg="$(bind_artifact "$ARB_DEV_ROOT/builds" "$sha" "$2")" || exit 1
+  bind_canaries "$ARB_DEV_ROOT/builds" "$sha"
+  dev_container_ok
+  pid="$(dev_server_pid)" || exit 1
+  url="$(dev_endpoint "$sha")" || exit 1
+  flag_absent "$ARB_DEV_ROOT/home/.arbitron/server-hold"
+  db="$(dev_database "$pid")" || exit 1
+  nt="$(dev_nonterminal "$url")" || exit 1
+  [ -z "$nt" ] || die "dev has non-terminal instances the rehearsal did not create: $(tr '\n' ' ' <<< "$nt")"
+  read -r -a db <<< "$db"
+  journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --arg url "$url" \
+    --arg p "${db[0]}" --arg h "${db[1]}" --arg i "${db[2]}" \
+    '{rehearsal: $id, sha: $sha, digest: $dg, url: $url, db: {path: $p, host: $h, id: $i}}')"
+  echo "$sha"
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting. It uses
 # descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
 take_lock() {

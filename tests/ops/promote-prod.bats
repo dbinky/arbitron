@@ -1297,7 +1297,10 @@ dev_env() {
 #!/bin/bash
 echo "$*" >> "$DOCKER_LOG"
 [ -f "$(dirname "$0")/docker.hook" ] && . "$(dirname "$0")/docker.hook"
-case "$*" in *State.Pid*) if [ -e "$BATS_TEST_TMPDIR/running" ]; then echo 100; else echo 0; fi ;; esac
+case "$*" in *State.Pid*) if [ -e "$BATS_TEST_TMPDIR/running" ]; then echo 100; else echo 0; fi; exit 0 ;; esac
+case "$*" in *Config.Image*) echo "${STUB_IMAGE:-arbitron-dev-tools:latest}"; exit 0 ;; esac
+case "$*" in *'"/home/arbitron"'*) echo "${STUB_HOME:-$ARB_DEV_ROOT/home}"; exit 0 ;; esac
+case "$*" in *'"/opt/arbitron/builds"'*) echo "${STUB_BUILDS:-$ARB_DEV_ROOT/builds}"; exit 0 ;; esac
 exit 0
 STUB
   chmod +x "$STUB/docker"; : > "$STUB/docker.hook"
@@ -1387,4 +1390,188 @@ STUB
   PORT="$(free_port)" run dev_endpoint "$SHA"
   [ "$status" -ne 0 ]; [[ "$output" == *"is not held (only) by the dev container"* ]]
   [ "$(requests "$API")" = 0 ]
+}
+
+# dev_ready: dev_env plus everything the preconditions want: the build's
+# canaries, this rehearsal's marker, dev's config and database (held open by
+# the server, seen through its own root), and an empty instance list.
+dev_ready() {
+  dev_env
+  local b="$ARB_DEV_ROOT/builds" h="$ARB_DEV_ROOT/home"
+  activate "$b" "$SHA" "$A1"
+  report "$b" "$SHA" 20261209T100000Z post-deploy
+  report "$b" "$SHA" 20261209T160000Z timer
+  RID=9b2f0c4e-1d3a-4c5b-8e7f-0a1b2c3d4e5f
+  jq -nc --arg id "$RID" --arg r "$ARB_DEV_ROOT" --arg sha "$SHA" --arg d "$DIGEST" \
+    '{rehearsal: $id, root: $r, sha: $sha, digest: $d}' > "$ARB_DEV_ROOT/maintenance"
+  mkdir -p "$h/.arbitron/data"
+  printf 'server:\n  port: 9090\ndatabase:\n  path: "/home/arbitron/.arbitron/data/arbitron.db"\nworkspace:\n  path: "/home/arbitron/.arbitron/workspaces"\nqueue:\n  holdflagpath: "/home/arbitron/.arbitron/server-hold"\n' > "$h/.arbitron/config.yaml"
+  sqlite3 "$h/.arbitron/data/arbitron.db" 'CREATE TABLE instances(id TEXT); CREATE TABLE schema_migrations(version INTEGER);'
+  local p="$ARB_PROC/101"
+  mkdir -p "$p/root/home"; ln -sfn "$h" "$p/root/home/arbitron"
+  ln -sfn /home/arbitron/.arbitron/data/arbitron.db "$p/fd/9"
+  printf 'HOME=/home/arbitron\0PATH=/usr/bin\0' > "$p/environ"
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":200,"body":[]}'
+}
+
+# writes <api-dir>: the number of requests that are not GETs.
+writes() { grep -vc '^GET ' "$1/requests" || true; }
+
+@test "dev's preconditions pass, recording the build and the database by device and inode" {
+  lib; dev_ready
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]; [ "$output" = "$SHA" ]
+  [ "$(journal_get .rehearsal)" = "$RID" ]
+  [ "$(journal_get .sha)" = "$SHA" ]; [ "$(journal_get .digest)" = "$DIGEST" ]
+  [ "$(journal_get .db.path)" = /home/arbitron/.arbitron/data/arbitron.db ]
+  [ "$(journal_get .db.host)" = "$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db" ]
+  [ "$(journal_get .db.id)" = "$(stat -c %d:%i "$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db")" ]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "an operator's server flag already present on dev is refused" {
+  lib; dev_ready
+  f="$ARB_DEV_ROOT/home/.arbitron/server-hold"; echo '{"by":"owner"}' > "$f"; cp "$f" "$BATS_TEST_TMPDIR/flag.before"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"server flag"* ]]
+  cmp "$f" "$BATS_TEST_TMPDIR/flag.before"
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "a flag that cannot be looked up is refused, not taken as absent" {
+  lib; dev_ready
+  chmod a-x "$ARB_DEV_ROOT/home/.arbitron"
+  run dev_preconditions "$RID" "$DIGEST"
+  chmod u+x "$ARB_DEV_ROOT/home/.arbitron"
+  [ "$status" -ne 0 ]; [[ "$output" == *"cannot look up the server flag"* ]]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "a dev instance the rehearsal did not create is refused" {
+  lib; dev_ready
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" \
+    '{"code":200,"body":[{"id":"aaaa0000-0000-4000-8000-000000000001","state":"completed"},{"id":"aaaa0000-0000-4000-8000-000000000002","state":"waiting"}]}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"aaaa0000-0000-4000-8000-000000000002"* ]]
+  [[ "$output" != *"aaaa0000-0000-4000-8000-000000000001"* ]]
+  [ "$(writes "$API")" = 0 ]
+}
+
+@test "the instance list is read to its last page" {
+  lib; dev_ready
+  page="$(jq -nc '[range(100) | {id: ("c" + tostring), state: "completed"}]')"
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" "{\"code\":200,\"body\":$page}"
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=100" '{"code":200,"body":[{"id":"late","state":"paused"}]}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"late"* ]]
+}
+
+@test "an instance list that is not a list of instances is refused" {
+  lib; dev_ready
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":200,"body":{"error":"x"}}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":500,"body":[]}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]
+}
+
+@test "a rehearsal that finds a foreign dev marker is refused" {
+  lib; dev_ready
+  jq -c '.rehearsal = "00000000-0000-4000-8000-000000000000"' "$ARB_DEV_ROOT/maintenance" > "$BATS_TEST_TMPDIR/m" && mv "$BATS_TEST_TMPDIR/m" "$ARB_DEV_ROOT/maintenance"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"foreign"* ]]
+  [ "$(requests "$API")" = 0 ]
+  echo '{"by":"owner"}' > "$ARB_DEV_ROOT/maintenance"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"foreign"* ]]
+}
+
+@test "a container on another image, or with another builds or home mount, is refused" {
+  lib; dev_ready
+  STUB_IMAGE=someone-else:latest run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"image"* ]]
+  STUB_BUILDS=/elsewhere/builds run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"mount"* ]]
+  STUB_HOME=/elsewhere/home run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"mount"* ]]
+  [ "$(requests "$API")" = 0 ]
+}
+
+@test "a local image layer makes the local tag the expected one" {
+  lib; dev_ready
+  mkdir -p "$ARB_DEV_ROOT/local-image"; : > "$ARB_DEV_ROOT/local-image/Dockerfile"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"image"* ]]
+  STUB_IMAGE=arbitron-dev-tools:local run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]
+}
+
+@test "a database the server does not hold open (replaced, or moved aside) is refused" {
+  lib; dev_ready
+  ln -sfn '/home/arbitron/.arbitron/data/arbitron.db (deleted)' "$ARB_PROC/101/fd/9"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not hold"* ]]
+}
+
+@test "a server whose view of the database is another file than the host's is refused" {
+  lib; dev_ready
+  other="$BATS_TEST_TMPDIR/otherhome"; cp -a "$ARB_DEV_ROOT/home" "$other"
+  ln -sfn "$other" "$ARB_PROC/101/root/home/arbitron"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"another file"* ]]
+}
+
+@test "a server started with its own config, database setting or home is refused" {
+  lib; dev_ready
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0--config\0/tmp/c.yaml\0' > "$ARB_PROC/101/cmdline"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"plain"* ]]
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0' > "$ARB_PROC/101/cmdline"
+  for e in ARBITRON_CONFIG=/tmp/c.yaml arbitron_database_path=/tmp/x.db HOME=/root; do
+    printf 'HOME=/home/arbitron\0%s\0' "$e" > "$ARB_PROC/101/environ"
+    run dev_preconditions "$RID" "$DIGEST"
+    [ "$status" -ne 0 ]; [[ "$output" == *"environment"* ]]
+  done
+  printf 'HOME=/root\0PATH=/usr/bin\0' > "$ARB_PROC/101/environ"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"environment"* ]]
+}
+
+@test "a database path outside the home mount, or in a form not parsed, is refused" {
+  lib; dev_ready
+  c="$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  sed -i 's#  path: "/home/arbitron/.arbitron/data/arbitron.db"#  path: "/var/lib/arbitron.db"#' "$c"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"home mount"* ]]
+  sed -i 's#  path: "/var/lib/arbitron.db"#  path: >\n    /home/arbitron/x.db#' "$c"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]
+  printf 'database:\n  path: "/home/arbitron/.arbitron/data/arbitron.db"\ndatabase:\n  path: "/home/arbitron/y.db"\n' > "$c"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]
+}
+
+@test "dev's preconditions refuse an unbound artifact or canary before any request" {
+  lib; dev_ready
+  run dev_preconditions "$RID" "$(printf 'c%.0s' {1..64})"
+  [ "$status" -ne 0 ]; [[ "$output" == *"approved"* ]]
+  rm "$ARB_DEV_ROOT/builds/$SHA/canary/20261209T160000Z-1-1.json"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"timer canary"* ]]
+  [ "$(requests "$API")" = 0 ]
+}
+
+@test "a database path that climbs out of the home mount is refused" {
+  lib; dev_ready
+  sed -i 's#  path: "/home/arbitron/.arbitron/data/arbitron.db"#  path: "/home/arbitron/../arbitron/.arbitron/data/arbitron.db"#' "$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not a plain path"* ]]
+}
+
+@test "a database section with more than its path line is refused" {
+  lib; dev_ready
+  sed -i 's#^  path: "/home/arbitron/.arbitron/data/arbitron.db"$#&\n  journal: "wal"#' "$ARB_DEV_ROOT/home/.arbitron/config.yaml"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"exactly one path line"* ]]
 }
