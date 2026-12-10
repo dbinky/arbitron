@@ -1,0 +1,536 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # single-quoted jq filters use jq variables, not shell ones
+# promote-prod.sh: promote one approved build to prod under the pause
+# protocol, or rehearse that promotion on dev.
+#
+#   promote-prod.sh run      --target <prod|disposable:<dir>> --approve <sha256>
+#                            [--first-promotion <sha256>] [--foreground]
+#   promote-prod.sh dry-run  --target dev --rehearsal <id> --approve <sha256>
+#                            [--foreground]   (only from `arbdev.sh rehearse`)
+#   promote-prod.sh recover  --target <prod|disposable:<dir>> [--foreground]
+#   promote-prod.sh watch    --target <prod|disposable:<dir>> [--foreground]
+#
+# This is the first version: the build-only path (design §9b steps 1-7 and
+# 9-11). It never acts on prod: `run` and `recover` against prod refuse until
+# the change-set version has passed its dev rehearsal and the window is
+# exclusive (decisions 0052, 0053 deployed). A change set is refused.
+# The disposable target exists for the tests, which drive the full prod path
+# against a throwaway server.
+#
+# Design: docs/designs/2026-12-09-promote-prod.md.
+
+PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
+SYSTEMCTL="${PROMOTE_SYSTEMCTL:-systemctl}"
+TRANSIENT_UNIT=arbitron-promote.service
+
+die() { echo "promote-prod: $*" >&2; exit 1; }
+usage() { die "usage: promote-prod.sh <run|dry-run|recover|watch> --target <prod|dev|disposable:<dir>> [options]"; }
+
+# refuse_prod: this version never acts on prod; checked before the lock and
+# before any journal is read.
+refuse_prod() {
+  die "refusing to act on prod: this version is build-only and waits for (1) the change-set version and its passing dev change-set rehearsal, and (2) an exclusive-window: the database-owner lock (decision 0052) and the promotion-token fence on pause and resume (0053), both implemented and deployed"
+}
+
+# --- the journal ---------------------------------------------------------------
+# $PROMOTE_DIR/state.json records each operation before it is done: written to
+# state.json.tmp, synced, renamed over state.json, and the directory synced. A
+# death at any point leaves the previous state or the new one, whole.
+
+# journal_write <json>: replace state.json with <json>, durably. <json> must
+# be exactly one JSON object; anything else, and any failing step, dies with
+# state.json untouched.
+journal_write() {
+  local tmp="$PROMOTE_DIR/state.json.tmp"
+  [ "$(jq -cs 'length == 1 and (.[0] | type) == "object"' <<< "$1" 2>/dev/null)" = true ] ||
+    die "journal: refusing to write a state that is not one JSON object"
+  printf '%s\n' "$1" > "$tmp" || die "journal: cannot write $tmp"
+  sync "$tmp" || die "journal: cannot sync $tmp"
+  mv -f "$tmp" "$PROMOTE_DIR/state.json" || die "journal: cannot rename $tmp"
+  sync "$PROMOTE_DIR" || die "journal: cannot sync $PROMOTE_DIR"
+}
+
+# journal_cur: the current state, or {} before the first write. A state.json
+# that is not exactly one JSON object dies: it is never treated as empty.
+journal_cur() {
+  local f="$PROMOTE_DIR/state.json"
+  if [ ! -e "$f" ]; then echo '{}'; return 0; fi
+  jq -cse 'if length == 1 and (.[0] | type) == "object" then .[0] else error("bad") end' "$f" 2>/dev/null ||
+    die "journal: $f is not one JSON object; stop for the owner"
+}
+
+# journal_next <jq-filter> [jq args...]: the current state passed through the
+# filter, on stdout; dies if either step fails.
+journal_next() {
+  local cur filter="$1"; shift
+  cur="$(journal_cur)" || exit 1
+  jq -c "$@" "$filter" <<< "$cur" 2>/dev/null || die "journal: cannot update the state"
+}
+
+# journal_set <phase> <json-object>: merge <json-object> into the state (deep
+# merge; arrays are replaced) and record <phase>.
+journal_set() {
+  local next
+  [ "$(jq -cs 'length == 1 and (.[0] | type) == "object"' <<< "$2" 2>/dev/null)" = true ] ||
+    die "journal: '$2' is not one JSON object"
+  next="$(journal_next '(. * $patch) + {phase: $phase}' --arg phase "$1" --argjson patch "$2")" || exit 1
+  journal_write "$next"
+}
+
+# journal_get <jq-path>: one value from the state, raw.
+journal_get() {
+  local cur
+  cur="$(journal_cur)" || exit 1
+  jq -r "$1" <<< "$cur"
+}
+
+# intent <op> <instance>: record that <op> is about to be sent for <instance>.
+intent() {
+  local next
+  next="$(journal_next '.intents = ((.intents // []) + [{kind: "intent", op: $op, instance: $i, at: $at}])' \
+    --arg op "$1" --arg i "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" || exit 1
+  journal_write "$next"
+}
+
+# answer <op> <instance> <http-code> <body-digest>: record the answer to <op>.
+answer() {
+  local next
+  next="$(journal_next '.intents = ((.intents // []) + [{kind: "answer", op: $op, instance: $i, code: ($code | tonumber? // $code), body: $body, at: $at}])' \
+    --arg op "$1" --arg i "$2" --arg code "$3" --arg body "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" || exit 1
+  journal_write "$next"
+}
+
+# --- bindings --------------------------------------------------------------------
+
+# bind_tools: the tools the promotion relies on are present, and sqlite3 can
+# back up a database it opens read-only through a URI (step 5's backup).
+bind_tools() {
+  local t probe
+  for t in jq curl sqlite3 flock sha256sum; do
+    command -v "$t" >/dev/null 2>&1 || die "$t is not on PATH"
+  done
+  probe="$(mktemp -d)"
+  if ! { sqlite3 "$probe/src.db" 'CREATE TABLE t(x); INSERT INTO t VALUES (1);' &&
+         sqlite3 "file:$probe/src.db?mode=ro" ".backup $probe/copy.db" &&
+         [ "$(sqlite3 "$probe/copy.db" 'PRAGMA integrity_check; SELECT count(*) FROM t;' | tr '\n' ' ')" = "ok 1 " ]; } >/dev/null 2>&1; then
+    rm -rf "$probe"
+    die "sqlite3 cannot back up a database opened read-only by URI (file:<db>?mode=ro, .backup)"
+  fi
+  rm -rf "$probe"
+}
+
+# bind_artifact <builds-dir> <sha> <approved-digest>: the server binary of
+# build <sha> hashes to its one line in the build's kept SHA256SUMS and to the
+# digest the owner approved. Prints the digest.
+bind_artifact() {
+  local d="$1/$2" approved="$3" dg
+  [[ "$approved" =~ ^[0-9a-f]{64}$ ]] || die "the approved digest must be a lowercase sha256 (64 hex)"
+  [ -f "$d/arbitron" ] || die "build $2 has no server binary"
+  [ -f "$d/SHA256SUMS" ] || die "build $2 has no kept SHA256SUMS"
+  dg="$(sha256sum < "$d/arbitron" | cut -d' ' -f1)"
+  [ "$(grep -c '  arbitron$' "$d/SHA256SUMS")" = 1 ] && grep -qxF "$dg  arbitron" "$d/SHA256SUMS" ||
+    die "build $2's server binary does not match its one line in the kept SHA256SUMS"
+  [ "$dg" = "$approved" ] || die "build $2's server binary ($dg) is not the approved build ($approved)"
+  echo "$dg"
+}
+
+# bind_canaries <builds-dir> <sha>: build <sha> is the active build (its
+# active.json names it and its BUILD.json unchanged), and its canary reports
+# include a passing post-deploy run and a passing timer run, strictly later
+# by the second, both of the current activation and naming that sha and
+# build. Report names start with their UTC time (YYYYMMDDTHHMMSSZ).
+bind_canaries() {
+  local b="$1" sha="$2" build act snap
+  build="$(sha256sum < "$b/$sha/BUILD.json" | cut -d' ' -f1)" || die "build $sha has no BUILD.json"
+  # One snapshot of the activation, checked again once the reports are read:
+  # a redeploy in between fails the binding instead of crediting the old pair.
+  snap="$(cat "$b/active.json" 2>/dev/null)" || die "dev has no active build (active.json)"
+  jq -e --arg sha "$sha" --arg b "$build" '.sha == $sha and .build == $b and (.activation | type == "string" and length > 0)' \
+    <<< "$snap" >/dev/null 2>&1 || die "build $sha is not the active build on dev (active.json)"
+  act="$(jq -r .activation <<< "$snap")"
+  local f t first_post="" pass by
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act' "$f" >/dev/null 2>&1 || continue
+    by="$(jq -r .started_by "$f")"
+    if [ "$by" = post-deploy ] && { [ -z "$first_post" ] || [[ "$t" < "$first_post" ]]; }; then first_post="$t"; fi
+  done
+  [ -n "$first_post" ] || die "build $sha has no passing post-deploy canary of its current activation"
+  pass=""
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ "$t" > "$first_post" ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act and .started_by == "timer"' "$f" >/dev/null 2>&1 && pass=1
+  done
+  [ -n "$pass" ] || die "build $sha has no passing timer canary of its current activation after its post-deploy canary"
+  [ "$(cat "$b/active.json" 2>/dev/null)" = "$snap" ] || die "dev's activation changed while its canaries were read; run again"
+}
+
+# --- the flag --------------------------------------------------------------------
+
+# The hold flag path is resolved exactly as the server resolves it, or not at
+# all: anything this script cannot establish dies as "unresolved", which is
+# never the same as a flag proven absent (printed as nothing).
+#   - config file: --config in ExecStart, else ARBITRON_CONFIG, else
+#     $HOME/.arbitron/config.yaml (cmd/arbitron/configpath.go);
+#   - then any ARBITRON_<x> variable whose lowercased <x> is
+#     queue_holdflagpath overrides the file, even when empty
+#     (adapter/config/loader.go);
+#   - the unit's environment is Environment=, then each EnvironmentFile= in
+#     order overriding it (systemd).
+unresolved() { die "cannot establish the server's hold flag path: $*; stop for the owner"; }
+
+# env_pick <kind> <assignments>: the last value in <assignments> of
+# ARBITRON_CONFIG (<kind> config), of a hold flag variable (<kind> flag), or of
+# HOME (<kind> home). Prints "set:<value>", or nothing when it is never set.
+# Only the one form both systemd and this script read the same way counts:
+# optional leading whitespace, NAME=VALUE, VALUE with no quote, backslash,
+# dollar, backtick or space. Any other line that mentions a relevant name
+# (`export NAME=`, `NAME = V`, quoting) is unresolved, never skipped.
+env_pick() {
+  local kind="$1" line name val out=""
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in "#"*|";"*|"") continue ;; esac
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]\"\'\\\$\`]*)[[:space:]]*$ ]]; then
+      name="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+    else
+      if grep -qiE 'holdflagpath|arbitron_config' <<< "$line" || grep -qE '(^|[^A-Za-z0-9_])HOME[[:space:]]*=' <<< "$line"; then
+        unresolved "a relevant assignment is in a form this script does not read as systemd does: ${line%%=*}"
+      fi
+      continue
+    fi
+    case "$kind" in
+      config) [ "$name" = ARBITRON_CONFIG ] || continue ;;
+      home) [ "$name" = HOME ] || continue ;;
+      flag) [[ "$name" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${name#ARBITRON_}")" = queue_holdflagpath ] || continue ;;
+    esac
+    out="set:$val"
+  done <<< "$2"
+  printf '%s' "$out"
+}
+
+# unit_environment <show>: the unit's environment, one assignment per line:
+# Environment= first, then each EnvironmentFile= in order.
+unit_environment() {
+  local show="$1" env line f ign body
+  env="$(sed -n 's/^Environment=//p' <<< "$show")"
+  case "$env" in *'"'*|*"'"*|*\\*) grep -qiE 'ARBITRON_|HOME=' <<< "$env" && unresolved "the unit's Environment= quotes or escapes a relevant value" ;; esac
+  tr ' ' '\n' <<< "$env"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    f="${line%% (ignore_errors=*}"; ign="${line##*ignore_errors=}"; ign="${ign%)}"
+    case "$f" in *[\*\?\[]*) unresolved "the unit's environment file $f is a glob" ;; /*) ;; *) unresolved "the unit's environment file $f is not absolute" ;; esac
+    if [ ! -e "$f" ] && [ "$ign" = yes ]; then continue; fi
+    [ -f "$f" ] && [ -r "$f" ] || unresolved "cannot read the unit's environment file $f"
+    body="$(cat -- "$f")" || unresolved "cannot read the unit's environment file $f"
+    grep -q '\\$' <<< "$body" && unresolved "the environment file $f continues a line"
+    printf '%s\n' "$body"
+  done <<< "$(sed -n 's/^EnvironmentFiles=//p' <<< "$show")"
+}
+
+# yaml_queue_flag <config>: queue.holdflagpath from <config>, printed as
+# "set:<value>", or nothing when the file proves it unset. The only form
+# accepted is one block `queue:` section with one line `  holdflagpath: V`
+# (V plain, or quoted with no escape); any other mention of holdflagpath, in
+# any case, outside a comment line, or a second or flow-style queue key, is
+# unresolved.
+yaml_queue_flag() {
+  local c="$1" body n_q n_any line v
+  [ -f "$c" ] && [ -r "$c" ] || unresolved "cannot read the config $c as a file"
+  # Read once, with its status checked; everything below parses that copy,
+  # so a read error can never look like an absent setting.
+  body="$(cat -- "$c")" || unresolved "cannot read the config $c"
+  n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' <<< "$body" || true)"
+  [ "$n_q" -le 1 ] || unresolved "$c has more than one queue key"
+  if [ "$n_q" = 1 ] && ! grep -qE '^queue:[[:space:]]*(#.*)?$' <<< "$body"; then unresolved "$c's queue key is not a plain block section"; fi
+  n_any="$(grep -viE '^[[:space:]]*#' <<< "$body" | grep -ci 'holdflagpath' || true)"
+  [ "$n_any" -gt 0 ] || return 0
+  [ "$n_any" = 1 ] || unresolved "$c mentions holdflagpath more than once"
+  line="$(awk '/^queue:[ \t]*(#.*)?$/ { q = 1; next } /^[^ \t#]/ { q = 0 } q && /^  holdflagpath:/' <<< "$body")"
+  [ -n "$line" ] || unresolved "$c mentions holdflagpath outside the one queue.holdflagpath line"
+  # A plain scalar may continue on more-indented lines; refuse that form.
+  awk 'f { if ($0 ~ /^[ \t]*(#.*)?$/) next; if ($0 ~ /^(   |\t)/) bad = 1; exit }
+       /^  holdflagpath:/ { f = 1 } END { exit !bad }' <<< "$body" && unresolved "$c continues queue.holdflagpath on another line"
+  line="${line#  holdflagpath:}"; line="${line#"${line%%[![:space:]]*}"}"
+  if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
+    v="${BASH_REMATCH[1]}"
+  elif [[ "$line" =~ ^([^[:space:]\"\'\#\&\*\!\|\>\{\[][^[:space:]]*)([[:space:]]+#.*)?[[:space:]]*$ ]]; then
+    v="${BASH_REMATCH[1]}"
+  else
+    unresolved "$c's queue.holdflagpath value is in a form this script does not parse"
+  fi
+  printf 'set:%s' "$v"
+}
+
+# flag_path_for_unit <unit> <server-digest>: the hold flag path the unit's
+# server uses. Prints it; prints nothing when the server has none; dies
+# (unresolved) when that cannot be established.
+#   - A running unit (MainPID > 0) is read from its process: /proc/<pid>/exe
+#     must hash to <server-digest>, and its own cmdline and environ (what it
+#     started with, byte for byte) select the flag variable or the config.
+#     Only the config's contents come from disk, and that file (the path and,
+#     through a link, its target) must predate the process's start.
+#   - A stopped unit is read from what systemd will start it with next: its
+#     ExecStart program (hashing to <server-digest>), environment and config.
+flag_path_for_unit() {
+  local show pid
+  [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind unit $1's program to"
+  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User \
+    -p MainPID -p ExecMainStartTimestamp -p NeedDaemonReload)" ||
+    unresolved "cannot read unit $1"
+  pid="$(sed -n 's/^MainPID=//p' <<< "$show")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || unresolved "cannot read unit $1's main process"
+  if [ "$pid" != 0 ]; then flag_path_running "$show" "$pid" "$2"; else flag_path_stopped "$1" "$show" "$2"; fi
+}
+
+# flag_path_running <show> <pid> <server-digest>: see flag_path_for_unit.
+flag_path_running() {
+  local show="$1" pid="$2" P="${PROMOTE_PROC:-/proc}" args envs e n cfg="" flag="" nflag=0 home="" conf="" ts start target
+  [ "$(sha256sum < "$P/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$3" ] ||
+    unresolved "the running server (pid $pid) is not the expected server binary"
+  mapfile -d '' -t args < "$P/$pid/cmdline" || unresolved "cannot read the running server's arguments"
+  mapfile -d '' -t envs < "$P/$pid/environ" || unresolved "cannot read the running server's environment"
+  case "${#args[@]}" in
+    2) ;;
+    3) [[ "${args[2]}" == --config=* ]] && cfg="${args[2]#--config=}" && [ -n "$cfg" ] ;;
+    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" && [ -n "$cfg" ] ;;
+  esac
+  [ "${args[1]:-}" = serve ] && { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
+    unresolved "the running server was not started as 'arbitron serve [--config <path>]'"
+  for e in "${envs[@]}"; do
+    n="${e%%=*}"
+    if [[ "$n" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${n#ARBITRON_}")" = queue_holdflagpath ]; then
+      flag="${e#*=}"; nflag=$((nflag + 1))
+    fi
+    [ "$n" = ARBITRON_CONFIG ] && conf="${e#*=}"
+    [ "$n" = HOME ] && home="${e#*=}"
+  done
+  [ "$nflag" -le 1 ] || unresolved "the running server's environment sets the hold flag more than once"
+  # A newline would be lost when the caller captures the answer.
+  case "$flag$conf$home${args[*]}" in *$'\n'*) unresolved "the running server's settings contain a newline" ;; esac
+  if [ "$nflag" = 1 ]; then [ -z "$flag" ] || printf '%s\n' "$flag"; return 0; fi
+  [ -n "$cfg" ] || cfg="$conf"
+  if [ -z "$cfg" ]; then
+    [[ "$home" == /* ]] || unresolved "the running server's HOME is not an absolute path"
+    cfg="$home/.arbitron/config.yaml"
+  fi
+  [[ "$cfg" == /* ]] || unresolved "the config path $cfg is relative to the server's working directory"
+  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$show")"
+  # date -d "" is midnight today, and n/a means systemd has no record.
+  case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
+  start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
+  # Only the last component may be a link (checked by time below): a parent
+  # link switched since the start would select another file unseen.
+  [ "$(readlink -f -- "$(dirname -- "$cfg")")" = "$(dirname -- "$cfg")" ] ||
+    unresolved "the config path $cfg passes through a link or a .. in its directory; name the real directory"
+  # The server sees the path in its own mount namespace (a unit's bind
+  # mount can put another file there): both views must be the same file.
+  [ "$(stat -L -c '%d:%i' -- "$P/$pid/root$cfg" 2>/dev/null)" = "$(stat -L -c '%d:%i' -- "$cfg" 2>/dev/null)" ] ||
+    unresolved "the running server sees another file (or none) at $cfg"
+  conf="$(yaml_queue_flag "$cfg")" || exit 1
+  target="$(readlink -f -- "$cfg")" || unresolved "cannot resolve the config path $cfg"
+  file_predates "$cfg" "$start" lstat || exit 1
+  file_predates "$target" "$start" stat || exit 1
+  if [ -n "$conf" ]; then conf="${conf#set:}"; [ -z "$conf" ] || printf '%s\n' "$conf"; fi
+}
+
+# file_predates <file> <epoch> <lstat|stat>: <file>'s mtime and ctime (of the
+# link itself, or of what it names) are before <epoch>, by whole seconds.
+file_predates() {
+  local m t
+  if [ "$3" = lstat ]; then m="$(stat -c '%Y %Z' -- "$1")"; else m="$(stat -L -c '%Y %Z' -- "$1")"; fi ||
+    unresolved "cannot read $1"
+  for t in $m; do
+    if [ "$t" -gt "$2" ]; then unresolved "$1 changed after the running server started; it may not be what the server uses"; fi
+    if [ "$t" = "$2" ]; then unresolved "$1 changed in the same second the running server started; restart the server once more so the order is certain"; fi
+  done
+}
+
+# flag_path_stopped <unit> <show> <server-digest>: see flag_path_for_unit.
+flag_path_stopped() {
+  local show="$2" envs v cfg home user argv exe args
+  ! grep -qx 'NeedDaemonReload=yes' <<< "$show" || unresolved "unit $1 changed on disk since systemd loaded it (daemon-reload pending)"
+  if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
+  if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
+  # ExecStart first: only the program `<abs>/arbitron` (systemd's path=, the
+  # one it runs) with arguments `serve [--config <path>]` is understood; a
+  # wrapper (env, sh -c, a script) could set anything.
+  [ "$(grep -c '^ExecStart=' <<< "$show")" = 1 ] || unresolved "unit $1 does not have exactly one ExecStart"
+  argv="$(sed -n 's/^ExecStart=.* argv\[\]=\([^;]*\) ;.*/\1/p' <<< "$show")"
+  exe="$(sed -n 's/^ExecStart={ path=\([^ ;]*\) ;.*/\1/p' <<< "$show")"
+  [ -n "$argv" ] && [ -n "$exe" ] || unresolved "cannot read unit $1's ExecStart"
+  case "$argv" in *'$'*) unresolved "unit $1's ExecStart expands variables into its arguments" ;; esac
+  read -r -a args <<< "$argv"
+  cfg=""
+  case "${#args[@]}" in
+    2) ;;
+    3) [[ "${args[2]}" == --config=/* ]] && cfg="${args[2]#--config=}" ;;
+    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" ;;
+  esac
+  [[ "$exe" == /*/arbitron ]] && [ "${args[1]:-}" = serve ] &&
+    { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
+    unresolved "unit $1's ExecStart is not a direct '<path>/arbitron serve [--config <path>]'"
+  [ -f "$exe" ] && [ "$(sha256sum < "$exe" | cut -d' ' -f1)" = "$3" ] ||
+    unresolved "unit $1 runs $exe, which is not the expected server binary"
+  envs="$(unit_environment "$show")" || exit 1
+  v="$(env_pick flag "$envs")" || exit 1
+  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
+  if [ -z "$cfg" ]; then
+    v="$(env_pick config "$envs")" || exit 1
+    cfg="${v#set:}"
+  fi
+  case "$cfg" in ""|/*) ;; *) unresolved "the config path $cfg is relative to the service's working directory" ;; esac
+  if [ -z "$cfg" ]; then
+    v="$(env_pick home "$envs")" || exit 1
+    home="${v#set:}"
+    if [ -z "$home" ]; then
+      user="$(sed -n 's/^User=//p' <<< "$show")"
+      home="$(getent passwd "${user:-root}" | cut -d: -f6)"
+    fi
+    [[ "$home" == /* ]] || unresolved "cannot establish the unit's home directory"
+    cfg="$home/.arbitron/config.yaml"
+  fi
+  v="$(yaml_queue_flag "$cfg")" || exit 1
+  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; fi
+}
+
+# check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and
+# is exactly <expected> (the path the dispatcher and orchestrators watch).
+check_flag_path() {
+  case "$1" in
+    *"~"*) die "the hold flag path '$1' has a literal ~; it must be absolute" ;;
+    /*) ;;
+    *) die "the hold flag path '$1' is not absolute" ;;
+  esac
+  [ "$1" = "$2" ] || die "the hold flag path $1 is not $2, the path the orchestrators watch"
+}
+
+# flag_create <path> <promotion-id> <build> <reason>: record the flag, then
+# create it exclusively (never replacing a file, directory or link at the
+# path), then record that it exists. A journal that already records a flag
+# refuses: a retry must never overwrite the digest of a flag it may own.
+flag_create() {
+  local path="$1" body tmp dg phase
+  [ "$(journal_get '.flag // empty')" = "" ] || die "this promotion's journal already records a hold flag; stop for the owner"
+  if [ -e "$path" ] || [ -L "$path" ]; then die "a hold flag already exists at $path; never replacing it"; fi
+  body="$(jq -cn --arg by "${USER:-$(id -un)}" --arg reason "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg build "$3" --arg id "$2" '{by: $by, reason: $reason, started_at: $at, build: $build, promotion_id: $id}')"
+  dg="$(printf '%s\n' "$body" | sha256sum | cut -d' ' -f1)"
+  phase="$(journal_get '.phase // "hold"')" || exit 1
+  journal_set "$phase" "$(jq -cn --arg p "$path" --arg id "$2" --arg d "$dg" \
+    '{flag: {path: $p, promotion_id: $id, digest: $d, created: false}}')"
+  tmp="$(mktemp "$(dirname "$path")/.flag.XXXXXX")" || die "cannot create a temporary flag beside $path"
+  printf '%s\n' "$body" > "$tmp" && sync "$tmp" || { rm -f "$tmp"; die "cannot write the temporary flag"; }
+  if ! ln -T "$tmp" "$path" 2>/dev/null; then
+    rm -f "$tmp"
+    die "a hold flag already exists at $path; never replacing it"
+  fi
+  rm -f "$tmp"
+  sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
+  journal_set "$phase" '{"flag": {"created": true}}'
+}
+
+# flag_remove_own <path> <promotion-id>: remove the flag only when <path> is
+# the one this promotion's journal recorded, it is a regular file carrying
+# <promotion-id> and exactly the bytes this promotion wrote (read through one
+# open descriptor), and the path still names that same file (device and
+# inode) just before it is unlinked. A flag replaced by hand in the last
+# instant between that check and the unlink is the residual window the
+# exclusive-use decision covers.
+flag_remove_own() {
+  local path="$1" fd meta snap dg id
+  [ "$path" = "$(journal_get '.flag.path // empty')" ] || die "$path is not the hold flag this promotion recorded; leaving it"
+  [ -f "$path" ] && [ ! -L "$path" ] || die "no hold flag at $path to remove (or it is not a regular file)"
+  exec {fd}< "$path" || die "cannot open the hold flag $path"
+  # Identity plus size and change time, from the open file; the raw bytes
+  # copied once and both the digest and the id read from that copy.
+  meta="$(stat -L -c '%d:%i:%s:%Z.%z' "/proc/self/fd/$fd")"
+  snap="$(mktemp)" || { exec {fd}<&-; die "cannot snapshot the hold flag"; }
+  cat <&"$fd" > "$snap" || { rm -f "$snap"; exec {fd}<&-; die "cannot read the hold flag $path"; }
+  dg="$(sha256sum < "$snap" | cut -d' ' -f1)"
+  id="$(jq -r .promotion_id < "$snap" 2>/dev/null)"
+  rm -f "$snap"
+  if [ "$id" != "$2" ]; then
+    exec {fd}<&-; die "the hold flag at $path is not this promotion's ($2); leaving it"
+  fi
+  if [ "$dg" != "$(journal_get .flag.digest)" ]; then
+    exec {fd}<&-; die "the hold flag at $path changed since this promotion wrote it; leaving it"
+  fi
+  if [ "$(stat -c '%d:%i:%s:%Z.%z' "$path" 2>/dev/null)" != "$meta" ]; then
+    exec {fd}<&-; die "the hold flag at $path was replaced or written while it was checked; leaving it"
+  fi
+  if ! rm -- "$path"; then
+    exec {fd}<&-; die "cannot remove the hold flag $path"
+  fi
+  exec {fd}<&-
+  sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
+}
+
+# take_lock: one run, dry-run or recover at a time, never waiting.
+take_lock() {
+  mkdir -p "$PROMOTE_ROOT"
+  exec 9> "$PROMOTE_ROOT/.promote.lock"
+  flock -n 9 || die "another promotion holds $PROMOTE_ROOT/.promote.lock"
+}
+
+# in_transient_unit: this process runs inside the transient unit
+# $TRANSIENT_UNIT (systemd-run), so a closed terminal cannot strand a stopped
+# server: our cgroup is that unit's, and systemd reports the unit transient
+# with our invocation id (a persistent unit of the same name is not enough).
+in_transient_unit() {
+  local show
+  [[ "${INVOCATION_ID:-}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [ "$(sed -n 's#^0::.*/##p' "${PROMOTE_CGROUP:-/proc/self/cgroup}" 2>/dev/null)" = "$TRANSIENT_UNIT" ] || return 1
+  show="$("$SYSTEMCTL" show "$TRANSIENT_UNIT" -p Transient -p InvocationID 2>/dev/null)" || return 1
+  grep -qx 'Transient=yes' <<< "$show" && grep -qx "InvocationID=$INVOCATION_ID" <<< "$show"
+}
+
+main() {
+  [ $# -ge 1 ] || usage
+  local cmd="$1"; shift
+  case "$cmd" in run|dry-run|recover|watch) ;; *) usage ;; esac
+  local target="" approve="" first="" rehearsal="" foreground=0 seen=" " opt
+  while [ $# -gt 0 ]; do
+    opt="$1"
+    case "$opt" in --target|--approve|--first-promotion|--change-set|--rehearsal|--foreground) ;; *) usage ;; esac
+    # Any prod target refuses at once, before anything else is looked at.
+    if [ "$opt" = --target ] && [ "${2:-}" = prod ]; then refuse_prod; fi
+    case "$seen" in *" $opt "*) die "$opt given more than once" ;; esac
+    seen="$seen$opt "
+    case "$opt" in
+      --foreground) foreground=1; shift; continue ;;
+      --change-set) die "a change set was given; this version promotes builds only (change set steps are the next version)" ;;
+    esac
+    [ $# -ge 2 ] || die "$opt needs a value"
+    case "$opt" in
+      --target) target="$2" ;;
+      --approve) approve="$2" ;;
+      --first-promotion) first="$2" ;;
+      --rehearsal) rehearsal="$2" ;;
+    esac
+    shift 2
+  done
+  case "$target" in
+    dev) [ "$cmd" = dry-run ] || die "target dev takes only dry-run" ;;
+    disposable:/?*) [ "$cmd" != dry-run ] || die "dry-run takes only target dev" ;;
+    *) die "unknown target '$target' (prod, dev or disposable:<absolute dir>)" ;;
+  esac
+  if [ "$foreground" != 1 ] && ! in_transient_unit; then
+    die "run me inside the transient unit: systemd-run --unit=${TRANSIENT_UNIT%.service} ... (or --foreground, for tests and dev only)"
+  fi
+  take_lock
+  : "$approve" "$first" "$rehearsal"
+  die "$cmd: not implemented yet"
+}
+
+# Executed, not sourced (the tests source it for its functions).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -euo pipefail
+  main "$@"
+fi
