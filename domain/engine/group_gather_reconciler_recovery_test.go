@@ -217,3 +217,81 @@ func TestGroupGatherReconciler_RecoveryAddressesTheSessionAttemptNotTheNewestExe
 	assert.True(t, engine.IsOpenGroupResolutionSession(retry.LLMConversation),
 		"recovery must not touch another attempt's conversation")
 }
+
+// addNewerSessionLikeExecution writes a row that is newer than the active
+// resolution's execution and looks like another resolution session for the
+// same node. Recovery must select by the recorded session identity, so this
+// row can never stand in for the active attempt.
+func addNewerSessionLikeExecution(t *testing.T, f *reconcileFixture, ref instance.ResolutionSessionRef, rowAttempt, conversationAttempt int) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	require.NoError(t, f.nodeExecs.Create(context.Background(), &instance.NodeExecution{
+		ID: id, InstanceID: ref.InstanceID, NodeID: ref.NodeID, Attempt: rowAttempt,
+		Status: instance.NodeStatusSucceeded,
+		LLMConversation: map[string]any{
+			engine.ConversationKeyKind:       engine.ConversationKindGroupResolution,
+			engine.ConversationKeyGroupRunID: ref.GroupRunID.String(),
+			engine.ConversationKeyMergeIndex: ref.MergeIndex,
+			engine.ConversationKeyAttempt:    conversationAttempt,
+			engine.ConversationKeyMessages:   []map[string]any{},
+		},
+		StartedAt: time.Now().Add(time.Minute),
+	}))
+	return id
+}
+
+func TestGroupGatherReconciler_EndedAttemptDrivesCompletionDespiteANewerExecution(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	f.addSessionRecord(t, active, false, "abandoned")
+	newerID := addNewerSessionLikeExecution(t, f, active, 1, active.Attempt+1)
+
+	require.NoError(t, f.rec.RecoverRun(context.Background(), f.runID))
+
+	assert.Equal(t, []completerCall{{instanceID: active.InstanceID, nodeID: active.NodeID, abandoned: true}}, f.completer.all(),
+		"the closed active attempt, not the newer row, decides how the session ended")
+	rows, err := f.nodeExecs.ListByInstance(context.Background(), active.InstanceID)
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ID == newerID {
+			assert.True(t, engine.IsOpenGroupResolutionSession(row.LLMConversation),
+				"finishing the active attempt must not close another session row")
+			return
+		}
+	}
+	t.Fatal("the newer execution row disappeared")
+}
+
+func TestGroupGatherReconciler_MissingAttemptIgnoresANewerOpenResolutionExecution(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	newerID := addNewerSessionLikeExecution(t, f, active, 1, active.Attempt+1)
+
+	require.NoError(t, f.rec.RecoverRun(context.Background(), f.runID))
+
+	assert.Equal(t, []completerCall{{instanceID: active.InstanceID, nodeID: active.NodeID, abandoned: false}}, f.completer.all(),
+		"a different attempt is not the missing active session")
+	rows, err := f.nodeExecs.ListByInstance(context.Background(), active.InstanceID)
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ID == newerID {
+			assert.True(t, engine.IsOpenGroupResolutionSession(row.LLMConversation),
+				"recovery must leave the unrelated attempt's conversation untouched")
+			return
+		}
+	}
+	t.Fatal("the newer execution row disappeared")
+}
+
+func TestGroupGatherReconciler_EndedAttemptLookupFailureStaysRetryable(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	f.addSessionRecord(t, active, false, "abandoned")
+	failure := errors.New("node executions unavailable")
+	rec := reconcileWithPorts(t, f, resolutionSessionRepo{NodeExecutionRepository: f.nodeExecs, listErr: failure}, f.closer, f.completer)
+
+	require.ErrorIs(t, rec.RecoverRun(context.Background(), f.runID), failure)
+	assert.Empty(t, f.completer.all(), "the attempt is not completed without reading its session record")
+	assert.Equal(t, instance.StateWaiting, f.parentState())
+	assert.Nil(t, f.report().Attempts[0].EndedAt, "the failed read leaves the attempt retryable")
+}
