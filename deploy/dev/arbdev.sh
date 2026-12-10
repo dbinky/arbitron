@@ -383,16 +383,42 @@ flag_state() {
   else echo error; fi
 }
 
+# flag_dir_same <pid>: the server's flag directory, in its own mount view,
+# is the very directory this root's flag path names (a replaced home keeps
+# the old one mounted under the same name).
+flag_dir_same() {
+  local here there
+  here="$(stat -L -c '%d:%i' -- "$ROOT/home/.arbitron" 2>/dev/null)" &&
+    there="$(stat -L -c '%d:%i' -- "$PROC/$1/root${HOLD_FLAG%/*}" 2>/dev/null)" &&
+    [ -n "$here" ] && [ "$here" = "$there" ]
+}
+
 # timer_root_ok: the installed pull and canary units (one set per host) run
 # for this root, or none are installed. A timer from another root, whatever
 # tooling generation it runs, honours only its own root's marker.
 timer_root_ok() {
-  local n want
+  local n want t
   want="Environment=$(sd_quote "ARB_DEV_ROOT=$ROOT")"
   for n in arbitron-dev-pull.service arbitron-dev-canary.service; do
     [ -e "$SYSTEMD_DIR/$n" ] || continue
     grep -qxF "$want" "$SYSTEMD_DIR/$n" || { echo "$SYSTEMD_DIR/$n runs for another root; rehearse from that root"; return 1; }
+    # The tooling it runs must honour the container hold, or an older
+    # generation could act on dev once this root's own marker is gone.
+    t="$(sed -n 's/^ExecStart="\([^"]*\)" .*/\1/p' "$SYSTEMD_DIR/$n")"
+    [ -f "$t" ] && grep -q '^held_reason()' "$t" ||
+      { echo "$SYSTEMD_DIR/$n runs tooling that does not honour a rehearsal's container hold; rerun arbdev.sh install-timer"; return 1; }
   done
+}
+
+# snapshot <path> <copy>: copy <path>'s bytes once into <copy> and print its
+# signature (device and inode of <path>, unchanged across the copy, and the
+# hash of the copy). Everything else is read from <copy>.
+snapshot() {
+  local a b h
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  a="$(stat -c '%d:%i' -- "$1")" && cp -- "$1" "$2" && b="$(stat -c '%d:%i' -- "$1")" && [ "$a" = "$b" ] &&
+    h="$(sha256sum < "$2")" || return 1
+  printf '%s:%s' "$a" "${h%% *}"
 }
 
 # marker_of <path> <id>: <path> is a regular file naming rehearsal <id>.
@@ -438,10 +464,12 @@ bound_home() {
 # hashing to <digest>. Prints dev's URL; dies otherwise. No network traffic.
 verified_url() {
   local url pid
+  bound_here && bound_home || die "the dev container does not run from this root's builds and home"
   pid="$(server_pid)" || exit 1
   url="$(verify_endpoint "$1" "$pid")" || exit 1
   [ "$(sha256sum < "$PROC/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] ||
     die "the dev server's binary does not hash to the rehearsal's digest"
+  flag_dir_same "$pid" || die "the dev server sees another directory than $ROOT/home/.arbitron for its flag"
   [ "$(server_pid)" = "$pid" ] || die "the dev server changed while it was checked"
   printf '%s %s\n' "$url" "$pid"
 }
@@ -524,19 +552,20 @@ clear_markers() {
 # removed only when it is the one rehearsal <id> journaled, unchanged. The
 # markers are cleared only once dev is clean.
 do_recover() {
-  local id="$1" m="$ROOT/maintenance" sha digest ids f fdg msig="" csig mbody cbody why st
+  local id="$1" m="$ROOT/maintenance" sha digest ids f fdg msig="" csig why st cs ms
   # The container hold is the record; this root's marker, if still there
-  # (an interrupted wrapper or recovery may have removed it), must agree
-  # with it byte for byte.
-  marker_of "$CONTAINER_HOLD" "$id" && [ "$(jq -r .root "$CONTAINER_HOLD")" = "$ROOT" ] ||
+  # (an interrupted wrapper or recovery may have removed it), must have the
+  # same bytes. Each is read once, into a snapshot.
+  cs="$(mktemp)"; ms="$(mktemp)"
+  # shellcheck disable=SC2064
+  trap "rm -f '$cs' '$ms'" RETURN
+  csig="$(snapshot "$CONTAINER_HOLD" "$cs")" && marker_of "$cs" "$id" && [ "$(jq -r .root "$cs")" = "$ROOT" ] ||
     die "$CONTAINER_HOLD does not name rehearsal $id of this root; nothing done"
-  csig="$(sig "$CONTAINER_HOLD")" && cbody="$(cat "$CONTAINER_HOLD")" || die "cannot read $CONTAINER_HOLD"
   if [ -e "$m" ] || [ -L "$m" ]; then
-    marker_of "$m" "$id" || die "$m does not name rehearsal $id; nothing done"
-    msig="$(sig "$m")" && mbody="$(cat "$m")" || die "cannot read $m"
-    [ "$mbody" = "$cbody" ] || die "$m and $CONTAINER_HOLD disagree; nothing done"
+    msig="$(snapshot "$m" "$ms")" && marker_of "$ms" "$id" || die "$m does not name rehearsal $id; nothing done"
+    [ "${msig##*:}" = "${csig##*:}" ] || die "$m and $CONTAINER_HOLD disagree; nothing done"
   fi
-  sha="$(jq -r .sha <<< "$cbody")"; digest="$(jq -r .digest <<< "$cbody")"
+  sha="$(jq -r .sha "$cs")"; digest="$(jq -r .digest "$cs")"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "the hold does not record a build and digest; nothing done"
   staged_is "$sha" "$digest" ||
     die "builds/$sha/arbitron is not a regular file hashing to the marker's digest; nothing started, the hold kept"

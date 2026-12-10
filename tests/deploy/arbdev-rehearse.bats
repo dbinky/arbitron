@@ -156,6 +156,8 @@ fake_server() {
   echo "101 " > "$p/100/task/100/children"
   printf '/opt/arbitron/builds/current/arbitron\0serve\0' > "$p/101/cmdline"
   ln -s "$1" "$p/101/exe"
+  # The server's own view: its home is this root's home.
+  mkdir -p "$p/101/root/home"; ln -s "$ARB_DEV_ROOT/home" "$p/101/root/home/arbitron"
   ln -s 'socket:[55555]' "$p/101/fd/7"
   ln -s 'net:[4026531840]' "$p/self/ns/net"; ln -s 'net:[4026531840]' "$p/101/ns/net"
   printf '%s\n' "$TCP_HDR" > "$p/101/net/tcp6"
@@ -498,7 +500,8 @@ up_runs() { printf '%s\n' 'case " $* " in *" up "*) echo abc123 > "$DOCKER_PS_ID
 @test "recover keeps the markers when the container mounts another root's home" {
   held "$ID"; up_runs
   STUB_HOME=/elsewhere/home run "$SCRIPT" rehearse --recover "$ID"
-  [ "$status" -ne 0 ]; [[ "$output" == *"not serving $SHA cleanly"* ]]; [ -e "$M" ]; [ -e "$H" ]
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not run from this root's builds and home"* ]]; [ -e "$M" ]; [ -e "$H" ]
+  [ ! -s "$DEV_LOG" ]
 }
 
 @test "recover refuses a marker without a well-formed build and digest" {
@@ -646,14 +649,16 @@ up_runs() { printf '%s\n' 'case " $* " in *" up "*) echo abc123 > "$DOCKER_PS_ID
   [ "$(jq -r .rehearsal "$M")" = other ]
 }
 
-@test "health requests never go through a proxy" {
+@test "health requests never go through a proxy or a curl config" {
   held "$ID"; up_runs
   pport="$(free_port)"; plog="$BATS_TEST_TMPDIR/proxy.log"; : > "$plog"
   serve_health "$pport" "$plog" proxy
-  printf 'proxy = "http://127.0.0.1:%s"\n' "$pport" > "$BATS_TEST_TMPDIR/curlrc"
-  http_proxy="http://127.0.0.1:$pport" HTTP_PROXY="http://127.0.0.1:$pport" no_proxy= NO_PROXY= CURL_HOME="$BATS_TEST_TMPDIR" \
+  # A config file that sends every connection elsewhere, read unless -q.
+  mkdir -p "$BATS_TEST_TMPDIR/curlhome"
+  printf 'connect-to = "::127.0.0.1:%s"\n' "$pport" > "$BATS_TEST_TMPDIR/curlhome/.curlrc"
+  http_proxy="http://127.0.0.1:$pport" HTTP_PROXY="http://127.0.0.1:$pport" no_proxy= NO_PROXY= \
+    CURL_HOME="$BATS_TEST_TMPDIR/curlhome" HOME="$BATS_TEST_TMPDIR/curlhome" \
     run "$SCRIPT" rehearse --recover "$ID"
-  cp "$BATS_TEST_TMPDIR/curlrc" "$BATS_TEST_TMPDIR/.curlrc"
   [ "$status" -eq 0 ]
   [ ! -s "$plog" ]; [ "$(health_requests)" -ge 1 ]
 }
@@ -685,7 +690,7 @@ up_runs() { printf '%s\n' 'case " $* " in *" up "*) echo abc123 > "$DOCKER_PS_ID
   [ "$status" -ne 0 ]; [[ "$output" == *"runs for another root"* ]]
   [ ! -e "$M" ]; [ ! -e "$H" ]; [ ! -e "$PROMOTE_REC" ]
   for n in pull canary; do
-    printf '[Service]\nEnvironment="ARB_DEV_ROOT=%s"\nExecStart="/x/arbdev.sh" %s\n' "$ARB_DEV_ROOT" "$n" > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-$n.service"
+    printf '[Service]\nEnvironment="ARB_DEV_ROOT=%s"\nExecStart="%s" %s\n' "$ARB_DEV_ROOT" "$SCRIPT" "$n" > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-$n.service"
   done
   run "$SCRIPT" rehearse --approve "$APPROVE"
   [ "$status" -eq 0 ]
@@ -711,6 +716,7 @@ swap_server() {
   printf '/opt/arbitron/builds/current/arbitron\0serve\0' > "$p/102/cmdline"
   ln -sfn "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$p/102/exe"
   ln -sfn 'net:[4026531840]' "$p/102/ns/net"; cp -r "$p/101/net" "$p/102/net"
+  mkdir -p "$p/102/root/home"; ln -sfn "$ARB_DEV_ROOT/home" "$p/102/root/home/arbitron"
 }
 
 @test "a server that changes between its checks gets no request" {
@@ -732,4 +738,47 @@ swap_server() {
   rm -f "$STUB_DIR/curl"
   # Refused at the health wait itself, not later at the clean check.
   [ "$status" -ne 0 ]; [[ "$output" == *"not held (only) by the dev container"* ]]; [ -e "$H" ]
+}
+
+# --- review round 3 ---------------------------------------------------------------
+
+@test "a server whose flag directory is another one than this root's (a replaced home) gets no request" {
+  held "$ID"; echo abc123 > "$DOCKER_PS_ID"
+  # The running server still has the old home; the path now names a copy.
+  old="$BATS_TEST_TMPDIR/old-home"; cp -a "$ARB_DEV_ROOT/home" "$old"
+  ln -sfn "$old" "$ARB_DEV_PROC/101/root/home/arbitron"
+  printf '{"promotion_id":"%s"}' "$ID" > "$old/.arbitron/server-hold"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"sees another directory"* ]]
+  [ -e "$H" ]; [ ! -s "$DEV_LOG" ]
+}
+
+@test "markers that differ only in a trailing newline disagree" {
+  held "$ID"; up_runs
+  printf '\n' >> "$M"
+  run "$SCRIPT" rehearse --recover "$ID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"disagree"* ]]
+  [ "$(started)" = 0 ]
+}
+
+@test "rehearse refuses while this root's timers run tooling that does not honour the container hold" {
+  legacy="$BATS_TEST_TMPDIR/legacy/arbdev.sh"; mkdir -p "${legacy%/*}"
+  sed '/^held_reason()/,/^}/d' "$SCRIPT" > "$legacy"
+  for n in pull canary; do
+    printf '[Service]\nEnvironment="ARB_DEV_ROOT=%s"\nExecStart="%s" %s\n' "$ARB_DEV_ROOT" "$legacy" "$n" > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-$n.service"
+  done
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not honour a rehearsal's container hold"* ]]
+  [ ! -e "$M" ]; [ ! -e "$H" ]; [ ! -e "$PROMOTE_REC" ]
+}
+
+@test "a hold replaced while it is read is refused before anything starts" {
+  held "$ID"; up_runs
+  # cp copies the hold, then another holder replaces it (a new file).
+  printf '#!/bin/bash\n/usr/bin/cp "$@" || exit $?\ncase "$*" in *container.hold*) rm -f "%s"; printf "{\\"rehearsal\\":\\"%s\\",\\"root\\":\\"%s\\",\\"note\\":1}\\n" > "%s" ;; esac\n' "$H" "$ID" "$ARB_DEV_ROOT" "$H" > "$STUB_DIR/cp"
+  chmod +x "$STUB_DIR/cp"
+  run "$SCRIPT" rehearse --recover "$ID"
+  rm -f "$STUB_DIR/cp"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not name rehearsal $ID of this root"* ]]
+  [ "$(started)" = 0 ]; [ "$(jq -r .note "$H")" = 1 ]
 }
