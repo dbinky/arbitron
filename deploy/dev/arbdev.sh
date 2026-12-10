@@ -365,10 +365,35 @@ held_reason() {
 }
 
 # sig <path>: the identity of a file: device, inode and the hash of its bytes.
-sig() { printf '%s:%s' "$(stat -c '%d:%i' -- "$1" 2>/dev/null)" "$(sha256sum < "$1" 2>/dev/null | cut -d' ' -f1)"; }
+sig() {
+  local i h
+  i="$(stat -c '%d:%i' -- "$1" 2>/dev/null)" && h="$(sha256sum < "$1" 2>/dev/null)" || return 1
+  printf '%s:%s' "$i" "${h%% *}"
+}
 
 # remove_if_sig <path> <sig>: remove <path> only while it is still <sig>.
-remove_if_sig() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sig "$1")" = "$2" ] && rm -f -- "$1"; }
+remove_if_sig() { local now; [ -f "$1" ] && [ ! -L "$1" ] && now="$(sig "$1")" && [ "$now" = "$2" ] && rm -f -- "$1"; }
+
+# flag_state <path>: present, absent, or error (the lookup itself failed,
+# which the server treats as held).
+flag_state() {
+  local out
+  if out="$(stat -c %F -- "$1" 2>&1)"; then echo present
+  elif [[ "$out" == *"No such file or directory"* ]]; then echo absent
+  else echo error; fi
+}
+
+# timer_root_ok: the installed pull and canary units (one set per host) run
+# for this root, or none are installed. A timer from another root, whatever
+# tooling generation it runs, honours only its own root's marker.
+timer_root_ok() {
+  local n want
+  want="Environment=$(sd_quote "ARB_DEV_ROOT=$ROOT")"
+  for n in arbitron-dev-pull.service arbitron-dev-canary.service; do
+    [ -e "$SYSTEMD_DIR/$n" ] || continue
+    grep -qxF "$want" "$SYSTEMD_DIR/$n" || { echo "$SYSTEMD_DIR/$n runs for another root; rehearse from that root"; return 1; }
+  done
+}
 
 # marker_of <path> <id>: <path> is a regular file naming rehearsal <id>.
 marker_of() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(jq -r '.rehearsal? // empty' "$1" 2>/dev/null)" = "$2" ]; }
@@ -413,11 +438,12 @@ bound_home() {
 # hashing to <digest>. Prints dev's URL; dies otherwise. No network traffic.
 verified_url() {
   local url pid
-  url="$(verify_endpoint "$1")" || exit 1
   pid="$(server_pid)" || exit 1
+  url="$(verify_endpoint "$1" "$pid")" || exit 1
   [ "$(sha256sum < "$PROC/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] ||
     die "the dev server's binary does not hash to the rehearsal's digest"
-  echo "$url"
+  [ "$(server_pid)" = "$pid" ] || die "the dev server changed while it was checked"
+  printf '%s %s\n' "$url" "$pid"
 }
 
 # wait_verified_healthy <sha> <digest>: until HEALTH_TIMEOUT, wait for the
@@ -425,9 +451,16 @@ verified_url() {
 # health request only to that verified URL, re-verified before each attempt.
 wait_verified_healthy() {
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) url
+  local v pid
   while :; do
-    if url="$( (verified_url "$1" "$2") 2>/dev/null)"; then
-      curl -fsS -m 5 "$url/api/v1/health" >/dev/null 2>&1 && return 0
+    # One server process per attempt: checked before, asked, rechecked after;
+    # no curl config and no proxy, so the request goes to that socket only.
+    if v="$( (verified_url "$1" "$2") 2>/dev/null)"; then
+      url="${v% *}"; pid="${v#* }"
+      if curl -q --noproxy '*' -fsS -m 5 "$url/api/v1/health" >/dev/null 2>&1 &&
+         [ "$( (verified_url "$1" "$2") 2>/dev/null)" = "$v" ]; then
+        return 0
+      fi
     fi
     [ "$(date +%s)" -lt "$deadline" ] || break
     sleep 1
@@ -452,26 +485,27 @@ serving_clean() {
   [ -n "$(compose ps -q arbitron 2>/dev/null)" ] || return 1
   bound_here && bound_home || return 1
   ( verified_url "$1" "$2" ) >/dev/null 2>&1 || return 1
-  [ ! -e "$ROOT/home/.arbitron/server-hold" ] && [ ! -L "$ROOT/home/.arbitron/server-hold" ]
+  [ "$(flag_state "$ROOT/home/.arbitron/server-hold")" = absent ]
 }
 
 # remove_own_flag <path> <id> <digest>: remove the server flag only when the
-# file read through one descriptor names <id>, hashes to <digest>, and is
-# still the file at <path>.
+# file read through one open descriptor names <id> and hashes to <digest>,
+# and the path is still that file, unchanged (device, inode, size and
+# change time), with the descriptor held open through the unlink.
 remove_own_flag() {
   local f="$1" fd meta snap ok=1
-  # A regular file before opening it (a FIFO would block the open); after
-  # reading, the path must still be the very file read (a link is not).
+  # A regular file before opening it (a FIFO would block the open).
   [[ "$3" =~ ^[0-9a-f]{64}$ ]] && [ -f "$f" ] && [ ! -L "$f" ] || return 1
   exec {fd}< "$f" || return 1
-  meta="$(stat -L -c '%d:%i' "/proc/self/fd/$fd")"
+  meta="$(stat -L -c '%d:%i:%s:%Z.%z' "/proc/self/fd/$fd")"
   snap="$(mktemp)"; cat "/proc/self/fd/$fd" > "$snap"
-  exec {fd}<&-
   [ "$(jq -r '.promotion_id? // empty' "$snap" 2>/dev/null)" = "$2" ] &&
     [ "$(sha256sum < "$snap" | cut -d' ' -f1)" = "$3" ] &&
-    [ "$(stat -c '%d:%i' -- "$f" 2>/dev/null)" = "$meta" ] && ok=0
+    [ "$(stat -L -c '%d:%i:%s:%Z.%z' "/proc/self/fd/$fd")" = "$meta" ] &&
+    [ "$(stat -c '%d:%i:%s:%Z.%z' -- "$f" 2>/dev/null)" = "$meta" ] && rm -f -- "$f" && ok=0
   rm -f "$snap"
-  [ "$ok" = 0 ] && rm -f -- "$f"
+  exec {fd}<&-
+  return "$ok"
 }
 
 # clear_markers <id> <sig> <csig>: remove both markers, each only while it is
@@ -490,30 +524,43 @@ clear_markers() {
 # removed only when it is the one rehearsal <id> journaled, unchanged. The
 # markers are cleared only once dev is clean.
 do_recover() {
-  local id="$1" m="$ROOT/maintenance" sha digest ids f fdg msig csig why
-  marker_of "$m" "$id" || die "$m does not name rehearsal $id; nothing done"
+  local id="$1" m="$ROOT/maintenance" sha digest ids f fdg msig="" csig mbody cbody why st
+  # The container hold is the record; this root's marker, if still there
+  # (an interrupted wrapper or recovery may have removed it), must agree
+  # with it byte for byte.
   marker_of "$CONTAINER_HOLD" "$id" && [ "$(jq -r .root "$CONTAINER_HOLD")" = "$ROOT" ] ||
     die "$CONTAINER_HOLD does not name rehearsal $id of this root; nothing done"
-  msig="$(sig "$m")"; csig="$(sig "$CONTAINER_HOLD")"
-  sha="$(jq -r .sha "$m")"; digest="$(jq -r .digest "$m")"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "$m does not record a build and digest; nothing done"
+  csig="$(sig "$CONTAINER_HOLD")" && cbody="$(cat "$CONTAINER_HOLD")" || die "cannot read $CONTAINER_HOLD"
+  if [ -e "$m" ] || [ -L "$m" ]; then
+    marker_of "$m" "$id" || die "$m does not name rehearsal $id; nothing done"
+    msig="$(sig "$m")" && mbody="$(cat "$m")" || die "cannot read $m"
+    [ "$mbody" = "$cbody" ] || die "$m and $CONTAINER_HOLD disagree; nothing done"
+  fi
+  sha="$(jq -r .sha <<< "$cbody")"; digest="$(jq -r .digest <<< "$cbody")"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "the hold does not record a build and digest; nothing done"
   staged_is "$sha" "$digest" ||
-    die "builds/$sha/arbitron is not a regular file hashing to the marker's digest; nothing started, $m kept"
+    die "builds/$sha/arbitron is not a regular file hashing to the marker's digest; nothing started, the hold kept"
   ids="$(compose ps -q arbitron)" || die "compose lookup failed; nothing started"
   if [ -z "$ids" ]; then
-    why="$(port_free)" || die "$why; nothing started, $m kept"
+    ensure_hold_flag
+    why="$(port_free)" || die "$why; nothing started, the hold kept"
     start_unverified "$sha"
   fi
   wait_verified_healthy "$sha" "$digest"
   f="$ROOT/home/.arbitron/server-hold"
-  if [ -e "$f" ] || [ -L "$f" ]; then
+  st="$(flag_state "$f")"
+  [ "$st" != error ] || die "cannot look up the server flag $f (the server treats that as held); the hold kept"
+  if [ "$st" = present ]; then
     fdg="$(jq -r '.flag.digest // empty' "$ROOT/rehearsals/$id/state.json" 2>/dev/null || true)"
     remove_own_flag "$f" "$id" "$fdg" ||
-      die "the server flag $f is not this rehearsal's as journaled (or changed); left in place, $m kept"
+      die "the server flag $f is not this rehearsal's as journaled (or changed); left in place, the hold kept"
   fi
-  is_active "$sha" || die "build $sha is not the active build (no activation record); redeploy it with arbdev.sh deploy --force-maintenance $sha, then recover again; $m kept"
-  serving_clean "$sha" "$digest" || die "dev is not serving $sha cleanly (this root's mounts, its own listener, no flag); $m kept"
-  clear_markers "$id" "$msig" "$csig"
+  is_active "$sha" || die "build $sha is not the active build (no activation record); redeploy it with arbdev.sh deploy --force-maintenance $sha, then recover again; the hold kept"
+  serving_clean "$sha" "$digest" || die "dev is not serving $sha cleanly (this root's mounts, its own listener, no flag); the hold kept"
+  if [ -n "$msig" ]; then
+    remove_if_sig "$m" "$msig" || die "rehearsal $id: $m changed; left as it is"
+  fi
+  remove_if_sig "$CONTAINER_HOLD" "$csig" || die "rehearsal $id: $CONTAINER_HOLD changed; left as it is"
   echo "arbdev: rehearsal $id recovered; dev serves $sha"
 }
 
@@ -521,6 +568,7 @@ do_rehearse() {
   local approve="$1" m="$ROOT/maintenance" sha digest act id tmp body why msig csig rc=0
   local promote="${ARB_DEV_PROMOTE:-$REPO/scripts/ops/promote-prod.sh}"
   if why="$(held_reason)"; then die "$why: dev is already held; nothing done"; fi
+  why="$(timer_root_ok)" || die "$why; nothing done"
   sha="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
   is_active "$sha" || die "builds/current ($sha) is not the active build; deploy it first"
   digest="$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" || die "cannot read build $sha"
@@ -532,19 +580,23 @@ do_rehearse() {
   # The container hold first: a root that cannot take it never marks itself.
   tmp="$(mktemp "${CONTAINER_HOLD}.XXXXXX")" || die "cannot write beside $CONTAINER_HOLD"
   printf '%s\n' "$body" > "$tmp"
+  # The signature is taken from the private file before it is published: a
+  # replacement after the link is never adopted.
+  csig="$(sig "$tmp")" || { rm -f "$tmp"; die "cannot read $tmp"; }
   if ! ln -T "$tmp" "$CONTAINER_HOLD" 2>/dev/null; then rm -f "$tmp"; die "$CONTAINER_HOLD appeared: dev is already held; nothing done"; fi
-  rm -f "$tmp"; csig="$(sig "$CONTAINER_HOLD")"
+  rm -f "$tmp"
   tmp="$(mktemp "$ROOT/.maintenance.XXXXXX")" || { remove_if_sig "$CONTAINER_HOLD" "$csig"; die "cannot write in $ROOT"; }
   printf '%s\n' "$body" > "$tmp"
+  msig="$(sig "$tmp")" || { rm -f "$tmp"; remove_if_sig "$CONTAINER_HOLD" "$csig"; die "cannot read $tmp"; }
   if ! ln -T "$tmp" "$m" 2>/dev/null; then
     rm -f "$tmp"; remove_if_sig "$CONTAINER_HOLD" "$csig"
     die "$m appeared: dev is already held; nothing done"
   fi
-  rm -f "$tmp"; msig="$(sig "$m")"
+  rm -f "$tmp"
   echo "arbdev: rehearsal $id of $sha"
   PORT="$PORT" HOLD_FLAG="$HOLD_FLAG" ARB_DEV_ROOT="$ROOT" \
     "$promote" dry-run --target dev --rehearsal "$id" --approve "$approve" --foreground || rc=$?
-  [ "$(sig "$m")" = "$msig" ] && [ "$(sig "$CONTAINER_HOLD")" = "$csig" ] ||
+  [ "$(sig "$m" || true)" = "$msig" ] && [ "$(sig "$CONTAINER_HOLD" || true)" = "$csig" ] ||
     die "rehearsal $id: its markers are no longer the ones it made; left as they are"
   if [ "$rc" = 0 ]; then clear_markers "$id" "$msig" "$csig"; echo "arbdev: rehearsal $id passed"; return 0; fi
   if serving_clean "$sha" "$digest"; then
@@ -625,10 +677,10 @@ server_pid() {
 # running exactly builds/<sha>/arbitron, and BASE_URL names that port. Prints
 # the URL to use. Nothing is sent to the port before this passes.
 verify_endpoint() {
-  local sha="$1" pid url hexport inodes f l ns
+  local sha="$1" pid="${2:-}" url hexport inodes f l ns
   url="http://127.0.0.1:$PORT"
   [ "$BASE_URL" = "$url" ] || die "base URL $BASE_URL is not dev's own port ($url); not running the canary set"
-  pid="$(server_pid)"
+  [ -n "$pid" ] || pid="$(server_pid)"
   ns="$(readlink "$PROC/$pid/ns/net" 2>/dev/null)" && [ "$ns" = "$(readlink "$PROC/self/ns/net" 2>/dev/null)" ] ||
     die "the dev server is not in this host's network namespace; not running the canary set"
   [ "$(sha256sum < "$PROC/$pid/exe" | cut -d' ' -f1)" = "$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" ] ||
