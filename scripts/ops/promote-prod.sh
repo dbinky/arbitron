@@ -17,7 +17,6 @@
 # against a throwaway server.
 #
 # Design: docs/designs/2026-12-09-promote-prod.md.
-set -euo pipefail
 
 PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
 TRANSIENT_UNIT=arbitron-promote.service
@@ -29,6 +28,51 @@ usage() { die "usage: promote-prod.sh <run|dry-run|recover|watch> --target <prod
 # before any journal is read.
 refuse_prod() {
   die "refusing to act on prod: this version is build-only and waits for (1) the change-set version and its passing dev change-set rehearsal, and (2) the owner's answer to the exclusive-window decision request"
+}
+
+# --- the journal ---------------------------------------------------------------
+# $PROMOTE_DIR/state.json records each operation before it is done: written to
+# state.json.tmp, synced, renamed over state.json, and the directory synced. A
+# death at any point leaves the previous state or the new one, whole.
+
+# journal_write <json>: replace state.json with <json>, durably.
+journal_write() {
+  local tmp="$PROMOTE_DIR/state.json.tmp"
+  printf '%s\n' "$1" > "$tmp"
+  sync "$tmp"
+  mv -f "$tmp" "$PROMOTE_DIR/state.json"
+  sync "$PROMOTE_DIR"
+}
+
+# journal_cur: the current state, or {} before the first write.
+journal_cur() {
+  if [ -f "$PROMOTE_DIR/state.json" ]; then cat "$PROMOTE_DIR/state.json"; else echo '{}'; fi
+}
+
+# journal_set <phase> <json-object>: merge <json-object> into the state (deep
+# merge; arrays are replaced) and record <phase>. jq refuses to merge
+# anything but an object, so a bad patch changes nothing.
+journal_set() {
+  local next
+  next="$(journal_cur | jq -c --arg phase "$1" --argjson patch "$2" \
+    '(. * $patch) + {phase: $phase}' 2>/dev/null)" ||
+    die "journal: '$2' is not a JSON object"
+  journal_write "$next"
+}
+
+# journal_get <jq-path>: one value from the state, raw.
+journal_get() { journal_cur | jq -r "$1"; }
+
+# intent <op> <instance>: record that <op> is about to be sent for <instance>.
+intent() {
+  journal_write "$(journal_cur | jq -c --arg op "$1" --arg i "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.intents = ((.intents // []) + [{kind: "intent", op: $op, instance: $i, at: $at}])')"
+}
+
+# answer <op> <instance> <http-code> <body-digest>: record the answer to <op>.
+answer() {
+  journal_write "$(journal_cur | jq -c --arg op "$1" --arg i "$2" --arg code "$3" --arg body "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.intents = ((.intents // []) + [{kind: "answer", op: $op, instance: $i, code: ($code | tonumber? // $code), body: $body, at: $at}])')"
 }
 
 # take_lock: one run, dry-run or recover at a time, never waiting.
@@ -77,4 +121,7 @@ main() {
   die "$cmd: not implemented yet"
 }
 
-if [ "${PROMOTE_SOURCE_ONLY:-0}" != 1 ]; then main "$@"; fi
+if [ "${PROMOTE_SOURCE_ONLY:-0}" != 1 ]; then
+  set -euo pipefail
+  main "$@"
+fi

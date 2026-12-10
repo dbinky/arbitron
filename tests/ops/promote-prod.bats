@@ -66,3 +66,78 @@ no_journal() { ! compgen -G "$PROMOTE_ROOT/*/state.json" >/dev/null; }
   [ "$status" -ne 0 ]
   [[ "$output" == *"target"* ]]
 }
+
+# --- the journal --------------------------------------------------------------
+
+# lib: source the script's functions into the test shell, with a promotion
+# directory and a stub bin directory first on PATH.
+lib() {
+  export PROMOTE_DIR="$PROMOTE_ROOT/p1"
+  mkdir -p "$PROMOTE_DIR"
+  STUB="$BATS_TEST_TMPDIR/stub"
+  mkdir -p "$STUB"
+  PATH="$STUB:$PATH"
+  PROMOTE_SOURCE_ONLY=1 source "$SCRIPT"
+}
+
+@test "a journal write merges into state.json and names the phase" {
+  lib
+  journal_set hold '{"flag":{"path":"/x"}}'
+  journal_set pause '{"owned":["a"]}'
+  [ "$(journal_get .phase)" = pause ]
+  [ "$(journal_get .flag.path)" = /x ]
+  [ "$(journal_get '.owned[0]')" = a ]
+}
+
+@test "a journal write killed before its rename leaves the previous state whole" {
+  lib
+  journal_set hold '{"n":1}'
+  printf '#!/bin/sh\nkill -9 $PPID\n' > "$STUB/mv"; chmod +x "$STUB/mv"; hash -r
+  ( journal_set pause '{"n":2}' ) || true
+  rm "$STUB/mv"
+  jq -e '.n == 1 and .phase == "hold"' "$PROMOTE_DIR/state.json"
+}
+
+@test "a journal write killed after its rename leaves the new state whole" {
+  lib
+  journal_set hold '{"n":1}'
+  printf '#!/bin/sh\n/bin/mv "$@"; kill -9 $PPID\n' > "$STUB/mv"; chmod +x "$STUB/mv"; hash -r
+  ( journal_set pause '{"n":2}' ) || true
+  rm "$STUB/mv"
+  jq -e '.n == 2 and .phase == "pause"' "$PROMOTE_DIR/state.json"
+}
+
+@test "a journal write syncs the new file, renames it, then syncs the directory" {
+  lib
+  for t in sync mv; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexec /bin/%s "$@"\n' "$t" "$BATS_TEST_TMPDIR" "$t" > "$STUB/$t"; chmod +x "$STUB/$t"
+  done
+  journal_set hold '{}'
+  run cat "$BATS_TEST_TMPDIR/calls"
+  [ "${lines[0]}" = "sync $PROMOTE_DIR/state.json.tmp" ]
+  [ "${lines[1]}" = "mv -f $PROMOTE_DIR/state.json.tmp $PROMOTE_DIR/state.json" ]
+  [ "${lines[2]}" = "sync $PROMOTE_DIR" ]
+  [ "${#lines[@]}" -eq 3 ]
+}
+
+@test "a journal patch that is not a JSON object is refused and changes nothing" {
+  lib
+  journal_set hold '{"n":1}'
+  run journal_set pause 'not json'
+  [ "$status" -ne 0 ]
+  jq -e '.n == 1 and .phase == "hold"' "$PROMOTE_DIR/state.json"
+  run journal_set pause '[1]'
+  [ "$status" -ne 0 ]
+}
+
+@test "intents and answers are appended in order and kept across phases" {
+  lib
+  intent pause i1
+  answer pause i1 200 abc
+  intent resume i1
+  journal_set drain '{}'
+  [ "$(journal_get '.intents | length')" = 3 ]
+  [ "$(journal_get '.intents[0] | "\(.kind) \(.op) \(.instance)"')" = "intent pause i1" ]
+  [ "$(journal_get '.intents[1] | "\(.kind) \(.code) \(.body)"')" = "answer 200 abc" ]
+  [ "$(journal_get '.intents[2].op')" = resume ]
+}
