@@ -79,15 +79,23 @@ func (s *Service) backfillScope(ctx context.Context, scope Scope) error {
 
 // Read/modify/write all happen under the same authoring lock, preserving a newer
 // Presentation even if the catalog listing preceded an authoring save.
+//
+// The write fence is asked, just before each manifest write the backfill would
+// make, whether the hold is on; the backfill has no caller token, so only the
+// hold matters. While held an unregistered workflow still gets its registry row
+// (the row is what a held trigger needs) but its manifest keeps its stored
+// bytes: the id is stored by the first clear start.
 func (s *Service) backfillOne(ctx context.Context, scope Scope, name string) error {
-	if _, err := s.registry.ResolveID(ctx, name); err == nil {
-		return nil
-	} else if !errors.Is(err, ErrNotFound) {
-		return fmt.Errorf("backfill: resolving %q: %w", name, err)
-	}
 	wf, err := s.repo.Load(ctx, scope, name)
 	if err != nil {
 		return fmt.Errorf("backfill: loading %q: %w", name, err)
+	}
+	entry, err := s.registry.Resolve(ctx, name)
+	if err == nil {
+		return s.storeRegisteredID(ctx, scope, name, wf, entry)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("backfill: resolving %q: %w", name, err)
 	}
 	if wf.ID == uuid.Nil {
 		wf.ID = uuid.New()
@@ -98,10 +106,46 @@ func (s *Service) backfillOne(ctx context.Context, scope Scope, name string) err
 		}
 		return fmt.Errorf("backfill: registering %q: %w", name, err)
 	}
+	if s.holdActive(ctx) {
+		// Held: the registry row is in place; the manifest is not rewritten.
+		return nil
+	}
 	if err := s.repo.Update(ctx, scope, name, wf); err != nil {
 		return fmt.Errorf("backfill: persisting id for %q: %w", name, err)
 	}
 	return nil
+}
+
+// storeRegisteredID finishes a registration an earlier held start (or a
+// concurrent process) made: when the name already has a row, a manifest that
+// already has an id is never rewritten, and a row of another scope or owner is
+// left alone. A shared manifest with no id is left as it is (decision 0045): it
+// resolves by its registry row. Only a private manifest of this same scope and
+// owner with no id gets the registered id stored, and only when the hold is off.
+func (s *Service) storeRegisteredID(ctx context.Context, scope Scope, name string, wf *Workflow, entry RegistryEntry) error {
+	if wf.ID != uuid.Nil || scope.Kind != ScopePrivate || entry.Scope != scope.Kind || entry.OwnerID != scope.OwnerID {
+		return nil
+	}
+	if s.holdActive(ctx) {
+		return nil
+	}
+	wf.ID = entry.ID
+	if err := s.repo.Update(ctx, scope, name, wf); err != nil {
+		return fmt.Errorf("backfill: persisting id for %q: %w", name, err)
+	}
+	return nil
+}
+
+// holdActive reports whether the write fence currently holds workflow and
+// library writes. The backfill has no caller token, so the fence's named token
+// is irrelevant here: only the hold matters. With no fence wired it is never
+// held.
+func (s *Service) holdActive(ctx context.Context) bool {
+	if s.fence == nil {
+		return false
+	}
+	held, _ := s.fence.FenceWriter(ctx)
+	return held
 }
 
 // scopeName labels a scope for diagnostics.

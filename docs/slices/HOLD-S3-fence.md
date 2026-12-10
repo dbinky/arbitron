@@ -595,20 +595,20 @@ write limit.
 
 ## Task 4: A held backfill registers without rewriting
 
-- [ ] Add `TestBackfillRegistry_Held` in `domain/workflow/backfill_held_test.go`, with Task 2's fake fence, the package's fake registry and a repository that records `Update` calls and keeps each manifest's stored bytes. See it fail.
-- [ ] Case, held, no id in the manifest: `BackfillRegistry` returns nil; the registry has a row for the name with a non-nil id, in the scanned scope and owner; zero `Update` calls; the stored manifest is byte-identical. A `Load` of the workflow then returns that registered id.
-- [ ] Case, held, an id in the manifest: the row carries the manifest's id; zero `Update` calls.
-- [ ] Case, held twice: a second held run adds no row, changes no id and makes zero `Update` calls.
-- [ ] Case, held with a nil writer and held naming a token: the same result (the backfill has no caller token, only the hold matters).
-- [ ] Case, held then clear, a private-scope workflow: after the held run, a run with the fake answering not held makes exactly one `Update` for that workflow, and the stored manifest now carries the id the held run registered; a third run makes zero.
-- [ ] Case, clear, a private-scope manifest that already has an id differing from its row, for the same owner: zero `Update` calls, the manifest is unchanged.
-- [ ] Case, clear, the name's row belongs to another owner's private scope: zero `Update` calls for the caller's same-named folder.
-- [ ] Case, clear, a shared-scope workflow whose name already has a row, with no id in its manifest (decision 0045): zero `Update` calls, the stored manifest is byte-identical, the row keeps its id, and `Load` returns that id.
-- [ ] Case, held then clear, a shared-scope workflow: after the held run, record the row's non-nil id. After the clear run: zero `Update` calls for it, the stored manifest is byte-identical, the row still has the recorded id, and `Load` returns it.
-- [ ] Case, live read: with two unregistered private-scope workflows and a fake that answers not held for the first read and held from the second on, the first manifest is rewritten and the second is not; both have rows.
-- [ ] Case, no fence set: `TestBackfillRegistry_RegistersUnregistered`, `_Idempotent`, `_PreservesExistingIDs`, `_NoRegistry_NoOp`, `_AlreadyExistsOnRegister` and `_RegisterErrorPropagates` pass unchanged. If one of them pins no write for a registered workflow whose manifest has no id, stop and report; do not edit it.
-- [ ] In `backfill.go` read the fence before the manifest write (held: register only) and, not held, store the registered id into a manifest that has none when the row is this scope's and the scope is private (decision 0045: a shared manifest whose name already has a row is left as it is; first-time registration, with its id write, is unchanged in both scopes); make it and every `domain/workflow` test pass.
-- [ ] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
+- [x] Add `TestBackfillRegistry_Held` in `domain/workflow/backfill_held_test.go`, with Task 2's fake fence, the package's fake registry and a repository that records `Update` calls and keeps each manifest's stored bytes. See it fail.
+- [x] Case, held, no id in the manifest: `BackfillRegistry` returns nil; the registry has a row for the name with a non-nil id, in the scanned scope and owner; zero `Update` calls; the stored manifest is byte-identical. A `Load` of the workflow then returns that registered id.
+- [x] Case, held, an id in the manifest: the row carries the manifest's id; zero `Update` calls.
+- [x] Case, held twice: a second held run adds no row, changes no id and makes zero `Update` calls.
+- [x] Case, held with a nil writer and held naming a token: the same result (the backfill has no caller token, only the hold matters).
+- [x] Case, held then clear, a private-scope workflow: after the held run, a run with the fake answering not held makes exactly one `Update` for that workflow, and the stored manifest now carries the id the held run registered; a third run makes zero.
+- [x] Case, clear, a private-scope manifest that already has an id differing from its row, for the same owner: zero `Update` calls, the manifest is unchanged.
+- [x] Case, clear, the name's row belongs to another owner's private scope: zero `Update` calls for the caller's same-named folder.
+- [x] Case, clear, a shared-scope workflow whose name already has a row, with no id in its manifest (decision 0045): zero `Update` calls, the stored manifest is byte-identical, the row keeps its id, and `Load` returns that id.
+- [x] Case, held then clear, a shared-scope workflow: after the held run, record the row's non-nil id. After the clear run: zero `Update` calls for it, the stored manifest is byte-identical, the row still has the recorded id, and `Load` returns it.
+- [x] Case, live read: with two unregistered private-scope workflows and a fake that answers not held for the first read and held from the second on, the first manifest is rewritten and the second is not; both have rows.
+- [x] Case, no fence set: `TestBackfillRegistry_RegistersUnregistered`, `_Idempotent`, `_PreservesExistingIDs`, `_NoRegistry_NoOp`, `_AlreadyExistsOnRegister` and `_RegisterErrorPropagates` pass unchanged. If one of them pins no write for a registered workflow whose manifest has no id, stop and report; do not edit it.
+- [x] In `backfill.go` read the fence before the manifest write (held: register only) and, not held, store the registered id into a manifest that has none when the row is this scope's and the scope is private (decision 0045: a shared manifest whose name already has a row is left as it is; first-time registration, with its id write, is unchanged in both scopes); make it and every `domain/workflow` test pass.
+- [x] Run `go test ./domain/workflow/` and `gofmt -l domain/workflow`.
 
 ## Task 5: The flag file names the writer
 
