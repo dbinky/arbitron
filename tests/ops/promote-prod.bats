@@ -239,3 +239,156 @@ mkbuild() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"flock is not on PATH"* ]]
 }
+
+# --- the canaries -------------------------------------------------------------
+
+# activate <builds-dir> <sha> <activation>: builds/active.json as arbdev.sh
+# writes it after a healthy deploy.
+activate() {
+  local b="$1" sha="$2"
+  [ -f "$b/$sha/BUILD.json" ] || printf '{"source":"ci"}\n' > "$b/$sha/BUILD.json"
+  jq -n --arg sha "$sha" --arg b "$(sha256sum < "$b/$sha/BUILD.json" | cut -d' ' -f1)" --arg act "$3" \
+    '{sha: $sha, build: $b, activation: $act}' > "$b/active.json"
+}
+
+# report <builds-dir> <sha> <stamp> <started_by> [pass] [activation] [sha-field] [build-field]:
+# one canary report as run_canary keeps it.
+report() {
+  local b="$1" sha="$2" act
+  act="${6:-$(jq -r .activation "$b/active.json")}"
+  mkdir -p "$b/$sha/canary"
+  jq -n --arg sha "${7:-$sha}" --arg b "${8:-$(sha256sum < "$b/$sha/BUILD.json" | cut -d' ' -f1)}" --arg act "$act" \
+    --arg by "$4" --argjson pass "${5:-true}" \
+    '{pass: $pass, sha: $sha, build: $b, activation: $act, started_by: $by}' > "$b/$sha/canary/$3-1-1.json"
+}
+
+A1=11111111-1111-1111-1111-111111111111
+A2=22222222-2222-2222-2222-222222222222
+
+canaried() { # canaried: build s1, active as A1, both canaries passing
+  B="$BATS_TEST_TMPDIR/builds"
+  mkbuild "$B" s1 >/dev/null
+  activate "$B" s1 "$A1"
+  report "$B" s1 20261209T100000Z post-deploy
+  report "$B" s1 20261209T160000Z timer
+}
+
+@test "a post-deploy canary and a later timer canary of the current activation bind" {
+  lib; canaried
+  run bind_canaries "$B" s1
+  [ "$status" -eq 0 ]
+}
+
+@test "one canary report is not enough" {
+  lib; canaried
+  rm "$B/s1/canary/20261209T160000Z-1-1.json"
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"timer"* ]]
+}
+
+@test "a manual canary does not count" {
+  lib; canaried
+  rm "$B/s1/canary/20261209T160000Z-1-1.json"
+  report "$B" s1 20261209T170000Z manual
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "a failing canary does not count" {
+  lib; canaried
+  report "$B" s1 20261209T160000Z timer false
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "another build's report does not count" {
+  lib; canaried
+  report "$B" s1 20261209T160000Z timer true "" s2
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "a redeploy of identical bytes: the old activation's canaries no longer count" {
+  lib; canaried
+  activate "$B" s1 "$A2"
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+  report "$B" s1 20261209T180000Z post-deploy
+  report "$B" s1 20261209T190000Z timer
+  run bind_canaries "$B" s1
+  [ "$status" -eq 0 ]
+}
+
+@test "a timer report older than the post-deploy one does not count" {
+  lib; canaried
+  rm "$B"/s1/canary/*.json
+  report "$B" s1 20261209T090000Z timer
+  report "$B" s1 20261209T100000Z post-deploy
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "a timer report in the same second as the post-deploy one does not count" {
+  lib; canaried
+  rm "$B"/s1/canary/*.json
+  report "$B" s1 20261209T100000Z post-deploy
+  report "$B" s1 20261209T100000Z-9 timer
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "canaries of a build that is not the active one do not bind" {
+  lib; canaried
+  mkbuild "$B" s2 >/dev/null
+  activate "$B" s2 "$A1"
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"active"* ]]
+}
+
+@test "a BUILD.json changed since activation does not bind" {
+  lib; canaried
+  printf '{"source":"other"}\n' > "$B/s1/BUILD.json"
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+# one_bad <post-deploy args...> -- <timer args...>: only these two reports
+# exist (args after <started_by> as for report); binding must refuse.
+one_bad() {
+  rm -f "$B"/s1/canary/*.json
+  local post=() tim=()
+  while [ "$1" != -- ]; do post+=("$1"); shift; done; shift
+  tim=("$@")
+  report "$B" s1 20261209T100000Z "${post[@]}"
+  report "$B" s1 20261209T160000Z "${tim[@]}"
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+}
+
+@test "each field of the post-deploy report is checked" {
+  lib; canaried
+  one_bad post-deploy false -- timer
+  one_bad post-deploy true "" s2 -- timer
+  one_bad post-deploy true "$A2" -- timer
+  one_bad post-deploy true "" "" "$(printf 'd%.0s' {1..64})" -- timer
+  one_bad manual -- timer
+}
+
+@test "each field of the timer report is checked" {
+  lib; canaried
+  one_bad post-deploy -- timer true "$A2"
+  one_bad post-deploy -- timer true "" "" "$(printf 'd%.0s' {1..64})"
+}
+
+@test "an active.json naming another BUILD.json does not bind, even with reports of the new one" {
+  lib; canaried
+  printf '{"source":"other"}\n' > "$B/s1/BUILD.json"
+  rm -f "$B"/s1/canary/*.json
+  report "$B" s1 20261209T100000Z post-deploy
+  report "$B" s1 20261209T160000Z timer
+  run bind_canaries "$B" s1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"active"* ]]
+}

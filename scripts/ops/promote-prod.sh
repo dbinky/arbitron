@@ -109,6 +109,39 @@ bind_artifact() {
   echo "$dg"
 }
 
+# bind_canaries <builds-dir> <sha>: build <sha> is the active build (its
+# active.json names it and its BUILD.json unchanged), and its canary reports
+# include a passing post-deploy run and a passing timer run, strictly later
+# by the second, both of the current activation and naming that sha and
+# build. Report names start with their UTC time (YYYYMMDDTHHMMSSZ).
+bind_canaries() {
+  local b="$1" sha="$2" build act
+  build="$(sha256sum < "$b/$sha/BUILD.json" | cut -d' ' -f1)" || die "build $sha has no BUILD.json"
+  jq -e --arg sha "$sha" --arg b "$build" '.sha == $sha and .build == $b and (.activation | type == "string" and length > 0)' \
+    "$b/active.json" >/dev/null 2>&1 || die "build $sha is not the active build on dev (active.json)"
+  act="$(jq -r .activation "$b/active.json")"
+  local f t first_post="" pass by
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act' "$f" >/dev/null 2>&1 || continue
+    by="$(jq -r .started_by "$f")"
+    if [ "$by" = post-deploy ] && { [ -z "$first_post" ] || [[ "$t" < "$first_post" ]]; }; then first_post="$t"; fi
+  done
+  [ -n "$first_post" ] || die "build $sha has no passing post-deploy canary of its current activation"
+  pass=""
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ "$t" > "$first_post" ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act and .started_by == "timer"' "$f" >/dev/null 2>&1 && pass=1
+  done
+  [ -n "$pass" ] || die "build $sha has no passing timer canary of its current activation after its post-deploy canary"
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting.
 take_lock() {
   mkdir -p "$PROMOTE_ROOT"
