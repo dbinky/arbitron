@@ -396,7 +396,11 @@ func init() {
 		shapeCase{Tool: "system_update_queue_config", Name: "raise caps", Mutates: true,
 			MCPArgs: admArgs(map[string]any{"globalCap": "9", "perUserCap": "4"}),
 			REST:    admCall(put, "/system/config/queue", map[string]any{"globalCap": 9, "perUserCap": 4})},
-		shapeCase{Tool: "system_update_queue_config", Name: "unlimited", Mutates: true,
+		shapeCase{Tool: "system_update_queue_config", Name: "range bounds 1 and 256", Mutates: true,
+			MCPArgs: admArgs(map[string]any{"globalCap": "256", "perUserCap": "1"}),
+			REST:    admCall(put, "/system/config/queue", map[string]any{"globalCap": 256, "perUserCap": 1})},
+		// G-26 (owner decision 2026-12-09): 0 is no longer "unlimited".
+		shapeCase{Tool: "system_update_queue_config", Name: "zero cap", Failure: true,
 			MCPArgs: admArgs(map[string]any{"globalCap": "0", "perUserCap": "0"}),
 			REST:    admCall(put, "/system/config/queue", map[string]any{"globalCap": 0, "perUserCap": 0})},
 		shapeCase{Tool: "system_update_queue_config", Name: "non-admin is forbidden", Failure: true, Ctx: admUserCtx,

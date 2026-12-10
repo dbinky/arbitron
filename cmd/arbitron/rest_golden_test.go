@@ -123,6 +123,7 @@ var restGoldenCases = []restCase{
 	{Name: "system-settings-update-unknown-field", Actor: "admin", Method: "PUT", Path: "/api/v1/system/settings", Body: `{"nope":"x"}`},
 	{Name: "system-queue-config", Actor: "admin", Method: "PUT", Path: "/api/v1/system/config/queue", Body: `{"globalCap":5,"perUserCap":5}`},
 	{Name: "system-queue-config-negative", Actor: "admin", Method: "PUT", Path: "/api/v1/system/config/queue", Body: `{"globalCap":-1}`},
+	{Name: "system-queue-config-zero", Actor: "admin", Method: "PUT", Path: "/api/v1/system/config/queue", Body: `{"globalCap":0}`},
 	{Name: "system-queue-config-peer-forbidden", Actor: "peer", Method: "PUT", Path: "/api/v1/system/config/queue", Body: `{"globalCap":5}`},
 	{Name: "system-teams-config", Actor: "admin", Method: "PUT", Path: "/api/v1/system/config/teams", Body: `{"enabled":false}`},
 	{Name: "system-teams-config-http", Actor: "admin", Method: "PUT", Path: "/api/v1/system/config/teams", Body: `{"webhookUrl":"http://example.invalid/x"}`},
@@ -394,7 +395,7 @@ func TestRESTGoldens(t *testing.T) {
 	for _, response := range got {
 		counts[response.status]++
 	}
-	require.Equal(t, map[int]int{200: 58, 201: 5, 204: 4, 400: 22, 403: 5, 404: 24, 409: 10}, counts, "baseline fixture outcomes must not be recaptured as errors")
+	require.Equal(t, map[int]int{200: 58, 201: 5, 204: 4, 400: 23, 403: 5, 404: 24, 409: 10}, counts, "baseline fixture outcomes must not be recaptured as errors")
 	t.Run("backend readiness reaches response", func(t *testing.T) {
 		cfg := got["system-config"].body.(map[string]any)
 		assert.Equal(t, []any{map[string]any{"name": "codex", "state": "ready"}}, cfg["backends"])

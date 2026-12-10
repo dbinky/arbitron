@@ -9,6 +9,6 @@
   "contentType": "application/json",
   "body": {
     "code": "BAD_REQUEST",
-    "error": "globalCap must be >= 0 (0 = unlimited)"
+    "error": "globalCap must be between 1 and 256"
   }
 }

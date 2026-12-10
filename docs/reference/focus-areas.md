@@ -399,8 +399,8 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
 
 - **Review 2 — failure lens:**
   1. `domain/settings/system_admin.go:applyQueueConfig` — Non-admin caller: 403 on REST, FORBIDDEN on MCP, exit 4 on arb, no swap.
-  2. `domain/settings/system_admin.go:applyQueueConfig` rejects negative caps; nil pointers preserve fields and zero is unlimited. Do not assume per-user above global is rejected: verify the two-cap policy and coherent Swap/UpdateConfig.
-  3. `domain/settings/system_admin.go:capRaised` — `capRaised` boundaries (survivors L138, L140): a limited cap moved to 0 (unlimited), equal caps, raise global only, raise per-user only.
+  2. `domain/settings/system_admin.go:applyQueueConfig` accepts each cap only in 1..256 (G-26, owner decision 2026-12-09; 0 is refused); nil pointers preserve fields, and a stored 0 from config.yaml still means unlimited. Do not assume per-user above global is rejected: verify the two-cap policy and coherent Swap/UpdateConfig.
+  3. `domain/settings/system_admin.go:capRaised` — `capRaised` boundaries (survivors L138, L140): a stored unlimited (0) cap moved to a limit, equal caps, raise global only, raise per-user only.
   4. `domain/config/queue_caps.go:QueueCapsStore.Swap` — Concurrent queue updates and admission: the swap is atomic against `ReadLocked`; race test.
   5. `domain/settings/system_admin.go:UpdateTeamsConfig` — Teams webhook set to the redaction marker (`config.RedactedSecret`) is refused, not stored.
 

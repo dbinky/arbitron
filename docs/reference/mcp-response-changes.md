@@ -114,10 +114,13 @@ Owner-decided error-code changes (2026-12-09), identical on REST, MCP and `arb`:
   current response"), the same as abandon, instead of a sanitized 500
   `INTERNAL_ERROR`; `arb interactive end` exits 5.
 - `system_update_queue_config` (`PUT /system/config/queue`) accepts each cap
-  only in 0 (unlimited) through 2147483647, whether sent as a JSON number or,
-  on MCP, as a string. A larger value, previously accepted by REST and MCP
-  strings on 64-bit builds, is now 400 `BAD_REQUEST` and changes neither cap;
-  `arb system update-queue-config` exits 5.
+  (global and per-user) only in 1 through 256, whether sent as a JSON number
+  or, on MCP, as a string. 0 no longer means "unlimited" through the API: 0,
+  257 and above, negatives and overflow are 400 `BAD_REQUEST` and change
+  neither cap; `arb system update-queue-config` exits 5 (a fraction or a
+  non-number, or a value past int64, is refused locally, exit 2). A cap
+  already stored outside the range (a `config.yaml` 0 = unlimited) is still
+  read and honoured; only writes are checked.
 - Workflow create and parallel-group upsert and delete are now audited: each
   success adds one event (`workflow.create`, `workflow.group_upsert`,
   `workflow.group_delete`) to the `workflow_audit` trail

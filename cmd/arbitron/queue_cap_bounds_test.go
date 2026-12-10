@@ -12,9 +12,10 @@ import (
 	"github.com/arbitron/arbitron/domain/config"
 )
 
-// G-26: queue caps share one checked range on every path: REST, MCP string,
-// MCP number and arb. Each value is tried in each cap position against the
-// real composition root. A refusal returns the same code everywhere and leaves
+// G-26 (owner decision 2026-12-09): both queue caps accept exactly 1..256 on
+// every path: REST, MCP string, MCP number and arb; 0 ("unlimited") is
+// refused. Each value is tried in each cap position against the real
+// composition root. A refusal returns the same code everywhere and leaves
 // both caps (the store queue admission reads) unchanged.
 func TestQueueCapBoundsParity(t *testing.T) {
 	const initial = 5 // bootGroupAuthoringStack's configured caps
@@ -26,13 +27,14 @@ func TestQueueCapBoundsParity(t *testing.T) {
 		name, value string
 		want        outcome
 	}{
-		{"max int32", "2147483647", outcome{true, arbcli.ExitOK}},
-		{"zero is unlimited", "0", outcome{true, arbcli.ExitOK}},
+		{"one", "1", outcome{true, arbcli.ExitOK}},
+		{"max 256", "256", outcome{true, arbcli.ExitOK}},
+		{"zero is no longer unlimited", "0", outcome{false, arbcli.ExitRejected}},
+		{"257", "257", outcome{false, arbcli.ExitRejected}},
 		{"max int32 plus one", "2147483648", outcome{false, arbcli.ExitRejected}},
 		{"past int64", "99999999999999999999", outcome{false, arbcli.ExitUsage}},
 		{"fraction", "1.5", outcome{false, arbcli.ExitUsage}},
 		{"minus one", "-1", outcome{false, arbcli.ExitRejected}},
-		{"below min int32", "-2147483649", outcome{false, arbcli.ExitRejected}},
 	} {
 		for _, key := range []string{"globalCap", "perUserCap"} {
 			t.Run(tc.name+"/"+key, func(t *testing.T) {

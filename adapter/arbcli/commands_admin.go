@@ -185,8 +185,8 @@ func adminCommands() []Command {
 			Tool:  "system_update_queue_config",
 			Short: "Update the queue concurrency caps (admin only)",
 			Args: []Arg{
-				{Name: "globalCap", Type: TypeInteger, Required: true, Description: "Global concurrency cap, an integer (0 = unlimited)", Source: SourceFlag, Flag: "global-cap", Dest: DestBody, DestName: "globalCap"},
-				{Name: "perUserCap", Type: TypeInteger, Required: true, Description: "Per-user concurrency cap, an integer (0 = unlimited)", Source: SourceFlag, Flag: "per-user-cap", Dest: DestBody, DestName: "perUserCap"},
+				{Name: "globalCap", Type: TypeInteger, Required: true, Description: "Global concurrency cap, an integer from 1 to 256", Source: SourceFlag, Flag: "global-cap", Dest: DestBody, DestName: "globalCap"},
+				{Name: "perUserCap", Type: TypeInteger, Required: true, Description: "Per-user concurrency cap, an integer from 1 to 256", Source: SourceFlag, Flag: "per-user-cap", Dest: DestBody, DestName: "perUserCap"},
 			},
 		},
 		{
