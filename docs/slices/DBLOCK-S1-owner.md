@@ -114,6 +114,6 @@ Existing tests:
 
 - [x] Add `TestBuildValidateDeps_OwnsTheDatabase` in `cmd/arbitron/connection_owner_lock_test.go`, with `HOME` set to a temporary directory holding `.arbitron/config.yaml` for a temporary database. First, on a fresh path the test holds: `buildValidateDeps` fails with `ErrDatabaseInUse` and creates no database file; release it.
 - [x] In the same test: `buildValidateDeps` succeeds; before its cleanup runs, `AcquireOwner(dbPath)` is refused; after the cleanup it succeeds. Then a failure after the acquire (a malformed master key in the environment, with a connection present so the key is needed) returns an error, and `AcquireOwner` succeeds afterwards. See it fail.
-- [ ] Wire `ResolveDatabasePath` and `AcquireOwner` into `buildValidateDeps` before its `Open` (which uses the resolved path), released by its cleanup and on every failure path; make it pass.
+- [x] Wire `ResolveDatabasePath` and `AcquireOwner` into `buildValidateDeps` before its `Open` (which uses the resolved path), released by its cleanup and on every failure path; make it pass.
 - [ ] Add a short paragraph to `README.md` where running the server is described: one arbitron process owns the database at a time through `<database>.owner.lock`; a second `serve`, `mcp` or `connection validate` against the same database is refused with the holder's pid.
 - [ ] Run `go test ./cmd/arbitron/ ./adapter/sqlite/` and `gofmt -l cmd/arbitron adapter`.
