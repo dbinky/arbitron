@@ -37,10 +37,10 @@ file in `adapter/sqlite`; the hold, the queue and the engine; anything in
 Which database. The lock names the database file on disk, not the spelling
 of its path:
 
-- `ResolveDatabasePath(dbPath string) (string, error)` gives the one spelling used for the lock, `Open` and `initModelState`. `":memory:"` and `""` are returned verbatim before any filesystem work. Otherwise it splits the original string at its last `/` without cleaning it; a relative spelling (the shipped default is `./arbitron.db`) is prefixed with the working directory and `/` by string concatenation.
+- `ResolveDatabasePath(dbPath string) (string, error)` gives the one spelling used for the lock and `Open`. `initModelState` keeps the configured path exactly as today, so an existing `<configured path>.model-state.key` is found where it was. `":memory:"` and `""` are returned verbatim before any filesystem work. Otherwise it splits the original string at its last `/` without cleaning it; a relative spelling (the shipped default is `./arbitron.db`) is prefixed with the working directory and `/` by string concatenation.
 - That unclean parent is resolved by the filesystem (`filepath.EvalSymlinks` on the raw parent string, which resolves each symlink before applying a following `..`); `filepath.Clean`, `Abs` or `Join` are never applied before that. The result is the resolved parent, `/`, and the base name.
 - So `/srv/current/../app.db`, with `/srv/current` a symlink to `/data/releases/v1`, resolves to `/data/releases/app.db`, as the kernel would open it, and two names for one directory give one lock.
-- A final component that is a symlink is followed (decision 0056): the result is `filepath.EvalSymlinks` of the resolved path, so the lock, `Open` and `initModelState` all use the file it points to. A dangling final symlink is an error.
+- A final component that is a symlink is followed (decision 0056): the result is `filepath.EvalSymlinks` of the resolved path, so the lock and `Open` use the file it points to. A dangling final symlink is an error.
 - Refused (decision 0056), with an error that is not `ErrDatabaseInUse`, that says why, and before creating anything: a path starting with `file:` or containing `?` (SQLite connection-string forms), and an existing database file with more than one hard link.
 
 Lock file. `OwnerLockPath(dbPath string) (string, error)` returns
@@ -64,7 +64,7 @@ Sentinel. `var ErrDatabaseInUse = errors.New("database is in use by another arbi
 
 Wiring:
 
-- `initDomainWithModelDependencies` resolves `cfg.Database.Path` once with `ResolveDatabasePath`, then calls `AcquireOwner`, `adaptsqlite.Open` and `initModelState` with that same resolved path, the acquire immediately before the open, so a refused start opens nothing, runs no migration and recovers nothing. `buildValidateDeps` does the same.
+- `initDomainWithModelDependencies` resolves `cfg.Database.Path` once with `ResolveDatabasePath`, then calls `AcquireOwner` and `adaptsqlite.Open` with that same resolved path (the acquire immediately before the open) and `initModelState` with `cfg.Database.Path` unchanged, so a refused start opens nothing, runs no migration and recovers nothing. `buildValidateDeps` does the same.
 - The lock is the field `domainStack.ownerLock`, released in `Close` after the database closes. The release on a failed start is registered before `Open` is called, so it also covers `Open` failing.
 - `buildValidateDeps` acquires before its `Open`; its returned cleanup releases after closing the database, and every failure path in it releases. The lock is held until the caller runs the cleanup.
 - The refusal reaches the user as the returned error.
@@ -104,6 +104,7 @@ Existing tests:
 - [ ] In the root test, case two: stack A from `initDomain` plus `Start`, `ds.Close` registered; a second `initDomain` on the same config fails with `ErrDatabaseInUse`; stack A still runs a one-node script workflow (supporting file `ok.sh` printing `{}`), triggered through `ds.eng.Trigger`, to `completed` within 10 seconds.
 - [ ] In the root test, case three: after stack A's `Close`, `initDomain` on the same config succeeds. Case four: a workspace path that is a regular file fails startup after the database opened, and then `AcquireOwner(dbPath)` succeeds. Case five: a database file of invalid bytes makes the open fail, the error is the open's, and then `AcquireOwner(dbPath)` succeeds.
 - [ ] In the root test, case six: a config whose database is `./arbitron.db`, with the working directory set by `t.Chdir`, starts; while it runs, `AcquireOwner` on the absolute spelling is refused. Case seven: a database path `<tmp>/link/../app.db` with `<tmp>/link` a symlink to `<tmp>/real/v1` starts, the database file is created at `<tmp>/real/app.db`, and `AcquireOwner("<tmp>/real/app.db")` is refused while it runs. See the root test fail.
+- [ ] In the root test, case eight: with the database path `<tmp>/alias.db`, a symlink to `<tmp>/real.db`, startup succeeds, the model-state key is `<tmp>/alias.db.model-state.key` (the configured path, as today) and no `<tmp>/real.db.model-state.key` appears; a second start after `Close` reuses that key.
 - [ ] Add `TestOwnerLock_UnownedPeerOnlyInTests` as the contract says. Extend the existing in-memory startup test in `model_state_secret_wiring_test.go` to run with `t.Chdir` into a temporary directory and assert that no database file and no owner lock appear there. See them fail.
 - [ ] Wire `AcquireOwner` into `initDomainWithModelDependencies` as the contract says, with the field `ownerLock` and the `unownedTestPeer` option.
 - [ ] Repair the existing tests exactly as the contract's "Existing tests" says: the three simulated crashes release the lock; the peer stacks pass `unownedTestPeer: true`; the binary stdio test asserts refusal while `serve` lives and runs its peer checks after.
