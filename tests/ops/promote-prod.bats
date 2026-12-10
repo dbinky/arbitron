@@ -141,3 +141,101 @@ lib() {
   [ "$(journal_get '.intents[1] | "\(.kind) \(.code) \(.body)"')" = "answer 200 abc" ]
   [ "$(journal_get '.intents[2].op')" = resume ]
 }
+
+# --- the artifact -------------------------------------------------------------
+
+# mkbuild <builds-dir> <sha>: a staged build whose kept SHA256SUMS lists its
+# binaries, as arbdev.sh keeps them. Prints the server binary's digest.
+mkbuild() {
+  local d="$1/$2"
+  mkdir -p "$d"
+  printf 'server %s\n' "$2" > "$d/arbitron"; printf 'cli %s\n' "$2" > "$d/arb"
+  chmod +x "$d/arbitron" "$d/arb"
+  ( cd "$d" && sha256sum arbitron arb > SHA256SUMS )
+  sha256sum < "$d/arbitron" | cut -d' ' -f1
+}
+
+@test "an artifact matching its checksums and the approval binds, printing its digest" {
+  lib
+  dg="$(mkbuild "$BATS_TEST_TMPDIR/builds" s1)"
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "$dg"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$dg" ]
+}
+
+@test "an artifact whose binary differs from its kept SHA256SUMS is refused" {
+  lib
+  dg="$(mkbuild "$BATS_TEST_TMPDIR/builds" s1)"
+  printf 'tampered\n' >> "$BATS_TEST_TMPDIR/builds/s1/arbitron"
+  dg2="$(sha256sum < "$BATS_TEST_TMPDIR/builds/s1/arbitron" | cut -d' ' -f1)"
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "$dg2"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"SHA256SUMS"* ]]
+}
+
+@test "an artifact not matching --approve is refused" {
+  lib
+  mkbuild "$BATS_TEST_TMPDIR/builds" s1 >/dev/null
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "$(printf 'b%.0s' {1..64})"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"approved"* ]]
+}
+
+@test "an approval that is not a lowercase sha256 is refused" {
+  lib
+  dg="$(mkbuild "$BATS_TEST_TMPDIR/builds" s1)"
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "${dg^^}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lowercase sha256"* ]]
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 ""
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lowercase sha256"* ]]
+}
+
+@test "an artifact with no kept SHA256SUMS is refused" {
+  lib
+  dg="$(mkbuild "$BATS_TEST_TMPDIR/builds" s1)"
+  rm "$BATS_TEST_TMPDIR/builds/s1/SHA256SUMS"
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "$dg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no kept SHA256SUMS"* ]]
+}
+
+@test "a SHA256SUMS listing the binary twice is refused" {
+  lib
+  dg="$(mkbuild "$BATS_TEST_TMPDIR/builds" s1)"
+  printf '%s  arbitron\n' "$(printf 'c%.0s' {1..64})" >> "$BATS_TEST_TMPDIR/builds/s1/SHA256SUMS"
+  run bind_artifact "$BATS_TEST_TMPDIR/builds" s1 "$dg"
+  [ "$status" -ne 0 ]
+}
+
+@test "the tools check passes with real sqlite3" {
+  lib
+  run bind_tools
+  [ "$status" -eq 0 ]
+}
+
+@test "no sqlite3 on PATH refuses before any hold" {
+  lib
+  for t in jq curl flock sha256sum; do ln -s "$(command -v $t)" "$STUB/$t"; done
+  PATH="$STUB" run bind_tools
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"sqlite3"* ]]
+  no_journal
+}
+
+@test "a sqlite3 that cannot back up a read-only URI is refused" {
+  lib
+  printf '#!/bin/sh\nexit 1\n' > "$STUB/sqlite3"; chmod +x "$STUB/sqlite3"; hash -r
+  run bind_tools
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"sqlite3"* ]]
+}
+
+@test "a missing tool other than sqlite3 is refused by name" {
+  lib
+  for t in jq curl sqlite3 sha256sum mktemp rm tr; do ln -s "$(command -v $t)" "$STUB/$t"; done
+  PATH="$STUB" run bind_tools
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"flock is not on PATH"* ]]
+}

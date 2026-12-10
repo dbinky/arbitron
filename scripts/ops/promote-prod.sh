@@ -75,6 +75,40 @@ answer() {
     '.intents = ((.intents // []) + [{kind: "answer", op: $op, instance: $i, code: ($code | tonumber? // $code), body: $body, at: $at}])')"
 }
 
+# --- bindings --------------------------------------------------------------------
+
+# bind_tools: the tools the promotion relies on are present, and sqlite3 can
+# back up a database it opens read-only through a URI (step 5's backup).
+bind_tools() {
+  local t probe
+  for t in jq curl sqlite3 flock sha256sum; do
+    command -v "$t" >/dev/null 2>&1 || die "$t is not on PATH"
+  done
+  probe="$(mktemp -d)"
+  if ! { sqlite3 "$probe/src.db" 'CREATE TABLE t(x); INSERT INTO t VALUES (1);' &&
+         sqlite3 "file:$probe/src.db?mode=ro" ".backup $probe/copy.db" &&
+         [ "$(sqlite3 "$probe/copy.db" 'PRAGMA integrity_check; SELECT count(*) FROM t;' | tr '\n' ' ')" = "ok 1 " ]; } >/dev/null 2>&1; then
+    rm -rf "$probe"
+    die "sqlite3 cannot back up a database opened read-only by URI (file:<db>?mode=ro, .backup)"
+  fi
+  rm -rf "$probe"
+}
+
+# bind_artifact <builds-dir> <sha> <approved-digest>: the server binary of
+# build <sha> hashes to its one line in the build's kept SHA256SUMS and to the
+# digest the owner approved. Prints the digest.
+bind_artifact() {
+  local d="$1/$2" approved="$3" dg
+  [[ "$approved" =~ ^[0-9a-f]{64}$ ]] || die "the approved digest must be a lowercase sha256 (64 hex)"
+  [ -f "$d/arbitron" ] || die "build $2 has no server binary"
+  [ -f "$d/SHA256SUMS" ] || die "build $2 has no kept SHA256SUMS"
+  dg="$(sha256sum < "$d/arbitron" | cut -d' ' -f1)"
+  [ "$(grep -c '  arbitron$' "$d/SHA256SUMS")" = 1 ] && grep -qxF "$dg  arbitron" "$d/SHA256SUMS" ||
+    die "build $2's server binary does not match its one line in the kept SHA256SUMS"
+  [ "$dg" = "$approved" ] || die "build $2's server binary ($dg) is not the approved build ($approved)"
+  echo "$dg"
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting.
 take_lock() {
   mkdir -p "$PROMOTE_ROOT"
