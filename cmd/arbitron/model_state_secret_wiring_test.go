@@ -223,6 +223,10 @@ func TestExecutionRevisionRootConnectionMutationPersists(t *testing.T) {
 
 func TestExecutionRevisionMemoryRequiresExplicitSecret(t *testing.T) {
 	t.Setenv("ARBITRON_MASTER_KEY", "")
+	// An in-memory boot must touch nothing on disk: chdir into a fresh
+	// directory and prove no database file and no owner lock appear there.
+	dir := t.TempDir()
+	t.Chdir(dir)
 	path := modelStateConfig(t, ":memory:")
 	ds, err := initDomain(context.Background(), path)
 	require.Error(t, err)
@@ -235,6 +239,9 @@ func TestExecutionRevisionMemoryRequiresExplicitSecret(t *testing.T) {
 	plaintext, err := ds.modelStateCrypto.Open(cipher, nonce)
 	require.NoError(t, err)
 	assert.Equal(t, "memory payload", string(plaintext))
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, left, "an in-memory stack must leave no database file and no owner lock in the working directory")
 }
 
 func TestModelStateFingerprintClosureRootWiring(t *testing.T) {
