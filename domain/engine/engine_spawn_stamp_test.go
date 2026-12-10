@@ -43,7 +43,7 @@ func TestTrigger_StampsSpawnLinkAtConstruction(t *testing.T) {
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
 
-	got := f.instanceRepo.get(childID)
+	got := f.instanceRepo.snapshot(t, childID)
 	require.NotNil(t, got)
 	require.NotNil(t, got.ParentInstanceID,
 		"the link must be present on the instance handed to Create, not written afterwards")
@@ -60,7 +60,7 @@ func TestTrigger_NoSpawnLinkCreatesRoot(t *testing.T) {
 	childID, _, err := f.engine.Trigger(context.Background(), "child", map[string]any{}, "normal")
 	require.NoError(t, err)
 
-	got := f.instanceRepo.get(childID)
+	got := f.instanceRepo.snapshot(t, childID)
 	require.NotNil(t, got)
 	assert.True(t, got.IsRoot())
 	assert.Equal(t, instance.SpawnMode(""), got.SpawnMode)
@@ -77,7 +77,7 @@ func TestTrigger_PartialSpawnLinkIsNotStamped(t *testing.T) {
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
 
-	got := f.instanceRepo.get(childID)
+	got := f.instanceRepo.snapshot(t, childID)
 	require.NotNil(t, got)
 	assert.True(t, got.IsRoot(), "an incomplete link must not be persisted at all")
 }
@@ -98,7 +98,7 @@ func TestTrigger_SpawnLinkAndOriginCoexist(t *testing.T) {
 	childID, _, err := f.engine.Trigger(ctx, "child", map[string]any{}, "normal")
 	require.NoError(t, err)
 
-	got := f.instanceRepo.get(childID)
+	got := f.instanceRepo.snapshot(t, childID)
 	require.NotNil(t, got)
 	assert.Equal(t, instance.OriginSchedule, got.TriggerSource)
 	require.NotNil(t, got.ScheduleID)

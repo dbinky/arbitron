@@ -377,6 +377,16 @@ func (r *mockInstanceRepo) get(id uuid.UUID) *instance.Instance {
 	return r.instances[id]
 }
 
+// snapshot returns a copy of the stored row, taken under the repository lock.
+// Unlike get, the result does not alias a row that a running engine goroutine
+// may still be updating, so a test can inspect it without racing the engine.
+func (r *mockInstanceRepo) snapshot(t *testing.T, id uuid.UUID) *instance.Instance {
+	t.Helper()
+	inst, err := r.Get(context.Background(), id)
+	require.NoError(t, err)
+	return inst
+}
+
 // all returns every instance the repo holds. Test-only.
 func (r *mockInstanceRepo) all() []*instance.Instance {
 	r.mu.Lock()

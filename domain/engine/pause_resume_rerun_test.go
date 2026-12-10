@@ -62,8 +62,8 @@ func TestEngine_PauseDuringNode_ResumeDoesNotRerunFinishedNode(t *testing.T) {
 
 	// The run loop parks after B completes; current_node_id must point at C.
 	require.Eventually(t, func() bool {
-		inst := f.instanceRepo.get(id)
-		return inst.CurrentNodeID != nil && *inst.CurrentNodeID == "C"
+		inst, err := f.instanceRepo.Get(context.Background(), id)
+		return err == nil && inst.CurrentNodeID != nil && *inst.CurrentNodeID == "C"
 	}, 5*time.Second, 10*time.Millisecond, "a paused run must record the next node, not the one that finished")
 	assert.Equal(t, 0, count("C"), "C must not run while paused")
 

@@ -295,3 +295,36 @@ func TestGroupGatherReconciler_EndedAttemptLookupFailureStaysRetryable(t *testin
 	assert.Equal(t, instance.StateWaiting, f.parentState())
 	assert.Nil(t, f.report().Attempts[0].EndedAt, "the failed read leaves the attempt retryable")
 }
+
+func TestGroupGatherReconciler_EndedAttemptCloseFailureStaysRetryable(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	f.endOpenAttempts("")
+	failure := errors.New("session store unavailable")
+	f.closer.err = failure
+
+	require.ErrorIs(t, f.rec.RecoverRun(context.Background(), f.runID), failure)
+	assert.Equal(t, []closeCall{{ref: active, reason: "ended"}}, f.closer.all(),
+		"the ended attempt is closed exactly once per recovery attempt")
+	assert.Empty(t, f.completer.all())
+	assert.Empty(t, f.waker.wakeCalls(), "a failed close must not wake the parent")
+	assert.Equal(t, instance.StateWaiting, f.parentState())
+
+	f.closer.err = nil
+	require.NoError(t, f.rec.RecoverRun(context.Background(), f.runID))
+	assert.Equal(t, instance.StateQueued, f.parentState(), "the retry wakes the parent after the close succeeds")
+}
+
+func TestGroupGatherReconciler_CompleterFailureStaysRetryable(t *testing.T) {
+	f := newReconcileFixture(t, "a", "b")
+	active := f.openSession(t)
+	f.addSessionRecord(t, active, false, "user_ended")
+	failure := errors.New("attempt completion unavailable")
+	f.completer.err = failure
+
+	require.ErrorIs(t, f.rec.RecoverRun(context.Background(), f.runID), failure)
+	assert.Equal(t, []completerCall{{instanceID: active.InstanceID, nodeID: active.NodeID, abandoned: false}}, f.completer.all())
+	assert.Nil(t, f.report().Attempts[0].EndedAt, "the failed completion leaves the attempt retryable")
+	assert.Equal(t, instance.StateWaiting, f.parentState())
+	assert.Empty(t, f.waker.wakeCalls())
+}

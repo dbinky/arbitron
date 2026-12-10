@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -118,4 +119,26 @@ func TestFindGroupSessionExec_PropagatesListFailure(t *testing.T) {
 		GroupRunID: uuid.New(), MergeIndex: 1, Attempt: 1, InstanceID: uuid.New(), NodeID: "g1",
 	})
 	require.ErrorIs(t, err, failure)
+}
+
+func TestFindGroupSessionExec_RejectsNonFiniteAndOutOfRangeNumbers(t *testing.T) {
+	instanceID, runID := uuid.New(), uuid.New()
+	with := func(key string, value any) map[string]any {
+		conv := sessionLookupConversation(runID, 1, 1)
+		conv[key] = value
+		return conv
+	}
+	executions := []instance.NodeExecution{
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyAttempt, math.NaN())),
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyAttempt, math.Inf(1))),
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyAttempt, math.MaxFloat64)),
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyMergeIndex, math.Inf(-1))),
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyAttempt, -1)),
+		sessionLookupRow(uuid.New(), instanceID, "g1", 2, with(ConversationKeyMergeIndex, -1)),
+	}
+	ref := instance.ResolutionSessionRef{GroupRunID: runID, MergeIndex: 1, Attempt: 1, InstanceID: instanceID, NodeID: "g1"}
+
+	got, err := findGroupSessionExec(context.Background(), sessionLookupRepo{executions: executions}, ref)
+	require.NoError(t, err)
+	assert.Nil(t, got, "non-finite and out-of-range identity numbers never match a real session")
 }
