@@ -782,3 +782,13 @@ swap_server() {
   [ "$status" -ne 0 ]; [[ "$output" == *"does not name rehearsal $ID of this root"* ]]
   [ "$(started)" = 0 ]; [ "$(jq -r .note "$H")" = 1 ]
 }
+
+@test "the timer check reads unit paths through systemd quoting (a root with % in its name)" {
+  odd="$BATS_TEST_TMPDIR/r%oot x"; mkdir -p "$odd"; cp "$SCRIPT" "$odd/arbdev.sh"
+  q="${odd//%/%%}"
+  for n in pull canary; do
+    printf '[Service]\nEnvironment="ARB_DEV_ROOT=%s"\nExecStart="%s/arbdev.sh" %s\n' "$ARB_DEV_ROOT" "$q" "$n" > "$ARB_DEV_SYSTEMD_DIR/arbitron-dev-$n.service"
+  done
+  run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -eq 0 ]
+}

@@ -404,7 +404,9 @@ timer_root_ok() {
     grep -qxF "$want" "$SYSTEMD_DIR/$n" || { echo "$SYSTEMD_DIR/$n runs for another root; rehearse from that root"; return 1; }
     # The tooling it runs must honour the container hold, or an older
     # generation could act on dev once this root's own marker is gone.
-    t="$(sed -n 's/^ExecStart="\([^"]*\)" .*/\1/p' "$SYSTEMD_DIR/$n")"
+    # ExecStart="<path>" <cmd>, quoted by sd_quote: undo its escapes.
+    t="$(sed -n 's/^ExecStart="\(\([^"\\]\|\\.\)*\)" .*/\1/p' "$SYSTEMD_DIR/$n")"
+    t="${t//%%/%}"; t="${t//\\\"/\"}"; t="${t//\\\\/\\}"
     [ -f "$t" ] && grep -q '^held_reason()' "$t" ||
       { echo "$SYSTEMD_DIR/$n runs tooling that does not honour a rehearsal's container hold; rerun arbdev.sh install-timer"; return 1; }
   done
