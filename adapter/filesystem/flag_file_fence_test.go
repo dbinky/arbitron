@@ -79,6 +79,10 @@ func TestFlagFileHold_FenceWriter(t *testing.T) {
 			{"Token_Id alone", `{"Token_Id":"` + tokenA.String() + `"}`, uuid.Nil},
 			{"token_id valid beside TOKEN_ID", validFlagA[:len(validFlagA)-1] + `,"TOKEN_ID":"` + tokenB.String() + `"}`, uuid.Nil},
 			{"token_id nested inside another field", `{"meta":{"token_id":"` + tokenA.String() + `"}}`, uuid.Nil},
+			{"trailing garbage after the closing brace", validFlagA + "x", uuid.Nil},
+			{"token_id nested inside an array value", `{"a":[{"token_id":"` + tokenA.String() + `"}]}`, uuid.Nil},
+			{"a nested token_id beside a valid top-level one", `{"meta":{"token_id":"` + tokenB.String() + `"},"token_id":"` + tokenA.String() + `"}`, tokenA},
+			{"token_id only as another key's value", `{"reason":"token_id"}`, uuid.Nil},
 		}
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {

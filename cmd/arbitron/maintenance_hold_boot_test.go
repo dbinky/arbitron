@@ -170,6 +170,29 @@ func TestMaintenanceHold_HeldStartWritesNothing(t *testing.T) {
 		requireHoldSeedPresent(t, workspaceDir)
 	})
 
+	// The seeding skip reads the hold live for each pass: a stack whose
+	// initDomain ran held seeds at Start once the flag is gone, without a new
+	// initDomain.
+	t.Run("a flag removed before Start lets the second seed pass run", func(t *testing.T) {
+		root := t.TempDir()
+		workspaceDir := filepath.Join(root, "workspaces")
+		require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
+		flagPath := filepath.Join(root, "maintenance-hold")
+		require.NoError(t, os.WriteFile(flagPath, []byte("{\"by\":\"boot-test\",\"reason\":\"held start\"}\n"), 0o600))
+		sourceDir := holdSeedSource(t)
+		configPath := holdBootConfig(t, root, workspaceDir, sourceDir, flagPath)
+
+		ds, err := initDomain(ctx, configPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { ds.Close(context.Background()) })
+		ds.disableAutomaticDiscovery()
+		requireHoldSeedAbsent(t, workspaceDir, ds)
+
+		require.NoError(t, os.Remove(flagPath))
+		require.NoError(t, ds.Start(ctx))
+		requireHoldSeedPresent(t, workspaceDir)
+	})
+
 	t.Run("held start leaves a flat store in place", func(t *testing.T) {
 		root := t.TempDir()
 		workspaceDir := filepath.Join(root, "workspaces")

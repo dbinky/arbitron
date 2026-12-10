@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -383,5 +384,163 @@ func TestBackfillRegistry_Held(t *testing.T) {
 		assert.NotEqual(t, uuid.Nil, idUntouched, "the second workflow has a row")
 		assert.Equal(t, second, f.repo.manifestBytes(workflow.Private(f.owner), untouched),
 			"the second manifest is not rewritten")
+	})
+}
+
+// flakyBackfillRepo makes one repository call fail while the matching error
+// field is set, so a test can probe the held backfill's failing-dependency
+// paths without changing what the counters and the stored bytes record.
+type flakyBackfillRepo struct {
+	*backfillRepo
+	failLoad error
+	failUpd  error
+}
+
+func (r *flakyBackfillRepo) Load(ctx context.Context, s workflow.Scope, name string) (*workflow.Workflow, error) {
+	if r.failLoad != nil {
+		return nil, r.failLoad
+	}
+	return r.backfillRepo.Load(ctx, s, name)
+}
+
+// recordUpdate records one attempted Update without performing it, so a
+// deliberately failed persist is still counted as the attempt it was.
+func (r *backfillRepo) recordUpdate(s workflow.Scope, name string) {
+	r.mu.Lock()
+	r.updates = append(r.updates, scopeKey(s)+"/"+name)
+	r.mu.Unlock()
+}
+
+func (r *flakyBackfillRepo) Update(ctx context.Context, s workflow.Scope, name string, w *workflow.Workflow) error {
+	if r.failUpd != nil {
+		r.backfillRepo.recordUpdate(s, name)
+		return r.failUpd
+	}
+	return r.backfillRepo.Update(ctx, s, name, w)
+}
+
+// TestBackfillRegistry_HeldFailurePaths pins the unhappy paths of the held
+// backfill: every failing dependency (loading the manifest, resolving the
+// name, registering the row, persisting the id) propagates as a wrapped error
+// instead of being swallowed, none of the read-side failures reads the fence or
+// rewrites a manifest, and the row a held start did register survives a
+// failed clear-start persist and is finished by the next clear run.
+func TestBackfillRegistry_HeldFailurePaths(t *testing.T) {
+	newHeldSvc := func(repo workflow.Repository, reg *fakeRegistry, fence *scriptedFence) *workflow.Service {
+		svc := workflow.NewWorkflowService(repo, nil)
+		svc.SetRegistry(reg)
+		svc.SetWriteFence(fence)
+		return svc
+	}
+
+	t.Run("a repository load failure propagates without reading the fence", func(t *testing.T) {
+		owner := uuid.New()
+		repo := &flakyBackfillRepo{backfillRepo: newBackfillRepo(), failLoad: errors.New("disk unavailable")}
+		repo.seed(workflow.Private(owner), "p", wf("p"))
+		reg := newFakeRegistry()
+		fence := &scriptedFence{}
+		fence.set(true, uuid.Nil)
+		svc := newHeldSvc(repo, reg, fence)
+
+		err := svc.BackfillRegistry(ctxWith(owner, false))
+
+		require.ErrorContains(t, err, "backfill: loading")
+		require.ErrorIs(t, err, repo.failLoad)
+		assert.Zero(t, repo.updateCount(), "a failing load writes no manifest")
+		assert.Zero(t, fence.readCount(), "a failing load never reads the fence")
+		assert.Zero(t, reg.count(), "a failing load registers no row")
+	})
+
+	t.Run("a registry resolve failure propagates without reading the fence", func(t *testing.T) {
+		owner := uuid.New()
+		repo := &flakyBackfillRepo{backfillRepo: newBackfillRepo()}
+		before := func() []byte {
+			w := wf("p")
+			w.ID = uuid.Nil
+			repo.seed(workflow.Private(owner), "p", w)
+			return repo.manifestBytes(workflow.Private(owner), "p")
+		}()
+		reg := newFakeRegistry()
+		reg.failResolve = errors.New("registry down")
+		fence := &scriptedFence{}
+		fence.set(true, uuid.Nil)
+		svc := newHeldSvc(repo, reg, fence)
+
+		err := svc.BackfillRegistry(ctxWith(owner, false))
+
+		require.ErrorContains(t, err, "backfill: resolving")
+		assert.Zero(t, repo.updateCount(), "a failing resolve writes no manifest")
+		assert.Zero(t, fence.readCount(), "a failing resolve never reads the fence")
+		assert.Equal(t, before, repo.manifestBytes(workflow.Private(owner), "p"),
+			"the stored manifest is byte-identical")
+	})
+
+	t.Run("a register failure while held propagates", func(t *testing.T) {
+		owner := uuid.New()
+		repo := &flakyBackfillRepo{backfillRepo: newBackfillRepo()}
+		before := func() []byte {
+			w := wf("p")
+			w.ID = uuid.Nil
+			repo.seed(workflow.Private(owner), "p", w)
+			return repo.manifestBytes(workflow.Private(owner), "p")
+		}()
+		reg := newFakeRegistry()
+		reg.failReg = errors.New("register refused")
+		fence := &scriptedFence{}
+		fence.set(true, uuid.New())
+		svc := newHeldSvc(repo, reg, fence)
+
+		err := svc.BackfillRegistry(ctxWith(owner, false))
+
+		require.ErrorContains(t, err, "backfill: registering")
+		assert.Zero(t, reg.count(), "a failed register leaves no row")
+		assert.Zero(t, repo.updateCount(), "a failed register writes no manifest")
+		assert.Zero(t, fence.readCount(), "a failed register never reads the fence")
+		assert.Equal(t, before, repo.manifestBytes(workflow.Private(owner), "p"),
+			"the stored manifest is byte-identical")
+	})
+
+	t.Run("a failed clear-start persist keeps the row and the next run finishes it", func(t *testing.T) {
+		owner := uuid.New()
+		repo := &flakyBackfillRepo{backfillRepo: newBackfillRepo()}
+		before := func() []byte {
+			w := wf("p")
+			w.ID = uuid.Nil
+			repo.seed(workflow.Private(owner), "p", w)
+			return repo.manifestBytes(workflow.Private(owner), "p")
+		}()
+		reg := newFakeRegistry()
+		fence := &scriptedFence{}
+		svc := newHeldSvc(repo, reg, fence)
+		ctx := ctxWith(owner, false)
+
+		// The held run registers the row without rewriting the manifest.
+		fence.set(true, uuid.New())
+		require.NoError(t, svc.BackfillRegistry(ctx))
+		registered, err := reg.ResolveID(ctx, "p")
+		require.NoError(t, err)
+		require.NotEqual(t, uuid.Nil, registered)
+		assert.Zero(t, repo.updateCount())
+
+		// The clear run's manifest persist fails: the error propagates and the
+		// row the held start registered survives with its id.
+		fence.set(false, uuid.Nil)
+		repo.failUpd = errors.New("write refused")
+		err = svc.BackfillRegistry(ctx)
+		require.ErrorContains(t, err, "backfill: persisting id")
+		require.ErrorIs(t, err, repo.failUpd)
+		assert.Equal(t, 1, repo.updateCountFor("p"), "exactly the failed persist was attempted")
+		id, err := reg.ResolveID(ctx, "p")
+		require.NoError(t, err)
+		assert.Equal(t, registered, id, "the row survives the failed persist")
+		assert.Equal(t, before, repo.manifestBytes(workflow.Private(owner), "p"),
+			"the stored manifest is byte-identical after the failed persist")
+
+		// The next clear run finishes the held registration.
+		repo.failUpd = nil
+		require.NoError(t, svc.BackfillRegistry(ctx))
+		assert.Equal(t, 2, repo.updateCountFor("p"))
+		assert.Equal(t, registered, manifestID(t, repo.manifestBytes(workflow.Private(owner), "p")),
+			"the stored manifest now carries the id the held run registered")
 	})
 }

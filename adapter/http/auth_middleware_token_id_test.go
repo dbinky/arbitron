@@ -179,6 +179,31 @@ func TestAuthMiddleware_Local_Bearer(t *testing.T) {
 				return nil, "Bearer " + shaped, uuid.Nil
 			},
 		},
+		{
+			name: "a whitespace-padded bearer value names the token",
+			newRepo: func(t *testing.T, users *fakeUserRepo) (identity.TokenRepository, string, uuid.UUID) {
+				tokens := newFakeTokenRepo()
+				tokenID, plaintext := seedTokenForUser(t, tokens, users.defaultID)
+				return tokens, "Bearer    " + plaintext + "  ", tokenID
+			},
+			wantLookups: 1,
+		},
+		{
+			name: "a lower-case bearer scheme is not a bearer",
+			newRepo: func(t *testing.T, users *fakeUserRepo) (identity.TokenRepository, string, uuid.UUID) {
+				tokens := newFakeTokenRepo()
+				_, plaintext := seedTokenForUser(t, tokens, users.defaultID)
+				return tokens, "bearer " + plaintext, uuid.Nil
+			},
+		},
+		{
+			name: "a tab after Bearer is not the scheme separator",
+			newRepo: func(t *testing.T, users *fakeUserRepo) (identity.TokenRepository, string, uuid.UUID) {
+				tokens := newFakeTokenRepo()
+				_, plaintext := seedTokenForUser(t, tokens, users.defaultID)
+				return tokens, "Bearer\t" + plaintext, uuid.Nil
+			},
+		},
 	}
 
 	for _, tc := range rows {
