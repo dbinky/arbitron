@@ -754,7 +754,7 @@ dev_flag() { echo "$ARB_DEV_ROOT/home/.arbitron/server-hold"; }
 # (server.go GetHold): held, configured and quiet booleans, walkers and
 # turns lists, quiet_seconds a number, last_instance_update a string or null.
 hold_report() {
-  local r
+  local r c
   r="$(dev_req GET /api/v1/system/hold)" || exit 1
   [ "${r%% *}" = 200 ] || { echo "no hold report (${r%% *})"; return 1; }
   jq -ce '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.quiet | type) == "boolean" and
@@ -763,6 +763,9 @@ hold_report() {
           (.last_instance_update == null or (.last_instance_update | type == "string" and
             test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")))' <<< "${r#* }" >/dev/null 2>&1 ||
     { echo "a malformed hold report"; return 1; }
+  # A well-spelled clock must also be a real date and time (no February 31).
+  c="$(jq -r '.last_instance_update // empty' <<< "${r#* }")"
+  [ -z "$c" ] || date -u -d "$c" >/dev/null 2>&1 || { echo "a malformed hold report (its clock is not a real time)"; return 1; }
   printf '%s' "${r#* }"
 }
 
@@ -841,6 +844,8 @@ dev_backup() {
   [ -e "$host" ] || die "the database $host is missing after the stop; nothing backed up"
   [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
   [ ! -e "$PROMOTE_DIR/backup.db" ] || die "a backup already exists in $PROMOTE_DIR"
+  # An absolute source: the backup runs from another directory.
+  case "$host" in /*) ;; *) host="$PWD/$host" ;; esac
   src="$(sqlite_ro "$host")"
   # Run from the rehearsal's directory, so no host path enters SQLite's
   # dot-command parser.

@@ -2194,6 +2194,7 @@ takeover_after() {
   lib; held_ready
   for r in '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30}' \
            '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":"yesterday"}' \
+           '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":"2026-02-31T10:00:00Z"}' \
            '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":0,"last_instance_update":null}'; do
     rm -f "$PROMOTE_DIR/state.json" "$FLAG"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
     route "$API" "GET /api/v1/system/hold" "{\"code\":200,\"body\":$r}"
@@ -2262,4 +2263,15 @@ takeover_after() {
   held_on 9 "$d/x.lock"
   held_on 9 "$d//x.lock"
   exec 9>&-
+}
+
+@test "a database bound by a relative path still backs up from the rehearsal directory" {
+  lib; held_ready
+  # The precheck ran with a relative dev root: its bound path is relative.
+  cd "$BATS_TEST_TMPDIR"
+  rel="${ARB_DEV_ROOT#"$BATS_TEST_TMPDIR"/}/home/.arbitron/data/arbitron.db"
+  journal_set precheck "$(jq -cn --arg h "$rel" '{db: {host: $h}}')"
+  rm -f "$BATS_TEST_TMPDIR/running"
+  run dev_backup
+  [ "$status" -eq 0 ]; [ -f "$PROMOTE_DIR/backup.db" ]
 }
