@@ -976,6 +976,15 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	workflowSvc.SetGroupCheckers(profileChecker, fileReader)
 
 	workflowSvc.SetReferenceBackfiller(adaptsqlite.NewReferenceBackfiller(db))
+	// The write fence: while the flag file exists, only the token it names
+	// may write workflows or libraries, on the one service REST and MCP share.
+	// It is the SAME FlagFileHold instance the queue manager and hold consumers
+	// read, so the fence and the queue can never disagree about when the hold
+	// is on, and it is set BEFORE seedWorkflows runs below so a held start's
+	// registry backfill registers without rewriting any manifest.
+	if flagHold != nil {
+		workflowSvc.SetWriteFence(flagHold)
+	}
 	// seedWorkflows seeds the bundled samples and reconciles the workflow
 	// registry; every step is idempotent. It runs here, so a built stack serves
 	// the workflows already on disk, and again in Start AFTER the config profiles
