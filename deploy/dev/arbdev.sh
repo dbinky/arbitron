@@ -571,7 +571,7 @@ do_recover() {
   cs="$(mktemp)"; ms="$(mktemp)"
   # die exits the script, so the snapshots go on exit, refused or not.
   # shellcheck disable=SC2064
-  trap "rm -f '$cs' '$ms'" EXIT
+  trap "rm -f -- $(printf '%q %q' "$cs" "$ms")" EXIT
   csig="$(snapshot "$CONTAINER_HOLD" "$cs")" && marker_of "$cs" "$id" && [ "$(jq -r .root "$cs")" = "$ROOT" ] ||
     die "$CONTAINER_HOLD does not name rehearsal $id of this root; nothing done"
   if [ -e "$m" ] || [ -L "$m" ]; then

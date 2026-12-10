@@ -830,7 +830,7 @@ this_root_units() {
 
 @test "a refused recovery leaves no snapshot files behind" {
   held "$ID"
-  export TMPDIR="$BATS_TEST_TMPDIR/tmp"; mkdir -p "$TMPDIR"
+  export TMPDIR="$BATS_TEST_TMPDIR/owner's tmp"; mkdir -p "$TMPDIR"
   run "$SCRIPT" rehearse --recover 99999999-0000-4000-8000-000000000000
   [ "$status" -ne 0 ]
   [ -z "$(ls -A "$TMPDIR")" ]
