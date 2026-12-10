@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1546,18 +1547,23 @@ func TestEngine_Trigger_StampsRunNowOrigin(t *testing.T) {
 // Tests: Instance lifecycle
 // ---------------------------------------------------------------------------
 
+// A pause that lands while a NON-final node is in flight parks the run before
+// the next node. A pause during the FINAL node lets the run complete instead
+// (owner decision G-44, pinned by TestEngine_PauseDuringFinalNodeCompletesWithoutRerun),
+// so this test pauses during the middle node: B is in flight, C must not start.
 func TestEngine_PauseRunning(t *testing.T) {
 	f := newTestFixtures()
 
-	// Use a workflow with a node that blocks until cancelled
 	wf := &workflow.Workflow{
 		Name: "pause-wf",
 		Nodes: []workflow.Node{
 			{ID: "A", Type: workflow.NodeTypeScript, Entrypoint: true},
 			{ID: "B", Type: workflow.NodeTypeScript},
+			{ID: "C", Type: workflow.NodeTypeScript},
 		},
 		Edges: []workflow.Edge{
 			{Source: "A", Target: "B"},
+			{Source: "B", Target: "C"},
 		},
 	}
 	f.workflowRepo.add(wf)
@@ -1574,6 +1580,11 @@ func TestEngine_PauseRunning(t *testing.T) {
 			return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
 		}
 	})
+	var cCalls atomic.Int32
+	f.executor.onNode("C", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		cCalls.Add(1)
+		return &engine.NodeResult{Output: map[string]any{}}, nil
+	})
 
 	id, _, err := f.engine.Trigger(context.Background(), "pause-wf", nil, "normal")
 	require.NoError(t, err)
@@ -1586,9 +1597,13 @@ func TestEngine_PauseRunning(t *testing.T) {
 
 	// Release B so the run loop can check the pause
 	close(bDone)
+	// Drain the walker so the final state is settled, not a transient read.
+	f.engine.Shutdown()
 
-	inst := waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StatePaused)
+	inst, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
 	assert.Equal(t, instance.StatePaused, inst.State)
+	assert.Zero(t, cCalls.Load(), "the node after the pause must not start")
 }
 
 func TestEngine_ResumeFromPaused(t *testing.T) {

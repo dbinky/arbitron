@@ -4,8 +4,6 @@
 
 ## Open
 
-- [ ] **G-44 (Area 4 lifecycle, med, pre-existing; found by the full suite 2026-12-09): a pause accepted during the final node is overwritten by completion.** `domain/engine/engine.go:Engine.run` checks for a pause in `handleNodeSuccess`, then calls `instances.SetCompleted` unconditionally (`adapter/sqlite/instance_repo.go:SetCompleted`, no state predicate). A pause that commits between the two returns success to the operator, yet the run ends `completed`. `domain/engine:TestEngine_PauseRunning` flakes on exactly this, about 2 in 900 runs (`go test ./domain/engine -run '^TestEngine_PauseRunning$' -count=300 -cpu 1,2,8`), on the pushed head 984ea0ff as well as with the gap merges. Owner decision needed: should a pause that loses to the last node's completion be refused (conditional `SetCompleted WHERE state='running'`, with Pause reporting the run already finished), or should the run stay paused and resume into completion?
-
 - [ ] **G-26 (Area 8, med): queue-cap range, fixed except one owner question.** Owner decision 2026-12-09: caps accept exactly 1..2147483647 on REST, MCP string and MCP number. Implemented: one checked range `domain/settings/system_admin.go:QueueCapProblem` (used by `adapter/http/server.go:UpdateQueueConfig`, `adapter/mcp/tools_system.go:queueCapArg` and the service), upper bound MaxInt32 on every path. Pinned by `cmd/arbitron/queue_cap_bounds_test.go:TestQueueCapBoundsParity` (REST/MCP string/MCP number/arb at 2147483647, 2147483648, past int64, 1.5, -1, -2147483649 and 0; codes plus unchanged caps on refusal), `domain/settings:TestQueueCapProblem_SharedRange`, `TestSystemAdmin_CapsAboveMaxInt32AreInvalidAndChangeNothing`, `adapter/http:TestSystemAdminRoutes_ValidationTextsUnchanged`, `adapter/mcp:TestSystemUpdateQueueConfig`.
   **Open owner question:** 0 still means unlimited (`domain/queue/manager.go`, `settings.capRaised`, dashboard Settings default) and is still accepted. Refusing 0 as decided would remove "unlimited" from the API; confirm before changing the lower bound (one comparison in `QueueCapProblem` plus the 0 fixture row).
 
@@ -643,6 +641,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-44 (Area 4 lifecycle, med)** — closed (owner decision 2026-12-09: a run whose final node finishes completes, even if a pause landed during that node; main's #88 behaviour stands, pinned by `domain/engine/pause_final_node_test.go:TestEngine_PauseDuringFinalNodeCompletesWithoutRerun`). The flake was the test, not the engine: `engine_test.go:TestEngine_PauseRunning` paused during the FINAL node and polled for the transient `paused` state; it now pauses during a middle node, drains the walker, and asserts paused with the next node never started (0 failures in 1800 runs, `-count=300 -cpu 1,2,8`, together with the #88 test).
 
 - [x] **G-38 (paired:2)** — closed: `domain/workflow/service.go:Service.ListFiles` now settles each candidate scope with `Service.settledExists` (via `resolve.go:listFilesVisibleSettled`); red→green real-root regression `cmd/arbitron/paired_admin_scope_leak_test.go:TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles`, plus `adapter/mcp:TestWorkflowListFiles/a_directory_that_is_not_a_workflow_is_not_listed`.
 
