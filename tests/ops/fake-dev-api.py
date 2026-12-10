@@ -7,7 +7,8 @@ Every request is appended to <dir>/requests as "METHOD path". Answers come
 from <dir>/routes.json, read on every request: {"METHOD path": answer}, where
 path includes the query string. An answer is {"code": n, "body": json} or a
 list of them, served in order and the last one repeated. Unknown routes get
-404. Prints "ready" once listening.
+404. An answer with "raw" (a string) sends those bytes instead of JSON.
+Prints "ready" once listening.
 """
 import http.server
 import json
@@ -43,7 +44,7 @@ class H(http.server.BaseHTTPRequestHandler):
             a = a[min(i, len(a) - 1)]
         if a is None:
             a = {"code": 404, "body": {"code": "NOT_FOUND"}}
-        out = json.dumps(a.get("body", {})).encode()
+        out = a["raw"].encode() if "raw" in a else json.dumps(a.get("body", {})).encode()
         self.send_response(a.get("code", 200))
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))

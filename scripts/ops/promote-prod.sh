@@ -473,12 +473,18 @@ flag_remove_own() {
 }
 
 # --- dev (dry-run only) -------------------------------------------------------------
-# Dev's address is never taken from a setting: it is derived from the
+# Dev's address is never taken from a setting. It is derived from the
 # listening socket of the dev container's own `arbitron serve` (read through
-# /proc), whose binary must be the build's, before any request is sent.
+# /proc), whose binary must hash to the approved digest. dev_bind records
+# that server (DEV_PID, DEV_PORT, DEV_DIGEST), and every request goes through
+# dev_req, which checks before and after it that the container's server is
+# still that process, still runs the approved bytes and alone holds the port.
 
 DOCKER="${PROMOTE_DOCKER:-docker}"
 PROC="${ARB_PROC:-/proc}"
+DEV_HOME=/home/arbitron
+DEV_CONFIG="$DEV_HOME/.arbitron/config.yaml"
+DEV_PID="" DEV_PORT="" DEV_DIGEST=""
 
 # dev_server_pid: the one `arbitron serve` among the children of the dev
 # container's init.
@@ -498,14 +504,15 @@ dev_server_pid() {
   echo "$found"
 }
 
-# dev_server_is <pid> <sha>: <pid> shares this host's network namespace and
-# runs build <sha>'s binary.
+# dev_server_is <pid> <digest>: <pid> shares this host's network namespace
+# and its executable hashes to <digest> (the approved bytes, not whatever is
+# staged now).
 dev_server_is() {
   local ns
   ns="$(readlink "$PROC/$1/ns/net" 2>/dev/null)" && [ "$ns" = "$(readlink "$PROC/self/ns/net" 2>/dev/null)" ] ||
     die "the dev server is not in this host's network namespace"
-  [ "$(sha256sum < "$PROC/$1/exe" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum < "$ARB_DEV_ROOT/builds/$2/arbitron" | cut -d' ' -f1)" ] ||
-    die "the dev server's binary is not build $2's"
+  [ "$(sha256sum < "$PROC/$1/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] ||
+    die "the dev server's binary is not the approved build ($2)"
 }
 
 # dev_listen_port <pid>: the TCP port <pid> listens on that takes IPv4
@@ -534,25 +541,54 @@ dev_listen_port() {
   printf '%d\n' "0x$ports"
 }
 
-# dev_endpoint <sha>: dev's API address (http://127.0.0.1:<port>), derived
-# from the dev container's server process and checked before any request;
-# the health it reports must be build <sha>'s version, and the server and its
-# port must be unchanged after the request. Call it again after every start.
-dev_endpoint() {
-  local sha="$1" pid port url v
-  pid="$(dev_server_pid)" || exit 1
-  dev_server_is "$pid" "$sha"
-  port="$(dev_listen_port "$pid")" || exit 1
-  url="http://127.0.0.1:$port"
-  v="$(curl -q --noproxy '*' -fsS -m 5 "$url/api/v1/health" 2>/dev/null | jq -r '.version // empty' 2>/dev/null)" ||
-    die "dev's server at $url did not answer its health"
-  [ "$v" = "main-${sha:0:12}" ] || die "dev's server reports version '$v', not build $sha's (main-${sha:0:12})"
-  [ "$( (dev_server_pid) 2>/dev/null)" = "$pid" ] && [ "$( (dev_listen_port "$pid") 2>/dev/null)" = "$port" ] ||
-    die "the dev server changed while it was checked"
-  echo "$url"
+# dev_verify: the container's server is still DEV_PID, runs DEV_DIGEST and
+# alone holds DEV_PORT.
+dev_verify() {
+  [ -n "$DEV_PID" ] || die "no dev server bound"
+  [ "$( (dev_server_pid) 2>/dev/null)" = "$DEV_PID" ] || die "the dev server changed; not sending to it"
+  dev_server_is "$DEV_PID" "$DEV_DIGEST"
+  [ "$( (dev_listen_port "$DEV_PID") 2>/dev/null)" = "$DEV_PORT" ] || die "dev's port $DEV_PORT is no longer held only by its server"
 }
 
-DEV_HOME=/home/arbitron
+# dev_api <method> <url> [body]: one request; prints "<http-code> <body>"
+# (000 when there is no answer). Never through a proxy or a curl config.
+dev_api() {
+  local out code
+  out="$(mktemp)"
+  code="$(curl -q --noproxy '*' -sS -m 10 -o "$out" -w '%{http_code}' -X "$1" \
+    ${3+-H 'Content-Type: application/json' --data-binary "$3"} "$2" 2>/dev/null)" || code="${code:-000}"
+  printf '%s %s' "$code" "$(cat "$out")"; rm -f "$out"
+}
+
+# dev_req <method> <path> [body]: dev_api to the bound server, verified
+# before and after.
+dev_req() {
+  local r
+  dev_verify
+  r="$(dev_api "$1" "http://127.0.0.1:$DEV_PORT$2" "${@:3}")"
+  dev_verify
+  printf '%s' "$r"
+}
+
+# dev_bind <sha> <digest>: find the dev container's server, require it to
+# run <digest> and listen alone on one loopback port, record it, and require
+# its health to report build <sha>'s version. Run it directly (not in a
+# command substitution) so the binding stays; again after every start.
+dev_bind() {
+  local r v pid port
+  pid="$(dev_server_pid)" || exit 1
+  dev_server_is "$pid" "$2"
+  port="$(dev_listen_port "$pid")" || exit 1
+  DEV_PID="$pid" DEV_PORT="$port" DEV_DIGEST="$2"
+  r="$(dev_req GET /api/v1/health)" || exit 1
+  v="$(jq -r '.version // empty' <<< "${r#* }" 2>/dev/null)"
+  [ "${r%% *}" = 200 ] || die "dev's server did not answer its health (${r%% *})"
+  [ "$v" = "main-${1:0:12}" ] || die "dev's server reports version '$v', not build $1's (main-${1:0:12})"
+}
+
+# dev_endpoint <sha> <digest>: dev_bind, printing the endpoint.
+dev_endpoint() { dev_bind "$1" "$2"; echo "http://127.0.0.1:$DEV_PORT"; }
+
 
 # dev_container_ok: the dev container runs the image arbdev.sh picks (the
 # local layer when <root>/local-image/Dockerfile exists), with its builds and
@@ -589,16 +625,24 @@ yaml_db_path() {
   fi
 }
 
-# dev_database <pid>: the database the dev server <pid> uses: its config is
-# the default one (a plain `arbitron serve`, HOME the home mount, no
-# ARBITRON_CONFIG or ARBITRON_DATABASE* in its environment), the path in it
-# lies in the home mount, the server holds that path open, and it names the
-# same file (device and inode) in the server's view and on the host.
-# Prints "<path> <host-path> <dev:inode>".
+# dev_database <pid>: the database the dev server <pid> uses. Its config is
+# dev's own: `arbitron serve` with no arguments or exactly `--config
+# $DEV_CONFIG` (as the image's entrypoint runs it), HOME the home mount, and
+# no ARBITRON_CONFIG or ARBITRON_DATABASE* in its environment. The path in
+# that config lies in the home mount; the file the server holds open on one
+# of its descriptors is that host file (device and inode, read through the
+# descriptor itself), and the path names it in the server's own view too.
+# Prints {path, host, id} as JSON.
 dev_database() {
-  local pid="$1" a env path host here there f held=""
-  a="$(tr '\0' ' ' < "$PROC/$pid/cmdline" 2>/dev/null)" || die "cannot read the dev server's command line"
-  [ "${a#* }" = "serve " ] || die "the dev server is not a plain 'arbitron serve' ($a)"
+  local pid="$1" args=() a env path host here there f held=""
+  while IFS= read -r -d '' a; do args+=("$a"); done < "$PROC/$pid/cmdline" || true
+  [ "${#args[@]}" -ge 2 ] || die "cannot read the dev server's command line"
+  case "${#args[@]}:${args[*]:2}" in
+    2:) ;;
+    4:"--config $DEV_CONFIG") [ "${args[3]}" = "$DEV_CONFIG" ] || die "the dev server's --config is not $DEV_CONFIG" ;;
+    3:"--config=$DEV_CONFIG") ;;
+    *) die "the dev server is not a plain 'arbitron serve' with dev's config (${args[*]})" ;;
+  esac
   env="$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null)" || die "cannot read the dev server's environment"
   ! grep -qiE '^ARBITRON_(CONFIG|DATABASE)' <<< "$env" && grep -qx "HOME=$DEV_HOME" <<< "$env" &&
     [ "$(grep -c '^HOME=' <<< "$env")" = 1 ] || die "the dev server's environment chooses its own config, database or home"
@@ -606,24 +650,25 @@ dev_database() {
   case "$path" in "$DEV_HOME"/*) ;; *) die "dev's database.path '$path' is not in the home mount ($DEV_HOME)" ;; esac
   case "$path/" in */../*|*/./*|*//*) die "dev's database.path '$path' is not a plain path" ;; esac
   host="$ARB_DEV_ROOT/home${path#"$DEV_HOME"}"
-  for f in "$PROC/$pid"/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = "$path" ] && held=1; done
-  [ -n "$held" ] || die "the dev server does not hold $path open"
-  here="$(stat -L -c %d:%i -- "$host" 2>/dev/null)" && there="$(stat -L -c %d:%i -- "$PROC/$pid/root$path" 2>/dev/null)" &&
-    [ "$here" = "$there" ] || die "the dev server's $path is another file than $host"
-  echo "$path $host $here"
+  here="$(stat -L -c %d:%i -- "$host" 2>/dev/null)" || die "cannot find dev's database at $host"
+  for f in "$PROC/$pid"/fd/*; do [ "$(stat -L -c %d:%i -- "$f" 2>/dev/null)" = "$here" ] && held=1; done
+  [ -n "$held" ] || die "the dev server does not hold $host open (replaced, or moved aside)"
+  there="$(stat -L -c %d:%i -- "$PROC/$pid/root$path" 2>/dev/null)" && [ "$here" = "$there" ] ||
+    die "the dev server's $path is another file than $host"
+  jq -cn --arg p "$path" --arg h "$host" --arg i "$here" '{path: $p, host: $h, id: $i}'
 }
 
-# dev_nonterminal <url>: the ids of dev's instances in a non-terminal state,
-# read to the last page (dismissed ones included). Dies unless every page is
-# a list of instances.
+# dev_nonterminal: the ids of dev's instances in a non-terminal state, read
+# to the last page (dismissed ones included). Dies unless every page is a
+# list of instances.
 dev_nonterminal() {
-  local off=0 page n
+  local off=0 r n
   while :; do
-    page="$(curl -q --noproxy '*' -fsS -m 10 "$1/api/v1/instances?includeDismissed=true&limit=100&offset=$off" 2>/dev/null)" ||
-      die "cannot list dev's instances"
-    n="$(jq -e 'if type == "array" and all(.[]; (.id | type == "string") and (.state | type == "string")) then length else error("bad") end' <<< "$page" 2>/dev/null)" ||
+    r="$(dev_req GET "/api/v1/instances?includeDismissed=true&limit=100&offset=$off")" || exit 1
+    [ "${r%% *}" = 200 ] || die "cannot list dev's instances (${r%% *})"
+    n="$(jq -e 'if type == "array" and all(.[]; (.id | type == "string") and (.state | type == "string")) then length else error("bad") end' <<< "${r#* }" 2>/dev/null)" ||
       die "dev's instance list is not a list of instances"
-    jq -r '.[] | select(.state | IN("completed", "failed", "cancelled") | not) | "\(.id) (\(.state))"' <<< "$page"
+    jq -r '.[] | select(.state | IN("completed", "failed", "cancelled") | not) | "\(.id) (\(.state))"' <<< "${r#* }"
     [ "$n" -ge 100 ] || return 0
     off=$((off + 100))
   done
@@ -637,33 +682,43 @@ flag_absent() {
   [[ "$out" == *"No such file or directory"* ]] || die "cannot look up the server flag $1"
 }
 
-# dev_install_probe <url>: ARB-promote-probe, a one-script-node workflow the
-# rehearsal triggers while held, exists on dev: created (manifest and its
-# script) when absent, never triggered here. One of another shape refuses.
+PROBE_WF=ARB-promote-probe
+# The probe's script: the script executor parses stdout as JSON.
+PROBE_SCRIPT='#!/bin/sh
+echo "{}"'
+
+# dev_install_probe: ARB-promote-probe, a one-script-node workflow the
+# rehearsal triggers while held, exists on dev with exactly its script:
+# created when absent, its script (re)written when missing or different,
+# never triggered here. A workflow of another shape refuses.
 dev_install_probe() {
-  local r code body m
-  r="$(dev_api GET "$1/api/v1/workflows/ARB-promote-probe")"; code="${r%% *}"; body="${r#* }"
+  local r code m
+  r="$(dev_req GET "/api/v1/workflows/$PROBE_WF")" || exit 1; code="${r%% *}"
   case "$code" in
     200)
-      jq -e '(.nodes | length) == 1 and .nodes[0].id == "probe" and .nodes[0].type == "script"' <<< "$body" >/dev/null 2>&1 ||
-        die "dev's ARB-promote-probe is not the one-script-node probe; fix or delete it by hand" ;;
+      jq -e '(.nodes | length) == 1 and .nodes[0].id == "probe" and .nodes[0].type == "script" and .nodes[0].config.scriptFile == "probe.sh"' <<< "${r#* }" >/dev/null 2>&1 ||
+        die "dev's $PROBE_WF is not the one-script-node probe; fix or delete it by hand" ;;
     404)
       m='{"name":"ARB-promote-probe","description":"promote-prod.sh dry run: triggered while held, it must stay queued and complete once released. No LLM calls.","author":"promote-prod","inputs":[],"nodes":[{"id":"probe","type":"script","entrypoint":true,"label":"Probe","config":{"scriptFile":"probe.sh","timeoutSeconds":60}}],"edges":[]}'
-      r="$(dev_api POST "$1/api/v1/workflows" "$m")"
-      [ "${r%% *}" = 201 ] || die "cannot create ARB-promote-probe on dev (${r%% *})"
-      r="$(dev_api PUT "$1/api/v1/workflows/ARB-promote-probe/files/probe.sh" "$(printf '#!/bin/sh\necho probe\n')")"
-      [ "${r%% *}" = 200 ] || die "cannot write ARB-promote-probe's script on dev (${r%% *})" ;;
-    *) die "cannot look up ARB-promote-probe on dev ($code)" ;;
+      r="$(dev_req POST /api/v1/workflows "$m")" || exit 1
+      [ "${r%% *}" = 201 ] || die "cannot create $PROBE_WF on dev (${r%% *})" ;;
+    *) die "cannot look up $PROBE_WF on dev ($code)" ;;
   esac
+  r="$(dev_req GET "/api/v1/workflows/$PROBE_WF/files/probe.sh")" || exit 1
+  if [ "${r%% *}" != 200 ] || [ "${r#* }" != "$PROBE_SCRIPT" ]; then
+    r="$(dev_req PUT "/api/v1/workflows/$PROBE_WF/files/probe.sh" "$PROBE_SCRIPT")" || exit 1
+    [ "${r%% *}" = 200 ] || die "cannot write $PROBE_WF's script on dev (${r%% *})"
+  fi
 }
 
 # dev_preconditions <rehearsal-id> <approved-digest>: before anything is held
 # or stopped. This root's marker names the rehearsal; the build binds (its
 # artifact and its canaries); the container, its server and endpoint are
-# dev's own; the database is bound by device and inode; no server flag; no
-# non-terminal instance. Records it all in the journal; prints the sha.
+# dev's own; no server flag; the database is bound by device and inode; no
+# non-terminal instance; the probe workflow is in place. Records it all in
+# the journal; prints the sha. Leaves dev bound (DEV_*).
 dev_preconditions() {
-  local id="$1" m="$ARB_DEV_ROOT/maintenance" sha dg pid url db nt
+  local id="$1" m="$ARB_DEV_ROOT/maintenance" sha dg db nt
   jq -e --arg id "$id" --arg r "$ARB_DEV_ROOT" '.rehearsal == $id and .root == $r' "$m" >/dev/null 2>&1 ||
     die "$m does not name rehearsal $id of this root (a foreign marker); nothing done"
   sha="$(jq -r .sha "$m")"
@@ -671,17 +726,14 @@ dev_preconditions() {
   dg="$(bind_artifact "$ARB_DEV_ROOT/builds" "$sha" "$2")" || exit 1
   bind_canaries "$ARB_DEV_ROOT/builds" "$sha"
   dev_container_ok
-  pid="$(dev_server_pid)" || exit 1
-  url="$(dev_endpoint "$sha")" || exit 1
-  flag_absent "$ARB_DEV_ROOT/home/.arbitron/server-hold"
-  db="$(dev_database "$pid")" || exit 1
-  nt="$(dev_nonterminal "$url")" || exit 1
+  dev_bind "$sha" "$dg"
+  flag_absent "$(dev_flag)"
+  db="$(dev_database "$DEV_PID")" || exit 1
+  nt="$(dev_nonterminal)" || exit 1
   [ -z "$nt" ] || die "dev has non-terminal instances the rehearsal did not create: $(tr '\n' ' ' <<< "$nt")"
-  dev_install_probe "$url"
-  read -r -a db <<< "$db"
-  journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --arg url "$url" \
-    --arg p "${db[0]}" --arg h "${db[1]}" --arg i "${db[2]}" \
-    '{rehearsal: $id, sha: $sha, digest: $dg, url: $url, db: {path: $p, host: $h, id: $i}}')"
+  dev_install_probe
+  journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --argjson port "$DEV_PORT" --argjson db "$db" \
+    '{rehearsal: $id, sha: $sha, digest: $dg, port: $port, db: $db}')"
   echo "$sha"
 }
 
@@ -693,22 +745,39 @@ SWEEP_RETRY=5
 
 dev_flag() { echo "$ARB_DEV_ROOT/home/.arbitron/server-hold"; }
 
-# dev_sweep <url> <pid>: one observe-only sweep (it sends no pause or
-# resume). Returns 0 when clean: no non-terminal instance, a well-formed hold
-# report that is held with no walkers or turns and quiet, and no children of
-# the server <pid>. Returns 2, printing them, when an instance is
-# non-terminal; 1, printing why, when anything else is not yet clean.
-dev_sweep() {
-  local nt rep kids
-  nt="$( (dev_nonterminal "$1") 2>&1)" || { echo "$nt"; return 1; }
-  [ -z "$nt" ] || { echo "$nt"; return 2; }
-  rep="$(curl -q --noproxy '*' -fsS -m 10 "$1/api/v1/system/hold" 2>/dev/null)" || { echo "no hold report"; return 1; }
-  jq -e '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.walkers | type) == "array" and
-         (.turns | type) == "array" and (.quiet | type) == "boolean"' <<< "$rep" >/dev/null 2>&1 ||
+# hold_report: dev's hold report, refused unless it is the full shape
+# (server.go GetHold): held, configured and quiet booleans, walkers and
+# turns lists, quiet_seconds a number, last_instance_update a string or null.
+hold_report() {
+  local r
+  r="$(dev_req GET /api/v1/system/hold)" || exit 1
+  [ "${r%% *}" = 200 ] || { echo "no hold report (${r%% *})"; return 1; }
+  jq -ce '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.quiet | type) == "boolean" and
+          (.walkers | type) == "array" and (.turns | type) == "array" and (.quiet_seconds | type) == "number" and
+          ((.last_instance_update | type) | . == "string" or . == "null")' <<< "${r#* }" >/dev/null 2>&1 ||
     { echo "a malformed hold report"; return 1; }
-  jq -e '.held == true and .walkers == [] and .turns == [] and .quiet == true' <<< "$rep" >/dev/null ||
-    { echo "the hold report is not held, empty and quiet"; return 1; }
-  kids="$(cat "$PROC/$2"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
+  printf '%s' "${r#* }"
+}
+
+# dev_sweep: one observe-only sweep (it sends no pause or resume). The hold
+# report is read before and after the instance list, and both must be held,
+# configured, empty and quiet with the same last instance update, so an
+# instance created while the list was read is never missed. Returns 0 when
+# clean (also with no children of the server); 2, printing them, when an
+# instance is non-terminal; 1, printing why, otherwise.
+dev_sweep() {
+  local a b nt kids
+  a="$(hold_report)" || { echo "$a"; return 1; }
+  nt="$( (dev_nonterminal) 2>&1)" || { echo "$nt"; return 1; }
+  [ -z "$nt" ] || { echo "$nt"; return 2; }
+  b="$(hold_report)" || { echo "$b"; return 1; }
+  for r in "$a" "$b"; do
+    jq -e '.held == true and .configured == true and .walkers == [] and .turns == [] and .quiet == true' <<< "$r" >/dev/null ||
+      { echo "the hold report is not held, configured, empty and quiet"; return 1; }
+  done
+  [ "$(jq -c .last_instance_update <<< "$a")" = "$(jq -c .last_instance_update <<< "$b")" ] ||
+    { echo "an instance changed while the list was read"; return 1; }
+  kids="$(cat "$PROC/$DEV_PID"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
   [ -z "${kids//[[:space:]]/}" ] || { echo "the server has child processes ($kids)"; return 1; }
 }
 
@@ -719,17 +788,17 @@ dev_abort() {
   die "$2; the hold was released and nothing was stopped"
 }
 
-# dev_drain <url> <pid> <id>: observe until two clean sweeps start at least
-# SWEEP_GAP seconds apart by `date +%s`. A non-terminal instance aborts at
-# once; anything else unclean is retried until SWEEP_TIMEOUT, then aborts;
-# a server that changes aborts. Records the two sweep times.
+# dev_drain <id>: observe until two clean sweeps start at least SWEEP_GAP
+# seconds apart by `date +%s`. A non-terminal instance aborts at once;
+# anything else unclean is retried until SWEEP_TIMEOUT, then aborts; a
+# server that changes aborts. Records the two sweep times.
 dev_drain() {
   local start now t1="" why rc
   start="$(date +%s)"
   while :; do
     now="$(date +%s)"
-    [ "$( (dev_server_pid) 2>/dev/null)" = "$2" ] || dev_abort "$3" "the dev server changed during the drain"
-    rc=0; why="$(dev_sweep "$1" "$2")" || rc=$?
+    ( dev_verify ) 2>/dev/null || dev_abort "$1" "the dev server changed during the drain"
+    rc=0; why="$(dev_sweep)" || rc=$?
     case "$rc" in
       0)
         if [ -n "$t1" ] && [ $((now - t1)) -ge "$SWEEP_GAP" ]; then
@@ -738,46 +807,56 @@ dev_drain() {
         fi
         [ -n "$t1" ] || t1="$now"
         sleep $((SWEEP_GAP - (now - t1) > 0 ? SWEEP_GAP - (now - t1) : 1)) ;;
-      2) dev_abort "$3" "an instance started between the precheck and the hold: $(tr '\n' ' ' <<< "$why")" ;;
+      2) dev_abort "$1" "an instance started between the precheck and the hold: $(tr '\n' ' ' <<< "$why")" ;;
       *)
         t1=""
-        [ $((now - start)) -lt "$SWEEP_TIMEOUT" ] || dev_abort "$3" "dev did not settle in $((SWEEP_TIMEOUT / 60)) minutes: $why"
+        [ $((now - start)) -lt "$SWEEP_TIMEOUT" ] || dev_abort "$1" "dev did not settle in $((SWEEP_TIMEOUT / 60)) minutes: $why"
         sleep "$SWEEP_RETRY" ;;
     esac
   done
 }
 
+# sqlite_ro <path>: a read-only SQLite URI for <path>, with the characters
+# SQLite's URI parser would read (% ? #) and spaces percent-encoded.
+sqlite_ro() {
+  local p="$1"
+  p="${p//%/%25}"; p="${p//\?/%3F}"; p="${p//#/%23}"; p="${p// /%20}"
+  printf 'file:%s?mode=ro' "$p"
+}
+
 # dev_backup: back up the stopped dev database bound by the preconditions
-# (same device and inode, checked again before and after), read-only, then
-# check the copy's integrity and that it has the source's migration set and
+# (same device and inode, checked before and after), read-only, then check
+# the copy's integrity and that it has the source's migration set and
 # instance count. Records them.
 dev_backup() {
-  local host id copy m_src m_copy n_src n_copy
+  local host id copy src m_src m_copy n_src n_copy
   host="$(journal_get .db.host)"; id="$(journal_get .db.id)"
   [ -e "$host" ] || die "the database $host is missing after the stop; nothing backed up"
   [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
   copy="$PROMOTE_DIR/backup.db"
+  case "$copy" in *"'"*|*$'\n'*) die "the backup path $copy has a quote or a newline" ;; esac
   [ ! -e "$copy" ] || die "a backup already exists at $copy"
-  sqlite3 "file:$host?mode=ro" ".backup $copy" || die "the backup of $host failed"
+  src="$(sqlite_ro "$host")"
+  sqlite3 "$src" ".backup '$copy'" || die "the backup of $host failed"
   [ "$(sqlite3 "$copy" 'PRAGMA integrity_check')" = ok ] || die "the backup copy fails its integrity check"
   [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host was replaced during the backup"
-  m_src="$(sqlite3 "file:$host?mode=ro" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+  m_src="$(sqlite3 "$src" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
     m_copy="$(sqlite3 "$copy" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
-    n_src="$(sqlite3 "file:$host?mode=ro" 'SELECT count(*) FROM instances')" &&
+    n_src="$(sqlite3 "$src" 'SELECT count(*) FROM instances')" &&
     n_copy="$(sqlite3 "$copy" 'SELECT count(*) FROM instances')" || die "cannot compare the backup with its source"
   [ "$m_src" = "$m_copy" ] && [ "$n_src" = "$n_copy" ] || die "the backup differs from its source (migrations or instance count)"
   journal_set backup "$(jq -cn --arg p "$copy" --arg m "$m_copy" --argjson n "$n_copy" \
     '{backup: {path: $p, migrations: ($m | if . == "" then [] else split(",") | map(tonumber) end), instances: $n}}')"
 }
 
-# dry_run_steps <id>: after dev_preconditions: hold dev (our flag, created
-# exclusively), drain by observation only, stop the container, back up.
+# dry_run_steps <id>: after dev_preconditions (dev bound): hold dev (our
+# flag, created exclusively), drain by observation only, stop the
+# container, back up.
 dry_run_steps() {
-  local id="$1" sha url pid init
-  sha="$(journal_get .sha)"; url="$(journal_get .url)"
-  pid="$(dev_server_pid)" || exit 1
+  local id="$1" sha init
+  sha="$(journal_get .sha)"
   flag_create "$(dev_flag)" "$id" "$sha" "dev rehearsal $id"
-  dev_drain "$url" "$pid" "$id"
+  dev_drain "$id"
   journal_set stop '{"stop": {"sent": true}}'
   "$DOCKER" stop arbitron-dev >/dev/null || die "docker stop failed; dev stays held"
   init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container after the stop"
@@ -788,36 +867,25 @@ dry_run_steps() {
 
 HEALTH_WAIT=120
 PROBE_WAIT=120
-PROBE_WF=ARB-promote-probe
 
-# dev_api <method> <url> [body]: one request; prints "<http-code> <body>"
-# (the code 000 when there is no answer). Never through a proxy or a curl
-# config.
-dev_api() {
-  local out code
-  out="$(mktemp)"
-  code="$(curl -q --noproxy '*' -sS -m 10 -o "$out" -w '%{http_code}' -X "$1" \
-    ${3+-H 'Content-Type: application/json' --data-binary "$3"} "$2" 2>/dev/null)" || code="${code:-000}"
-  printf '%s %s' "$code" "$(cat "$out")"; rm -f "$out"
-}
-
-# dev_wait_endpoint <sha>: dev_endpoint, retried until it passes or
+# dev_wait_bind <sha> <digest>: dev_bind, retried until it passes or
 # HEALTH_WAIT seconds (by the clock) have gone.
-dev_wait_endpoint() {
-  local start url
+dev_wait_bind() {
+  local start
   start="$(date +%s)"
-  until url="$( (dev_endpoint "$1") 2>/dev/null)"; do
-    [ $(( $(date +%s) - start )) -lt "$HEALTH_WAIT" ] || { dev_endpoint "$1"; die "dev did not become healthy"; }
+  until ( dev_bind "$1" "$2" ) 2>/dev/null; do
+    [ $(( $(date +%s) - start )) -lt "$HEALTH_WAIT" ] || { dev_bind "$1" "$2"; die "dev did not become healthy"; }
     sleep 2
   done
-  echo "$url"
+  dev_bind "$1" "$2"
 }
 
-# hold_is <url> <true|false>: dev's hold report says held: <value>, and
-# configured.
+# hold_is <true|false>: dev's hold report is well formed, configured, and
+# says held: <value>.
 hold_is() {
-  dev_api GET "$1/api/v1/system/hold" | { read -r code body
-    [ "$code" = 200 ] && jq -e --argjson h "$2" '.held == $h and .configured == true' <<< "$body" >/dev/null 2>&1; }
+  local r
+  r="$(hold_report)" || return 1
+  jq -e --argjson h "$1" '.held == $h and .configured == true' <<< "$r" >/dev/null
 }
 
 # rehearsal_record <id> <json-patch>: merge into rehearsals/<id>.json,
@@ -830,30 +898,32 @@ rehearsal_record() {
 }
 
 # dry_run_finish <id>: after the backup. Start dev (still held by our flag),
-# re-derive its endpoint, and check, in order: held and configured; a valid
-# fenced write refused with MAINTENANCE_HOLD; a trigger of the probe that
-# stays queued. Record the build and migration set, release (remove our
-# flag), confirm released, and pass only once the probe instance completes
-# with one execution of its script node. Prints a redacted summary.
+# bind its server again (the approved bytes, on the earlier port), and
+# check, in order: held and configured; a valid fenced write refused with
+# MAINTENANCE_HOLD; a trigger of the probe that stays queued. Record the
+# build and migration set, release (remove our flag), confirm released, and
+# pass only once the probe instance is seen completed, within the wait,
+# with exactly one execution of its script node, succeeded. Prints a
+# redacted summary.
 dry_run_finish() {
-  local id="$1" sha dg url r code body probe start st n act
+  local id="$1" sha dg r code body probe start st n act t
   sha="$(journal_get .sha)"; dg="$(journal_get .digest)"
   journal_set start '{"start": {"sent": true}}'
   "$DOCKER" start arbitron-dev >/dev/null || die "docker start failed; dev stays held"
-  url="$(dev_wait_endpoint "$sha")" || exit 1
-  [ "$url" = "$(journal_get .url)" ] || die "dev came back on $url, not its earlier endpoint"
-  hold_is "$url" true || die "dev did not start held and configured; dev stays held"
-  r="$(dev_api PUT "$url/api/v1/workflows/@lib/files/promote-probe.txt" "probe $id")"; code="${r%% *}"; body="${r#* }"
+  dev_wait_bind "$sha" "$dg"
+  [ "$DEV_PORT" = "$(journal_get .port)" ] || die "dev came back on port $DEV_PORT, not its earlier endpoint; dev stays held"
+  hold_is true || die "dev did not start held and configured; dev stays held"
+  r="$(dev_req PUT "/api/v1/workflows/@lib/files/promote-probe.txt" "probe $id")" || exit 1; code="${r%% *}"; body="${r#* }"
   case "$code" in
     2??) die "a fenced write succeeded while held; dev stays held" ;;
     503) [ "$(jq -r '.code // empty' <<< "$body" 2>/dev/null)" = MAINTENANCE_HOLD ] ||
            die "the fenced write was refused with 503 but not MAINTENANCE_HOLD; dev stays held" ;;
     *) die "the fenced write was refused with $code, not 503 MAINTENANCE_HOLD; dev stays held" ;;
   esac
-  r="$(dev_api POST "$url/api/v1/workflows/$PROBE_WF/trigger" '{}')"; code="${r%% *}"; body="${r#* }"
+  r="$(dev_req POST "/api/v1/workflows/$PROBE_WF/trigger" '{}')" || exit 1; code="${r%% *}"; body="${r#* }"
   probe="$(jq -r 'select(.state == "queued") | .instanceId // empty' <<< "$body" 2>/dev/null)"
   [ "$code" = 202 ] && [[ "$probe" =~ ^[0-9a-f-]{36}$ ]] || die "a trigger while held did not stay queued ($code); dev stays held"
-  r="$(dev_api GET "$url/api/v1/instances/$probe")"
+  r="$(dev_req GET "/api/v1/instances/$probe")" || exit 1
   [ "${r%% *}" = 200 ] && [ "$(jq -r .state <<< "${r#* }" 2>/dev/null)" = queued ] ||
     die "the probe instance $probe did not stay queued while held; dev stays held"
   journal_set released "$(jq -cn --arg p "$probe" '{probe: $p}')"
@@ -861,25 +931,60 @@ dry_run_finish() {
     --argjson m "$(journal_get '.backup.migrations')" \
     '{rehearsal: $id, sha: $sha, digest: $dg, migrations: $m, probe: $p, pass: false}')"
   flag_remove_own "$(dev_flag)" "$id"
-  hold_is "$url" false || die "dev did not release after the flag was removed"
+  hold_is false || die "dev did not release after the flag was removed"
   start="$(date +%s)"
   while :; do
-    r="$(dev_api GET "$url/api/v1/instances/$probe")"; st="$(jq -r '.state // empty' <<< "${r#* }" 2>/dev/null)"
+    r="$(dev_req GET "/api/v1/instances/$probe")" || exit 1; t="$(date +%s)"
+    st=""
+    [ "${r%% *}" = 200 ] && [ "$(jq -r '.id // empty' <<< "${r#* }" 2>/dev/null)" = "$probe" ] &&
+      st="$(jq -r '.state // empty' <<< "${r#* }" 2>/dev/null)"
+    [ $((t - start)) -le "$PROBE_WAIT" ] || die "the probe instance $probe did not complete in ${PROBE_WAIT}s (last: ${st:-no answer})"
     case "$st" in
       completed) break ;;
       failed|cancelled) die "the probe instance $probe ended $st" ;;
     esac
-    [ $(( $(date +%s) - start )) -lt "$PROBE_WAIT" ] || die "the probe instance $probe did not complete in ${PROBE_WAIT}s (last: ${st:-no answer})"
     sleep 2
   done
-  r="$(dev_api GET "$url/api/v1/instances/$probe/trace")"
-  n="$(jq '[.[] | select(.nodeId == "probe" and .status == "completed")] | length' <<< "${r#* }" 2>/dev/null)"
-  [ "${r%% *}" = 200 ] && [ "$n" = 1 ] || die "the probe instance $probe completed without one execution of its script node"
+  r="$(dev_req GET "/api/v1/instances/$probe/trace")" || exit 1
+  n="$(jq -c '[.[] | select(.nodeId == "probe")] | map(.status)' <<< "${r#* }" 2>/dev/null)"
+  [ "${r%% *}" = 200 ] && [ "$n" = '["succeeded"]' ] ||
+    die "the probe instance $probe completed without exactly one succeeded execution of its script node"
   act="$(jq -r .activation "$ARB_DEV_ROOT/builds/active.json")"
   rehearsal_record "$id" "$(jq -cn --arg a "$act" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{pass: true, activation: $a, completed_at: $at}')"
   journal_set passed '{}'
   printf 'Dev rehearsal %s of build %s (digest %s): held, drained by observation, stopped and backed up (%s migrations, %s instances); restarted held: a fenced write was refused with MAINTENANCE_HOLD and a trigger stayed queued; released, and the queued probe completed. Pass.\n' \
     "$id" "${sha:0:12}" "${dg:0:12}" "$(journal_get '.backup.migrations | length')" "$(journal_get .backup.instances)"
+}
+
+# dev_container_lock: the per-user container lock arbdev.sh takes (from the
+# account's home in the password database; ARB_DEV_CONTAINER_LOCK for tests).
+dev_container_lock() {
+  local h
+  if [ -n "${ARB_DEV_CONTAINER_LOCK:-}" ]; then echo "$ARB_DEV_CONTAINER_LOCK"; return 0; fi
+  h="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  case "$h" in /?*) echo "$h/.arbitron-dev.container.lock" ;; *) die "no home directory for uid $(id -u)" ;; esac
+}
+
+# held_on <fd> <path>: descriptor <fd> is open on <path>, and <path>'s lock
+# is held (a fresh descriptor cannot take it): the rehearsal's wrapper holds
+# it, and we inherited it.
+held_on() {
+  local fd
+  [ "$(readlink "/proc/$$/fd/$1" 2>/dev/null)" = "$2" ] || return 1
+  exec {fd}> "$2" || return 1
+  if flock -n "$fd"; then exec {fd}>&-; return 1; fi
+  exec {fd}>&-
+}
+
+# rehearsal_contract <id>: called as `arbdev.sh rehearse` calls it: this
+# root's marker names the rehearsal and our parent as its wrapper, and dev's
+# root lock and the container lock are open, held, on descriptors 9 and 7.
+rehearsal_contract() {
+  jq -e --arg id "$1" --arg r "$ARB_DEV_ROOT" --argjson pp "$PPID" \
+    '.rehearsal == $id and .root == $r and .wrapper_pid == $pp' "$ARB_DEV_ROOT/maintenance" >/dev/null 2>&1 ||
+    die "this root's marker does not name rehearsal $1 with our parent as its wrapper; run me from arbdev.sh rehearse"
+  held_on 9 "$ARB_DEV_ROOT/.arbdev.lock" || die "dev's root lock is not held on descriptor 9; run me from arbdev.sh rehearse"
+  held_on 7 "$(dev_container_lock)" || die "the container lock is not held on descriptor 7; run me from arbdev.sh rehearse"
 }
 
 # take_lock: one run, dry-run or recover at a time, never waiting. It uses
@@ -908,7 +1013,9 @@ in_transient_unit() {
 dry_run() {
   [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "--rehearsal must be the rehearsal's id (a uuid)"
   [ -n "${ARB_DEV_ROOT:-}" ] && [ -d "$ARB_DEV_ROOT" ] || die "ARB_DEV_ROOT is not dev's root; run me from arbdev.sh rehearse"
-  export PROMOTE_DIR="$PROMOTE_ROOT/$1"
+  rehearsal_contract "$1"
+  # The journal lives where `arbdev.sh rehearse --recover` reads it.
+  export PROMOTE_DIR="$ARB_DEV_ROOT/rehearsals/$1"
   [ ! -e "$PROMOTE_DIR" ] || die "rehearsal $1 already has a journal at $PROMOTE_DIR; never reused"
   mkdir -p "$PROMOTE_DIR"
   bind_tools

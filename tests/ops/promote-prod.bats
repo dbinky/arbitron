@@ -1286,7 +1286,7 @@ proc_server() {
 # (init 100, `arbitron serve` 101) while $BATS_TEST_TMPDIR/running exists,
 # and dev's API on a free port.
 dev_env() {
-  export ARB_DEV_ROOT="$BATS_TEST_TMPDIR/devroot"
+  export ARB_DEV_ROOT="${ARB_DEV_ROOT_OVERRIDE:-$BATS_TEST_TMPDIR/devroot}"
   SHA="$(printf 'b%.0s' {1..40})"
   local d="$ARB_DEV_ROOT/builds/$SHA"; mkdir -p "$d" "$ARB_DEV_ROOT/home/.arbitron"
   printf '#!/bin/sh\necho dev\n' > "$d/arbitron"; chmod +x "$d/arbitron"
@@ -1321,7 +1321,7 @@ STUB
 
 @test "dev's endpoint is the port the container's server listens on, and it reports the build" {
   lib; dev_env
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -eq 0 ]; [ "$output" = "http://127.0.0.1:$DEV_PORT" ]
   [ "$(cat "$API/requests")" = "GET /api/v1/health" ]
 }
@@ -1330,7 +1330,7 @@ STUB
   lib; dev_env
   # The port's listening socket belongs to another process, not dev's server.
   sed -i 's/ 55555 1$/ 66666 1/' "$ARB_PROC/101/net/tcp"
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]
   [ "$(requests "$API")" = 0 ]
 }
@@ -1338,30 +1338,30 @@ STUB
 @test "a stand-in that takes dev's port while the container is stopped gets zero writes" {
   lib; dev_env
   rm "$BATS_TEST_TMPDIR/running"
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"not running"* ]]
   [ "$(requests "$API")" = 0 ]
 }
 
 @test "a restarted container is re-derived before any request" {
   lib; dev_env
-  run dev_endpoint "$SHA"; [ "$status" -eq 0 ]
+  run dev_endpoint "$SHA" "$DIGEST"; [ "$status" -eq 0 ]
   # The container restarts: its server is now 102, on another socket. A
   # server running another binary gets nothing; the right one is found anew.
   rm -rf "$ARB_PROC/101"; echo "102 " > "$ARB_PROC/100/task/100/children"
   printf 'x' > "$BATS_TEST_TMPDIR/other"; proc_server 102 "$BATS_TEST_TMPDIR/other" "$DEV_PORT" 77777
-  run dev_endpoint "$SHA"
-  [ "$status" -ne 0 ]; [[ "$output" == *"not build $SHA"* ]]
+  run dev_endpoint "$SHA" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the approved build"* ]]
   [ "$(requests "$API")" = 1 ]
   proc_server 102 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$DEV_PORT" 77777
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -eq 0 ]; [ "$(requests "$API")" = 2 ]
 }
 
 @test "a server that reports another version is refused" {
   lib; dev_env
   route "$API" "GET /api/v1/health" '{"code":200,"body":{"status":"ok","version":"main-000000000000"}}'
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"version"* ]]
 }
 
@@ -1369,9 +1369,9 @@ STUB
   lib; dev_env
   printf '   1: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 55556 1\n' 8123 >> "$ARB_PROC/101/net/tcp"
   ln -sfn 'socket:[55556]' "$ARB_PROC/101/fd/8"
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"exactly one loopback port"* ]]; [ "$(requests "$API")" = 0 ]
-  PORT="$DEV_PORT" run dev_endpoint "$SHA"
+  PORT="$DEV_PORT" run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -eq 0 ]; [ "$output" = "http://127.0.0.1:$DEV_PORT" ]
 }
 
@@ -1382,13 +1382,13 @@ STUB
   printf 'case "$*" in *State.Pid*) n=$(( $(cat "%s/n" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/n"; [ $n -ge 2 ] && echo "102 " > "%s/100/task/100/children" ;; esac\n' \
     "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$ARB_PROC" > "$STUB/docker.hook"
   proc_server 102 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$DEV_PORT" 55555
-  run dev_endpoint "$SHA"
+  run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"changed"* ]]
 }
 
 @test "a named port the dev server does not hold is refused before any request" {
   lib; dev_env
-  PORT="$(free_port)" run dev_endpoint "$SHA"
+  PORT="$(free_port)" run dev_endpoint "$SHA" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"is not held (only) by the dev container"* ]]
   [ "$(requests "$API")" = 0 ]
 }
@@ -1410,10 +1410,13 @@ dev_ready() {
   sqlite3 "$h/.arbitron/data/arbitron.db" 'CREATE TABLE instances(id TEXT); CREATE TABLE schema_migrations(version INTEGER);'
   local p="$ARB_PROC/101"
   mkdir -p "$p/root/home"; ln -sfn "$h" "$p/root/home/arbitron"
-  ln -sfn /home/arbitron/.arbitron/data/arbitron.db "$p/fd/9"
+  # The descriptor names the open file itself (as /proc's magic links do).
+  ln -sfn "$h/.arbitron/data/arbitron.db" "$p/fd/9"
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0--config\0/home/arbitron/.arbitron/config.yaml\0' > "$p/cmdline"
   printf 'HOME=/home/arbitron\0PATH=/usr/bin\0' > "$p/environ"
   route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":200,"body":[]}'
-  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":200,"body":{"name":"ARB-promote-probe","nodes":[{"id":"probe","type":"script"}],"edges":[]}}'
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":200,"body":{"name":"ARB-promote-probe","nodes":[{"id":"probe","type":"script","config":{"scriptFile":"probe.sh"}}],"edges":[]}}'
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe/files/probe.sh" "$(jq -cn --arg r "$PROBE_SCRIPT" '{code: 200, raw: $r}')"
 }
 
 # writes <api-dir>: the number of requests that are not GETs.
@@ -1511,7 +1514,8 @@ writes() { grep -vc '^GET ' "$1/requests" || true; }
 
 @test "a database the server does not hold open (replaced, or moved aside) is refused" {
   lib; dev_ready
-  ln -sfn '/home/arbitron/.arbitron/data/arbitron.db (deleted)' "$ARB_PROC/101/fd/9"
+  cp "$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db" "$BATS_TEST_TMPDIR/old.db"
+  ln -sfn "$BATS_TEST_TMPDIR/old.db" "$ARB_PROC/101/fd/9"
   run dev_preconditions "$RID" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"does not hold"* ]]
 }
@@ -1529,7 +1533,7 @@ writes() { grep -vc '^GET ' "$1/requests" || true; }
   printf '/opt/arbitron/builds/current/arbitron\0serve\0--config\0/tmp/c.yaml\0' > "$ARB_PROC/101/cmdline"
   run dev_preconditions "$RID" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"plain"* ]]
-  printf '/opt/arbitron/builds/current/arbitron\0serve\0' > "$ARB_PROC/101/cmdline"
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0--config\0/home/arbitron/.arbitron/config.yaml\0' > "$ARB_PROC/101/cmdline"
   for e in ARBITRON_CONFIG=/tmp/c.yaml arbitron_database_path=/tmp/x.db HOME=/root; do
     printf 'HOME=/home/arbitron\0%s\0' "$e" > "$ARB_PROC/101/environ"
     run dev_preconditions "$RID" "$DIGEST"
@@ -1587,7 +1591,7 @@ fake_clock() {
   local real; real="$(command -v date)"
   printf '#!/bin/bash\nif [ "$*" = "+%%s" ]; then cat "$CLOCK"; else exec %s "$@"; fi\n' "$real" > "$STUB/date"
   # More than 300 sleeps is a loop that never ends: kill it.
-  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n[ "$(wc -l < "%s/sleeps")" -le 300 ] || { echo "sleep: endless loop" >&2; kill -TERM $PPID; exit 1; }\necho $(( $(cat "$CLOCK") + ${SLEEP_STEP:-$1} )) > "$CLOCK"\n' "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$STUB/sleep"
+  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n[ "$(wc -l < "%s/sleeps")" -le 300 ] || { echo "sleep: endless loop" >&2; kill -TERM $PPID; exit 1; }\n[ -z "${SLEEP_HOOK:-}" ] || eval "$SLEEP_HOOK"\necho $(( $(cat "$CLOCK") + ${SLEEP_STEP:-$1} )) > "$CLOCK"\n' "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$STUB/sleep"
   chmod +x "$STUB/date" "$STUB/sleep"; hash -r
 }
 
@@ -1659,7 +1663,7 @@ pauses() { grep -cE '/(pause|resume)' "$API/requests" || true; }
 
 @test "a hold report that is malformed or not held is never clean" {
   lib; held_ready
-  for r in '{"code":200,"body":{"held":true,"walkers":[],"turns":[]}}' '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true}}' '{"code":503,"body":{}}'; do
+  for r in '{"code":200,"body":{"held":true,"walkers":[],"turns":[]}}' '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":null}}' '{"code":503,"body":{}}'; do
     rm -f "$PROMOTE_DIR/state.json" "$FLAG"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
     route "$API" "GET /api/v1/system/hold" "$r"
     SLEEP_STEP=60 run dry_run_steps "$RID"
@@ -1760,6 +1764,8 @@ sqlite_lies() {
 # --- start held, check, release, record (Task 11) ----------------------------------
 
 PROBE=cccc0000-0000-4000-8000-0000000000aa
+# st <state>: the probe instance's GET answer in <state>.
+st() { printf '{"code":200,"body":{"id":"%s","state":"%s"}}' "$PROBE" "$1"; }
 WRITE_KEY="PUT /api/v1/workflows/@lib/files/promote-probe.txt"
 TRIGGER_KEY="POST /api/v1/workflows/ARB-promote-probe/trigger"
 
@@ -1772,9 +1778,9 @@ finish_ready() {
   route "$API" "$WRITE_KEY" '{"code":503,"body":{"error":"internal server error","code":"MAINTENANCE_HOLD"}}'
   route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
   # Held until our flag goes, then released.
-  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true}}]"
-  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"id":"'$PROBE'","state":"queued"}},{"code":200,"body":{"id":"'$PROBE'","state":"running"}},{"code":200,"body":{"id":"'$PROBE'","state":"completed"}}]'
-  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"id":"e1","instanceId":"'$PROBE'","nodeId":"probe","attempt":1,"status":"completed"}]}'
+  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true,\"quiet_seconds\":0,\"last_instance_update\":null}}]"
+  route "$API" "GET /api/v1/instances/$PROBE" "[$(st queued),$(st running),$(st completed)]"
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"id":"e1","instanceId":"'$PROBE'","nodeId":"probe","attempt":1,"status":"succeeded"}]}'
   : > "$API/requests"
   REC="$ARB_DEV_ROOT/rehearsals/$RID.json"
 }
@@ -1828,14 +1834,14 @@ finish_ready() {
 
 @test "a probe that leaves queued while still held fails the rehearsal" {
   lib; finish_ready
-  route "$API" "GET /api/v1/instances/$PROBE" '{"code":200,"body":{"state":"running"}}'
+  route "$API" "GET /api/v1/instances/$PROBE" "$(st running)"
   run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"queued"* ]]; [ -e "$FLAG" ]
 }
 
 @test "a start that is not held fails the rehearsal" {
   lib; finish_ready
-  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true}}'
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":null}}'
   run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"held"* ]]
   [ "$(writes "$API")" = 0 ]
@@ -1851,7 +1857,7 @@ finish_ready() {
 
 @test "a probe cancelled while queued fails the rehearsal" {
   lib; finish_ready
-  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"state":"queued"}},{"code":200,"body":{"state":"cancelled"}}]'
+  route "$API" "GET /api/v1/instances/$PROBE" "[$(st queued),$(st cancelled)]"
   run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"ended cancelled"* ]]
   jq -e '.pass == false' "$REC"
@@ -1859,7 +1865,7 @@ finish_ready() {
 
 @test "a probe that never completes fails after the wait" {
   lib; finish_ready
-  route "$API" "GET /api/v1/instances/$PROBE" '{"code":200,"body":{"state":"queued"}}'
+  route "$API" "GET /api/v1/instances/$PROBE" "$(st queued)"
   SLEEP_STEP=10 run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"did not complete"* ]]
   jq -e '.pass == false' "$REC"
@@ -1914,21 +1920,58 @@ finish_ready() {
   [ "$(writes "$API")" = 0 ]
 }
 
-@test "dry-run runs the whole rehearsal from the command line, in its own journal" {
-  lib; dev_ready; fake_clock
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
-  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,$HOLD_OK,$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true}}]"
+# as_wrapper <args...>: run promote-prod.sh as `arbdev.sh rehearse` does: a
+# parent shell that holds dev's root lock on 9 and the container lock on 7
+# and is named in the marker as the wrapper.
+as_wrapper() {
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock" SCRIPT
+  bash -c '
+    exec 9> "$ARB_DEV_ROOT/.arbdev.lock"; flock -n 9 || exit 90
+    exec 7> "$ARB_DEV_CONTAINER_LOCK"; flock -n 7 || exit 91
+    jq -c --argjson p $$ ".wrapper_pid = \$p" "$ARB_DEV_ROOT/maintenance" > "$ARB_DEV_ROOT/m.tmp" && mv "$ARB_DEV_ROOT/m.tmp" "$ARB_DEV_ROOT/maintenance"
+    "$SCRIPT" "$@"; rc=$?; exit $rc' _ "$@"
+}
+
+# full_routes: the answers of a held, then released, server through a whole
+# rehearsal (two sweeps of two hold reads each, then the held start).
+full_routes() {
+  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,$HOLD_OK,$HOLD_OK,$HOLD_OK,$HOLD_OK,{\"code\":200,\"body\":{\"held\":false,\"configured\":true,\"walkers\":[],\"turns\":[],\"quiet\":true,\"quiet_seconds\":0,\"last_instance_update\":null}}]"
   route "$API" "$WRITE_KEY" '{"code":503,"body":{"code":"MAINTENANCE_HOLD"}}'
   route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
-  route "$API" "GET /api/v1/instances/$PROBE" '[{"code":200,"body":{"state":"queued"}},{"code":200,"body":{"state":"completed"}}]'
-  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"nodeId":"probe","status":"completed"}]}'
-  run "$SCRIPT" dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
+  route "$API" "GET /api/v1/instances/$PROBE" "[$(st queued),$(st completed)]"
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"nodeId":"probe","status":"succeeded"}]}'
+}
+
+@test "dry-run runs the whole rehearsal from the command line, its journal where recover reads it" {
+  lib; dev_ready; fake_clock
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  full_routes
+  run as_wrapper dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
   [ "$status" -eq 0 ]; [[ "${lines[-1]}" == *"Pass."* ]]
-  [ -f "$PROMOTE_ROOT/$RID/state.json" ]; [ -f "$PROMOTE_ROOT/$RID/backup.db" ]
+  j="$ARB_DEV_ROOT/rehearsals/$RID/state.json"
+  [ -f "$j" ]; [ -f "$ARB_DEV_ROOT/rehearsals/$RID/backup.db" ]
+  jq -e '.flag.digest | test("^[0-9a-f]{64}$")' "$j"
+  # arbdev.sh rehearse --recover reads the flag's digest from exactly there.
+  grep -qF 'jq -r '"'"'.flag.digest // empty'"'"' "$ROOT/rehearsals/$id/state.json"' "$BATS_TEST_DIRNAME/../../deploy/dev/arbdev.sh"
   jq -e '.pass == true' "$ARB_DEV_ROOT/rehearsals/$RID.json"
   [ ! -e "$ARB_DEV_ROOT/home/.arbitron/server-hold" ]
-  run "$SCRIPT" dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
+  run as_wrapper dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
   [ "$status" -ne 0 ]; [[ "$output" == *"never reused"* ]]
+}
+
+@test "dry-run outside its wrapper (no inherited locks, or another parent) is refused before any request" {
+  lib; dev_ready
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
+  run "$SCRIPT" dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
+  [ "$status" -ne 0 ]; [[ "$output" == *"arbdev.sh rehearse"* ]]
+  [ "$(requests "$API")" = 0 ]; [ ! -e "$ARB_DEV_ROOT/rehearsals/$RID" ]
+  # The right parent, but descriptor 7 is not the container lock.
+  run bash -c '
+    exec 9> "$ARB_DEV_ROOT/.arbdev.lock"; flock -n 9
+    jq -c --argjson p $$ ".wrapper_pid = \$p" "$ARB_DEV_ROOT/maintenance" > "$ARB_DEV_ROOT/m.tmp" && mv "$ARB_DEV_ROOT/m.tmp" "$ARB_DEV_ROOT/maintenance"
+    "$0" dry-run --target dev --rehearsal "$1" --approve "$2" --foreground; rc=$?; exit $rc' "$SCRIPT" "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"descriptor 7"* ]]
+  [ "$(requests "$API")" = 0 ]
 }
 
 @test "a trigger answered 201, or 202 with another state, is not a queued trigger" {
@@ -1963,4 +2006,182 @@ finish_ready() {
   run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not its earlier endpoint"* ]]
   [ "$(writes "$API")" = 0 ]; [ "$(writes "$A2")" = 0 ]; [ -e "$FLAG" ]
+}
+
+# --- review round 1 -------------------------------------------------------------------
+
+@test "the entrypoint's command line (--config dev's config) is dev's own; another --config is not" {
+  lib; dev_ready
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0--config=/home/arbitron/.arbitron/config.yaml\0' > "$ARB_PROC/101/cmdline"
+  rm -f "$PROMOTE_DIR/state.json"; run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]
+  printf '/opt/arbitron/builds/current/arbitron\0serve\0--config\0/home/arbitron/other.yaml\0' > "$ARB_PROC/101/cmdline"
+  rm -f "$PROMOTE_DIR/state.json"; run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]
+}
+
+@test "the probe's script prints JSON, and a missing or different script is written again" {
+  lib; dev_ready
+  [ "$(sh -c "$PROBE_SCRIPT" | jq -c .)" = '{}' ]
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe/files/probe.sh" '{"code":404,"body":{}}'
+  route "$API" "PUT /api/v1/workflows/ARB-promote-probe/files/probe.sh" '{"code":200,"body":{}}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]; [ "$(grep -c '^PUT /api/v1/workflows/ARB-promote-probe/files/probe.sh' "$API/requests")" = 1 ]
+  grep -qF 'echo "{}"' "$API/bodies"
+  : > "$API/requests"; rm -f "$PROMOTE_DIR/state.json"
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe/files/probe.sh" '{"code":200,"raw":"#!/bin/sh\necho probe"}'
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -eq 0 ]; [ "$(grep -c '^PUT /api/v1/workflows/ARB-promote-probe/files/probe.sh' "$API/requests")" = 1 ]
+}
+
+@test "a probe whose one execution failed, or that ran twice, is not a pass" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"nodeId":"probe","status":"failed"}]}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"exactly one succeeded"* ]]
+}
+
+@test "a probe that ran twice is not a pass" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE/trace" '{"code":200,"body":[{"nodeId":"probe","status":"failed"},{"nodeId":"probe","status":"succeeded"}]}'
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"exactly one succeeded"* ]]
+}
+
+# takeover_after <request-line>: once dev's API has answered that request,
+# another process holds dev's port (the server's socket no longer listens).
+takeover_after() {
+  local real; real="$(command -v curl)"
+  printf '#!/bin/bash\n%s "$@"; rc=$?\ncase "$*" in *"%s"*) sed -i "s/ 55555 1$/ 66666 1/" "%s/101/net/tcp" ;; esac\nexit $rc\n' "$real" "$1" "$ARB_PROC" > "$STUB/curl"
+  chmod +x "$STUB/curl"; hash -r
+}
+
+@test "a stand-in that takes dev's port after the held check gets no write" {
+  lib; finish_ready
+  takeover_after /api/v1/system/hold
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer held only by its server"* ]]
+  [ "$(writes "$API")" = 0 ]; [ -e "$FLAG" ]
+}
+
+@test "a stand-in that takes dev's port after the probe lookup gets no create" {
+  lib; dev_ready
+  route "$API" "GET /api/v1/workflows/ARB-promote-probe" '{"code":404,"body":{}}'
+  takeover_after /api/v1/workflows/ARB-promote-probe
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [ "$(writes "$API")" = 0 ]
+}
+
+@test "a staged binary replaced during the stop is never trusted after the start" {
+  lib; finish_ready
+  # The staged file is replaced, and the container starts the replacement:
+  # it hashes like the staged file, not like the approved digest.
+  b="$ARB_DEV_ROOT/builds/$SHA/arbitron"
+  printf '#!/bin/sh\necho replaced\n' > "$b.new"; chmod +x "$b.new"; mv "$b.new" "$b"
+  SLEEP_STEP=10 run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the approved build"* ]]
+  [ "$(requests "$API")" = 0 ]; [ -e "$FLAG" ]
+}
+
+@test "a database replaced after its path is read is not bound" {
+  lib; dev_ready
+  # The server still holds the original; the path now names a copy.
+  db="$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db"
+  cp "$db" "$BATS_TEST_TMPDIR/orig.db"; ln -sfn "$BATS_TEST_TMPDIR/orig.db" "$ARB_PROC/101/fd/9"
+  run dev_preconditions "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"does not hold"* ]]
+}
+
+@test "a dev root with a space and a percent sign backs up the bound database, not a decoded namesake" {
+  lib
+  export ARB_DEV_ROOT_OVERRIDE="$BATS_TEST_TMPDIR/dev root%41"
+  # A database at the decoded path (%41 is A), which must never be read.
+  mkdir -p "$BATS_TEST_TMPDIR/dev rootA/home/.arbitron/data"
+  sqlite3 "$BATS_TEST_TMPDIR/dev rootA/home/.arbitron/data/arbitron.db" "CREATE TABLE instances(id TEXT); CREATE TABLE schema_migrations(version INTEGER); INSERT INTO instances VALUES ('decoy');"
+  held_ready
+  sqlite3 "$DB" "INSERT INTO schema_migrations VALUES (3);"
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+  [ "$(journal_get .backup.instances)" = 0 ]; [ "$(journal_get '.backup.migrations | join(",")')" = 3 ]
+  [ "$(journal_get .db.host)" = "$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db" ]
+}
+
+@test "a hold report missing its clock, or held but not configured, is never a clean sweep" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true}}'
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"malformed"* ]]; [ "$(stopped)" = 0 ]
+  rm -f "$PROMOTE_DIR/state.json"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":7}}'
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"malformed"* ]]; [ "$(stopped)" = 0 ]
+  rm -f "$PROMOTE_DIR/state.json"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":false,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":null}}'
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not held, configured"* ]]; [ "$(stopped)" = 0 ]
+}
+
+@test "an instance that changes while the list is read is not a clean sweep" {
+  lib; held_ready
+  # Every report is quiet, but the activity clock moves between the two
+  # reads of each sweep.
+  a='{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":11,"last_instance_update":"2026-12-10T00:00:01Z"}}'
+  b='{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":11,"last_instance_update":"2026-12-10T00:00:02Z"}}'
+  route "$API" "GET /api/v1/system/hold" "[$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b,$a,$b]"
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"changed while the list was read"* ]]; [ "$(stopped)" = 0 ]
+}
+
+@test "a completed answer seen after the wait, or not for the probe, is not a pass" {
+  lib; finish_ready
+  # The poll's clock passes the wait before the completed answer arrives.
+  route "$API" "GET /api/v1/instances/$PROBE" "[$(st queued),$(st running),$(st completed)]"
+  SLEEP_STEP=200 run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not complete"* ]]
+  jq -e '.pass == false' "$REC"
+}
+
+@test "a completed answer for another instance, or not 200, is not the probe completing" {
+  lib; finish_ready
+  route "$API" "GET /api/v1/instances/$PROBE" "[$(st queued),{\"code\":200,\"body\":{\"id\":\"other\",\"state\":\"completed\"}}]"
+  SLEEP_STEP=200 run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not complete"* ]]
+}
+
+@test "a stand-in that takes dev's port while the poll sleeps gets no request" {
+  lib; finish_ready
+  # The takeover happens in the poll's first sleep: not right after a request.
+  export SLEEP_HOOK="[ -e $BATS_TEST_TMPDIR/took ] || { sed -i 's/ 55555 1\$/ 66666 1/' $ARB_PROC/101/net/tcp; cp $API/requests $BATS_TEST_TMPDIR/took; }"
+  run dry_run_finish "$RID"
+  unset SLEEP_HOOK
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer held only by its server"* ]]
+  cmp "$API/requests" "$BATS_TEST_TMPDIR/took"
+}
+
+@test "an answer from a server that was replaced during the last request is not credited" {
+  lib; finish_ready
+  takeover_after "/instances/$PROBE/trace"
+  run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer held only by its server"* ]]
+  jq -e '.pass == false' "$REC"
+}
+
+@test "dry-run under another parent, or with its descriptors open but unlocked, is refused" {
+  lib; dev_ready
+  export ARB_DEV_CONTAINER_LOCK="$BATS_TEST_TMPDIR/container.lock"
+  # Both locks held by this parent, but the marker names another wrapper.
+  run bash -c '
+    exec 9> "$ARB_DEV_ROOT/.arbdev.lock"; flock -n 9; exec 7> "$ARB_DEV_CONTAINER_LOCK"; flock -n 7
+    jq -c ".wrapper_pid = 1" "$ARB_DEV_ROOT/maintenance" > "$ARB_DEV_ROOT/m.tmp" && mv "$ARB_DEV_ROOT/m.tmp" "$ARB_DEV_ROOT/maintenance"
+    "$0" dry-run --target dev --rehearsal "$1" --approve "$2" --foreground; rc=$?; exit $rc' "$SCRIPT" "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"our parent as its wrapper"* ]]
+  # The right parent and paths, but nobody holds the locks.
+  run bash -c '
+    exec 9> "$ARB_DEV_ROOT/.arbdev.lock"; exec 7> "$ARB_DEV_CONTAINER_LOCK"
+    jq -c --argjson p $$ ".wrapper_pid = \$p" "$ARB_DEV_ROOT/maintenance" > "$ARB_DEV_ROOT/m.tmp" && mv "$ARB_DEV_ROOT/m.tmp" "$ARB_DEV_ROOT/maintenance"
+    "$0" dry-run --target dev --rehearsal "$1" --approve "$2" --foreground; rc=$?; exit $rc' "$SCRIPT" "$RID" "$DIGEST"
+  [ "$status" -ne 0 ]; [[ "$output" == *"descriptor 9"* ]]
+  [ "$(requests "$API")" = 0 ]
 }
