@@ -185,28 +185,31 @@ bind_canaries() {
 #     order overriding it (systemd).
 unresolved() { die "cannot establish the server's hold flag path: $*; stop for the owner"; }
 
-# env_pick <kind> <assignments>: the last value in <assignments> (one
-# KEY=VALUE per line) of ARBITRON_CONFIG (<kind> config), of a hold flag
-# variable (<kind> flag), or of HOME (<kind> home). Prints "set:<value>", or
-# nothing when it is never set. A relevant assignment in any form but a plain
-# KEY=VALUE (an optional export; a value with no quote, backslash, dollar,
-# backtick or space) is unresolved.
+# env_pick <kind> <assignments>: the last value in <assignments> of
+# ARBITRON_CONFIG (<kind> config), of a hold flag variable (<kind> flag), or of
+# HOME (<kind> home). Prints "set:<value>", or nothing when it is never set.
+# Only the one form both systemd and this script read the same way counts:
+# optional leading whitespace, NAME=VALUE, VALUE with no quote, backslash,
+# dollar, backtick or space. Any other line that mentions a relevant name
+# (`export NAME=`, `NAME = V`, quoting) is unresolved, never skipped.
 env_pick() {
   local kind="$1" line name val out=""
   while IFS= read -r line; do
     line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in "#"*|"") continue ;; esac
-    line="${line#export }"
-    name="${line%%=*}"
+    case "$line" in "#"*|";"*|"") continue ;; esac
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]\"\'\\\$\`]*)[[:space:]]*$ ]]; then
+      name="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+    else
+      if grep -qiE 'holdflagpath|arbitron_config' <<< "$line" || grep -qE '(^|[^A-Za-z0-9_])HOME[[:space:]]*=' <<< "$line"; then
+        unresolved "a relevant assignment is in a form this script does not read as systemd does: ${line%%=*}"
+      fi
+      continue
+    fi
     case "$kind" in
       config) [ "$name" = ARBITRON_CONFIG ] || continue ;;
       home) [ "$name" = HOME ] || continue ;;
-      flag) [[ "$name" == ARBITRON_* ]] && [ "${name#ARBITRON_}" != "${name#ARBITRON_}x" ] &&
-              [ "$(tr '[:upper:]' '[:lower:]' <<< "${name#ARBITRON_}")" = queue_holdflagpath ] || continue ;;
+      flag) [[ "$name" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${name#ARBITRON_}")" = queue_holdflagpath ] || continue ;;
     esac
-    [[ "$line" == *=* ]] || unresolved "malformed assignment of $name"
-    val="${line#*=}"
-    [[ "$val" =~ ^[^[:space:]\"\'\\\$\`]*$ ]] || unresolved "$name is set in a form this script does not parse"
     out="set:$val"
   done <<< "$2"
   printf '%s' "$out"
@@ -222,6 +225,7 @@ unit_environment() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     f="${line%% (ignore_errors=*}"; ign="${line##*ignore_errors=}"; ign="${ign%)}"
+    case "$f" in *[\*\?\[]*) unresolved "the unit's environment file $f is a glob" ;; /*) ;; *) unresolved "the unit's environment file $f is not absolute" ;; esac
     if [ ! -e "$f" ] && [ "$ign" = yes ]; then continue; fi
     [ -r "$f" ] || unresolved "cannot read the unit's environment file $f"
     grep -q '\\$' "$f" && unresolved "the environment file $f continues a line"
@@ -236,16 +240,21 @@ unit_environment() {
 # any case, outside a comment line, or a second or flow-style queue key, is
 # unresolved.
 yaml_queue_flag() {
-  local c="$1" n_q n_any line v
-  [ -r "$c" ] || unresolved "cannot read the config $c"
-  n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' "$c" || true)"
+  local c="$1" n_q n_any line v rc
+  [ -f "$c" ] && [ -r "$c" ] || unresolved "cannot read the config $c as a file"
+  rc=0; n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' "$c")" || rc=$?
+  [ "$rc" -le 1 ] || unresolved "cannot read the config $c"
   [ "$n_q" -le 1 ] || unresolved "$c has more than one queue key"
   if [ "$n_q" = 1 ] && ! grep -qE '^queue:[[:space:]]*(#.*)?$' "$c"; then unresolved "$c's queue key is not a plain block section"; fi
-  n_any="$(grep -viE '^[[:space:]]*#' "$c" | grep -ci 'holdflagpath' || true)"
+  rc=0; n_any="$(grep -viE '^[[:space:]]*#' "$c" | grep -ci 'holdflagpath')" || rc=$?
+  [ "$rc" -le 1 ] || unresolved "cannot read the config $c"
   [ "$n_any" -gt 0 ] || return 0
   [ "$n_any" = 1 ] || unresolved "$c mentions holdflagpath more than once"
   line="$(awk '/^queue:[ \t]*(#.*)?$/ { q = 1; next } /^[^ \t#]/ { q = 0 } q && /^  holdflagpath:/' "$c")"
   [ -n "$line" ] || unresolved "$c mentions holdflagpath outside the one queue.holdflagpath line"
+  # A plain scalar may continue on more-indented lines; refuse that form.
+  awk 'f { if ($0 ~ /^[ \t]*(#.*)?$/) next; if ($0 ~ /^(   |\t)/) bad = 1; exit }
+       /^  holdflagpath:/ { f = 1 } END { exit !bad }' "$c" && unresolved "$c continues queue.holdflagpath on another line"
   line="${line#  holdflagpath:}"; line="${line#"${line%%[![:space:]]*}"}"
   if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
     v="${BASH_REMATCH[1]}"
@@ -276,6 +285,7 @@ flag_path_for_unit() {
     v="$(env_pick config "$envs")" || exit 1
     cfg="${v#set:}"
   fi
+  case "$cfg" in ""|/*) ;; *) unresolved "the config path $cfg is relative to the service's working directory" ;; esac
   if [ -z "$cfg" ]; then
     v="$(env_pick home "$envs")" || exit 1
     home="${v#set:}"
@@ -334,23 +344,30 @@ flag_create() {
 # instant between that check and the unlink is the residual window the
 # exclusive-use decision covers.
 flag_remove_own() {
-  local path="$1" fd ino dg body
+  local path="$1" fd meta snap dg id
   [ "$path" = "$(journal_get '.flag.path // empty')" ] || die "$path is not the hold flag this promotion recorded; leaving it"
   [ -f "$path" ] && [ ! -L "$path" ] || die "no hold flag at $path to remove (or it is not a regular file)"
   exec {fd}< "$path" || die "cannot open the hold flag $path"
-  ino="$(stat -L -c %d:%i "/proc/self/fd/$fd")"
-  body="$(cat <&"$fd")"
-  dg="$(printf '%s\n' "$body" | sha256sum | cut -d' ' -f1)"
-  if [ "$(jq -r .promotion_id <<< "$body" 2>/dev/null)" != "$2" ]; then
+  # Identity plus size and change time, from the open file; the raw bytes
+  # copied once and both the digest and the id read from that copy.
+  meta="$(stat -L -c '%d:%i:%s:%Z.%z' "/proc/self/fd/$fd")"
+  snap="$(mktemp)" || { exec {fd}<&-; die "cannot snapshot the hold flag"; }
+  cat <&"$fd" > "$snap" || { rm -f "$snap"; exec {fd}<&-; die "cannot read the hold flag $path"; }
+  dg="$(sha256sum < "$snap" | cut -d' ' -f1)"
+  id="$(jq -r .promotion_id < "$snap" 2>/dev/null)"
+  rm -f "$snap"
+  if [ "$id" != "$2" ]; then
     exec {fd}<&-; die "the hold flag at $path is not this promotion's ($2); leaving it"
   fi
   if [ "$dg" != "$(journal_get .flag.digest)" ]; then
     exec {fd}<&-; die "the hold flag at $path changed since this promotion wrote it; leaving it"
   fi
-  if [ "$(stat -c %d:%i "$path" 2>/dev/null)" != "$ino" ]; then
-    exec {fd}<&-; die "the hold flag at $path was replaced while it was checked; leaving it"
+  if [ "$(stat -c '%d:%i:%s:%Z.%z' "$path" 2>/dev/null)" != "$meta" ]; then
+    exec {fd}<&-; die "the hold flag at $path was replaced or written while it was checked; leaving it"
   fi
-  rm -f "$path"
+  if ! rm -- "$path"; then
+    exec {fd}<&-; die "cannot remove the hold flag $path"
+  fi
   exec {fd}<&-
   sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
 }

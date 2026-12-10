@@ -121,8 +121,8 @@
 ### Task 7: `rehearse --recover <id>`
 
 **Interfaces:** `arbdev.sh rehearse --recover <id>` runs under `with_lock`. It refuses unless the marker names `<id>`.
-- If no container is running, it restarts the marker's recorded `sha` through the supported path: `manual do_deploy --force-maintenance <sha>`. `manual` strips the flag, and `do_deploy` takes exactly one argument.
-- It then requires the server exe to hash to the marker's `digest`.
+- If no container is running, it first requires `builds/<sha>/arbitron` (the marker's recorded `sha`) to hash to the marker's `digest`. It then starts the container with a new `start_unverified <sha>` in `arbdev.sh`: `relink current`, then compose `up -d` or `restart`, with no health request.
+- Before any request, `verify_endpoint <sha>` proves that the restarted `arbitron serve` hashes to `digest` and alone owns dev's port. Only then does it call `wait_healthy` on that verified URL. `do_deploy` is not used here, because its `wait_healthy` curls `HEALTH_URL` before any endpoint check.
 - It removes the server flag only when the flag's `promotion_id` equals `<id>` and its bytes are unchanged. The digest is the one the dry run journaled in `$ARB_DEV_ROOT/rehearsals/<id>/state.json`.
 - It clears the marker only when the recorded build is serving and no flag is left.
 
@@ -131,6 +131,8 @@
   - `"recover after a stopped container restarts the expected build and clears the marker"`.
   - `"recover leaves a flag it did not write and keeps the marker"`.
   - `"a rehearsal failure after the stop, then pull with a newer build: the active build and container are untouched"`: `builds/current` and the docker log show no deploy.
+  - `"recover with a stand-in on dev's port sends it zero requests"`: the curl stub counts requests to the stand-in.
+  - `"recover refuses a staged binary that does not hash to the marker's digest, before starting anything"`.
 - [ ] Run, implement, run, mutate, then commit `feat(arbdev): rehearse --recover clears only once the expected build serves with no flag`.
 
 **PR 2 gate:** run `make test-deploy`, get a cross-family review (Astra), then merge.
@@ -239,7 +241,7 @@
 - `first_promotion_gate`: `configured: false`, the running digest equal to `--first-promotion`, and the prospective flag line passing `check_flag_path`.
 - `bind_rehearsal <digest>`: there must be a passing rehearsal record for exactly `<digest>`, with the current activation id and a `completed_at` later than that activation's `activated_at`.
 - `exclusive_use` covers:
-  - system and user units (`systemctl list-units --all` for both managers);
+  - every system and user unit, loaded or not: `systemctl list-unit-files` plus `list-units --all`, for both managers. It runs `systemctl cat` on each unit and looks for the binary, config, database or workspace root;
   - each readable process's `fd/*`, `cwd`, `root` and file-backed `maps`.
 - `exclusive_use` runs at five points: before the hold, before the stop, after the stop, before the backup, and before a binary rollback.
 
@@ -247,6 +249,7 @@
   - `"a running digest that does not match --first-promotion is refused"`
   - `"another unit naming the database is refused"`
   - `"a user unit naming the workspace root is refused"`
+  - `"an installed but unloaded second service naming the database is refused"`
   - `"a second holder of the WAL is refused"`
   - `"a process with its cwd or a mapping under the workspace root is refused"`
   - `"an unreadable process entry fails the check"`
@@ -260,7 +263,8 @@
 - `pause_manifest`: lists the non-terminal instances, paged.
 - `pause_running`: pauses each running instance whose parent is not running, writing an intent first, then re-reads the subtree to record owned cascades.
 - `stop_for_owner` triggers when any paused row has `paused_from_state` = `waiting`, or a webhook or timer registration, or when a pause answer was lost.
-- Later promotions must see `held: true` before the first pause. The first promotion instead announces the unheld window (written to `notify.md` and to the journal) before its first pause.
+- Later promotions must see `held: true` before the first pause. The first promotion instead announces the unheld window before its first pause.
+- **Delivery to the orchestrators is a gap.** The design says "announce" and "notify", but no mechanism exists, and the plan does not invent one. Before Task 14 starts, open a decision request: "how promote-prod.sh tells the orchestrators (first-promotion announcement, release report)". Until it is answered, the script writes `$PROMOTE_ROOT/<id>/notify.md`, records it in the journal, and prints its path on exit. No task claims delivery.
 - `sweep_new_running`: every 5 s, pauses anything newly `running`, in the same way.
 - `drain`: two clean sweeps at least 10 s apart by `date +%s`. A clean sweep means:
   - the hold report reads `walkers: []`, `turns: []` and `quiet: true`, plus `held: true` on every promotion but the first;
@@ -304,7 +308,7 @@
   3. Resume owned pauses deepest first, each re-read with its intervention history.
   4. Check every manifest instance against its prior state. Paused-by-others stays paused.
   5. Run `flag_remove_own` and confirm `held: false`.
-  6. Write `notify.md`: anything left for the owner, the step-5 reconciliation, and every awaited parent whose child became terminal during the pause.
+  6. Write `notify.md`: anything left for the owner, the step-5 reconciliation, and every awaited parent whose child became terminal during the pause. Delivery is as the decision request opened before Task 14 answers.
 - `watch`: resumable from the journal.
   - A duplicate is two new executions of one node whose intervals overlap, or two walker registrations for one instance. Same-second boundaries are ambiguous.
   - It reports hourly until every manifest instance has passed a node boundary or ended, or the owner closes it (`watch --close`).

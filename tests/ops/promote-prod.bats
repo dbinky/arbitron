@@ -752,12 +752,16 @@ SH
   [[ "$output" == *"cannot establish"* ]]
 }
 
-@test "an environment file assignment with leading whitespace or export counts" {
+@test "an environment file assignment with leading whitespace counts; export or spaces around = are unresolved" {
   lib
   unit "" "   ARBITRON_QUEUE_HOLDFLAGPATH=/env/ws" $'queue:\n  holdflagpath: /cfg\n'
   [ "$(flag_path_for_unit arbitron)" = /env/ws ]
-  unit "" "export ARBITRON_QUEUE_HOLDFLAGPATH=/env/ex" $'queue:\n  holdflagpath: /cfg\n'
-  [ "$(flag_path_for_unit arbitron)" = /env/ex ]
+  for line in "export ARBITRON_QUEUE_HOLDFLAGPATH=/env/ex" "ARBITRON_QUEUE_HOLDFLAGPATH = /other" "ARBITRON_CONFIG = /c.yaml"; do
+    unit "" "$line" $'queue:\n  holdflagpath: /cfg\n'
+    run flag_path_for_unit arbitron
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot establish"* ]]
+  done
 }
 
 @test "the flag variable matches in any case after ARBITRON_, as the loader lowercases it" {
@@ -836,4 +840,89 @@ SH
   [ "$status" -ne 0 ]
   [ -d "$F" ] && [ -z "$(ls -A "$F")" ]
   [ "$(journal_get .flag.created)" = false ]
+}
+
+# --- round 2 review ------------------------------------------------------------
+
+@test "an environment file given as a glob is unresolved" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  sed -i "s#EnvironmentFiles=$U/arbitron.env (ignore_errors=no)#EnvironmentFiles=$U/*.env (ignore_errors=yes)#" "$STUB/systemctl"
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"glob"* ]]
+}
+
+@test "a relative config path is unresolved" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_ARGS="--config config.yaml" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"relative"* ]]
+  printf 'ARBITRON_CONFIG=config.yaml\n' > "$U/arbitron.env"
+  UNIT_ARGS="" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"relative"* ]]
+}
+
+@test "a config that is a directory or unreadable is unresolved, never absent" {
+  lib
+  unit "" "" ""
+  mkdir "$U/dir.yaml"
+  UNIT_ARGS="--config $U/dir.yaml" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"as a file"* ]]
+  UNIT_ARGS="--config $U/missing.yaml" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"as a file"* ]]
+}
+
+@test "a plain value continued on the next line is unresolved" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /srv/maintenance\n    backup\n  maxconcurrent: 2\n'
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"continues"* ]]
+  unit "" "" $'queue:\n  holdflagpath: /srv/maintenance\n\n  maxconcurrent: 2\n'
+  [ "$(flag_path_for_unit arbitron)" = /srv/maintenance ]
+}
+
+@test "a flag edited only in its trailing newlines is never removed" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  printf '\n' >> "$F"
+  run flag_remove_own "$F" p1
+  [ "$status" -ne 0 ]
+  [ -e "$F" ]
+  truncate -s -2 "$F"
+  run flag_remove_own "$F" p1
+  [ "$status" -ne 0 ]
+  [ -e "$F" ]
+}
+
+@test "a flag written in place while it is checked is left in place" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  real="$(command -v sha256sum)"
+  # After the snapshot is hashed, rewrite the same bytes in place (same
+  # inode, new change time).
+  printf '#!/bin/sh\nsleep 0.05; cp "%s" "%s.b"; cat "%s.b" > "%s"\nexec "%s" "$@"\n' "$F" "$F" "$F" "$F" "$real" > "$STUB/sha256sum"
+  chmod +x "$STUB/sha256sum"; hash -r
+  run flag_remove_own "$F" p1
+  rm "$STUB/sha256sum"; hash -r
+  [ "$status" -ne 0 ]
+  [ -e "$F" ]
+}
+
+@test "a failed unlink fails the removal even when the caller tests it" {
+  lib
+  F="$BATS_TEST_TMPDIR/flag"
+  flag_create "$F" p1 s1 x
+  printf '#!/bin/sh\nexit 1\n' > "$STUB/rm"; chmod +x "$STUB/rm"; hash -r
+  if ( flag_remove_own "$F" p1 ); then ok=1; else ok=0; fi
+  /bin/rm -f "$STUB/rm"; hash -r
+  [ "$ok" = 0 ]
+  [ -e "$F" ]
 }
