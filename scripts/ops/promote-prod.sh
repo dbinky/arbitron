@@ -12,8 +12,8 @@
 #
 # This is the first version: the build-only path (design §9b steps 1-7 and
 # 9-11). It never acts on prod: `run` and `recover` against prod refuse until
-# the change-set version has passed its dev rehearsal and the owner has
-# answered the exclusive-window decision request. A change set is refused.
+# the change-set version has passed its dev rehearsal and the window is
+# exclusive (decisions 0052, 0053 deployed). A change set is refused.
 # The disposable target exists for the tests, which drive the full prod path
 # against a throwaway server.
 #
@@ -29,7 +29,7 @@ usage() { die "usage: promote-prod.sh <run|dry-run|recover|watch> --target <prod
 # refuse_prod: this version never acts on prod; checked before the lock and
 # before any journal is read.
 refuse_prod() {
-  die "refusing to act on prod: this version is build-only and waits for (1) the change-set version and its passing dev change-set rehearsal, and (2) the owner's answer to the exclusive-window decision request"
+  die "refusing to act on prod: this version is build-only and waits for (1) the change-set version and its passing dev change-set rehearsal, and (2) an exclusive-window: the database-owner lock (decision 0052) and the promotion-token fence on pause and resume (0053), both implemented and deployed"
 }
 
 # --- the journal ---------------------------------------------------------------

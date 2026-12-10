@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - The scripts are shellcheck-clean (`make test-ops`, `make test-deploy`), and every new guard is mutation-checked: revert the guard, see its test fail, restore it.
-- **This version never acts on prod.** `run` and `recover` against prod refuse before reading any journal. The refusal names both missing pieces: the change-set rehearsal and the exclusive-window decision.
+- **This version never acts on prod.** `run` and `recover` against prod refuse before reading any journal. The refusal names the missing pieces: the change-set version and its dev rehearsal, and the exclusive window. DR-014 is answered (0052, 0053), but the window is not exclusive until both of these are implemented and deployed: the database-owner lock (0052, DBLOCK-S1) and the promotion-token fence on pause and resume (0053).
 - A change set is refused, with the reason named.
 - **Never restore the database automatically.** Only the binary is rolled back, and only when no migration ran.
 - The flag path must equal `~/.arbitron/maintenance` expanded (dev: `/home/arbitron/.arbitron/server-hold` inside the container). A literal `~` is refused. The flag is created exclusively, and the script removes only a flag carrying its own `promotion_id`.
@@ -102,7 +102,8 @@
 
 **Interfaces:**
 - Consumes: `with_lock`, `is_active`, `server_pid`, and `HOLD_FLAG` from `arbdev.sh`.
-- Produces: `arbdev.sh rehearse --approve <sha256>`. It runs `with_lock`, then refuses if `$ROOT/maintenance` exists. Next it creates `$ROOT/maintenance` exclusively, holding `{"rehearsal": "<id>", "started_at": …}`. Then it runs `"$PROMOTE" dry-run --target dev --rehearsal <id> --approve <d> --foreground` with `ARB_DEV_ROOT`, `PORT` and `HOLD_FLAG` exported, where `PROMOTE` defaults to `$REPO/scripts/ops/promote-prod.sh` and `ARB_DEV_PROMOTE` overrides it for tests.
+- Produces: `arbdev.sh rehearse --approve <sha256>`. It runs `with_lock`, then refuses if `$ROOT/maintenance` exists. Next it creates `$ROOT/maintenance` exclusively, holding `{"rehearsal": "<id>", "started_at": …, "sha": <builds/current>, "digest": <sha256 of its arbitron>, "activation": <active.json .activation>, "wrapper_pid": $$}`.
+- The wrapper passes its lock file descriptors to the child. On entry, `dry-run` proves the wrapper still holds both locks. `flock -n` on each lock file must fail, `wrapper_pid` must be alive, and the dry run must be that process's descendant (via `/proc/<pid>/stat` ppid chain). A marker that only survived a failed run is never enough. Then it runs `"$PROMOTE" dry-run --target dev --rehearsal <id> --approve <d> --foreground` with `ARB_DEV_ROOT`, `PORT` and `HOLD_FLAG` exported, where `PROMOTE` defaults to `$REPO/scripts/ops/promote-prod.sh` and `ARB_DEV_PROMOTE` overrides it for tests.
 - After the call, the marker is cleared only when one of these holds:
   - the dry run passed;
   - it failed, and the expected build is serving (`is_active` on `builds/current`, the container running, `server_pid` exe hash) and `$ROOT/home/.arbitron/server-hold` does not exist.
@@ -119,7 +120,11 @@
 
 ### Task 7: `rehearse --recover <id>`
 
-**Interfaces:** `arbdev.sh rehearse --recover <id>` runs under `with_lock`. It refuses unless the marker names `<id>`. If no container is running, it restarts the expected build (`do_deploy --force-maintenance "$(readlink builds/current)"`). It removes the server flag only when the flag's `promotion_id` equals `<id>`. It clears the marker only when the expected build is serving and no flag is left.
+**Interfaces:** `arbdev.sh rehearse --recover <id>` runs under `with_lock`. It refuses unless the marker names `<id>`.
+- If no container is running, it restarts the marker's recorded `sha` through the supported path: `manual do_deploy --force-maintenance <sha>`. `manual` strips the flag, and `do_deploy` takes exactly one argument.
+- It then requires the server exe to hash to the marker's `digest`.
+- It removes the server flag only when the flag's `promotion_id` equals `<id>` and its bytes are unchanged. The digest is the one the dry run journaled in `$ARB_DEV_ROOT/rehearsals/<id>/state.json`.
+- It clears the marker only when the recorded build is serving and no flag is left.
 
 - [ ] Write the failing tests:
   - `"recover with another id is refused"`.
@@ -147,7 +152,8 @@
 **Interfaces:** `dev_preconditions` requires all of the following:
 - the artifact and canary bindings (Tasks 3 and 4);
 - `$ARB_DEV_ROOT/maintenance` naming this `--rehearsal` id;
-- the container `arbitron-dev` running the expected image, with its builds mount bound to `$ARB_DEV_ROOT/builds`;
+- the container `arbitron-dev` running the expected image, with its builds mount bound to `$ARB_DEV_ROOT/builds` and its home mount (`/home/arbitron`) bound to `$ARB_DEV_ROOT/home`;
+- the database: `database.path` read from dev's config (today `/home/arbitron/.arbitron/data/arbitron.db`), mapped to the host through the home mount. The file the server pid holds open must have the same device and inode, recorded in the journal;
 - no server flag at `$ARB_DEV_ROOT/home/.arbitron/server-hold`;
 - zero non-terminal instances (`GET /api/v1/instances`, paged to the end, every state other than `completed|failed|cancelled`).
 
@@ -161,19 +167,24 @@
 
 **Interfaces:** `dry_run_steps` does the following, in order:
 1. `flag_create` on the dev flag.
-2. Two observe-only sweeps, at least 10 s apart:
-   - If a sweep finds any non-terminal instance, it reports the id, removes our flag, and exits non-zero.
+2. Two observe-only clean sweeps, at least 10 s apart by `date +%s`. A clean sweep needs all of these:
+   - no non-terminal instance;
+   - a well-formed admin hold report with `held: true`, `walkers: []`, `turns: []` and `quiet: true`;
+   - no children of the container's `arbitron serve` pid (from `server_pid`, not the container's init).
+   - If a sweep finds a non-terminal instance, it reports the id, removes our flag, and exits non-zero. Any other unclean sweep is retried until a 10-minute timeout, which then aborts the same way.
    - It sends no pause or resume, including during cleanup.
 3. `docker stop arbitron-dev`.
 4. The backup: `sqlite3 "file:$db?mode=ro" ".backup $copy"`, then `PRAGMA integrity_check` (which must print `ok`).
 5. Compare the copy with the stopped source: the `schema_migrations` set and the `instances` row count. Record both in the journal.
 
-`$db` is `$ARB_DEV_ROOT/home/.arbitron/arbitron.db`.
+`$db` is the database Task 9 bound by device and inode. Its identity is checked again after the stop and before the backup, and a mismatch refuses.
 
 - [ ] Write the failing tests:
   - `"an instance starting between the precheck and the hold aborts before the stop, with zero pause and resume requests"`: the curl stub counts `/pause` and `/resume` and both must be 0, and the docker log has no `stop`.
   - `"a clean close and a kept WAL both back up"`: use real sqlite3 on a temp database, once with WAL left open.
   - `"a backup source missing after the stop is refused and the path stays absent"`.
+  - `"an empty instance list with a live walker, or a child of the server, is not a clean sweep"`.
+  - `"a database replaced between the bind and the backup is refused"`.
 - [ ] Run, implement, run, mutate, then commit.
 
 ### Task 11: start held, check, release, record
@@ -185,15 +196,16 @@
 4. Trigger `ARB-promote-probe`, require that its instance stays `queued`, and record its id. This is a one-script-node workflow that `dev_preconditions` creates before the hold if it is absent. The rehearsal never triggers it before the hold, so "zero non-terminal instances" still holds.
 5. Record `{digest, migrations:[…]}` in `$ARB_DEV_ROOT/rehearsals/<id>.json`.
 6. Remove our flag and confirm `held: false`.
-7. Require the recorded instance to leave `queued` within 120 s.
-8. Write `pass: true` to the rehearsal record.
+7. Require the recorded instance to reach `completed` within 120 s, with one node execution of its script node in its trace. Leaving `queued` is not enough, since a cancelled run also leaves it.
+8. Write `pass: true`, with the activation id and `completed_at`, to the rehearsal record.
 9. Print a redacted one-paragraph summary for the books.
 
 - [ ] Write the failing tests:
   - `"a write refused with another code fails the rehearsal"`.
   - `"a write that succeeds while held fails the rehearsal"`.
   - `"a trigger that starts while held fails the rehearsal"`.
-  - `"the pass is written only after the queued instance starts"`.
+  - `"the pass is written only after the queued instance completes with an execution"`.
+  - `"a probe cancelled while queued fails the rehearsal"`.
   - `"the summary names no host, IP or home path"`: run `scripts/ops/redaction-check.sh` on it and expect it clean.
 - [ ] Run, implement, run, mutate, then commit.
 
@@ -225,8 +237,22 @@
   - holders of the database (including `-wal` and `-shm`) or of the workspace root: none other than `MainPID` while running, none at all while stopped;
   - any unreadable `/proc` entry fails.
 - `first_promotion_gate`: `configured: false`, the running digest equal to `--first-promotion`, and the prospective flag line passing `check_flag_path`.
+- `bind_rehearsal <digest>`: there must be a passing rehearsal record for exactly `<digest>`, with the current activation id and a `completed_at` later than that activation's `activated_at`.
+- `exclusive_use` covers:
+  - system and user units (`systemctl list-units --all` for both managers);
+  - each readable process's `fd/*`, `cwd`, `root` and file-backed `maps`.
+- `exclusive_use` runs at five points: before the hold, before the stop, after the stop, before the backup, and before a binary rollback.
 
-- [ ] Write the failing tests: `"a running digest that does not match --first-promotion is refused"`, `"another unit naming the database is refused"`, `"a second holder of the WAL is refused"`, and `"an unreadable process entry fails the check"`. Then run, implement, run, mutate, commit.
+- [ ] Write the failing tests:
+  - `"a running digest that does not match --first-promotion is refused"`
+  - `"another unit naming the database is refused"`
+  - `"a user unit naming the workspace root is refused"`
+  - `"a second holder of the WAL is refused"`
+  - `"a process with its cwd or a mapping under the workspace root is refused"`
+  - `"an unreadable process entry fails the check"`
+  - `"no passing rehearsal of the approved digest refuses"`
+  - `"a redeploy of identical bytes invalidates the old rehearsal"`
+- [ ] Run, implement, run, mutate, commit.
 
 ### Task 14: hold, pause, cascades, sweep, drain
 
@@ -234,7 +260,12 @@
 - `pause_manifest`: lists the non-terminal instances, paged.
 - `pause_running`: pauses each running instance whose parent is not running, writing an intent first, then re-reads the subtree to record owned cascades.
 - `stop_for_owner` triggers when any paused row has `paused_from_state` = `waiting`, or a webhook or timer registration, or when a pause answer was lost.
-- `drain`: two clean sweeps at least 10 s apart by `date +%s`. A clean sweep means the hold report reads `walkers: []`, `turns: []`, `quiet: true` and `held: true`, every owned pause is still `paused`, and `MainPID` has no children.
+- Later promotions must see `held: true` before the first pause. The first promotion instead announces the unheld window (written to `notify.md` and to the journal) before its first pause.
+- `sweep_new_running`: every 5 s, pauses anything newly `running`, in the same way.
+- `drain`: two clean sweeps at least 10 s apart by `date +%s`. A clean sweep means:
+  - the hold report reads `walkers: []`, `turns: []` and `quiet: true`, plus `held: true` on every promotion but the first;
+  - every owned pause is still `paused`;
+  - `MainPID` has no children.
 - The drain times out after `PROMOTE_DRAIN_TIMEOUT` (default 1800 s).
 
 - [ ] Write the failing tests:
@@ -243,6 +274,9 @@
   - `"an operator pause is left alone and listed"`.
   - `"two sweeps less than 10 s apart do not count"`: `sleep` is stubbed to return at once.
   - `"a drain timeout leaves everything paused and the flag in place"`.
+  - `"the first promotion drains with configured: false, and its timeout report says admission was not fenced"`.
+  - `"a later promotion that is not held refuses before any pause"`.
+  - `"an instance that starts running during the drain is paused by the 5 s sweep"`.
 - [ ] Run, implement, run, mutate, commit.
 
 ### Task 15: stop, back up, reconcile, swap, post-swap, rollback
@@ -264,13 +298,25 @@
 ### Task 16: resume, clear, watch
 
 **Interfaces:**
-- `release`: writes the watch baseline, then the cutoff, then resumes owned pauses deepest first, each re-read with its intervention history. Then it runs `flag_remove_own`, confirms `held: false`, and writes the notification text to `$PROMOTE_ROOT/<id>/notify.md`.
-- `watch`: resumable from the journal. It reports a duplicate when two new executions of one node overlap, and marks same-second boundaries as ambiguous.
+- `release` does the following, in order:
+  1. Write the watch baseline and arm the watch (journal `.watch.armed`).
+  2. Write the cutoff.
+  3. Resume owned pauses deepest first, each re-read with its intervention history.
+  4. Check every manifest instance against its prior state. Paused-by-others stays paused.
+  5. Run `flag_remove_own` and confirm `held: false`.
+  6. Write `notify.md`: anything left for the owner, the step-5 reconciliation, and every awaited parent whose child became terminal during the pause.
+- `watch`: resumable from the journal.
+  - A duplicate is two new executions of one node whose intervals overlap, or two walker registrations for one instance. Same-second boundaries are ambiguous.
+  - It reports hourly until every manifest instance has passed a node boundary or ended, or the owner closes it (`watch --close`).
 
 - [ ] Write the failing tests:
   - `"an operator claim of a cascade-paused child is listed, not resumed"`.
   - `"a release with nothing to resume and one queued instance that finishes at once: the watch still covers it"`.
   - `"two short overlapping executions are reported as a duplicate"`.
+  - `"two walker registrations for one instance are reported as a duplicate"`.
+  - `"a webhook wait and a timer wait that predate the promotion survive and fire after release"`.
+  - `"a manifest instance whose state changed by someone else is listed and left alone"`.
+  - `"the watch persists and resumes after a restart until every instance passed a node boundary"`.
   - `"death just after the flag's removal with nothing resumed: the cutoff is on disk and recovery keeps the released state"`.
 - [ ] Run, implement, run, mutate, commit.
 
