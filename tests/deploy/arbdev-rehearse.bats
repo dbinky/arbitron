@@ -835,3 +835,20 @@ this_root_units() {
   [ "$status" -ne 0 ]
   [ -z "$(ls -A "$TMPDIR")" ]
 }
+
+@test "a dry run killed after promote-prod.sh made its flag is recovered: recover finds the journal promote-prod.sh wrote" {
+  # The child is the real promote-prod.sh's flag_create, in the journal
+  # dry-run uses, then the child dies with the container stopped.
+  export REAL_PROMOTE="$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh" SHA
+  PROMOTE_RC=9 PROMOTE_DO='id="$(jq -r .rehearsal "$ARB_DEV_ROOT/maintenance")"
+    export PROMOTE_DIR="$ARB_DEV_ROOT/rehearsals/$id"; mkdir -p "$PROMOTE_DIR"
+    PROMOTE_SOURCE_ONLY=1 . "$REAL_PROMOTE"
+    flag_create "$ARB_DEV_ROOT/home/.arbitron/server-hold" "$id" "$SHA" "dev rehearsal $id"
+    rm -f "$DOCKER_PS_ID"' run "$SCRIPT" rehearse --approve "$APPROVE"
+  [ "$status" -ne 0 ]; [ -e "$M" ]; [ -e "$H" ]; [ -e "$FLAG" ]
+  id="$(jq -r .rehearsal "$M")"
+  [ "$(jq -r .promotion_id "$FLAG")" = "$id" ]
+  up_runs
+  run "$SCRIPT" rehearse --recover "$id"
+  [ "$status" -eq 0 ]; [ ! -e "$FLAG" ]; [ ! -e "$M" ]; [ ! -e "$H" ]
+}

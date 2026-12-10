@@ -485,12 +485,15 @@ PROC="${ARB_PROC:-/proc}"
 DEV_HOME=/home/arbitron
 DEV_CONFIG="$DEV_HOME/.arbitron/config.yaml"
 DEV_PID="" DEV_PORT="" DEV_DIGEST=""
+# The dev container, by name until the preconditions bind its immutable id;
+# from then on every inspect, stop and start names that id.
+DEV_CTR=arbitron-dev
 
 # dev_server_pid: the one `arbitron serve` among the children of the dev
 # container's init.
 dev_server_pid() {
   local init kids k a0 a1 found=""
-  init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container's process"
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' "$DEV_CTR" 2>/dev/null)" || die "cannot read the dev container's process"
   [[ "$init" =~ ^[1-9][0-9]*$ ]] || die "the dev container is not running"
   kids="$(cat "$PROC/$init"/task/*/children 2>/dev/null || true)"
   for k in $kids; do
@@ -596,10 +599,10 @@ dev_endpoint() { dev_bind "$1" "$2"; echo "http://127.0.0.1:$DEV_PORT"; }
 dev_container_ok() {
   local want img src d
   if [ -f "$ARB_DEV_ROOT/local-image/Dockerfile" ]; then want=arbitron-dev-tools:local; else want=arbitron-dev-tools:latest; fi
-  img="$("$DOCKER" inspect -f '{{.Config.Image}}' arbitron-dev 2>/dev/null)" || die "cannot inspect the dev container"
+  img="$("$DOCKER" inspect -f '{{.Config.Image}}' "$DEV_CTR" 2>/dev/null)" || die "cannot inspect the dev container"
   [ "$img" = "$want" ] || die "the dev container runs image '$img', not $want"
   for d in /opt/arbitron/builds:builds "$DEV_HOME:home"; do
-    src="$("$DOCKER" inspect -f "{{range .Mounts}}{{if eq .Destination \"${d%%:*}\"}}{{.Source}}{{end}}{{end}}" arbitron-dev 2>/dev/null)" ||
+    src="$("$DOCKER" inspect -f "{{range .Mounts}}{{if eq .Destination \"${d%%:*}\"}}{{.Source}}{{end}}{{end}}" "$DEV_CTR" 2>/dev/null)" ||
       die "cannot inspect the dev container's mounts"
     [ -n "$src" ] && { [ "$src" = "$ARB_DEV_ROOT/${d#*:}" ] || [ "$src" = "$(cd "$ARB_DEV_ROOT/${d#*:}" && pwd -P)" ]; } ||
       die "the dev container's ${d%%:*} mount is '$src', not this root's ${d#*:}"
@@ -725,6 +728,8 @@ dev_preconditions() {
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "$m names no build"
   dg="$(bind_artifact "$ARB_DEV_ROOT/builds" "$sha" "$2")" || exit 1
   bind_canaries "$ARB_DEV_ROOT/builds" "$sha"
+  DEV_CTR="$("$DOCKER" inspect -f '{{.Id}}' arbitron-dev 2>/dev/null)" && [[ "$DEV_CTR" =~ ^[0-9a-f]{64}$ ]] ||
+    die "cannot read the dev container's id"
   dev_container_ok
   dev_bind "$sha" "$dg"
   flag_absent "$(dev_flag)"
@@ -733,7 +738,7 @@ dev_preconditions() {
   [ -z "$nt" ] || die "dev has non-terminal instances the rehearsal did not create: $(tr '\n' ' ' <<< "$nt")"
   dev_install_probe
   journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --argjson port "$DEV_PORT" --argjson db "$db" \
-    '{rehearsal: $id, sha: $sha, digest: $dg, port: $port, db: $db}')"
+    --arg ctr "$DEV_CTR" '{rehearsal: $id, sha: $sha, digest: $dg, port: $port, db: $db, container: $ctr}')"
   echo "$sha"
 }
 
@@ -754,7 +759,9 @@ hold_report() {
   [ "${r%% *}" = 200 ] || { echo "no hold report (${r%% *})"; return 1; }
   jq -ce '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.quiet | type) == "boolean" and
           (.walkers | type) == "array" and (.turns | type) == "array" and (.quiet_seconds | type) == "number" and
-          ((.last_instance_update | type) | . == "string" or . == "null")' <<< "${r#* }" >/dev/null 2>&1 ||
+          has("last_instance_update") and
+          (.last_instance_update == null or (.last_instance_update | type == "string" and
+            test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")))' <<< "${r#* }" >/dev/null 2>&1 ||
     { echo "a malformed hold report"; return 1; }
   printf '%s' "${r#* }"
 }
@@ -772,7 +779,7 @@ dev_sweep() {
   [ -z "$nt" ] || { echo "$nt"; return 2; }
   b="$(hold_report)" || { echo "$b"; return 1; }
   for r in "$a" "$b"; do
-    jq -e '.held == true and .configured == true and .walkers == [] and .turns == [] and .quiet == true' <<< "$r" >/dev/null ||
+    jq -e '.held == true and .configured == true and .walkers == [] and .turns == [] and .quiet == true and .quiet_seconds >= 10' <<< "$r" >/dev/null ||
       { echo "the hold report is not held, configured, empty and quiet"; return 1; }
   done
   [ "$(jq -c .last_instance_update <<< "$a")" = "$(jq -c .last_instance_update <<< "$b")" ] ||
@@ -829,23 +836,24 @@ sqlite_ro() {
 # the copy's integrity and that it has the source's migration set and
 # instance count. Records them.
 dev_backup() {
-  local host id copy src m_src m_copy n_src n_copy
+  local host id src m_src m_copy n_src n_copy
   host="$(journal_get .db.host)"; id="$(journal_get .db.id)"
   [ -e "$host" ] || die "the database $host is missing after the stop; nothing backed up"
-  [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
-  copy="$PROMOTE_DIR/backup.db"
-  case "$copy" in *"'"*|*$'\n'*) die "the backup path $copy has a quote or a newline" ;; esac
-  [ ! -e "$copy" ] || die "a backup already exists at $copy"
+  [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
+  [ ! -e "$PROMOTE_DIR/backup.db" ] || die "a backup already exists in $PROMOTE_DIR"
   src="$(sqlite_ro "$host")"
-  sqlite3 "$src" ".backup '$copy'" || die "the backup of $host failed"
-  [ "$(sqlite3 "$copy" 'PRAGMA integrity_check')" = ok ] || die "the backup copy fails its integrity check"
-  [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host was replaced during the backup"
+  # Run from the rehearsal's directory, so no host path enters SQLite's
+  # dot-command parser.
+  ( cd "$PROMOTE_DIR" && sqlite3 "$src" '.backup backup.db' ) || die "the backup of $host failed"
+  [ "$(sqlite3 "$PROMOTE_DIR/backup.db" 'PRAGMA integrity_check')" = ok ] || die "the backup copy fails its integrity check"
   m_src="$(sqlite3 "$src" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
-    m_copy="$(sqlite3 "$copy" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+    m_copy="$(sqlite3 "$PROMOTE_DIR/backup.db" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
     n_src="$(sqlite3 "$src" 'SELECT count(*) FROM instances')" &&
-    n_copy="$(sqlite3 "$copy" 'SELECT count(*) FROM instances')" || die "cannot compare the backup with its source"
+    n_copy="$(sqlite3 "$PROMOTE_DIR/backup.db" 'SELECT count(*) FROM instances')" || die "cannot compare the backup with its source"
+  # The source is still the bound file after the copy and every comparison.
+  [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host was replaced during the backup"
   [ "$m_src" = "$m_copy" ] && [ "$n_src" = "$n_copy" ] || die "the backup differs from its source (migrations or instance count)"
-  journal_set backup "$(jq -cn --arg p "$copy" --arg m "$m_copy" --argjson n "$n_copy" \
+  journal_set backup "$(jq -cn --arg p "$PROMOTE_DIR/backup.db" --arg m "$m_copy" --argjson n "$n_copy" \
     '{backup: {path: $p, migrations: ($m | if . == "" then [] else split(",") | map(tonumber) end), instances: $n}}')"
 }
 
@@ -858,8 +866,8 @@ dry_run_steps() {
   flag_create "$(dev_flag)" "$id" "$sha" "dev rehearsal $id"
   dev_drain "$id"
   journal_set stop '{"stop": {"sent": true}}'
-  "$DOCKER" stop arbitron-dev >/dev/null || die "docker stop failed; dev stays held"
-  init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container after the stop"
+  "$DOCKER" stop "$DEV_CTR" >/dev/null || die "docker stop failed; dev stays held"
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' "$DEV_CTR" 2>/dev/null)" || die "cannot read the dev container after the stop"
   [ "$init" = 0 ] || die "the dev container did not stop; dev stays held"
   journal_set stopped '{"stop": {"done": true}}'
   dev_backup
@@ -909,7 +917,10 @@ dry_run_finish() {
   local id="$1" sha dg r code body probe start st n act t
   sha="$(journal_get .sha)"; dg="$(journal_get .digest)"
   journal_set start '{"start": {"sent": true}}'
-  "$DOCKER" start arbitron-dev >/dev/null || die "docker start failed; dev stays held"
+  DEV_CTR="$(journal_get .container)"
+  "$DOCKER" start "$DEV_CTR" >/dev/null || die "docker start failed; dev stays held"
+  # The same container, still this root's image and mounts, before any request.
+  dev_container_ok
   dev_wait_bind "$sha" "$dg"
   [ "$DEV_PORT" = "$(journal_get .port)" ] || die "dev came back on port $DEV_PORT, not its earlier endpoint; dev stays held"
   hold_is true || die "dev did not start held and configured; dev stays held"
@@ -970,7 +981,8 @@ dev_container_lock() {
 # it, and we inherited it.
 held_on() {
   local fd
-  [ "$(readlink "/proc/$$/fd/$1" 2>/dev/null)" = "$2" ] || return 1
+  local a b
+  a="$(stat -L -c %d:%i "/proc/$$/fd/$1" 2>/dev/null)" && b="$(stat -L -c %d:%i -- "$2" 2>/dev/null)" && [ "$a" = "$b" ] || return 1
   exec {fd}> "$2" || return 1
   if flock -n "$fd"; then exec {fd}>&-; return 1; fi
   exec {fd}>&-

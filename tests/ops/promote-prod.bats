@@ -1299,6 +1299,7 @@ dev_env() {
 echo "$*" >> "$DOCKER_LOG"
 [ -f "$(dirname "$0")/docker.hook" ] && . "$(dirname "$0")/docker.hook"
 case "$*" in *State.Pid*) if [ -e "$BATS_TEST_TMPDIR/running" ]; then echo 100; else echo 0; fi; exit 0 ;; esac
+case "$*" in *'{{.Id}}'*) echo "${STUB_ID:-$CTR}"; exit 0 ;; esac
 case "$*" in *Config.Image*) echo "${STUB_IMAGE:-arbitron-dev-tools:latest}"; exit 0 ;; esac
 case "$*" in *'"/home/arbitron"'*) echo "${STUB_HOME:-$ARB_DEV_ROOT/home}"; exit 0 ;; esac
 case "$*" in *'"/opt/arbitron/builds"'*) echo "${STUB_BUILDS:-$ARB_DEV_ROOT/builds}"; exit 0 ;; esac
@@ -1306,6 +1307,7 @@ exit 0
 STUB
   chmod +x "$STUB/docker"; : > "$STUB/docker.hook"
   export PROMOTE_DOCKER="$STUB/docker"
+  export CTR; CTR="$(printf 'f%.0s' {1..64})"
   export ARB_PROC="$BATS_TEST_TMPDIR/proc"
   mkdir -p "$ARB_PROC/self/ns" "$ARB_PROC/100/task/100"
   ln -sfn 'net:[4026531840]' "$ARB_PROC/self/ns/net"
@@ -1602,12 +1604,12 @@ held_ready() {
   dev_preconditions "$RID" "$DIGEST" > /dev/null
   route "$API" "GET /api/v1/system/hold" "$HOLD_OK"
   fake_clock
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
   : > "$API/requests"
   FLAG="$ARB_DEV_ROOT/home/.arbitron/server-hold"
   DB="$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db"
 }
-stopped() { grep -c '^stop arbitron-dev' "$DOCKER_LOG" || true; }
+stopped() { grep -c "^stop $CTR" "$DOCKER_LOG" || true; }
 pauses() { grep -cE '/(pause|resume)' "$API/requests" || true; }
 
 @test "a settled dev is held, swept twice 10 s apart, stopped and backed up, with nothing paused" {
@@ -1707,7 +1709,7 @@ os._exit(0)' "$DB"
 
 @test "a backup source missing after the stop is refused and the path stays absent" {
   lib; held_ready
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" "%s" ;; esac\n' "$DB" > "$STUB/docker.hook"
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running" "%s" ;; esac\n' "$DB" > "$STUB/docker.hook"
   run dry_run_steps "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"missing"* ]]
   [ ! -e "$DB" ]; [ "$(journal_get '.backup // empty')" = "" ]
@@ -1715,7 +1717,7 @@ os._exit(0)' "$DB"
 
 @test "a database replaced between the bind and the backup is refused" {
   lib; held_ready
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running"; cp "%s" "%s.new"; mv "%s.new" "%s" ;; esac\n' "$DB" "$DB" "$DB" "$DB" > "$STUB/docker.hook"
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running"; cp "%s" "%s.new"; mv "%s.new" "%s" ;; esac\n' "$DB" "$DB" "$DB" "$DB" > "$STUB/docker.hook"
   run dry_run_steps "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not the file bound before the hold"* ]]
   [ "$(journal_get '.backup // empty')" = "" ]
@@ -1774,7 +1776,7 @@ TRIGGER_KEY="POST /api/v1/workflows/ARB-promote-probe/trigger"
 finish_ready() {
   held_ready
   dry_run_steps "$RID" > /dev/null
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running" ;; "start $CTR") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
   route "$API" "$WRITE_KEY" '{"code":503,"body":{"error":"internal server error","code":"MAINTENANCE_HOLD"}}'
   route "$API" "$TRIGGER_KEY" "{\"code\":202,\"body\":{\"instanceId\":\"$PROBE\",\"state\":\"queued\"}}"
   # Held until our flag goes, then released.
@@ -1789,7 +1791,7 @@ finish_ready() {
   lib; finish_ready
   run dry_run_finish "$RID"
   [ "$status" -eq 0 ]
-  grep -qx 'start arbitron-dev' "$DOCKER_LOG"
+  grep -qx "start $CTR" "$DOCKER_LOG"
   jq -e --arg d "$DIGEST" --arg p "$PROBE" --arg a "$A1" \
     '.pass == true and .digest == $d and .probe == $p and .activation == $a and (.completed_at | type == "string") and .migrations == []' "$REC"
   [ ! -e "$FLAG" ]
@@ -1882,7 +1884,7 @@ finish_ready() {
   lib; finish_ready
   # docker start brings up a server that runs another binary.
   printf 'x' > "$BATS_TEST_TMPDIR/other"
-  printf 'case "$*" in "start arbitron-dev") : > "%s/running"; rm -rf "%s/101"; echo "102 " > "%s/100/task/100/children" ;; esac\n' \
+  printf 'case "$*" in "start $CTR") : > "%s/running"; rm -rf "%s/101"; echo "102 " > "%s/100/task/100/children" ;; esac\n' \
     "$BATS_TEST_TMPDIR" "$ARB_PROC" "$ARB_PROC" > "$STUB/docker.hook"
   proc_server 102 "$BATS_TEST_TMPDIR/other" "$DEV_PORT" 77777
   SLEEP_STEP=10 run dry_run_finish "$RID"
@@ -1944,7 +1946,7 @@ full_routes() {
 
 @test "dry-run runs the whole rehearsal from the command line, its journal where recover reads it" {
   lib; dev_ready; fake_clock
-  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; "start arbitron-dev") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running" ;; "start $CTR") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
   full_routes
   run as_wrapper dry-run --target dev --rehearsal "$RID" --approve "$DIGEST" --foreground
   [ "$status" -eq 0 ]; [[ "${lines[-1]}" == *"Pass."* ]]
@@ -2001,7 +2003,7 @@ full_routes() {
   p2="$(free_port)"; A2="$BATS_TEST_TMPDIR/api2"; mkdir -p "$A2"; echo '{}' > "$A2/routes.json"
   fake_api "$p2" "$A2"
   route "$A2" "GET /api/v1/health" "{\"code\":200,\"body\":{\"version\":\"main-${SHA:0:12}\"}}"
-  printf 'case "$*" in "start arbitron-dev") : > "%s/running" ;; esac\n' "$BATS_TEST_TMPDIR" > "$STUB/docker.hook"
+  printf 'case "$*" in "start $CTR") : > "%s/running" ;; esac\n' "$BATS_TEST_TMPDIR" > "$STUB/docker.hook"
   proc_server 101 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$p2" 88888
   run dry_run_finish "$RID"
   [ "$status" -ne 0 ]; [[ "$output" == *"not its earlier endpoint"* ]]
@@ -2184,4 +2186,80 @@ takeover_after() {
     "$0" dry-run --target dev --rehearsal "$1" --approve "$2" --foreground; rc=$?; exit $rc' "$SCRIPT" "$RID" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"descriptor 9"* ]]
   [ "$(requests "$API")" = 0 ]
+}
+
+# --- review round 2 -------------------------------------------------------------------
+
+@test "a hold report without its clock key, with a bad clock, or quiet under 10 s is never a clean sweep" {
+  lib; held_ready
+  for r in '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30}' \
+           '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":"yesterday"}' \
+           '{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":0,"last_instance_update":null}'; do
+    rm -f "$PROMOTE_DIR/state.json" "$FLAG"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
+    route "$API" "GET /api/v1/system/hold" "{\"code\":200,\"body\":$r}"
+    SLEEP_STEP=60 run dry_run_steps "$RID"
+    [ "$status" -ne 0 ]; [[ "$output" == *"did not settle"* ]]; [ "$(stopped)" = 0 ]
+  done
+}
+
+@test "a clock with a zone offset or fractional seconds is well formed" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true,"quiet_seconds":30,"last_instance_update":"2026-12-10T00:00:01.5+01:00"}}'
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+}
+
+@test "the start names the container bound at the precheck, and checks its mounts before any request" {
+  lib; finish_ready
+  # The container came back with another root's home.
+  printf 'case "$*" in "start $CTR") : > "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  STUB_HOME=/elsewhere/home run dry_run_finish "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"mount"* ]]
+  grep -qx "start $CTR" "$DOCKER_LOG"; [ "$(grep -c '^start arbitron-dev' "$DOCKER_LOG" || true)" = 0 ]
+  [ "$(requests "$API")" = 0 ]; [ -e "$FLAG" ]
+}
+
+@test "the stop names the container bound at the precheck, even after the name moves" {
+  lib; held_ready
+  STUB_ID="$(printf 'e%.0s' {1..64})" run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]; grep -qx "stop $CTR" "$DOCKER_LOG"
+}
+
+@test "a source replaced while the copy is compared is refused" {
+  lib; held_ready
+  local real; real="$(command -v sqlite3)"
+  printf '#!/bin/bash\ncase "$*" in *backup.db*schema_migrations*) cp "%s" "%s.n"; mv "%s.n" "%s" ;; esac\nexec %s "$@"\n' "$DB" "$DB" "$DB" "$DB" "$real" > "$STUB/sqlite3"
+  chmod +x "$STUB/sqlite3"; hash -r
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"replaced during the backup"* ]]
+  [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+@test "a dev root with an apostrophe backs up" {
+  lib
+  export ARB_DEV_ROOT_OVERRIDE="$BATS_TEST_TMPDIR/owner's dev"
+  held_ready
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]; [ -f "$PROMOTE_DIR/backup.db" ]
+}
+
+@test "a database reached through a link backs up the file it names" {
+  lib; dev_ready
+  d="$ARB_DEV_ROOT/home/.arbitron/data"
+  mv "$d/arbitron.db" "$d/real.db"; ln -s real.db "$d/arbitron.db"
+  ln -sfn "$d/real.db" "$ARB_PROC/101/fd/9"
+  dev_preconditions "$RID" "$DIGEST" > /dev/null
+  route "$API" "GET /api/v1/system/hold" "$HOLD_OK"; fake_clock
+  printf 'case "$*" in "stop $CTR") rm -f "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+}
+
+@test "an inherited lock is recognised through a spelling with /./ or a trailing slash" {
+  lib
+  d="$BATS_TEST_TMPDIR/locks"; mkdir -p "$d"
+  exec 9> "$d/./x.lock"; flock -n 9
+  held_on 9 "$d/x.lock"
+  held_on 9 "$d//x.lock"
+  exec 9>&-
 }
