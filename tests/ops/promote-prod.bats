@@ -1276,6 +1276,7 @@ proc_server() {
   ln -sfn "$2" "$p/exe"
   ln -sfn "socket:[$4]" "$p/fd/7"
   ln -sfn 'net:[4026531840]' "$p/ns/net"
+  mkdir -p "$p/task/$1"; : > "$p/task/$1/children"
   printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n' > "$p/net/tcp"
   printf '   0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 %s 1\n' "$3" "$4" >> "$p/net/tcp"
   printf '  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n' > "$p/net/tcp6"
@@ -1574,4 +1575,183 @@ writes() { grep -vc '^GET ' "$1/requests" || true; }
   sed -i 's#^  path: "/home/arbitron/.arbitron/data/arbitron.db"$#&\n  journal: "wal"#' "$ARB_DEV_ROOT/home/.arbitron/config.yaml"
   run dev_preconditions "$RID" "$DIGEST"
   [ "$status" -ne 0 ]; [[ "$output" == *"exactly one path line"* ]]
+}
+
+HOLD_OK='{"code":200,"body":{"held":true,"configured":true,"walkers":[],"turns":[],"last_instance_update":null,"quiet_seconds":120,"quiet":true}}'
+
+# fake_clock: `date +%s` reads $CLOCK; `sleep N` adds ${SLEEP_STEP:-N} to it
+# (a sleep cut short is SLEEP_STEP=1) and logs N. Any other date is real.
+fake_clock() {
+  CLOCK="$BATS_TEST_TMPDIR/clock"; echo 1000000 > "$CLOCK"; export CLOCK
+  local real; real="$(command -v date)"
+  printf '#!/bin/bash\nif [ "$*" = "+%%s" ]; then cat "$CLOCK"; else exec %s "$@"; fi\n' "$real" > "$STUB/date"
+  # More than 300 sleeps is a loop that never ends: kill it.
+  printf '#!/bin/bash\necho "$1" >> "%s/sleeps"\n[ "$(wc -l < "%s/sleeps")" -le 300 ] || { echo "sleep: endless loop" >&2; kill -TERM $PPID; exit 1; }\necho $(( $(cat "$CLOCK") + ${SLEEP_STEP:-$1} )) > "$CLOCK"\n' "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$STUB/sleep"
+  chmod +x "$STUB/date" "$STUB/sleep"; hash -r
+}
+
+# held_ready: dev_ready, its preconditions recorded, a settled hold report,
+# the fake clock, and a docker stop that stops the container.
+held_ready() {
+  dev_ready
+  dev_preconditions "$RID" "$DIGEST" > /dev/null
+  route "$API" "GET /api/v1/system/hold" "$HOLD_OK"
+  fake_clock
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" ;; esac\n' > "$STUB/docker.hook"
+  : > "$API/requests"
+  FLAG="$ARB_DEV_ROOT/home/.arbitron/server-hold"
+  DB="$ARB_DEV_ROOT/home/.arbitron/data/arbitron.db"
+}
+stopped() { grep -c '^stop arbitron-dev' "$DOCKER_LOG" || true; }
+pauses() { grep -cE '/(pause|resume)' "$API/requests" || true; }
+
+@test "a settled dev is held, swept twice 10 s apart, stopped and backed up, with nothing paused" {
+  lib; held_ready
+  sqlite3 "$DB" "INSERT INTO schema_migrations VALUES (1),(2); INSERT INTO instances VALUES ('a'),('b');"
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .promotion_id "$FLAG")" = "$RID" ]
+  [ "$(stopped)" = 1 ]; [ "$(pauses)" = 0 ]; [ "$(writes "$API")" = 0 ]
+  t="$(journal_get '.drain.clean_at | .[1] - .[0]')"; [ "$t" -ge 10 ]
+  [ "$(journal_get '.backup.migrations | join(",")')" = "1,2" ]
+  [ "$(journal_get .backup.instances)" = 2 ]
+  [ "$(sqlite3 "$(journal_get .backup.path)" 'PRAGMA integrity_check')" = ok ]
+}
+
+@test "a sleep cut short does not make two sweeps 10 s apart" {
+  lib; held_ready
+  SLEEP_STEP=1 run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+  t="$(journal_get '.drain.clean_at | .[1] - .[0]')"; [ "$t" -ge 10 ]
+}
+
+@test "an instance starting between the precheck and the hold aborts before the stop, with zero pause and resume requests" {
+  lib; held_ready
+  route "$API" "GET /api/v1/instances?includeDismissed=true&limit=100&offset=0" '{"code":200,"body":[{"id":"bbbb0000-0000-4000-8000-000000000009","state":"running"}]}'
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"bbbb0000-0000-4000-8000-000000000009"* ]]
+  [ "$(stopped)" = 0 ]; [ "$(pauses)" = 0 ]; [ "$(writes "$API")" = 0 ]
+  [ ! -e "$FLAG" ]
+}
+
+@test "an empty instance list with a live walker, or a child of the server, is not a clean sweep" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"configured":true,"walkers":[{"instance_id":"x","node_id":"n","node_type":"script","since":"t"}],"turns":[],"last_instance_update":null,"quiet_seconds":0,"quiet":false}}'
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not settle"* ]]
+  [ "$(stopped)" = 0 ]; [ "$(pauses)" = 0 ]; [ ! -e "$FLAG" ]
+  # A child of the server, with a settled report: also never clean.
+  rm -f "$PROMOTE_DIR/state.json"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
+  route "$API" "GET /api/v1/system/hold" "$HOLD_OK"
+  echo "4242 " > "$ARB_PROC/101/task/101/children"
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not settle"* ]]; [[ "$output" == *"child"* ]]
+  [ "$(stopped)" = 0 ]; [ ! -e "$FLAG" ]
+}
+
+@test "a walker that finishes lets the drain go on" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" "[{\"code\":200,\"body\":{\"held\":true,\"configured\":true,\"walkers\":[{\"instance_id\":\"x\"}],\"turns\":[],\"quiet\":false}},$HOLD_OK]"
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]; [ "$(stopped)" = 1 ]
+}
+
+@test "a hold report that is malformed or not held is never clean" {
+  lib; held_ready
+  for r in '{"code":200,"body":{"held":true,"walkers":[],"turns":[]}}' '{"code":200,"body":{"held":false,"configured":true,"walkers":[],"turns":[],"quiet":true}}' '{"code":503,"body":{}}'; do
+    rm -f "$PROMOTE_DIR/state.json" "$FLAG"; dev_preconditions "$RID" "$DIGEST" > /dev/null; echo 1000000 > "$CLOCK"
+    route "$API" "GET /api/v1/system/hold" "$r"
+    SLEEP_STEP=60 run dry_run_steps "$RID"
+    [ "$status" -ne 0 ]; [[ "$output" == *"did not settle"* ]]; [ "$(stopped)" = 0 ]
+  done
+}
+
+@test "a server that changes during the drain aborts before the stop" {
+  lib; held_ready
+  printf 'case "$*" in *State.Pid*) n=$(( $(cat "%s/n" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/n"; [ $n -ge 3 ] && echo "102 " > "%s/100/task/100/children" ;; esac\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$ARB_PROC" > "$STUB/docker.hook"
+  proc_server 102 "$ARB_DEV_ROOT/builds/$SHA/arbitron" "$DEV_PORT" 55555
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"changed"* ]]
+  [ "$(stopped)" = 0 ]; [ ! -e "$FLAG" ]
+}
+
+@test "a container that does not stop is not backed up" {
+  lib; held_ready
+  : > "$STUB/docker.hook"
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not stop"* ]]
+  [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+@test "a clean close and a kept WAL both back up" {
+  lib; held_ready
+  # A writer in WAL mode that dies without checkpointing leaves its rows in
+  # the -wal file.
+  python3 -c '
+import sqlite3, os, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA journal_mode=WAL")
+c.execute("INSERT INTO schema_migrations VALUES (7)"); c.executemany("INSERT INTO instances VALUES (?)", [("w%d" % i,) for i in range(5)]); c.commit()
+os._exit(0)' "$DB"
+  [ -s "$DB-wal" ]
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+  [ "$(journal_get .backup.instances)" = 5 ]; [ "$(journal_get '.backup.migrations | join(",")')" = 7 ]
+  [ "$(sqlite3 "$(journal_get .backup.path)" 'SELECT count(*) FROM instances')" = 5 ]
+}
+
+@test "a backup source missing after the stop is refused and the path stays absent" {
+  lib; held_ready
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running" "%s" ;; esac\n' "$DB" > "$STUB/docker.hook"
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"missing"* ]]
+  [ ! -e "$DB" ]; [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+@test "a database replaced between the bind and the backup is refused" {
+  lib; held_ready
+  printf 'case "$*" in "stop arbitron-dev") rm -f "$BATS_TEST_TMPDIR/running"; cp "%s" "%s.new"; mv "%s.new" "%s" ;; esac\n' "$DB" "$DB" "$DB" "$DB" > "$STUB/docker.hook"
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"not the file bound before the hold"* ]]
+  [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+@test "a hold report without configured is never clean" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" '{"code":200,"body":{"held":true,"walkers":[],"turns":[],"quiet":true}}'
+  SLEEP_STEP=60 run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"malformed"* ]]; [ "$(stopped)" = 0 ]
+}
+
+@test "an unclean sweep between two clean ones starts the count again" {
+  lib; held_ready
+  route "$API" "GET /api/v1/system/hold" "[$HOLD_OK,{\"code\":200,\"body\":{\"held\":true,\"configured\":true,\"walkers\":[{\"instance_id\":\"x\"}],\"turns\":[],\"quiet\":false}},$HOLD_OK]"
+  run dry_run_steps "$RID"
+  [ "$status" -eq 0 ]
+  # The first sweep (at the start) was clean, but the walker after it resets it.
+  [ "$(journal_get '.drain.clean_at[0]')" -gt 1000000 ]
+}
+
+# sqlite_lies <sql-substring> <answer>: sqlite3 run on the backup copy with
+# that SQL answers <answer> instead.
+sqlite_lies() {
+  local real; real="$(command -v sqlite3)"
+  printf '#!/bin/bash\ncase "$1 $2" in *backup.db*"%s"*) echo "%s"; exit 0 ;; esac\nexec %s "$@"\n' "$1" "$2" "$real" > "$STUB/sqlite3"
+  chmod +x "$STUB/sqlite3"; hash -r
+}
+
+@test "a backup copy failing its integrity check is refused" {
+  lib; held_ready
+  sqlite_lies 'PRAGMA integrity_check' '*** in database main *** Page 2 is never used'
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"integrity"* ]]
+  [ "$(journal_get '.backup // empty')" = "" ]
+}
+
+@test "a backup copy with another instance count than its source is refused" {
+  lib; held_ready
+  sqlite_lies 'SELECT count(*) FROM instances' 999
+  run dry_run_steps "$RID"
+  [ "$status" -ne 0 ]; [[ "$output" == *"differs from its source"* ]]
+  [ "$(journal_get '.backup // empty')" = "" ]
 }

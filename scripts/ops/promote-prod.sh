@@ -664,6 +664,107 @@ dev_preconditions() {
   echo "$sha"
 }
 
+# Drain spacing and patience (design: two clean sweeps at least 10 s apart by
+# the clock, never by trusting sleep; 10 minutes to settle).
+SWEEP_GAP=10
+SWEEP_TIMEOUT=600
+SWEEP_RETRY=5
+
+dev_flag() { echo "$ARB_DEV_ROOT/home/.arbitron/server-hold"; }
+
+# dev_sweep <url> <pid>: one observe-only sweep (it sends no pause or
+# resume). Returns 0 when clean: no non-terminal instance, a well-formed hold
+# report that is held with no walkers or turns and quiet, and no children of
+# the server <pid>. Returns 2, printing them, when an instance is
+# non-terminal; 1, printing why, when anything else is not yet clean.
+dev_sweep() {
+  local nt rep kids
+  nt="$( (dev_nonterminal "$1") 2>&1)" || { echo "$nt"; return 1; }
+  [ -z "$nt" ] || { echo "$nt"; return 2; }
+  rep="$(curl -q --noproxy '*' -fsS -m 10 "$1/api/v1/system/hold" 2>/dev/null)" || { echo "no hold report"; return 1; }
+  jq -e '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.walkers | type) == "array" and
+         (.turns | type) == "array" and (.quiet | type) == "boolean"' <<< "$rep" >/dev/null 2>&1 ||
+    { echo "a malformed hold report"; return 1; }
+  jq -e '.held == true and .walkers == [] and .turns == [] and .quiet == true' <<< "$rep" >/dev/null ||
+    { echo "the hold report is not held, empty and quiet"; return 1; }
+  kids="$(cat "$PROC/$2"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
+  [ -z "${kids//[[:space:]]/}" ] || { echo "the server has child processes ($kids)"; return 1; }
+}
+
+# dev_abort <id> <reason>: remove this rehearsal's flag (never anyone
+# else's), sending no pause or resume, and die with <reason>.
+dev_abort() {
+  ( flag_remove_own "$(dev_flag)" "$1" ) || die "$2; and the flag could not be removed: stop for the owner"
+  die "$2; the hold was released and nothing was stopped"
+}
+
+# dev_drain <url> <pid> <id>: observe until two clean sweeps start at least
+# SWEEP_GAP seconds apart by `date +%s`. A non-terminal instance aborts at
+# once; anything else unclean is retried until SWEEP_TIMEOUT, then aborts;
+# a server that changes aborts. Records the two sweep times.
+dev_drain() {
+  local start now t1="" why rc
+  start="$(date +%s)"
+  while :; do
+    now="$(date +%s)"
+    [ "$( (dev_server_pid) 2>/dev/null)" = "$2" ] || dev_abort "$3" "the dev server changed during the drain"
+    rc=0; why="$(dev_sweep "$1" "$2")" || rc=$?
+    case "$rc" in
+      0)
+        if [ -n "$t1" ] && [ $((now - t1)) -ge "$SWEEP_GAP" ]; then
+          journal_set drain "$(jq -cn --argjson a "$t1" --argjson b "$now" '{drain: {clean_at: [$a, $b]}}')"
+          return 0
+        fi
+        [ -n "$t1" ] || t1="$now"
+        sleep $((SWEEP_GAP - (now - t1) > 0 ? SWEEP_GAP - (now - t1) : 1)) ;;
+      2) dev_abort "$3" "an instance started between the precheck and the hold: $(tr '\n' ' ' <<< "$why")" ;;
+      *)
+        t1=""
+        [ $((now - start)) -lt "$SWEEP_TIMEOUT" ] || dev_abort "$3" "dev did not settle in $((SWEEP_TIMEOUT / 60)) minutes: $why"
+        sleep "$SWEEP_RETRY" ;;
+    esac
+  done
+}
+
+# dev_backup: back up the stopped dev database bound by the preconditions
+# (same device and inode, checked again before and after), read-only, then
+# check the copy's integrity and that it has the source's migration set and
+# instance count. Records them.
+dev_backup() {
+  local host id copy m_src m_copy n_src n_copy
+  host="$(journal_get .db.host)"; id="$(journal_get .db.id)"
+  [ -e "$host" ] || die "the database $host is missing after the stop; nothing backed up"
+  [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
+  copy="$PROMOTE_DIR/backup.db"
+  [ ! -e "$copy" ] || die "a backup already exists at $copy"
+  sqlite3 "file:$host?mode=ro" ".backup $copy" || die "the backup of $host failed"
+  [ "$(sqlite3 "$copy" 'PRAGMA integrity_check')" = ok ] || die "the backup copy fails its integrity check"
+  [ "$(stat -c %d:%i -- "$host")" = "$id" ] || die "the database at $host was replaced during the backup"
+  m_src="$(sqlite3 "file:$host?mode=ro" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+    m_copy="$(sqlite3 "$copy" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+    n_src="$(sqlite3 "file:$host?mode=ro" 'SELECT count(*) FROM instances')" &&
+    n_copy="$(sqlite3 "$copy" 'SELECT count(*) FROM instances')" || die "cannot compare the backup with its source"
+  [ "$m_src" = "$m_copy" ] && [ "$n_src" = "$n_copy" ] || die "the backup differs from its source (migrations or instance count)"
+  journal_set backup "$(jq -cn --arg p "$copy" --arg m "$m_copy" --argjson n "$n_copy" \
+    '{backup: {path: $p, migrations: ($m | if . == "" then [] else split(",") | map(tonumber) end), instances: $n}}')"
+}
+
+# dry_run_steps <id>: after dev_preconditions: hold dev (our flag, created
+# exclusively), drain by observation only, stop the container, back up.
+dry_run_steps() {
+  local id="$1" sha url pid init
+  sha="$(journal_get .sha)"; url="$(journal_get .url)"
+  pid="$(dev_server_pid)" || exit 1
+  flag_create "$(dev_flag)" "$id" "$sha" "dev rehearsal $id"
+  dev_drain "$url" "$pid" "$id"
+  journal_set stop '{"stop": {"sent": true}}'
+  "$DOCKER" stop arbitron-dev >/dev/null || die "docker stop failed; dev stays held"
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' arbitron-dev 2>/dev/null)" || die "cannot read the dev container after the stop"
+  [ "$init" = 0 ] || die "the dev container did not stop; dev stays held"
+  journal_set stopped '{"stop": {"done": true}}'
+  dev_backup
+}
+
 # take_lock: one run, dry-run or recover at a time, never waiting. It uses
 # descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
 take_lock() {
