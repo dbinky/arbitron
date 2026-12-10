@@ -52,8 +52,12 @@ func libraryScopeFromQuery(w http.ResponseWriter, r *http.Request) (scope workfl
 }
 
 // writeLibraryError writes a library service error with the same text MCP
-// prints and the classified status.
+// prints and the classified status. The fence's refusal runs first so its
+// 503 MAINTENANCE_HOLD answer is not swallowed by the classifier's 5xx path.
 func writeLibraryError(w http.ResponseWriter, op, p string, err error) {
+	if writeFenced(w, err) {
+		return
+	}
 	writeClassifiedError(w, err, apimap.LibraryErrorMessage(op, p, err))
 }
 

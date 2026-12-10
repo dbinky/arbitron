@@ -305,6 +305,9 @@ func decodeGroupUpsertBody(w http.ResponseWriter, r *http.Request) (workflow.Gro
 // structured group validation first (422), then mutation-pending (503), then the
 // classifier with a static, request-derived message.
 func writeLifecycleError(w http.ResponseWriter, err error, name, target string) {
+	if writeFenced(w, err) {
+		return
+	}
 	if writeGroupValidationError(w, err) {
 		return
 	}
@@ -339,6 +342,9 @@ func lifecycleErrorMessage(err error, name, target string) string {
 
 // writeGroupError mirrors adapter/mcp/tools_workflow_group.go:groupToolError.
 func writeGroupError(w http.ResponseWriter, err error, name, nodeID string) {
+	if writeFenced(w, err) {
+		return
+	}
 	if writeGroupValidationError(w, err) {
 		return
 	}

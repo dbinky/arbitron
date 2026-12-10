@@ -46,6 +46,23 @@ func (c ownerBoundChecker) FileExists(workflowName, relativePath string) bool {
 	return c.fr.FileExists(c.owner, workflowName, relativePath)
 }
 
+// writeFenced maps the maintenance write fence's refusal to the wire answer
+// every workflow and library write route shares: 503 with the machine-readable
+// MAINTENANCE_HOLD code and the fixed client-safe message, in the existing
+// error envelope. It reports false for any other error. It must run FIRST in a
+// write route's error branch: WriteError and writeClassifiedError replace every
+// 5xx message with "internal server error", which would hide the code's reason.
+func writeFenced(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, workflow.ErrWriteFenced) {
+		return false
+	}
+	WriteJSON(w, http.StatusServiceUnavailable, ErrorResponse{
+		Error: "workflow and library writes are held for maintenance",
+		Code:  "MAINTENANCE_HOLD",
+	})
+	return true
+}
+
 // writeSharedReadOnlyOrNotFound maps a write-path error to the right HTTP
 // status: pending recovery → 503, shared-read-only → 409, not-found → 404.
 // It returns false for other errors (caller handles the remaining cases).
@@ -452,6 +469,9 @@ func (h *WorkflowHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		vis = "public"
 	}
 	if err := h.wfSvc.Publish(r.Context(), name, req.PublishedName, workflow.Visibility(vis), req.Department); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -490,6 +510,9 @@ func (h *WorkflowHandler) SetVisibility(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := h.wfSvc.SetVisibility(r.Context(), name, workflow.Visibility(req.Visibility), req.Department); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -529,6 +552,9 @@ func (h *WorkflowHandler) Copy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.wfSvc.Copy(r.Context(), name, req.NewName); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -616,6 +642,9 @@ func (h *WorkflowHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.wfSvc.Create(r.Context(), wf.Name, &wf); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -651,6 +680,9 @@ func (h *WorkflowHandler) Update(w http.ResponseWriter, r *http.Request) {
 	wf.Name = name
 
 	if err := h.wfSvc.Update(r.Context(), name, &wf); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeGroupValidationError(w, err) {
 			return
 		}
@@ -676,6 +708,9 @@ func (h *WorkflowHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.wfSvc.Delete(r.Context(), name); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeSharedReadOnlyOrNotFound(w, name, err) {
 			return
 		}
@@ -843,6 +878,9 @@ func (h *WorkflowHandler) WriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.wfSvc.WriteFile(r.Context(), name, filePath, data); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
@@ -894,6 +932,9 @@ func (h *WorkflowHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.wfSvc.DeleteFile(r.Context(), name, filePath); err != nil {
+		if writeFenced(w, err) {
+			return
+		}
 		if writeMutationPending(w, err) {
 			return
 		}
