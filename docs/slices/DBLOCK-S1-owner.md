@@ -122,6 +122,6 @@ Existing tests:
 
 Under the race gate's load (the whole `cmd/arbitron` suite, about 45 tests at once) a subtest that takes about 1.2 s alone took 21 to 29 s, and the 5-second window in `TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered` failed once. Its sibling `TestGroupFilesE2E_OutputStorageFailureBlocksErrorBehaviorUntilRecovered` checks the same property with a 20-second window. The owner approved raising this one window (DR-016, 1A).
 
-- [ ] ARB-ALLOW raise-timeout cmd/arbitron:TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered
-- [ ] In `cmd/arbitron/group_launch_failure_e2e_test.go`, change only the `require.Eventually` window that waits for the parent to reach `waiting` after `Trigger` from `5*time.Second` to `20*time.Second`. Keep its condition, its poll interval and its immediate failure when the parent is already terminal, and change no other assertion, barrier or timing.
-- [ ] Run `go test -race -count=3 -run 'TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered' ./cmd/arbitron/` (every run passes) and `gofmt -l cmd/arbitron`.
+- [x] ARB-ALLOW raise-timeout cmd/arbitron:TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered
+- [x] In `cmd/arbitron/group_launch_failure_e2e_test.go`, change only the `require.Eventually` window that waits for the parent to reach `waiting` after `Trigger` from `5*time.Second` to `20*time.Second`. Keep its condition, its poll interval and its immediate failure when the parent is already terminal, and change no other assertion, barrier or timing.
+- [x] Run `go test -race -count=3 -run 'TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered' ./cmd/arbitron/` (every run passes) and `gofmt -l cmd/arbitron`.
