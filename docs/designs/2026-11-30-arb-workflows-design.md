@@ -73,7 +73,10 @@ Field lessons that apply directly and are designed in from the start:
 - **A `BLOCKED:` line burns rescue passes.** The watch looks for it and answers
   early.
 - **Merge only on CI that saw the current PR target** (`main`, or the epic
-  branch for a slice).
+  branch for a slice). Until main is merged into the remote-runners epic
+  branch, a PR into it may merge on a local strict redaction check and CI
+  failures that are all baseline or shown flaky, recorded in the journal
+  (0059).
 - **Resumed branches use the merge-base as `base_sha`.** Otherwise the tamper
   gate voids the pass.
 - **Cancelling a run does not kill its processes.** Nothing ties a process
@@ -274,7 +277,9 @@ Rules:
   them the author's, drawn from Claude, GPT and DeepSeek. So a GLM doer is
   judged by Claude and GPT; a Claude author (designer, contract drafter,
   rescue doer) by GPT and DeepSeek. If no eligible panel can be formed, the
-  pass blocks; it is never judged by a weaker panel.
+  pass blocks; it is never judged by a weaker panel. When a rescue leaves one
+  eligible family at R3, the run stops `blocked_no_panel`, that family
+  reviews, and the owner is the second judge (0057, 0058).
 - **Agent tools are never pattern-scoped on codex.** Once remote-runners lands,
   codex refuses `Bash(gh:*)`-style scopes with `ErrToolScopeUnsupported`. ARB
   codex profiles use plain `Read/Grep/Glob/Bash`, and pushes happen in script
