@@ -24,6 +24,9 @@
 #                                   <root>/tooling and the pull (5 min) and
 #                                   canary (6 h) systemd timers
 #   arbdev.sh maintenance on|off    hold or release dev for a promotion dry run
+#   arbdev.sh rehearse --approve <sha256>
+#                                   run promote-prod.sh's dry run against dev
+#                                   under dev's locks and its own marker
 #   arbdev.sh stage|deploy --force-maintenance ...
 #                                   for the promotion script only: act while
 #                                   dev is held
@@ -324,6 +327,62 @@ do_deploy() {
   echo "arbdev: $sha is up on :$PORT"
 }
 
+# rehearse --approve <sha256>: promote-prod.sh's dry run against dev. It runs
+# under dev's root lock and the container lock (their descriptors, 9 and 7,
+# pass to the dry run, which checks they are held), behind its own marker:
+# $ROOT/maintenance, created without replacing anything, naming the
+# rehearsal, the build, its binary's digest, the activation and this
+# process. The marker is cleared after a pass, or after a failure once the
+# expected build serves again with no server flag left; otherwise it stays,
+# so pull and canary keep off dev until `rehearse --recover <id>`.
+cmd_rehearse() {
+  case "${1:-}" in
+    --approve) [ $# -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "usage: arbdev.sh rehearse --approve <sha256>"
+      with_lock do_rehearse "$2" ;;
+    *) die "usage: arbdev.sh rehearse --approve <sha256>" ;;
+  esac
+}
+
+# serving_clean <sha> <digest>: builds/<sha> is current and active, the
+# container runs, its arbitron serve is <digest>, and no server flag is up.
+serving_clean() {
+  local pid
+  is_active "$1" || return 1
+  [ -n "$(compose ps -q arbitron 2>/dev/null)" ] || return 1
+  pid="$(server_pid 2>/dev/null)" || return 1
+  [ "$(sha256sum < "$PROC/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] || return 1
+  [ ! -e "$ROOT/home/.arbitron/server-hold" ] && [ ! -L "$ROOT/home/.arbitron/server-hold" ]
+}
+
+# marker_is <id>: $ROOT/maintenance is still rehearsal <id>'s.
+marker_is() { [ -f "$ROOT/maintenance" ] && [ "$(jq -r '.rehearsal? // empty' "$ROOT/maintenance" 2>/dev/null)" = "$1" ]; }
+
+do_rehearse() {
+  local approve="$1" m="$ROOT/maintenance" sha digest act id tmp rc=0
+  local promote="${ARB_DEV_PROMOTE:-$REPO/scripts/ops/promote-prod.sh}"
+  if [ -e "$m" ] || [ -L "$m" ]; then die "$m exists: dev is already held; nothing done"; fi
+  sha="$(readlink "$ROOT/builds/current" 2>/dev/null)" || die "no current build"
+  is_active "$sha" || die "builds/current ($sha) is not the active build; deploy it first"
+  digest="$(sha256sum < "$ROOT/builds/$sha/arbitron" | cut -d' ' -f1)" || die "cannot read build $sha"
+  act="$(jq -r .activation "$ROOT/builds/active.json")"
+  id="$(cat /proc/sys/kernel/random/uuid)"
+  tmp="$(mktemp "$ROOT/.maintenance.XXXXXX")" || die "cannot write in $ROOT"
+  jq -n --arg id "$id" --arg at "$(now)" --arg sha "$sha" --arg dg "$digest" --arg a "$act" --argjson pid $$ \
+    -c '{rehearsal: $id, started_at: $at, sha: $sha, digest: $dg, activation: $a, wrapper_pid: $pid}' > "$tmp" ||
+    { rm -f "$tmp"; die "cannot write the marker"; }
+  if ! ln -T "$tmp" "$m" 2>/dev/null; then rm -f "$tmp"; die "$m appeared: dev is already held; nothing done"; fi
+  rm -f "$tmp"
+  echo "arbdev: rehearsal $id of $sha"
+  PORT="$PORT" HOLD_FLAG="$HOLD_FLAG" ARB_DEV_ROOT="$ROOT" \
+    "$promote" dry-run --target dev --rehearsal "$id" --approve "$approve" --foreground || rc=$?
+  marker_is "$id" || die "rehearsal $id: $m is no longer this rehearsal's marker; left as it is"
+  if [ "$rc" = 0 ]; then rm -f "$m"; echo "arbdev: rehearsal $id passed"; return 0; fi
+  if serving_clean "$sha" "$digest"; then
+    rm -f "$m"; die "rehearsal $id failed ($rc); dev serves $sha again with no flag, marker cleared"
+  fi
+  die "rehearsal $id failed ($rc) and dev is not back on $sha with no flag; $m kept: arbdev.sh rehearse --recover $id"
+}
+
 # with_lock <fn> [args]: every command that changes builds/ or the container
 # (stage, deploy, pull, canary) holds one lock, so none of them overlap.
 with_lock() {
@@ -345,7 +404,11 @@ in_maintenance() {
 do_maintenance() {
   case "${1:-}" in
     on) : > "$ROOT/maintenance"; echo "arbdev: maintenance on ($ROOT/maintenance)" ;;
-    off) rm -f "$ROOT/maintenance"; echo "arbdev: maintenance off" ;;
+    off)
+      if [ -n "$(jq -r '.rehearsal? // empty' "$ROOT/maintenance" 2>/dev/null)" ]; then
+        die "$ROOT/maintenance belongs to rehearsal $(jq -r .rehearsal "$ROOT/maintenance"); clear it with arbdev.sh rehearse --recover <id>"
+      fi
+      rm -f "$ROOT/maintenance"; echo "arbdev: maintenance off" ;;
     *) die "usage: arbdev.sh maintenance on|off" ;;
   esac
 }
@@ -754,8 +817,9 @@ main() {
     canary) cmd_canary "$@" ;;
     install-timer) with_lock cmd_install_timer ;;
     maintenance) cmd_maintenance "$@" ;;
+    rehearse) cmd_rehearse "$@" ;;
     logs) compose logs -f arbitron ;;
-    *) sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
+    *) sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 64 ;;
   esac
 }
 
