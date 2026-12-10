@@ -577,6 +577,522 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(gs secrets)" = pass ]
 }
 
+# Synthetic credential-shaped values, assembled at run time so this file holds
+# none: fx <n> is FIXTURE-SYNTHETIC-<n>; akia is an AWS-shaped key id.
+fx() { printf 'FIXTURE-%s-%s' SYNTHETIC "$1"; }
+akia() { printf 'AKIA%s' ABCDEFGHIJKLMNOP; }
+
+# target_line <file> <text>: a commit on the target (main, branch tgt) adding
+# <text>; the target's tip becomes the init base.
+target_line() {
+  git -C "$WORK" checkout -q -b tgt "$BASE"
+  mkdir -p "$(dirname "$WORK/$1")"
+  printf '%s\n' "$2" > "$WORK/$1"; change "target fixture"
+  set_base
+  git -C "$WORK" checkout -q arb/x
+}
+
+# log_line <text>: this run's go test log prints <text>.
+log_line() {
+  { pass_all; jq -nc --arg o "$1" '{Action:"output", Package:"example.com/m/domain/thing", Output:($o + "\n")}'; } > "$T/head.json"
+}
+
+@test "secrets: a merge of the target charges none of the target's lines to the branch" {
+  touch_go
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a credential a merge adds itself still fails" {
+  touch_go
+  target_line adapter/x/fixture.txt 'nothing here'
+  git -C "$WORK" merge -q --no-commit tgt
+  akia > "$WORK/adapter/x/aws.txt"
+  git -C "$WORK" add -A; git -C "$WORK" commit -q --no-edit
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *aws.txt* ]]
+}
+
+@test "secrets: a branch-side credential carried through a merge is still caught" {
+  target_line adapter/x/fixture.txt 'nothing here'
+  akia > "$WORK/adapter/x/aws.txt"; change
+  git -C "$WORK" merge -q --no-edit tgt
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *aws.txt* ]]
+}
+
+@test "secrets: a merge keeping a credential the target deleted fails" {
+  git -C "$WORK" checkout -q -b tgt "$BASE"
+  akia > "$WORK/adapter/x/old.txt"; change "old key"
+  git -C "$WORK" checkout -q arb/x; git -C "$WORK" merge -q --ff-only tgt
+  set_base
+  git -C "$WORK" checkout -q tgt; git -C "$WORK" rm -q adapter/x/old.txt; change "drop key"
+  set_base
+  git -C "$WORK" checkout -q arb/x
+  touch_go
+  git -C "$WORK" merge -q --no-commit tgt || true
+  git -C "$WORK" checkout HEAD -- adapter/x/old.txt
+  git -C "$WORK" commit -q --no-edit
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *old.txt* ]]
+}
+
+@test "secrets: an added line reading '++ ...' is still scanned" {
+  printf '++ token = "%s"\n' "$(fx 0009)" > "$WORK/adapter/x/plus.txt"; change
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *plus.txt* ]]
+}
+
+@test "secrets: a log value that is a whole value of the target's tree is not a leak; others are" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  log_line "redacted #token=$(fx 0001) sk-test-$(printf 'q%.0s' $(seq 1 30))"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "redacted #token=$(fx 0001)"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a log value that only begins like a target fixture fails" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0003)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  for sep in '!' '&' '\' ',' ' ' '"'; do
+    log_line "token=$(fx 0003)${sep}more-of-a-real-password"
+    gates
+    [ "$(gs secrets)" = fail ]
+    [[ "$(gd secrets)" == *log* ]]
+  done
+  # A shell trace (set -x) prints a password with an apostrophe as adjacent
+  # quoted segments: the first closing quote does not end it.
+  { pass_all; printf '%s\n' "+ password='$(fx 0003)'\\''rest-of-a-real-password'"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  # An echoed make recipe: the shell assigns the comma and what follows too.
+  { pass_all; printf '%s\n' "export password='$(fx 0003)',rest-of-a-real-password"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "export password='$(fx 0003)',rest-of-a-real-password"
+  gates
+  [ "$(gs secrets)" = fail ]
+  # A logger printing password='%s' with an apostrophe and a space inside.
+  { pass_all; printf '%s\n' "password='$(fx 0003)' rest-of-a-real-password'"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "password='$(fx 0003)' rest-of-a-real-password'"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "password='$(fx 0003)'"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a private key marker in the target's tree never excuses one in a log" {
+  target_line adapter/x/k.txt "$(printf -- '-----BEGIN RSA %s KEY-----' PRIVATE)"
+  git -C "$WORK" merge -q --no-edit tgt
+  log_line "$(printf -- '-----BEGIN RSA %s KEY-----' PRIVATE) MIIEdifferentkeybody"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *log* ]]
+}
+
+@test "secrets: a known value next to an unknown one on a log line still fails" {
+  target_line adapter/x/ids.txt "id $(akia) here"
+  git -C "$WORK" merge -q --no-edit tgt
+  log_line "$(akia) ghp_$(printf 'a%.0s' $(seq 1 36))"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a commit line is charged even when its value is in the target's tree, whatever the file is named" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  printf 'password = "%s"\n' "$(fx 0001)" > "$WORK/log:copy.txt"; change
+  log_line "redacted #token=$(fx 0001)"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *copy.txt* ]]
+}
+
+@test "secrets: only the target's tree vouches for a log value, never the branch's" {
+  printf 'const v = "%s"\n' "$(fx 0002)" > "$WORK/adapter/x/v.txt"; change
+  log_line "redacted #token=$(fx 0002)"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *log* ]]
+}
+
+@test "secrets: a failing scanner fails the gate" {
+  touch_go
+  stub perl 'exit 3'
+  gates . --only secrets
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *scan* ]]
+}
+
+@test "secrets: a quoted log value is whole only up to its own closing quote" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0004)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  log_line "token=\"$(fx 0004),more-of-a-real-password\""
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "token='$(fx 0004)' printed"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "token='$(fx 0004)'"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a binary blob replaced by text is scanned" {
+  printf 'bin\000ary\n' > "$WORK/adapter/x/blob.dat"; change "binary"
+  set_base
+  akia > "$WORK/adapter/x/blob.dat"; change
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *blob.dat* ]]
+}
+
+@test "secrets: a merge excuses a private key only when the whole file is the target's" {
+  pem() { printf -- '-----BEGIN RSA %s KEY-----\n%s\n' PRIVATE "$1"; }
+  git -C "$WORK" checkout -q -b tgt "$BASE"
+  pem MIIEbodyfromthetarget > "$WORK/adapter/x/k.pem"; change "target key fixture"
+  set_base
+  git -C "$WORK" checkout -q arb/x
+  touch_go
+  git -C "$WORK" merge -q --no-edit tgt
+  gates
+  [ "$(gs secrets)" = pass ]
+  git -C "$WORK" reset -q --hard HEAD^
+  git -C "$WORK" merge -q --no-commit tgt
+  pem MIIEadifferentkeybody > "$WORK/adapter/x/k.pem"
+  git -C "$WORK" add -A; git -C "$WORK" commit -q --no-edit
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *k.pem* ]]
+}
+
+@test "secrets: an earlier merge is not charged for a line the target deletes later" {
+  git -C "$WORK" checkout -q -b tgt "$BASE"
+  akia > "$WORK/adapter/x/old.txt"; change "old key"
+  set_base
+  git -C "$WORK" checkout -q arb/x; git -C "$WORK" merge -q --ff-only tgt
+  git -C "$WORK" checkout -q -b sib
+  printf 'x\n' > "$WORK/adapter/x/sib.txt"; change "sibling"
+  git -C "$WORK" checkout -q arb/x
+  touch_go
+  git -C "$WORK" merge -q --no-ff --no-edit sib
+  git -C "$WORK" checkout -q tgt; git -C "$WORK" rm -q adapter/x/old.txt; change "drop key"
+  set_base
+  git -C "$WORK" checkout -q arb/x
+  git -C "$WORK" merge -q --no-edit tgt
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a merge of a target fixture under a path with a space is excused" {
+  touch_go
+  target_line "adapter/x/a b/fixture.txt" "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a target fixture the branch deletes still vouches for its log line" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0005)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  git -C "$WORK" rm -q adapter/x/fixture.txt; change
+  log_line "redacted #token=$(fx 0005)"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a JSON credential field a test prints is seen through go test's escaping" {
+  touch_go
+  log_line "{\"token\":\"$(fx 0099)\"}"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *log* ]]
+}
+
+@test "secrets: a quoted password containing ( is not taken for a call" {
+  printf 'password = "%s(rest"\n' "$(fx 0010)" > "$WORK/adapter/x/pw.txt"; change
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *pw.txt* ]]
+}
+
+@test "secrets: a key body changed under an unchanged header fails, in a commit or a merge" {
+  pem() { printf -- '-----BEGIN RSA %s KEY-----\n%s\n' PRIVATE "$1"; }
+  pem MIIEbodyfromthetarget > "$WORK/adapter/x/k.pem"; change "key fixture"
+  set_base
+  pem MIIEadifferentkeybody > "$WORK/adapter/x/k.pem"; change
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *k.pem* ]]
+  git -C "$WORK" reset -q --hard "$BASE"
+  target_line adapter/x/other.txt 'nothing here'
+  touch_go
+  git -C "$WORK" merge -q --no-commit tgt
+  pem MIIEadifferentkeybody > "$WORK/adapter/x/k.pem"
+  git -C "$WORK" add -A; git -C "$WORK" commit -q --no-edit
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *k.pem* ]]
+}
+
+@test "secrets: a failure sifting the findings fails the gate" {
+  akia > "$WORK/adapter/x/aws.txt"; change
+  stub awk 'case "$*" in *"tv[\$0] = 1"*) exit 2 ;; esac; exec "'"$T"'/bin/awk" "$@"'
+  gates . --only secrets
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *sift* ]]
+}
+
+# name_events <test name>: go test -json events running subtest <name>.
+name_events() {
+  pass_all
+  jq -nc --arg t "$1" '{Action:"run", Package:"example.com/m/domain/thing", Test:$t}'
+  jq -nc --arg t "$1" '{Action:"output", Package:"example.com/m/domain/thing", Test:$t, Output:("=== RUN   " + $t + "\n")}'
+  jq -nc --arg t "$1" '{Action:"pass", Package:"example.com/m/domain/thing", Test:$t}'
+}
+
+@test "secrets: a test name the target's baseline recorded, complete, is the target's" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a test name the baseline lacks is charged, even with a trusted prefix" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
+  name_events "TestX/https://h/#token=$(fx 0001)/freshcomponentvalue" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  name_events "TestX/https://h/#token=$(fx 0097)/user" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "plain output token=$(fx 0001)/more-of-a-secret"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a standalone JSON log line is scanned as printed" {
+  touch_go
+  { pass_all; printf '{"token":"%s"}\n' "$(fx 0096)"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *log* ]]
+}
+
+@test "secrets: a plain or JSON log line with backslashes is scanned as printed" {
+  touch_go
+  { pass_all; printf 'C:\\token=%s\n' "$(fx 0098)"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "C:\\token=$(fx 0098)"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a merge keeping a key body the target rotated fails" {
+  pem() { printf -- '-----BEGIN RSA %s KEY-----\n%s\n' PRIVATE "$1"; }
+  git -C "$WORK" checkout -q -b tgt "$BASE"
+  pem MIIEbodyfromthetarget > "$WORK/adapter/x/k.pem"; change "key fixture"
+  set_base
+  git -C "$WORK" checkout -q arb/x; git -C "$WORK" merge -q --ff-only tgt
+  git -C "$WORK" checkout -q tgt
+  pem MIIErotatedbythetarget > "$WORK/adapter/x/k.pem"; change "rotate"
+  set_base
+  git -C "$WORK" checkout -q arb/x
+  touch_go
+  git -C "$WORK" merge -q --no-commit tgt || true
+  git -C "$WORK" checkout HEAD -- adapter/x/k.pem
+  git -C "$WORK" commit -q --no-edit
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *k.pem* ]]
+}
+
+@test "secrets: a shell test's JSON with an Action field is scanned as printed" {
+  printf '%s\n' 'v="FIXTURE-$(printf SYNTHETIC)-0095"' \
+    'printf "{\"Action\":\"output\",\"Test\":\"x\",\"token\":\"%s\"}\n" "$v"' > "$WORK/samples/s/y_test.sh"; change
+  gates
+  [ "$(gs secrets)" = fail ]
+  [[ "$(gd secrets)" == *sh-tests.log* ]]
+}
+
+@test "secrets: an assignment running past a recorded test name is charged" {
+  name_events "TestX/password=" > "$T/base.json"
+  { pass_all
+    jq -nc --arg o "=== RUN   TestX/password= $(fx 0094)" '{Action:"output", Package:"example.com/m/domain/thing", Test:"TestX/password=", Output:$o}'
+  } > "$T/head.json"
+  touch_go
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a test name with a control character is never the target's" {
+  n="$(printf 'TestX/token=%s\tz' "$(fx 0093)")"
+  name_events "$n" > "$T/base.json"
+  name_events "$n" > "$T/head.json"
+  touch_go
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a test name the target's race baseline recorded is the target's" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  mkdir -p "$T/trusted/baselines"
+  jq -nc --arg b "$BASE" --arg n "TestX/https://h/#token=$(fx 0001)/race" \
+    '{version:1, sha:$b, os:"linux", packages:{"example.com/m/domain/thing":"pass"},
+      tests:{"example.com/m/domain/thing":{TestA:"pass", TestRoot:"pass"}},
+      race:{covered:[], packages:{}, tests:{"example.com/m/domain/thing":{($n):"pass"}}}}' > "$T/trusted/baselines/$BASE.json"
+  name_events "TestX/https://h/#token=$(fx 0001)/race" > "$T/head.json"
+  gates . --only go-tests,secrets
+  [ -n "$(find "$T/trusted/evidence" -name go-test.json)" ]
+  [ "$(gs go-tests)" = pass ]
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a JSON field is judged as printed: even an exact target fixture after a quote is charged" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  { pass_all; printf '{"token":"%s"}\n' "$(fx 0001)"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "{\"token\":\"$(fx 0001)\"}"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: an escaped quote inside a JSON value does not end it" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  { pass_all; printf '{"token":"%s\\",rest-of-a-real-password","token":"%s"}\n' "$(fx 0001)" "$(fx 0001)"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a go test Output fragment without its newline is not the end of a value" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  { pass_all
+    jq -nc --arg o "token=$(fx 0001)" '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'
+    jq -nc '{Action:"output", Package:"example.com/m/domain/thing", Output:"rest-of-a-real-password\n"}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "token=$(fx 0001)"
+  gates
+  [ "$(gs secrets)" = pass ]
+  # A quoted fixture or a recorded name at a fragment end is not excused either.
+  { pass_all
+    jq -nc --arg o "+ password='$(fx 0001)'" '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'
+    jq -nc '{Action:"output", Package:"example.com/m/domain/thing", Output:"\\'"''"'rest-of-a-real-password'"'"'\n"}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
+@test "secrets: a recorded test name in an Output fragment without its newline is not excused" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
+  { name_events "TestX/https://h/#token=$(fx 0001)/user"
+    jq -nc --arg o "=== RUN   TestX/https://h/#token=$(fx 0001)/user" '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a recorded name in another test's header, or a header that goes on, is not excused" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  name_events "TestX/https://h/#token=$(fx 0001)" > "$T/base.json"
+  # Printed by another test: the header name is not the event's test.
+  { name_events "TestX/https://h/#token=$(fx 0001)"
+    jq -nc --arg o "=== RUN   TestX/https://h/#token=$(fx 0001) rest-of-a-real-token"$'\n' '{Action:"output", Package:"example.com/m/domain/thing", Test:"TestOther", Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  # Printed with no test at all.
+  { name_events "TestX/https://h/#token=$(fx 0001)"
+    jq -nc --arg o "=== RUN   TestX/https://h/#token=$(fx 0001) rest-of-a-real-token"$'\n' '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  # The event's own test, but the header line goes on past the name.
+  { name_events "TestX/https://h/#token=$(fx 0001)"
+    jq -nc --arg t "TestX/https://h/#token=$(fx 0001)" --arg o "=== RUN   TestX/https://h/#token=$(fx 0001) rest-of-a-real-token"$'\n' '{Action:"output", Package:"example.com/m/domain/thing", Test:$t, Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  # A result header with its duration is still the test's own.
+  { name_events "TestX/https://h/#token=$(fx 0001)"
+    jq -nc --arg t "TestX/https://h/#token=$(fx 0001)" --arg o "    --- PASS: TestX/https://h/#token=$(fx 0001) (0.00s)"$'\n' '{Action:"output", Package:"example.com/m/domain/thing", Test:$t, Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a recorded name in a complete header another test printed is not excused" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
+  # Only the name could excuse this value, and it is not that test's name.
+  { name_events "TestX/https://h/#token=$(fx 0001)/user"
+    jq -nc --arg o "=== RUN   TestX/https://h/#token=$(fx 0001)/user"$'\n' '{Action:"output", Package:"example.com/m/domain/thing", Test:"TestOther", Output:$o}'
+  } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a JSON key repeated to hide an earlier credential still fails" {
+  target_line adapter/x/fixture.txt "token = \"$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  touch_go
+  dup="{\"token\":\"$(fx 0092)\",\"token\":\"$(fx 0001)\"}"
+  { pass_all; printf '%s\n' "$dup"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "$dup"
+  gates
+  [ "$(gs secrets)" = fail ]
+  dup="{\"token\":\"$(fx 0001),rest-of-a-real-password\",\"token\":\"$(fx 0001)\"}"
+  { pass_all; printf '%s\n' "$dup"; } > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = fail ]
+  log_line "$dup"
+  gates
+  [ "$(gs secrets)" = fail ]
+}
+
 # --- Tamper
 
 @test "tamper: a forced void fails the gate" {
