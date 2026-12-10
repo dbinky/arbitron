@@ -410,6 +410,7 @@ cat "$U/env.line"
 echo "EnvironmentFiles=$U/arbitron.env (ignore_errors=no)"
 echo "ExecStart={ path=/opt/arbitron ; argv[]=/opt/arbitron serve \${UNIT_ARGS---config $U/config.yaml} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
 echo "UnsetEnvironment=\${UNIT_UNSET:-}"
+echo "PassEnvironment=\${UNIT_PASS:-}"
 echo "User=nobody"
 SH
   chmod +x "$STUB/systemctl"; hash -r
@@ -925,4 +926,59 @@ SH
   /bin/rm -f "$STUB/rm"; hash -r
   [ "$ok" = 0 ]
   [ -e "$F" ]
+}
+
+# --- round 3 review ------------------------------------------------------------
+
+# failing_cat <path>: cat fails (status 2) on <path> only.
+failing_cat() {
+  local real; real="$(command -v cat)"
+  printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "%s" ] && { echo "cat: read error" >&2; exit 2; }; done\nexec "%s" "$@"\n' "$1" "$real" > "$STUB/cat"
+  chmod +x "$STUB/cat"; hash -r
+}
+
+@test "a config read error is unresolved, never an absent flag" {
+  lib
+  unit "" "" $'queue:\n  holdflagpath: /cfg\n'
+  failing_cat "$U/config.yaml"
+  run flag_path_for_unit arbitron
+  /bin/rm -f "$STUB/cat"; hash -r
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot read the config"* ]]
+}
+
+@test "an environment file read error is unresolved, never skipped" {
+  lib
+  unit "ARBITRON_QUEUE_HOLDFLAGPATH=/from/unit" "ARBITRON_QUEUE_HOLDFLAGPATH=/from/file" $'queue:\n  maxconcurrent: 2\n'
+  failing_cat "$U/arbitron.env"
+  run flag_path_for_unit arbitron
+  /bin/rm -f "$STUB/cat"; hash -r
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"environment file"* ]]
+  /bin/rm "$U/arbitron.env"; mkdir "$U/arbitron.env"
+  run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"environment file"* ]]
+}
+
+@test "an ExecStart that expands variables, or names --config twice, is unresolved" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_ARGS='$ARBITRON_OPTS' run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"expands variables"* ]]
+  UNIT_ARGS='${ARBITRON_OPTS}' run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"expands variables"* ]]
+  UNIT_ARGS="--config $U/config.yaml --config=/other.yaml" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"more than once"* ]]
+}
+
+@test "a relevant variable passed in from the manager is unresolved" {
+  lib
+  unit "" "" $'queue:\n  maxconcurrent: 2\n'
+  UNIT_PASS="ARBITRON_QUEUE_HOLDFLAGPATH" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]; [[ "$output" == *"inherits"* ]]
+  UNIT_PASS="ARBITRON_CONFIG" run flag_path_for_unit arbitron
+  [ "$status" -ne 0 ]
+  UNIT_PASS="LANG" run flag_path_for_unit arbitron
+  [ "$status" -eq 0 ]
 }

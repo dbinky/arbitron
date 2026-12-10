@@ -218,7 +218,7 @@ env_pick() {
 # unit_environment <show>: the unit's environment, one assignment per line:
 # Environment= first, then each EnvironmentFile= in order.
 unit_environment() {
-  local show="$1" env line f ign
+  local show="$1" env line f ign body
   env="$(sed -n 's/^Environment=//p' <<< "$show")"
   case "$env" in *'"'*|*"'"*|*\\*) grep -qiE 'ARBITRON_|HOME=' <<< "$env" && unresolved "the unit's Environment= quotes or escapes a relevant value" ;; esac
   tr ' ' '\n' <<< "$env"
@@ -227,9 +227,10 @@ unit_environment() {
     f="${line%% (ignore_errors=*}"; ign="${line##*ignore_errors=}"; ign="${ign%)}"
     case "$f" in *[\*\?\[]*) unresolved "the unit's environment file $f is a glob" ;; /*) ;; *) unresolved "the unit's environment file $f is not absolute" ;; esac
     if [ ! -e "$f" ] && [ "$ign" = yes ]; then continue; fi
-    [ -r "$f" ] || unresolved "cannot read the unit's environment file $f"
-    grep -q '\\$' "$f" && unresolved "the environment file $f continues a line"
-    cat "$f"; echo
+    [ -f "$f" ] && [ -r "$f" ] || unresolved "cannot read the unit's environment file $f"
+    body="$(cat -- "$f")" || unresolved "cannot read the unit's environment file $f"
+    grep -q '\\$' <<< "$body" && unresolved "the environment file $f continues a line"
+    printf '%s\n' "$body"
   done <<< "$(sed -n 's/^EnvironmentFiles=//p' <<< "$show")"
 }
 
@@ -240,21 +241,22 @@ unit_environment() {
 # any case, outside a comment line, or a second or flow-style queue key, is
 # unresolved.
 yaml_queue_flag() {
-  local c="$1" n_q n_any line v rc
+  local c="$1" body n_q n_any line v
   [ -f "$c" ] && [ -r "$c" ] || unresolved "cannot read the config $c as a file"
-  rc=0; n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' "$c")" || rc=$?
-  [ "$rc" -le 1 ] || unresolved "cannot read the config $c"
+  # Read once, with its status checked; everything below parses that copy,
+  # so a read error can never look like an absent setting.
+  body="$(cat -- "$c")" || unresolved "cannot read the config $c"
+  n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' <<< "$body" || true)"
   [ "$n_q" -le 1 ] || unresolved "$c has more than one queue key"
-  if [ "$n_q" = 1 ] && ! grep -qE '^queue:[[:space:]]*(#.*)?$' "$c"; then unresolved "$c's queue key is not a plain block section"; fi
-  rc=0; n_any="$(grep -viE '^[[:space:]]*#' "$c" | grep -ci 'holdflagpath')" || rc=$?
-  [ "$rc" -le 1 ] || unresolved "cannot read the config $c"
+  if [ "$n_q" = 1 ] && ! grep -qE '^queue:[[:space:]]*(#.*)?$' <<< "$body"; then unresolved "$c's queue key is not a plain block section"; fi
+  n_any="$(grep -viE '^[[:space:]]*#' <<< "$body" | grep -ci 'holdflagpath' || true)"
   [ "$n_any" -gt 0 ] || return 0
   [ "$n_any" = 1 ] || unresolved "$c mentions holdflagpath more than once"
-  line="$(awk '/^queue:[ \t]*(#.*)?$/ { q = 1; next } /^[^ \t#]/ { q = 0 } q && /^  holdflagpath:/' "$c")"
+  line="$(awk '/^queue:[ \t]*(#.*)?$/ { q = 1; next } /^[^ \t#]/ { q = 0 } q && /^  holdflagpath:/' <<< "$body")"
   [ -n "$line" ] || unresolved "$c mentions holdflagpath outside the one queue.holdflagpath line"
   # A plain scalar may continue on more-indented lines; refuse that form.
   awk 'f { if ($0 ~ /^[ \t]*(#.*)?$/) next; if ($0 ~ /^(   |\t)/) bad = 1; exit }
-       /^  holdflagpath:/ { f = 1 } END { exit !bad }' "$c" && unresolved "$c continues queue.holdflagpath on another line"
+       /^  holdflagpath:/ { f = 1 } END { exit !bad }' <<< "$body" && unresolved "$c continues queue.holdflagpath on another line"
   line="${line#  holdflagpath:}"; line="${line#"${line%%[![:space:]]*}"}"
   if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
     v="${BASH_REMATCH[1]}"
@@ -271,14 +273,18 @@ yaml_queue_flag() {
 # (unresolved) when that cannot be established.
 flag_path_for_unit() {
   local show envs v cfg home user argv
-  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p ExecStart -p User)" ||
+  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User)" ||
     unresolved "cannot read unit $1"
   if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
+  if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
   envs="$(unit_environment "$show")" || exit 1
   v="$(env_pick flag "$envs")" || exit 1
   if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
   argv="$(sed -n 's/^ExecStart=.* argv\[\]=\([^;]*\) ;.*/\1/p' <<< "$show")"
   [ -n "$argv" ] || unresolved "cannot read unit $1's ExecStart"
+  [ "$(grep -c '^ExecStart=' <<< "$show")" = 1 ] || unresolved "unit $1 has more than one ExecStart"
+  case "$argv" in *'$'*) unresolved "unit $1's ExecStart expands variables into its arguments" ;; esac
+  [ "$(grep -o -- ' --config[= ]' <<< " $argv " | wc -l)" -le 1 ] || unresolved "unit $1's ExecStart names --config more than once"
   cfg=""
   if [[ " $argv " =~ \ --config[=\ ]([^[:space:]]+)\  ]]; then cfg="${BASH_REMATCH[1]}"; fi
   if [ -z "$cfg" ]; then
