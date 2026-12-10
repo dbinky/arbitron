@@ -16,14 +16,20 @@ import (
 type FlagFileHold struct {
 	path string
 
-	mu     sync.Mutex
-	warned bool // a stat-error episode is open and already logged
+	// readFlag holds the bounded read of the flag file; tests replace it.
+	readFlag func() ([]byte, error)
+
+	mu          sync.Mutex
+	warned      bool // a stat-error episode is open and already logged
+	fenceWarned bool // a fence-read episode is open and already logged
 }
 
 // NewFlagFileHold constructs a hold over path. One instance is shared by the
 // queue manager and the hold watcher.
 func NewFlagFileHold(path string) *FlagFileHold {
-	return &FlagFileHold{path: path}
+	h := &FlagFileHold{path: path}
+	h.readFlag = h.boundedRead
+	return h
 }
 
 // Held reports whether the flag file exists. It is safe for concurrent callers.

@@ -612,21 +612,21 @@ write limit.
 
 ## Task 5: The flag file names the writer
 
-- [ ] Add `TestFlagFileHold_FenceWriter` in `adapter/filesystem/flag_file_fence_test.go`, table-driven over file contents. See it fail to compile.
-- [ ] Rows that name the writer: the full flag with `by`, `reason`, `started_at`, `build` and `token_id`; `token_id` alone; unknown extra fields; a trailing newline; `token_id` as the first and as the last key.
-- [ ] Rows that give `(true, uuid.Nil)`: an empty file; `{}`; the four original fields without `token_id`; `null`, a number, `""`, an object and an array as the value; an upper-case UUID; a 32-character UUID without hyphens; a braced UUID; a UUID with a leading or trailing space; the nil UUID; a truncated object; two objects; a JSON array; a JSON string.
-- [ ] Rows, bytes: a flag with a valid `token_id` and one invalid UTF-8 byte (`0xff`) inside the `reason` string gives `(true, uuid.Nil)`; the same with the byte inside an unknown key, and with a lone continuation byte after the closing brace, too. A flag with a valid `token_id` and an extra field whose value is the number `1e999`, and one with a 40-digit integer, names the writer.
-- [ ] Rows, keys, each `(true, uuid.Nil)`: `token_id` twice with ids A then B; twice with B then A; twice with the same id; `TOKEN_ID` alone with a valid id; `Token_Id` alone; `token_id` valid beside `TOKEN_ID`. A `token_id` nested inside another field's object does not count: with no top-level one the answer is `(true, uuid.Nil)`.
-- [ ] Rows, size: a valid flag padded with trailing spaces to exactly 65536 bytes names the writer; the same padded to 65537 bytes gives `(true, uuid.Nil)`.
-- [ ] Rows, file type, each `(true, uuid.Nil)`: a directory; a dangling symlink; a symlink to a valid flag file; a path whose parent is a regular file.
-- [ ] Row, FIFO: `syscall.Mkfifo` at the path with no writer (a setup error fails the test: the gates run on Linux, where it succeeds); `FenceWriter` through the real read returns `(true, uuid.Nil)` within 2 seconds, measured in a goroutine so a blocked open fails the test instead of hanging it.
-- [ ] Row, unreadable: a read seam that returns a permission error gives `(true, uuid.Nil)` (the seam, because a test running as root can read any mode).
-- [ ] Row: an absent path gives `(false, uuid.Nil)` and the read seam is never called.
-- [ ] Row, removed mid-call: a read seam that deletes the flag and returns a not-exist error gives `(true, uuid.Nil)`; the next call gives `(false, uuid.Nil)`.
-- [ ] Row, live: replacing the file by rename between calls changes the answer (valid A, then valid B, then malformed, then removed), with no restart.
-- [ ] Row, logging: malformed, malformed, valid, malformed logs two warnings; no log line holds the file's contents. Concurrent `FenceWriter` and `Held` calls are race-free under `-race`.
-- [ ] Implement `FenceWriter` with the bounded read behind the seam, the `utf8.Valid` check before decoding, the token walk with `UseNumber`, and its own warning state; `Held` and `TestFlagFileHold` are unchanged. Make it pass.
-- [ ] Run `go test -race ./adapter/filesystem/ -run FlagFileHold` and `gofmt -l adapter/filesystem`.
+- [x] Add `TestFlagFileHold_FenceWriter` in `adapter/filesystem/flag_file_fence_test.go`, table-driven over file contents. See it fail to compile.
+- [x] Rows that name the writer: the full flag with `by`, `reason`, `started_at`, `build` and `token_id`; `token_id` alone; unknown extra fields; a trailing newline; `token_id` as the first and as the last key.
+- [x] Rows that give `(true, uuid.Nil)`: an empty file; `{}`; the four original fields without `token_id`; `null`, a number, `""`, an object and an array as the value; an upper-case UUID; a 32-character UUID without hyphens; a braced UUID; a UUID with a leading or trailing space; the nil UUID; a truncated object; two objects; a JSON array; a JSON string.
+- [x] Rows, bytes: a flag with a valid `token_id` and one invalid UTF-8 byte (`0xff`) inside the `reason` string gives `(true, uuid.Nil)`; the same with the byte inside an unknown key, and with a lone continuation byte after the closing brace, too. A flag with a valid `token_id` and an extra field whose value is the number `1e999`, and one with a 40-digit integer, names the writer.
+- [x] Rows, keys, each `(true, uuid.Nil)`: `token_id` twice with ids A then B; twice with B then A; twice with the same id; `TOKEN_ID` alone with a valid id; `Token_Id` alone; `token_id` valid beside `TOKEN_ID`. A `token_id` nested inside another field's object does not count: with no top-level one the answer is `(true, uuid.Nil)`.
+- [x] Rows, size: a valid flag padded with trailing spaces to exactly 65536 bytes names the writer; the same padded to 65537 bytes gives `(true, uuid.Nil)`.
+- [x] Rows, file type, each `(true, uuid.Nil)`: a directory; a dangling symlink; a symlink to a valid flag file; a path whose parent is a regular file.
+- [x] Row, FIFO: `syscall.Mkfifo` at the path with no writer (a setup error fails the test: the gates run on Linux, where it succeeds); `FenceWriter` through the real read returns `(true, uuid.Nil)` within 2 seconds, measured in a goroutine so a blocked open fails the test instead of hanging it.
+- [x] Row, unreadable: a read seam that returns a permission error gives `(true, uuid.Nil)` (the seam, because a test running as root can read any mode).
+- [x] Row: an absent path gives `(false, uuid.Nil)` and the read seam is never called.
+- [x] Row, removed mid-call: a read seam that deletes the flag and returns a not-exist error gives `(true, uuid.Nil)`; the next call gives `(false, uuid.Nil)`.
+- [x] Row, live: replacing the file by rename between calls changes the answer (valid A, then valid B, then malformed, then removed), with no restart.
+- [x] Row, logging: malformed, malformed, valid, malformed logs two warnings; no log line holds the file's contents. Concurrent `FenceWriter` and `Held` calls are race-free under `-race`.
+- [x] Implement `FenceWriter` with the bounded read behind the seam, the `utf8.Valid` check before decoding, the token walk with `UseNumber`, and its own warning state; `Held` and `TestFlagFileHold` are unchanged. Make it pass.
+- [x] Run `go test -race ./adapter/filesystem/ -run FlagFileHold` and `gofmt -l adapter/filesystem`.
 
 ## Task 6: The refusal over REST and MCP
 
