@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -33,6 +34,12 @@ func TestParityFixtures(t *testing.T) {
 	// The connection cases of Task 4 seed encrypted credentials, which need the
 	// master key at boot (setShapeMasterKey: mcp_shapes_providers_test.go).
 	setShapeMasterKey(t)
+	// The layout_retry cases need the saved revision's arrangement to FAIL
+	// (bootQueryStack: one attempt). Under the browser gate (make test-gate)
+	// ARBITRON_LAYOUT_BROWSERPATH names a real Chrome, the render succeeds and
+	// the revision never becomes retry-eligible, so pin a missing browser here
+	// as pinParityWorldEnv does for the other parity worlds.
+	setenvForTest(t, "ARBITRON_LAYOUT_BROWSERPATH", filepath.Join(t.TempDir(), "no-such-browser"))
 	rows := nonExemptRows()
 	require.NotEmpty(t, rows)
 	for _, row := range rows {
