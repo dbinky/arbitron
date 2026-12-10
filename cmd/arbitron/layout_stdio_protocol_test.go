@@ -471,8 +471,10 @@ func TestLayoutStdioProtocol_BootErrorsNeverWriteStdout(t *testing.T) {
 
 // `serve --mcp-stdio` is the second stdio launch site. It must keep stdout
 // protocol-only while HTTP logs and boot output go to stderr, author as the
-// local default user, and leave the database usable by a second `arbitron mcp`
-// process that boots while the server is still running.
+// local default user, and own the database: while the server lives, a second
+// `arbitron mcp` process is refused before it opens anything, naming the owner
+// lock; once the server exits, the same peer checks run against that database
+// unchanged (DBLOCK-S1).
 func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	binary := buildLayoutStdioBinary(t)
 	e := newLayoutE2EEnv(t, layoutE2EOptions{})
@@ -487,16 +489,12 @@ func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	require.False(t, created.IsError, mcpE2EText(t, created))
 	require.FileExists(t, e.privatePath("from-serve"))
 
-	peer := startLayoutStdio(t, binary, e)
-	peer.initialize(t)
-	got := peer.call(t, "peer-get", "workflow_get", map[string]any{"name": "from-serve"})
-	require.False(t, got.IsError, mcpE2EText(t, got))
-	peerCreated := peer.call(t, "peer-create", "workflow_create", map[string]any{"manifest": manifest("from-peer")})
-	require.False(t, peerCreated.IsError, mcpE2EText(t, peerCreated))
-	peerErr := peer.finish(t, true)
-	require.NotContains(t, peerErr, "database is locked")
-	require.NotContains(t, peerErr, "SQLITE_BUSY")
-	require.FileExists(t, e.privatePath("from-peer"))
+	// While serve owns the database, a second arbitron process is refused
+	// before it opens anything, and the refusal names the owner lock.
+	refused := startLayoutStdio(t, binary, e)
+	refusedErr := refused.finish(t, false)
+	require.Contains(t, refusedErr, "database is in use")
+	require.Contains(t, refusedErr, "owner lock")
 
 	// EOF ends only the stdio transport; the server keeps running until signalled.
 	require.NoError(t, serve.input.Close())
@@ -512,4 +510,17 @@ func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	serveErr := serve.stderr.String()
 	require.NotContains(t, serveErr, "database is locked")
 	require.NotContains(t, serveErr, "DATA RACE")
+
+	// With the owner gone, the peer boots and runs its read and write checks
+	// against the same database.
+	peer := startLayoutStdio(t, binary, e)
+	peer.initialize(t)
+	got := peer.call(t, "peer-get", "workflow_get", map[string]any{"name": "from-serve"})
+	require.False(t, got.IsError, mcpE2EText(t, got))
+	peerCreated := peer.call(t, "peer-create", "workflow_create", map[string]any{"manifest": manifest("from-peer")})
+	require.False(t, peerCreated.IsError, mcpE2EText(t, peerCreated))
+	peerErr := peer.finish(t, true)
+	require.NotContains(t, peerErr, "database is locked")
+	require.NotContains(t, peerErr, "SQLITE_BUSY")
+	require.FileExists(t, e.privatePath("from-peer"))
 }

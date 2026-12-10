@@ -624,6 +624,9 @@ func TestGroupE2E_StartupReconcileSettlesGroupAfterCrash(t *testing.T) {
 	require.Equal(t, instance.StateRunning, slow.State, "bounded process gate must hold the slow task at the crash boundary")
 
 	require.NoError(t, ds1.db.Close())
+	// A dead process holds no owner lock: release it so the second boot (the
+	// real restart path below) can take the same database (DBLOCK-S1).
+	require.NoError(t, ds1.ownerLock.Release())
 	// The abandoned process's walkers still finish against the closed database
 	// and log through the process-wide logger; drain them inside this test so
 	// their errors never land in a later test's log. Release the held gate

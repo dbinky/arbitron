@@ -138,7 +138,7 @@ func TestDatabaseOwnerLock_Root(t *testing.T) {
 	root7 := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root7, "real", "v1"), 0o700))
 	require.NoError(t, os.Symlink(filepath.Join(root7, "real", "v1"), filepath.Join(root7, "link")))
-	linked := filepath.Join(root7, "link", "..", "app.db")
+	linked := filepath.Join(root7, "link") + "/../app.db"
 	config7 := databaseOwnerLockConfig(t, root7, filepath.Join(root7, "workspaces"), linked)
 	stack7, err := initDomain(ctx, config7)
 	require.NoError(t, err)
@@ -168,7 +168,7 @@ func TestDatabaseOwnerLock_Root(t *testing.T) {
 	require.NoError(t, stack8.Start(ctx))
 	key8, err := os.ReadFile(alias8 + ".model-state.key")
 	require.NoError(t, err, "the model-state key must stay on the configured path")
-	require.NoFileExists(t, real8 + ".model-state.key")
+	require.NoFileExists(t, real8+".model-state.key")
 	require.FileExists(t, real8, "the database itself opens at the symlink's target")
 	require.FileExists(t, real8+".owner.lock", "the owner lock names the file Open uses")
 	require.NoFileExists(t, alias8+".owner.lock")

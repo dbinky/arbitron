@@ -115,7 +115,7 @@ func TestLayoutMCPStdio_SharedPeerCrash(t *testing.T) {
 			t.Run(boundary+"/"+first, func(t *testing.T) {
 				t.Parallel()
 				e := newLayoutE2EEnv(t, layoutE2EOptions{maxAttempts: "1"})
-				ds, _ := e.boot(t)
+				ds, _ := e.bootUnownedPeer(t) // the launched arbitron mcp owns the database; this fixture is the unowned peer
 				ctx := adminCtxForLocalUser(t, ds)
 				require.NoError(t, ds.workflowSvc.Create(ctx, "source", layoutE2EWorkflow("source", "Prior committed graph")))
 				require.NoError(t, ds.workflowSvc.Publish(ctx, "source", "target", workflow.VisibilityPublic, ""))
@@ -195,7 +195,7 @@ func TestLayoutMCPStdio_RenamePeerCrash(t *testing.T) {
 			t.Run(kind+"/"+boundary, func(t *testing.T) {
 				t.Parallel()
 				e := newLayoutE2EEnv(t, layoutE2EOptions{maxAttempts: "1"})
-				ds, _ := e.boot(t)
+				ds, _ := e.bootUnownedPeer(t) // the launched arbitron mcp owns the database; this fixture is the unowned peer
 				ds.layout.worker.Stop()
 				ctx := adminCtxForLocalUser(t, ds)
 				p := startLayoutStdio(t, binary, e)

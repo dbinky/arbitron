@@ -241,7 +241,9 @@ func TestSeedSampleWorkflows_CrashProcess(t *testing.T) {
 	if configPath == "" {
 		return
 	}
-	ds, err := initDomain(context.Background(), configPath)
+	// A re-exec'd peer shares a database the parent test stack (or the real
+	// binary) already owns: boot without the owner lock (DBLOCK-S1).
+	ds, err := initDomainWithModelDependencies(context.Background(), configPath, unownedPeerDeps(ModelDependencies{}))
 	require.NoError(t, err)
 	// Production starts its worker after initial seed capture. Recreate that
 	// ordering while instrumenting the already-constructed root collaborators.

@@ -282,19 +282,23 @@ type domainStack struct {
 	logger            *slog.Logger
 	logCloser         io.Closer
 	db                *sql.DB
-	eng               *engine.Engine
-	workflowRepo      workflow.Repository
-	workflowSvc       *workflow.Service
-	workflowRead      *layout.WorkflowReadService
-	auditSvc          *audit.Service
-	publishedRepo     *adaptsqlite.PublishedWorkflowRepo
-	instanceRepo      instance.InstanceRepository
-	nodeExecRepo      instance.NodeExecutionRepository
-	snapshotRepo      instance.VariableSnapshotRepository
-	fileReader        engine.FileReader
-	bus               engine.EventBus
-	queueMgr          *queue.Manager
-	queueRepo         instance.QueueRepository
+	// ownerLock is the exclusive hold on the database file, taken before the
+	// open and released by Close after the database closes (DBLOCK-S1). It is
+	// nil for an unowned test peer or an in-memory database.
+	ownerLock     *adaptsqlite.OwnerLock
+	eng           *engine.Engine
+	workflowRepo  workflow.Repository
+	workflowSvc   *workflow.Service
+	workflowRead  *layout.WorkflowReadService
+	auditSvc      *audit.Service
+	publishedRepo *adaptsqlite.PublishedWorkflowRepo
+	instanceRepo  instance.InstanceRepository
+	nodeExecRepo  instance.NodeExecutionRepository
+	snapshotRepo  instance.VariableSnapshotRepository
+	fileReader    engine.FileReader
+	bus           engine.EventBus
+	queueMgr      *queue.Manager
+	queueRepo     instance.QueueRepository
 	// queueHold is the shared maintenance flag-file hold. initDomain wires it
 	// into the queue manager before any admission; Start later gives it to the
 	// watcher that drains work once the flag clears.
@@ -445,6 +449,13 @@ func (ds *domainStack) close(ctx context.Context) {
 	}
 	if ds.db != nil {
 		ds.db.Close()
+	}
+	// The owner lock outlives the database connection it guards: it is
+	// released only after the database has closed, never before (DBLOCK-S1).
+	if ds.ownerLock != nil {
+		if err := ds.ownerLock.Release(); err != nil {
+			logger.Error("owner lock release error", "error", err)
+		}
 	}
 	if ds.logCloser != nil {
 		ds.logCloser.Close()
@@ -640,9 +651,33 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		logger.Warn(warning)
 	}
 
+	// 2a. Take the database owner lock (DBLOCK-S1): a second arbitron process
+	// on the same database is refused HERE, before anything is opened, created
+	// or recovered. The lock covers the whole life of the stack; a failed
+	// assembly below releases it through the deferred cleanup registered right
+	// after the acquire, so an Open failure is covered too. A test-only peer
+	// stack (unownedTestPeer) takes no lock; production always does.
+	dbOpenPath := cfg.Database.Path
+	var ownerLock *adaptsqlite.OwnerLock
+	if !modelDeps.unownedTestPeer {
+		dbOpenPath, err = adaptsqlite.ResolveDatabasePath(cfg.Database.Path)
+		if err != nil {
+			return nil, fmt.Errorf("resolving database path: %w", err)
+		}
+		ownerLock, err = adaptsqlite.AcquireOwner(dbOpenPath)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !assembled {
+				ownerLock.Release()
+			}
+		}()
+	}
+
 	// 3. Open SQLite database.
-	logger.Info("opening database", "path", cfg.Database.Path)
-	db, err := adaptsqlite.Open(cfg.Database.Path)
+	logger.Info("opening database", "path", dbOpenPath)
+	db, err := adaptsqlite.Open(dbOpenPath)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -1647,6 +1682,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		logger:                logger,
 		logCloser:             logCloser,
 		db:                    db,
+		ownerLock:             ownerLock,
 		eng:                   eng,
 		workflowRepo:          workflowRepo,
 		workflowSvc:           workflowSvc,
