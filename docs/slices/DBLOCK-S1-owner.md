@@ -130,5 +130,5 @@ Under the race gate's load (the whole `cmd/arbitron` suite, about 45 tests at on
 
 CI failed `TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink` in its three `stdio` subtests: the test's in-process stack held the owner lock, so the `arbitron mcp` subprocess it starts on the same database was refused. Decision 0055: where the real binary is a party, the binary owns the lock, and the in-process side is the test-only unowned peer. The test needs a browser, so it skips in the gate container (DR-017); CI runs it.
 
-- [ ] In `cmd/arbitron/layout_groups_e2e_test.go`, for the `stdio` transport only, boot the in-process stack with `env.bootUnownedPeer(t)` instead of `env.boot(t)`; the `service` and `http` transports keep `env.boot(t)`. Change no assertion, barrier or timing.
-- [ ] Run `go vet ./cmd/arbitron/`, `gofmt -l cmd/arbitron`, and `go test ./cmd/arbitron/ -run 'TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink|TestDatabaseOwnerLock'` (the layout test skips without a browser; the owner-lock guard test passes).
+- [x] In `cmd/arbitron/layout_groups_e2e_test.go`, for the `stdio` transport only, boot the in-process stack with `env.bootUnownedPeer(t)` instead of `env.boot(t)`; the `service` and `http` transports keep `env.boot(t)`. Change no assertion, barrier or timing.
+- [x] Run `go vet ./cmd/arbitron/`, `gofmt -l cmd/arbitron`, and `go test ./cmd/arbitron/ -run 'TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink|TestDatabaseOwnerLock'` (the layout test skips without a browser; the owner-lock guard test passes).
