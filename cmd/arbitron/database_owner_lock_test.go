@@ -214,3 +214,87 @@ func TestOwnerLock_UnownedPeerOnlyInTests(t *testing.T) {
 	require.Equal(t, 1, declarations, "unownedTestPeer needs exactly one declaration in a non-test file")
 	require.Equal(t, 1, reads, "exactly one non-test check may read unownedTestPeer")
 }
+
+// TestDatabaseOwnerLock_RefusedPathForms covers bad database spellings
+// through the real composition root: a SQLite connection-string form and a
+// missing parent directory are refused before anything is opened, created or
+// recovered, with an error that is not ErrDatabaseInUse.
+func TestDatabaseOwnerLock_RefusedPathForms(t *testing.T) {
+	ctx := context.Background()
+
+	// A "file:" spelling is refused by initDomain, and nothing is created.
+	root := t.TempDir()
+	workspaceDir := databaseOwnerLockWorkspace(t, root)
+	dbFile := filepath.Join(root, "f.db")
+	configFile := databaseOwnerLockConfig(t, root, workspaceDir, "file:"+dbFile)
+	_, err := initDomain(ctx, configFile)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+	require.NoFileExists(t, dbFile, "a refused database spelling must open no database")
+	require.NoFileExists(t, dbFile+".owner.lock", "a refused database spelling must take no lock")
+
+	// A "?" spelling is refused by startMCPStack (the standalone `arbitron
+	// mcp` boot) the same way.
+	rootQ := t.TempDir()
+	workspaceQ := databaseOwnerLockWorkspace(t, rootQ)
+	qdb := filepath.Join(rootQ, "q.db") + "?mode=ro"
+	configQ := databaseOwnerLockConfig(t, rootQ, workspaceQ, qdb)
+	_, err = startMCPStack(ctx, configQ, ModelDependencies{})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+	require.NoFileExists(t, filepath.Join(rootQ, "q.db"), "a refused database spelling must open no database")
+	require.NoFileExists(t, filepath.Join(rootQ, "q.db.owner.lock"), "a refused database spelling must take no lock")
+
+	// A missing parent directory is refused and never created.
+	rootM := t.TempDir()
+	workspaceM := databaseOwnerLockWorkspace(t, rootM)
+	configM := databaseOwnerLockConfig(t, rootM, workspaceM, filepath.Join(rootM, "nodir", "x.db"))
+	_, err = initDomain(ctx, configM)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+	require.NoDirExists(t, filepath.Join(rootM, "nodir"), "a refused start must not create the database's directory")
+}
+
+// TestDatabaseOwnerLock_CommandsRefuseEachOther covers the headline behaviour
+// end to end: while a booted stack owns the database, every other command
+// that opens it (a second serve, the standalone mcp stack, and `connection
+// validate`'s assembly through its own HOME config) is refused, and the
+// lock is free again once the owner closes.
+func TestDatabaseOwnerLock_CommandsRefuseEachOther(t *testing.T) {
+	ctx := context.Background()
+
+	root := t.TempDir()
+	workspaceDir := databaseOwnerLockWorkspace(t, root)
+	dbPath := filepath.Join(root, "arbitron.db")
+	configPath := databaseOwnerLockConfig(t, root, workspaceDir, dbPath)
+
+	stack, err := initDomain(ctx, configPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { stack.Close(ctx) })
+	stack.disableAutomaticDiscovery()
+	require.NoError(t, stack.Start(ctx))
+
+	// A second serve boot on the same config is refused.
+	_, err = initDomain(ctx, configPath)
+	require.ErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+
+	// So is the standalone MCP stack.
+	_, err = startMCPStack(ctx, configPath, ModelDependencies{})
+	require.ErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+
+	// And so is `connection validate`, through its own HOME config naming
+	// the same database.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	homeDir := filepath.Join(home, ".arbitron")
+	require.NoError(t, os.MkdirAll(homeDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(homeDir, "config.yaml"), []byte("database:\n  path: "+dbPath+"\n"), 0o600))
+	_, _, err = buildValidateDeps(ctx)
+	require.ErrorIs(t, err, adaptsqlite.ErrDatabaseInUse)
+
+	// Once the owner closes, the lock is free again.
+	stack.Close(ctx)
+	held, err := adaptsqlite.AcquireOwner(dbPath)
+	require.NoError(t, err, "after the owner closes the lock must be free")
+	require.NoError(t, held.Release())
+}

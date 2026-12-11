@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -604,5 +606,296 @@ func TestAcquireOwner_CrossProcess(t *testing.T) {
 	}
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release after raw helper exit: %v", err)
+	}
+}
+
+// ownerLockDirNames returns the sorted entry names of a directory, so a
+// test can prove that a refusal created nothing on disk.
+func ownerLockDirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir %q: %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestResolveDatabasePath_BadNames covers spellings that do not name a
+// database file at all: a trailing slash, a base of "." or "..", a bare
+// "/", a parent directory that is itself a dangling symlink, and the
+// connection-string forms in a relative spelling. Every one is refused by
+// ResolveDatabasePath, AcquireOwner and OwnerLockPath with an error that is
+// not ErrDatabaseInUse, and nothing appears on disk.
+func TestResolveDatabasePath_BadNames(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(tmp, "dlink")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	refused := []struct {
+		name   string
+		dbPath string
+	}{
+		{"trailing slash", filepath.Join(tmp, "x.db") + "/"},
+		{"dot base", tmp + "/."},
+		{"dotdot base", tmp + "/.."},
+		{"bare root", "/"},
+		{"dangling parent symlink", filepath.Join(tmp, "dlink", "x.db")},
+		{"relative file: prefix", "file:rel.db"},
+		{"relative with ?", "rel.db?v=1"},
+	}
+	before := ownerLockDirNames(t, tmp)
+	for _, tc := range refused {
+		if _, err := ResolveDatabasePath(tc.dbPath); err == nil {
+			t.Fatalf("%s: ResolveDatabasePath(%q): want error, got nil", tc.name, tc.dbPath)
+		} else if errors.Is(err, ErrDatabaseInUse) {
+			t.Fatalf("%s: ResolveDatabasePath(%q) error %v must not be ErrDatabaseInUse", tc.name, tc.dbPath, err)
+		}
+		if _, err := AcquireOwner(tc.dbPath); err == nil {
+			t.Fatalf("%s: AcquireOwner(%q): want error, got nil", tc.name, tc.dbPath)
+		} else if errors.Is(err, ErrDatabaseInUse) {
+			t.Fatalf("%s: AcquireOwner(%q) error %v must not be ErrDatabaseInUse", tc.name, tc.dbPath, err)
+		}
+		if _, err := OwnerLockPath(tc.dbPath); err == nil {
+			t.Fatalf("%s: OwnerLockPath(%q): want error, got nil", tc.name, tc.dbPath)
+		}
+	}
+	after := ownerLockDirNames(t, tmp)
+	if !slices.Equal(before, after) {
+		t.Fatalf("a refusal created something in %q: before %v, after %v", tmp, before, after)
+	}
+
+	// A bare relative name (no slash, no dot) still resolves through the
+	// working directory to the absolute spelling.
+	t.Chdir(tmp)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	got, err := ResolveDatabasePath("x.db")
+	if err != nil {
+		t.Fatalf("ResolveDatabasePath(x.db): %v", err)
+	}
+	if want := filepath.Join(cwd, "x.db"); got != want {
+		t.Fatalf("ResolveDatabasePath(x.db) = %q, want %q", got, want)
+	}
+}
+
+// TestResolveDatabasePath_SymlinkChainDepth pins the limit of final-component
+// symlink following: a chain of exactly maxSymlinkDepth links resolves to
+// the file it names (and locks it under that file), one link more is an
+// error, not a hang and not ErrDatabaseInUse.
+func TestResolveDatabasePath_SymlinkChainDepth(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "target.db")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	// makeChain returns the path of the first link of a chain of n
+	// final-component symlinks ending at the target file.
+	makeChain := func(n int) string {
+		t.Helper()
+		prev := target
+		for i := 1; i <= n; i++ {
+			link := filepath.Join(tmp, "chain"+strconv.Itoa(n)+"_"+strconv.Itoa(i)+".db")
+			if err := os.Symlink(prev, link); err != nil {
+				t.Fatalf("symlink %q: %v", link, err)
+			}
+			prev = link
+		}
+		return prev
+	}
+
+	// Exactly maxSymlinkDepth links: resolves to the target, and the lock
+	// names the target, so the real spelling contends with it.
+	okChain := makeChain(maxSymlinkDepth)
+	got, err := ResolveDatabasePath(okChain)
+	if err != nil {
+		t.Fatalf("ResolveDatabasePath of a %d-link chain: %v", maxSymlinkDepth, err)
+	}
+	if got != target {
+		t.Fatalf("ResolveDatabasePath of a %d-link chain = %q, want %q", maxSymlinkDepth, got, target)
+	}
+	lock, err := AcquireOwner(okChain)
+	if err != nil {
+		t.Fatalf("AcquireOwner of a %d-link chain: %v", maxSymlinkDepth, err)
+	}
+	if _, err := os.Stat(target + ".owner.lock"); err != nil {
+		t.Fatalf("lock file of the chain must sit next to the target: %v", err)
+	}
+	if _, err := AcquireOwner(target); !errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("AcquireOwner(%q) while the chain spelling is held: %v, want ErrDatabaseInUse", target, err)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	// One link more than the limit: an error that says why, and no lock
+	// anywhere.
+	longChain := makeChain(maxSymlinkDepth + 1)
+	if _, err := ResolveDatabasePath(longChain); err == nil {
+		t.Fatalf("ResolveDatabasePath of a %d-link chain: want error, got nil", maxSymlinkDepth+1)
+	} else if errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("ResolveDatabasePath of a %d-link chain error %v must not be ErrDatabaseInUse", maxSymlinkDepth+1, err)
+	} else if !strings.Contains(err.Error(), "symbolic links") {
+		t.Fatalf("ResolveDatabasePath of a %d-link chain error %q should say why", maxSymlinkDepth+1, err)
+	}
+	if _, err := AcquireOwner(longChain); err == nil || errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("AcquireOwner of a %d-link chain: want a non-ErrDatabaseInUse error, got %v", maxSymlinkDepth+1, err)
+	}
+}
+
+// TestAcquireOwner_LockFileShape covers what AcquireOwner does with a lock
+// file that is not a plain fresh one: stale garbage contents are rewritten
+// with the holder's pid, a lock file with a second hard link is refused
+// without writing anything, and a lock file that is a directory is refused.
+func TestAcquireOwner_LockFileShape(t *testing.T) {
+	tmp := t.TempDir()
+
+	// A stale lock file holding garbage is truncated and rewritten.
+	dbStale := filepath.Join(tmp, "stale.db")
+	lockStale := dbStale + ".owner.lock"
+	if err := os.WriteFile(lockStale, []byte("31337 stale garbage from an old holder\n"), 0o600); err != nil {
+		t.Fatalf("write stale lock file: %v", err)
+	}
+	lock, err := AcquireOwner(dbStale)
+	if err != nil {
+		t.Fatalf("AcquireOwner over a stale lock file: %v", err)
+	}
+	got, err := os.ReadFile(lockStale)
+	if err != nil {
+		t.Fatalf("read rewritten lock file: %v", err)
+	}
+	if want := strconv.Itoa(os.Getpid()) + "\n"; string(got) != want {
+		t.Fatalf("stale lock file contents = %q, want %q", got, want)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	// A lock file with a second hard link is refused, and nothing is
+	// written to it.
+	dbLinked := filepath.Join(tmp, "hardlink.db")
+	lockLinked := dbLinked + ".owner.lock"
+	if err := os.WriteFile(lockLinked, []byte("holder\n"), 0o600); err != nil {
+		t.Fatalf("write lock file: %v", err)
+	}
+	if err := os.Link(lockLinked, lockLinked+".2"); err != nil {
+		t.Fatalf("hard link: %v", err)
+	}
+	_, err = AcquireOwner(dbLinked)
+	if err == nil {
+		t.Fatal("AcquireOwner with a hard-linked lock file: want error, got nil")
+	}
+	if errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("hard-linked lock file refusal %v must not be ErrDatabaseInUse", err)
+	}
+	got, err = os.ReadFile(lockLinked)
+	if err != nil {
+		t.Fatalf("read refused lock file: %v", err)
+	}
+	if string(got) != "holder\n" {
+		t.Fatalf("refused acquire wrote to the lock file: contents now %q", got)
+	}
+
+	// A lock file that is a directory is refused.
+	dbDir := filepath.Join(tmp, "dirlock.db")
+	if err := os.Mkdir(dbDir+".owner.lock", 0o700); err != nil {
+		t.Fatalf("mkdir lock file: %v", err)
+	}
+	_, err = AcquireOwner(dbDir)
+	if err == nil {
+		t.Fatal("AcquireOwner with a directory lock file: want error, got nil")
+	}
+	if errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("directory lock file refusal %v must not be ErrDatabaseInUse", err)
+	}
+}
+
+// TestAcquireOwner_RefusalNamesHolderPid covers the best-effort holder pid
+// in the refusal message: an empty or malformed lock file is reported as an
+// unknown pid, a readable pid is named, and once the raw hold drops the
+// acquire succeeds and rewrites the file.
+func TestAcquireOwner_RefusalNamesHolderPid(t *testing.T) {
+	tmp := t.TempDir()
+	db := filepath.Join(tmp, "pid.db")
+	lockPath := db + ".owner.lock"
+
+	// Hold the lock with a raw flock on our own descriptor, the way
+	// flock(1) would, so AcquireOwner's refusal must read the holder from
+	// the file.
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatalf("open lock file: %v", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) })
+
+	// An empty lock file: the refusal reports an unknown pid.
+	_, err = AcquireOwner(db)
+	if !errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("acquire while a raw flock holds the file: %v, want ErrDatabaseInUse", err)
+	}
+	if !strings.Contains(err.Error(), "pid unknown") {
+		t.Fatalf("refusal %q should report an unknown pid", err)
+	}
+
+	// Garbage contents are also reported as an unknown pid.
+	if _, err := f.WriteString("not-a-pid"); err != nil {
+		t.Fatalf("write garbage: %v", err)
+	}
+	_, err = AcquireOwner(db)
+	if !errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("acquire with garbage in the lock file: %v, want ErrDatabaseInUse", err)
+	}
+	if !strings.Contains(err.Error(), "pid unknown") {
+		t.Fatalf("refusal %q should report an unknown pid for garbage contents", err)
+	}
+
+	// A readable pid is named in the refusal.
+	if err := f.Truncate(0); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("seek: %v", err)
+	}
+	if _, err := f.WriteString("4242\n"); err != nil {
+		t.Fatalf("write pid: %v", err)
+	}
+	_, err = AcquireOwner(db)
+	if !errors.Is(err, ErrDatabaseInUse) {
+		t.Fatalf("acquire with a readable pid in the lock file: %v, want ErrDatabaseInUse", err)
+	}
+	if !strings.Contains(err.Error(), "4242") {
+		t.Fatalf("refusal %q should name the holder's pid 4242", err)
+	}
+
+	// Once the raw hold drops, acquire succeeds and rewrites the file with
+	// the new holder's pid.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatalf("unlock raw flock: %v", err)
+	}
+	lock, err := AcquireOwner(db)
+	if err != nil {
+		t.Fatalf("acquire after the raw hold drops: %v", err)
+	}
+	got, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("read lock file: %v", err)
+	}
+	if want := strconv.Itoa(os.Getpid()) + "\n"; string(got) != want {
+		t.Fatalf("lock file contents = %q, want %q", got, want)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
 	}
 }
