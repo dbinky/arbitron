@@ -125,3 +125,10 @@ Under the race gate's load (the whole `cmd/arbitron` suite, about 45 tests at on
 - [x] ARB-ALLOW raise-timeout cmd/arbitron:TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered
 - [x] In `cmd/arbitron/group_launch_failure_e2e_test.go`, change only the `require.Eventually` window that waits for the parent to reach `waiting` after `Trigger` from `5*time.Second` to `20*time.Second`. Keep its condition, its poll interval and its immediate failure when the parent is already terminal, and change no other assertion, barrier or timing.
 - [x] Run `go test -race -count=3 -run 'TestGroupE2E_PostLaunchWriteFailureBlocksErrorBehaviorUntilRecovered' ./cmd/arbitron/` (every run passes) and `gofmt -l cmd/arbitron`.
+
+## Task 5: The stdio layout-groups test's in-process peer (decision 0055)
+
+CI failed `TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink` in its three `stdio` subtests: the test's in-process stack held the owner lock, so the `arbitron mcp` subprocess it starts on the same database was refused. Decision 0055: where the real binary is a party, the binary owns the lock, and the in-process side is the test-only unowned peer. The test needs a browser, so it skips in the gate container (DR-017); CI runs it.
+
+- [ ] In `cmd/arbitron/layout_groups_e2e_test.go`, for the `stdio` transport only, boot the in-process stack with `env.bootUnownedPeer(t)` instead of `env.boot(t)`; the `service` and `http` transports keep `env.boot(t)`. Change no assertion, barrier or timing.
+- [ ] Run `go vet ./cmd/arbitron/`, `gofmt -l cmd/arbitron`, and `go test ./cmd/arbitron/ -run 'TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink|TestDatabaseOwnerLock'` (the layout test skips without a browser; the owner-lock guard test passes).
