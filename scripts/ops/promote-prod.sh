@@ -106,7 +106,7 @@ answer() {
 # back up a database it opens read-only through a URI (step 5's backup).
 bind_tools() {
   local t probe
-  for t in jq curl sqlite3 flock sha256sum; do
+  for t in jq curl sqlite3 flock sha256sum python3; do
     command -v "$t" >/dev/null 2>&1 || die "$t is not on PATH"
   done
   probe="$(mktemp -d)"
@@ -171,6 +171,39 @@ bind_canaries() {
   [ "$(cat "$b/active.json" 2>/dev/null)" = "$snap" ] || die "dev's activation changed while its canaries were read; run again"
 }
 
+# bind_rehearsal <digest>: dev has a passing dry-run record for exactly this
+# binary digest, of dev's current activation and completed strictly after it
+# (a redeploy of the same bytes is a new activation, and its old rehearsals
+# no longer count). Records are the regular files rehearsals/<id>.json; a
+# link or any other name is ignored. Prints the rehearsal id.
+# is_utc_stamp <s>: s is a timestamp as the writers emit it (date -u
+# +%Y-%m-%dT%H:%M:%SZ); date -d would read "" or "today" as a time.
+is_utc_stamp() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; }
+
+bind_rehearsal() {
+  local dg="$1" snap act at f id done_at best="" best_at=""
+  snap="$(cat "$ARB_DEV_ROOT/builds/active.json" 2>/dev/null)" || die "dev has no active build (active.json)"
+  # One JSON object per record: jq reads every value in a file, and the
+  # last one would decide.
+  read -r act at <<< "$(jq -sr 'if length == 1 then "\(.[0].activation // "" | tostring) \(.[0].activated_at // "" | tostring)" else "" end' <<< "$snap" 2>/dev/null)"
+  [ -n "$act" ] && is_utc_stamp "$at" && at="$(date -u -d "$at" +%s 2>/dev/null)" ||
+    die "dev's active build names no activation and time (active.json)"
+  for f in "$ARB_DEV_ROOT"/rehearsals/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    id="$(basename "$f" .json)"
+    done_at="$(jq -sr --arg dg "$dg" --arg act "$act" --arg id "$id" \
+      'if length == 1 and (.[0] | type == "object" and .pass == true and .digest == $dg and .activation == $act
+         and .rehearsal == $id and (.completed_at | type == "string")) then .[0].completed_at else error end' \
+      "$f" 2>/dev/null)" || continue
+    is_utc_stamp "$done_at" && done_at="$(date -u -d "$done_at" +%s 2>/dev/null)" || continue
+    [ "$done_at" -gt "$at" ] || continue
+    if [ -z "$best" ] || [ "$done_at" -gt "$best_at" ]; then best="$id" best_at="$done_at"; fi
+  done
+  [ -n "$best" ] || die "no passing rehearsal of $dg on dev's current activation (run: arbdev.sh rehearse --approve $dg)"
+  [ "$(cat "$ARB_DEV_ROOT/builds/active.json" 2>/dev/null)" = "$snap" ] || die "dev's activation changed while its rehearsals were read; run again"
+  printf '%s\n' "$best"
+}
+
 # --- the flag --------------------------------------------------------------------
 
 # The hold flag path is resolved exactly as the server resolves it, or not at
@@ -185,159 +218,366 @@ bind_canaries() {
 #     order overriding it (systemd).
 unresolved() { die "cannot establish the server's hold flag path: $*; stop for the owner"; }
 
-# env_pick <kind> <assignments>: the last value in <assignments> of
-# ARBITRON_CONFIG (<kind> config), of a hold flag variable (<kind> flag), or of
-# HOME (<kind> home). Prints "set:<value>", or nothing when it is never set.
-# Only the one form both systemd and this script read the same way counts:
-# optional leading whitespace, NAME=VALUE, VALUE with no quote, backslash,
-# dollar, backtick or space. Any other line that mentions a relevant name
-# (`export NAME=`, `NAME = V`, quoting) is unresolved, never skipped.
-env_pick() {
-  local kind="$1" line name val out=""
-  while IFS= read -r line; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in "#"*|";"*|"") continue ;; esac
-    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]\"\'\\\$\`]*)[[:space:]]*$ ]]; then
-      name="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
-    else
-      if grep -qiE 'holdflagpath|arbitron_config' <<< "$line" || grep -qE '(^|[^A-Za-z0-9_])HOME[[:space:]]*=' <<< "$line"; then
-        unresolved "a relevant assignment is in a form this script does not read as systemd does: ${line%%=*}"
-      fi
-      continue
-    fi
-    case "$kind" in
-      config) [ "$name" = ARBITRON_CONFIG ] || continue ;;
-      home) [ "$name" = HOME ] || continue ;;
-      flag) [[ "$name" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${name#ARBITRON_}")" = queue_holdflagpath ] || continue ;;
-    esac
-    out="set:$val"
-  done <<< "$2"
-  printf '%s' "$out"
-}
-
-# unit_environment <show>: the unit's environment, one assignment per line:
-# Environment= first, then each EnvironmentFile= in order.
-unit_environment() {
-  local show="$1" env line f ign body
-  env="$(sed -n 's/^Environment=//p' <<< "$show")"
-  case "$env" in *'"'*|*"'"*|*\\*) grep -qiE 'ARBITRON_|HOME=' <<< "$env" && unresolved "the unit's Environment= quotes or escapes a relevant value" ;; esac
-  tr ' ' '\n' <<< "$env"
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    f="${line%% (ignore_errors=*}"; ign="${line##*ignore_errors=}"; ign="${ign%)}"
-    case "$f" in *[\*\?\[]*) unresolved "the unit's environment file $f is a glob" ;; /*) ;; *) unresolved "the unit's environment file $f is not absolute" ;; esac
-    if [ ! -e "$f" ] && [ "$ign" = yes ]; then continue; fi
-    [ -f "$f" ] && [ -r "$f" ] || unresolved "cannot read the unit's environment file $f"
-    body="$(cat -- "$f")" || unresolved "cannot read the unit's environment file $f"
-    grep -q '\\$' <<< "$body" && unresolved "the environment file $f continues a line"
-    printf '%s\n' "$body"
-  done <<< "$(sed -n 's/^EnvironmentFiles=//p' <<< "$show")"
-}
-
-# yaml_queue_flag <config>: queue.holdflagpath from <config>, printed as
-# "set:<value>", or nothing when the file proves it unset. The only form
-# accepted is one block `queue:` section with one line `  holdflagpath: V`
-# (V plain, or quoted with no escape); any other mention of holdflagpath, in
-# any case, outside a comment line, or a second or flow-style queue key, is
-# unresolved.
-yaml_queue_flag() {
-  local c="$1" body n_q n_any line v
-  [ -f "$c" ] && [ -r "$c" ] || unresolved "cannot read the config $c as a file"
-  # Read once, with its status checked; everything below parses that copy,
-  # so a read error can never look like an absent setting.
-  body="$(cat -- "$c")" || unresolved "cannot read the config $c"
-  n_q="$(grep -ciE '^["\x27]?queue["\x27]?[[:space:]]*:' <<< "$body" || true)"
-  [ "$n_q" -le 1 ] || unresolved "$c has more than one queue key"
-  if [ "$n_q" = 1 ] && ! grep -qE '^queue:[[:space:]]*(#.*)?$' <<< "$body"; then unresolved "$c's queue key is not a plain block section"; fi
-  n_any="$(grep -viE '^[[:space:]]*#' <<< "$body" | grep -ci 'holdflagpath' || true)"
-  [ "$n_any" -gt 0 ] || return 0
-  [ "$n_any" = 1 ] || unresolved "$c mentions holdflagpath more than once"
-  line="$(awk '/^queue:[ \t]*(#.*)?$/ { q = 1; next } /^[^ \t#]/ { q = 0 } q && /^  holdflagpath:/' <<< "$body")"
-  [ -n "$line" ] || unresolved "$c mentions holdflagpath outside the one queue.holdflagpath line"
-  # A plain scalar may continue on more-indented lines; refuse that form.
-  awk 'f { if ($0 ~ /^[ \t]*(#.*)?$/) next; if ($0 ~ /^(   |\t)/) bad = 1; exit }
-       /^  holdflagpath:/ { f = 1 } END { exit !bad }' <<< "$body" && unresolved "$c continues queue.holdflagpath on another line"
-  line="${line#  holdflagpath:}"; line="${line#"${line%%[![:space:]]*}"}"
-  if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
-    v="${BASH_REMATCH[1]}"
-  elif [[ "$line" =~ ^([^[:space:]\"\'\#\&\*\!\|\>\{\[][^[:space:]]*)([[:space:]]+#.*)?[[:space:]]*$ ]]; then
-    v="${BASH_REMATCH[1]}"
-  else
-    unresolved "$c's queue.holdflagpath value is in a form this script does not parse"
-  fi
-  printf 'set:%s' "$v"
-}
-
-# flag_path_for_unit <unit> <server-digest>: the hold flag path the unit's
-# server uses. Prints it; prints nothing when the server has none; dies
-# (unresolved) when that cannot be established.
-#   - A running unit (MainPID > 0) is read from its process: /proc/<pid>/exe
-#     must hash to <server-digest>, and its own cmdline and environ (what it
-#     started with, byte for byte) select the flag variable or the config.
-#     Only the config's contents come from disk, and that file (the path and,
-#     through a link, its target) must predate the process's start.
-#   - A stopped unit is read from what systemd will start it with next: its
-#     ExecStart program (hashing to <server-digest>), environment and config.
-flag_path_for_unit() {
-  local show pid
-  [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind unit $1's program to"
-  show="$("$SYSTEMCTL" show "$1" -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment -p ExecStart -p User \
-    -p MainPID -p ExecMainStartTimestamp -p NeedDaemonReload)" ||
-    unresolved "cannot read unit $1"
-  pid="$(sed -n 's/^MainPID=//p' <<< "$show")"
-  [[ "$pid" =~ ^[0-9]+$ ]] || unresolved "cannot read unit $1's main process"
-  if [ "$pid" != 0 ]; then flag_path_running "$show" "$pid" "$2"; else flag_path_stopped "$1" "$show" "$2"; fi
-}
-
-# flag_path_running <show> <pid> <server-digest>: see flag_path_for_unit.
-flag_path_running() {
-  local show="$1" pid="$2" P="${PROMOTE_PROC:-/proc}" args envs e n cfg="" flag="" nflag=0 home="" conf="" ts start target
-  [ "$(sha256sum < "$P/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$3" ] ||
+# server_settings <pid> <server-digest> <resolver> <start-epoch>: the running
+# server <pid>'s settings, as its own loader resolves them. Prints the JSON
+# of `arbitron config resolve`, or dies. All of these must hold:
+#   - /proc/<pid>/exe hashes to <server-digest>, started as `... serve [args]`;
+#   - the process shares this script's mount namespace and root, so every
+#     path names the same file for both;
+#   - <resolver> (the approved build) runs `config resolve` with the
+#     process's arguments after `serve`, its environment and its working
+#     directory, and does not refuse; the server's own loader decides, and
+#     this script parses no config and no environment. exec_as_server hands
+#     the resolver the process's own environment block, byte for byte and in
+#     its order (no shell rebuilds it, and none of it is ever an argument);
+#     resolve's words are not repeated (they may name a path the server's
+#     environment chose);
+#   - no reported string holds a newline or a NUL (command substitution
+#     drops a NUL), and the config is an absolute path whose every link hop
+#     predates <start-epoch> (config_walk).
+server_settings() {
+  local pid="$1" dg="$2" resolver="$3" start="$4" P="${PROMOTE_PROC:-/proc}" args out cfg
+  [[ "$dg" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind the running server to"
+  [ "$(sha256sum < "$P/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$dg" ] ||
     unresolved "the running server (pid $pid) is not the expected server binary"
   mapfile -d '' -t args < "$P/$pid/cmdline" || unresolved "cannot read the running server's arguments"
-  mapfile -d '' -t envs < "$P/$pid/environ" || unresolved "cannot read the running server's environment"
-  case "${#args[@]}" in
-    2) ;;
-    3) [[ "${args[2]}" == --config=* ]] && cfg="${args[2]#--config=}" && [ -n "$cfg" ] ;;
-    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" && [ -n "$cfg" ] ;;
-  esac
-  [ "${args[1]:-}" = serve ] && { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
-    unresolved "the running server was not started as 'arbitron serve [--config <path>]'"
-  for e in "${envs[@]}"; do
-    n="${e%%=*}"
-    if [[ "$n" == ARBITRON_* ]] && [ "$(tr '[:upper:]' '[:lower:]' <<< "${n#ARBITRON_}")" = queue_holdflagpath ]; then
-      flag="${e#*=}"; nflag=$((nflag + 1))
-    fi
-    [ "$n" = ARBITRON_CONFIG ] && conf="${e#*=}"
-    [ "$n" = HOME ] && home="${e#*=}"
-  done
-  [ "$nflag" -le 1 ] || unresolved "the running server's environment sets the hold flag more than once"
-  # A newline would be lost when the caller captures the answer.
-  case "$flag$conf$home${args[*]}" in *$'\n'*) unresolved "the running server's settings contain a newline" ;; esac
-  if [ "$nflag" = 1 ]; then [ -z "$flag" ] || printf '%s\n' "$flag"; return 0; fi
-  [ -n "$cfg" ] || cfg="$conf"
-  if [ -z "$cfg" ]; then
-    [[ "$home" == /* ]] || unresolved "the running server's HOME is not an absolute path"
-    cfg="$home/.arbitron/config.yaml"
-  fi
+  [ -r "$P/$pid/environ" ] || unresolved "cannot read the running server's environment"
+  [ "${args[1]:-}" = serve ] || unresolved "the running server was not started as 'arbitron serve'"
+  [ -n "$(readlink "$P/$pid/ns/mnt" 2>/dev/null)" ] && [ "$(readlink "$P/$pid/ns/mnt")" = "$(readlink /proc/self/ns/mnt)" ] ||
+    unresolved "the running server is in another mount namespace than this script"
+  # The kernel names a chrooted process's root by the path it entered,
+  # even a bind mount of / (same device and inode, other mounts beneath).
+  # Its bytes are compared whole: $( ) would strip a trailing newline.
+  local root; root="$(readlink "$P/$pid/root" 2>/dev/null && printf x)"
+  [ "$root" = $'/\nx' ] || unresolved "the running server's root is not / (it runs under a chroot)"
+  [ "$(stat -L -c %d:%i -- "$P/$pid/root" 2>/dev/null)" = "$(stat -L -c %d:%i -- /)" ] ||
+    unresolved "the running server has another root than this script"
+  out="$(exec_as_server "$P/$pid" "$resolver" 2>/dev/null)" ||
+    unresolved "config resolve refused the running server's settings (run it as the server would, by hand, to see why)"
+  jq -se 'length == 1 and (.[0] | type == "object")' <<< "$out" >/dev/null 2>&1 ||
+    unresolved "config resolve did not print one JSON object"
+  jq -e '[.. | strings | select(test("\n"))] | length == 0' <<< "$out" >/dev/null ||
+    unresolved "a resolved setting contains a newline"
+  jq -e '[.. | strings | select(test("\u0000"))] | length == 0' <<< "$out" >/dev/null ||
+    unresolved "a resolved setting contains a NUL"
+  cfg="$(jq -r '.config' <<< "$out")"
   [[ "$cfg" == /* ]] || unresolved "the config path $cfg is relative to the server's working directory"
-  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$show")"
+  config_walk "$cfg" "$start" >/dev/null || exit 1
+  printf '%s\n' "$out"
+}
+
+# exec_as_server <proc-dir> <resolver>: runs `<resolver> config resolve` with
+# the arguments after `serve` from <proc-dir>/cmdline, exactly the
+# environment block in <proc-dir>/environ (repeats, order and names no shell
+# could hold, all kept), in <proc-dir>/cwd. execve(2) is called directly:
+# a shell would rebuild the environment, and env(1) would put it on a
+# command line.
+exec_as_server() {
+  python3 -I -c '
+import ctypes, os, sys
+d, res = sys.argv[1], os.fsencode(sys.argv[2])
+with open(d + "/environ", "rb") as f: env = f.read().split(b"\0")[:-1]
+with open(d + "/cmdline", "rb") as f: args = f.read().split(b"\0")[:-1]
+os.chdir(d + "/cwd")
+def block(xs):
+    return (ctypes.c_char_p * (len(xs) + 1))(*xs, None)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.execve(res, block([res, b"config", b"resolve"] + args[2:]), block(env))
+sys.exit(127)
+' "$1" "$2"
+}
+
+# proc_start_ticks <proc-dir>: the process's start time since boot, in clock
+# ticks (field 22 of stat; the fields after the last ')' start at field 3,
+# since the command name may hold spaces and parentheses).
+proc_start_ticks() {
+  local s f
+  s="$(cat -- "$1/stat" 2>/dev/null)" || return 1
+  read -r -a f <<< "${s##*) }"
+  [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "${f[19]}"
+}
+
+# db_identity: reads a path on stdin (never an argument: the path is the
+# server's setting) and opens it once, without blocking (a FIFO never
+# hangs it). It prints device:inode of that one open file if it is a
+# regular file that begins with the SQLite database header, so the identity and
+# the contents are the same file's. Exit 2: it cannot be opened; 3: it is
+# not a SQLite database.
+db_identity() {
+  python3 -I -c '
+import os, stat, sys
+p = sys.stdin.buffer.read()
+try:
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+except OSError:
+    sys.exit(2)
+st = os.fstat(fd)
+if not stat.S_ISREG(os.fstat(fd).st_mode) or os.pread(fd, 16, 0) != b"SQLite format 3\0":
+    sys.exit(3)
+print("%d:%d" % (st.st_dev, st.st_ino))
+'
+}
+
+# env_sets_flag <environ-file>: 0 if one entry names the hold flag as the
+# loader reads names (the exact prefix ARBITRON_ stripped, the rest
+# lowercased with _ as a dot; adapter/config/loader.go), 1 if none does, 2
+# if the environment cannot be read whole (an open or read error). The bytes
+# are read in python: a shell read cannot tell an I/O error from the end,
+# and a final entry need not end in a NUL. The rest of the name is matched
+# ASCII-only, never by a locale's lowercasing; no value is ever an argument.
+env_sets_flag() {
+  python3 -I -c '
+import re, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
+except BaseException:
+    sys.exit(2)
+for e in data.split(b"\0"):
+    n = e.split(b"=", 1)[0]
+    if n.startswith(b"ARBITRON_") and re.fullmatch(rb"queue[_.]holdflagpath", n[9:], re.I):
+        sys.exit(0)
+sys.exit(1)
+' "$1"
+}
+
+# server_started <show>: the unit's ExecMainStartTimestamp, in epoch seconds.
+server_started() {
+  local ts
+  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$1")"
   # date -d "" is midnight today, and n/a means systemd has no record.
   case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
-  start="$(date -d "$ts" +%s 2>/dev/null)" || unresolved "cannot read when the running server started"
-  # Only the last component may be a link (checked by time below): a parent
-  # link switched since the start would select another file unseen.
-  [ "$(readlink -f -- "$(dirname -- "$cfg")")" = "$(dirname -- "$cfg")" ] ||
-    unresolved "the config path $cfg passes through a link or a .. in its directory; name the real directory"
-  # The server sees the path in its own mount namespace (a unit's bind
-  # mount can put another file there): both views must be the same file.
-  [ "$(stat -L -c '%d:%i' -- "$P/$pid/root$cfg" 2>/dev/null)" = "$(stat -L -c '%d:%i' -- "$cfg" 2>/dev/null)" ] ||
-    unresolved "the running server sees another file (or none) at $cfg"
-  conf="$(yaml_queue_flag "$cfg")" || exit 1
-  target="$(readlink -f -- "$cfg")" || unresolved "cannot resolve the config path $cfg"
-  file_predates "$cfg" "$start" lstat || exit 1
-  file_predates "$target" "$start" stat || exit 1
-  if [ -n "$conf" ]; then conf="${conf#set:}"; [ -z "$conf" ] || printf '%s\n' "$conf"; fi
+  date -d "$ts" +%s 2>/dev/null || unresolved "cannot read when the running server started"
+}
+
+# config_walk <config> <start-epoch>: the file the running server read as
+# <config>, walked hop by hop through its links (at most 40): only a hop's
+# last component may be a link (a directory link switched since the start
+# would select another file unseen), and each hop, and the file itself,
+# predates the start. The server shares this script's mount namespace and
+# root (server_settings), so the host's view is its view. Prints it.
+config_walk() {
+  local cfg="$1" start="$2" hop="$1" hops=0 t
+  while :; do
+    [ "$(readlink -f -- "$(dirname -- "$hop")")" = "$(dirname -- "$hop")" ] ||
+      unresolved "the config path $hop passes through a link or a .. in its directory; name the real directory"
+    file_predates "$hop" "$start" lstat || exit 1
+    [ -L "$hop" ] || break
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || unresolved "the config path $cfg passes through too many links"
+    # Keep the target's bytes: $( ) would strip a trailing newline and pick
+    # another file.
+    t="$(readlink -- "$hop" && printf x)" || unresolved "cannot read the link $hop"
+    t="${t%x}"; t="${t%$'\n'}"
+    case "$t" in *$'\n'*) unresolved "the link $hop names a target with a newline" ;; esac
+    case "$t" in /*) ;; *) t="$(dirname -- "$hop")/$t" ;; esac
+    hop="$t"
+  done
+  file_predates "$hop" "$start" stat || exit 1
+  printf '%s\n' "$hop"
+}
+
+# bind_server <unit> <server-digest> <expected-flag> <resolver> [first]: the
+# unit's running server, bound. All of these must hold, or it dies:
+#   - the unit runs (MainPID > 0), and server_settings binds its settings
+#     through <resolver>'s `config resolve` (its binary, arguments,
+#     environment and working directory; one mount namespace and root; a
+#     config that predates its start);
+#   - the hold flag it resolves is <expected-flag> (check_flag_path); with
+#     `first`, it resolves none and its environment sets no flag variable
+#     (the config line the first promotion writes must decide);
+#   - database.path is absolute and plain, and the server holds that file
+#     open (device and inode, through its own descriptor);
+#   - it serves no TLS directly, and its port is held (only) by the server,
+#     on a loopback or any address, in this script's network namespace, and
+#     its API health answers ok there.
+# Prints {pid, port, flag, config, db: {path, id}} as JSON.
+bind_server() {
+  local unit="$1" dg="$2" want="$3" resolver="$4" first="${5:-}" P="${PROMOTE_PROC:-/proc}" show pid start ticks rj flag cfg db id f held="" port host e
+  show="$("$SYSTEMCTL" show "$unit" -p MainPID -p ExecMainStartTimestamp)" || die "cannot read unit $unit"
+  pid="$(sed -n 's/^MainPID=//p' <<< "$show")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || die "unit $unit is not running (no main process)"
+  start="$(server_started "$show")" || exit 1
+  ticks="$(proc_start_ticks "$P/$pid")" || die "cannot read when the running server's process started"
+  # Held open, unread, until the binding ends: this descriptor stays the
+  # process's own, so if it exits, reading fails even under a reused pid.
+  local sfd s; exec {sfd}< "$P/$pid/stat" || die "cannot read when the running server's process started"
+  rj="$(server_settings "$pid" "$dg" "$resolver" "$start")" || exit 1
+  flag="$(jq -r '.queue.holdflagpath' <<< "$rj")"
+  if [ "$first" = first ]; then
+    # A first promotion's server runs unheld: it names no flag yet, and the
+    # flag it will name is the prospective one, written in its config. A
+    # flag variable in its environment (even empty) would override that.
+    [ -z "$flag" ] || die "a first promotion's server already names a hold flag"
+    local r=0; env_sets_flag "$P/$pid/environ" || r=$?
+    case "$r" in
+      0) die "a first promotion's server environment sets the hold flag (empty or not)" ;;
+      1) ;;
+      *) die "cannot read the server's environment to check it sets no hold flag" ;;
+    esac
+    flag="$want"
+  fi
+  check_flag_path "$flag" "$want"
+  cfg="$(jq -r '.config' <<< "$rj")"
+  db="$(jq -r '.database.path' <<< "$rj")"
+  [[ "$db" == /* ]] || die "the server's database.path is not absolute"
+  case "$db/" in */../*|*/./*|*//*) die "the server's database.path is not a plain path" ;; esac
+  local rc=0; id="$(printf '%s' "$db" | db_identity)" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) die "cannot find the server's database (database.path)" ;;
+    *) die "the server's database.path is not a SQLite database (a WAL, journal or other file)" ;;
+  esac
+  for f in "$P/$pid"/fd/*; do [ "$(stat -L -c %d:%i -- "$f" 2>/dev/null)" = "$id" ] && held=1; done
+  [ -n "$held" ] || die "the running server does not hold its database.path open (replaced, or moved aside)"
+  jq -e '.server.tls == false' <<< "$rj" >/dev/null || die "the running server serves TLS directly; this version probes plain HTTP"
+  host="$(jq -r '.server.host' <<< "$rj")"; port="$(jq -r '.server.port' <<< "$rj")"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "the server's port '$port' is not a port"
+  case "$host" in ""|127.0.0.1|localhost|0.0.0.0) ;; *) die "the server's host is not loopback or any address" ;; esac
+  # The port table and /health must be the same network's: the server's
+  # namespace is this script's.
+  local ns me
+  ns="$(readlink "$P/$pid/ns/net" 2>/dev/null)" && me="$(readlink /proc/self/ns/net 2>/dev/null)" &&
+    [ "$ns" = "$me" ] ||
+    die "the running server is in another network namespace than this script"
+  server_holds_port "$pid" "$port"
+  # The API's health, not /health (the dashboard answers any path). It is
+  # unauthenticated in local mode; org mode needs the promotion's token
+  # (0053), so until then an org-mode server fails here.
+  curl -q -sSf --noproxy '*' --max-time 10 "http://127.0.0.1:$port/api/v1/health" 2>/dev/null |
+    jq -se 'length == 1 and .[0].status == "ok"' >/dev/null 2>&1 ||
+    die "the running server does not answer its API health on port $port"
+  # The answer must be this process's: the unit's main process is still
+  # the one bound, and so is its start in clock ticks (a pid reused by a
+  # restart starts later, even within systemd's whole second).
+  # The whole record (a process name may hold a newline); a zombie (Z) or
+  # dead (X) process is not the server.
+  s=""; IFS= read -r -d '' -u "$sfd" s 2>/dev/null || true; exec {sfd}<&-
+  read -r -a f <<< "${s##*) }"
+  case "${f[0]:-}" in Z|X|"") s="" ;; esac
+  [ "$("$SYSTEMCTL" show "$unit" -p MainPID -p ExecMainStartTimestamp)" = "$show" ] &&
+    [ -n "$s" ] && [ "${f[19]:-}" = "$ticks" ] ||
+    die "unit $unit's server changed while it was bound"
+  # The paths come from resolve's JSON on stdin, never as arguments.
+  jq -c --argjson pid "$pid" --argjson port "$port" --arg f "$flag" --arg id "$id" \
+    '{pid: $pid, port: $port, flag: $f, config: .config, db: {path: .database.path, id: $id}}' <<< "$rj"
+}
+
+# server_holds_port <pid> <port>: <port> is listened on in the server's
+# network namespace, on a loopback or any address, and every listener on it
+# is one of the server's own sockets.
+server_holds_port() {
+  local P="${PROMOTE_PROC:-/proc}" f l inodes=" " hex
+  local -a tables=("$P/$1/net/tcp")
+  # A kernel without IPv6 has no tcp6 table; tcp is always there.
+  [ ! -e "$P/$1/net/tcp6" ] || tables+=("$P/$1/net/tcp6")
+  hex="$(printf '%04X' "$2")"
+  for f in "$P/$1"/fd/*; do
+    l="$(readlink "$f" 2>/dev/null)" || continue
+    case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
+  done
+  awk -v ino="$inodes" -v want="$hex" '
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] != want) next
+      if (index(ino, " " $10 " ") == 0) other = 1
+      else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000" || a[1] == "00000000000000000000000001000000") mine = 1 }
+    END { exit !(mine && !other) }' "${tables[@]}" 2>/dev/null ||
+    die "port $2 is not held (only) by the running server"
+}
+
+# exclusive_use <running|stopped> <main-pid|0> <unit> <system|user> <binary>
+# <config> <database> <workspace-root> (decision 0042): nothing but the unit
+# can start this server or touch its state.
+# These are sanity checks, not the guarantee: a scan sees only literal
+# paths and what it can read. Making the window exclusive is the owner's
+# decision request (the design's "Exclusive use"); until it is answered,
+# run against prod refuses.
+#   - The launch path: no other system unit (service, socket, timer or
+#     path), loaded or only installed, names the binary, the config, the
+#     database or the workspace root (`systemctl cat`, drop-ins included).
+#     A unit list or unit that cannot be read fails the check. User
+#     managers are not asked (root has none to ask).
+#   - The holders: every process in /proc, through its descriptors, its
+#     working directory, its root and its file-backed mappings: the database,
+#     its -wal and -shm (by device and inode), and any path under the
+#     workspace root. While running, the only holder may be <main-pid>;
+#     while stopped, there may be none. An unreadable entry fails the check.
+# names_path <text> <path>: <text> names <path> whole: the path, or a path
+# under it, and not a sibling that only shares its prefix
+# (/bin/arbitron-exporter does not name /bin/arbitron).
+names_path() {
+  local rest="$1" tail
+  while [[ "$rest" == *"$2"* ]]; do
+    rest="${rest#*"$2"}"; tail="${rest:0:1}"
+    [[ -z "$tail" || "$tail" == / || ! "$tail" =~ [[:alnum:]._~+-] ]] && return 0
+  done
+  return 1
+}
+
+exclusive_use() {
+  local mode="$1" main="$2" unit="$3" mgr="$4" P="${PROMOTE_PROC:-/proc}" m names n body path own files loaded
+  local -a paths=("$5" "$6" "$7" "$8")
+  case "$mode:$main" in running:[1-9]*|stopped:0) ;; *) die "exclusive_use: bad mode $mode with pid $main" ;; esac
+  m=system
+  {
+    # Skipped: units systemd cannot find (an absent optional dependency) and
+    # masked ones (they cannot start); never one that is installed but
+    # unreadable.
+    files="$("$SYSTEMCTL" "--$m" list-unit-files --type=service,socket,timer,path --no-legend --plain 2>/dev/null)" &&
+      loaded="$("$SYSTEMCTL" "--$m" list-units --all --type=service,socket,timer,path --no-legend --plain 2>/dev/null)" ||
+      die "cannot list the $m units"
+    names="$( { awk '$2 != "masked" { print $1 }' <<< "$files"
+                awk '$2 != "not-found" && $2 != "masked" { print $1 }' <<< "$loaded"; } | sort -u)"
+    # The unit's own names (its aliases) are the unit.
+    own=" $("$SYSTEMCTL" "--$m" show -p Names "$unit" 2>/dev/null | sed -n 's/^Names=//p') "
+    [[ "$own" == *" $unit "* ]] || die "cannot read the $m unit $unit's names"
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      [ "$mgr" != "$m" ] || [[ "$own" != *" $n "* ]] || continue
+      body="$("$SYSTEMCTL" "--$m" cat "$n" 2>/dev/null)" || die "cannot read the $m unit $n"
+      for path in "${paths[@]}"; do
+        ! names_path "$body" "$path" || die "the $m unit $n also names $path: another launch path"
+      done
+    done <<< "$names"
+  }
+  local ws ids=" " f id e pid t line mp
+  ws="$(readlink -f -- "$8")" || die "cannot resolve the workspace root $8"
+  id="$(stat -L -c %d:%i -- "$7" 2>/dev/null)" || die "cannot find the database $7"
+  ids+="$id "
+  for f in "$7-wal" "$7-shm"; do
+    id="$(stat -L -c %d:%i -- "$f" 2>/dev/null)" && ids+="$id "
+  done
+  under() { [ "$1" = "$ws" ] || [[ "$1" == "$ws"/* ]]; }
+  holds() {
+    # Stopped means main is 0, which is never a pid: no holder is allowed.
+    [ "$1" = "$main" ] && return 0
+    die "pid $1 holds $2 (only the server may, and only while it runs)"
+  }
+  for e in "$P"/[0-9]*; do
+    pid="${e##*/}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [ -e "$e" ] || continue
+    [ -r "$e" ] && [ -x "$e" ] && [ -r "$e/maps" ] && [ -r "$e/fd" ] && [ -x "$e/fd" ] ||
+      { [ -e "$e" ] || continue; die "cannot read process entry pid $pid: run as root, or stop for the owner"; }
+    for f in "$e"/fd/*; do
+      t="$(readlink -- "$f" 2>/dev/null)" || continue
+      under "$t" && holds "$pid" "$t under the workspace root"
+      id="$(stat -L -c %d:%i -- "$f" 2>/dev/null)" || continue
+      [[ "$ids" == *" $id "* ]] && holds "$pid" "the database ($t)"
+    done
+    for f in cwd root; do
+      t="$(readlink -- "$e/$f" 2>/dev/null)" || continue
+      under "$t" && holds "$pid" "its $f $t under the workspace root"
+    done
+    while IFS= read -r line; do
+      mp="$(awk '{ $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print }' <<< "$line")"
+      mp="${mp% (deleted)}"
+      [[ "$mp" == /* ]] || continue
+      under "$mp" && holds "$pid" "a mapping of $mp under the workspace root"
+      id="$(stat -L -c %d:%i -- "$mp" 2>/dev/null)" || continue
+      [[ "$ids" == *" $id "* ]] && holds "$pid" "a mapping of the database ($mp)"
+    done < "$e/maps"
+  done
+  return 0
 }
 
 # file_predates <file> <epoch> <lstat|stat>: <file>'s mtime and ctime (of the
@@ -352,63 +592,29 @@ file_predates() {
   done
 }
 
-# flag_path_stopped <unit> <show> <server-digest>: see flag_path_for_unit.
-flag_path_stopped() {
-  local show="$2" envs v cfg home user argv exe args
-  ! grep -qx 'NeedDaemonReload=yes' <<< "$show" || unresolved "unit $1 changed on disk since systemd loaded it (daemon-reload pending)"
-  if grep -E '^UnsetEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit unsets a relevant variable"; fi
-  if grep -E '^PassEnvironment=' <<< "$show" | grep -qiE 'ARBITRON_|HOME'; then unresolved "the unit inherits a relevant variable from the manager"; fi
-  # ExecStart first: only the program `<abs>/arbitron` (systemd's path=, the
-  # one it runs) with arguments `serve [--config <path>]` is understood; a
-  # wrapper (env, sh -c, a script) could set anything.
-  [ "$(grep -c '^ExecStart=' <<< "$show")" = 1 ] || unresolved "unit $1 does not have exactly one ExecStart"
-  argv="$(sed -n 's/^ExecStart=.* argv\[\]=\([^;]*\) ;.*/\1/p' <<< "$show")"
-  exe="$(sed -n 's/^ExecStart={ path=\([^ ;]*\) ;.*/\1/p' <<< "$show")"
-  [ -n "$argv" ] && [ -n "$exe" ] || unresolved "cannot read unit $1's ExecStart"
-  case "$argv" in *'$'*) unresolved "unit $1's ExecStart expands variables into its arguments" ;; esac
-  read -r -a args <<< "$argv"
-  cfg=""
-  case "${#args[@]}" in
-    2) ;;
-    3) [[ "${args[2]}" == --config=/* ]] && cfg="${args[2]#--config=}" ;;
-    4) [ "${args[2]}" = --config ] && cfg="${args[3]}" ;;
-  esac
-  [[ "$exe" == /*/arbitron ]] && [ "${args[1]:-}" = serve ] &&
-    { [ "${#args[@]}" = 2 ] || [ -n "$cfg" ]; } ||
-    unresolved "unit $1's ExecStart is not a direct '<path>/arbitron serve [--config <path>]'"
-  [ -f "$exe" ] && [ "$(sha256sum < "$exe" | cut -d' ' -f1)" = "$3" ] ||
-    unresolved "unit $1 runs $exe, which is not the expected server binary"
-  envs="$(unit_environment "$show")" || exit 1
-  v="$(env_pick flag "$envs")" || exit 1
-  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; return 0; fi
-  if [ -z "$cfg" ]; then
-    v="$(env_pick config "$envs")" || exit 1
-    cfg="${v#set:}"
-  fi
-  case "$cfg" in ""|/*) ;; *) unresolved "the config path $cfg is relative to the service's working directory" ;; esac
-  if [ -z "$cfg" ]; then
-    v="$(env_pick home "$envs")" || exit 1
-    home="${v#set:}"
-    if [ -z "$home" ]; then
-      user="$(sed -n 's/^User=//p' <<< "$show")"
-      home="$(getent passwd "${user:-root}" | cut -d: -f6)"
-    fi
-    [[ "$home" == /* ]] || unresolved "cannot establish the unit's home directory"
-    cfg="$home/.arbitron/config.yaml"
-  fi
-  v="$(yaml_queue_flag "$cfg")" || exit 1
-  if [ -n "$v" ]; then v="${v#set:}"; [ -z "$v" ] || printf '%s\n' "$v"; fi
-}
-
 # check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and
 # is exactly <expected> (the path the dispatcher and orchestrators watch).
 check_flag_path() {
   case "$1" in
-    *"~"*) die "the hold flag path '$1' has a literal ~; it must be absolute" ;;
+    *"~"*) die "the hold flag path has a literal ~; it must be absolute" ;;
     /*) ;;
-    *) die "the hold flag path '$1' is not absolute" ;;
+    *) die "the hold flag path is not absolute" ;;
   esac
-  [ "$1" = "$2" ] || die "the hold flag path $1 is not $2, the path the orchestrators watch"
+  [ "$1" = "$2" ] || die "the hold flag path is not $2, the path the orchestrators watch"
+}
+
+# first_promotion_gate <hold-report> <running-digest> <first-digest>
+# <prospective-flag> <expected-flag>: the one promotion that runs without the
+# server hold is gated positively. The server answers configured: false (a
+# boolean, nothing else), the running binary is exactly the digest the owner
+# named with --first-promotion, and the flag line the promotion will write
+# passes the flag rules (the line to be written, not the absent one).
+first_promotion_gate() {
+  jq -se 'length == 1 and (.[0] | type == "object" and .configured == false)' <<< "$1" >/dev/null 2>&1 ||
+    die "not a first promotion: the server does not answer configured: false"
+  [[ "$3" =~ ^[0-9a-f]{64}$ ]] || die "--first-promotion needs the running binary's sha256 digest"
+  [ "$2" = "$3" ] || die "the running binary is not the digest named by --first-promotion"
+  check_flag_path "$4" "$5"
 }
 
 # flag_create <path> <promotion-id> <build> <reason>: record the flag, then
@@ -612,19 +818,33 @@ dev_container_ok() {
 # yaml_db_path <config>: database.path from dev's config, strictly: one plain
 # block `database:` section, one `  path:` line in it, a quoted or plain
 # scalar. Anything else dies.
-yaml_db_path() {
-  local c="$1" body line
-  body="$(cat -- "$c" 2>/dev/null)" || die "cannot read dev's config $c"
-  [ "$(grep -ciE '^["\x27]?database["\x27]?[[:space:]]*:' <<< "$body" || true)" = 1 ] &&
-    grep -qE '^database:[[:space:]]*(#.*)?$' <<< "$body" || die "$c has no single plain database: section"
-  line="$(awk '/^database:[ \t]*(#.*)?$/ { d = 1; next } /^[^ \t#]/ { d = 0 } d && /^[ \t]+[^ \t#]/' <<< "$body")"
-  [ "$(grep -c . <<< "$line")" = 1 ] && [[ "$line" == "  path:"* ]] || die "$c's database: section is not exactly one path line"
-  line="${line#  path:}"; line="${line#"${line%%[![:space:]]*}"}"
+yaml_db_path() { yaml_scalar "$1" database path only; }
+
+# yaml_scalar <config> <section> <key> [only]: the value of <section>.<key>,
+# from one plain block `<section>:` section holding exactly one `  <key>:`
+# line (with `only`, holding nothing else). The value is plain, or quoted
+# with no escape; any other form dies.
+yaml_scalar() {
+  local c="$1" sec="$2" key="$3" body lines line
+  body="$(cat -- "$c" 2>/dev/null)" || die "cannot read the config $c"
+  [ "$(grep -ciE "^[\"']?${sec}[\"']?[[:space:]]*:" <<< "$body" || true)" = 1 ] &&
+    grep -qE "^$sec:[[:space:]]*(#.*)?\$" <<< "$body" || die "$c has no single plain $sec: section"
+  lines="$(awk -v s="$sec" '$0 ~ "^" s ":[ \t]*(#.*)?$" { d = 1; next } /^[^ \t#]/ { d = 0 } d && /^[ \t]+[^ \t#]/' <<< "$body")"
+  if [ "${4:-}" = only ]; then
+    [ "$(grep -c . <<< "$lines")" = 1 ] && [[ "$lines" == "  $key:"* ]] || die "$c's $sec: section is not exactly one $key line"
+    line="$lines"
+  else
+    line="$(grep -E "^  $key:" <<< "$lines" || true)"
+    [ "$(grep -c . <<< "$line")" = 1 ] || die "$c's $sec: section does not have exactly one $key line"
+    ! grep -qiE "^[[:space:]]+[\"']?${key}[\"']?[[:space:]]*:" <<< "$(grep -vE "^  $key:" <<< "$lines")" ||
+      die "$c's $sec: section names $key more than once"
+  fi
+  line="${line#  "$key":}"; line="${line#"${line%%[![:space:]]*}"}"
   if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]] ||
      [[ "$line" =~ ^([^[:space:]\"\'\#\&\*\!\|\>\{\[][^[:space:]]*)([[:space:]]+#.*)?[[:space:]]*$ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
   else
-    die "$c's database.path is in a form this script does not parse"
+    die "$c's $sec.$key is in a form this script does not parse"
   fi
 }
 

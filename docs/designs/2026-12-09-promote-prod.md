@@ -104,18 +104,67 @@ Each is a script change, through an ARB run, before first prod use.
   newer than the activation. It records the migration set the build applied
   on dev.
 - **The running server.** All of these must hold, or the script stops:
-  - `systemctl show arbitron` gives the unit's `MainPID`, `ExecStart` and
-    environment;
-  - `/proc/<MainPID>/exe` hashes to the recorded prod binary;
-  - the database file `MainPID` holds open (by device and inode) is the one
-    the script will back up;
-  - the API answers on the unit's configured address.
-- **The flag.** Its absolute path is the one the unit resolves:
-  `ARBITRON_QUEUE_HOLDFLAGPATH` from the unit's environment if set, else
-  `queue.holdflagpath` from the config `ExecStart` names. It must equal
-  `~/.arbitron/maintenance` expanded, the path the dispatcher and the
-  orchestrators watch. A literal `~` is refused. The flag carries the
-  promotion id, and the script removes only a flag carrying its own.
+  - `systemctl show arbitron` gives the unit's `MainPID`;
+  - `/proc/<MainPID>/exe` hashes to the recorded prod binary, started as
+    `arbitron serve [args]`;
+  - the process shares this script's mount namespace and root (its root
+    link reads back as exactly `/`, compared byte for byte, which a
+    chroot's does not, even into a bind mount of `/`), so every path below
+    names the same file for both;
+  - its settings come from `arbitron config resolve`, run from the
+    approved build with the process's own arguments, environment (read from
+    `/proc/<MainPID>/environ`, nothing else) and working directory. The
+    environment block is handed to `execve(2)` byte for byte, in its order,
+    repeats included (python3's ctypes calls it): no shell rebuilds it, so
+    no entry can be misread as a shell assignment, and none is ever an
+    argument. The
+    server's own loader decides; the script parses no YAML and no
+    environment. `resolve` reports only what exists and refuses what it
+    cannot report exactly (see its PR), and a refusal stops the script
+    without repeating resolve's words, which may name a path the server's
+    environment chose;
+  - each answer is then checked against the live process, so a wrong one
+    is refused, not trusted: no reported string holds a newline or a NUL;
+    the config file (every link hop) predates the process's start; the
+    database file it holds open (by device and inode) is `database.path`,
+    the one the script will back up. Its identity and its header come
+    from one non-blocking open of the path (given on stdin, never as an
+    argument): it begins with the SQLite database header, so a WAL or
+    journal the server also holds open, under any name, is refused, and a
+    FIFO never hangs the script. No TLS; the reported port is held only by
+    the process, in this script's network namespace; the API answers ok
+    there; and afterwards the unit's main process is the same, with the
+    same start in clock ticks, read through a descriptor to the process's
+    `stat` opened before the binding began (if the process exits, that read
+    fails even when its pid is reused, with the same start tick; a zombie
+    is not the server).
+  - **Known limit.** The start-time check catches an edited, replaced or
+    repointed config file and any link on its way, but not a whole
+    directory above it renamed into place after the start (the file keeps
+    its old times). Checking every ancestor directory's times would refuse
+    routinely, since directories such as the service user's home change in
+    normal use. The structural fix is the server reporting the settings it
+    loaded (the effective-config endpoint the owner chose for the CLI
+    epic); when it exists, bind to it and drop the start-time walk.
+- **What may be an argument** (the owner's rule, 2026-12-13). A process's
+  arguments are readable by other local users, so no credential and no
+  environment value is ever an argument (the server's environment reaches
+  resolve through `execve`, and the database path is read on stdin). Paths
+  the script checks, the config and the flag, may be arguments: they name
+  files, and prod's config path is already in its unit's own command line.
+- **Diagnostics name, never quote.** A refused flag path, or any refused
+  setting, is named with the condition it failed; its value is never
+  printed (a misplaced credential would be).
+- **The flag.** Its absolute path is `queue.holdflagpath` as `resolve`
+  reports it for the running process (the environment's value when it sets
+  one, as the loader decides). It must equal `~/.arbitron/maintenance`
+  expanded, the path the dispatcher and the orchestrators watch. A literal
+  `~` is refused. The flag carries the promotion id, and the script removes
+  only a flag carrying its own.
+- **No prediction.** The script never predicts what a stopped unit, or a
+  restarted one, would use. A unit that must be started (recovery, the swap)
+  is started and then bound as above, and a mismatch is a refusal or a
+  rollback.
 
 ## The first promotion
 
@@ -278,11 +327,42 @@ stopped server; `--foreground` exists for tests and dev only.
 
 ## Exclusive use (0042)
 
+Exclusivity rests on mechanisms, not on scanning:
+
+- **The database lock (0052).** Every `arbitron` command that opens the
+  database takes the owner lock, and the script holds it from the stop to
+  the start, so no second server or `arbitron mcp` opens prod's data in
+  the window. The lock is cooperative: another program (a `sqlite3` shell,
+  a backup tool) does not take it. The holder checks below are what look
+  for those.
+- **The promotion token (0053).** While the flag names the promotion's
+  token, only that token can pause, resume or claim runs. The flag this
+  version writes names no token: the 0053 build defines the field, and
+  `flag_create` and step 10's requests adopt it in the same change. Until
+  then `run` against prod refuses.
+- **The server's own word.** The script never trusts its own reading of
+  the config for the flag; after creating it, it waits for the server to
+  report `held: true`. That holds only for the server it asked, when it
+  asked, so the bindings still pin the server (its binary, process, config
+  and database) and the flag's identity and ownership (its
+  `promotion_id`) separately. A first promotion pauses and drains while
+  `configured: false`, before its first held restart; for it, the hold is
+  the server's word only from that restart on.
+
+The checks below are sanity checks on top of them: they catch the common
+mistakes (a second unit left installed, an orphaned agent still in the
+workspace), but they see only literal paths and readable entries, and a
+gap in them is a known limit, not a defect. They ask only the system
+manager (a root run has no user manager); they look at service, socket,
+timer and path units, skip units systemd cannot find and masked ones, and
+count the unit's own aliases as the unit. Paths match whole (a sibling
+binary that shares a prefix is not the binary).
+
 The script checks the systemd launch path and the open files at each risky
 point:
 
-- **The launch path.** The unit must be the only system or user unit that
-  names the binary, its config, its database or its workspace root.
+- **The launch path.** The unit must be the only system unit that names
+  the binary, its config, its database or its workspace root.
 - **The holders.** Every readable process is scanned for open files,
   working directory, root and file-backed mappings on:
   - the database, its `-wal` and `-shm`, by device and inode;
@@ -299,9 +379,9 @@ Two things the checks cannot prevent:
 - an intervention (a pause, resume or claim by someone else) landing
   between the script's read of an instance and its resume request.
 
-Decision 0042 requires refusal while another launch path remains. So how the
-window is made exclusive, against both, goes to the owner as a decision
-request. Until it is answered, `run` against prod refuses. The build-only
+DR-014 settled how the window is made exclusive against both: the
+database lock (0052) and the promotion token (0053). Until both have
+shipped and been promoted, `run` against prod refuses. The build-only
 implementation, its tests and the dev dry run proceed under that rule.
 
 ## Recovery
@@ -315,10 +395,10 @@ not in the table stops for the owner.
 | Last recorded phase | Observed | Action |
 |---|---|---|
 | hold, pause or drain | unit active, old digest, own flag | step 10 for acknowledged own pauses only |
-| stop or backup | unit inactive; installed binary has the old digest; own flag present; the effective hold configuration (config and unit environment) names that flag | start it held, verify as in step 9, then step 10 |
+| stop or backup | unit inactive; installed binary has the old digest; own flag present | start it held, bind it as above (`resolve` must name that flag), then step 10 |
 | stop or backup, first promotion before the config line | unit inactive, no config line | stop for the owner (starting would run unheld) |
 | swap (install recorded, start not verified) | unit inactive, or active with the old or new recorded digest; installed binary has the old or new recorded digest; own flag present with this promotion's id; the effective hold configuration names that flag | stop the unit if active, then decide as in step 9 from the migration sets |
-| post-swap passed (cutoff recorded) | unit active, new digest; own flag present with this promotion's id; the effective hold configuration (config and unit environment) names that flag's path; the hold report says `configured: true` and `held: true` | step 10 |
+| post-swap passed (cutoff recorded) | unit active, new digest; own flag present with this promotion's id; the running process, bound as above, names that flag's path; the hold report says `configured: true` and `held: true` | step 10 |
 | resume in progress | — | per instance, below |
 | `needs_owner`, failed rollback | — | stop for the owner |
 
