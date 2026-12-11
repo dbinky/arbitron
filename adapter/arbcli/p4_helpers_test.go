@@ -272,11 +272,16 @@ func p4Accept(t *testing.T, w http.ResponseWriter, r *http.Request) *websocket.C
 	return c
 }
 
-func p4Send(t *testing.T, r *http.Request, c *websocket.Conn, frames ...string) {
+func p4Send(t testing.TB, r *http.Request, c *websocket.Conn, frames ...string) {
 	t.Helper()
 	for _, f := range frames {
 		if err := c.Write(r.Context(), websocket.MessageText, []byte(f)); err != nil {
-			t.Errorf("websocket write: %v", err)
+			// The request context ends when the client under test has already
+			// exited (e.g. it found the run terminal and never read the stream).
+			// Losing that race is not a failure: tests assert on the CLI's output.
+			if r.Context().Err() == nil {
+				t.Errorf("websocket write: %v", err)
+			}
 			return
 		}
 	}
