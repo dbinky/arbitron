@@ -3,6 +3,8 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
@@ -1611,4 +1613,107 @@ func TestLoad_GroupLaunchMaxBytes(t *testing.T) {
 
 	assert.Equal(t, domainconfig.DefaultGroupLaunchMaxBytes, domainconfig.WorkspaceConfig{GroupLaunchMaxBytes: -1}.EffectiveGroupLaunchMaxBytes(),
 		"a non-positive budget cannot disable the ceiling")
+}
+
+// LoadExisting loads an existing config exactly as Load does, and refuses
+// a missing one without writing anything.
+func TestLoadExisting_MatchesLoadAndNeverCreates(t *testing.T) {
+	t.Setenv("ARBITRON_SERVER_PORT", "7272")
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("server:\n  host: 127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := adapterconfig.LoadExisting(p)
+	if err != nil {
+		t.Fatalf("LoadExisting: %v", err)
+	}
+	want, err := adapterconfig.Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		// Field names only: a config can hold credentials (the loader reads
+		// ANTHROPIC_API_KEY), which must never reach a log.
+		t.Fatalf("LoadExisting differs from Load in: %v", diffFieldNames(reflect.ValueOf(*got), reflect.ValueOf(*want), ""))
+	}
+	missing := filepath.Join(t.TempDir(), "sub", "config.yaml")
+	if _, err := adapterconfig.LoadExisting(missing); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("LoadExisting of a missing config: err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !os.IsNotExist(err) {
+		t.Fatalf("LoadExisting created %s", filepath.Dir(missing))
+	}
+}
+
+// diffFieldNames lists the struct fields whose values differ, by name only.
+func diffFieldNames(a, b reflect.Value, prefix string) []string {
+	var out []string
+	if a.Kind() != reflect.Struct {
+		if !reflect.DeepEqual(a.Interface(), b.Interface()) {
+			out = append(out, prefix)
+		}
+		return out
+	}
+	for i := 0; i < a.NumField(); i++ {
+		if !a.Type().Field(i).IsExported() {
+			continue
+		}
+		out = append(out, diffFieldNames(a.Field(i), b.Field(i), prefix+"."+a.Type().Field(i).Name)...)
+	}
+	return out
+}
+
+// Inspection refuses sibling keys that the decoder's case-insensitive match
+// (Unicode simple folding) could take either of, at any level, while Load
+// keeps loading them. The refusal names no key, since a key can be a value
+// mistakenly nested (here a credential-shaped one).
+func TestLoadExisting_RefusesSiblingKeysThatFoldTogether(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	for name, body := range map[string]string{
+		"a parent beside its other spelling": "queue:\n  holdflagpath: /srv/arb/hold\nQUEUE: {}\n",
+		"a long s folding to s":              "server:\n  hoſt: example.org\n",
+	} {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := adapterconfig.Load(p); err != nil {
+			t.Fatalf("%s: Load: %v", name, err)
+		}
+		_, err := adapterconfig.LoadExisting(p)
+		if err == nil || !strings.Contains(err.Error(), "differ only in case") {
+			t.Fatalf("%s: LoadExisting err = %v", name, err)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("llm:\n  apikey:\n    sk-zq7: null\n    SK-ZQ7: null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := adapterconfig.LoadExisting(p)
+	if err == nil || !strings.Contains(err.Error(), "differ only in case") {
+		t.Fatalf("nested credential keys: err = %v", err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "zq7") {
+		t.Fatal("the refusal quotes a key")
+	}
+}
+
+// An ARBITRON_ variable that is both a value and the parent of another is
+// expanded in map order, so the result depends on the run; inspection
+// refuses it, naming no variable.
+func TestLoadExisting_RefusesAnEnvValueThatIsAlsoAParent(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ARBITRON_QUEUE_GLOBALCAP", "20")
+	t.Setenv("ARBITRON_QUEUE_GLOBALCAP_HOLDFLAGPATH", "/srv/zq8")
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("server:\n  port: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := adapterconfig.LoadExisting(p)
+	if err == nil || !strings.Contains(err.Error(), "both a value and a parent") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "zq8") || strings.Contains(err.Error(), "GLOBALCAP") {
+		t.Fatal("the refusal quotes a variable")
+	}
 }
