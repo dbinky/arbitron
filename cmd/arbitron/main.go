@@ -208,6 +208,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newMCPCmd())
 	rootCmd.AddCommand(newConnectionCmd())
 	rootCmd.AddCommand(newVersionCmd())
+	rootCmd.AddCommand(newConfigCmd())
 
 	return rootCmd
 }
