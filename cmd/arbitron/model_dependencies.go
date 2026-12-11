@@ -24,6 +24,12 @@ type ModelDependencies struct {
 	Now                   func() time.Time
 	NewTicker             func(time.Duration) (<-chan time.Time, func())
 	ModelStateSecret      []byte
+
+	// unownedTestPeer marks a test-only peer stack that shares a database
+	// another process already owns (the real binary or the primary test
+	// stack). It suppresses the owner lock; no non-test code sets it, which
+	// TestOwnerLock_UnownedPeerOnlyInTests enforces.
+	unownedTestPeer bool
 }
 
 // Start is the single serving lifecycle for HTTP and standalone MCP. Build has

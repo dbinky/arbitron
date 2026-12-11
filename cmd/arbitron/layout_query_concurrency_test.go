@@ -57,11 +57,13 @@ func TestLayoutQueryE2E_MutationProcess(t *testing.T) {
 	if configPath == "" {
 		return
 	}
-	ds, err := initDomainWithModelDependencies(context.Background(), configPath, offlineModelDependencies())
+	// A re-exec'd peer shares a database the parent test stack already owns:
+	// boot without the owner lock (DBLOCK-S1).
+	ds, err := initDomainWithModelDependencies(context.Background(), configPath, unownedPeerDeps(offlineModelDependencies()))
 	require.NoError(t, err)
 	defer ds.Close(context.Background())
-	// Its own layout worker reviews the independent save; it runs in Start.
 	require.NoError(t, ds.Start(context.Background()))
+	// Its own layout worker reviews the independent save; it runs in Start.
 	ctx := adminCtxForLocalUser(t, ds)
 	syncDir := os.Getenv("ARBITRON_QUERY_PROCESS_SYNC")
 	name := "query-race"

@@ -10,6 +10,14 @@ import (
 // execution, not model discovery, and must never reach the real catalog.
 var errOfflineCatalog = errors.New("catalog offline in this test")
 
+// unownedPeerDeps marks a stack as a test-only peer that shares a database
+// another process (the primary test stack or the real binary) already owns
+// (DBLOCK-S1). Only test code calls this.
+func unownedPeerDeps(deps ModelDependencies) ModelDependencies {
+	deps.unownedTestPeer = true
+	return deps
+}
+
 // initStartedDomain is initDomain followed by Start, the serving lifecycle that
 // owns crash recovery, group/spawn reconciliation and the recovery sweeps. The
 // catalog leaf is offline, so the startup model refresh only logs its failure.

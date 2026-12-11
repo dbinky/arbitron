@@ -93,7 +93,9 @@ func TestLayoutE2E_CrashProcess(t *testing.T) {
 		return
 	}
 	kind, stage, _ := strings.Cut(os.Getenv("ARBITRON_LAYOUT_CRASH_STAGE"), "/")
-	ds, err := initDomain(context.Background(), configPath)
+	// A re-exec'd peer shares a database the parent test stack (or the real
+	// binary) already owns: boot without the owner lock (DBLOCK-S1).
+	ds, err := initDomainWithModelDependencies(context.Background(), configPath, unownedPeerDeps(ModelDependencies{}))
 	require.NoError(t, err)
 	barrier := layoutCrashBarrier{root: filepath.Dir(configPath), stage: stage}
 	ls := ds.layout

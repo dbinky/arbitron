@@ -29,7 +29,13 @@ func TestLayoutGroups_RealRootSavedRevisionReachesReviewedSink(t *testing.T) {
 				env := newLayoutE2EEnv(t, layoutE2EOptions{maxAttempts: "5"})
 				useLayoutE2EBrowser(t, browser)
 				t.Setenv("ARBITRON_LAYOUT_ARTIFACTDIR", filepath.Join(env.root, "layout-artifacts"))
-				ds, _ := env.boot(t)
+				var ds *domainStack
+				if transport == "stdio" {
+					// the launched arbitron mcp owns the database; this fixture is the unowned test peer (decision 0055)
+					ds, _ = env.bootUnownedPeer(t)
+				} else {
+					ds, _ = env.boot(t)
+				}
 				ctx := adminCtxForLocalUser(t, ds)
 				child := layoutE2EWorkflow("ownership-child", "Child")
 				child.Inputs = []workflow.InputField{{Name: "message", Type: "string"}}

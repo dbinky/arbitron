@@ -85,8 +85,19 @@ const layoutE2EPinnedProfiles = `profiles:
 `
 
 func (e *layoutE2EEnv) boot(t *testing.T) (*domainStack, func()) {
+	return e.bootWith(t, offlineModelDependencies())
+}
+
+// bootUnownedPeer boots the stack without the database owner lock: the
+// in-process test peer of a real arbitron binary that owns the database
+// (DBLOCK-S1). The owned default above stays the rule for every other boot.
+func (e *layoutE2EEnv) bootUnownedPeer(t *testing.T) (*domainStack, func()) {
+	return e.bootWith(t, unownedPeerDeps(offlineModelDependencies()))
+}
+
+func (e *layoutE2EEnv) bootWith(t *testing.T, deps ModelDependencies) (*domainStack, func()) {
 	t.Helper()
-	ds, err := initDomainWithModelDependencies(context.Background(), e.configPath, offlineModelDependencies())
+	ds, err := initDomainWithModelDependencies(context.Background(), e.configPath, deps)
 	require.NoError(t, err)
 	var once sync.Once
 	close := func() { once.Do(func() { ds.Close(context.Background()) }) }
