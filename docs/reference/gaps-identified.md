@@ -4,11 +4,7 @@
 
 ## Open
 
-- [ ] **G-9 (Area 1, high, for Review 2 failure lens): a second process on the same DB fails the live server's pending turns.**
-  `cmd/arbitron/main.go:startMCPStack` (stdio `arbitron mcp`) calls `ds.Start` → `cmd/arbitron/interactive_turns.go:startInteractiveTurns` → `InteractiveTurnRepo.FailPending`, which updates EVERY `pending` row (`WHERE status = ?`, no owner). Both `serve` and `mcp` default to `database.path: ./arbitron.db`, so launching an MCP client while `serve` is mid-turn marks the serve process's running turn `TURN_INTERRUPTED`; the turn's later `Complete` is refused by the pending-only guard. Needs an owner/boot-id column or a stdio-skip decision (not invented here).
-  **[ESCALATION] single:1/review2:** choose and implement exclusive runtime ownership of a database, or durable live-owner detection that recovers only orphan turns. Merely skipping stdio recovery leaves process-local `conversation.go:turnInProgress` guards independent.
-  Approval requires a two-stack fixture: hold an accepted turn on stack A, start stack B on the same DB, and prove A's own completed result survives (or B is refused before recovery); separately prove restart still fails truly orphaned turns. No production collaborator currently establishes that distinction.
-
+None.
 
 ## Won't Fix
 
@@ -638,6 +634,8 @@ Recommend: approve single:12/review2 — all four failure checks passed; cached-
   G-9 (multi-process recovery) is a sibling defect needing a policy ruling (rules 5/6); it stays open and escalated, not a reason to withhold.
 
 ## Closed
+
+- [x] **G-9 (Area 1, high)** — closed (owner decision 2026-12-09: exclusive database owner, DR-014 1A): DBLOCK-S1 (#140) makes every arbitron process take `<db>.owner.lock` (`adapter/sqlite/owner_lock.go:AcquireOwner`) before it opens the database, so a second `serve`/`mcp` is refused with `ErrDatabaseInUse` before turn recovery runs. Two-stack fixture `cmd/arbitron/interactive_turns_e2e_test.go:TestInteractiveTurnsE2E_SecondStackRefusedBeforeRecoveryKeepsLiveTurn` (stack A holds an accepted turn, stack B is refused, A's turn stays pending then completes; fails with the lock disabled); orphaned turns still fail at restart via `TestInteractiveTurnsE2E_RestartInterruptsPendingAndPrunesOld`.
 
 - [x] **G-26 (Area 8, med)** — closed, owner decision 2026-12-09: 1..256 for both caps on REST, MCP string, MCP number, the service and arb (0/unlimited refused on write; a stored config.yaml 0 is still honoured); `domain/settings/system_admin.go:QueueCapProblem`, pinned by `cmd/arbitron/queue_cap_bounds_test.go:TestQueueCapBoundsParity`, `domain/settings:TestQueueCapProblem_SharedRange`, `TestSystemAdmin_CapsOutsideOneTo256AreInvalidAndChangeNothing`, `TestSystemAdmin_CapsAbove256AreInvalidAndChangeNothing`, `TestSystemAdmin_PatchKeepsStoredOutOfRangeCap`, `adapter/http:TestSystemAdminRoutes_ValidationTextsUnchanged`, `adapter/mcp:TestSystemUpdateQueueConfig`, `TestMCPShapes_Admin/system_update_queue_config/zero_cap`, REST golden `system-queue-config-zero`, dashboard `Settings.test.tsx` (1..256 inputs).
 
