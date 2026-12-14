@@ -174,8 +174,8 @@ The pass/fail verdict comes only from this script.
 | Gate | Check |
 |---|---|
 | Build | `go build ./...`, `go vet` on touched packages |
-| Go tests | `go test ./...` compared with the **Linux** branch-point baseline: no new failures, and the slice's named tests pass |
-| Race | `go test -race` on touched packages (R2/R3) |
+| Go tests | `go test ./...` compared with the **Linux** branch-point baseline: no new failures, and the slice's named tests pass. A new failure is re-run alone up to three times and counts only if it fails every time; the others are recorded as flaky (decision 0063) |
+| Race | `go test -race` on touched packages (R2/R3), with the same re-runs under `-race` |
 | Dashboard | `npx tsc --noEmit && npx vitest run` when `dashboard/` changed |
 | Embedded dist | `adapter/dashboard/dist` matches a fresh `npm run build` when `dashboard/` changed (`make ui` can fail on lock drift, so the gate builds with npm directly) |
 | Scripts | shellcheck + bats + `*_test.sh` when `samples/` or `scripts/` changed |

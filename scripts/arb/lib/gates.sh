@@ -30,7 +30,7 @@
 # not the merge-base of HEAD and the target (fetched from repo_url).
 #
 # stdout: {verdict, partial, tier, base_sha, head_sha, run_id, runner, gates,
-#   failed, new_failures, judge_required, baseline, semaphore, evidence_dir,
+#   failed, new_failures, flaky, judge_required, baseline, semaphore, evidence_dir,
 #   duration_seconds}. gates maps each gate (fixed order below) to
 #   {status: pass|fail|skipped, reason, detail}; reason is a code for a skip
 #   (not_selected, tier_r1, no_go_package, no_go_file, no_go_change,
@@ -63,6 +63,11 @@
 #                  finished, and the results agree with go test's exit
 #                  status. A missing baseline is recorded first, from a
 #                  snapshot of base_sha, into <trusted root>/baselines/<base>.json.
+#                  A new test failure is re-run alone up to 3 times
+#                  (decision 0063, isolate below); one that passes once is
+#                  flaky: kept out of new_failures, listed in flaky, and
+#                  named in the gate's detail. The race gate does the same
+#                  under -race. Incomplete results are never re-run.
 #   race           go test -race at R2/R3 on every package the change reaches:
 #                  the directory of each added, modified or DELETED Go file,
 #                  and every package when go.mod/go.sum changed or a
@@ -570,6 +575,7 @@ want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not s
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 echo '[]' > "$TMP/new.json"
+echo '[]' > "$TMP/flaky.json"
 JUDGE=false
 
 # --- build ---------------------------------------------------------------
@@ -664,6 +670,67 @@ new_failures() {
         | select(($B.packages[$p] // "absent") != "fail") | "\($p) (package)" ]'
 }
 
+# isolate <new> <results> <expected> <label> <flaky-suffix> [go test args]:
+# decision 0063. Each new test failure is re-run alone (go test -count=1
+# -run '^(Top|...)$' <package>, the same snapshot and runner) up to RERUNS
+# times; a test that passes once is flaky, not new. A package's own failure is
+# cleared only when the package passed a re-run and no new test failure is
+# left in it; a package failing with no failing test is never re-run. Only
+# packages in <expected> (the module's, from go list) and top-level names
+# that are Go identifiers are re-run, at most RERUN_MAX_PKGS packages; the
+# rest stay new, as does everything when the semaphore cannot be had.
+# Rewrites <new>; appends "<pkg> <Test><flaky-suffix>" to $TMP/flaky.json.
+RERUNS=3; RERUN_MAX_PKGS=10
+isolate() {
+  _new="$1"; _res="$2"; _exp="$3"; _lab="$4"; _suf="$5"; shift 5
+  jq -c --rawfile e "$_exp" '
+    ($e | split("\n") | map(select(. != ""))) as $E
+    | [.[] | select(endswith(" (package)") | not) | capture("^(?<p>[^ ]+) (?<t>.+)$")
+       | select(.p as $p | $E | index([$p]) != null) | .t |= (split("/")[0])
+       | select(.t | test("^[A-Za-z_][A-Za-z0-9_]*$"))]
+    | group_by(.p) | .[0:'"$RERUN_MAX_PKGS"'] | map({p: .[0].p, ts: (map(.t) | unique)}) | .[]' "$_new" > "$TMP/$_lab.iso"
+  echo '[]' > "$TMP/$_lab.passed"
+  _k=0
+  while IFS= read -r _g; do
+    _k=$((_k + 1))
+    _pkg="$(printf '%s' "$_g" | jq -r .p)"
+    _pat="^($(printf '%s' "$_g" | jq -r '.ts | join("|")'))\$"
+    case "$_pkg" in -*|'') continue ;; esac
+    _i=1
+    while [ "$_i" -le "$RERUNS" ]; do
+      sem_acquire || return 0
+      run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" "$@" -run "$_pat" "$_pkg" \
+        > "$LOGS/$_lab.rerun.$_k.$_i.json" 2> "$LOGS/$_lab.rerun.$_k.$_i.stderr" || true
+      sem_release
+      go_results "$LOGS/$_lab.rerun.$_k.$_i.json" > "$TMP/$_lab.rr"
+      jq --slurpfile r "$TMP/$_lab.rr" --arg p "$_pkg" '
+        (. + [($r[0].tests[$p] // {}) | to_entries[] | select(.value == "pass") | "\($p) \(.key)"]
+           + (if $r[0].packages[$p] == "pass" then ["\($p) (package)"] else [] end)) | unique' \
+        "$TMP/$_lab.passed" > "$TMP/$_lab.p2" && mv "$TMP/$_lab.p2" "$TMP/$_lab.passed"
+      # Stop early once every new failure of this package has passed.
+      if jq -e --slurpfile n "$_new" --arg p "$_pkg" '. as $ok
+           | [$n[0][] | select(startswith($p + " ") and (endswith(" (package)") | not))] | all(. as $x | $ok | index([$x]) != null)' \
+           "$TMP/$_lab.passed" >/dev/null; then break; fi
+      _i=$((_i + 1))
+    done
+  done < "$TMP/$_lab.iso"
+  jq -n --slurpfile n "$_new" --slurpfile ok "$TMP/$_lab.passed" --arg suf "$_suf" '
+    $ok[0] as $OK
+    | [$n[0][] | select(endswith(" (package)") | not) | select(. as $x | $OK | index([$x]) != null)] as $fl
+    | [$n[0][] | select(endswith(" (package)") | not) | select(. as $x | $fl | index([$x]) == null)] as $left
+    | { new: ($left + [$n[0][] | select(endswith(" (package)")) | . as $x | ($x | rtrimstr(" (package)")) as $p
+                        | select(($OK | index([$x]) == null) or any($left[]; startswith($p + " ")))]),
+        flaky: ($fl | map(. + $suf)) }' > "$TMP/$_lab.iso.out"
+  jq '.new' "$TMP/$_lab.iso.out" > "$_new"
+  jq -s '.[0] + .[1].flaky | unique' "$TMP/flaky.json" "$TMP/$_lab.iso.out" > "$TMP/flaky2.json" && mv "$TMP/flaky2.json" "$TMP/flaky.json"
+}
+
+# flaky_note <suffix>: "; N flaky (failed, then passed alone): ..." or "".
+flaky_note() {
+  jq -r --arg s "$1" '[.[] | select(if $s == "" then (endswith(" (race)") | not) else endswith($s) end)]
+    | if length == 0 then "" else "; \(length) flaky (failed, then passed alone): \(.[0:10] | join("; "))" end' "$TMP/flaky.json"
+}
+
 # not_passing <results> <names-file>: names without a pass, or with a fail.
 not_passing() {
   jq -Rn --slurpfile h "$1" '
@@ -681,14 +748,18 @@ if want go-tests; then
     set_gate go-tests fail "$BL_ERR"
   else
     new_failures "$BL_PATH" "$TMP/go-test.res" > "$TMP/new.json"
+    if [ "$(jq length "$TMP/new.json")" -gt 0 ]; then
+      fresh "$H" "$SNAP"
+      isolate "$TMP/new.json" "$TMP/go-test.res" "$TMP/head.pkgs" go-test ""
+    fi
     not_passing "$TMP/go-test.res" "$TMP/named" > "$TMP/named.bad"
     n="$(jq length "$TMP/new.json")"
     if [ "$n" -gt 0 ]; then
-      set_gate go-tests fail "$n new failure(s) vs the baseline of $B: $(jq -r '.[0:10] | join("; ")' "$TMP/new.json")"
+      set_gate go-tests fail "$n new failure(s) vs the baseline of $B: $(jq -r '.[0:10] | join("; ")' "$TMP/new.json")$(flaky_note "")"
     elif [ "$(jq length "$TMP/named.bad")" -gt 0 ]; then
       set_gate go-tests fail "named test(s) did not pass: $(jq -r 'join(", ")' "$TMP/named.bad")"
     else
-      set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results"
+      set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results$(flaky_note "")"
     fi
   fi
 fi
@@ -765,9 +836,10 @@ if want race; then
         set_gate race fail "$SUITE_ERR"
       else
         new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new"
+        [ "$(jq length "$TMP/race.new")" -eq 0 ] || isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.exp" race " (race)" -race
         n="$(jq length "$TMP/race.new")"
-        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")"
-        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)"; fi
+        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")$(flaky_note " (race)")"
+        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)$(flaky_note " (race)")"; fi
         jq -s 'add | unique' "$TMP/new.json" "$TMP/race.new" > "$TMP/new2.json" && mv "$TMP/new2.json" "$TMP/new.json"
       fi
     fi
@@ -1417,7 +1489,7 @@ fi
 
 # --- summary (the evidence) ----------------------------------------------------
 END="$(date +%s)"
-jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg order "$ALL_GATES" \
+jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --slurpfile F "$TMP/flaky.json" --arg order "$ALL_GATES" \
   --arg only "$ONLY" --arg tier "$TIER" --arg b "$B" --arg h "$H" --arg runner "$RUNNER_KIND" --arg run "$INIT_RUN" \
   --argjson judge "$JUDGE" --arg blp "$BL_PATH" --argjson blr "$BL_RECORDED" --argjson bln "$NEED_BASE" \
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
@@ -1434,6 +1506,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
+      flaky: $F[0],
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},
