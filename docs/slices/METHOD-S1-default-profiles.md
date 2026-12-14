@@ -111,8 +111,8 @@ in `samples/`.
 
 ## Task 3: Offer the bundled list at startup (root test)
 
-- [ ] Add `cmd/arbitron/bundled_default_profiles_test.go` with
-  `TestBundledDefaultProfiles_Root`, reusing `bootShippedDefaults` and
+- [ ] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
+  `cmd/arbitron/bundled_default_profiles_test.go`, reusing `bootShippedDefaults` and
   `shippedDefaultsCatalog` from `shipped_default_profiles_test.go` (add
   catalog models only if a tier needs one), with subtests:
   - a fresh boot stores every `BundledDefaults()` alias as a following profile
