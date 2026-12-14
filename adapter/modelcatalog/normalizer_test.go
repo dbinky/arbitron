@@ -115,6 +115,50 @@ func TestFetchNormalizeAllProviders(t *testing.T) {
 	assert.Equal(t, before, string(snapshot.Slices[0].Raw))
 }
 
+func TestNormalizeKeepsSliceWhenAnAliasRowNamesAnotherModel(t *testing.T) {
+	n := normalizerFor(t, shippedPolicy{})
+	const source = "https://catalog.example/api.json"
+	raw := []byte(`{
+		"openai": {"id": "openai", "models": {
+			"gpt-6.1-sol": {"id": "gpt-6.1-sol", "canonical_model_id": "openai/gpt-6.1-sol", "release_date": "2026-09-29"},
+			"gpt-6.2-sol": {"id": "gpt-6.2-sol", "canonical_model_id": "openai/gpt-6.2-sol", "release_date": "2026-11-17"},
+			"gpt-5.6": {"id": "gpt-5.6", "canonical_model_id": "openai/gpt-5.6-sol", "release_date": "2026-07-09"}
+		}},
+		"anthropic": {"id": "anthropic", "models": {
+			"claude-opus-5-5": {"id": "claude-opus-5-5", "canonical_model_id": "anthropic/claude-opus-5-5", "release_date": "2026-09-29"}
+		}}
+	}`)
+	snapshot, err := n.Normalize(context.Background(), source, raw)
+	require.NoError(t, err)
+	require.Len(t, snapshot.Slices, 2)
+	anthropic, openai := snapshot.Slices[0], snapshot.Slices[1]
+	assert.Equal(t, "anthropic", anthropic.Provider)
+	assert.Equal(t, catalog.SliceStatusOK, anthropic.Status)
+	require.Len(t, anthropic.Entries, 1)
+	assert.Equal(t, "claude-opus-5-5", anthropic.Entries[0].NativeID)
+	assert.Equal(t, "opus", anthropic.Entries[0].Tier)
+	assert.Equal(t, "openai", openai.Provider)
+	assert.Equal(t, catalog.SliceStatusOK, openai.Status, "a same-lab alias must not invalidate its provider slice")
+	entries := map[string]string{}
+	for _, entry := range openai.Entries {
+		entries[entry.NativeID] = entry.Tier
+	}
+	assert.Equal(t, map[string]string{"gpt-6.1-sol": "sol", "gpt-6.2-sol": "sol"}, entries)
+	assert.NotContains(t, entries, "gpt-5.6", "the alias row must be skipped")
+
+	// Malformed dates still invalidate a slice, even on a same-lab alias row.
+	invalid, err := n.Normalize(context.Background(), source, []byte(`{
+		"openai": {"id": "openai", "models": {
+			"gpt-5.6": {"id": "gpt-5.6", "canonical_model_id": "openai/gpt-5.6-sol", "release_date": "2026-13-40"}
+		}}
+	}`))
+	require.NoError(t, err)
+	require.Len(t, invalid.Slices, 1)
+	assert.Equal(t, "openai", invalid.Slices[0].Provider)
+	assert.Equal(t, catalog.SliceStatusInvalid, invalid.Slices[0].Status)
+	assert.Empty(t, invalid.Slices[0].Entries)
+}
+
 func TestNormalizeOptionalMetadataAndUnknownIDs(t *testing.T) {
 	value := decodeCatalog(t, capturedCatalog(t))
 	models := value["openrouter"]["models"].(map[string]any)

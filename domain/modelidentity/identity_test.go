@@ -42,6 +42,46 @@ func mapOne(t *testing.T, m *modelidentity.IdentityMapper, provider, native, dat
 	return e
 }
 
+func TestIdentitySameLabCanonicalContradictionHasDistinctError(t *testing.T) {
+	m := newMapper(t, initialPolicy())
+	_, aliasErr := m.Map(context.Background(), modelidentity.CatalogModel{
+		CatalogProvider: "openai", NativeID: "gpt-5.6", CanonicalModelID: "openai/gpt-5.6-sol",
+	})
+	require.ErrorIs(t, aliasErr, modelidentity.ErrMalformedEvidence)
+	// Obtain the planned ErrContradictedCanonicalID from the returned chain so
+	// this regression compiles before the exported sentinel is introduced.
+	contradictedCanonicalID := errors.Unwrap(aliasErr)
+	require.NotNil(t, contradictedCanonicalID)
+
+	t.Run("same lab has a distinct shared malformed-evidence sentinel", func(t *testing.T) {
+		assert.NotEqual(t, modelidentity.ErrMalformedEvidence, contradictedCanonicalID,
+			"same-lab aliases need ErrContradictedCanonicalID rather than plain ErrMalformedEvidence")
+		assert.ErrorIs(t, contradictedCanonicalID, modelidentity.ErrMalformedEvidence)
+		assert.ErrorIs(t, aliasErr, contradictedCanonicalID)
+		_, anotherAliasErr := m.Map(context.Background(), modelidentity.CatalogModel{
+			CatalogProvider: "openai", NativeID: "gpt-5.7", CanonicalModelID: "openai/gpt-5.7-sol",
+		})
+		assert.ErrorIs(t, anotherAliasErr, contradictedCanonicalID, "same-lab aliases must share the sentinel")
+	})
+	for _, tc := range []struct {
+		name  string
+		model modelidentity.CatalogModel
+	}{
+		{"cross lab", modelidentity.CatalogModel{
+			CatalogProvider: "anthropic", NativeID: "claude-opus-5-5", CanonicalModelID: "openai/other",
+		}},
+		{"bad release date", modelidentity.CatalogModel{
+			CatalogProvider: "openai", NativeID: "gpt-5.6", CanonicalModelID: "openai/gpt-5.6-sol", ReleaseDate: "2026-13-40",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := m.Map(context.Background(), tc.model)
+			assert.ErrorIs(t, err, modelidentity.ErrMalformedEvidence)
+			assert.NotErrorIs(t, err, contradictedCanonicalID, "only a same-lab canonical contradiction may be skipped")
+		})
+	}
+}
+
 func TestNewIdentityMapperRejectsNilSource(t *testing.T) {
 	_, err := modelidentity.NewIdentityMapper(nil)
 	require.Error(t, err)
