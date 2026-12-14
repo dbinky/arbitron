@@ -680,6 +680,10 @@ new_failures() {
 # before its one result, and no event after that result. The package result
 # is the last event, pass or fail, fail exactly when go test exited
 # non-zero, and a passing package has no failing or unfinished test.
+# A package event (no Test key) is start (once, first), output or the
+# result; <top> itself must have a result, and no subtest event comes after
+# it. The bar is the main suite's: complete and consistent, not a proof
+# against a test that fakes its own output (it could in the main run too).
 # Evidence: {pkg, tests}: tests maps each test that passed to true; pkg is
 # "pass" only when the package passed AND <top> passed in this run.
 rerun_evidence() {
@@ -690,26 +694,31 @@ rerun_evidence() {
     | if any($ev[]; type != "object"
              or .Package != $p
              or ((.Action | type) != "string")
-             or ([.Action] | inside(["start", "run", "pause", "cont", "output", "bench", "pass", "fail", "skip"]) | not)
-             or (has("Test") and (.Test | target | not)))
+             or (.Action | IN("start", "run", "pause", "cont", "output", "attr", "bench", "pass", "fail", "skip") | not)
+             or (has("Test") and (.Test | target | not))
+             or ((has("Test") | not) and (.Action | IN("start", "output", "pass", "fail", "skip") | not)))
       then null
       else
-        (reduce $ev[] as $e ({ok: true, pkg: null, tests: {}};
+        (reduce $ev[] as $e ({ok: true, pkg: null, seen: false, tests: {}};
           if (.ok | not) then .
           elif .pkg != null then .ok = false
+          elif $e.Action == "start" then (if .seen then .ok = false else .seen = true end)
           elif ($e | has("Test")) then
             ($e.Test) as $n | (.tests[$n] // {runs: 0, res: null}) as $s
+            | .seen = true
             | if $s.res != null then .ok = false
+              elif $n != $t and .tests[$t].res != null then .ok = false
               elif $e.Action == "run" then (if $s.runs > 0 then .ok = false else .tests[$n] = ($s | .runs = 1) end)
               elif ($e.Action | result) then .tests[$n] = ($s | .res = $e.Action)
               else .tests[$n] = $s end
           elif ($e.Action | result) then .pkg = $e.Action
-          else . end)) as $st
+          else .seen = true end)) as $st
         | if ($st.ok | not) then null
           elif ($st.pkg != "pass" and $st.pkg != "fail") then null
           elif (($st.pkg == "fail") != ($rc != 0)) then null
           elif $st.pkg == "pass" and any($st.tests[]; .res != "pass" and .res != "skip") then null
           elif any($st.tests[]; .res == null) then null
+          elif $st.tests[$t].res == null then null
           else {pkg: (if $st.pkg == "pass" and $st.tests[$t].res == "pass" then "pass" else "fail" end),
                 tests: ([$st.tests | to_entries[] | select(.value.res == "pass") | {key, value: true}] | from_entries)}
           end
