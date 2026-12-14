@@ -11,9 +11,14 @@ the same kind of gates with its own toolchain.
 own work. A different family is a second opinion, not a second pass by the same
 mind. Family is the model vendor, not the harness or a gateway alias.
 
-**Enforced by:** the judge record and publication path check the doer and judge
-families and refuse a judge from the doer's family. The risk tier decides how
-many judges a pass needs; choosing those families is the orchestrator's job.
+**Enforced by:** for tamper rulings, the judge record and the publication path
+check families: the record step writes a void when the doer and judge families
+match or either is missing, and publication accepts the ruling only when they
+differ. That check covers the tamper judge only. General review and panel
+selection are not read by the publication path; they are enforced by the
+workflow routing that sends a pass to the review stages, and by the
+orchestrator checking that the panel matches the risk tier. Choosing the
+families is the orchestrator's job.
 
 ## Gates are scripts, not opinions
 
@@ -35,9 +40,9 @@ cross-family judge is the second line, not the first.
 **What the scripts check today.** The shared tamper gate compares the base and
 the head and reports:
 
-- a test deleted or renamed;
-- a skip marker added to an existing test, including focused or skipped test
-  syntax;
+- a test file deleted or renamed;
+- a skip or focus marker added anywhere in a file, not only to an existing
+  test;
 - fewer assertions in a changed test file;
 - weakened test or mutation configuration;
 - an edited baseline;
@@ -47,8 +52,10 @@ the head and reports:
 Arbitron's wrapper adds the project rules:
 
 - forced voids for a change outside the fixed scope, a baseline edit outside
-  the baseline workflow, and a test deleted, skipped or given a raised timeout
-  without an exact step in the approved plan that authorizes it by name;
+  the baseline workflow, and, for an individual test that existed at the base,
+  its removal (by package and name for Go, file and title for JS/TS or bats), a
+  skip marker added to it, or a timeout raised on it, without an exact step in
+  the approved plan that authorizes that key by name;
 - judgeable findings for changes to `go.mod` or `go.sum`, generated sqlc files
   and CI configuration;
 - authorization comes only from the recorded approved plan. Prose, a comment or
@@ -73,16 +80,27 @@ comparison reproducible across runs and machines.
 **What the scripts check today.** The gate runs the suite and compares each
 test and package with the baseline recorded for the branch point. A test that
 passed in the baseline and fails now is re-run alone, up to three times, in the
-same container. It counts as a new failure only if it fails every time;
-otherwise it is recorded as flaky in the gate's evidence. Incomplete results
-and a package that does not finish fail the gate; a skip never proves a test
-passed. The baseline is recorded on the gate's own OS and toolchain, and is
-re-recorded when that environment changes.
+same container. Only a complete, consistent run in which the test itself
+records a pass makes it flaky rather than new; a missing result or matching
+output does not. At most ten failing top-level tests per gate are re-run. Any
+failure beyond that limit, or one that fails every re-run, stays a new failure.
+Incomplete results are never re-run, and a package that does not finish fails
+the gate; a skip never proves a test passed. The baseline is recorded on the
+gate's own OS and toolchain, and is re-recorded when that environment changes.
 
-Arbitron's gate runs its browser tests with a browser, so its baseline is
-recorded with the same browser. In the gate container Chrome runs without its
-own sandbox, and the few tests that deliberately require a sandboxed browser
-are left to CI; the rest still fail the gate when broken.
+Arbitron's browser policy is approved but not yet fully in force. The approved
+policy is that the gate image carries a headless browser and that the test and
+race gates set `ARBITRON_REQUIRE_BROWSER=1`, so a browser test that skips fails
+the gate. Because the container already drops capabilities and applies
+no-new-privileges, those gates are also to set
+`ARBITRON_LAYOUT_BROWSERNOSANDBOX=true`: the renderer's test helper is to honour
+the setting, and the few subtests that deliberately launch a sandboxed browser
+skip in the gates with the reason named, while CI keeps running them. At the
+time of writing the gate container does not yet set the two variables, and the
+helper still chooses no-sandbox only when it runs as root, so the current gates
+do not prove this policy and a skipped browser test does not fail them yet.
+When the policy lands, the baseline must be recorded with the same browser the
+gates use.
 
 **Enforced by:** the test gate script. A model neither performs nor waives the
 re-runs.
@@ -186,6 +204,11 @@ A judge approval without a passing gate for the same commit does not count, and
 a gate pass without the review does not either.
 
 **Enforced by:** the publication path refuses to push or merge without gate
-evidence and, when required, a judge record for the exact commit. Building the
+evidence. When the tamper findings require a judge, it also requires that
+judge's record for the exact commit, checks that the recorded judge family
+differs from the doer's, and matches the ruling to the exact findings; a
+docs-only path reads no judge record. It does not read or verify general review
+or panel selection. Those are enforced by the workflow routing and by the
+orchestrator checking the review depth against the risk tier. Building the
 summary from that evidence and publishing it in the books is the orchestrator's
 work.
