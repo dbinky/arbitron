@@ -440,13 +440,11 @@ func load(configPath string, create bool) (*domainconfig.Config, bool, error) {
 		return nil, exists, fmt.Errorf("loading config file %s: %w", configPath, err)
 	}
 
-	if !create {
-		// Inspection refuses an ARBITRON_ variable that is both a value and
-		// the parent of another: koanf expands them in map order, so serve's
-		// result depends on the run.
-		if err := envValueAndParent(os.Environ()); err != nil {
-			return nil, exists, err
-		}
+	// Refuse an ARBITRON_ variable that is both a value and the parent of
+	// another: koanf expands them in map order, so the result would depend
+	// on the run.
+	if err := envValueAndParent(os.Environ()); err != nil {
+		return nil, exists, err
 	}
 
 	// Layer 3: ARBITRON_ prefixed environment variables.
@@ -561,13 +559,10 @@ func load(configPath string, create bool) (*domainconfig.Config, bool, error) {
 
 	// Unmarshal into the domain config struct.
 	var cfg domainconfig.Config
-	if !create {
-		// Inspection refuses what serve would decode by chance: keys that
-		// differ only in case (a camelCase YAML key beside a default) are
-		// matched to one field in map order.
-		if err := ambiguousKeys(k.Raw()); err != nil {
-			return nil, exists, err
-		}
+	// Refuse keys that differ only in case (a camelCase YAML key beside a
+	// default): the decoder would match them to one field in map order.
+	if err := ambiguousKeys(k.Raw()); err != nil {
+		return nil, exists, err
 	}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return nil, exists, fmt.Errorf("unmarshalling config: %w", err)
