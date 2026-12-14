@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -67,7 +68,11 @@ type validateDeps struct {
 // buildValidateDeps assembles the production stack: config + master key ->
 // SQLite ConnectionRepo (decryption path) -> ProbeFactory. It mirrors
 // initDomain steps 1 + 8a–8d so the CLI shares one resolution/decryption path
-// with the server. The returned cleanup closes the DB.
+// with the server. Like the server, it takes the database owner lock before
+// opening the database (a second arbitron process on the same database is
+// refused before anything is opened) and holds it until the caller runs the
+// returned cleanup; every failure path below releases it. The cleanup closes
+// the DB.
 func buildValidateDeps(ctx context.Context) (validateDeps, func(), error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -77,19 +82,35 @@ func buildValidateDeps(ctx context.Context) (validateDeps, func(), error) {
 	if err != nil {
 		return validateDeps{}, nil, fmt.Errorf("loading config: %w", err)
 	}
-	db, err := adaptsqlite.Open(cfg.Database.Path)
+	dbOpenPath, err := adaptsqlite.ResolveDatabasePath(cfg.Database.Path)
 	if err != nil {
+		return validateDeps{}, nil, fmt.Errorf("resolving database path: %w", err)
+	}
+	ownerLock, err := adaptsqlite.AcquireOwner(dbOpenPath)
+	if err != nil {
+		return validateDeps{}, nil, err
+	}
+	db, err := adaptsqlite.Open(dbOpenPath)
+	if err != nil {
+		ownerLock.Release()
 		return validateDeps{}, nil, fmt.Errorf("opening database: %w", err)
 	}
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			db.Close()
+			ownerLock.Release()
+		})
+	}
 	if err := adaptsqlite.RunMigrations(db); err != nil {
-		db.Close()
+		cleanup()
 		return validateDeps{}, nil, fmt.Errorf("running migrations: %w", err)
 	}
 	// Master key: absent is tolerated only when zero connections exist.
 	logger := slog.Default()
 	masterKey, err := adaptcrypto.LoadMasterKey(logger)
 	if err != nil && !errors.Is(err, provider.ErrMasterKeyMissing) {
-		db.Close()
+		cleanup()
 		return validateDeps{}, nil, fmt.Errorf("loading master key: %w", err)
 	}
 	haveKey := masterKey != nil
@@ -97,18 +118,18 @@ func buildValidateDeps(ctx context.Context) (validateDeps, func(), error) {
 	if haveKey {
 		connCrypto, err = adaptcrypto.NewAESGCM(masterKey)
 		if err != nil {
-			db.Close()
+			cleanup()
 			return validateDeps{}, nil, fmt.Errorf("building crypto: %w", err)
 		}
 	}
 	store := adaptsqlite.NewConnectionRepo(db, connCrypto)
 	count, err := store.Count(ctx)
 	if err != nil {
-		db.Close()
+		cleanup()
 		return validateDeps{}, nil, fmt.Errorf("counting connections: %w", err)
 	}
 	if err := adaptcrypto.RequireMasterKeyIfConnections(haveKey, count); err != nil {
-		db.Close()
+		cleanup()
 		return validateDeps{}, nil, err
 	}
 	selector := adaptprobe.NewProbeFactory(adaptprobe.Deps{
@@ -116,7 +137,7 @@ func buildValidateDeps(ctx context.Context) (validateDeps, func(), error) {
 		MaxResponseBytes: cfg.LLM.MaxResponseBytes,
 		ClaudeBinaryPath: cfg.LLM.BinaryPath,
 	})
-	return validateDeps{store: store, selector: selector}, func() { db.Close() }, nil
+	return validateDeps{store: store, selector: selector}, cleanup, nil
 }
 
 // bindingFromConnection turns a stored connection into a ResolvedBinding for

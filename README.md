@@ -113,6 +113,12 @@ harnesses current.
 The bundled workflows are seeded on first start. They reference model
 profiles by alias; each sample's `PROFILES.md` lists the profiles it expects.
 
+One arbitron process owns the database at a time: every command that opens it
+(`serve`, `mcp`, `connection validate`) holds an exclusive lock on
+`<database>.owner.lock` next to the database file, and a second process trying
+the same database is refused before it opens anything, with the error naming
+the holder's pid.
+
 ## Concepts
 
 - **Workflow** — a folder with a JSON manifest (nodes and edges) plus the

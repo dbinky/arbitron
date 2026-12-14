@@ -82,9 +82,9 @@ type AuthMiddleware struct {
 	users  instance.UserRepository
 	groups identity.GroupConfig // RBAC: default group + leads mapping
 
-	org   *orgDeps   // non-nil iff mode == ModeOrg
-	edge  *edgeDeps  // non-nil iff mode == ModeEdge
-	local *localDeps // non-nil iff mode == ModeLocal
+	org       *orgDeps   // non-nil iff mode == ModeOrg
+	edge      *edgeDeps  // non-nil iff mode == ModeEdge
+	localMode *localDeps // non-nil iff mode == ModeLocal
 }
 
 // assertModeWired enforces the per-mode field invariant at construction time: it
@@ -103,7 +103,7 @@ func (m *AuthMiddleware) assertModeWired() {
 			panic("auth: org mode requires a session repository")
 		}
 	case identity.ModeLocal:
-		if m.local == nil {
+		if m.localMode == nil {
 			panic("auth: local mode requires local state")
 		}
 	default:
@@ -128,7 +128,7 @@ func NewAuthMiddleware(mode identity.Mode, cookieName string, sessions identity.
 		}
 		m.org = od
 	case identity.ModeLocal:
-		m.local = &localDeps{}
+		m.localMode = &localDeps{}
 	}
 	m.assertModeWired()
 	return m
@@ -221,10 +221,10 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 	}
 
 	if m.mode == identity.ModeLocal {
-		m.local.once.Do(func() {
+		m.localMode.once.Do(func() {
 			uid, err := m.users.GetDefaultUser(r.Context())
 			if err != nil {
-				m.local.err = err
+				m.localMode.err = err
 				// Log ONCE (guarded by sync.Once): the default identity could not be
 				// established, so local mode will fail every request until restart.
 				slog.Error("auth: could not resolve local default user", "error", err)
@@ -232,13 +232,13 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 			}
 			// Local mode: the single user is admin in the default group, so all
 			// RBAC predicates pass trivially and today's behavior is preserved.
-			m.local.id = identity.LocalAdminIdentity(uid, m.groups)
+			m.localMode.id = identity.LocalAdminIdentity(uid, m.groups)
 		})
-		if m.local.err != nil {
+		if m.localMode.err != nil {
 			// Server-state failure, NOT a missing-credential 401.
-			return identity.Identity{}, m.local.err
+			return identity.Identity{}, m.localMode.err
 		}
-		return m.local.id, nil
+		return m.localMode.id, nil
 	}
 
 	// org mode. Credentials are evaluated in order: a present-and-valid session

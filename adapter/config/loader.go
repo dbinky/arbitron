@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/confmap"
@@ -393,27 +394,59 @@ layout:
 //
 // If the YAML file does not exist, a default config file is created at configPath.
 func Load(configPath string) (*domainconfig.Config, error) {
+	cfg, _, err := load(configPath, true)
+	return cfg, err
+}
+
+// LoadExisting loads an existing configuration exactly as Load does, and
+// never writes: a missing file (a dangling link in its path included) is an
+// error, not a default.
+func LoadExisting(configPath string) (*domainconfig.Config, error) {
+	cfg, exists, err := load(configPath, false)
+	if err == nil && !exists {
+		err = fmt.Errorf("config %s does not exist", configPath)
+	}
+	return cfg, err
+}
+
+func load(configPath string, create bool) (*domainconfig.Config, bool, error) {
 	k := koanf.New(".")
 
 	// Layer 1: defaults.
 	if err := k.Load(confmap.Provider(defaults(), "."), nil); err != nil {
-		return nil, fmt.Errorf("loading defaults: %w", err)
+		return nil, false, fmt.Errorf("loading defaults: %w", err)
 	}
 
 	// Layer 2: YAML file (if it exists).
+	exists := true
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		// Create the default config file with restrictive permissions.
-		dir := filepath.Dir(configPath)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, fmt.Errorf("creating config directory: %w", err)
-		}
-		if err := os.WriteFile(configPath, []byte(defaultYAMLContent()), 0600); err != nil {
-			return nil, fmt.Errorf("writing default config file: %w", err)
+		exists = false
+		if create {
+			// Create the default config file with restrictive permissions.
+			dir := filepath.Dir(configPath)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, false, fmt.Errorf("creating config directory: %w", err)
+			}
+			if err := os.WriteFile(configPath, []byte(defaultYAMLContent()), 0600); err != nil {
+				return nil, false, fmt.Errorf("writing default config file: %w", err)
+			}
 		}
 	}
 
+	if !exists && !create {
+		return nil, false, nil
+	}
 	if err := k.Load(koanffile.Provider(configPath), yaml.Parser()); err != nil {
-		return nil, fmt.Errorf("loading config file %s: %w", configPath, err)
+		return nil, exists, fmt.Errorf("loading config file %s: %w", configPath, err)
+	}
+
+	if !create {
+		// Inspection refuses an ARBITRON_ variable that is both a value and
+		// the parent of another: koanf expands them in map order, so serve's
+		// result depends on the run.
+		if err := envValueAndParent(os.Environ()); err != nil {
+			return nil, exists, err
+		}
 	}
 
 	// Layer 3: ARBITRON_ prefixed environment variables.
@@ -423,7 +456,7 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		return strings.ToLower(strings.Replace(
 			strings.TrimPrefix(s, "ARBITRON_"), "_", ".", -1))
 	}), nil); err != nil {
-		return nil, fmt.Errorf("loading env vars: %w", err)
+		return nil, exists, fmt.Errorf("loading env vars: %w", err)
 	}
 
 	// Special case: ANTHROPIC_API_KEY maps to llm.apikey.
@@ -431,7 +464,7 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"llm.apikey": apiKey,
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading ANTHROPIC_API_KEY: %w", err)
+			return nil, exists, fmt.Errorf("loading ANTHROPIC_API_KEY: %w", err)
 		}
 	}
 
@@ -441,7 +474,7 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"script.envpassthrough": splitCSV(raw),
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading script.envpassthrough: %w", err)
+			return nil, exists, fmt.Errorf("loading script.envpassthrough: %w", err)
 		}
 	}
 
@@ -452,14 +485,14 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"auth.bootstrapadmins": splitCSV(raw),
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading auth.bootstrapadmins: %w", err)
+			return nil, exists, fmt.Errorf("loading auth.bootstrapadmins: %w", err)
 		}
 	}
 	if raw := os.Getenv("ARBITRON_AUTH_OIDC_SCOPES"); raw != "" {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"auth.oidc.scopes": splitCSV(raw),
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading auth.oidc.scopes: %w", err)
+			return nil, exists, fmt.Errorf("loading auth.oidc.scopes: %w", err)
 		}
 	}
 
@@ -470,7 +503,7 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"auth.edge.audiences": splitCSV(raw),
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading auth.edge.audiences: %w", err)
+			return nil, exists, fmt.Errorf("loading auth.edge.audiences: %w", err)
 		}
 	}
 
@@ -496,7 +529,7 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"auth.rbac.leads." + dept: splitCSV(val),
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading auth.rbac.leads.%s: %w", dept, err)
+			return nil, exists, fmt.Errorf("loading auth.rbac.leads.%s: %w", dept, err)
 		}
 	}
 
@@ -522,14 +555,22 @@ func Load(configPath string) (*domainconfig.Config, error) {
 		if err := k.Load(confmap.Provider(map[string]interface{}{
 			"auth.rbac.mapping." + rawKey: val,
 		}, "."), nil); err != nil {
-			return nil, fmt.Errorf("loading auth.rbac.mapping.%s: %w", rawKey, err)
+			return nil, exists, fmt.Errorf("loading auth.rbac.mapping.%s: %w", rawKey, err)
 		}
 	}
 
 	// Unmarshal into the domain config struct.
 	var cfg domainconfig.Config
+	if !create {
+		// Inspection refuses what serve would decode by chance: keys that
+		// differ only in case (a camelCase YAML key beside a default) are
+		// matched to one field in map order.
+		if err := ambiguousKeys(k.Raw()); err != nil {
+			return nil, exists, err
+		}
+	}
 	if err := k.Unmarshal("", &cfg); err != nil {
-		return nil, fmt.Errorf("unmarshalling config: %w", err)
+		return nil, exists, fmt.Errorf("unmarshalling config: %w", err)
 	}
 
 	normalize(&cfg)
@@ -538,14 +579,14 @@ func Load(configPath string) (*domainconfig.Config, error) {
 	// deployment missing OIDC config cannot perform a single login, so fail
 	// fast at load rather than 500 on the first /auth/login.
 	if err := validateAuth(&cfg); err != nil {
-		return nil, err
+		return nil, exists, err
 	}
 
 	if err := validateTLS(&cfg); err != nil {
-		return nil, err
+		return nil, exists, err
 	}
 
-	return &cfg, nil
+	return &cfg, exists, nil
 }
 
 // DefaultTimeoutSeconds is the floor applied to a non-positive
@@ -741,4 +782,82 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// AmbiguousKeysError reports sibling config keys that the decoder's
+// case-insensitive match could take either of. It names no key: a key can be
+// a mistakenly nested value.
+type AmbiguousKeysError struct{}
+
+func (e *AmbiguousKeysError) Error() string {
+	return "config has sibling keys that differ only in case (Unicode folding included); serve would take either"
+}
+
+// ambiguousKeys walks the merged config and refuses, at every level, two
+// keys that strings.EqualFold (the decoder's match) treats as one.
+func ambiguousKeys(m map[string]any) error {
+	seen := make(map[string]bool, len(m))
+	for key, v := range m {
+		f := foldKey(key)
+		if seen[f] {
+			return &AmbiguousKeysError{}
+		}
+		seen[f] = true
+		if sub, ok := v.(map[string]any); ok {
+			if err := ambiguousKeys(sub); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// foldKey maps every rune to the smallest rune of its simple-fold orbit, so
+// two strings fold to the same key exactly when strings.EqualFold holds.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
+}
+
+// EnvConflictError reports an ARBITRON_ variable that is both a value and a
+// parent. It names no variable.
+type EnvConflictError struct{}
+
+func (e *EnvConflictError) Error() string {
+	return "an ARBITRON_ environment variable is both a value and a parent of another; serve would expand them in map order"
+}
+
+// envValueAndParent applies the env provider's key transform to each
+// ARBITRON_ variable and refuses a key that is a prefix, at a dot, of another.
+func envValueAndParent(environ []string) error {
+	keys := make(map[string]bool)
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, "ARBITRON_") {
+			continue
+		}
+		keys[strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(name, "ARBITRON_"), "_", "."))] = true
+	}
+	for key := range keys {
+		for p := key; ; {
+			i := strings.LastIndex(p, ".")
+			if i < 0 {
+				break
+			}
+			p = p[:i]
+			if keys[p] {
+				return &EnvConflictError{}
+			}
+		}
+	}
+	return nil
 }

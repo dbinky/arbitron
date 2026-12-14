@@ -100,8 +100,12 @@
 #   secrets        no credential-shaped string on a line ANY outgoing commit
 #                  adds (each commit against its first parent, so text added
 #                  and removed again is still caught), in any outgoing commit
-#                  message, or in this run's logs (findings name
-#                  file@commit:line, never the text)
+#                  message, or in this run's logs. The target's own content
+#                  is not charged to the branch: a merge line that is, exactly,
+#                  a line of the target's tree at that path, and a log value
+#                  that is a whole value the target's tree also holds (its
+#                  tests print its fixtures). Private key markers are never
+#                  excused. Findings name file@commit:line, never the text
 #   tamper         the sibling tamper-gate.sh with the approved plan: a
 #                  forced void fails; judgeable findings pass and set
 #                  judge_required (resolved by --record-judge). Without
@@ -1144,54 +1148,266 @@ if want wiring; then
 fi
 
 # --- secrets (last: it scans this run's logs) ------------------------------------
+# SECRETS_PL: the one detector. Input lines are records (kind<TAB>where<TAB>
+# line<TAB>text), or with the argument "plain" bare text. For each credential-
+# shaped value it prints rec<TAB>kind<TAB>exempt<TAB>value<TAB>ctx<TAB>package
+# <TAB>name (plain: exempt<TAB>value), rec being the input line number, ctx
+# "name" when the value is inside go test name <name> of <package> (else
+# "-", "-", "-"). Boundaries are
+# lookarounds, so one match never consumes the next one's delimiter. exempt is
+# 1 only when the value is provably whole (a quoted value, its quote escaped
+# or not, followed by its own closing quote and then, in a record, the end of
+# the line (in free text a quote, a space, or more of a shell word may be part
+# of the value), or, in the target tree, the end, whitespace or , ; ) ] }; an unquoted one in a record only
+# by the end of its line, since a space or a quote may be part of it; in the
+# target tree (plain), where it is a source literal, by the end, a space or a
+# quote) and it is not a private key marker (a format, not a key).
+# shellcheck disable=SC2016 # Perl source: nothing in it is the shell's.
+SECRETS_PL='
+use JSON::PP;
+my $plain = (@ARGV && $ARGV[0] eq "plain");
+my @P = (
+  [qr/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/, 0],
+  [qr/(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9])/, 1],
+  [qr/(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{30,})/, 1],
+  [qr/(github_pat_[A-Za-z0-9_]{30,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(xox[abposr]-[A-Za-z0-9-]{10,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(lr_[A-Za-z0-9]{16,})/, 1],
+  [qr/(AIza[0-9A-Za-z_-]{35})/, 1],
+  [qr/(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/, 1],
+  [qr/(?i)authorization:\s*bearer\s+([A-Za-z0-9._-]{16,})/, 1],
+  [qr/(?i)(?<![A-Za-z0-9_])(?:api[_-]?key|apikey|secret|token|password|passwd|master[_-]?key|client[_-]?secret|access[_-]?key)["\x27]?\s*[:=]\s*((?:\\?["\x27])?)([A-Za-z0-9+\/_.-]{16,})(\()?/, 2],
+);
+# scan <text> <kind> [<package> <name> <from> <to>]: a match lying wholly in
+# <text>[from, to), the span of go test name <name> of <package>, is in that
+# name (a name with a control character never is).
+# $frag: the text is a go test Output fragment without its newline: its end
+# is not the end of a line or a word, so nothing in it is excused.
+our $frag;
+sub scan {
+  my ($text, $kind, $pkg, $name, $from, $to) = @_;
+  $name = undef if defined $name && ($name =~ /[\x00-\x1f\x7f]/ || $pkg =~ /[\x00-\x1f\x7f]/);
+  for my $p (@P) {
+    my ($re, $how) = @$p;
+    while ($text =~ /$re/g) {
+      my $ctx = (!$frag && defined $name && $-[0] >= $from && $+[0] <= $to) ? "name\t$pkg\t$name" : "-\t-\t-";
+      my ($q, $v, $call, $end) = ("", $1, undef, $+[1]);
+      if ($how == 2) {
+        ($q, $v, $call, $end) = ($1, $2, $3, $+[2]);
+        next if defined $call && $q eq "";                    # a call: key = f(...)
+        next if $v =~ /^[A-Z][A-Z0-9_]*$/ && $v =~ /_/;       # an env var NAME
+      }
+      my $after = substr($text, $end);
+      my $ex = (!$how || $frag) ? 0
+             : $q ne "" ? ((substr($after, 0, length $q) eq $q && substr($after, length $q) =~ ($plain ? qr/^(?:$|[\s,;)\]}])/ : qr/^\r?\n?$/)) ? 1 : 0)
+             : $plain ? ($after =~ /^(?:$|[\s"\x27])/ ? 1 : 0)
+             : ($after =~ /^\r?\n?$/ ? 1 : 0);
+      print $plain ? "$ex\t$v\n" : "$.\t$kind\t$ex\t$v\t$ctx\n";
+    }
+  }
+}
+# walk <decoded JSON> <kind>: each key and string value as text, and each
+# key with its string value as "key=value", which ends where the value ends:
+# the parser, not the punctuation around it, says where a JSON value ends.
+sub walk {
+  my ($d, $kind) = @_;
+  if (ref $d eq "HASH") {
+    for my $k (sort keys %$d) {
+      my $v = $d->{$k};
+      scan($k, $kind);
+      if (!ref $v) { next if !defined $v; scan($v, $kind); scan("$k=$v", $kind); }
+      else { walk($v, $kind); }
+    }
+  } elsif (ref $d eq "ARRAY") {
+    for my $v (@$d) { if (ref $v) { walk($v, $kind) } elsif (defined $v) { scan($v, $kind) } }
+  }
+}
+# scan_text <text> <kind>: a log text is scanned as printed, and one that is
+# a JSON object or array is also walked (its decoded strings may hold what the
+# printed escapes hide). Every hit counts on its own: a value hidden under a
+# repeated key, or by an escaped quote, is met as printed.
+sub scan_text {
+  my ($text, $kind) = @_;
+  scan($text, $kind);
+  my $d = ($kind eq "log" && $text =~ /^\s*[\{\[]/) ? eval { JSON::PP->new->decode($text) } : undef;
+  walk($d, $kind) if ref $d;
+}
+while (my $l = <STDIN>) {
+  chomp $l;
+  if ($plain) { scan($l, ""); next; }
+  my @f = split /\t/, $l, 4;
+  my ($kind, $text) = ($f[0], defined $f[3] ? $f[3] : "");
+  # Only the go test -json output of go_suite holds go test events.
+  my $go = ($kind eq "log" && $f[1] =~ /^log:(?:baseline|go-test|race-base|race)\.json$/);
+  my $d = ($go && $text =~ /^\s*\{/) ? eval { JSON::PP->new->decode($text) } : undef;
+  if (ref $d eq "HASH" && defined $d->{Action} && !ref $d->{Action}) {
+    # A go test -json event: each string field as the test printed it. A
+    # test name (the Test field, or the name in an "=== RUN" or "--- PASS:"
+    # Output header) is a name of its package; the rest is text.
+    my $pkg = defined $d->{Package} && !ref $d->{Package} ? $d->{Package} : "-";
+    for my $k (sort keys %$d) {
+      my $v = $d->{$k};
+      next if !defined $v || ref $v;
+      local $frag = ($k eq "Output" && $v !~ /\n\z/) ? 1 : 0;
+      if ($k eq "Test") { scan($v, $kind, $pkg, $v, 0, length $v); next; }
+      # A header names a test only when it names the test of the event and the
+      # line ends with the name (a result header may add its duration).
+      my $t = defined $d->{Test} && !ref $d->{Test} ? $d->{Test} : undef;
+      if ($k eq "Output" && defined $t
+          && ($v =~ /^(\s*=== (?:RUN|PAUSE|CONT|NAME)\s+)(\S+)\r?\n?\z/ || $v =~ /^(\s*--- (?:PASS|FAIL|SKIP): )(\S+)(?: \(\d+(?:\.\d+)?s\))?\r?\n?\z/)
+          && $2 eq $t) {
+        my ($pre, $n) = ($1, $2);
+        scan($v, $kind, $pkg, $n, length $pre, length($pre) + length $n);
+        next;
+      }
+      scan_text($v, $kind);
+    }
+  } else {
+    scan_text($text, $kind);
+  }
+}
+close STDOUT or exit 3;
+'
+# Lines of the target tree worth running SECRETS_PL over (a superset of what
+# it matches, case-insensitive).
+SECRETS_PREFILTER='private key|akia|asia|gh[pousr]_|github_pat_|sk-|xox|lr_|aiza|eyj|bearer|key|secret|token|passw'
+
+# secrets_added <from> <commit> <short> <kind>: a record for each line
+# <commit> adds against <from>, binary blobs read as text (a binary blob
+# replaced by text still shows its lines). Header lines come only before a
+# file's first hunk: an added line that reads "++ x" shows as "+++ x" and
+# stays a line.
+secrets_added() {
+  tg diff --text --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$1" "$2" -- > "$TMP/c.diff" 2>/dev/null || return 1
+  awk -v c="$3" -v k="$4" '/^diff --git / { hdr = 1; next }
+       hdr && /^\+\+\+ / { f = substr($0, 5); sub(/\t$/, "", f); sub(/^b\//, "", f); next }
+       /^@@ / { hdr = 0; split($3, a, ","); n = substr(a[1], 2) + 0; next }
+       hdr { next }
+       /^\+/ { printf "%s\t%s@%s\t%d\t%s\n", k, f, c, n, substr($0, 2); n++ }' "$TMP/c.diff"
+}
+
 if want secrets; then
-  # Records: where<TAB>line<TAB>text for the lines EVERY outgoing commit adds
-  # (against its first parent), every commit message, and every log line.
-  : > "$TMP/rec.tsv"
+  # Records: kind<TAB>where<TAB>line<TAB>text. kind is src (a line an outgoing
+  # commit adds against its first parent), merge (the same, for a merge
+  # commit), msg (a commit message line) or log (a line of this run's logs).
+  : > "$TMP/rec.tsv"; : > "$TMP/merge.base"
   SECRETS_ERR=""
   tg rev-list --reverse "$B..$H" > "$TMP/commits" 2>/dev/null || SECRETS_ERR="cannot list the commits $B..$H"
   EMPTY_TREE="$(tg hash-object -t tree /dev/null)"
-  while IFS= read -r c; do
+  while [ -z "$SECRETS_ERR" ] && IFS= read -r c; do
     sc="$(printf '%s' "$c" | cut -c1-12)"
     p="$(tg rev-parse --verify -q "$c^1" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
-    tg diff --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$p" "$c" -- > "$TMP/c.diff" 2>/dev/null ||
-      { SECRETS_ERR="cannot diff $sc"; break; }
-    awk -v c="$sc" '/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
-         /^--- / { next }
-         /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; next }
-         /^\+/ { printf "%s@%s\t%d\t%s\n", f, c, n, substr($0, 2); n++ }' "$TMP/c.diff" >> "$TMP/rec.tsv"
-    tg log -1 --format=%B "$c" 2>/dev/null | awk -v c="$sc" '{ printf "message@%s\t%d\t%s\n", c, NR, $0 }' >> "$TMP/rec.tsv"
+    if tg rev-parse --verify -q "$c^2" > /dev/null 2>&1; then
+      # A merge: its lines against its first parent, and against the target
+      # history it incorporates (merge-base with B; a merge keeping a line the
+      # target deleted adds nothing against its first parent, but does
+      # against that). Its hits are excused only against that same tree.
+      mb="$(tg merge-base "$c" "$B" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
+      printf '%s\t%s\n' "$sc" "$mb" >> "$TMP/merge.base"
+      { secrets_added "$p" "$c" "$sc" merge && secrets_added "$mb" "$c" "$sc" merge; } > "$TMP/c.recs" ||
+        { SECRETS_ERR="cannot diff $sc"; break; }
+      LC_ALL=C sort -u "$TMP/c.recs" >> "$TMP/rec.tsv" || { SECRETS_ERR="cannot diff $sc"; break; }
+    else
+      secrets_added "$p" "$c" "$sc" src >> "$TMP/rec.tsv" || { SECRETS_ERR="cannot diff $sc"; break; }
+    fi
+    # A key body can change under an unchanged header: every private key
+    # marker in a file this commit changes is a hit of that commit.
+    if [ -z "$SECRETS_ERR" ]; then
+      rc=0; tg grep -n -z -E -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$c" -- > "$TMP/c.pem" 2>/dev/null || rc=$?
+      if [ "$rc" -gt 1 ]; then SECRETS_ERR="cannot read the tree of $sc"; break; fi
+      kind=src; tg rev-parse --verify -q "$c^2" > /dev/null 2>&1 && kind=merge
+      tg diff --name-only --no-renames --diff-filter=d -z "$p" "$c" -- > "$TMP/c.names" 2>/dev/null ||
+        { SECRETS_ERR="cannot diff $sc"; break; }
+      if [ "$kind" = merge ]; then
+        tg diff --name-only --no-renames --diff-filter=d -z "$mb" "$c" -- >> "$TMP/c.names" 2>/dev/null ||
+          { SECRETS_ERR="cannot diff $sc"; break; }
+      fi
+      perl -0 -e 'my ($c, $k, $names) = @ARGV; open my $n, "<", $names or exit 3; my %ch; while (my $x = <$n>) { chomp $x; $ch{$x} = 1 }
+        $/ = "\n"; while (my $l = <STDIN>) { chomp $l; my ($path, $ln, $t) = split /\0/, $l, 3; next unless defined $t;
+          $path =~ s/^[^:]*://; print "$k\t$path\@$c\t$ln\t$t\n" if $ch{$path} }' "$sc" "$kind" "$TMP/c.names" < "$TMP/c.pem" >> "$TMP/rec.tsv" ||
+        { SECRETS_ERR="the private key scan of $sc failed"; break; }
+    fi
+    { tg log -1 --format=%B "$c" > "$TMP/c.msg" 2>/dev/null &&
+      awk -v c="$sc" '{ printf "msg\tmessage@%s\t%d\t%s\n", c, NR, $0 }' "$TMP/c.msg" >> "$TMP/rec.tsv"; } ||
+      { SECRETS_ERR="cannot read the message of $sc"; break; }
   done < "$TMP/commits"
-  find "$LOGS" -type f | sort > "$TMP/logfiles"
-  while IFS= read -r f; do
-    awk -v w="log:${f#"$LOGS"/}" '{ printf "%s\t%d\t%s\n", w, NR, $0 }' "$f" >> "$TMP/rec.tsv"
-  done < "$TMP/logfiles"
-  cut -f3- "$TMP/rec.tsv" > "$TMP/rec.txt"
-  {
-    grep -nE \
-      -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-      -e '(^|[^A-Za-z0-9])(AKIA|ASIA)[0-9A-Z]{16}([^A-Za-z0-9]|$)' \
-      -e '(^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}' \
-      -e 'github_pat_[A-Za-z0-9_]{30,}' \
-      -e '(^|[^A-Za-z0-9_])sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}' \
-      -e '(^|[^A-Za-z0-9_])xox[abposr]-[A-Za-z0-9-]{10,}' \
-      -e '(^|[^A-Za-z0-9_])lr_[A-Za-z0-9]{16,}' \
-      -e 'AIza[0-9A-Za-z_-]{35}' \
-      -e 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' \
-      "$TMP/rec.txt" | cut -d: -f1
-    grep -niE 'authorization:[[:space:]]*bearer[[:space:]]+[A-Za-z0-9._-]{16,}' "$TMP/rec.txt" | cut -d: -f1
-    # key = value: skip a call (value followed by "(") and an env var NAME.
-    grep -noiE "(^|[^A-Za-z0-9_])(api[_-]?key|apikey|secret|token|password|passwd|master[_-]?key|client[_-]?secret|access[_-]?key)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9+/_.-]{16,}[(]?" "$TMP/rec.txt" |
-      awk -F: '{ n = $1; m = substr($0, length(n) + 2)
-                 if (m ~ /\($/) next
-                 v = m; sub(/^.*[:=][[:space:]]*["\047]?/, "", v)
-                 if (v ~ /^[A-Z][A-Z0-9_]*$/ && v ~ /_/) next
-                 print n }'
-  } 2>/dev/null | sort -un > "$TMP/hits" || true
+  if [ -z "$SECRETS_ERR" ]; then
+    { find "$LOGS" -type f > "$TMP/logfiles.raw" && sort "$TMP/logfiles.raw" > "$TMP/logfiles"; } || SECRETS_ERR="cannot list this run's logs"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    while IFS= read -r f; do
+      awk -v w="log:${f#"$LOGS"/}" '{ printf "log\t%s\t%d\t%s\n", w, NR, $0 }' "$f" >> "$TMP/rec.tsv" ||
+        { SECRETS_ERR="cannot read the log ${f#"$LOGS"/}"; break; }
+    done < "$TMP/logfiles"
+  fi
+  [ -n "$SECRETS_ERR" ] || perl -e "$SECRETS_PL" < "$TMP/rec.tsv" > "$TMP/hits.all" || SECRETS_ERR="the credential scan failed"
+
+  # The target's own content is not the branch's:
+  # - a merge line is the branch's unless that exact line is in the target
+  #   tree the merge incorporates, at the same path (a merge of the target
+  #   brings the target's lines; one restoring a line the target deleted is
+  #   still charged); a private key marker only when the merge's whole file
+  #   is that tree's file (a header alone vouches for no key);
+  # - a log value is the branch's unless it is a whole value (exempt 1) that
+  #   the target's tree holds as a whole value too (the target's tests print
+  #   the target's fixtures), or one inside a go test name that the target's
+  #   own baseline run (ordinary or -race) recorded, complete, for that package (a subtest name
+  #   built from a fixture). src and msg hits always count; without a
+  #   baseline no name is excused.
+  : > "$TMP/trusted.vals"
+  if [ -z "$SECRETS_ERR" ] && awk -F '\t' '$2 == "log" && $3 == 1 { f = 1 } END { exit !f }' "$TMP/hits.all"; then
+    rc=0; tg grep -I -h -i -E -e "$SECRETS_PREFILTER" "$B" -- > "$TMP/tree.cand" 2>/dev/null || rc=$?
+    if [ "$rc" -gt 1 ]; then SECRETS_ERR="cannot read the target's tree"
+    elif ! perl -e "$SECRETS_PL" plain < "$TMP/tree.cand" > "$TMP/tree.hits"; then SECRETS_ERR="the credential scan of the target's tree failed"
+    else awk -F '\t' '$1 == 1 { print $2 }' "$TMP/tree.hits" | LC_ALL=C sort -u > "$TMP/trusted.vals"; fi
+  fi
+  : > "$TMP/merge.ok"; : > "$TMP/trusted.names"
+  TAB="$(printf '\t')"
+  if [ -z "$SECRETS_ERR" ] && [ -f "$BL_DIR/$B.json" ] && awk -F '\t' '$2 == "log" && $5 == "name" { f = 1 } END { exit !f }' "$TMP/hits.all"; then
+    jq -r '[(.tests // {}), (.race.tests // {})][] | to_entries[] | .key as $p | .value | keys[] | "\($p)\t\(.)"' "$BL_DIR/$B.json" > "$TMP/trusted.names" ||
+      SECRETS_ERR="cannot read the baseline's test names"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    awk -F '\t' 'FILENAME == ARGV[1] { if ($2 == "merge") m[$1] = 1; next }
+         (FNR in m) { w = $2; sc = w; sub(/@[0-9a-f]+$/, "", w); sub(/^.*@/, "", sc)
+                      t = $0; for (i = 1; i <= 3; i++) sub(/^[^\t]*\t/, "", t)
+                      printf "%d\t%s\t%s\t%s\n", FNR, sc, w, t }' "$TMP/hits.all" "$TMP/rec.tsv" > "$TMP/merge.hits" ||
+      SECRETS_ERR="cannot read the merge findings"
+    awk -F '\t' '$2 == "merge" && $4 ~ /^-----BEGIN/ { print $1 }' "$TMP/hits.all" > "$TMP/merge.pem" ||
+      SECRETS_ERR="cannot read the merge findings"
+    while [ -z "$SECRETS_ERR" ] && IFS= read -r row; do
+      n="${row%%"$TAB"*}"; rest="${row#*"$TAB"}"; msc="${rest%%"$TAB"*}"; rest="${rest#*"$TAB"}"
+      path="${rest%%"$TAB"*}"; text="${rest#*"$TAB"}"
+      mb="$(awk -F '\t' -v s="$msc" '$1 == s { print $2; exit }' "$TMP/merge.base")"
+      mc="$(grep -E "^$msc" "$TMP/commits" | head -n 1)"
+      [ -n "$mb" ] && [ -n "$mc" ] || continue
+      if grep -qx "$n" "$TMP/merge.pem"; then
+        a="$(tg rev-parse --verify -q "$mc:$path" 2>/dev/null)" || continue
+        [ "$a" = "$(tg rev-parse --verify -q "$mb:$path" 2>/dev/null)" ] && printf '%s\n' "$n" >> "$TMP/merge.ok"
+        continue
+      fi
+      printf '%s\n' "$text" > "$TMP/m.line"
+      if tg show "$mb:$path" > "$TMP/m.blob" 2>/dev/null && grep -Fxq -f "$TMP/m.line" "$TMP/m.blob"; then
+        printf '%s\n' "$n" >> "$TMP/merge.ok"
+      fi
+    done < "$TMP/merge.hits"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    awk -F '\t' 'FILENAME == ARGV[1] { tv[$0] = 1; next }
+         FILENAME == ARGV[2] { ok[$0] = 1; next }
+         FILENAME == ARGV[3] { tn[$1, $2] = 1; next }
+         $2 == "log" && $3 == 1 && ($4 in tv) { next }
+         $2 == "log" && $5 == "name" && (($6 SUBSEP $7) in tn) { next }
+         $2 == "merge" && ($1 in ok) { next }
+         { print $1 }' "$TMP/trusted.vals" "$TMP/merge.ok" "$TMP/trusted.names" "$TMP/hits.all" > "$TMP/hits.kept" ||
+      SECRETS_ERR="cannot sift the credential findings"
+    [ -n "$SECRETS_ERR" ] || sort -un "$TMP/hits.kept" > "$TMP/hits" || SECRETS_ERR="cannot sort the credential findings"
+  fi
   if [ -n "$SECRETS_ERR" ]; then
     set_gate secrets fail "$SECRETS_ERR"
   elif [ -s "$TMP/hits" ]; then
-    awk -F '\t' 'NR == FNR { hit[$1] = 1; next } (FNR in hit) { print $1 ":" $2 }' "$TMP/hits" "$TMP/rec.tsv" > "$TMP/hits.where"
+    awk -F '\t' 'FILENAME == ARGV[1] { hit[$1] = 1; next } (FNR in hit) { print $2 ":" $3 }' "$TMP/hits" "$TMP/rec.tsv" > "$TMP/hits.where"
     set_gate secrets fail "credential-shaped string at: $(head -n 20 "$TMP/hits.where" | tr '\n' ' ')"
   else
     set_gate secrets pass "no credential-shaped strings in any outgoing commit, its message, or this run's logs"

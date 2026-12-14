@@ -371,6 +371,9 @@ func TestSpawnWaitE2E_RestartReconcilesParentAfterCrash(t *testing.T) {
 	// ds1.Close() would instead wait for the sleeping child to finish and
 	// shut down cleanly, which is not the scenario this test targets.)
 	require.NoError(t, ds1.db.Close())
+	// A dead process holds no owner lock: release it so the second boot (the
+	// real restart path below) can take the same database (DBLOCK-S1).
+	require.NoError(t, ds1.ownerLock.Release())
 	// The abandoned process's walkers still finish against the closed database
 	// and log through the process-wide logger; drain them inside this test so
 	// their errors never land in a later test's log.
