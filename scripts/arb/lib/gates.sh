@@ -732,8 +732,9 @@ rerun_evidence() {
 # HEAD, through the runner and under the semaphore. A run is evidence only
 # when rerun_evidence finds it a complete, consistent run of that test alone.
 # A test with a pass by its exact name in such a run is flaky, not new. A
-# package's own failure clears only when it passed in the baseline, passed a
-# complete re-run, and every failing test of it in <results> is flaky; a
+# package's own failure clears only when it passed in the baseline, every
+# failing test of it in <results> is flaky, and the package passed in a
+# re-run of each failing top-level test; a
 # package failing with no failing test is never re-run. Re-run only: module
 # packages from <expected> that are literal import paths (no go package
 # pattern), Go identifiers as top-level names, at most RERUN_MAX tests. All
@@ -798,7 +799,9 @@ isolate() {
     | { new: ($left + [$n[0][] | select(endswith(" (package)")) | rtrimstr(" (package)") as $p
                         | select(
                             ((($B.packages[$p] // "") == "pass") and ($OK.packages[$p] == true)
-                             and all(($R.tests[$p] // {}) | to_entries[] | select(.value == "fail"); $FL["\($p) \(.key)"] == true))
+                             and all(($R.tests[$p] // {}) | to_entries[] | select(.value == "fail"); $FL["\($p) \(.key)"] == true)
+                             and all(($R.tests[$p] // {}) | to_entries[] | select(.value == "fail") | .key | split("/")[0];
+                                     $OK.ptop["\($p) \(.)"] == true))
                             | not)
                         | "\($p) (package)"]),
         flaky: ($fl | map("\(.p) \(.n)" + $suf)) }' > "$TMP/$_iso_lab.iso.out"

@@ -476,8 +476,13 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
   { ev domain/thing TestA fail; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
   rerun_pass 1
   { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun2.json"
+  { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun3.json"
+  { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun4.json"
   gates . --only go-tests
   [ "$(reruns | wc -l)" = 4 ]
+  # Both tests are flaky, but the package never passed with TestRoot alone: it stays new.
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA,example.com/m/domain/thing TestRoot" ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing (package)" ]
 }
 
 @test "go-tests: a re-run whose package passes with a failing test in it is no evidence" {
