@@ -125,7 +125,9 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 
 ### 4.5 Default profiles
 
-- **A bundled list of default profiles**, each named by role (planner, doer, judge, toil, rescue) and carrying model family, backend, effort and context window, so a bundled workflow names roles, not one install's aliases.
+- **A bundled list of default profiles**, each named by role (planner, doer, judge, second-judge, rescue, interviewer, toil) and carrying model family, backend, effort and context window, so a bundled workflow names roles, not one install's aliases (decision 0068). The live `ARB-*` workflows keep today's aliases until the remote-runners epic is merged and promoted; until then the build maps each to its role through a checked-in table.
+- **Two families by default** (decision 0069): doers and toil on one family, judges on the other, so a judge is never the doer's family out of the box.
+- **Each default follows a provider tier** (decision 0070), with effort and context window set per role, so none goes stale between releases.
 - **At startup, every missing default is created by alias; existing profiles are never overwritten.** This matches how `_lib` is seeded, and it means a new release that adds a sample also adds its profiles on existing installs.
 - **Connections can't be defaulted**: they need credentials. A default profile whose connection doesn't exist yet is "defined, not runnable", and validation and the dashboard say exactly what's missing ("profile `doer` needs a connection named `…`"). The `adopt` skill walks through adding connections.
 - The config file stays an override layer: an alias defined in `config.yaml` wins over the bundled default.
@@ -144,7 +146,7 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 3. **Two front doors that drift.** `ideate` (skill, in the REPL) and the `ideate` sample workflow (unattended) must produce the same idea-doc format, or goals can't consume both. One template, used by both.
 4. **Generalising too early.** The `ARB-*` set is the second project-specific workflow set, and the first one isn't public. Shared `common-*` workflows wait until ARB has run its first epic and the differences are written down; the cheapest shared tier (`@lib` scripts) comes first, workflows last.
 5. **The CLI's auth across modes.** Local, multi-user and edge modes authenticate differently today. A device flow fits multi-user; local can use loopback; edge is unsolved.
-6. **Default profiles vs. the seed marker.** Today's seed runs once per database (`adapter/sqlite/profile_seed.go:16`). Per-alias create-if-absent defaults are a different mechanism; the two must not fight (a deleted default should stay deleted, which needs its own marker per alias).
+6. **Default profiles vs. the seed marker.** Today's seed runs once per database (`adapter/sqlite/profile_seed.go:16`). Per-alias create-if-absent defaults are a different mechanism; the two must not fight (a deleted default stays deleted, with its own marker per alias: decision 0071).
 7. **Harness lock-in.** The orchestrator is Claude Code (for `/goal`, skills and hooks); the workflows are not. The method docs should stay harness-neutral so the orchestrator can be repackaged later.
 
 ## 6. Decisions locked
@@ -175,7 +177,7 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 | Name of the CLI binary | Owner | `arb` |
 | CLI auth in edge mode | Design at build time | Device flow behind the edge's own login |
 | Should the CLI ship before the plugin, so skills use it from day one? | Owner | Settled in practice: the plugin shipped first, and its three shipped skills now use `arb` by default; the remaining §4.3 skills are still to build |
-| A deleted default profile: stays deleted, or comes back? | Owner | Stays deleted (per-alias marker) |
+| A deleted default profile: stays deleted, or comes back? | Owner | Decided: stays deleted, per-alias marker (decision 0071) |
 | Do bookkeeping PRs get squashed daily? | Owner | No, accepted for now |
 | Can `ideate`/`charter` later launch the orchestrator session themselves? | Owner, after a spike | No; print the goal |
 

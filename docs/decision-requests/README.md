@@ -1,7 +1,11 @@
 # Decision requests
 
 A decision request (DR) asks the owner a question the docs don't answer. Each
-is one self-contained HTML page here, `DR-NNN.html`. That file is the source:
+is one self-contained HTML page here, named
+`DR-<nnn>-<project>-<decision-name>.html`: the three-digit number, the
+project (`arbitron`), and a short kebab-case name for the decision, for
+example `DR-023-arbitron-default-profiles.html`. A bare number says nothing
+about the page, so every page carries its name. That file is the source:
 the private artifact used for answering is published from it, after the
 redaction check, and the page stays here, public, once merged.
 [`index.html`](index.html) lists them all.
@@ -37,7 +41,8 @@ Note 2: keep the old path for one release
 Note: ask again after Phase 4
 ```
 
-The first line is the contract (design §12): `Answers to DR-NNN:` then
+The first line is the contract (design §12): `Answers to DR-NNN:` (the number
+only, never the file name) then
 `<question><letter>` pairs, comma-separated, in question order. Note lines
 follow only when a note was typed.
 
