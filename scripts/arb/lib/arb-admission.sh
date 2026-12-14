@@ -76,8 +76,8 @@
 # {released, held: [{token, workflow, run, reason, age_s}], stale (held over
 # an hour), errors}.
 #
-# --restore (the orchestrator, under the admission lock, BEFORE it calls
-# instance_retry): verifies --run is that workflow's run carrying the token
+# --restore (the orchestrator, under the admission lock, BEFORE it retries
+# the run): verifies --run is that workflow's run carrying the token
 # and is failed NOW (an active run could still release its slot before the
 # retry lands), then marks the reservation retry_pending and bound to that
 # run, adding it if it is gone; with --with-review it also adds the review's
