@@ -85,7 +85,7 @@ func rhRunnerBinary(t *testing.T) string {
 			return
 		}
 		rhBin = filepath.Join(dir, "arbitron-runner")
-		if out, err := exec.Command("go", "build", "-ldflags", "-X main.version="+rrReleasedVersion, "-o", rhBin, "github.com/arbitron/arbitron/cmd/arbitron-runner").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/arbitron/arbitron/adapter/buildinfo.Version="+rrReleasedVersion, "-o", rhBin, "github.com/arbitron/arbitron/cmd/arbitron-runner").CombinedOutput(); err != nil {
 			rhBinErr = fmt.Errorf("%v: %s", err, out)
 		}
 	})

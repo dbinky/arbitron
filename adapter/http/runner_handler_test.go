@@ -223,6 +223,14 @@ func TestRunnerHandler_AdminWrites(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, doRunner(t, admin, http.MethodPost, "/api/v1/runners/builtin/cordon", "").Code)
 	require.Equal(t, http.StatusNoContent, doRunner(t, admin, http.MethodPost, "/api/v1/runners/builtin/uncordon", "").Code)
 	assert.Equal(t, []bool{true, false}, fake.cordons)
+	// The canonical JSON result (?result=json, the parity convention) matches
+	// MCP's runner_cordon/runner_uncordon output; the bare route stays 204.
+	w = doRunner(t, admin, http.MethodPost, "/api/v1/runners/builtin/cordon?result=json", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"id":"builtin","cordoned":true}`, w.Body.String())
+	w = doRunner(t, admin, http.MethodPost, "/api/v1/runners/builtin/uncordon?result=json", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"id":"builtin","cordoned":false}`, w.Body.String())
 
 	w = doRunner(t, admin, http.MethodPost, "/api/v1/runners/sources/builtin%2Fanthropic_subscription%2F-/probe", "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

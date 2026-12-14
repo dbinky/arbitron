@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration048_TransferSessionsAllowSessionDirection(t *testing.T) {
+func TestMigration050_TransferSessionsAllowSessionDirection(t *testing.T) {
 	db := setupTestDB(t)
 	ins := `INSERT INTO transfer_sessions(token_hash,job_id,generation,runner_id,run_id,direction,expires_at,parts,created_at,
 		resource_key,resource_owner,resource_generation,resource_token) VALUES(?,?,?,?,?,?,?,?,?,'run:run-1','mac-1',1,'7c9e6679-7425-40de-944b-e07fc1f90ae7')`
@@ -22,7 +22,7 @@ func TestMigration048_TransferSessionsAllowSessionDirection(t *testing.T) {
 	var cols int
 	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('transfer_sessions') WHERE name IN
 		('maintenance_operation_id','base_ref','bundle_hash','resource_key','resource_owner','resource_generation','resource_token')`).Scan(&cols))
-	assert.Equal(t, 7, cols, "the rebuild keeps every 044 column")
+	assert.Equal(t, 7, cols, "the rebuild keeps every 046 column")
 
 	var n int
 	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_transfer_sessions_expiry','idx_transfer_sessions_job')`).Scan(&n))

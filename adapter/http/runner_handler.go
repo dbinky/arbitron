@@ -110,6 +110,10 @@ func (h *RunnerHandler) Cordon(w http.ResponseWriter, r *http.Request)   { h.cor
 func (h *RunnerHandler) Uncordon(w http.ResponseWriter, r *http.Request) { h.cordon(w, r, false) }
 
 func (h *RunnerHandler) cordon(w http.ResponseWriter, r *http.Request, on bool) {
+	jsonResult, ok := canonicalResult(w, r)
+	if !ok {
+		return
+	}
 	id, ok := runnerParam(w, r, "id")
 	if !ok {
 		return
@@ -122,6 +126,11 @@ func (h *RunnerHandler) cordon(w http.ResponseWriter, r *http.Request, on bool) 
 	}
 	if err != nil {
 		writeRunnerError(w, err)
+		return
+	}
+	if jsonResult {
+		// The canonical result, as MCP's runner_cordon/runner_uncordon return it.
+		WriteJSON(w, http.StatusOK, map[string]any{"id": id, "cordoned": on})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

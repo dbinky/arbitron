@@ -125,7 +125,7 @@ func TestRows_CanonicalBindingsPairWithLegacyRoutes(t *testing.T) {
 	for key := range legacy {
 		assert.True(t, canonical[key], "legacy route %s has no canonical ?result=json binding", key)
 	}
-	assert.Len(t, canonical, 7)
+	assert.Len(t, canonical, 9)
 }
 
 func TestRESTOnlyRoutes_WellFormedAndUnique(t *testing.T) {

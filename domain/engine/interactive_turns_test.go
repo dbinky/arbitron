@@ -530,6 +530,8 @@ func TestAcceptMessage_StoreCreateFailureReleasesGuard(t *testing.T) {
 
 func TestAcceptMessage_ProviderFailureStoresCodedFailurePublishesErrorAndReleasesGuard(t *testing.T) {
 	f := newTurnFixture(t, true, true)
+	// Production holds a durable lease, so the turn has a full identity.
+	f.handler.(turnLeaseSetter).SetTurnLeases(engine.NewMemoryTurnLeaseStore(), time.Minute)
 	f.llm.streamCallFn = func(context.Context, engine.ChatRequest) (<-chan engine.ChatChunk, error) {
 		return nil, errors.New("upstream returned 500: secret-internal-detail")
 	}
@@ -545,7 +547,19 @@ func TestAcceptMessage_ProviderFailureStoresCodedFailurePublishesErrorAndRelease
 		return len(f.bus.eventsOfType(f.instanceID, engine.EventTypeInteractiveError)) == 1
 	}, 5*time.Second, 10*time.Millisecond)
 	ev := f.bus.eventsOfType(f.instanceID, engine.EventTypeInteractiveError)[0]
-	assert.Equal(t, map[string]any{"message": defaultClientMessage, "code": "UPSTREAM_ERROR", "turnId": turn.ID.String()}, ev.Data)
+	data, ok := ev.Data.(map[string]any)
+	require.True(t, ok, "event data is a map, got %T", ev.Data)
+	assert.Equal(t, defaultClientMessage, data["message"])
+	assert.Equal(t, "UPSTREAM_ERROR", data["code"])
+	assert.Equal(t, turn.ID.String(), data["turnId"])
+	// The detached failure carries the accepted turn identity, as the
+	// synchronous stream's error frame does (InteractiveTurnError).
+	assert.Equal(t, f.instanceID.String(), data["instanceId"])
+	assert.Equal(t, "interact", data["nodeId"])
+	for _, key := range []string{"invocationId", "requestId", "turnIndex", "generation"} {
+		assert.Contains(t, data, key)
+	}
+	assert.NotContains(t, fmt.Sprint(data), "secret-internal-detail")
 	assert.Equal(t, []instance.TurnStatus{instance.TurnFailed}, f.bus.statusesAt("error"),
 		"the failure is stored before interactive.error is published")
 

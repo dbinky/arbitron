@@ -40,5 +40,7 @@ var restOnlyTable = []RESTOnly{
 	{Method: "DELETE", Path: "/workflows/{name}/files/*", Reason: "legacy-no-content: 204 file delete; workflow_delete_file binds ?result=json"},
 	{Method: "DELETE", Path: "/workflows/{name}", Reason: "legacy-no-content: 204 workflow delete; workflow_delete binds ?result=json"},
 	{Method: "DELETE", Path: "/schedules/{id}", Reason: "legacy-no-content: 204 schedule delete; schedule_delete binds ?result=json"},
+	{Method: "POST", Path: "/runners/{id}/cordon", Reason: "legacy-no-content: 204 cordon; runner_cordon binds ?result=json"},
+	{Method: "POST", Path: "/runners/{id}/uncordon", Reason: "legacy-no-content: 204 uncordon; runner_uncordon binds ?result=json"},
 	{Method: "DELETE", Path: "/tokens/{id}", Reason: "legacy-no-content: 204 token revoke; token_revoke binds ?result=json"},
 }

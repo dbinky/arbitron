@@ -1,67 +1,45 @@
 package sqlite
 
 import (
+	"os"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func tableColumns(t *testing.T, db testDB, table string) map[string]bool {
-	t.Helper()
-	rows, err := db.DB.Query("SELECT name FROM pragma_table_info(?)", table)
+func TestMigration045_RemoteInboxRejectsConflictingReplay(t *testing.T) {
+	db := setupTestDB(t).DB
+	insert := `INSERT INTO runner_inbox(job_id,generation,runner_id,seq,kind,payload,payload_hash,received_at) VALUES ('j',1,'r',1,'output',?,?,'now')`
+	_, err := db.Exec(insert, "hello", "hash-a")
 	require.NoError(t, err)
-	defer rows.Close()
-	cols := map[string]bool{}
-	for rows.Next() {
-		var name string
-		require.NoError(t, rows.Scan(&name))
-		cols[name] = true
-	}
-	require.NoError(t, rows.Err())
-	return cols
+	_, err = db.Exec(insert, "hello", "hash-a")
+	require.NoError(t, err)
+	_, err = db.Exec(insert, "different", "hash-b")
+	require.Error(t, err)
+	var n int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM runner_inbox`).Scan(&n))
+	require.Equal(t, 1, n)
+	_, err = db.Exec(`INSERT INTO runner_inbox(job_id,generation,runner_id,seq,kind,payload,payload_hash,received_at) VALUES ('j',1,'r',0,'output','x','h','now')`)
+	require.Error(t, err)
+	_, err = db.Exec(`INSERT INTO runner_inbox(job_id,generation,runner_id,seq,kind,payload,payload_hash,received_at) VALUES ('j',1,'r',0,'result','x','h','now')`)
+	require.NoError(t, err)
 }
 
-func TestMigration045_CreatesSessionTablesAndColumns(t *testing.T) {
-	db := setupTestDB(t)
-
-	leases := tableColumns(t, db, "turn_leases")
-	for _, c := range []string{"key", "token", "generation", "expires_at", "holder", "boot_id"} {
-		assert.True(t, leases[c], "turn_leases.%s", c)
+func TestMigration045_RoundTrip(t *testing.T) {
+	db := setupTestDB(t).DB
+	_, err := db.Exec(`INSERT INTO runner_inbox_cursors(job_id,generation,runner_id,last_output_seq,result_received) VALUES ('j',1,'r',2,1)`)
+	require.NoError(t, err)
+	down, err := os.ReadFile("migrations/045_runner_keys.down.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(down))
+	require.NoError(t, err)
+	for _, table := range []string{"runner_keys", "runner_inbox", "runner_inbox_cursors"} {
+		var n int
+		require.NoError(t, db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n))
+		require.Zero(t, n)
 	}
-	intents := tableColumns(t, db, "turn_intents")
-	for _, c := range []string{"id", "lease_key", "run_id", "invocation_id", "node_id", "turn_index", "kind", "prompt",
-		"system_prompt", "nonce", "message", "model", "tools", "prior_checkpoint_ref", "session_generation",
-		"operation_id", "request_id", "accepted_binding", "created_at", "completed_at"} {
-		assert.True(t, intents[c], "turn_intents.%s", c)
-	}
-	moves := tableColumns(t, db, "session_moves")
-	for _, c := range []string{"id", "run_id", "invocation_id", "node_id", "from_runner", "to_runner", "reason",
-		"lossy", "notice", "generation", "at"} {
-		assert.True(t, moves[c], "session_moves.%s", c)
-	}
-	execs := tableColumns(t, db, "node_executions")
-	for _, c := range []string{"session_invocation_id", "session_checkpoint_ref", "session_pin_runner", "session_generation"} {
-		assert.True(t, execs[c], "node_executions.%s", c)
-	}
-
-	res := tableColumns(t, db, "resolution_resources")
-	for _, c := range []string{"id", "group_run_id", "merge_index", "attempt", "task_key", "source_dir", "work_dir",
-		"state", "materialized_ref", "created_at", "updated_at"} {
-		assert.True(t, res[c], "resolution_resources.%s", c)
-	}
-
-	var version int
-	require.NoError(t, db.DB.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	assert.GreaterOrEqual(t, version, 47)
-}
-
-func TestMigration045_RejectsUnknownMoveReasonAndIntentKind(t *testing.T) {
-	db := setupTestDB(t)
-	_, err := db.DB.Exec(`INSERT INTO session_moves (id, run_id, invocation_id, node_id, from_runner, to_runner, reason, lossy, notice, generation, at)
-VALUES ('m1','r','i','n','a','b','load',0,'',2,0)`)
-	assert.Error(t, err, "moves for load are never allowed")
-	_, err = db.DB.Exec(`INSERT INTO turn_intents (id, lease_key, run_id, invocation_id, node_id, turn_index, kind, created_at)
-VALUES ('t1','run:x','r','i','n',1,'bogus',0)`)
-	assert.Error(t, err)
+	up, err := os.ReadFile("migrations/045_runner_keys.up.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(up))
+	require.NoError(t, err)
 }

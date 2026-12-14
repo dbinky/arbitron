@@ -185,6 +185,18 @@ func (h *conversationHandler) requireWaitCompleter() (instance.InteractiveWaitCo
 	return h.waitCompleter, nil
 }
 
+// requireOrdinaryCompleter refuses an ordinary (non-group) session operation
+// up front when no wait completer is installed. That is a wiring fault, and the
+// operation must fail before it records an intent, dispatches or commits, not
+// after. A group resolution session writes through its own guarded store.
+func (h *conversationHandler) requireOrdinaryCompleter(group *groupSessionTarget) error {
+	if group != nil {
+		return nil
+	}
+	_, err := h.requireWaitCompleter()
+	return err
+}
+
 // SetWaitCompleter installs the guarded, atomic turn write, so a late turn
 // cannot revive a run cancelled or paused while it streamed, nor leave its
 // output or history behind in the session record.
@@ -254,6 +266,7 @@ func (h *conversationHandler) endTurn(instanceID uuid.UUID) {
 	delete(h.turnInProgress, instanceID)
 	h.turnMu.Unlock()
 	if slot != nil {
+		slot.runCleanups()
 		slot.releaseLease()
 	}
 }
@@ -508,6 +521,9 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 	if err != nil {
 		return ctx, turnTarget{}, err
 	}
+	if err := h.requireOrdinaryCompleter(group); err != nil {
+		return ctx, turnTarget{}, err
+	}
 	ctx = ContextWithInstanceID(ctx, instanceID)
 	// Read the maintenance hold and register the turn in one critical section
 	// (beginTurn), so the hold report's turn sample stays honest. Every caller
@@ -528,8 +544,20 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 		return ctx, turnTarget{}, fmt.Errorf("conversation: instance %s: turn guard released during claim: %w", instanceID, instance.ErrInteractiveTurnInProgress)
 	}
 	slot.setLease(hold)
+	// runCtx keeps the lease context's values (the held lease) and is
+	// cancelled by a lost lease, by the caller, or at the caller's deadline,
+	// which it carries so a provider can bound itself by it. endTurn
+	// unregisters the caller bridge, so a long-lived caller context does not
+	// keep it.
 	runCtx, cancel := context.WithCancelCause(leaseCtx)
-	context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	release := func() { cancel(context.Canceled) }
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancelDeadline context.CancelFunc
+		runCtx, cancelDeadline = context.WithDeadlineCause(runCtx, deadline, context.DeadlineExceeded)
+		release = func() { cancelDeadline(); cancel(context.Canceled) }
+	}
+	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	slot.addCleanup(func() { stop(); release() })
 	// The preliminary read can become stale before the guard is acquired (for
 	// example, EndSession may have completed). Reload authorization, state and
 	// node config under the guard before any event, resolution or session write.
@@ -756,9 +784,20 @@ func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID,
 		ctx = withTurnCheckpointPlan(ctx, h.turnPlan(binding, intent, hold, workDir, group, intent.Kind))
 	}
 	if completed {
-		return turnLeaseErr(ctx, h.handleSessionCompletion(ctx, instanceID, nodeID, nodeExec, messages, persistSessionID, sentinelOutput, group, beforePublish))
+		return committedTurnErr(ctx, h.handleSessionCompletion(ctx, instanceID, nodeID, nodeExec, messages, persistSessionID, sentinelOutput, group, beforePublish))
 	}
-	return turnLeaseErr(ctx, h.handleNormalResponse(ctx, instanceID, nodeExec, messages, persistSessionID, fullResponse, group, beforePublish))
+	return committedTurnErr(ctx, h.handleNormalResponse(ctx, instanceID, nodeExec, messages, persistSessionID, fullResponse, group, beforePublish))
+}
+
+// committedTurnErr labels a failed write as lease loss when the lease went,
+// but leaves a successful write alone: once the guarded write committed the
+// turn, a lease lost afterwards cannot undo it, and reporting it as a failure
+// would make the caller retry or fail a turn whose history is already stored.
+func committedTurnErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	return turnLeaseErr(ctx, err)
 }
 
 // EndSession handles user-initiated session termination. It captures existing
@@ -774,6 +813,9 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	// 1. Load and validate instance state (auth/state gate first).
 	inst, nodeID, _, group, err := h.loadAndValidate(ctx, instanceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.requireOrdinaryCompleter(group); err != nil {
 		return nil, err
 	}
 

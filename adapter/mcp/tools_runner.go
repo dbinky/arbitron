@@ -79,7 +79,8 @@ func runnerErrorResult(err error) *gomcp.CallToolResult {
 	case errors.Is(err, runner.ErrInvalidStepLimit):
 		return ToolErrorCode("INVALID_STEP_LIMIT", "stepLimit must be between 1 and 256")
 	default:
-		return ToolError(err)
+		// REST's code (writeRunnerError), without the server-side text.
+		return ToolErrorCode("INTERNAL", "runner operation failed")
 	}
 }
 

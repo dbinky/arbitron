@@ -324,6 +324,24 @@ type turnSlot struct {
 	// lease is the durable turn lease claimTurn took for this operation; the
 	// slot owns it, so every endTurn releases it exactly once.
 	lease *turnLeaseHold
+	// cleanups release what claimTurn tied to the caller (its context bridge).
+	cleanups []func()
+}
+
+func (s *turnSlot) addCleanup(f func()) {
+	s.mu.Lock()
+	s.cleanups = append(s.cleanups, f)
+	s.mu.Unlock()
+}
+
+func (s *turnSlot) runCleanups() {
+	s.mu.Lock()
+	fs := s.cleanups
+	s.cleanups = nil
+	s.mu.Unlock()
+	for _, f := range fs {
+		f()
+	}
 }
 
 func (s *turnSlot) setLease(l *turnLeaseHold) {
@@ -452,10 +470,20 @@ func (h *conversationHandler) failTurn(ctx context.Context, store instance.Inter
 		return instance.InteractiveTurn{}, fmt.Errorf("conversation: record failed turn: %w", err)
 	}
 	if publish {
+		data := map[string]any{"message": message, "code": code, "turnId": turn.ID.String()}
+		// Carry the accepted turn identity, as the synchronous stream's error
+		// frame does, so a client can match the failure to its turn.
+		var turnErr *InteractiveTurnError
+		if errors.As(cause, &turnErr) {
+			id := turnErr.TurnIdentity()
+			data["instanceId"], data["nodeId"] = id.RunID.String(), id.NodeID
+			data["invocationId"], data["requestId"] = id.InvocationID.String(), id.RequestID.String()
+			data["turnIndex"], data["generation"] = id.TurnIndex, id.Generation
+		}
 		conversationEvents(h.eventBus, target.nodeExec.LLMConversation, target.nodeID).Publish(turn.InstanceID, Event{
 			Type:      EventTypeInteractiveError,
 			Timestamp: time.Now(),
-			Data:      map[string]any{"message": message, "code": code, "turnId": turn.ID.String()},
+			Data:      data,
 		})
 	}
 	return turn, nil

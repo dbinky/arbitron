@@ -236,3 +236,16 @@ teardown() {
   done
   rm -rf "$tmpdir"
 }
+
+# Not darwin-only: the runner reads the same build-info package the server
+# stamps, so the Makefile's own ldflags must reach it on any host. A runner
+# left on "dev" is refused by its server's version range.
+@test "the runner reads the version the Makefile's dist ldflags stamp" {
+  flags="$(make -s -C "$REPO_ROOT" --eval 'print-dist-ldflags: ; @echo $(DIST_LDFLAGS)' print-dist-ldflags VERSION=9.8.7 COMMIT=abc1234 DATE=2026-01-02)"
+  [ -n "$flags" ]
+  out="$BATS_TEST_TMPDIR/arbitron-runner"
+  ( cd "$REPO_ROOT" && go build -trimpath -ldflags "$flags" -o "$out" ./cmd/arbitron-runner )
+  run "$out" version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "arbitron-runner 9.8.7 (commit abc1234, built 2026-01-02)" ]] || { echo "$output"; return 1; }
+}

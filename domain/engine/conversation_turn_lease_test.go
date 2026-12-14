@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -155,4 +156,70 @@ func TestConversationHandler_SetTurnLeasesRejectsNil(t *testing.T) {
 	h := buildConversationHandler(instRepo, nodeExecRepo, llm, bus, queue)
 	assert.Panics(t, func() { h.(turnLeaseSetter).SetTurnLeases(nil, time.Minute) })
 	assert.Panics(t, func() { h.(turnLeaseSetter).SetTurnLeases(engine.NewMemoryTurnLeaseStore(), 0) })
+}
+
+// laterLosingStore loses the lease on the first renewal after lose is set.
+type laterLosingStore struct {
+	engine.TurnLeaseStore
+	lose *atomic.Bool
+}
+
+func (s laterLosingStore) Renew(ctx context.Context, l engine.TurnLease, ttl time.Duration) (engine.TurnLease, error) {
+	if s.lose.Load() {
+		return engine.TurnLease{}, engine.ErrTurnLeaseLost
+	}
+	return s.TurnLeaseStore.Renew(ctx, l, ttl)
+}
+
+// commitThenLose commits the turn, then loses the lease before returning.
+type commitThenLose struct {
+	instance.InteractiveWaitCompleter
+	lose *atomic.Bool
+}
+
+func (c commitThenLose) PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UUID, nodeID string, exec *instance.NodeExecution) (bool, error) {
+	ok, err := c.InteractiveWaitCompleter.PersistInteractiveTurnAtNode(ctx, id, nodeID, exec)
+	c.lose.Store(true)
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+	}
+	return ok, err
+}
+
+// A lease lost after the turn committed does not make the committed turn a
+// failure: the history is written, so the caller hears success.
+func TestConversationHandler_TurnLease_LostAfterCommitKeepsTheCommittedTurn(t *testing.T) {
+	instRepo, nodeExecRepo, llm, bus, queue, instanceID := conversationTestSetup(t)
+	h, completer := newGuardedConversationHandlerWith(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+	lose := &atomic.Bool{}
+	h.(turnLeaseSetter).SetTurnLeases(laterLosingStore{engine.NewMemoryTurnLeaseStore(), lose}, 30*time.Millisecond)
+	h.(interface {
+		SetWaitCompleter(instance.InteractiveWaitCompleter)
+	}).SetWaitCompleter(commitThenLose{completer, lose})
+	llm.streamCallFn = cannedStream([]string{"done"}, 1, 1)
+	require.NoError(t, h.HandleMessage(convoCtx(), instanceID, "commit me"))
+	exec, err := nodeExecRepo.GetByInstanceAndNode(context.Background(), instanceID, "interact")
+	require.NoError(t, err)
+	assert.Len(t, extractMessages(t, exec.LLMConversation), 4, "the committed turn's history stands")
+}
+
+// A synchronous turn runs under its caller's deadline: the provider sees it,
+// so a subprocess or HTTP call can bound itself by the request's budget.
+func TestConversationHandler_TurnLease_SyncTurnKeepsTheCallerDeadline(t *testing.T) {
+	instRepo, nodeExecRepo, llm, bus, queue, instanceID := conversationTestSetup(t)
+	h := buildConversationHandler(instRepo, nodeExecRepo, llm, bus, queue)
+	h.(turnLeaseSetter).SetTurnLeases(engine.NewMemoryTurnLeaseStore(), time.Minute)
+	want := time.Now().Add(time.Hour)
+	var got time.Time
+	var ok bool
+	llm.streamCallFn = func(ctx context.Context, req engine.ChatRequest) (<-chan engine.ChatChunk, error) {
+		got, ok = ctx.Deadline()
+		return cannedStream([]string{"done"}, 1, 1)(ctx, req)
+	}
+	ctx, cancel := context.WithDeadline(convoCtx(), want)
+	defer cancel()
+	require.NoError(t, h.HandleMessage(ctx, instanceID, "bounded"))
+	require.True(t, ok, "the provider sees a deadline")
+	assert.True(t, got.Equal(want), "got %v, want %v", got, want)
 }

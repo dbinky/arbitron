@@ -95,6 +95,14 @@ func (h *conversationHandler) RecoverSession(ctx context.Context, runID uuid.UUI
 	if err != nil {
 		return err
 	}
+	// The in-process guard first, as every interactive operation takes it: with
+	// no durable lease store it is the only thing keeping a move off a session
+	// whose turn is streaming. Recovery is an operator path, so the maintenance
+	// hold does not refuse it.
+	if err := h.beginTurn(ctx, runID, false); err != nil {
+		return err
+	}
+	defer h.endTurn(runID)
 	ctx, hold, err := h.acquireTurn(ctx, runID, group)
 	if err != nil {
 		return err

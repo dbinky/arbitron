@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -31,9 +32,9 @@ import (
 const testRunnerKey = "ark_Y29tcG9zaXRpb24tcm9vdC10ZXN0"
 
 func TestVersionCommandPrintsStampedVersion(t *testing.T) {
-	oldV, oldC, oldD := version, commit, date
-	t.Cleanup(func() { version, commit, date = oldV, oldC, oldD })
-	version, commit, date = "1.2.3", "abc1234", "2026-11-20T00:00:00Z"
+	oldV, oldC, oldD := buildinfo.Version, buildinfo.Commit, buildinfo.Date
+	t.Cleanup(func() { buildinfo.Version, buildinfo.Commit, buildinfo.Date = oldV, oldC, oldD })
+	buildinfo.Version, buildinfo.Commit, buildinfo.Date = "1.2.3", "abc1234", "2026-11-20T00:00:00Z"
 	var out bytes.Buffer
 	root := newRootCmd()
 	root.SetOut(&out)
