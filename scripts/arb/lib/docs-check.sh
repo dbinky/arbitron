@@ -77,6 +77,7 @@ arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 arb_sync || refuse "$ARB_ERR"
 # The run's evidence lock, from here to exit: finalize-pr.sh --docs never
 # reads a record while this head is being rechecked, and an earlier record

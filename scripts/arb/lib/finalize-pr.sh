@@ -119,7 +119,8 @@ case "$BRANCH" in arb/?*) ;; *) die "branch must be arb/<slug>: $BRANCH" ;; esac
 command -v gh >/dev/null 2>&1 || fail "gh not found"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"

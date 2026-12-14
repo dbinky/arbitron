@@ -153,6 +153,7 @@ case "$INIT_TARGET" in main|"$FINAL") die "the epic branch may not be main or th
 INIT_JSON="$(arb_getpath "$IN" "$INIT_KEY")" || fail "cannot read the init output"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 arb_sync || fail "$ARB_ERR"
 DIR="docs/slices/$EPIC"
 

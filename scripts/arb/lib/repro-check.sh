@@ -83,6 +83,7 @@ arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 arb_load_plan "$(arb_getpath "$IN" "$SLICE_KEY")" "$TMP" || refuse "$ARB_ERR"
 arb_sync || refuse "$ARB_ERR"
 arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"

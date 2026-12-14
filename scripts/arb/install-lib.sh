@@ -72,7 +72,8 @@ FILES_URL="$BASE_URL/api/v1/workflows/@lib/files"
 
 [ -d "$LIB_DIR" ] || die "lib dir not found: $LIB_DIR"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 : > "$TMP/files"
 for f in "$LIB_DIR"/* "$LIB_DIR"/.[!.]*; do

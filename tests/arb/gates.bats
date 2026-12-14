@@ -1919,3 +1919,23 @@ esac'
   [ "$status" -ne 0 ]
   [[ "$stderr" == *"evidence"*"lock"* ]]
 }
+
+@test "signals: a gate signalled during a check stops there, cleanly, with no verdict" {
+  touch_go
+  GO_BUILD_HOOK=': > "'"$T"'/started"; /bin/sleep 2' \
+    sh -c 'printf "%s" "$1" | sh "$2" --init-key init --slice-key slice --shared-gate "$3" > "$4/out" 2> "$4/err"' \
+    _ "$(snap)" "$LIB/gates.sh" "$SHARED" "$T" 3>&- &
+  local n=0
+  until [ -e "$T/started" ]; do n=$((n + 1)); [ "$n" -lt 300 ]; /bin/sleep 0.1; done
+  local pid
+  pid="$(ps -eo pid=,args= | awk -v l="$LIB/gates.sh" 'index($0, "sh " l) { print $1 }' | head -n 1)"
+  [ -n "$pid" ]
+  : > "$T/stub.log"
+  kill -TERM "$pid"
+  wait
+  [ ! -s "$T/out" ]
+  [ ! -e "$(evidence)/summary.json" ]
+  ! grep -q '^go test' "$T/stub.log"
+  # It exits at the signal; it does not run on into its removed working files.
+  [ ! -s "$T/err" ]
+}
