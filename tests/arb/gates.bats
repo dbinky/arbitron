@@ -273,6 +273,8 @@ nflaky() { j '.flaky | length'; }
 head_fail() { { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$1"; }
 # stub_rerun_pass_any: every re-run passes TestA in the package it names.
 stub_rerun_pass_any() { GO_RERUN_PASS_ANY=1; export GO_RERUN_PASS_ANY; }
+# rerun_fail <n>: a valid re-run of TestA alone that fails.
+rerun_fail() { { ev domain/thing TestA run; ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/rerun$1.json"; }
 rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$1.json"; }
 
 @test "go-tests: a new failure that passes when re-run alone is flaky, not new (0063)" {
@@ -327,6 +329,7 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
 @test "go-tests: a new failure is re-run three times alone, and counts only if it fails every time" {
   touch_go
   head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
   gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
   [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestA,example.com/m/domain/thing (package)" ]
@@ -343,7 +346,7 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
 @test "go-tests: a pass on the third re-run is enough to be flaky" {
   touch_go
   head_fail "$T/head.json"
-  head_fail "$T/rerun1.json"; head_fail "$T/rerun2.json"; rerun_pass 3
+  rerun_fail 1; rerun_fail 2; rerun_pass 3
   gates . --only go-tests
   [ "$(gs go-tests)" = pass ]
   [ "$(nflaky)" = 1 ]
@@ -882,6 +885,7 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
 @test "race: a race failure that fails every re-run is new" {
   touch_go
   head_fail "$T/race.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
   gates . --only race
   [ "$(gs race)" = fail ]
   [ "$(reruns | wc -l)" = 3 ]
