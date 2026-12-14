@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.waiting}/interactive/abandon"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "abandon is only available for gather conflict-resolution sessions; end an interactive session instead"
+  }
+}

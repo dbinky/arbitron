@@ -42,10 +42,16 @@ func TestModelSettingsMCP(t *testing.T) {
 	initial, err := svc.ReadInternal(admin)
 	require.NoError(t, err)
 	store.calls = 0
-	for _, ctx := range []context.Context{context.Background(), nonAdminIdentityCtx(uuid.New())} {
+
+	// Unauthorized callers get REST's codes and never reach the store, whatever
+	// the arguments (including the retired snake_case names).
+	for _, caller := range []struct {
+		ctx  context.Context
+		code string
+	}{{context.Background(), "UNAUTHENTICATED"}, {nonAdminIdentityCtx(uuid.New()), "FORBIDDEN"}} {
 		for _, tool := range []string{"system_settings_get", "system_settings_update"} {
-			for _, args := range []map[string]any{{}, {"catalog_url": "https://unauthorized.test"}, {"teams_webhook_url": nil}, {"unknown": 42}} {
-				assert.True(t, callToolCtx(t, srv, ctx, tool, args).IsError)
+			for _, args := range []map[string]any{{}, {"catalogUrl": "https://unauthorized.example.invalid/x.json"}, {"teamsWebhookUrl": nil}, {"catalog_url": "x"}, {"unknown": 42}} {
+				requireToolErrorCode(t, callToolCtx(t, srv, caller.ctx, tool, args), caller.code)
 				assert.Zero(t, store.calls, "unauthorized tool call must not read or write settings")
 			}
 		}
@@ -53,15 +59,30 @@ func TestModelSettingsMCP(t *testing.T) {
 	unchanged, err := svc.ReadInternal(admin)
 	require.NoError(t, err)
 	assert.Equal(t, initial, unchanged, "unauthorized updates must not persist")
-	const secret = "https://teams.example.test/hooks/mcp-secret"
-	result := callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalog_url": "https://catalog.test/mcp.json", "teams_webhook_url": secret})
-	require.False(t, result.IsError)
+
+	const secret = "https://teams.example.invalid/hooks/SYNTHETIC-PW"
+	result := callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalogUrl": "https://catalog.example.invalid/mcp.json", "teamsWebhookUrl": secret})
+	require.False(t, result.IsError, extractText(t, result))
+	assert.JSONEq(t, `{"catalogUrl":"https://catalog.example.invalid/mcp.json","teamsWebhookUrl":"**REDACTED**","teamsConfigured":true}`, extractText(t, result))
 	stored, err := svc.ReadInternal(admin)
 	require.NoError(t, err)
 	assert.Equal(t, secret, stored.TeamsWebhookURL)
-	for _, args := range []map[string]any{{"unknown": secret}, {"teams_webhook_url": "**REDACTED**"}, {"teams_webhook_url": nil}, {"catalog_url": 42}} {
-		result = callToolCtx(t, srv, admin, "system_settings_update", args)
-		assert.True(t, result.IsError)
+
+	for _, tc := range []struct {
+		args     map[string]any
+		code     string
+		contains string
+	}{
+		{map[string]any{"unknown": secret}, "BAD_REQUEST", "unknown settings field"},
+		{map[string]any{"teams_webhook_url": secret}, "BAD_REQUEST", `use "teamsWebhookUrl"`},
+		{map[string]any{"catalog_url": "https://catalog.example.invalid/x.json"}, "BAD_REQUEST", `use "catalogUrl"`},
+		{map[string]any{"teamsWebhookUrl": "**REDACTED**"}, "INVALID_SETTINGS", "redacted placeholder"},
+		{map[string]any{"teamsWebhookUrl": nil}, "BAD_REQUEST", "settings fields must be strings"},
+		{map[string]any{"catalogUrl": 42}, "BAD_REQUEST", "settings fields must be strings"},
+		{map[string]any{"catalogUrl": "http://catalog.example.invalid/x.json"}, "INVALID_SETTINGS", "absolute HTTPS URL"},
+	} {
+		result = callToolCtx(t, srv, admin, "system_settings_update", tc.args)
+		assert.Contains(t, requireToolErrorCode(t, result, tc.code), tc.contains, "%v", tc.args)
 		data, err := json.Marshal(result)
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), secret)
@@ -69,19 +90,20 @@ func TestModelSettingsMCP(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, stored, after)
 	}
-	require.False(t, callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalog_url": "https://catalog.test/only.json"}).IsError)
+
+	require.False(t, callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalogUrl": "https://catalog.example.invalid/only.json"}).IsError)
 	after, err := svc.ReadInternal(admin)
 	require.NoError(t, err)
-	assert.Equal(t, secret, after.TeamsWebhookURL)
-	data, err := json.Marshal(callToolCtx(t, srv, admin, "system_settings_get", nil))
+	assert.Equal(t, secret, after.TeamsWebhookURL, "an omitted argument retains the stored value")
+	got := callToolCtx(t, srv, admin, "system_settings_get", nil)
+	require.False(t, got.IsError, extractText(t, got))
+	assert.JSONEq(t, `{"catalogUrl":"https://catalog.example.invalid/only.json","teamsWebhookUrl":"**REDACTED**","teamsConfigured":true}`, extractText(t, got))
+
+	_, err = db.Exec(`CREATE TRIGGER fail_settings BEFORE UPDATE ON system_settings BEGIN SELECT RAISE(ABORT, 'https://teams.example.invalid/hooks/SYNTHETIC-PW'); END;`)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `teamsConfigured`)
-	assert.NotContains(t, string(data), secret)
-	_, err = db.Exec(`CREATE TRIGGER fail_settings BEFORE UPDATE ON system_settings BEGIN SELECT RAISE(ABORT, 'https://teams.example.test/hooks/mcp-secret'); END;`)
-	require.NoError(t, err)
-	result = callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalog_url": "https://catalog.test/fault.json"})
-	require.True(t, result.IsError)
-	data, err = json.Marshal(result)
+	result = callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"catalogUrl": "https://catalog.example.invalid/fault.json"})
+	assert.Equal(t, "internal server error", requireToolErrorCode(t, result, "INTERNAL"))
+	data, err := json.Marshal(result)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), secret)
 	unchanged, err = svc.ReadInternal(admin)
@@ -89,17 +111,19 @@ func TestModelSettingsMCP(t *testing.T) {
 	assert.Equal(t, after, unchanged)
 	_, err = db.Exec(`DROP TRIGGER fail_settings`)
 	require.NoError(t, err)
-	require.False(t, callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"teams_webhook_url": ""}).IsError)
+
+	require.False(t, callToolCtx(t, srv, admin, "system_settings_update", map[string]any{"teamsWebhookUrl": ""}).IsError)
 	after, err = svc.ReadInternal(admin)
 	require.NoError(t, err)
 	assert.Empty(t, after.TeamsWebhookURL)
+
 	require.NoError(t, db.Close())
 	for _, tool := range []string{"system_settings_get", "system_settings_update"} {
-		assert.True(t, callToolCtx(t, srv, admin, tool, map[string]any{}).IsError)
+		assert.Equal(t, "internal server error", requireToolErrorCode(t, callToolCtx(t, srv, admin, tool, map[string]any{}), "INTERNAL"))
 	}
 	srv = adaptmcp.NewServerWithDeps("missing", "test", &adaptmcp.Deps{})
 	adaptmcp.RegisterSystemTools(srv)
 	for _, tool := range []string{"system_settings_get", "system_settings_update"} {
-		assert.True(t, callToolCtx(t, srv, admin, tool, map[string]any{}).IsError)
+		assert.Equal(t, "system settings not available", requireToolErrorCode(t, callToolCtx(t, srv, admin, tool, map[string]any{}), "UNAVAILABLE"))
 	}
 }

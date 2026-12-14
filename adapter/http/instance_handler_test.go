@@ -2440,3 +2440,20 @@ func TestInstanceHandler_List_EnrichedProvenanceProbe(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Empty(t, resp)
 }
+
+func (r *errInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return r.err
+}
+
+// RestorePaused mirrors the real conditional write: only a paused run moves.
+func (r *mockInstanceRepo) RestorePaused(_ context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	inst, ok := r.instances[id]
+	if !ok {
+		return fmt.Errorf("instance not found: %s", id)
+	}
+	if inst.State != instance.StatePaused {
+		return fmt.Errorf("restoring %s: %w", id, instance.ErrNotPaused)
+	}
+	inst.State = restore.State
+	return nil
+}

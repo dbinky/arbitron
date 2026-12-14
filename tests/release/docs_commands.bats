@@ -13,6 +13,11 @@ DOCS="${REPO_ROOT}/docs/install"
 
 SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
 
+# Docs that describe arb (phase 4 task 9). The method idea doc is checked only
+# for its pointer to the arb guide: its historical text names `arb login`.
+ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running.md" "${DOCS}"/*.md)
+METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
+
 @test "docs/install exists with the four expected files" {
   for f in README.md upgrading.md security.md tunnels-and-tls.md; do
     [ -f "${DOCS}/${f}" ] || { echo "missing ${DOCS}/${f}"; return 1; }
@@ -40,8 +45,34 @@ SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
   grep -qF "$SH_URL" "${REPO_ROOT}/install.sh"
 }
 
-@test "the ARBITRON_VERSION pin example uses the documented form" {
-  grep -qE "ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+ curl -fsSL ${SH_URL} \| bash" "${DOCS}/README.md"
+@test "every documented ARBITRON_VERSION pin reaches the installer process" {
+  # G-36: a string check cannot tell `ARBITRON_VERSION=x curl ... | bash` (the
+  # pin is set on curl only, so install.sh never sees it) from the working
+  # form. Run each documented pin line with curl stubbed to emit a script that
+  # reports the pin it receives, then require the right-hand bash to see it.
+  local stub="${BATS_TEST_TMPDIR}/stub"
+  mkdir -p "$stub"
+  cat > "${stub}/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' 'echo "pin=${ARBITRON_VERSION:-unset}"'
+STUB
+  chmod +x "${stub}/curl"
+
+  local found=0 f line want got
+  for f in "${DOCS}/README.md" "${DOCS}/upgrading.md"; do
+    local in_file=0
+    while IFS= read -r line; do
+      want="$(sed -nE 's/.*ARBITRON_VERSION=([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"$line")"
+      [ -n "$want" ] || { echo "no version in pin line: $line"; return 1; }
+      got="$(env -u ARBITRON_VERSION PATH="${stub}:${PATH}" bash -c "$line")"
+      [ "$got" = "pin=${want}" ] || {
+        echo "${f#"$REPO_ROOT"/}: '$line' gave '$got', want 'pin=${want}'"; return 1
+      }
+      found=$((found + 1)); in_file=1
+    done < <(grep -F "curl -fsSL ${SH_URL} |" "$f" | grep -E 'ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+')
+    [ "$in_file" -eq 1 ] || { echo "no pin example in ${f#"$REPO_ROOT"/}"; return 1; }
+  done
+  [ "$found" -ge 2 ]
 }
 
 @test "the cosign verify command documents the dbinky/arbitron trust root" {
@@ -68,9 +99,96 @@ SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
   tmp="$(mktemp)"
   {
     printf '#!/usr/bin/env bash\n'
-    grep -rhE '^(ARBITRON_VERSION=[^ ]+ )?curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| bash$' "${DOCS}"
+    grep -rhE '^curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| (ARBITRON_VERSION=[^ ]+ )?bash$' "${DOCS}"
   } > "$tmp"
   run shellcheck -S warning "$tmp"
   rm -f "$tmp"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "arb docs keep MCP documented as supported" {
+  # Phase 5 removed the subscribe tools and aligned MCP results with REST; the
+  # docs say so and link the release notes, and MCP stays documented.
+  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/README.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/AGENTS.md"
+  grep -qF 'claude mcp add --transport http arbitron' "${REPO_ROOT}/README.md"
+}
+
+@test "every arb command the docs show exists in arb commands --json" {
+  set -o pipefail
+  command -v go >/dev/null || { echo "go is required"; return 1; }
+  command -v jq >/dev/null || { echo "jq is required"; return 1; }
+  local IFS=' '
+  bin="${BATS_TEST_TMPDIR}/arb"
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$bin" ./cmd/arb) || { echo "go build ./cmd/arb failed"; return 1; }
+  "$bin" commands --json > "${BATS_TEST_TMPDIR}/inventory.json"
+  paths="${BATS_TEST_TMPDIR}/paths"
+  jq -r '.[] | .path | if type == "array" then join(" ") else . end | sub("^arb "; "")' \
+    "${BATS_TEST_TMPDIR}/inventory.json" | LC_ALL=C sort -u > "$paths"
+  grep -qxF 'instance watch' "$paths"
+  grep -qxF 'interactive send' "$paths"
+  grep -qxF 'workflow check-refs' "$paths"
+  # Cobra built-ins and the inventory command itself.
+  printf '%s\n' version commands help completion >> "$paths"
+
+  uses="${BATS_TEST_TMPDIR}/uses"; : > "$uses"
+  for f in "${ARB_DOCS[@]}"; do
+    rel="${f#"$REPO_ROOT"/}"
+    grep -oE '`arb [^`]*`' "$f" | sed -E 's/^`arb //; s/`$//' | sed "s|^|${rel}: |" >> "$uses" || true
+    grep -E '^[[:space:]]*(\$ )?arb ' "$f" | sed -E 's/^[[:space:]]*(\$ )?arb //' | sed "s|^|${rel}: |" >> "$uses" || true
+  done
+
+  found=0; bad=0
+  while IFS= read -r line; do
+    src="${line%%: *}"; rest="${line#*: }"
+    IFS=' ' read -r -a toks <<<"$rest"
+    words=()
+    for w in "${toks[@]}"; do
+      [[ "$w" =~ ^[a-z][a-z0-9-]*$ ]] || break
+      words+=("$w")
+    done
+    [ "${#words[@]}" -gt 0 ] || continue
+    found=$((found + 1))
+    ok=0
+    for ((i = ${#words[@]}; i > 0; i--)); do
+      if grep -qxF "${words[*]:0:i}" "$paths"; then ok=1; break; fi
+    done
+    # A bare group is fine; extra words after a group are not.
+    if [ "$ok" -eq 0 ] && grep -q "^${words[*]} " "$paths"; then ok=1; fi
+    [ "$ok" -eq 1 ] || { echo "$src: 'arb ${words[*]}' is not a command in arb commands --json"; bad=$((bad + 1)); }
+  done < "$uses"
+  [ "$found" -ge 10 ] || { echo "only $found arb uses found in the docs"; return 1; }
+  [ "$bad" -eq 0 ]
+}
+
+@test "the arb guide covers install, server selection, scripting, exit codes 0-8, watch and interactive" {
+  guide="${DOCS}/README.md"
+  grep -qxF '## The `arb` command-line client' "$guide"
+  for h in '### Install' '### Choosing the server' '### Output and scripting contract' '### Exit codes' '### Watching runs' '### Interactive steps' '### Checking workflows for retired references'; do
+    grep -qxF "$h" "$guide" || { echo "missing heading: $h"; return 1; }
+  done
+  for code in 0 1 2 3 4 5 6 7 8 130; do
+    grep -qE "^\| ${code} \|" "$guide" || { echo "missing exit code row: $code"; return 1; }
+  done
+  grep -qF '| CLI | `~/.arbitron/bin/arb` |' "$guide"
+  grep -qF '| CLI | `/usr/local/bin/arb` (`0755 root:root`) |' "$guide"
+  grep -qF '`arb_<version>_<os>_<arch>`' "${DOCS}/security.md"
+  grep -qF '`~/.arbitron/bin/arb`' "${DOCS}/upgrading.md"
+  grep -qF '`/usr/local/bin/arb`' "${DOCS}/upgrading.md"
+  grep -qiE '`arb`.*recommended' "${REPO_ROOT}/README.md"
+  grep -qiE 'MCP server.*(stays|remains) (fully )?supported' "${REPO_ROOT}/README.md"
+  grep -qxF '## Driving Arbitron: `arb` first' "${REPO_ROOT}/AGENTS.md"
+  grep -qF 'docs/install/README.md#the-arb-command-line-client' "${REPO_ROOT}/AGENTS.md"
+  grep -qxF '## Using `arb` (recommended)' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '../install/README.md#the-arb-command-line-client' "$METHOD_DOC"
+}
+
+@test "installers.yml reruns the docs tests when an arb doc changes" {
+  for p in "'README.md'" "'AGENTS.md'" "'plugin/skills/workflow-running.md'" "'docs/ideas/arbitron-method.md'"; do
+    [ "$(grep -cxF "      - $p" "${REPO_ROOT}/.github/workflows/installers.yml")" -eq 2 ] || {
+      echo "path filter $p not in both push and pull_request"; return 1
+    }
+  done
 }

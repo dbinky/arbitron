@@ -36,16 +36,27 @@ type bootstrapChecker interface {
 	IsBootstrapAdmin(subject, email string) bool
 }
 
+// UserRoleRepository is the runtime role-management boundary. The guarded
+// write must check the last-admin floor atomically with the role change.
+// Provisioner deliberately keeps UserRepository.UpdateRole for config-driven
+// login changes, which bypass the runtime API's demotion floors.
+type UserRoleRepository interface {
+	GetByID(context.Context, uuid.UUID) (*User, error)
+	List(context.Context) ([]User, error)
+	CountAdmins(context.Context) (int, error)
+	UpdateRoleKeepingAdmin(context.Context, uuid.UUID, string) error
+}
+
 // UserService implements admin-only role management. The admin gate and demotion
 // floors live HERE (in the domain) so REST and MCP share one rule.
 type UserService struct {
-	users     UserRepository
+	users     UserRoleRepository
 	bootstrap bootstrapChecker
 }
 
 // NewUserService builds the service. bootstrap is typically the *Provisioner so
 // the demotion floor matches the provisioning rule.
-func NewUserService(users UserRepository, bootstrap bootstrapChecker) *UserService {
+func NewUserService(users UserRoleRepository, bootstrap bootstrapChecker) *UserService {
 	return &UserService{users: users, bootstrap: bootstrap}
 }
 
@@ -101,7 +112,9 @@ func (s *UserService) SetRole(ctx context.Context, targetID uuid.UUID, role stri
 			return ErrLastAdmin
 		}
 	}
-	return s.users.UpdateRole(ctx, targetID, role)
+	// The count above is an early refusal only; another caller can demote an
+	// admin before this write, so the repository must enforce the floor again.
+	return s.users.UpdateRoleKeepingAdmin(ctx, targetID, role)
 }
 
 // derefStr returns the pointed-to string, or "" when nil.

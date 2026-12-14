@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"log/slog"
 	"testing"
 
@@ -20,9 +21,9 @@ import (
 // Exercise the real server constructor and admission sink, not a direct
 // SetRequiredModels call. Profile changes must be read at each admission.
 func TestWireRemoteRunners_LiveProfilesFeedAdmissionModels(t *testing.T) {
-	old := version
-	version = "0.2.0"
-	t.Cleanup(func() { version = old })
+	old := buildinfo.Version
+	buildinfo.Version = "0.2.0"
+	t.Cleanup(func() { buildinfo.Version = old })
 	ds, _ := rwBoot(t, 8)
 	ctx := adminCtxForLocalUser(t, ds)
 	profiles := adaptsqlite.NewProfileRepo(ds.db)

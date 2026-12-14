@@ -1,0 +1,5 @@
+[{"nodeId":"init","status":"succeeded","attempt":1},
+ {"nodeId":"bump","status":"succeeded","attempt":1},{"nodeId":"carry","status":"succeeded","attempt":1},{"nodeId":"check","status":"succeeded","attempt":1},
+ {"nodeId":"bump","status":"succeeded","attempt":1},{"nodeId":"carry","status":"succeeded","attempt":1},{"nodeId":"check","status":"succeeded","attempt":1},
+ {"nodeId":"bump","status":"succeeded","attempt":1},{"nodeId":"carry","status":"succeeded","attempt":1},{"nodeId":"check","status":"succeeded","attempt":1},
+ {"nodeId":"finish","status":"succeeded","attempt":1}]

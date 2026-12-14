@@ -231,12 +231,11 @@ func TestService_Delete_PublicationLookupError_Propagates(t *testing.T) {
 	assert.NoError(t, regErr, "registry row must remain when publication lookup fails")
 }
 
-// --- Error: publication delete (published.Delete) fails at step 4 ---
+// --- Error: publication delete fails after content removal ---
 
 // TestService_Delete_PublicationDeleteError_Propagates verifies that when
-// published.Delete fails (step 4), Delete surfaces the error and leaves both
-// the folder (step 5) and the registry row (step 6) untouched. Aborting at
-// step 4 prevents an orphaned folder that no registry row can locate.
+// published.Delete fails, Delete surfaces the error. Content is already gone;
+// the remaining publication and registry permit safe cleanup on retry.
 func TestService_Delete_PublicationDeleteError_Propagates(t *testing.T) {
 	svc, repo, reg, pubs, _ := deleteSvc(t)
 	admin := uuid.New()
@@ -248,12 +247,12 @@ func TestService_Delete_PublicationDeleteError_Propagates(t *testing.T) {
 	pubs.deleteErr = delErr
 
 	err := svc.Delete(ctxWith(admin, true), "alpha")
-	require.ErrorIs(t, err, delErr, "published.Delete error must propagate from Delete (step 4)")
+	require.ErrorIs(t, err, delErr, "published.Delete error must propagate from Delete")
 
 	_, folderStill := repo.bucket(workflow.Private(admin))["alpha"]
-	assert.True(t, folderStill, "folder must remain when step 4 publication delete fails")
+	assert.False(t, folderStill, "content is removed before visibility metadata")
 	_, regErr := reg.ResolveID(context.Background(), "alpha")
-	assert.NoError(t, regErr, "registry row must remain when step 4 fails")
+	assert.NoError(t, regErr, "registry row permits metadata cleanup on retry")
 }
 
 // --- Error: registry.Resolve fails during scope resolution ---
@@ -335,14 +334,10 @@ func TestService_Delete_PublishedShared_ClearsPublication(t *testing.T) {
 	assert.False(t, published, "publication record cleared")
 }
 
-// --- Error: folder deletion fails (step 5) — publication already removed, registry intact ---
+// --- Error: folder deletion fails — publication and registry intact ---
 
-// TestService_Delete_FolderDeleteFails_PublicationAlreadyRemoved verifies the
-// cross-store ordering for Delete when the folder deletion (step 5) fails:
-// the publication record is already removed (step 4 succeeded), but the
-// registry row survives (step 6 never ran). The error is surfaced so the
-// operator knows the Delete was incomplete and can retry.
-func TestService_Delete_FolderDeleteFails_PublicationAlreadyRemoved(t *testing.T) {
+// A failed folder removal must retain its publication's visibility restriction.
+func TestService_Delete_FolderDeleteFails_PublicationPreserved(t *testing.T) {
 	pubs := newFakePublishers()
 	reg := newFakeRegistry()
 	inner := newFakeRepo()
@@ -369,9 +364,9 @@ func TestService_Delete_FolderDeleteFails_PublicationAlreadyRemoved(t *testing.T
 	err := svc.Delete(ctxWith(admin, true), "alpha")
 	require.Error(t, err, "folder delete failure must surface from Delete (step 5)")
 
-	// Publication was removed before the folder delete (step 4 completed).
+	// Readers must still see the original visibility gate for remaining files.
 	_, isPub, _ := pubs.PublicationOf(context.Background(), "alpha")
-	assert.False(t, isPub, "publication record removed even though step 5 failed")
+	assert.True(t, isPub, "publication must survive a failed folder removal")
 
 	// Folder still present (delete failed).
 	_, folderStill := inner.bucket(workflow.Shared())["alpha"]
@@ -401,9 +396,8 @@ func TestService_Delete_NoRegistry_LocalMode(t *testing.T) {
 // --- Robustness: Delete is idempotent after a partial failure ---
 
 // TestService_Delete_RetryAfterFolderFailure_Succeeds verifies that a Delete
-// interrupted after step 4 (publication removed) but before step 5 (folder)
-// can be retried successfully. The second attempt skips step 4 (publication
-// already gone), removes the folder, and removes the registry row cleanly.
+// interrupted during folder removal can be retried successfully. The second
+// attempt removes the folder, publication, and registry row cleanly.
 func TestService_Delete_RetryAfterFolderFailure_Succeeds(t *testing.T) {
 	pubs := newFakePublishers()
 	reg := newFakeRegistry()
@@ -421,7 +415,7 @@ func TestService_Delete_RetryAfterFolderFailure_Succeeds(t *testing.T) {
 	}))
 	require.NoError(t, pubs.Upsert(context.Background(), "alpha", publisher, "src", workflow.VisibilityPublic, ""))
 
-	// First attempt: folder delete blocked → partial Delete (publication removed, folder+registry intact).
+	// First attempt: folder delete blocked; publication, folder and registry stay intact.
 	failRepo := &errOnDeleteNameRepo{inner: inner, failName: "alpha"}
 	svc := workflow.NewWorkflowService(failRepo, pubs)
 	svc.SetRegistry(reg)

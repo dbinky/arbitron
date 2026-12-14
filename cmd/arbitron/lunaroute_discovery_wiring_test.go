@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/stretchr/testify/assert"
@@ -47,13 +48,13 @@ func TestLunaRouteDiscoveryWiring(t *testing.T) {
 	isErr, text = adminCall("connection_models", map[string]any{"name": "lr"})
 	require.False(t, isErr, text)
 	assert.NotContains(t, text, "lr_live_disc")
-	var view provider.DiscoveryView
+	var view apidto.DiscoveryView
 	require.NoError(t, json.Unmarshal([]byte(text), &view))
 	assert.Equal(t, "lr", view.Connection)
 	assert.Equal(t, "lunaroute", view.Provider)
 	assert.True(t, view.ListingSupported)
 	assert.Contains(t, view.Note, "does not imply")
-	byID := map[string]provider.DiscoveredModel{}
+	byID := map[string]apidto.DiscoveredModel{}
 	for _, m := range view.Models {
 		byID[m.ID] = m
 	}
@@ -61,14 +62,14 @@ func TestLunaRouteDiscoveryWiring(t *testing.T) {
 	assert.NotContains(t, byID, "claude-sonnet-5-lr1")
 	glm := byID["glm-5.3"]
 	assert.Equal(t, "zhipuai", glm.Family)
-	assert.Equal(t, provider.LimitView{Known: true, Tokens: 202752, Evidence: "ev#ctx"}, glm.ContextTokens, "table fact from the root's capability file")
-	assert.Equal(t, provider.LimitView{Known: true, Tokens: 8192, Evidence: "ev#out"}, glm.OutputTokens)
-	assert.Equal(t, provider.FactView{Support: "supported", Evidence: "ev#agent"}, glm.Tasks["agent"])
-	assert.Equal(t, provider.FactView{Support: "unsupported", Evidence: "ev#codex"}, glm.Backends["codex"])
-	assert.Equal(t, provider.EffortView{Known: true, Levels: []string{"low", "high"}, Evidence: "ev#effort"}, glm.Efforts["chat"])
-	assert.Equal(t, provider.FactView{Support: "supported", Evidence: "ev#reasoning"}, glm.Reasoning)
-	assert.Equal(t, provider.FactView{Support: "unsupported", Evidence: "ev#temperature"}, glm.RequestSettings["temperature"])
-	assert.Equal(t, provider.FactView{Support: "unknown"}, glm.RequestSettings["output_schema"])
+	assert.Equal(t, apidto.LimitView{Known: true, Tokens: 202752, Evidence: "ev#ctx"}, glm.ContextTokens, "table fact from the root's capability file")
+	assert.Equal(t, apidto.LimitView{Known: true, Tokens: 8192, Evidence: "ev#out"}, glm.OutputTokens)
+	assert.Equal(t, apidto.FactView{Support: "supported", Evidence: "ev#agent"}, glm.Tasks["agent"])
+	assert.Equal(t, apidto.FactView{Support: "unsupported", Evidence: "ev#codex"}, glm.Backends["codex"])
+	assert.Equal(t, apidto.EffortView{Known: true, Levels: []string{"low", "high"}, Evidence: "ev#effort"}, glm.Efforts["chat"])
+	assert.Equal(t, apidto.FactView{Support: "supported", Evidence: "ev#reasoning"}, glm.Reasoning)
+	assert.Equal(t, apidto.FactView{Support: "unsupported", Evidence: "ev#temperature"}, glm.RequestSettings["temperature"])
+	assert.Equal(t, apidto.FactView{Support: "unknown"}, glm.RequestSettings["output_schema"])
 	assert.Equal(t, "unknown", glm.Backends["opencode"].Support)
 	assert.Equal(t, "unknown", byID["deepseek-4.1-flash-1017"].Tasks["chat"].Support)
 	assert.Equal(t, "unresolved", byID["muse-spark-open"].Family)
@@ -85,21 +86,23 @@ func TestLunaRouteDiscoveryWiring(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, body, want string
-		status           int
+		name, body string
+		status     int
 	}{
-		{"credentials", `{"error":"bad lr_live_disc"}`, "LunaRoute rejected the credential", 401},
-		{"service", `{"error":"down lr_live_disc"}`, "LunaRoute service failure", 503},
-		{"busy", `{"error":"busy lr_live_disc"}`, "LunaRoute is busy", 429},
-		{"refused", `{"type":"error","error":{"code":"BYOK_SPEND_CAP_REACHED","message":"lr_live_disc"}}`, "will not succeed on retry", 429},
-		{"uncertain", `{"error":"lr_live_disc"}`, "cause is unknown", 404},
+		{"credentials", `{"error":"bad lr_live_disc"}`, 401},
+		{"service", `{"error":"down lr_live_disc"}`, 503},
+		{"busy", `{"error":"busy lr_live_disc"}`, 429},
+		{"refused", `{"type":"error","error":{"code":"BYOK_SPEND_CAP_REACHED","message":"lr_live_disc"}}`, 429},
+		{"uncertain", `{"error":"lr_live_disc"}`, 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(gw.Requests())
 			gw.Reply("GET /v1/models", lunaRouteGatewayReply{Status: tc.status, Body: tc.body})
 			isErr, text := adminCall("connection_models", map[string]any{"name": "lr"})
 			assert.True(t, isErr)
-			assert.Contains(t, text, tc.want)
+			got := decodeToolErrorText(t, text)
+			assert.Contains(t, []string{"UPSTREAM_ERROR", "INTERNAL_ERROR"}, got.Code)
+			assert.Equal(t, "internal server error", got.Message)
 			assert.NotContains(t, text, "lr_live_disc")
 			assert.Len(t, gw.Requests(), before+1, "one listing; no retries or fallback")
 		})
@@ -108,7 +111,7 @@ func TestLunaRouteDiscoveryWiring(t *testing.T) {
 	before := len(gw.Requests())
 	isErr, text = adminCall("connection_models", map[string]any{"name": "ghost"})
 	assert.True(t, isErr)
-	assert.Contains(t, text, `connection "ghost" not found`)
+	assert.Equal(t, `connection "ghost" not found`, decodeToolErrorText(t, text).Message)
 	assert.Len(t, gw.Requests(), before)
 	userCall := mcpCallAs(t, ds, identity.Identity{UserID: localDefaultUser, Role: identity.RoleUser})
 	isErr, text = userCall("connection_models", map[string]any{"name": "lr"})
@@ -132,7 +135,7 @@ func TestLunaRouteDiscoveryWiringEmbeddedDefaults(t *testing.T) {
 	isErr, text = call("connection_models", map[string]any{"name": "lr"})
 	require.False(t, isErr, text)
 	assert.NotContains(t, text, "lr_default_disc")
-	var view provider.DiscoveryView
+	var view apidto.DiscoveryView
 	require.NoError(t, json.Unmarshal([]byte(text), &view))
 	require.Len(t, view.Models, 3)
 	for _, m := range view.Models {
@@ -148,28 +151,28 @@ func TestLunaRouteDiscoveryWiringEmbeddedDefaults(t *testing.T) {
 		require.NotEmpty(t, want.family, "only canonical release models")
 		ev := "docs/evidence/lunaroute-provider/model-capabilities.md#" + m.ID
 		assert.Equal(t, want.family, m.Family)
-		assert.Equal(t, provider.LimitView{Known: true, Tokens: want.context, Evidence: ev}, m.ContextTokens)
-		assert.Equal(t, provider.LimitView{Known: true, Tokens: want.output, Evidence: ev}, m.OutputTokens)
-		assert.Equal(t, provider.FactView{Support: "supported", Evidence: ev}, m.Reasoning)
-		assert.Equal(t, provider.FactView{Support: "supported", Evidence: ev}, m.RequestSettings["output_schema"])
-		assert.Equal(t, provider.FactView{Support: "unknown"}, m.RequestSettings["temperature"])
-		assert.Equal(t, provider.EffortView{Known: true, Levels: want.pi, Evidence: ev}, m.Efforts["pi"])
+		assert.Equal(t, apidto.LimitView{Known: true, Tokens: want.context, Evidence: ev}, m.ContextTokens)
+		assert.Equal(t, apidto.LimitView{Known: true, Tokens: want.output, Evidence: ev}, m.OutputTokens)
+		assert.Equal(t, apidto.FactView{Support: "supported", Evidence: ev}, m.Reasoning)
+		assert.Equal(t, apidto.FactView{Support: "supported", Evidence: ev}, m.RequestSettings["output_schema"])
+		assert.Equal(t, apidto.FactView{Support: "unknown"}, m.RequestSettings["temperature"])
+		assert.Equal(t, apidto.EffortView{Known: true, Levels: want.pi, Evidence: ev}, m.Efforts["pi"])
 		for _, axis := range []string{"chat", "claude-code", "opencode", "codex"} {
-			assert.Equal(t, provider.EffortView{Levels: []string{}}, m.Efforts[axis])
+			assert.Equal(t, apidto.EffortView{Levels: []string{}}, m.Efforts[axis])
 		}
-		chat := provider.FactView{Support: "unknown"}
+		chat := apidto.FactView{Support: "unknown"}
 		if m.ID == "glm-5.3" {
-			chat = provider.FactView{Support: "supported", Evidence: "docs/evidence/lunaroute-provider/observations/lr04-discovery-chat.json"}
+			chat = apidto.FactView{Support: "supported", Evidence: "docs/evidence/lunaroute-provider/observations/lr04-discovery-chat.json"}
 		}
 		assert.Equal(t, chat, m.Tasks["chat"], "only the observed completed chat is supported")
-		agent := provider.FactView{Support: "unknown"}
+		agent := apidto.FactView{Support: "unknown"}
 		if m.ID == "glm-5.3" {
-			agent = provider.FactView{Support: "supported", Evidence: "docs/evidence/lunaroute-provider/observations/operator-manual-agent-tasks-2026-11-12.md"}
+			agent = apidto.FactView{Support: "supported", Evidence: "docs/evidence/lunaroute-provider/observations/operator-manual-agent-tasks-2026-11-12.md"}
 		}
 		assert.Equal(t, agent, m.Tasks["agent"], "only R7's observed tool tasks authorize agent support")
 
 		for _, backend := range provider.LunaRouteBackends {
-			want := provider.FactView{Support: "unknown"}
+			want := apidto.FactView{Support: "unknown"}
 			if backend == "codex" || backend == "pi" {
 				want = agent
 			}

@@ -250,7 +250,7 @@ func wiredHandler(t *testing.T, h interface{}, f ckFixture) *memIntents {
 func TestConversationHandler_TurnCheckpoint_AgentTurnCommitsExactPair(t *testing.T) {
 	instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
 	setWorkspaceVar(instRepo, id, "/srv/ws/run-1")
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
 	f := newCkFixture()
 	intents := wiredHandler(t, h, f)
 	llm.streamCallFn = receiptStream("mac-a", true, "thread-1", "edited")
@@ -280,7 +280,7 @@ func TestConversationHandler_TurnCheckpoint_AgentTurnCommitsExactPair(t *testing
 }
 func TestConversationHandler_TurnCheckpoint_StatelessChatAndEndSession(t *testing.T) {
 	instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindChat, Provider: "openrouter", Model: interactiveChatModel, ConnectionRef: "openrouter-main"}}, bus, queue)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindChat, Provider: "openrouter", Model: interactiveChatModel, ConnectionRef: "openrouter-main"}}, bus, queue)
 	f := newCkFixture()
 	wiredHandler(t, h, f)
 	llm.streamCallFn = receiptStream("builtin", false, "", "ok")
@@ -300,7 +300,7 @@ func TestConversationHandler_TurnCheckpoint_FailureKeepsPriorPairAndPendingInten
 		t.Run(name, func(t *testing.T) {
 			instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
 			setWorkspaceVar(instRepo, id, "/srv/ws/run-1")
-			h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
+			h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
 			f := newCkFixture()
 			mut(&f)
 			intents := wiredHandler(t, h, f)

@@ -184,7 +184,7 @@ func TestImplTamperWiring(t *testing.T) {
 		{"pass-mark", "impl-task", "commit-leftovers", "tamper-gate", "tamper-route"},
 		{"tamper-context", "tamper-judge", "tamper-verdict", "voided?"},
 		{"tamper-void", "checkpoint-push-void"},
-		{"count-plan-steps", "impl-inc", "impl-gate"},
+		{"count-plan-steps", "stall-check", "impl-inc", "impl-gate"},
 	} {
 		for i := 0; i+1 < len(chain); i++ {
 			if !hasEdge(wf, chain[i], chain[i+1]) {
@@ -292,8 +292,9 @@ func implBaselineCommittedBeforeFirstPass(t *testing.T) {
 	if reachableAvoiding(wf, "baseline-tests", "record-baseline", "checkpoint-push-baseline") {
 		t.Error("the measure path reaches record-baseline before the baseline is pushed")
 	}
-	if !hasEdge(wf, "import-baseline", "record-baseline") || !hasEdge(wf, "record-baseline", "pass-mark") {
-		t.Error("the import path must go import-baseline -> record-baseline -> pass-mark")
+	if !hasEdge(wf, "import-baseline", "record-baseline") || !hasEdge(wf, "record-baseline", "plan-preflight") ||
+		!hasEdge(wf, "plan-preflight", "plans-usable?") || !hasEdge(wf, "plans-usable?", "pass-mark") {
+		t.Error("the import path must go import-baseline -> record-baseline -> plan-preflight -> plans-usable? -> pass-mark")
 	}
 }
 

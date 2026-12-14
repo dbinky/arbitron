@@ -63,6 +63,18 @@ func ListFilesVisible(ctx context.Context, repo Repository, owner uuid.UUID, nam
 // visibility filter when falling through to the shared scope; a disapproved
 // shared workflow returns ErrNotFound (no existence leak).
 func ListFilesVisibleFiltered(ctx context.Context, repo Repository, owner uuid.UUID, name string, filter SharedVisibilityFilter) ([]string, Scope, error) {
+	return listFilesVisibleSettled(ctx, repo, owner, name, filter, nil)
+}
+
+// scopeSettler reports whether name exists in exactly scope after read
+// settlement (see Service.settledExists).
+type scopeSettler func(ctx context.Context, scope Scope, name string) (bool, error)
+
+// listFilesVisibleSettled is ListFilesVisibleFiltered with an optional per-
+// candidate settlement. When settle is set, a candidate it reports absent is
+// skipped (its leftover files are never listed) and a settlement error, such
+// as a pending relocation, stops the listing.
+func listFilesVisibleSettled(ctx context.Context, repo Repository, owner uuid.UUID, name string, filter SharedVisibilityFilter, settle scopeSettler) ([]string, Scope, error) {
 	for _, s := range ReadScopes(owner) {
 		if s.Kind == ScopeShared && filter != nil {
 			ok, err := filter(ctx, name)
@@ -70,6 +82,15 @@ func ListFilesVisibleFiltered(ctx context.Context, repo Repository, owner uuid.U
 				return nil, Scope{}, err
 			}
 			if !ok {
+				continue
+			}
+		}
+		if settle != nil {
+			exists, err := settle(ctx, s, name)
+			if err != nil {
+				return nil, Scope{}, err
+			}
+			if !exists {
 				continue
 			}
 		}

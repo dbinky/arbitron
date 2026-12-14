@@ -2,6 +2,8 @@ package http
 
 import (
 	"encoding/json"
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,8 +24,8 @@ func TestRunnerDashboardFixture(t *testing.T) {
 	id := uuid.MustParse("33333333-3333-4333-8333-333333333333")
 	view := runner.RunnerView{Runner: runner.Runner{ID: runner.BuiltInRunnerID, Name: "server", BuiltIn: true, StepLimit: 8, Liveness: runner.LivenessOnline}, Sources: []runner.Source{{ID: "builtin/anthropic_subscription/-", Kind: runner.CredAnthropicSubscription, UnavailableReason: "harness unavailable"}}}
 	pin := "builtin"
-	trace := toNodeExecutionResponse(&instance.NodeExecution{ID: id, InstanceID: run, NodeID: "chat", Attempt: 1, Status: instance.NodeStatusSucceeded, StartedAt: at, SessionInvocationID: invocation, SessionPinRunner: &pin, SessionGeneration: 4, SessionMoves: []instance.SessionMoveRecord{{ID: id, RunID: run, InvocationID: invocation, NodeID: "chat", FromRunner: "mac-a", ToRunner: "builtin", Reason: "exhausted", Lossy: true, Notice: "tool details and reasoning may be lost", Generation: 4, At: at, RequestID: id, TurnIndex: 2}}})
-	payload := map[string]any{"runner": toRunnerDetailResponse(runner.RunnerDetail{RunnerView: view}), "trace": []nodeExecutionResponse{trace}}
+	trace := apimap.NodeExecution(&instance.NodeExecution{ID: id, InstanceID: run, NodeID: "chat", Attempt: 1, Status: instance.NodeStatusSucceeded, StartedAt: at, SessionInvocationID: invocation, SessionPinRunner: &pin, SessionGeneration: 4, SessionMoves: []instance.SessionMoveRecord{{ID: id, RunID: run, InvocationID: invocation, NodeID: "chat", FromRunner: "mac-a", ToRunner: "builtin", Reason: "exhausted", Lossy: true, Notice: "tool details and reasoning may be lost", Generation: 4, At: at, RequestID: id, TurnIndex: 2}}})
+	payload := map[string]any{"runner": toRunnerDetailResponse(runner.RunnerDetail{RunnerView: view}), "trace": []apidto.NodeExecution{trace}}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	require.NoError(t, err)
 	data = append(data, '\n')

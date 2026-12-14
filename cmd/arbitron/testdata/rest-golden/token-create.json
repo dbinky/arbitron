@@ -1,0 +1,19 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/tokens",
+    "body": "{\"label\":\"golden\"}"
+  },
+  "status": 201,
+  "contentType": "application/json",
+  "body": {
+    "plaintext": "<token-plaintext>",
+    "token": {
+      "created_at": "<time>",
+      "id": "<token.created>",
+      "label": "golden",
+      "prefix": "<token-prefix>"
+    }
+  }
+}

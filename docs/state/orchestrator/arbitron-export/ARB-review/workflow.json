@@ -1,0 +1,4047 @@
+{
+  "id": "b450b368-a475-4ff7-bb1b-74a89d6a9661",
+  "name": "ARB-review",
+  "description": "PR review panel (ARB design §9): gates -\u003e panel from families other than the author's and every fixer's (families already on the branch come from the required branch_families input; a Claude rescue fixer follows DeepSeek passes, so both count; DeepSeek never judges DeepSeek; R3 needs two eligible families or blocks) (R1/R2 one judge, R3 two; none eligible blocks) -\u003e tamper judged by the panel's first family -\u003e must-fix list -\u003e fixer (DeepSeek; rescue Sonnet after two strikes; GAP:/DECISION: halts; pass cap) -\u003e gates -\u003e the panel verifies -\u003e push and update the PR.",
+  "author": "arb-orchestrator",
+  "defaultErrorBehavior": {},
+  "inputs": [
+    {
+      "name": "repo_url",
+      "type": "string",
+      "description": "clone URL",
+      "default": "https://github.com/dbinky/arbitron.git",
+      "required": true
+    },
+    {
+      "name": "target",
+      "type": "string",
+      "description": "the branch the PR targets (main or an epic branch)",
+      "default": "main",
+      "required": true
+    },
+    {
+      "name": "slug",
+      "type": "string",
+      "description": "the PR branch is arb/\u003cslug\u003e on origin",
+      "required": true
+    },
+    {
+      "name": "plan_file",
+      "type": "string",
+      "description": "absolute path of the PR's approved slice plan",
+      "required": true
+    },
+    {
+      "name": "author_family",
+      "type": "string",
+      "description": "family of the PR's doer: glm, claude, gpt or deepseek",
+      "required": true
+    },
+    {
+      "name": "pr_title",
+      "type": "string",
+      "description": "pull request title",
+      "required": true
+    },
+    {
+      "name": "pr_body",
+      "type": "string",
+      "description": "pull request text above the gate table",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "gomodcache",
+      "type": "string",
+      "description": "absolute host Go module cache (gate container, read-only)",
+      "required": true
+    },
+    {
+      "name": "npmcache",
+      "type": "string",
+      "description": "absolute host npm cache (gate container, read-only)",
+      "required": true
+    },
+    {
+      "name": "max_rounds",
+      "type": "number",
+      "description": "review rounds before the run stops",
+      "default": 3,
+      "required": false
+    },
+    {
+      "name": "max_fix_passes",
+      "type": "number",
+      "description": "fixer passes (including strike retries) before the run stops",
+      "default": 8,
+      "required": false
+    },
+    {
+      "name": "branch_families",
+      "type": "string",
+      "description": "every family besides the author's with commits on the PR branch, from the books: none, deepseek, claude or deepseek+claude. Required: an omitted value is never read as none; anything else stops the run",
+      "required": true
+    },
+    {
+      "name": "plan_path",
+      "type": "string",
+      "description": "a slice plan kept in the repository, relative to its root (ARB-slice); resolved in this run's checkout and must be unchanged at finalize. Empty: plan_file is used as given",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "plans_dir_path",
+      "type": "string",
+      "description": "with plan_path: the directory (relative) of the epic's other slice plans",
+      "default": "docs/plans",
+      "required": false
+    },
+    {
+      "name": "tier",
+      "type": "string",
+      "description": "a tier floor for the gates (R1, R2 or R3), e.g. the approved slice tier; empty: the diff decides",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "expected_head",
+      "type": "string",
+      "description": "the commit the caller published on arb/\u003cslug\u003e (ARB-slice: finalize.head_sha); the run stops unless the branch starts there. Empty: no check",
+      "default": "",
+      "required": false
+    }
+  ],
+  "gitVariable": "init.branch",
+  "nodes": [
+    {
+      "id": "init",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/init.sh",
+        "interpreter": "/bin/sh",
+        "timeoutSeconds": 600
+      },
+      "label": "Check out the PR branch arb/\u003cslug\u003e",
+      "description": "",
+      "errorBehavior": {},
+      "entrypoint": true,
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "setup",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "round",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "fix_passes",
+            "operation": "set",
+            "value": 0
+          },
+          {
+            "variable": "fixer_family",
+            "operation": "set",
+            "value": "none"
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "{{author_family}}"
+          },
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "running"
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Round, fixer, passes, outcome",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 640,
+        "y": 0
+      }
+    },
+    {
+      "id": "slice",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/slice-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Check the slice plan (slice-check)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 0
+      }
+    },
+    {
+      "id": "plan-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "rejected"
+      },
+      "label": "Plan approved?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1920,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-rejected",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_{{slice.verdict}}"
+          }
+        ]
+      },
+      "label": "Outcome: plan rejected or halted",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2240,
+        "y": 0
+      }
+    },
+    {
+      "id": "gates",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 5400,
+        "timeoutRetryScale": 1
+      },
+      "label": "All gates",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2240,
+        "y": 140
+      }
+    },
+    {
+      "id": "gates-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "fail"
+      },
+      "label": "Gates",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2560,
+        "y": 0
+      }
+    },
+    {
+      "id": "first-gates",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "fixer_family",
+            "operator": "eq",
+            "value": "none",
+            "output": "initial"
+          }
+        ],
+        "defaultOutput": "fixer"
+      },
+      "label": "Before any fixer?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2880,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-gates-failed",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "gates_failed"
+          }
+        ]
+      },
+      "label": "Outcome: the PR fails its gates before review (route to ARB-fix or the slice)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3200,
+        "y": 0
+      }
+    },
+    {
+      "id": "fb-fail",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The last pass failed its gates. Gate failures: {{gates.failed}}. New failing tests: {{gates.new_failures}}. Logs: {{gates.evidence_dir}}/logs/"
+          }
+        ]
+      },
+      "label": "Feedback: gate failures",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3200,
+        "y": 140
+      }
+    },
+    {
+      "id": "panel-start",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "panel_key",
+            "operation": "set",
+            "value": "{{author_family}}-{{fixer_seen_ds}}{{fixer_seen_cl}}"
+          }
+        ]
+      },
+      "label": "Panel key: author and fixer families",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 2880,
+        "y": 140
+      }
+    },
+    {
+      "id": "pick-panel",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "glm-",
+            "output": "glm-none"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "glm-deepseek",
+            "output": "glm-deepseek"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "glm-claude",
+            "output": "glm-claude"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "glm-deepseekclaude",
+            "output": "glm-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "claude-",
+            "output": "claude-none"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "claude-deepseek",
+            "output": "claude-deepseek"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "claude-claude",
+            "output": "claude-claude"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "claude-deepseekclaude",
+            "output": "claude-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "gpt-",
+            "output": "gpt-none"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "gpt-deepseek",
+            "output": "gpt-deepseek"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "gpt-claude",
+            "output": "gpt-claude"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "gpt-deepseekclaude",
+            "output": "gpt-both"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-",
+            "output": "deepseek-none"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-deepseek",
+            "output": "deepseek-deepseek"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-claude",
+            "output": "deepseek-claude"
+          },
+          {
+            "field": "panel_key",
+            "operator": "eq",
+            "value": "deepseek-deepseekclaude",
+            "output": "deepseek-both"
+          }
+        ],
+        "defaultOutput": "unknown"
+      },
+      "label": "Panel: families other than author and fixer",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3200,
+        "y": 280
+      }
+    },
+    {
+      "id": "end-unknown-family",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "unknown_author_family"
+          }
+        ]
+      },
+      "label": "Outcome: unknown author family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 0
+      }
+    },
+    {
+      "id": "panel-r3",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          },
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R2",
+            "output": "other"
+          },
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R1",
+            "output": "other"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "R3?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3840,
+        "y": 0
+      }
+    },
+    {
+      "id": "panel-full",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "j2",
+            "operator": "eq",
+            "value": "none",
+            "output": "short"
+          }
+        ],
+        "defaultOutput": "full"
+      },
+      "label": "Two eligible judges?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 0
+      }
+    },
+    {
+      "id": "judge-needed",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.judge_required",
+            "operator": "eq",
+            "value": true,
+            "output": "judge"
+          },
+          {
+            "field": "gates.judge_required",
+            "operator": "eq",
+            "value": false,
+            "output": "clear"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Tamper judge needed?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 140
+      }
+    },
+    {
+      "id": "tamper-route",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "j1",
+            "operator": "eq",
+            "value": "gpt",
+            "output": "gpt"
+          },
+          {
+            "field": "j1",
+            "operator": "eq",
+            "value": "claude",
+            "output": "claude"
+          },
+          {
+            "field": "j1",
+            "operator": "eq",
+            "value": "deepseek",
+            "output": "deepseek"
+          }
+        ],
+        "defaultOutput": "none"
+      },
+      "label": "Tamper judge: the panel's first family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 0
+      }
+    },
+    {
+      "id": "tamper-gpt",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "tamper-judge.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 1800
+      },
+      "label": "Tamper judge (gpt)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 0
+      }
+    },
+    {
+      "id": "read-tamper-gpt",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "tamper-gpt",
+          "--kind",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the gpt tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 0
+      }
+    },
+    {
+      "id": "record-gpt",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--record-judge",
+          "--judge-key",
+          "read-tamper-gpt",
+          "--doer-family",
+          "{{doer_family}}",
+          "--judge-family",
+          "gpt"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Record the gpt tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 0
+      }
+    },
+    {
+      "id": "judge-ok-gpt",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "record-gpt.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "void"
+      },
+      "label": "Tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 0
+      }
+    },
+    {
+      "id": "void-note-gpt",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The tamper judge ruled a change in the last pass illegitimate; undo or justify it. Findings: {{gates.evidence_dir}}/tamper/findings.json. Rulings: {{read-tamper-gpt.rulings}}"
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": "tamper {{read-tamper-gpt.rulings}}"
+          }
+        ]
+      },
+      "label": "Feedback: tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 0
+      }
+    },
+    {
+      "id": "tamper-claude",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "tamper-judge.md",
+        "model_profile": "ARB-judge-opus",
+        "timeoutSeconds": 1800
+      },
+      "label": "Tamper judge (claude)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 140
+      }
+    },
+    {
+      "id": "read-tamper-claude",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "tamper-claude",
+          "--kind",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the claude tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 140
+      }
+    },
+    {
+      "id": "record-claude",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--record-judge",
+          "--judge-key",
+          "read-tamper-claude",
+          "--doer-family",
+          "{{doer_family}}",
+          "--judge-family",
+          "claude"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Record the claude tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 140
+      }
+    },
+    {
+      "id": "judge-ok-claude",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "record-claude.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "void"
+      },
+      "label": "Tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 140
+      }
+    },
+    {
+      "id": "void-note-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The tamper judge ruled a change in the last pass illegitimate; undo or justify it. Findings: {{gates.evidence_dir}}/tamper/findings.json. Rulings: {{read-tamper-claude.rulings}}"
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": "tamper {{read-tamper-claude.rulings}}"
+          }
+        ]
+      },
+      "label": "Feedback: tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 140
+      }
+    },
+    {
+      "id": "tamper-deepseek",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "tamper-judge.md",
+        "model_profile": "ARB-judge-deepseek",
+        "timeoutSeconds": 1800
+      },
+      "label": "Tamper judge (deepseek)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 280
+      }
+    },
+    {
+      "id": "read-tamper-deepseek",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "tamper-deepseek",
+          "--kind",
+          "tamper"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the deepseek tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 280
+      }
+    },
+    {
+      "id": "record-deepseek",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--record-judge",
+          "--judge-key",
+          "read-tamper-deepseek",
+          "--doer-family",
+          "{{doer_family}}",
+          "--judge-family",
+          "deepseek"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "Record the deepseek tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 280
+      }
+    },
+    {
+      "id": "judge-ok-deepseek",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "record-deepseek.verdict",
+            "operator": "eq",
+            "value": "pass",
+            "output": "pass"
+          }
+        ],
+        "defaultOutput": "void"
+      },
+      "label": "Tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 280
+      }
+    },
+    {
+      "id": "void-note-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": "The tamper judge ruled a change in the last pass illegitimate; undo or justify it. Findings: {{gates.evidence_dir}}/tamper/findings.json. Rulings: {{read-tamper-deepseek.rulings}}"
+          },
+          {
+            "variable": "void_sig",
+            "operation": "set",
+            "value": "tamper {{read-tamper-deepseek.rulings}}"
+          }
+        ]
+      },
+      "label": "Feedback: tamper rulings",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 280
+      }
+    },
+    {
+      "id": "first-void",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "fixer_family",
+            "operator": "eq",
+            "value": "none",
+            "output": "initial"
+          }
+        ],
+        "defaultOutput": "fixer"
+      },
+      "label": "Before any fixer?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-tamper-void",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "tamper_void"
+          }
+        ]
+      },
+      "label": "Outcome: the PR's own test or CI changes were ruled illegitimate (route to the slice)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 0
+      }
+    },
+    {
+      "id": "round-start",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "round",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "feedback",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "panel_changes",
+            "operation": "set",
+            "value": false
+          },
+          {
+            "variable": "slot",
+            "operation": "set",
+            "value": 1
+          },
+          {
+            "variable": "mf1",
+            "operation": "set",
+            "value": ""
+          },
+          {
+            "variable": "mf2",
+            "operation": "set",
+            "value": ""
+          }
+        ]
+      },
+      "label": "Review round",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 140
+      }
+    },
+    {
+      "id": "slot-family",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "cur",
+            "operation": "set",
+            "value": "{{j1}}"
+          }
+        ]
+      },
+      "label": "Slot 1: the panel's first family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 420
+      }
+    },
+    {
+      "id": "slot2-family",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "cur",
+            "operation": "set",
+            "value": "{{j2}}"
+          },
+          {
+            "variable": "slot",
+            "operation": "set",
+            "value": 2
+          }
+        ]
+      },
+      "label": "Slot 2: the panel's second family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 0
+      }
+    },
+    {
+      "id": "route-judge",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "cur",
+            "operator": "eq",
+            "value": "gpt",
+            "output": "gpt"
+          },
+          {
+            "field": "cur",
+            "operator": "eq",
+            "value": "claude",
+            "output": "claude"
+          },
+          {
+            "field": "cur",
+            "operator": "eq",
+            "value": "deepseek",
+            "output": "deepseek"
+          }
+        ],
+        "defaultOutput": "none"
+      },
+      "label": "Judge by family",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 420
+      }
+    },
+    {
+      "id": "end-no-panel",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "blocked_no_panel"
+          }
+        ]
+      },
+      "label": "Outcome: no eligible judge for this tier (blocked; a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 280
+      }
+    },
+    {
+      "id": "review-gpt",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-gpt",
+        "timeoutSeconds": 2700
+      },
+      "label": "Review (gpt)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 420
+      }
+    },
+    {
+      "id": "read-gpt",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "review-gpt",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the gpt verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 420
+      }
+    },
+    {
+      "id": "take-gpt",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "cur_verdict",
+            "operation": "set",
+            "value": "{{read-gpt.verdict}}"
+          },
+          {
+            "variable": "cur_must_fix",
+            "operation": "set",
+            "value": "{{read-gpt.must_fix}}"
+          }
+        ]
+      },
+      "label": "Collect the gpt verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 420
+      }
+    },
+    {
+      "id": "review-claude",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-opus",
+        "timeoutSeconds": 2700
+      },
+      "label": "Review (claude)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 560
+      }
+    },
+    {
+      "id": "read-claude",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "review-claude",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the claude verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 560
+      }
+    },
+    {
+      "id": "take-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "cur_verdict",
+            "operation": "set",
+            "value": "{{read-claude.verdict}}"
+          },
+          {
+            "variable": "cur_must_fix",
+            "operation": "set",
+            "value": "{{read-claude.must_fix}}"
+          }
+        ]
+      },
+      "label": "Collect the claude verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 560
+      }
+    },
+    {
+      "id": "review-deepseek",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "review.md",
+        "model_profile": "ARB-judge-deepseek",
+        "timeoutSeconds": 2700
+      },
+      "label": "Review (deepseek)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 700
+      }
+    },
+    {
+      "id": "read-deepseek",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "review-deepseek",
+          "--kind",
+          "review"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Read the deepseek verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 700
+      }
+    },
+    {
+      "id": "take-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "cur_verdict",
+            "operation": "set",
+            "value": "{{read-deepseek.verdict}}"
+          },
+          {
+            "variable": "cur_must_fix",
+            "operation": "set",
+            "value": "{{read-deepseek.must_fix}}"
+          }
+        ]
+      },
+      "label": "Collect the deepseek verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6080,
+        "y": 700
+      }
+    },
+    {
+      "id": "slot-verdict",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "cur_verdict",
+            "operator": "eq",
+            "value": "approve",
+            "output": "approve"
+          },
+          {
+            "field": "cur_verdict",
+            "operator": "eq",
+            "value": "changes",
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "invalid"
+      },
+      "label": "Slot verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6400,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-judge-invalid",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "judge_invalid"
+          }
+        ]
+      },
+      "label": "Outcome: a judge gave no valid verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 140
+      }
+    },
+    {
+      "id": "slot-changes",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "panel_changes",
+            "operation": "set",
+            "value": true
+          }
+        ]
+      },
+      "label": "The panel wants changes",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 280
+      }
+    },
+    {
+      "id": "slot-which",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slot",
+            "operator": "eq",
+            "value": 2,
+            "output": "two"
+          }
+        ],
+        "defaultOutput": "one"
+      },
+      "label": "Which slot?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 0
+      }
+    },
+    {
+      "id": "mf-slot1",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "mf1",
+            "operation": "set",
+            "value": "{{cur_must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix of judge 1",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 140
+      }
+    },
+    {
+      "id": "mf-slot2",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "mf2",
+            "operation": "set",
+            "value": "{{cur_must_fix}}"
+          }
+        ]
+      },
+      "label": "Must-fix of judge 2",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 280
+      }
+    },
+    {
+      "id": "next-slot",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slot",
+            "operator": "eq",
+            "value": 2,
+            "output": "done"
+          }
+        ],
+        "defaultOutput": "maybe"
+      },
+      "label": "Slot 2 done?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 420
+      }
+    },
+    {
+      "id": "is-r3",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R3",
+            "output": "r3"
+          },
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R2",
+            "output": "done"
+          },
+          {
+            "field": "gates.tier",
+            "operator": "eq",
+            "value": "R1",
+            "output": "done"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "R3 needs a second judge",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 140
+      }
+    },
+    {
+      "id": "panel-end",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "panel_changes",
+            "operator": "eq",
+            "value": true,
+            "output": "changes"
+          }
+        ],
+        "defaultOutput": "approve"
+      },
+      "label": "Panel verdict",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 280
+      }
+    },
+    {
+      "id": "finalize",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/finalize-pr.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "timeoutSeconds": 600
+      },
+      "label": "Push and update the PR",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-approved",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "approved"
+          }
+        ]
+      },
+      "label": "Outcome: approved",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 0
+      }
+    },
+    {
+      "id": "take-must-fix",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "must_fix",
+            "operation": "set",
+            "value": "Judge 1: {{mf1}}\nJudge 2: {{mf2}}"
+          }
+        ]
+      },
+      "label": "Must-fix list (this round)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 420
+      }
+    },
+    {
+      "id": "rounds-left",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "round",
+            "operator": "lt",
+            "value": "{{max_rounds}}",
+            "output": "again"
+          }
+        ],
+        "defaultOutput": "exhausted"
+      },
+      "label": "Rounds left?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7680,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-rounds",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "changes_requested"
+          }
+        ]
+      },
+      "label": "Outcome: changes requested, rounds exhausted",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 140
+      }
+    },
+    {
+      "id": "mark-progress",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "review-fix",
+          "--outcome",
+          "progress"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Round accepted, changes requested",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 280
+      }
+    },
+    {
+      "id": "route-progress",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-progress.action",
+            "operator": "eq",
+            "value": "continue",
+            "output": "default"
+          },
+          {
+            "field": "mark-progress.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Default or rescue fixer",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 0
+      }
+    },
+    {
+      "id": "fixer-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_family",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "fix_passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Fixer: DeepSeek (pass counted)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 280
+      }
+    },
+    {
+      "id": "fixer-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_family",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "doer_family",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "fix_passes",
+            "operation": "increment",
+            "value": 1
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Fixer: Claude rescue (pass counted)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 420
+      }
+    },
+    {
+      "id": "cap-fixer",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "fix_passes",
+            "operator": "lte",
+            "value": "{{max_fix_passes}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "exhausted"
+      },
+      "label": "Fixer passes left?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 420
+      }
+    },
+    {
+      "id": "fixer",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "fixer.md",
+        "model_profile": "ARB-LR-doer",
+        "timeoutSeconds": 3600
+      },
+      "label": "Fix the must-fix items (DeepSeek)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 560
+      }
+    },
+    {
+      "id": "halt-fixer",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "fixer"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the fixer's reply?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 560
+      }
+    },
+    {
+      "id": "is-halt-fixer",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-fixer.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          },
+          {
+            "field": "halt-fixer.halt",
+            "operator": "eq",
+            "value": false,
+            "output": "go"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 840
+      }
+    },
+    {
+      "id": "cap-fixer-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "fix_passes",
+            "operator": "lte",
+            "value": "{{max_fix_passes}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "exhausted"
+      },
+      "label": "Fixer passes left?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4480,
+        "y": 560
+      }
+    },
+    {
+      "id": "fixer-rescue",
+      "type": "agent_call",
+      "config": {
+        "templateFile": "fixer.md",
+        "model_profile": "ARB-rescue-sonnet",
+        "timeoutSeconds": 3600
+      },
+      "label": "Fix the must-fix items (rescue, Sonnet)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 700
+      }
+    },
+    {
+      "id": "halt-fixer-rescue",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--from",
+          "fixer-rescue"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "GAP: or DECISION: in the fixer's reply?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5120,
+        "y": 700
+      }
+    },
+    {
+      "id": "is-halt-fixer-rescue",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-fixer-rescue.halt",
+            "operator": "eq",
+            "value": true,
+            "output": "halt"
+          },
+          {
+            "field": "halt-fixer-rescue.halt",
+            "operator": "eq",
+            "value": false,
+            "output": "go"
+          }
+        ],
+        "defaultOutput": "bad"
+      },
+      "label": "Halt?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5440,
+        "y": 980
+      }
+    },
+    {
+      "id": "end-pass-cap",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "pass_cap"
+          }
+        ]
+      },
+      "label": "Outcome: fixer pass cap reached (stop and ask the owner)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4800,
+        "y": 840
+      }
+    },
+    {
+      "id": "end-halt",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "halted"
+          }
+        ]
+      },
+      "label": "Outcome: the fixer wrote GAP: or DECISION: (a decision request)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 5760,
+        "y": 840
+      }
+    },
+    {
+      "id": "mark-fail",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "review-fix",
+          "--outcome",
+          "gate_fail",
+          "--failure",
+          "{{gates.failed}} {{gates.new_failures}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: gates failed",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 0
+      }
+    },
+    {
+      "id": "mark-void",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/mark.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--task",
+          "review-fix",
+          "--outcome",
+          "void",
+          "--failure",
+          "{{void_sig}}"
+        ],
+        "timeoutSeconds": 60
+      },
+      "label": "Strike: tamper void",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 6720,
+        "y": 560
+      }
+    },
+    {
+      "id": "end-stopped",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "stopped"
+          }
+        ]
+      },
+      "label": "Outcome: stopped (the same failure after the rescue fixer)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 560
+      }
+    },
+    {
+      "id": "route-fail",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-fail.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-fail.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3840,
+        "y": 140
+      }
+    },
+    {
+      "id": "route-void",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "mark-void.action",
+            "operator": "eq",
+            "value": "retry",
+            "output": "retry"
+          },
+          {
+            "field": "mark-void.action",
+            "operator": "eq",
+            "value": "rescue",
+            "output": "rescue"
+          }
+        ],
+        "defaultOutput": "stop"
+      },
+      "label": "Retry, rescue or stop",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7040,
+        "y": 420
+      }
+    },
+    {
+      "id": "seed-families",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "none",
+            "output": "none"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "deepseek",
+            "output": "ds"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "claude",
+            "output": "cl"
+          },
+          {
+            "field": "branch_families",
+            "operator": "eq",
+            "value": "deepseek+claude",
+            "output": "both"
+          }
+        ],
+        "defaultOutput": "unknown"
+      },
+      "label": "Other families already on the branch",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 960,
+        "y": 0
+      }
+    },
+    {
+      "id": "seed-ds",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "DeepSeek commits already on the branch",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 140
+      }
+    },
+    {
+      "id": "seed-cl",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Claude commits already on the branch",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 280
+      }
+    },
+    {
+      "id": "seed-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "fixer_seen_ds",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "fixer_seen_cl",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "DeepSeek and Claude commits already on the branch",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 420
+      }
+    },
+    {
+      "id": "panel-glm-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits no other family: gpt + claude",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 140
+      }
+    },
+    {
+      "id": "panel-glm-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits DeepSeek: gpt + claude",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 280
+      }
+    },
+    {
+      "id": "panel-glm-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits Claude only: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 420
+      }
+    },
+    {
+      "id": "panel-glm-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author glm, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 560
+      }
+    },
+    {
+      "id": "panel-claude-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits no other family: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 700
+      }
+    },
+    {
+      "id": "panel-claude-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits DeepSeek: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 840
+      }
+    },
+    {
+      "id": "panel-claude-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits Claude only: gpt + deepseek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 980
+      }
+    },
+    {
+      "id": "panel-claude-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author claude, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1120
+      }
+    },
+    {
+      "id": "panel-gpt-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "deepseek"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits no other family: claude + deepseek",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1260
+      }
+    },
+    {
+      "id": "panel-gpt-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "claude"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits DeepSeek: claude (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1400
+      }
+    },
+    {
+      "id": "panel-gpt-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "deepseek"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits Claude only: deepseek (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1540
+      }
+    },
+    {
+      "id": "panel-gpt-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "none"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author gpt, other commits DeepSeek and Claude: none eligible",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1680
+      }
+    },
+    {
+      "id": "panel-deepseek-none",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits no other family: gpt + claude",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1820
+      }
+    },
+    {
+      "id": "panel-deepseek-deepseek",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "claude"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits DeepSeek: gpt + claude",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 1960
+      }
+    },
+    {
+      "id": "panel-deepseek-claude",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits Claude only: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 2100
+      }
+    },
+    {
+      "id": "panel-deepseek-both",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "j1",
+            "operation": "set",
+            "value": "gpt"
+          },
+          {
+            "variable": "j2",
+            "operation": "set",
+            "value": "none"
+          }
+        ]
+      },
+      "label": "Panel: author deepseek, other commits DeepSeek and Claude: gpt (R3 blocks)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 3520,
+        "y": 2240
+      }
+    },
+    {
+      "id": "plan-where",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "plan_path",
+            "operator": "eq",
+            "value": "",
+            "output": "file"
+          }
+        ],
+        "defaultOutput": "tree"
+      },
+      "label": "Plan in the work tree (plan_path) or a dispatch file (plan_file)?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 560
+      }
+    },
+    {
+      "id": "plan-in-tree",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "plan_file",
+            "operation": "set",
+            "value": "{{init.work_dir}}/{{plan_path}}"
+          },
+          {
+            "variable": "plans_dir",
+            "operation": "set",
+            "value": "{{init.work_dir}}/{{plans_dir_path}}"
+          }
+        ]
+      },
+      "label": "Resolve the plan in this checkout",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 140
+      }
+    },
+    {
+      "id": "plan-keep-where",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "plan_path",
+            "operator": "eq",
+            "value": "",
+            "output": "file"
+          }
+        ],
+        "defaultOutput": "tree"
+      },
+      "label": "Plan in the work tree?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 7360,
+        "y": 560
+      }
+    },
+    {
+      "id": "plan-keep",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/plan-progress.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--since",
+          "{{init.head_sha}}"
+        ],
+        "timeoutSeconds": 300
+      },
+      "label": "The plan is byte for byte as the review found it",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "end-plan-changed"
+      },
+      "position": {
+        "x": 7680,
+        "y": 280
+      }
+    },
+    {
+      "id": "plan-keep-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "plan-keep.verdict",
+            "operator": "neq",
+            "value": "ok",
+            "output": "changed"
+          },
+          {
+            "field": "plan-keep.head_sha",
+            "operator": "neq",
+            "value": "{{gates.head_sha}}",
+            "output": "changed"
+          },
+          {
+            "field": "plan-keep.delta.plan_blob_changed",
+            "operator": "eq",
+            "value": false,
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "changed"
+      },
+      "label": "Plan unchanged, at the commit the last gates judged?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8000,
+        "y": 420
+      }
+    },
+    {
+      "id": "end-plan-changed",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "plan_changed"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "plan-keep at {{plan-keep.head_sha}}, gates at {{gates.head_sha}}"
+          }
+        ]
+      },
+      "label": "Outcome: the slice plan changed, or HEAD is not the gated commit",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 8320,
+        "y": 140
+      }
+    },
+    {
+      "id": "head-expected",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "expected_head",
+            "operator": "eq",
+            "value": "",
+            "output": "ok"
+          },
+          {
+            "field": "init.head_sha",
+            "operator": "eq",
+            "value": "{{expected_head}}",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "mismatch"
+      },
+      "label": "Started at the commit the caller published?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 320,
+        "y": 0
+      }
+    },
+    {
+      "id": "end-head-mismatch",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "head_mismatch"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "expected {{expected_head}}, found {{init.head_sha}}"
+          }
+        ]
+      },
+      "label": "Outcome: the branch is not at the commit the caller published",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 640,
+        "y": 140
+      }
+    },
+    {
+      "id": "end-contract",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "contract_error"
+          },
+          {
+            "variable": "detail",
+            "operation": "set",
+            "value": "round {{round}}; see the trace for the last script node"
+          }
+        ]
+      },
+      "label": "Outcome: a script result the workflow does not recognise (scripts and workflow out of step?)",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 4160,
+        "y": 700
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "init",
+      "target": "head-expected"
+    },
+    {
+      "source": "setup",
+      "target": "seed-families"
+    },
+    {
+      "source": "slice",
+      "target": "plan-ok"
+    },
+    {
+      "source": "plan-ok",
+      "target": "gates",
+      "output": "pass"
+    },
+    {
+      "source": "plan-ok",
+      "target": "end-rejected",
+      "output": "rejected"
+    },
+    {
+      "source": "gates",
+      "target": "gates-ok"
+    },
+    {
+      "source": "gates-ok",
+      "target": "first-gates",
+      "output": "fail"
+    },
+    {
+      "source": "first-gates",
+      "target": "end-gates-failed",
+      "output": "initial"
+    },
+    {
+      "source": "first-gates",
+      "target": "fb-fail",
+      "output": "fixer"
+    },
+    {
+      "source": "fb-fail",
+      "target": "mark-fail"
+    },
+    {
+      "source": "gates-ok",
+      "target": "panel-start",
+      "output": "pass"
+    },
+    {
+      "source": "panel-start",
+      "target": "pick-panel"
+    },
+    {
+      "source": "pick-panel",
+      "target": "end-unknown-family",
+      "output": "unknown"
+    },
+    {
+      "source": "panel-r3",
+      "target": "panel-full",
+      "output": "r3"
+    },
+    {
+      "source": "panel-r3",
+      "target": "judge-needed",
+      "output": "other"
+    },
+    {
+      "source": "panel-full",
+      "target": "end-no-panel",
+      "output": "short"
+    },
+    {
+      "source": "panel-full",
+      "target": "judge-needed",
+      "output": "full"
+    },
+    {
+      "source": "judge-needed",
+      "target": "tamper-route",
+      "output": "judge"
+    },
+    {
+      "source": "judge-needed",
+      "target": "round-start",
+      "output": "clear"
+    },
+    {
+      "source": "tamper-route",
+      "target": "end-no-panel",
+      "output": "none"
+    },
+    {
+      "source": "tamper-route",
+      "target": "tamper-gpt",
+      "output": "gpt"
+    },
+    {
+      "source": "tamper-gpt",
+      "target": "read-tamper-gpt"
+    },
+    {
+      "source": "read-tamper-gpt",
+      "target": "record-gpt"
+    },
+    {
+      "source": "record-gpt",
+      "target": "judge-ok-gpt"
+    },
+    {
+      "source": "judge-ok-gpt",
+      "target": "round-start",
+      "output": "pass"
+    },
+    {
+      "source": "judge-ok-gpt",
+      "target": "void-note-gpt",
+      "output": "void"
+    },
+    {
+      "source": "void-note-gpt",
+      "target": "first-void"
+    },
+    {
+      "source": "tamper-route",
+      "target": "tamper-claude",
+      "output": "claude"
+    },
+    {
+      "source": "tamper-claude",
+      "target": "read-tamper-claude"
+    },
+    {
+      "source": "read-tamper-claude",
+      "target": "record-claude"
+    },
+    {
+      "source": "record-claude",
+      "target": "judge-ok-claude"
+    },
+    {
+      "source": "judge-ok-claude",
+      "target": "round-start",
+      "output": "pass"
+    },
+    {
+      "source": "judge-ok-claude",
+      "target": "void-note-claude",
+      "output": "void"
+    },
+    {
+      "source": "void-note-claude",
+      "target": "first-void"
+    },
+    {
+      "source": "tamper-route",
+      "target": "tamper-deepseek",
+      "output": "deepseek"
+    },
+    {
+      "source": "tamper-deepseek",
+      "target": "read-tamper-deepseek"
+    },
+    {
+      "source": "read-tamper-deepseek",
+      "target": "record-deepseek"
+    },
+    {
+      "source": "record-deepseek",
+      "target": "judge-ok-deepseek"
+    },
+    {
+      "source": "judge-ok-deepseek",
+      "target": "round-start",
+      "output": "pass"
+    },
+    {
+      "source": "judge-ok-deepseek",
+      "target": "void-note-deepseek",
+      "output": "void"
+    },
+    {
+      "source": "void-note-deepseek",
+      "target": "first-void"
+    },
+    {
+      "source": "first-void",
+      "target": "end-tamper-void",
+      "output": "initial"
+    },
+    {
+      "source": "first-void",
+      "target": "mark-void",
+      "output": "fixer"
+    },
+    {
+      "source": "round-start",
+      "target": "slot-family"
+    },
+    {
+      "source": "slot-family",
+      "target": "route-judge"
+    },
+    {
+      "source": "slot2-family",
+      "target": "route-judge"
+    },
+    {
+      "source": "route-judge",
+      "target": "end-no-panel",
+      "output": "none"
+    },
+    {
+      "source": "route-judge",
+      "target": "review-gpt",
+      "output": "gpt"
+    },
+    {
+      "source": "review-gpt",
+      "target": "read-gpt"
+    },
+    {
+      "source": "read-gpt",
+      "target": "take-gpt"
+    },
+    {
+      "source": "take-gpt",
+      "target": "slot-verdict"
+    },
+    {
+      "source": "route-judge",
+      "target": "review-claude",
+      "output": "claude"
+    },
+    {
+      "source": "review-claude",
+      "target": "read-claude"
+    },
+    {
+      "source": "read-claude",
+      "target": "take-claude"
+    },
+    {
+      "source": "take-claude",
+      "target": "slot-verdict"
+    },
+    {
+      "source": "route-judge",
+      "target": "review-deepseek",
+      "output": "deepseek"
+    },
+    {
+      "source": "review-deepseek",
+      "target": "read-deepseek"
+    },
+    {
+      "source": "read-deepseek",
+      "target": "take-deepseek"
+    },
+    {
+      "source": "take-deepseek",
+      "target": "slot-verdict"
+    },
+    {
+      "source": "slot-verdict",
+      "target": "next-slot",
+      "output": "approve"
+    },
+    {
+      "source": "slot-verdict",
+      "target": "slot-changes",
+      "output": "changes"
+    },
+    {
+      "source": "slot-verdict",
+      "target": "end-judge-invalid",
+      "output": "invalid"
+    },
+    {
+      "source": "slot-changes",
+      "target": "slot-which"
+    },
+    {
+      "source": "slot-which",
+      "target": "mf-slot1",
+      "output": "one"
+    },
+    {
+      "source": "slot-which",
+      "target": "mf-slot2",
+      "output": "two"
+    },
+    {
+      "source": "mf-slot1",
+      "target": "next-slot"
+    },
+    {
+      "source": "mf-slot2",
+      "target": "next-slot"
+    },
+    {
+      "source": "next-slot",
+      "target": "panel-end",
+      "output": "done"
+    },
+    {
+      "source": "next-slot",
+      "target": "is-r3",
+      "output": "maybe"
+    },
+    {
+      "source": "is-r3",
+      "target": "slot2-family",
+      "output": "r3"
+    },
+    {
+      "source": "is-r3",
+      "target": "panel-end",
+      "output": "done"
+    },
+    {
+      "source": "panel-end",
+      "target": "plan-keep-where",
+      "output": "approve"
+    },
+    {
+      "source": "finalize",
+      "target": "end-approved"
+    },
+    {
+      "source": "panel-end",
+      "target": "take-must-fix",
+      "output": "changes"
+    },
+    {
+      "source": "take-must-fix",
+      "target": "rounds-left"
+    },
+    {
+      "source": "rounds-left",
+      "target": "end-rounds",
+      "output": "exhausted"
+    },
+    {
+      "source": "rounds-left",
+      "target": "mark-progress",
+      "output": "again"
+    },
+    {
+      "source": "mark-progress",
+      "target": "route-progress"
+    },
+    {
+      "source": "route-progress",
+      "target": "fixer-deepseek",
+      "output": "default"
+    },
+    {
+      "source": "route-progress",
+      "target": "fixer-claude",
+      "output": "rescue"
+    },
+    {
+      "source": "fixer-deepseek",
+      "target": "cap-fixer"
+    },
+    {
+      "source": "cap-fixer",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-fixer",
+      "target": "fixer",
+      "output": "ok"
+    },
+    {
+      "source": "fixer",
+      "target": "halt-fixer"
+    },
+    {
+      "source": "halt-fixer",
+      "target": "is-halt-fixer"
+    },
+    {
+      "source": "is-halt-fixer",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "is-halt-fixer",
+      "target": "gates",
+      "output": "go"
+    },
+    {
+      "source": "fixer-claude",
+      "target": "cap-fixer-rescue"
+    },
+    {
+      "source": "cap-fixer-rescue",
+      "target": "end-pass-cap",
+      "output": "exhausted"
+    },
+    {
+      "source": "cap-fixer-rescue",
+      "target": "fixer-rescue",
+      "output": "ok"
+    },
+    {
+      "source": "fixer-rescue",
+      "target": "halt-fixer-rescue"
+    },
+    {
+      "source": "halt-fixer-rescue",
+      "target": "is-halt-fixer-rescue"
+    },
+    {
+      "source": "is-halt-fixer-rescue",
+      "target": "end-halt",
+      "output": "halt"
+    },
+    {
+      "source": "is-halt-fixer-rescue",
+      "target": "gates",
+      "output": "go"
+    },
+    {
+      "source": "mark-fail",
+      "target": "route-fail"
+    },
+    {
+      "source": "route-fail",
+      "target": "fixer-deepseek",
+      "output": "retry"
+    },
+    {
+      "source": "route-fail",
+      "target": "fixer-claude",
+      "output": "rescue"
+    },
+    {
+      "source": "route-fail",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "mark-void",
+      "target": "route-void"
+    },
+    {
+      "source": "route-void",
+      "target": "fixer-deepseek",
+      "output": "retry"
+    },
+    {
+      "source": "route-void",
+      "target": "fixer-claude",
+      "output": "rescue"
+    },
+    {
+      "source": "route-void",
+      "target": "end-stopped",
+      "output": "stop"
+    },
+    {
+      "source": "seed-families",
+      "target": "plan-where",
+      "output": "none"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-ds",
+      "output": "ds"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-cl",
+      "output": "cl"
+    },
+    {
+      "source": "seed-families",
+      "target": "seed-both",
+      "output": "both"
+    },
+    {
+      "source": "seed-families",
+      "target": "end-unknown-family",
+      "output": "unknown"
+    },
+    {
+      "source": "seed-ds",
+      "target": "plan-where"
+    },
+    {
+      "source": "seed-cl",
+      "target": "plan-where"
+    },
+    {
+      "source": "seed-both",
+      "target": "plan-where"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-none",
+      "output": "glm-none"
+    },
+    {
+      "source": "panel-glm-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-deepseek",
+      "output": "glm-deepseek"
+    },
+    {
+      "source": "panel-glm-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-claude",
+      "output": "glm-claude"
+    },
+    {
+      "source": "panel-glm-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-glm-both",
+      "output": "glm-both"
+    },
+    {
+      "source": "panel-glm-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-none",
+      "output": "claude-none"
+    },
+    {
+      "source": "panel-claude-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-deepseek",
+      "output": "claude-deepseek"
+    },
+    {
+      "source": "panel-claude-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-claude",
+      "output": "claude-claude"
+    },
+    {
+      "source": "panel-claude-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-claude-both",
+      "output": "claude-both"
+    },
+    {
+      "source": "panel-claude-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-none",
+      "output": "gpt-none"
+    },
+    {
+      "source": "panel-gpt-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-deepseek",
+      "output": "gpt-deepseek"
+    },
+    {
+      "source": "panel-gpt-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-claude",
+      "output": "gpt-claude"
+    },
+    {
+      "source": "panel-gpt-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-gpt-both",
+      "output": "gpt-both"
+    },
+    {
+      "source": "panel-gpt-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-none",
+      "output": "deepseek-none"
+    },
+    {
+      "source": "panel-deepseek-none",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-deepseek",
+      "output": "deepseek-deepseek"
+    },
+    {
+      "source": "panel-deepseek-deepseek",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-claude",
+      "output": "deepseek-claude"
+    },
+    {
+      "source": "panel-deepseek-claude",
+      "target": "panel-r3"
+    },
+    {
+      "source": "pick-panel",
+      "target": "panel-deepseek-both",
+      "output": "deepseek-both"
+    },
+    {
+      "source": "panel-deepseek-both",
+      "target": "panel-r3"
+    },
+    {
+      "source": "plan-where",
+      "target": "slice",
+      "output": "file"
+    },
+    {
+      "source": "plan-where",
+      "target": "plan-in-tree",
+      "output": "tree"
+    },
+    {
+      "source": "plan-in-tree",
+      "target": "slice"
+    },
+    {
+      "source": "plan-keep-where",
+      "target": "finalize",
+      "output": "file"
+    },
+    {
+      "source": "plan-keep-where",
+      "target": "plan-keep",
+      "output": "tree"
+    },
+    {
+      "source": "plan-keep",
+      "target": "plan-keep-ok"
+    },
+    {
+      "source": "plan-keep-ok",
+      "target": "finalize",
+      "output": "ok"
+    },
+    {
+      "source": "plan-keep-ok",
+      "target": "end-plan-changed",
+      "output": "changed"
+    },
+    {
+      "source": "head-expected",
+      "target": "setup",
+      "output": "ok"
+    },
+    {
+      "source": "head-expected",
+      "target": "end-head-mismatch",
+      "output": "mismatch"
+    },
+    {
+      "source": "panel-r3",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "is-r3",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "judge-needed",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "route-progress",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "is-halt-fixer",
+      "target": "end-contract",
+      "output": "bad"
+    },
+    {
+      "source": "is-halt-fixer-rescue",
+      "target": "end-contract",
+      "output": "bad"
+    }
+  ],
+  "presentation": {
+    "revision": "01a23e03-c85a-753c-ba60-18776a032930",
+    "savedAt": "2026-12-03T22:26:05.018343637Z",
+    "reason": "update",
+    "scope": "private",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "name": "ARB-review",
+    "retained": {
+      "source": "layout",
+      "fromRevision": "01a23e02-a7ed-7985-8b83-21bbdb5c07a2",
+      "fromGeneration": 1,
+      "positions": {
+        "cap-fixer": {
+          "x": 1111.7,
+          "y": 12804
+        },
+        "cap-fixer-rescue": {
+          "x": 1484.99,
+          "y": 12804
+        },
+        "end-approved": {
+          "x": 3222.53,
+          "y": 12696
+        },
+        "end-contract": {
+          "x": 2555.76,
+          "y": 13944
+        },
+        "end-gates-failed": {
+          "x": 1435.6000000000001,
+          "y": 2906
+        },
+        "end-halt": {
+          "x": 1259.01,
+          "y": 13944
+        },
+        "end-head-mismatch": {
+          "x": 2696.82,
+          "y": 442
+        },
+        "end-judge-invalid": {
+          "x": 2702.26,
+          "y": 9682
+        },
+        "end-no-panel": {
+          "x": 2442.1,
+          "y": 8388
+        },
+        "end-pass-cap": {
+          "x": 1252.51,
+          "y": 13164
+        },
+        "end-plan-changed": {
+          "x": 3458.53,
+          "y": 12248
+        },
+        "end-rejected": {
+          "x": 2186.9500000000003,
+          "y": 2204
+        },
+        "end-rounds": {
+          "x": 3008.7200000000003,
+          "y": 11926
+        },
+        "end-stopped": {
+          "x": 1270.38,
+          "y": 8808
+        },
+        "end-tamper-void": {
+          "x": 2247.01,
+          "y": 7895
+        },
+        "end-unknown-family": {
+          "x": 5588.5,
+          "y": 3900
+        },
+        "fb-fail": {
+          "x": 1760.6000000000001,
+          "y": 2906
+        },
+        "finalize": {
+          "x": 3222.53,
+          "y": 12248
+        },
+        "first-gates": {
+          "x": 2342.7000000000003,
+          "y": 2588
+        },
+        "first-void": {
+          "x": 2291.51,
+          "y": 7549
+        },
+        "fixer": {
+          "x": 953.51,
+          "y": 13164
+        },
+        "fixer-claude": {
+          "x": 1449.49,
+          "y": 12696
+        },
+        "fixer-deepseek": {
+          "x": 1089.7,
+          "y": 12696
+        },
+        "fixer-rescue": {
+          "x": 1577.51,
+          "y": 13164
+        },
+        "gates": {
+          "x": 2477.9500000000003,
+          "y": 2204
+        },
+        "gates-ok": {
+          "x": 2477.9500000000003,
+          "y": 2312
+        },
+        "halt-fixer": {
+          "x": 940.51,
+          "y": 13290
+        },
+        "halt-fixer-rescue": {
+          "x": 1577.51,
+          "y": 13290
+        },
+        "head-expected": {
+          "x": 2546.82,
+          "y": 148
+        },
+        "init": {
+          "x": 2552.32,
+          "y": 40
+        },
+        "is-halt-fixer": {
+          "x": 965.51,
+          "y": 13416
+        },
+        "is-halt-fixer-rescue": {
+          "x": 1602.51,
+          "y": 13416
+        },
+        "is-r3": {
+          "x": 2974.6,
+          "y": 10608
+        },
+        "judge-needed": {
+          "x": 2813.17,
+          "y": 5421
+        },
+        "judge-ok-claude": {
+          "x": 2511.1,
+          "y": 6745
+        },
+        "judge-ok-deepseek": {
+          "x": 2814.1,
+          "y": 6745
+        },
+        "judge-ok-gpt": {
+          "x": 2148.6,
+          "y": 6745
+        },
+        "mark-fail": {
+          "x": 152.5,
+          "y": 3900
+        },
+        "mark-progress": {
+          "x": 2612.7200000000003,
+          "y": 11926
+        },
+        "mark-void": {
+          "x": 1183.01,
+          "y": 7895
+        },
+        "mf-slot1": {
+          "x": 2876.6,
+          "y": 10084
+        },
+        "mf-slot2": {
+          "x": 3112.6,
+          "y": 10084
+        },
+        "next-slot": {
+          "x": 3086.1,
+          "y": 10346
+        },
+        "panel-claude-both": {
+          "x": 2663.5,
+          "y": 3900
+        },
+        "panel-claude-claude": {
+          "x": 2338.5,
+          "y": 3900
+        },
+        "panel-claude-deepseek": {
+          "x": 2013.5,
+          "y": 3900
+        },
+        "panel-claude-none": {
+          "x": 1688.5,
+          "y": 3900
+        },
+        "panel-deepseek-both": {
+          "x": 5263.5,
+          "y": 3900
+        },
+        "panel-deepseek-claude": {
+          "x": 4938.5,
+          "y": 3900
+        },
+        "panel-deepseek-deepseek": {
+          "x": 4613.5,
+          "y": 3900
+        },
+        "panel-deepseek-none": {
+          "x": 4288.5,
+          "y": 3900
+        },
+        "panel-end": {
+          "x": 3189.1,
+          "y": 10940
+        },
+        "panel-full": {
+          "x": 2738.5,
+          "y": 5131
+        },
+        "panel-glm-both": {
+          "x": 1363.5,
+          "y": 3900
+        },
+        "panel-glm-claude": {
+          "x": 1038.5,
+          "y": 3900
+        },
+        "panel-glm-deepseek": {
+          "x": 713.5,
+          "y": 3900
+        },
+        "panel-glm-none": {
+          "x": 388.5,
+          "y": 3900
+        },
+        "panel-gpt-both": {
+          "x": 3963.5,
+          "y": 3900
+        },
+        "panel-gpt-claude": {
+          "x": 3638.5,
+          "y": 3900
+        },
+        "panel-gpt-deepseek": {
+          "x": 3313.5,
+          "y": 3900
+        },
+        "panel-gpt-none": {
+          "x": 2988.5,
+          "y": 3900
+        },
+        "panel-r3": {
+          "x": 2756.5,
+          "y": 4757
+        },
+        "panel-start": {
+          "x": 2578.7000000000003,
+          "y": 2588
+        },
+        "pick-panel": {
+          "x": 1996.6000000000001,
+          "y": 2906
+        },
+        "plan-in-tree": {
+          "x": 2225.2000000000003,
+          "y": 1544
+        },
+        "plan-keep": {
+          "x": 3337.36,
+          "y": 11562
+        },
+        "plan-keep-ok": {
+          "x": 3413.7200000000003,
+          "y": 11926
+        },
+        "plan-keep-where": {
+          "x": 3316.2000000000003,
+          "y": 11258
+        },
+        "plan-ok": {
+          "x": 2342.7000000000003,
+          "y": 1872
+        },
+        "plan-where": {
+          "x": 2301.7000000000003,
+          "y": 1264
+        },
+        "read-claude": {
+          "x": 2995.1,
+          "y": 8808
+        },
+        "read-deepseek": {
+          "x": 3231.1,
+          "y": 8808
+        },
+        "read-gpt": {
+          "x": 2759.1,
+          "y": 8808
+        },
+        "read-tamper-claude": {
+          "x": 2497.35,
+          "y": 6347
+        },
+        "read-tamper-deepseek": {
+          "x": 2778.35,
+          "y": 6347
+        },
+        "read-tamper-gpt": {
+          "x": 2158.35,
+          "y": 6347
+        },
+        "record-claude": {
+          "x": 2482.6,
+          "y": 6637
+        },
+        "record-deepseek": {
+          "x": 2775.6,
+          "y": 6637
+        },
+        "record-gpt": {
+          "x": 2130.6,
+          "y": 6637
+        },
+        "review-claude": {
+          "x": 3003.1,
+          "y": 8388
+        },
+        "review-deepseek": {
+          "x": 3239.1,
+          "y": 8388
+        },
+        "review-gpt": {
+          "x": 2767.1,
+          "y": 8388
+        },
+        "round-start": {
+          "x": 2858.51,
+          "y": 7245
+        },
+        "rounds-left": {
+          "x": 2999.36,
+          "y": 11562
+        },
+        "route-fail": {
+          "x": 117,
+          "y": 4757
+        },
+        "route-judge": {
+          "x": 2916.85,
+          "y": 7895
+        },
+        "route-progress": {
+          "x": 2613.7200000000003,
+          "y": 12248
+        },
+        "route-void": {
+          "x": 1129.76,
+          "y": 8388
+        },
+        "seed-both": {
+          "x": 2494.82,
+          "y": 942
+        },
+        "seed-cl": {
+          "x": 2169.82,
+          "y": 942
+        },
+        "seed-ds": {
+          "x": 1844.82,
+          "y": 942
+        },
+        "seed-families": {
+          "x": 2340.32,
+          "y": 568
+        },
+        "setup": {
+          "x": 2421.82,
+          "y": 442
+        },
+        "slice": {
+          "x": 2315.2000000000003,
+          "y": 1764
+        },
+        "slot-changes": {
+          "x": 3027.26,
+          "y": 9682
+        },
+        "slot-family": {
+          "x": 2995.8,
+          "y": 7549
+        },
+        "slot-verdict": {
+          "x": 2936.93,
+          "y": 9378
+        },
+        "slot-which": {
+          "x": 3032.26,
+          "y": 9808
+        },
+        "slot2-family": {
+          "x": 2819.1,
+          "y": 10940
+        },
+        "take-claude": {
+          "x": 2981.6,
+          "y": 9102
+        },
+        "take-deepseek": {
+          "x": 3227.6,
+          "y": 9102
+        },
+        "take-gpt": {
+          "x": 2745.6,
+          "y": 9102
+        },
+        "take-must-fix": {
+          "x": 3079.2000000000003,
+          "y": 11258
+        },
+        "tamper-claude": {
+          "x": 2557.2200000000003,
+          "y": 6057
+        },
+        "tamper-deepseek": {
+          "x": 2793.2200000000003,
+          "y": 6057
+        },
+        "tamper-gpt": {
+          "x": 2241.2200000000003,
+          "y": 6057
+        },
+        "tamper-route": {
+          "x": 2617.4700000000003,
+          "y": 5711
+        },
+        "void-note-claude": {
+          "x": 2286.51,
+          "y": 7245
+        },
+        "void-note-deepseek": {
+          "x": 2532.51,
+          "y": 7245
+        },
+        "void-note-gpt": {
+          "x": 2040.51,
+          "y": 7245
+        }
+      }
+    }
+  }
+}

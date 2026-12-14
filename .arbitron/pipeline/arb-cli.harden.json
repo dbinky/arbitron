@@ -1,0 +1,53 @@
+{
+  "slug": "arb-cli",
+  "base_ref": "main",
+  "merge_base": "22709990b9e21e7b3b9c7c16d4351acd493251d2",
+  "threshold": 80,
+  "result": "scored",
+  "skip_reason": "",
+  "score": 80.96,
+  "gate_passed": true,
+  "rounds": [
+    {
+      "round": 0,
+      "voided": false,
+      "score": 80.96
+    }
+  ],
+  "languages": [
+    {
+      "language": "go",
+      "tool": "gremlins",
+      "version": "",
+      "version_status": "unparseable",
+      "version_warning": "gremlins's version could not be read from its probe output; it is not the tested 0.6.0, or at least not verified to be",
+      "status": "runnable",
+      "reason": "",
+      "test_command": "go test -timeout 30m ./...",
+      "test_command_source": "baseline"
+    },
+    {
+      "language": "js",
+      "tool": "StrykerJS",
+      "version": "10.1.1",
+      "version_status": "supported",
+      "version_warning": "",
+      "status": "runnable",
+      "reason": "",
+      "test_command": "cd dashboard && npx tsc --noEmit && npx vitest run",
+      "test_command_source": "baseline"
+    }
+  ],
+  "totals": {
+    "killed": 1423,
+    "timeout": 27,
+    "survived": 240,
+    "no_coverage": 101,
+    "excluded": 0,
+    "total": 1791,
+    "approved_equivalents": 0,
+    "denominator": 1791
+  },
+  "approved_equivalents": [],
+  "finished_at": "2026-12-08T23:21:57Z"
+}

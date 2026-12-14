@@ -116,7 +116,7 @@ func TestConversationHandler_Intent_EndSessionPersistsAndCompletes(t *testing.T)
 func TestConversationHandler_Intent_ResolveFailurePersistsNothing(t *testing.T) {
 	instRepo, nodeExecRepo, _, bus, queue, instanceID := conversationTestSetup(t)
 	repo := fileIntentRepo(t, filepath.Join(t.TempDir(), "c.db"))
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(newMockStreamingChatProvider()), newFakeResolver(), bus, queue)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(newMockStreamingChatProvider()), newFakeResolver(), bus, queue)
 	h.(turnIntentSetter).SetTurnIntents(repo)
 	h.(turnLeaseSetter).SetTurnLeases(engine.NewMemoryTurnLeaseStore(), time.Minute) // turnLeaseSetter: P4 T2 test file
 	require.Error(t, h.HandleMessage(convoCtx(), instanceID, "unknown profile"))

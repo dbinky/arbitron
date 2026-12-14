@@ -16,7 +16,7 @@ func TestMigration041_CreatesPoolTables(t *testing.T) {
 		assert.Equal(t, 1, n, "table %s", table)
 	}
 	var applied int
-	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 41`).Scan(&applied))
+	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 43`).Scan(&applied))
 	assert.Equal(t, 1, applied)
 }
 

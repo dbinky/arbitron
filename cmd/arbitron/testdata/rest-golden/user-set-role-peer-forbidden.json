@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "PUT",
+    "path": "/api/v1/users/{user.peer}/role",
+    "body": "{\"role\":\"admin\"}"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "body": {
+    "code": "FORBIDDEN",
+    "error": "admin only"
+  }
+}

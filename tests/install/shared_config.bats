@@ -101,7 +101,7 @@ _env() { printf '%s/arbitron.env\n' "$ARB_ETC"; }
   generate_master_key
   write_shared_env
   local cfg env; cfg="$(_cfg)"; env="$(_env)"
-  ! grep -qF 'top-secret-value' "$cfg"
+  ! grep -qF 'top-secret-value' "$cfg" || false
   grep -qE '^ARBITRON_AUTH_OIDC_CLIENTSECRET=top-secret-value$' "$env"
   grep -qF 'alice@example.com' "$cfg"   # bootstrap admins land in config
 }

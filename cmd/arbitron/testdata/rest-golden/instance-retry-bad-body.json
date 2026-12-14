@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.failed}/retry",
+    "body": "{\"variables\":"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "invalid request body: unexpected EOF"
+  }
+}

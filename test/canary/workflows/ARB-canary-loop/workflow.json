@@ -1,0 +1,28 @@
+{
+  "name": "ARB-canary-loop",
+  "description": "Canary: a back-edge loop. A script increments a counter; a conditional exits after max_passes passes. No LLM calls.",
+  "author": "canary",
+  "inputs": [
+    {"name": "max_passes", "type": "number", "required": false, "default": 3, "description": "How many passes before the loop exits."}
+  ],
+  "nodes": [
+    {"id": "init", "type": "transform", "entrypoint": true, "label": "Init",
+     "config": {"operations": [{"variable": "count", "operation": "set", "value": 0}]}},
+    {"id": "bump", "type": "script", "label": "Increment",
+     "config": {"scriptFile": "bump.sh", "args": ["{{count}}", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "carry", "type": "transform", "label": "Carry count",
+     "config": {"operations": [{"variable": "count", "operation": "set", "value": "{{bump.count}}"}]}},
+    {"id": "check", "type": "conditional", "label": "Enough passes?",
+     "config": {"conditions": [{"field": "count", "operator": "gte", "value": "{{max_passes}}", "output": "done"}],
+                "defaultOutput": "again"}},
+    {"id": "finish", "type": "transform", "label": "Finish",
+     "config": {"operations": [{"variable": "final_count", "operation": "set", "value": "{{count}}"}]}}
+  ],
+  "edges": [
+    {"source": "init", "target": "bump"},
+    {"source": "bump", "target": "carry"},
+    {"source": "carry", "target": "check"},
+    {"source": "check", "target": "bump", "output": "again"},
+    {"source": "check", "target": "finish", "output": "done"}
+  ]
+}

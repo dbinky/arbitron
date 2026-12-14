@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
-	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,15 +24,19 @@ const acceptanceFixtureKey = "lr_acceptance_private_fixture"
 
 func TestLunaRouteAcceptanceEvidence_TriggerSchema(t *testing.T) {
 	id := uuid.New()
-	got, err := parseAcceptanceTrigger(`{"id":"` + id.String() + `","queued":false}`)
-	require.NoError(t, err)
-	assert.Equal(t, id, got)
+	for _, state := range []string{"running", "queued"} {
+		got, err := parseAcceptanceTrigger(`{"instanceId":"` + id.String() + `","state":"` + state + `"}`)
+		require.NoError(t, err)
+		assert.Equal(t, id, got)
+	}
 	for _, raw := range []string{
-		`{"message":"` + id.String() + `"}`, `{"id":"wrong","queued":true}`,
-		`{"id":"00000000-0000-0000-0000-000000000000","queued":false}`,
-		`{"id":"` + id.String() + `"}`, `{"id":"` + id.String() + `","queued":"yes"}`,
-		`{"id":"wrong","id":"` + id.String() + `","queued":false}`,
-		`{"id":"` + id.String() + `","queued":false} {}`, `broken ` + acceptanceFixtureKey,
+		`{"message":"` + id.String() + `"}`, `{"instanceId":"wrong","state":"running"}`,
+		`{"instanceId":"00000000-0000-0000-0000-000000000000","state":"queued"}`,
+		`{"instanceId":"` + id.String() + `"}`, `{"instanceId":"` + id.String() + `","state":true}`,
+		`{"instanceId":"` + id.String() + `","state":"paused"}`,
+		`{"id":"` + id.String() + `","queued":false}`,
+		`{"instanceId":"wrong","instanceId":"` + id.String() + `","state":"running"}`,
+		`{"instanceId":"` + id.String() + `","state":"running"} {}`, `broken ` + acceptanceFixtureKey,
 	} {
 		got, err := parseAcceptanceTrigger(raw)
 		require.Error(t, err)
@@ -307,17 +311,24 @@ func testLunaRouteAcceptanceChatSink(t *testing.T, model string) {
 	assert.NotContains(t, text, acceptanceFixtureKey)
 	isErr, text = call("connection_models", map[string]any{"name": "lr"})
 	require.False(t, isErr, "connection_models failed")
-	var discovery provider.DiscoveryView
+	var discovery apidto.DiscoveryView
 	require.NoError(t, json.Unmarshal([]byte(text), &discovery))
 	require.Len(t, discovery.Models, 1)
 	assert.Equal(t, model, discovery.Models[0].ID)
-	assert.Equal(t, provider.FactView{Support: "supported", Evidence: "ev#chat"}, discovery.Models[0].Tasks["chat"])
+	assert.Equal(t, apidto.FactView{Support: "supported", Evidence: "ev#chat"}, discovery.Models[0].Tasks["chat"])
 	isErr, text = call("profile_create", map[string]any{"alias": "acceptance-chat", "kind": "chat", "connection_ref": "lr", "model": model})
 	require.False(t, isErr, "profile_create failed")
 	id := triggerViaMCP(t, call, "acceptance-chat")
 	inst := waitLunaRouteTerminal(t, ds, id)
-	assert.Equal(t, map[string]string{"acceptance-chat": model}, inst.ModelPins)
-	assert.Equal(t, instance.ModelPinsVersionSnapshot, inst.ModelPinsVersion)
+	assert.Equal(t, id, inst.ID)
+	assert.Equal(t, instance.StateCompleted, inst.State)
+	// Model pins are internal and absent from the canonical REST/MCP DTO.
+	// Verify the durable selection on the actual run instead of expecting
+	// private domain fields in instance_get's public response.
+	saved, err := ds.instanceRepo.Get(adminCtxForLocalUser(t, ds), id)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"acceptance-chat": model}, saved.ModelPins)
+	assert.Equal(t, instance.ModelPinsVersionSnapshot, saved.ModelPinsVersion)
 	node, err := ds.nodeExecRepo.GetByInstanceAndNode(adminCtxForLocalUser(t, ds), id, "ask")
 	require.NoError(t, err)
 	require.NotNil(t, node)

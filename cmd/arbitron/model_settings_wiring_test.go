@@ -70,7 +70,7 @@ func TestModelSettingsWiringRoundTrip(t *testing.T) {
 		return response.Result
 	}
 	const mcpCatalog = "https://catalog.example.test/mcp-root.json"
-	assert.False(t, call("system_settings_update", map[string]any{"catalog_url": mcpCatalog}).IsError)
+	assert.False(t, call("system_settings_update", map[string]any{"catalogUrl": mcpCatalog}).IsError)
 	stored, err = ds.SystemSettings.ReadInternal(admin)
 	require.NoError(t, err)
 	assert.Equal(t, mcpCatalog, stored.CatalogURL, "MCP must write through to SQLite")
@@ -88,7 +88,7 @@ func TestModelSettingsWiringRoundTrip(t *testing.T) {
 	assert.True(t, public.TeamsConfigured)
 	assert.Equal(t, mcpCatalog, public.CatalogURL)
 	assert.Equal(t, config.RedactedSecret, public.TeamsWebhookURL)
-	require.False(t, call("system_settings_update", map[string]any{"teams_webhook_url": ""}).IsError)
+	require.False(t, call("system_settings_update", map[string]any{"teamsWebhookUrl": ""}).IsError)
 	reopened, err = ds.SystemSettings.ReadInternal(admin)
 	require.NoError(t, err)
 	assert.Empty(t, reopened.TeamsWebhookURL)
@@ -149,7 +149,7 @@ func TestModelSettingsMCPHTTPRouteWiring(t *testing.T) {
 		assert.NotContains(t, w.Body.String(), `"isError":true`, w.Body.String())
 		return w.Body.String()
 	}
-	call("system_settings_update", map[string]any{"catalog_url": catalog, "teams_webhook_url": secret})
+	call("system_settings_update", map[string]any{"catalogUrl": catalog, "teamsWebhookUrl": secret})
 	stored, err := ds.SystemSettings.ReadInternal(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, catalog, stored.CatalogURL, "MCP over HTTP must reach SQLite")

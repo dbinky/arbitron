@@ -193,6 +193,11 @@ func (st *p3Stack) crashAndRestart(t *testing.T) {
 	priorRunners, err := old.runners.registry.ListRunners(context.Background())
 	require.NoError(t, err)
 	require.NoError(t, old.db.Close())
+	// A dead process holds no owner lock (decision 0052): release it, as
+	// group_e2e_test does, so the restarted stack can take the database.
+	if old.ownerLock != nil {
+		require.NoError(t, old.ownerLock.Release())
+	}
 	t.Cleanup(func() {
 		for _, g := range []string{"hold", "b", "child", "bf"} {
 			st.release(t, g)

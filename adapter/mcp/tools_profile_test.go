@@ -414,16 +414,15 @@ func TestProfileCreate_NonStringAllowedToolsElement(t *testing.T) {
 	assert.Contains(t, strings.ToLower(extractText(t, res)), "string")
 }
 
-// Pass 2: provider_capabilities serializes model_overrides and effort_floor so
-// callers can discover flooring rules before writing — verifies the full
-// backendCapabilityBody → modelCapabilityBody → EffortFloor chain.
+// provider_capabilities serializes modelOverrides and effortFloor through the
+// shared capability mapper so callers can discover flooring rules before writing.
 func TestProviderCapabilities_IncludesModelOverridesAndFloor(t *testing.T) {
 	srv := newProfileServer(t, newMemProfileStore(), &noopReloader{})
 	res := callTool(t, srv, "provider_capabilities", nil)
 	require.False(t, res.IsError, extractText(t, res))
 	body := extractText(t, res)
-	assert.Contains(t, body, "model_overrides", "model overrides must be serialized")
-	assert.Contains(t, body, "effort_floor", "effort floor must be serialized so callers can discover flooring")
+	assert.Contains(t, body, "modelOverrides", "model overrides must be serialized")
+	assert.Contains(t, body, "effortFloor", "effort floor must be serialized so callers can discover flooring")
 	assert.Contains(t, body, "sonnet-4.6", "the override model must appear by name")
 	// The floor entry "xhigh" -> "high" must be present.
 	assert.Contains(t, body, "xhigh", "xhigh must appear as a floor source key")

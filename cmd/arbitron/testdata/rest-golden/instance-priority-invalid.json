@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.waiting}/priority",
+    "body": "{\"priority\":\"urgent\"}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "invalid priority: must be high, normal, or low"
+  }
+}

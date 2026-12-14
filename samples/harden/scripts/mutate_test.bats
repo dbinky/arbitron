@@ -478,3 +478,66 @@ assert_run_isolated() {
   [[ "$stderr" != *HOSTILE-ENV-BEGIN* ]]
   [ ! -s "$T/gremlins.count" ]
 }
+
+# --- A suite that fails only inside the sandbox -------------------------------
+
+# The tool's coverage run fails (a test that only breaks in the sandbox) after a
+# large log. The failing test names and the first failure's lines must lead the
+# node error, within its first 4KB, ahead of the log the engine cuts at 1MB.
+@test "a failing in-sandbox suite is summarized at the top of stderr" {
+  cat > "$STUBS/gremlins" <<'EOF'
+#!/bin/sh
+i=0; while [ "$i" -lt 3000 ]; do echo "ok  	noise/pkg$i	0.01s (cached) padding padding padding"; i=$((i + 1)); done
+printf -- '--- FAIL: TestProxyTLS (0.02s)\n    proxy_test.go:41: remote error: tls: bad certificate\nFAIL\ttoy/proxy\t0.3s\n'
+echo "failed to gather coverage" >&2
+exit 1
+EOF
+  chmod +x "$STUBS/gremlins"
+  run_it
+  [ "$status" -eq 1 ]
+  head4k="$(printf '%s' "$stderr" | head -c 4096)"
+  [[ "$head4k" == *"--- FAIL: TestProxyTLS"* ]] || { printf '%s\n' "$head4k"; return 1; }
+  [[ "$head4k" == *"bad certificate"* ]]
+  [[ "$head4k" == *"toy/proxy"* ]]
+  # The full log still follows, and is kept on disk.
+  [[ "$stderr" == *"failed to gather coverage"* ]]
+  [ -s "$WS/harden/run/go.log" ]
+}
+
+# --- Adapter logs at exit ---------------------------------------------------------
+
+# loud_gremlins : the gremlins stub, after printing a log larger than the 1MB the
+# engine keeps of a node's stderr
+loud_gremlins() {
+  cat > "$STUBS/gremlins" <<EOF
+#!/bin/sh
+i=0; while [ "\$i" -lt 30000 ]; do echo "     KILLED CONDITIONALS_NEGATION at pkg/a.go:\$i:1 padding padding"; i=\$((i + 1)); done
+n=\$(( \$(cat '$T/gremlins.count' 2>/dev/null || echo 0) + 1 ))
+echo "\$n" > '$T/gremlins.count'
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && o="\$2"; shift; done
+cp "$FX/gremlins.\$n.json" "\$o"
+EOF
+  chmod +x "$STUBS/gremlins"
+}
+
+@test "regression: a successful run whose stderr reader stops early (the engine's 1MB cap, scaled down) still exits 0" {
+  # The progress lines fit in the 4KB read; the replayed log does not.
+  loud_gremlins
+  snap="$(jq -nc --arg w "$WORK" --arg ws "$WS" --arg mb "$BASE_SHA" --argjson l "$LANGS" \
+    '{work_dir:$w, workspace:$ws, harden_round:0, scope:{merge_base:$mb}, detect:{languages:$l} }')"
+  env PATH="$STUBS:$SYS" sh -c '{ printf "%s" "$1" | sh "$2" 2>&1 >"$3"; echo $? > "$4"; } | head -c 4096 >/dev/null' \
+    _ "$snap" "$SCRIPT" "$T/stdout" "$T/rc"
+  [ "$(cat "$T/rc")" = 0 ] || { echo "exit $(cat "$T/rc")"; return 1; }
+  [ "$(st '.mutants | length')" = "7" ]
+}
+
+@test "a large adapter log is replayed as its last 128KB, pointing at the full log, so stderr stays under the engine's 1MB" {
+  loud_gremlins
+  run_it
+  [ "$status" -eq 0 ] || { echo "$stderr" | head -c 2000; return 1; }
+  [ "${#stderr}" -lt 1000000 ] || { echo "stderr is ${#stderr} bytes"; return 1; }
+  [[ "$stderr" == *"last 131072 bytes"*"$WS/harden/run/go.log"* ]] || { echo "$stderr" | head -c 600; return 1; }
+  # The tail is what is kept: the log's final line is in the replay.
+  [[ "$stderr" == *"pkg/a.go:29999:1"* ]]
+  [ "$(wc -c < "$WS/harden/run/go.log")" -gt 1000000 ]
+}

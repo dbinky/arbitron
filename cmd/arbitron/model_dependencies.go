@@ -11,6 +11,7 @@ import (
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/queue"
 )
 
 // ModelDependencies replaces external I/O only, never model orchestration or persistence.
@@ -25,6 +26,12 @@ type ModelDependencies struct {
 	Now              func() time.Time
 	NewTicker        func(time.Duration) (<-chan time.Time, func())
 	ModelStateSecret []byte
+
+	// unownedTestPeer marks a test-only peer stack that shares a database
+	// another process already owns (the real binary or the primary test
+	// stack). It suppresses the owner lock; no non-test code sets it, which
+	// TestOwnerLock_UnownedPeerOnlyInTests enforces.
+	unownedTestPeer bool
 }
 
 // Start is the single serving lifecycle for HTTP and standalone MCP. Build has
@@ -55,7 +62,10 @@ func (ds *domainStack) Start(ctx context.Context) error {
 	// Bootstrap and manual work use the same coordinator-owned context. Closing
 	// it on lifecycle cancellation also joins work whose caller has gone away.
 	stop := context.AfterFunc(ctx, ds.modelRefresh.coordinator.Close)
-	err := ds.startWork(ctx)
+	err := ds.startInteractiveTurns(ctx)
+	if err == nil {
+		err = ds.startWork(ctx)
+	}
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -142,6 +152,13 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 	}
 	if err := ds.queueMgr.RecoverWebhooks(ctx); err != nil {
 		return fmt.Errorf("recovering webhooks: %w", err)
+	}
+	// The hold watcher starts only after queue recovery, so a held restart has
+	// already installed the admission gate without starting anything. Its first
+	// clear sample drains work that was held before this process started.
+	if ds.queueHold != nil {
+		ds.holdWatcher = queue.NewHoldWatcher(ds.queueHold, ds.queueMgr, 2*time.Second)
+		ds.holdWatcher.Start(ctx)
 	}
 	if err := ds.scheduleEval.Recover(ctx); err != nil {
 		ds.logger.Error("recovering schedules", "error", err)

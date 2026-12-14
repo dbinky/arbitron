@@ -1,0 +1,65 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/workflows/arb-golden"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "author": "",
+    "defaultErrorBehavior": {},
+    "description": "REST characterization fixture",
+    "edges": [
+      {
+        "source": "t1",
+        "target": "t2"
+      }
+    ],
+    "id": "<uuid>",
+    "inputs": [
+      {
+        "description": "subject",
+        "name": "topic",
+        "required": false,
+        "type": "string"
+      }
+    ],
+    "name": "arb-golden",
+    "nodes": [
+      {
+        "config": {
+          "operations": [
+            {
+              "operation": "set",
+              "value": true,
+              "variable": "prepared"
+            }
+          ]
+        },
+        "description": "",
+        "entrypoint": true,
+        "errorBehavior": {},
+        "id": "t1",
+        "label": "Prepare",
+        "type": "transform"
+      },
+      {
+        "config": {
+          "operations": [
+            {
+              "operation": "set",
+              "value": true,
+              "variable": "finished"
+            }
+          ]
+        },
+        "description": "",
+        "errorBehavior": {},
+        "id": "t2",
+        "label": "Finish",
+        "type": "transform"
+      }
+    ]
+  }
+}

@@ -52,7 +52,7 @@ func TestMigration042_DownRemovesColumnsAndRows(t *testing.T) {
 	db := setupTestDB(t)
 	require.NoError(t, NewNotificationRepo(db.DB).Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeSourceLoggedOut, WorkflowName: "x"}))
 	require.NoError(t, NewNotificationRepo(db.DB).Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeScheduleSkipped, WorkflowName: "y"}))
-	down, err := migrationsFS.ReadFile("migrations/042_node_execution_placement.down.sql")
+	down, err := migrationsFS.ReadFile("migrations/044_node_execution_placement.down.sql")
 	require.NoError(t, err)
 	_, err = db.DB.Exec(string(down))
 	require.NoError(t, err)

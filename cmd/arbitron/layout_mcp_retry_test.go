@@ -61,6 +61,7 @@ func TestLayoutMCPE2E_RetryGenerationSinks(t *testing.T) {
 	// Nil wiring and empty tokens must fail the success path without generation changes.
 	deps := ds.mcpDeps()
 	deps.Layouts = nil
+	deps.WorkflowRead = layout.NewWorkflowReadService(ds.workflowSvc, nil)
 	unwired := adaptmcp.NewServerWithDeps("nil", "test", deps)
 	adaptmcp.RegisterAllTools(unwired)
 	for _, tc := range []struct {

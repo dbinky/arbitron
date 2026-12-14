@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -112,6 +113,23 @@ func gtDecodeValidation(t *testing.T, text string) gtValidation {
 	t.Helper()
 	var v gtValidation
 	require.NoError(t, json.Unmarshal([]byte(text), &v), text)
+	return v
+}
+
+// gtFindings preserves rejected-write findings alongside the coded envelope.
+func gtFindings(t *testing.T, res *gomcp.CallToolResult) gtValidation {
+	t.Helper()
+	require.True(t, res.IsError)
+	require.Len(t, res.Content, 2, "coded envelope plus findings")
+	head, ok := res.Content[0].(gomcp.TextContent)
+	require.True(t, ok)
+	var env adaptmcp.ToolErrorBody
+	require.NoError(t, json.Unmarshal([]byte(head.Text), &env))
+	require.Equal(t, "GROUP_VALIDATION_FAILED", env.Error.Code)
+	body, ok := res.Content[1].(gomcp.TextContent)
+	require.True(t, ok)
+	v := gtDecodeValidation(t, body.Text)
+	require.False(t, v.Valid)
 	return v
 }
 
@@ -227,8 +245,7 @@ func TestWorkflowGroupTools_Upsert_PromptFileUsesCallerAndWorkflow(t *testing.T)
 	 "resolverProfile":"agent-p","resolverPromptFile":"prompts/resolve.md"},"successTarget":"done","failureTarget":"failed"}`
 	before := f.raw(t, "wf")
 	res = callTool(t, f.srv, "workflow_group_upsert", map[string]any{"name": "wf", "group": group})
-	require.True(t, res.IsError)
-	assert.Contains(t, gtCodes(gtDecodeValidation(t, extractText(t, res)).Errors), "GROUP_MISSING_PROMPT_FILE")
+	assert.Contains(t, gtCodes(gtFindings(t, res).Errors), "GROUP_MISSING_PROMPT_FILE")
 	assert.Equal(t, before, f.raw(t, "wf"), "another workflow's prompt cannot satisfy the check")
 
 	res = callTool(t, f.srv, "workflow_write_file", map[string]any{
@@ -277,8 +294,7 @@ func TestWorkflowGroupTools_Upsert_GroupValidationFailureIsStructured(t *testing
 	  "completionRule":"quorum","unfinishedBehavior":"wait_for_remaining","gatherMode":"results"},
 	  "successTarget":"done","failureTarget":"failed"}`
 	res := callTool(t, f.srv, "workflow_group_upsert", map[string]any{"name": "wf", "group": bad})
-	assert.True(t, res.IsError)
-	v := gtDecodeValidation(t, extractText(t, res))
+	v := gtFindings(t, res)
 	assert.False(t, v.Valid)
 	assert.Contains(t, gtCodes(v.Errors), "GROUP_INVALID_RULE")
 	for _, e := range v.Errors {
@@ -296,8 +312,7 @@ func TestWorkflowGroupTools_Upsert_ChatResolverRejectedStructured(t *testing.T) 
 	  "completionRule":"all_succeed","unfinishedBehavior":"cancel_unfinished","gatherMode":"results_and_files","resolverProfile":"chat-p"},
 	  "successTarget":"done","failureTarget":"failed"}`
 	res := callTool(t, f.srv, "workflow_group_upsert", map[string]any{"name": "wf", "group": group})
-	assert.True(t, res.IsError)
-	assert.Contains(t, gtCodes(gtDecodeValidation(t, extractText(t, res)).Errors), "GROUP_RESOLVER_PROFILE_KIND")
+	assert.Contains(t, gtCodes(gtFindings(t, res).Errors), "GROUP_RESOLVER_PROFILE_KIND")
 }
 
 func TestWorkflowGroupTools_Upsert_ArgumentAndInputErrors(t *testing.T) {
@@ -344,8 +359,7 @@ func TestWorkflowGroupTools_Upsert_DefaultServiceWithoutCheckersIsRejected(t *te
 	require.False(t, res.IsError, extractText(t, res))
 
 	res = callTool(t, srv, "workflow_group_upsert", map[string]any{"name": "wf", "group": gtBranchesGroup})
-	assert.True(t, res.IsError)
-	assert.Contains(t, gtCodes(gtDecodeValidation(t, extractText(t, res)).Errors), "GROUP_CHECKER_UNAVAILABLE")
+	assert.Contains(t, gtCodes(gtFindings(t, res).Errors), "GROUP_CHECKER_UNAVAILABLE")
 }
 
 func TestWorkflowGroupTools_Upsert_SharedReadOnlyForNonAdmin(t *testing.T) {
@@ -454,8 +468,7 @@ func TestWorkflowGroupTools_Delete(t *testing.T) {
 		before := f.raw(t, "two")
 
 		res := callTool(t, f.srv, "workflow_group_delete", map[string]any{"name": "two", "nodeId": "second"})
-		assert.True(t, res.IsError)
-		v := gtDecodeValidation(t, extractText(t, res))
+		v := gtFindings(t, res)
 		assert.False(t, v.Valid)
 		assert.Contains(t, gtCodes(v.Errors), "GROUP_MISSING_PORT")
 		assert.Equal(t, before, f.raw(t, "two"))
@@ -483,8 +496,7 @@ func TestWorkflowCreateUpdate_GroupErrorsAreStructured(t *testing.T) {
 	 "edges":[{"source":"g","target":"done","output":"success"},{"source":"g","target":"failed","output":"failure"}]}`
 
 	res := callTool(t, f.srv, "workflow_create", map[string]any{"manifest": bad})
-	assert.True(t, res.IsError)
-	v := gtDecodeValidation(t, extractText(t, res))
+	v := gtFindings(t, res)
 	assert.False(t, v.Valid)
 	assert.Contains(t, gtCodes(v.Errors), "GROUP_INVALID_FORM")
 	assert.Nil(t, f.raw(t, "bad"), "rejected create writes no folder")
@@ -496,8 +508,7 @@ func TestWorkflowCreateUpdate_GroupErrorsAreStructured(t *testing.T) {
 	   {"id":"a1","type":"transform","config":{}}],
 	 "edges":[{"source":"first","target":"a1","output":"task","label":"a"}]}`
 	res = callTool(t, f.srv, "workflow_update", map[string]any{"name": "two", "manifest": broken})
-	assert.True(t, res.IsError)
-	assert.Contains(t, gtCodes(gtDecodeValidation(t, extractText(t, res)).Errors), "GROUP_MISSING_PORT")
+	assert.Contains(t, gtCodes(gtFindings(t, res).Errors), "GROUP_MISSING_PORT")
 	assert.Equal(t, before, f.raw(t, "two"))
 }
 

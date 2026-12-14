@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/system/settings"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "catalogUrl": "https://models.dev/api.json",
+    "teamsConfigured": true,
+    "teamsWebhookUrl": "**REDACTED**"
+  }
+}

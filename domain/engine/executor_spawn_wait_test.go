@@ -26,12 +26,20 @@ type fakeSpawnWaits struct {
 	findErr    error
 	candidates []instance.SpawnWaitCandidate
 	listErr    error
+	// runningCandidates and runningListErr serve ListRunningOnTerminalChild;
+	// runningListCalls counts calls so a test can assert the pass was skipped.
+	runningCandidates []instance.SpawnWaitCandidate
+	runningListErr    error
+	runningListCalls  int
 	// instances, when set, makes ClaimWaitingParent a REAL compare-and-set over
 	// the mock repository — the same waiting->running transition the SQL
 	// performs — so a test can assert the parent's resulting state.
 	instances *mockInstanceRepo
 	claimErr  error
 	claimed   []string
+	// loseClaims makes every ClaimWaitingParent lose, modelling the wake
+	// having already moved the parent out of `waiting`.
+	loseClaims bool
 	// findCalls counts FindChildBySpawnNode calls; onFind runs BEFORE each
 	// answer, so a test can simulate the child reaching a terminal state at an
 	// exact point in the executor's sequence (e.g. during the suspend).
@@ -70,6 +78,16 @@ func (f *fakeSpawnWaits) FindChildBySpawnNode(_ context.Context, parentID uuid.U
 	return f.byKey[spawnKey(parentID, nodeID, mode)], nil
 }
 
+func (f *fakeSpawnWaits) ListRunningOnTerminalChild(context.Context) ([]instance.SpawnWaitCandidate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runningListCalls++
+	if f.runningListErr != nil {
+		return nil, f.runningListErr
+	}
+	return f.runningCandidates, nil
+}
+
 func (f *fakeSpawnWaits) ListWaitingOnTerminalChild(context.Context) ([]instance.SpawnWaitCandidate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -86,12 +104,13 @@ func (f *fakeSpawnWaits) ClaimWaitingParent(ctx context.Context, parentID uuid.U
 	f.mu.Lock()
 	claimErr := f.claimErr
 	repo := f.instances
+	lose := f.loseClaims
 	f.claimErr = nil
 	f.mu.Unlock()
 	if claimErr != nil {
 		return false, claimErr
 	}
-	if repo == nil {
+	if repo == nil || lose {
 		return false, nil
 	}
 	inst, err := repo.Get(ctx, parentID)
@@ -107,7 +126,8 @@ func (f *fakeSpawnWaits) ClaimWaitingParent(ctx context.Context, parentID uuid.U
 	return true, nil
 }
 
-// SuspendRunning is unused by the spawn executor; it models the real predicate.
+// SuspendRunning models the real running->waiting predicate the spawn
+// executor's waiting writes use.
 func (f *fakeSpawnWaits) SuspendRunning(ctx context.Context, id uuid.UUID) (bool, error) {
 	f.mu.Lock()
 	repo := f.instances
@@ -120,6 +140,28 @@ func (f *fakeSpawnWaits) SuspendRunning(ctx context.Context, id uuid.UUID) (bool
 		return false, err
 	}
 	return true, repo.UpdateState(ctx, id, instance.StateWaiting)
+}
+
+// SuspendStrandedAt models the real predicate
+// (state = 'running' AND current_node_id = ?) atomically over the mock
+// repository. A nil current node never matches, exactly as NULL never equals a
+// bound parameter in SQL: a fake looser than that would let a test pin a race
+// on a row shape production can never adopt.
+func (f *fakeSpawnWaits) SuspendStrandedAt(_ context.Context, id uuid.UUID, nodeID string) (bool, error) {
+	f.mu.Lock()
+	repo := f.instances
+	f.mu.Unlock()
+	if repo == nil {
+		return false, nil
+	}
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	inst, ok := repo.instances[id]
+	if !ok || inst.State != instance.StateRunning || inst.CurrentNodeID == nil || *inst.CurrentNodeID != nodeID {
+		return false, nil
+	}
+	inst.State = instance.StateWaiting
+	return true, nil
 }
 
 var _ instance.SpawnWaitRepository = (*fakeSpawnWaits)(nil)
@@ -252,6 +294,26 @@ func TestSpawnWait_FirstExecution_SuspendsWithLinkedChild(t *testing.T) {
 	got, err := f.instances.Get(context.Background(), f.parentID)
 	require.NoError(t, err)
 	assert.Equal(t, instance.StateWaiting, got.State)
+}
+
+// A Pause that lands while the node is creating its child must survive: the
+// waiting write is conditional on the parent still running. An unconditional
+// write would flip the paused parent back to waiting, leaving it unresumable
+// (Resume requires paused) while the pause cascade holds its child paused.
+func TestSpawnWait_ParentPausedDuringSpawn_StaysPaused(t *testing.T) {
+	f := newSpawnWaitFixture(t, waitParentSnapshot(t, "ok", "bad"))
+	f.spawner.onSpawn = func() {
+		_ = f.instances.UpdateState(context.Background(), f.parentID, instance.StatePaused)
+	}
+
+	res, err := f.run(t)
+	require.NoError(t, err)
+	assert.True(t, res.IsWait, "the walk halts; resume re-enters and finds the link")
+	require.Len(t, f.spawner.spawned, 1)
+
+	got, err := f.instances.Get(context.Background(), f.parentID)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StatePaused, got.State)
 }
 
 // ---------------------------------------------------------------------------
@@ -525,9 +587,9 @@ func TestSpawnWait_ActiveChildAtReRead_StillSuspends(t *testing.T) {
 func TestSpawnWait_LosingTheClaimFallsBackToWaiting(t *testing.T) {
 	f := newSpawnWaitFixture(t, waitParentSnapshot(t, "ok", "bad"))
 	terminalDuringSuspend(f, instance.StateCompleted)
-	// No repository behind the fake claim => every claim loses, modelling the
-	// wake having already moved the parent out of `waiting`.
-	f.spawnWaits.instances = nil
+	// Every claim loses, modelling the wake having already moved the parent
+	// out of `waiting`.
+	f.spawnWaits.loseClaims = true
 
 	res, err := f.run(t)
 	require.NoError(t, err)

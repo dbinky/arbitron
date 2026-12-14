@@ -1,0 +1,26 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/users"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "id": "<user.local>",
+      "role": "admin",
+      "username": "local"
+    },
+    {
+      "id": "<user.peer>",
+      "role": "user",
+      "username": "peer"
+    },
+    {
+      "id": "<user.owner2>",
+      "role": "user",
+      "username": "owner2"
+    }
+  ]
+}

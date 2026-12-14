@@ -1,0 +1,72 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.waiting}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "createdAt": "<time>",
+    "currentNodeId": "chat",
+    "id": "<inst.waiting>",
+    "interactiveActive": true,
+    "interactiveNodeId": "chat",
+    "layout": {
+      "attemptLimit": 0,
+      "attemptsUsed": 0,
+      "available": true,
+      "displayStatus": "legacy",
+      "findings": [],
+      "jobGeneration": 0,
+      "provenance": "legacy",
+      "resultGeneration": 0,
+      "retained": {
+        "source": "none"
+      },
+      "retryEligible": false,
+      "savedRevision": "",
+      "unreviewed": true
+    },
+    "originalVariables": {
+      "topic": "golden"
+    },
+    "ownerId": "<user.local>",
+    "priority": "normal",
+    "state": "waiting",
+    "updatedAt": "<time>",
+    "variables": {
+      "topic": "golden"
+    },
+    "visibility": "private",
+    "workflowName": "arb-golden",
+    "workflowSnapshot": {
+      "description": "REST characterization fixture",
+      "edges": [
+        {
+          "source": "t1",
+          "target": "chat"
+        }
+      ],
+      "inputs": [],
+      "name": "arb-golden",
+      "nodes": [
+        {
+          "config": {},
+          "entrypoint": true,
+          "id": "t1",
+          "label": "Prepare",
+          "type": "transform"
+        },
+        {
+          "config": {
+            "model_profile": "default-chat"
+          },
+          "id": "chat",
+          "label": "Discuss",
+          "type": "interactive_llm"
+        }
+      ]
+    }
+  }
+}

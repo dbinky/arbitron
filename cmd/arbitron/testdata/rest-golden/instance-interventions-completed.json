@@ -1,0 +1,19 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.completed}/interventions"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": [
+    {
+      "action": "set_priority",
+      "actorUserId": "<user.peer>",
+      "createdAt": "<time>",
+      "detail": "high",
+      "id": "<iv.completed>",
+      "instanceId": "<inst.completed>"
+    }
+  ]
+}

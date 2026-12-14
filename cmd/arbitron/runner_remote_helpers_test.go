@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -526,9 +527,9 @@ var rrFP = func() string {
 
 func rrPinReleasedVersion(t *testing.T) {
 	t.Helper()
-	orig := version
-	t.Cleanup(func() { version = orig })
-	version = rrReleasedVersion
+	orig := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = orig })
+	buildinfo.Version = rrReleasedVersion
 }
 func rrClaudeChatFingerprint(t testing.TB) string {
 	fp, err := runner.EndpointFingerprint(provider.ResolvedBinding{Provider: "claude-cli"})

@@ -1,0 +1,55 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/system/config"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "auth": {
+      "mode": "local",
+      "oidcConfigured": false
+    },
+    "backends": [
+      {
+        "name": "codex",
+        "state": "ready"
+      }
+    ],
+    "database": {
+      "configured": true
+    },
+    "llm": {
+      "apiKey": "**REDACTED**",
+      "provider": "anthropic"
+    },
+    "logging": {
+      "file": "<root>/arbitron.log",
+      "level": "error"
+    },
+    "queue": {
+      "globalCap": 5,
+      "perUserCap": 5,
+      "queuedCount": 0,
+      "runningCount": 0,
+      "waitingCount": 1
+    },
+    "server": {
+      "host": "127.0.0.1",
+      "port": 0,
+      "publicBaseUrl": ""
+    },
+    "teams": {
+      "enabled": true,
+      "webhookUrl": "**REDACTED**"
+    },
+    "tracing": {
+      "enabled": false,
+      "exportDir": "./traces"
+    },
+    "workspace": {
+      "path": "<root>/workspaces"
+    }
+  }
+}

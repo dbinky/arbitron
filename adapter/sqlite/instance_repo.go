@@ -406,6 +406,24 @@ func (r *InstanceRepo) List(ctx context.Context, filters instance.ListFilters) (
 }
 
 func (r *InstanceRepo) UpdateState(ctx context.Context, id uuid.UUID, state instance.State) error {
+	if state == instance.StatePaused {
+		// Pause's authorized read can precede a cancellation or completion.
+		// Check eligibility in the write so a stale request cannot reopen it.
+		const q = `UPDATE instances SET state = 'paused', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+ WHERE id = ? AND state IN ('running','waiting')`
+		res, err := r.db.ExecContext(ctx, q, uuidToString(id))
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		if n == 0 {
+			return fmt.Errorf("pausing instance %s: %w", id, instance.ErrNotRunning)
+		}
+		return nil
+	}
 	err := r.queries.UpdateInstanceState(ctx, generated.UpdateInstanceStateParams{
 		ID:    uuidToString(id),
 		State: string(state),
@@ -461,6 +479,44 @@ func (r *InstanceRepo) SetCompleted(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RestorePaused implements instance.InstanceRepository. The `state = 'paused'`
+// predicate is the whole point: a cancellation that commits after Resume's
+// authorized read wins, and this write then matches no row.
+func (r *InstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	var (
+		q    string
+		args []any
+	)
+	switch restore.State {
+	case instance.StateRunning, instance.StateWaiting:
+		q = `UPDATE instances SET state = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{string(restore.State), uuidToString(id)}
+	case instance.StateQueued:
+		q = `UPDATE instances SET state = 'queued', queued_at = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(timeToString(restore.QueuedAt)), uuidToString(id)}
+	case instance.StateFailed:
+		q = `UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = ` + updatedAtOnWrite + `, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(restore.FailedNodeID), uuidToString(id)}
+	default:
+		return fmt.Errorf("restoring paused instance %s: unsupported state %q", id, restore.State)
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("restoring paused instance %s: %w", id, instance.ErrNotPaused)
+	}
+	return nil
+}
+
 // listRunningWithLinkSQL keeps recovery reads on the full spawn/group link
 // projection, including depth. queries/instances.sql documents the predicate.
 const listRunningWithLinkSQL = `SELECT ` + instanceColumnsWithLink + ` FROM instances WHERE state = 'running'`
@@ -492,55 +548,48 @@ func (r *InstanceRepo) UpdatePriority(ctx context.Context, id uuid.UUID, priorit
 	return nil
 }
 
+// updatedAtOnWrite is the SQL stamp for instances.updated_at on the updates
+// written below. It is evaluated by SQLite when the statement runs, not in Go
+// before the write queues behind the single connection: a write delayed in the
+// pool would otherwise land with a timestamp older than the write itself, and
+// ActivityClock would report the server as quieter than it is. The format is
+// the one timeToString produces (fixed-width UTC RFC3339), so stored stamps
+// stay comparable as strings. The same expression is what the generated
+// queries use (see UpdateInstanceCurrentNode).
+const updatedAtOnWrite = `strftime('%Y-%m-%dT%H:%M:%SZ')`
+
+// SetWaiting stamps updated_at when the statement executes (hand-written for
+// that reason; see updatedAtOnWrite).
 func (r *InstanceRepo) SetWaiting(ctx context.Context, id uuid.UUID, waitingUntil *time.Time) error {
-	now := timeToString(time.Now().UTC())
 	idStr := uuidToString(id)
 	if waitingUntil != nil {
-		err := r.queries.SetWaitingWithTimer(ctx, generated.SetWaitingWithTimerParams{
-			WaitingUntil: timeToNullString(waitingUntil),
-			UpdatedAt:    now,
-			ID:           idStr,
-		})
-		if err != nil {
+		q := `UPDATE instances SET state = 'waiting', waiting_until = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+		if _, err := r.db.ExecContext(ctx, q, timeToNullString(waitingUntil), idStr); err != nil {
 			return fmt.Errorf("setting instance waiting: %w", err)
 		}
-	} else {
-		// When clearing waiting_until, we intentionally do NOT change the state.
-		// The caller is responsible for state transitions (e.g. back to 'running').
-		// This matches the Postgres adapter behavior.
-		err := r.queries.ClearWaitingUntil(ctx, generated.ClearWaitingUntilParams{
-			UpdatedAt: now,
-			ID:        idStr,
-		})
-		if err != nil {
-			return fmt.Errorf("clearing waiting_until: %w", err)
-		}
+		return nil
+	}
+	// When clearing waiting_until, we intentionally do NOT change the state.
+	// The caller is responsible for state transitions (e.g. back to 'running').
+	// This matches the Postgres adapter behavior.
+	q := `UPDATE instances SET waiting_until = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, idStr); err != nil {
+		return fmt.Errorf("clearing waiting_until: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookFields(ctx context.Context, id uuid.UUID, token *string, secretHash *string) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookFields(ctx, generated.SetWebhookFieldsParams{
-		WebhookToken:      ptrToNullString(token),
-		WebhookSecretHash: ptrToNullString(secretHash),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_token = ?, webhook_secret_hash = ?, webhook_received_at = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, ptrToNullString(token), ptrToNullString(secretHash), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook fields: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookReceived(ctx context.Context, id uuid.UUID, receivedAt time.Time) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookReceived(ctx, generated.SetWebhookReceivedParams{
-		WebhookReceivedAt: stringToNullString(timeToString(receivedAt)),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_received_at = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, stringToNullString(timeToString(receivedAt)), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook received: %w", err)
 	}
 	return nil
@@ -802,7 +851,7 @@ func (r *InstanceRepo) ListActiveChildren(ctx context.Context, parentID uuid.UUI
 // ListChildren returns every child, including terminal intermediates that may
 // still own active descendants. rowid breaks created_at's one-second ties.
 func (r *InstanceRepo) ListChildren(ctx context.Context, parentID uuid.UUID) ([]instance.ChildRef, error) {
-	const q = `SELECT id, state FROM instances
+	const q = `SELECT id, state, paused_by_instance_id FROM instances
   WHERE parent_instance_id = ?
   ORDER BY created_at ASC, rowid ASC`
 	rows, err := r.db.QueryContext(ctx, q, uuidToString(parentID))
@@ -813,14 +862,19 @@ func (r *InstanceRepo) ListChildren(ctx context.Context, parentID uuid.UUID) ([]
 	out := []instance.ChildRef{}
 	for rows.Next() {
 		var raw, state string
-		if err := rows.Scan(&raw, &state); err != nil {
+		var pausedBy sql.NullString
+		if err := rows.Scan(&raw, &state, &pausedBy); err != nil {
 			return nil, fmt.Errorf("listing children of %s: %w", parentID, err)
 		}
 		id, err := parseUUID(raw)
 		if err != nil {
 			return nil, fmt.Errorf("listing children of %s: %w", parentID, err)
 		}
-		out = append(out, instance.ChildRef{ID: id, State: instance.State(state)})
+		ref := instance.ChildRef{ID: id, State: instance.State(state)}
+		if ref.PausedBy, err = nullableUUID(pausedBy); err != nil {
+			return nil, fmt.Errorf("listing children of %s: %w", parentID, err)
+		}
+		out = append(out, ref)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing children of %s: %w", parentID, err)
@@ -841,6 +895,93 @@ func (r *InstanceRepo) MarkSubtreeCancelRequested(ctx context.Context, id uuid.U
 		return fmt.Errorf("recording subtree cancellation request for %s: %w", id, err)
 	}
 	return nil
+}
+
+// MarkCascadePaused moves id to paused for an ancestor's cascading pause in ONE
+// conditional write: the state predicate turns a run that finished (or was
+// paused) after the cascade listed it into a no-op rather than a resurrection.
+func (r *InstanceRepo) MarkCascadePaused(ctx context.Context, id, by uuid.UUID) (bool, error) {
+	const q = `UPDATE instances
+   SET paused_from_state = state,
+       state = 'paused',
+       paused_by_instance_id = ?,
+       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+ WHERE id = ? AND state IN ('running','waiting','queued')`
+	res, err := r.db.ExecContext(ctx, q, uuidToString(by), uuidToString(id))
+	if err != nil {
+		return false, fmt.Errorf("cascade-pausing %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("cascade-pausing %s: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// ClaimCascadePause reads and clears id's marker in one transaction, so two
+// concurrent resumes cannot both claim the same child.
+func (r *InstanceRepo) ClaimCascadePause(ctx context.Context, id, by uuid.UUID) (instance.State, bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, fmt.Errorf("claiming cascade pause of %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var from sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT paused_from_state FROM instances
+ WHERE id = ? AND state = 'paused' AND paused_by_instance_id = ?`,
+		uuidToString(id), uuidToString(by)).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("claiming cascade pause of %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE instances
+   SET paused_by_instance_id = NULL, paused_from_state = NULL
+ WHERE id = ?`, uuidToString(id)); err != nil {
+		return "", false, fmt.Errorf("claiming cascade pause of %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, fmt.Errorf("claiming cascade pause of %s: %w", id, err)
+	}
+	return instance.State(from.String), true, nil
+}
+
+// ClearCascadePause drops id's cascade-pause marker.
+func (r *InstanceRepo) ClearCascadePause(ctx context.Context, id uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE instances
+   SET paused_by_instance_id = NULL, paused_from_state = NULL
+ WHERE id = ?`, uuidToString(id)); err != nil {
+		return fmt.Errorf("clearing cascade pause of %s: %w", id, err)
+	}
+	return nil
+}
+
+// CascadePausedBy returns the ancestor whose cascading pause stopped id.
+func (r *InstanceRepo) CascadePausedBy(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	var by sql.NullString
+	err := r.db.QueryRowContext(ctx,
+		`SELECT paused_by_instance_id FROM instances WHERE id = ?`, uuidToString(id)).Scan(&by)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading cascade pause of %s: %w", id, err)
+	}
+	return nullableUUID(by)
+}
+
+// nullableUUID parses a nullable TEXT uuid column; NULL or empty is nil.
+func nullableUUID(v sql.NullString) (*uuid.UUID, error) {
+	if !v.Valid || v.String == "" {
+		return nil, nil
+	}
+	id, err := parseUUID(v.String)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 // orphanAncestorWalkLimit exceeds MaxSpawnDepth and bounds corrupt cycles.
@@ -991,18 +1132,57 @@ func (r *InstanceRepo) SuspendRunning(ctx context.Context, id uuid.UUID) (bool, 
 // plus "the child is already terminal". Any one of the three conjuncts dropped
 // would resume a parent by an unrelated event.
 func (r *InstanceRepo) ListWaitingOnTerminalChild(ctx context.Context) ([]instance.SpawnWaitCandidate, error) {
+	cands, err := r.listParentsOnTerminalChild(ctx, instance.StateWaiting)
+	if err != nil {
+		return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+	}
+	return cands, nil
+}
+
+// ListRunningOnTerminalChild implements instance.SpawnWaitRepository: the same
+// three-part match as ListWaitingOnTerminalChild, for a parent left in
+// `running` at the spawn node. Whether such a parent is genuinely stranded (no
+// walker driving it) is the engine's call, not this query's.
+func (r *InstanceRepo) ListRunningOnTerminalChild(ctx context.Context) ([]instance.SpawnWaitCandidate, error) {
+	cands, err := r.listParentsOnTerminalChild(ctx, instance.StateRunning)
+	if err != nil {
+		return nil, fmt.Errorf("listing running parents on a terminal child: %w", err)
+	}
+	return cands, nil
+}
+
+// SuspendStrandedAt implements instance.SpawnWaitRepository: running -> waiting,
+// only while the run is still running AT nodeID.
+func (r *InstanceRepo) SuspendStrandedAt(ctx context.Context, id uuid.UUID, nodeID string) (bool, error) {
+	const q = `UPDATE instances
+  SET state = 'waiting', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+  WHERE id = ? AND state = 'running' AND current_node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, uuidToString(id), nodeID)
+	if err != nil {
+		return false, fmt.Errorf("suspending stranded instance %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("suspending stranded instance %s: %w", id, err)
+	}
+	return n > 0, nil
+}
+
+// listParentsOnTerminalChild returns parents in parentState whose awaited
+// wait_for_child child at the parent's current node is terminal.
+func (r *InstanceRepo) listParentsOnTerminalChild(ctx context.Context, parentState instance.State) ([]instance.SpawnWaitCandidate, error) {
 	const q = `SELECT p.id, p.current_node_id, c.id, c.state
   FROM instances p
   JOIN instances c ON c.parent_instance_id = p.id
-  WHERE p.state = 'waiting'
+  WHERE p.state = ?
     AND p.current_node_id IS NOT NULL
     AND c.parent_node_id = p.current_node_id
     AND c.spawn_mode = 'wait_for_child'
     AND c.state IN ('completed','failed','cancelled')`
 
-	rows, err := r.db.QueryContext(ctx, q)
+	rows, err := r.db.QueryContext(ctx, q, string(parentState))
 	if err != nil {
-		return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -1010,15 +1190,15 @@ func (r *InstanceRepo) ListWaitingOnTerminalChild(ctx context.Context) ([]instan
 	for rows.Next() {
 		var parentRaw, nodeID, childRaw, state string
 		if err := rows.Scan(&parentRaw, &nodeID, &childRaw, &state); err != nil {
-			return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+			return nil, err
 		}
 		parentID, err := parseUUID(parentRaw)
 		if err != nil {
-			return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+			return nil, err
 		}
 		childID, err := parseUUID(childRaw)
 		if err != nil {
-			return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+			return nil, err
 		}
 		out = append(out, instance.SpawnWaitCandidate{
 			ParentID:     parentID,
@@ -1028,7 +1208,7 @@ func (r *InstanceRepo) ListWaitingOnTerminalChild(ctx context.Context) ([]instan
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing parents waiting on a terminal child: %w", err)
+		return nil, err
 	}
 	return out, nil
 }

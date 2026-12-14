@@ -103,6 +103,9 @@ type Service struct {
 	// library backs the @lib methods (library_service.go). nil reports
 	// ErrLibraryUnavailable.
 	library LibraryStore
+
+	// scopedFiles reads one file from exactly one workflow scope.
+	scopedFiles ScopedFileReader
 }
 
 // MutationGate is the narrow view of provider.ExecutionGate this service needs;
@@ -284,7 +287,13 @@ func (s *Service) adminSharedWrite(ctx context.Context, id identity.Identity, na
 // A workflow containing parallel_group nodes is first checked by ValidateGroups;
 // any hard finding returns *GroupValidationError before anything is written.
 func (s *Service) Create(ctx context.Context, name string, wf *Workflow) error {
-	return s.mutate(ctx, func(ctx context.Context) error { return s.create(ctx, name, wf) })
+	if err := s.mutate(ctx, func(ctx context.Context) error { return s.create(ctx, name, wf) }); err != nil {
+		return err
+	}
+	// Best-effort audit of the committed create (nil-safe); a refusal records
+	// nothing.
+	s.audit.Record(ctx, audit.ActionWorkflowCreate, name, auditDetail(map[string]string{"scope": ScopeLabelPrivate}))
+	return nil
 }
 
 // create is the ungated body of Create; callers go through Create.
@@ -478,11 +487,15 @@ func (s *Service) auditingFilter(id identity.Identity) SharedVisibilityFilter {
 // (a SQLite write-contention hotspot). The DURABLE write is owned by the startup
 // BackfillRegistry, which registers and persists the id once.
 func (s *Service) Load(ctx context.Context, name string) (*Workflow, error) {
+	return s.load(ctx, name, s.repo)
+}
+
+func (s *Service) load(ctx context.Context, name string, repo Repository) (*Workflow, error) {
 	id, err := caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	wf, _, err := LoadVisibleFiltered(ctx, s.repo, id.UserID, name, s.auditingFilter(id))
+	wf, _, err := LoadVisibleFiltered(ctx, repo, id.UserID, name, s.auditingFilter(id))
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +557,10 @@ func (s *Service) ListFiles(ctx context.Context, name string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := ListFilesVisibleFiltered(ctx, s.repo, id.UserID, name, s.auditingFilter(id))
+	// Settle each candidate like ReadFile and ListFilesExact: a scope vacated by
+	// a committed rename/transfer whose relocation failed must not list the
+	// moved workflow's files (G-38).
+	files, _, err := listFilesVisibleSettled(ctx, s.repo, id.UserID, name, s.auditingFilter(id), s.settledExists)
 	return files, err
 }
 

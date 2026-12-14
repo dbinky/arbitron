@@ -1,0 +1,1310 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # single-quoted jq filters use jq variables, not shell ones
+# promote-prod.sh: promote one approved build to prod under the pause
+# protocol, or rehearse that promotion on dev.
+#
+#   promote-prod.sh run      --target <prod|disposable:<dir>> --approve <sha256>
+#                            [--first-promotion <sha256>] [--foreground]
+#   promote-prod.sh dry-run  --target dev --rehearsal <id> --approve <sha256>
+#                            [--foreground]   (only from `arbdev.sh rehearse`)
+#   promote-prod.sh recover  --target <prod|disposable:<dir>> [--foreground]
+#   promote-prod.sh watch    --target <prod|disposable:<dir>> [--foreground]
+#
+# This is the first version: the build-only path (design §9b steps 1-7 and
+# 9-11). It never acts on prod: `run` and `recover` against prod refuse until
+# the change-set version has passed its dev rehearsal and the window is
+# exclusive (decisions 0052, 0053 deployed). A change set is refused.
+# The disposable target exists for the tests, which drive the full prod path
+# against a throwaway server.
+#
+# Design: docs/designs/2026-12-09-promote-prod.md.
+
+PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
+SYSTEMCTL="${PROMOTE_SYSTEMCTL:-systemctl}"
+TRANSIENT_UNIT=arbitron-promote.service
+
+die() { echo "promote-prod: $*" >&2; exit 1; }
+usage() { die "usage: promote-prod.sh <run|dry-run|recover|watch> --target <prod|dev|disposable:<dir>> [options]"; }
+
+# refuse_prod: this version never acts on prod; checked before the lock and
+# before any journal is read.
+refuse_prod() {
+  die "refusing to act on prod: this version is build-only and waits for (1) the change-set version and its passing dev change-set rehearsal, and (2) an exclusive-window: the database-owner lock (decision 0052) and the promotion-token fence on pause and resume (0053), both implemented and deployed"
+}
+
+# --- the journal ---------------------------------------------------------------
+# $PROMOTE_DIR/state.json records each operation before it is done: written to
+# state.json.tmp, synced, renamed over state.json, and the directory synced. A
+# death at any point leaves the previous state or the new one, whole.
+
+# journal_write <json>: replace state.json with <json>, durably. <json> must
+# be exactly one JSON object; anything else, and any failing step, dies with
+# state.json untouched.
+journal_write() {
+  local tmp="$PROMOTE_DIR/state.json.tmp"
+  [ "$(jq -cs 'length == 1 and (.[0] | type) == "object"' <<< "$1" 2>/dev/null)" = true ] ||
+    die "journal: refusing to write a state that is not one JSON object"
+  printf '%s\n' "$1" > "$tmp" || die "journal: cannot write $tmp"
+  sync "$tmp" || die "journal: cannot sync $tmp"
+  mv -f "$tmp" "$PROMOTE_DIR/state.json" || die "journal: cannot rename $tmp"
+  sync "$PROMOTE_DIR" || die "journal: cannot sync $PROMOTE_DIR"
+}
+
+# journal_cur: the current state, or {} before the first write. A state.json
+# that is not exactly one JSON object dies: it is never treated as empty.
+journal_cur() {
+  local f="$PROMOTE_DIR/state.json"
+  if [ ! -e "$f" ]; then echo '{}'; return 0; fi
+  jq -cse 'if length == 1 and (.[0] | type) == "object" then .[0] else error("bad") end' "$f" 2>/dev/null ||
+    die "journal: $f is not one JSON object; stop for the owner"
+}
+
+# journal_next <jq-filter> [jq args...]: the current state passed through the
+# filter, on stdout; dies if either step fails.
+journal_next() {
+  local cur filter="$1"; shift
+  cur="$(journal_cur)" || exit 1
+  jq -c "$@" "$filter" <<< "$cur" 2>/dev/null || die "journal: cannot update the state"
+}
+
+# journal_set <phase> <json-object>: merge <json-object> into the state (deep
+# merge; arrays are replaced) and record <phase>.
+journal_set() {
+  local next
+  [ "$(jq -cs 'length == 1 and (.[0] | type) == "object"' <<< "$2" 2>/dev/null)" = true ] ||
+    die "journal: '$2' is not one JSON object"
+  next="$(journal_next '(. * $patch) + {phase: $phase}' --arg phase "$1" --argjson patch "$2")" || exit 1
+  journal_write "$next"
+}
+
+# journal_get <jq-path>: one value from the state, raw.
+journal_get() {
+  local cur
+  cur="$(journal_cur)" || exit 1
+  jq -r "$1" <<< "$cur"
+}
+
+# intent <op> <instance>: record that <op> is about to be sent for <instance>.
+intent() {
+  local next
+  next="$(journal_next '.intents = ((.intents // []) + [{kind: "intent", op: $op, instance: $i, at: $at}])' \
+    --arg op "$1" --arg i "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" || exit 1
+  journal_write "$next"
+}
+
+# answer <op> <instance> <http-code> <body-digest>: record the answer to <op>.
+answer() {
+  local next
+  next="$(journal_next '.intents = ((.intents // []) + [{kind: "answer", op: $op, instance: $i, code: ($code | tonumber? // $code), body: $body, at: $at}])' \
+    --arg op "$1" --arg i "$2" --arg code "$3" --arg body "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" || exit 1
+  journal_write "$next"
+}
+
+# --- bindings --------------------------------------------------------------------
+
+# bind_tools: the tools the promotion relies on are present, and sqlite3 can
+# back up a database it opens read-only through a URI (step 5's backup).
+bind_tools() {
+  local t probe
+  for t in jq curl sqlite3 flock sha256sum python3; do
+    command -v "$t" >/dev/null 2>&1 || die "$t is not on PATH"
+  done
+  probe="$(mktemp -d)"
+  if ! { sqlite3 "$probe/src.db" 'CREATE TABLE t(x); INSERT INTO t VALUES (1);' &&
+         sqlite3 "file:$probe/src.db?mode=ro" ".backup $probe/copy.db" &&
+         [ "$(sqlite3 "$probe/copy.db" 'PRAGMA integrity_check; SELECT count(*) FROM t;' | tr '\n' ' ')" = "ok 1 " ]; } >/dev/null 2>&1; then
+    rm -rf "$probe"
+    die "sqlite3 cannot back up a database opened read-only by URI (file:<db>?mode=ro, .backup)"
+  fi
+  rm -rf "$probe"
+}
+
+# bind_artifact <builds-dir> <sha> <approved-digest>: the server binary of
+# build <sha> hashes to its one line in the build's kept SHA256SUMS and to the
+# digest the owner approved. Prints the digest.
+bind_artifact() {
+  local d="$1/$2" approved="$3" dg
+  [[ "$approved" =~ ^[0-9a-f]{64}$ ]] || die "the approved digest must be a lowercase sha256 (64 hex)"
+  [ -f "$d/arbitron" ] || die "build $2 has no server binary"
+  [ -f "$d/SHA256SUMS" ] || die "build $2 has no kept SHA256SUMS"
+  dg="$(sha256sum < "$d/arbitron" | cut -d' ' -f1)"
+  [ "$(grep -c '  arbitron$' "$d/SHA256SUMS")" = 1 ] && grep -qxF "$dg  arbitron" "$d/SHA256SUMS" ||
+    die "build $2's server binary does not match its one line in the kept SHA256SUMS"
+  [ "$dg" = "$approved" ] || die "build $2's server binary ($dg) is not the approved build ($approved)"
+  echo "$dg"
+}
+
+# bind_canaries <builds-dir> <sha>: build <sha> is the active build (its
+# active.json names it and its BUILD.json unchanged), and its canary reports
+# include a passing post-deploy run and a passing timer run, strictly later
+# by the second, both of the current activation and naming that sha and
+# build. Report names start with their UTC time (YYYYMMDDTHHMMSSZ).
+bind_canaries() {
+  local b="$1" sha="$2" build act snap
+  build="$(sha256sum < "$b/$sha/BUILD.json" | cut -d' ' -f1)" || die "build $sha has no BUILD.json"
+  # One snapshot of the activation, checked again once the reports are read:
+  # a redeploy in between fails the binding instead of crediting the old pair.
+  snap="$(cat "$b/active.json" 2>/dev/null)" || die "dev has no active build (active.json)"
+  jq -e --arg sha "$sha" --arg b "$build" '.sha == $sha and .build == $b and (.activation | type == "string" and length > 0)' \
+    <<< "$snap" >/dev/null 2>&1 || die "build $sha is not the active build on dev (active.json)"
+  act="$(jq -r .activation <<< "$snap")"
+  local f t first_post="" pass by
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act' "$f" >/dev/null 2>&1 || continue
+    by="$(jq -r .started_by "$f")"
+    if [ "$by" = post-deploy ] && { [ -z "$first_post" ] || [[ "$t" < "$first_post" ]]; }; then first_post="$t"; fi
+  done
+  [ -n "$first_post" ] || die "build $sha has no passing post-deploy canary of its current activation"
+  pass=""
+  for f in "$b/$sha"/canary/*.json; do
+    [ -f "$f" ] || continue
+    t="$(basename "$f")"; t="${t:0:16}"
+    [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ "$t" > "$first_post" ]] || continue
+    jq -e --arg sha "$sha" --arg b "$build" --arg act "$act" \
+      '.pass == true and .sha == $sha and .build == $b and .activation == $act and .started_by == "timer"' "$f" >/dev/null 2>&1 && pass=1
+  done
+  [ -n "$pass" ] || die "build $sha has no passing timer canary of its current activation after its post-deploy canary"
+  [ "$(cat "$b/active.json" 2>/dev/null)" = "$snap" ] || die "dev's activation changed while its canaries were read; run again"
+}
+
+# bind_rehearsal <digest>: dev has a passing dry-run record for exactly this
+# binary digest, of dev's current activation and completed strictly after it
+# (a redeploy of the same bytes is a new activation, and its old rehearsals
+# no longer count). Records are the regular files rehearsals/<id>.json; a
+# link or any other name is ignored. Prints the rehearsal id.
+# is_utc_stamp <s>: s is a timestamp as the writers emit it (date -u
+# +%Y-%m-%dT%H:%M:%SZ); date -d would read "" or "today" as a time.
+is_utc_stamp() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; }
+
+bind_rehearsal() {
+  local dg="$1" snap act at f id done_at best="" best_at=""
+  snap="$(cat "$ARB_DEV_ROOT/builds/active.json" 2>/dev/null)" || die "dev has no active build (active.json)"
+  # One JSON object per record: jq reads every value in a file, and the
+  # last one would decide.
+  read -r act at <<< "$(jq -sr 'if length == 1 then "\(.[0].activation // "" | tostring) \(.[0].activated_at // "" | tostring)" else "" end' <<< "$snap" 2>/dev/null)"
+  [ -n "$act" ] && is_utc_stamp "$at" && at="$(date -u -d "$at" +%s 2>/dev/null)" ||
+    die "dev's active build names no activation and time (active.json)"
+  for f in "$ARB_DEV_ROOT"/rehearsals/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    id="$(basename "$f" .json)"
+    done_at="$(jq -sr --arg dg "$dg" --arg act "$act" --arg id "$id" \
+      'if length == 1 and (.[0] | type == "object" and .pass == true and .digest == $dg and .activation == $act
+         and .rehearsal == $id and (.completed_at | type == "string")) then .[0].completed_at else error end' \
+      "$f" 2>/dev/null)" || continue
+    is_utc_stamp "$done_at" && done_at="$(date -u -d "$done_at" +%s 2>/dev/null)" || continue
+    [ "$done_at" -gt "$at" ] || continue
+    if [ -z "$best" ] || [ "$done_at" -gt "$best_at" ]; then best="$id" best_at="$done_at"; fi
+  done
+  [ -n "$best" ] || die "no passing rehearsal of $dg on dev's current activation (run: arbdev.sh rehearse --approve $dg)"
+  [ "$(cat "$ARB_DEV_ROOT/builds/active.json" 2>/dev/null)" = "$snap" ] || die "dev's activation changed while its rehearsals were read; run again"
+  printf '%s\n' "$best"
+}
+
+# --- the flag --------------------------------------------------------------------
+
+# The hold flag path is resolved exactly as the server resolves it, or not at
+# all: anything this script cannot establish dies as "unresolved", which is
+# never the same as a flag proven absent (printed as nothing).
+#   - config file: --config in ExecStart, else ARBITRON_CONFIG, else
+#     $HOME/.arbitron/config.yaml (cmd/arbitron/configpath.go);
+#   - then any ARBITRON_<x> variable whose lowercased <x> is
+#     queue_holdflagpath overrides the file, even when empty
+#     (adapter/config/loader.go);
+#   - the unit's environment is Environment=, then each EnvironmentFile= in
+#     order overriding it (systemd).
+unresolved() { die "cannot establish the server's hold flag path: $*; stop for the owner"; }
+
+# server_settings <pid> <server-digest> <resolver> <start-epoch>: the running
+# server <pid>'s settings, as its own loader resolves them. Prints the JSON
+# of `arbitron config resolve`, or dies. All of these must hold:
+#   - /proc/<pid>/exe hashes to <server-digest>, started as `... serve [args]`;
+#   - the process shares this script's mount namespace and root, so every
+#     path names the same file for both;
+#   - <resolver> (the approved build) runs `config resolve` with the
+#     process's arguments after `serve`, its environment and its working
+#     directory, and does not refuse; the server's own loader decides, and
+#     this script parses no config and no environment. exec_as_server hands
+#     the resolver the process's own environment block, byte for byte and in
+#     its order (no shell rebuilds it, and none of it is ever an argument);
+#     resolve's words are not repeated (they may name a path the server's
+#     environment chose);
+#   - no reported string holds a newline or a NUL (command substitution
+#     drops a NUL), and the config is an absolute path whose every link hop
+#     predates <start-epoch> (config_walk).
+server_settings() {
+  local pid="$1" dg="$2" resolver="$3" start="$4" P="${PROMOTE_PROC:-/proc}" args out cfg
+  [[ "$dg" =~ ^[0-9a-f]{64}$ ]] || unresolved "no server digest to bind the running server to"
+  [ "$(sha256sum < "$P/$pid/exe" 2>/dev/null | cut -d' ' -f1)" = "$dg" ] ||
+    unresolved "the running server (pid $pid) is not the expected server binary"
+  mapfile -d '' -t args < "$P/$pid/cmdline" || unresolved "cannot read the running server's arguments"
+  [ -r "$P/$pid/environ" ] || unresolved "cannot read the running server's environment"
+  [ "${args[1]:-}" = serve ] || unresolved "the running server was not started as 'arbitron serve'"
+  [ -n "$(readlink "$P/$pid/ns/mnt" 2>/dev/null)" ] && [ "$(readlink "$P/$pid/ns/mnt")" = "$(readlink /proc/self/ns/mnt)" ] ||
+    unresolved "the running server is in another mount namespace than this script"
+  # The kernel names a chrooted process's root by the path it entered,
+  # even a bind mount of / (same device and inode, other mounts beneath).
+  # Its bytes are compared whole: $( ) would strip a trailing newline.
+  local root; root="$(readlink "$P/$pid/root" 2>/dev/null && printf x)"
+  [ "$root" = $'/\nx' ] || unresolved "the running server's root is not / (it runs under a chroot)"
+  [ "$(stat -L -c %d:%i -- "$P/$pid/root" 2>/dev/null)" = "$(stat -L -c %d:%i -- /)" ] ||
+    unresolved "the running server has another root than this script"
+  out="$(exec_as_server "$P/$pid" "$resolver" 2>/dev/null)" ||
+    unresolved "config resolve refused the running server's settings (run it as the server would, by hand, to see why)"
+  jq -se 'length == 1 and (.[0] | type == "object")' <<< "$out" >/dev/null 2>&1 ||
+    unresolved "config resolve did not print one JSON object"
+  jq -e '[.. | strings | select(test("\n"))] | length == 0' <<< "$out" >/dev/null ||
+    unresolved "a resolved setting contains a newline"
+  jq -e '[.. | strings | select(test("\u0000"))] | length == 0' <<< "$out" >/dev/null ||
+    unresolved "a resolved setting contains a NUL"
+  cfg="$(jq -r '.config' <<< "$out")"
+  [[ "$cfg" == /* ]] || unresolved "the config path $cfg is relative to the server's working directory"
+  config_walk "$cfg" "$start" >/dev/null || exit 1
+  printf '%s\n' "$out"
+}
+
+# exec_as_server <proc-dir> <resolver>: runs `<resolver> config resolve` with
+# the arguments after `serve` from <proc-dir>/cmdline, exactly the
+# environment block in <proc-dir>/environ (repeats, order and names no shell
+# could hold, all kept), in <proc-dir>/cwd. execve(2) is called directly:
+# a shell would rebuild the environment, and env(1) would put it on a
+# command line.
+exec_as_server() {
+  python3 -I -c '
+import ctypes, os, sys
+d, res = sys.argv[1], os.fsencode(sys.argv[2])
+with open(d + "/environ", "rb") as f: env = f.read().split(b"\0")[:-1]
+with open(d + "/cmdline", "rb") as f: args = f.read().split(b"\0")[:-1]
+os.chdir(d + "/cwd")
+def block(xs):
+    return (ctypes.c_char_p * (len(xs) + 1))(*xs, None)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.execve(res, block([res, b"config", b"resolve"] + args[2:]), block(env))
+sys.exit(127)
+' "$1" "$2"
+}
+
+# proc_start_ticks <proc-dir>: the process's start time since boot, in clock
+# ticks (field 22 of stat; the fields after the last ')' start at field 3,
+# since the command name may hold spaces and parentheses).
+proc_start_ticks() {
+  local s f
+  s="$(cat -- "$1/stat" 2>/dev/null)" || return 1
+  read -r -a f <<< "${s##*) }"
+  [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "${f[19]}"
+}
+
+# db_identity: reads a path on stdin (never an argument: the path is the
+# server's setting) and opens it once, without blocking (a FIFO never
+# hangs it). It prints device:inode of that one open file if it is a
+# regular file that begins with the SQLite database header, so the identity and
+# the contents are the same file's. Exit 2: it cannot be opened; 3: it is
+# not a SQLite database.
+db_identity() {
+  python3 -I -c '
+import os, stat, sys
+p = sys.stdin.buffer.read()
+try:
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+except OSError:
+    sys.exit(2)
+st = os.fstat(fd)
+if not stat.S_ISREG(os.fstat(fd).st_mode) or os.pread(fd, 16, 0) != b"SQLite format 3\0":
+    sys.exit(3)
+print("%d:%d" % (st.st_dev, st.st_ino))
+'
+}
+
+# env_sets_flag <environ-file>: 0 if one entry names the hold flag as the
+# loader reads names (the exact prefix ARBITRON_ stripped, the rest
+# lowercased with _ as a dot; adapter/config/loader.go), 1 if none does, 2
+# if the environment cannot be read whole (an open or read error). The bytes
+# are read in python: a shell read cannot tell an I/O error from the end,
+# and a final entry need not end in a NUL. The rest of the name is matched
+# ASCII-only, never by a locale's lowercasing; no value is ever an argument.
+env_sets_flag() {
+  python3 -I -c '
+import re, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
+except BaseException:
+    sys.exit(2)
+for e in data.split(b"\0"):
+    n = e.split(b"=", 1)[0]
+    if n.startswith(b"ARBITRON_") and re.fullmatch(rb"queue[_.]holdflagpath", n[9:], re.I):
+        sys.exit(0)
+sys.exit(1)
+' "$1"
+}
+
+# server_started <show>: the unit's ExecMainStartTimestamp, in epoch seconds.
+server_started() {
+  local ts
+  ts="$(sed -n 's/^ExecMainStartTimestamp=//p' <<< "$1")"
+  # date -d "" is midnight today, and n/a means systemd has no record.
+  case "$ts" in ""|n/a) unresolved "cannot read when the running server started" ;; esac
+  date -d "$ts" +%s 2>/dev/null || unresolved "cannot read when the running server started"
+}
+
+# config_walk <config> <start-epoch>: the file the running server read as
+# <config>, walked hop by hop through its links (at most 40): only a hop's
+# last component may be a link (a directory link switched since the start
+# would select another file unseen), and each hop, and the file itself,
+# predates the start. The server shares this script's mount namespace and
+# root (server_settings), so the host's view is its view. Prints it.
+config_walk() {
+  local cfg="$1" start="$2" hop="$1" hops=0 t
+  while :; do
+    [ "$(readlink -f -- "$(dirname -- "$hop")")" = "$(dirname -- "$hop")" ] ||
+      unresolved "the config path $hop passes through a link or a .. in its directory; name the real directory"
+    file_predates "$hop" "$start" lstat || exit 1
+    [ -L "$hop" ] || break
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || unresolved "the config path $cfg passes through too many links"
+    # Keep the target's bytes: $( ) would strip a trailing newline and pick
+    # another file.
+    t="$(readlink -- "$hop" && printf x)" || unresolved "cannot read the link $hop"
+    t="${t%x}"; t="${t%$'\n'}"
+    case "$t" in *$'\n'*) unresolved "the link $hop names a target with a newline" ;; esac
+    case "$t" in /*) ;; *) t="$(dirname -- "$hop")/$t" ;; esac
+    hop="$t"
+  done
+  file_predates "$hop" "$start" stat || exit 1
+  printf '%s\n' "$hop"
+}
+
+# bind_server <unit> <server-digest> <expected-flag> <resolver> [first]: the
+# unit's running server, bound. All of these must hold, or it dies:
+#   - the unit runs (MainPID > 0), and server_settings binds its settings
+#     through <resolver>'s `config resolve` (its binary, arguments,
+#     environment and working directory; one mount namespace and root; a
+#     config that predates its start);
+#   - the hold flag it resolves is <expected-flag> (check_flag_path); with
+#     `first`, it resolves none and its environment sets no flag variable
+#     (the config line the first promotion writes must decide);
+#   - database.path is absolute and plain, and the server holds that file
+#     open (device and inode, through its own descriptor);
+#   - it serves no TLS directly, and its port is held (only) by the server,
+#     on a loopback or any address, in this script's network namespace, and
+#     its API health answers ok there.
+# Prints {pid, port, flag, config, db: {path, id}} as JSON.
+bind_server() {
+  local unit="$1" dg="$2" want="$3" resolver="$4" first="${5:-}" P="${PROMOTE_PROC:-/proc}" show pid start ticks rj flag cfg db id f held="" port host e
+  show="$("$SYSTEMCTL" show "$unit" -p MainPID -p ExecMainStartTimestamp)" || die "cannot read unit $unit"
+  pid="$(sed -n 's/^MainPID=//p' <<< "$show")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || die "unit $unit is not running (no main process)"
+  start="$(server_started "$show")" || exit 1
+  ticks="$(proc_start_ticks "$P/$pid")" || die "cannot read when the running server's process started"
+  # Held open, unread, until the binding ends: this descriptor stays the
+  # process's own, so if it exits, reading fails even under a reused pid.
+  local sfd s; exec {sfd}< "$P/$pid/stat" || die "cannot read when the running server's process started"
+  rj="$(server_settings "$pid" "$dg" "$resolver" "$start")" || exit 1
+  flag="$(jq -r '.queue.holdflagpath' <<< "$rj")"
+  if [ "$first" = first ]; then
+    # A first promotion's server runs unheld: it names no flag yet, and the
+    # flag it will name is the prospective one, written in its config. A
+    # flag variable in its environment (even empty) would override that.
+    [ -z "$flag" ] || die "a first promotion's server already names a hold flag"
+    local r=0; env_sets_flag "$P/$pid/environ" || r=$?
+    case "$r" in
+      0) die "a first promotion's server environment sets the hold flag (empty or not)" ;;
+      1) ;;
+      *) die "cannot read the server's environment to check it sets no hold flag" ;;
+    esac
+    flag="$want"
+  fi
+  check_flag_path "$flag" "$want"
+  cfg="$(jq -r '.config' <<< "$rj")"
+  db="$(jq -r '.database.path' <<< "$rj")"
+  [[ "$db" == /* ]] || die "the server's database.path is not absolute"
+  case "$db/" in */../*|*/./*|*//*) die "the server's database.path is not a plain path" ;; esac
+  local rc=0; id="$(printf '%s' "$db" | db_identity)" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) die "cannot find the server's database (database.path)" ;;
+    *) die "the server's database.path is not a SQLite database (a WAL, journal or other file)" ;;
+  esac
+  for f in "$P/$pid"/fd/*; do [ "$(stat -L -c %d:%i -- "$f" 2>/dev/null)" = "$id" ] && held=1; done
+  [ -n "$held" ] || die "the running server does not hold its database.path open (replaced, or moved aside)"
+  jq -e '.server.tls == false' <<< "$rj" >/dev/null || die "the running server serves TLS directly; this version probes plain HTTP"
+  host="$(jq -r '.server.host' <<< "$rj")"; port="$(jq -r '.server.port' <<< "$rj")"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "the server's port '$port' is not a port"
+  case "$host" in ""|127.0.0.1|localhost|0.0.0.0) ;; *) die "the server's host is not loopback or any address" ;; esac
+  # The port table and /health must be the same network's: the server's
+  # namespace is this script's.
+  local ns me
+  ns="$(readlink "$P/$pid/ns/net" 2>/dev/null)" && me="$(readlink /proc/self/ns/net 2>/dev/null)" &&
+    [ "$ns" = "$me" ] ||
+    die "the running server is in another network namespace than this script"
+  server_holds_port "$pid" "$port"
+  # The API's health, not /health (the dashboard answers any path). It is
+  # unauthenticated in local mode; org mode needs the promotion's token
+  # (0053), so until then an org-mode server fails here.
+  curl -q -sSf --noproxy '*' --max-time 10 "http://127.0.0.1:$port/api/v1/health" 2>/dev/null |
+    jq -se 'length == 1 and .[0].status == "ok"' >/dev/null 2>&1 ||
+    die "the running server does not answer its API health on port $port"
+  # The answer must be this process's: the unit's main process is still
+  # the one bound, and so is its start in clock ticks (a pid reused by a
+  # restart starts later, even within systemd's whole second).
+  # The whole record (a process name may hold a newline); a zombie (Z) or
+  # dead (X) process is not the server.
+  s=""; IFS= read -r -d '' -u "$sfd" s 2>/dev/null || true; exec {sfd}<&-
+  read -r -a f <<< "${s##*) }"
+  case "${f[0]:-}" in Z|X|"") s="" ;; esac
+  [ "$("$SYSTEMCTL" show "$unit" -p MainPID -p ExecMainStartTimestamp)" = "$show" ] &&
+    [ -n "$s" ] && [ "${f[19]:-}" = "$ticks" ] ||
+    die "unit $unit's server changed while it was bound"
+  # The paths come from resolve's JSON on stdin, never as arguments.
+  jq -c --argjson pid "$pid" --argjson port "$port" --arg f "$flag" --arg id "$id" \
+    '{pid: $pid, port: $port, flag: $f, config: .config, db: {path: .database.path, id: $id}}' <<< "$rj"
+}
+
+# server_holds_port <pid> <port>: <port> is listened on in the server's
+# network namespace, on a loopback or any address, and every listener on it
+# is one of the server's own sockets.
+server_holds_port() {
+  local P="${PROMOTE_PROC:-/proc}" f l inodes=" " hex
+  local -a tables=("$P/$1/net/tcp")
+  # A kernel without IPv6 has no tcp6 table; tcp is always there.
+  [ ! -e "$P/$1/net/tcp6" ] || tables+=("$P/$1/net/tcp6")
+  hex="$(printf '%04X' "$2")"
+  for f in "$P/$1"/fd/*; do
+    l="$(readlink "$f" 2>/dev/null)" || continue
+    case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
+  done
+  awk -v ino="$inodes" -v want="$hex" '
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); if (a[n] != want) next
+      if (index(ino, " " $10 " ") == 0) other = 1
+      else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000" || a[1] == "00000000000000000000000001000000") mine = 1 }
+    END { exit !(mine && !other) }' "${tables[@]}" 2>/dev/null ||
+    die "port $2 is not held (only) by the running server"
+}
+
+# exclusive_use <running|stopped> <main-pid|0> <unit> <system|user> <binary>
+# <config> <database> <workspace-root> (decision 0042): nothing but the unit
+# can start this server or touch its state.
+# These are sanity checks, not the guarantee: a scan sees only literal
+# paths and what it can read. Making the window exclusive is the owner's
+# decision request (the design's "Exclusive use"); until it is answered,
+# run against prod refuses.
+#   - The launch path: no other system unit (service, socket, timer or
+#     path), loaded or only installed, names the binary, the config, the
+#     database or the workspace root (`systemctl cat`, drop-ins included).
+#     A unit list or unit that cannot be read fails the check. User
+#     managers are not asked (root has none to ask).
+#   - The holders: every process in /proc, through its descriptors, its
+#     working directory, its root and its file-backed mappings: the database,
+#     its -wal and -shm (by device and inode), and any path under the
+#     workspace root. While running, the only holder may be <main-pid>;
+#     while stopped, there may be none. An unreadable entry fails the check.
+# names_path <text> <path>: <text> names <path> whole: the path, or a path
+# under it, and not a sibling that only shares its prefix
+# (/bin/arbitron-exporter does not name /bin/arbitron).
+names_path() {
+  local rest="$1" tail
+  while [[ "$rest" == *"$2"* ]]; do
+    rest="${rest#*"$2"}"; tail="${rest:0:1}"
+    [[ -z "$tail" || "$tail" == / || ! "$tail" =~ [[:alnum:]._~+-] ]] && return 0
+  done
+  return 1
+}
+
+exclusive_use() {
+  local mode="$1" main="$2" unit="$3" mgr="$4" P="${PROMOTE_PROC:-/proc}" m names n body path own files loaded
+  local -a paths=("$5" "$6" "$7" "$8")
+  case "$mode:$main" in running:[1-9]*|stopped:0) ;; *) die "exclusive_use: bad mode $mode with pid $main" ;; esac
+  m=system
+  {
+    # Skipped: units systemd cannot find (an absent optional dependency) and
+    # masked ones (they cannot start); never one that is installed but
+    # unreadable.
+    files="$("$SYSTEMCTL" "--$m" list-unit-files --type=service,socket,timer,path --no-legend --plain 2>/dev/null)" &&
+      loaded="$("$SYSTEMCTL" "--$m" list-units --all --type=service,socket,timer,path --no-legend --plain 2>/dev/null)" ||
+      die "cannot list the $m units"
+    names="$( { awk '$2 != "masked" { print $1 }' <<< "$files"
+                awk '$2 != "not-found" && $2 != "masked" { print $1 }' <<< "$loaded"; } | sort -u)"
+    # The unit's own names (its aliases) are the unit.
+    own=" $("$SYSTEMCTL" "--$m" show -p Names "$unit" 2>/dev/null | sed -n 's/^Names=//p') "
+    [[ "$own" == *" $unit "* ]] || die "cannot read the $m unit $unit's names"
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      [ "$mgr" != "$m" ] || [[ "$own" != *" $n "* ]] || continue
+      body="$("$SYSTEMCTL" "--$m" cat "$n" 2>/dev/null)" || die "cannot read the $m unit $n"
+      for path in "${paths[@]}"; do
+        ! names_path "$body" "$path" || die "the $m unit $n also names $path: another launch path"
+      done
+    done <<< "$names"
+  }
+  local ws ids=" " f id e pid t line mp
+  ws="$(readlink -f -- "$8")" || die "cannot resolve the workspace root $8"
+  id="$(stat -L -c %d:%i -- "$7" 2>/dev/null)" || die "cannot find the database $7"
+  ids+="$id "
+  for f in "$7-wal" "$7-shm"; do
+    id="$(stat -L -c %d:%i -- "$f" 2>/dev/null)" && ids+="$id "
+  done
+  under() { [ "$1" = "$ws" ] || [[ "$1" == "$ws"/* ]]; }
+  holds() {
+    # Stopped means main is 0, which is never a pid: no holder is allowed.
+    [ "$1" = "$main" ] && return 0
+    die "pid $1 holds $2 (only the server may, and only while it runs)"
+  }
+  for e in "$P"/[0-9]*; do
+    pid="${e##*/}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [ -e "$e" ] || continue
+    [ -r "$e" ] && [ -x "$e" ] && [ -r "$e/maps" ] && [ -r "$e/fd" ] && [ -x "$e/fd" ] ||
+      { [ -e "$e" ] || continue; die "cannot read process entry pid $pid: run as root, or stop for the owner"; }
+    for f in "$e"/fd/*; do
+      t="$(readlink -- "$f" 2>/dev/null)" || continue
+      under "$t" && holds "$pid" "$t under the workspace root"
+      id="$(stat -L -c %d:%i -- "$f" 2>/dev/null)" || continue
+      [[ "$ids" == *" $id "* ]] && holds "$pid" "the database ($t)"
+    done
+    for f in cwd root; do
+      t="$(readlink -- "$e/$f" 2>/dev/null)" || continue
+      under "$t" && holds "$pid" "its $f $t under the workspace root"
+    done
+    while IFS= read -r line; do
+      mp="$(awk '{ $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print }' <<< "$line")"
+      mp="${mp% (deleted)}"
+      [[ "$mp" == /* ]] || continue
+      under "$mp" && holds "$pid" "a mapping of $mp under the workspace root"
+      id="$(stat -L -c %d:%i -- "$mp" 2>/dev/null)" || continue
+      [[ "$ids" == *" $id "* ]] && holds "$pid" "a mapping of the database ($mp)"
+    done < "$e/maps"
+  done
+  return 0
+}
+
+# file_predates <file> <epoch> <lstat|stat>: <file>'s mtime and ctime (of the
+# link itself, or of what it names) are before <epoch>, by whole seconds.
+file_predates() {
+  local m t
+  if [ "$3" = lstat ]; then m="$(stat -c '%Y %Z' -- "$1")"; else m="$(stat -L -c '%Y %Z' -- "$1")"; fi ||
+    unresolved "cannot read $1"
+  for t in $m; do
+    if [ "$t" -gt "$2" ]; then unresolved "$1 changed after the running server started; it may not be what the server uses"; fi
+    if [ "$t" = "$2" ]; then unresolved "$1 changed in the same second the running server started; restart the server once more so the order is certain"; fi
+  done
+}
+
+# check_flag_path <path> <expected>: <path> is absolute, has no literal ~, and
+# is exactly <expected> (the path the dispatcher and orchestrators watch).
+check_flag_path() {
+  case "$1" in
+    *"~"*) die "the hold flag path has a literal ~; it must be absolute" ;;
+    /*) ;;
+    *) die "the hold flag path is not absolute" ;;
+  esac
+  [ "$1" = "$2" ] || die "the hold flag path is not $2, the path the orchestrators watch"
+}
+
+# first_promotion_gate <hold-report> <running-digest> <first-digest>
+# <prospective-flag> <expected-flag>: the one promotion that runs without the
+# server hold is gated positively. The server answers configured: false (a
+# boolean, nothing else), the running binary is exactly the digest the owner
+# named with --first-promotion, and the flag line the promotion will write
+# passes the flag rules (the line to be written, not the absent one).
+first_promotion_gate() {
+  jq -se 'length == 1 and (.[0] | type == "object" and .configured == false)' <<< "$1" >/dev/null 2>&1 ||
+    die "not a first promotion: the server does not answer configured: false"
+  [[ "$3" =~ ^[0-9a-f]{64}$ ]] || die "--first-promotion needs the running binary's sha256 digest"
+  [ "$2" = "$3" ] || die "the running binary is not the digest named by --first-promotion"
+  check_flag_path "$4" "$5"
+}
+
+# flag_create <path> <promotion-id> <build> <reason>: record the flag, then
+# create it exclusively (never replacing a file, directory or link at the
+# path), then record that it exists. A journal that already records a flag
+# refuses: a retry must never overwrite the digest of a flag it may own.
+flag_create() {
+  local path="$1" body tmp dg phase
+  [ "$(journal_get '.flag // empty')" = "" ] || die "this promotion's journal already records a hold flag; stop for the owner"
+  if [ -e "$path" ] || [ -L "$path" ]; then die "a hold flag already exists at $path; never replacing it"; fi
+  body="$(jq -cn --arg by "${USER:-$(id -un)}" --arg reason "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg build "$3" --arg id "$2" '{by: $by, reason: $reason, started_at: $at, build: $build, promotion_id: $id}')"
+  dg="$(printf '%s\n' "$body" | sha256sum | cut -d' ' -f1)"
+  phase="$(journal_get '.phase // "hold"')" || exit 1
+  journal_set "$phase" "$(jq -cn --arg p "$path" --arg id "$2" --arg d "$dg" \
+    '{flag: {path: $p, promotion_id: $id, digest: $d, created: false}}')"
+  tmp="$(mktemp "$(dirname "$path")/.flag.XXXXXX")" || die "cannot create a temporary flag beside $path"
+  printf '%s\n' "$body" > "$tmp" && sync "$tmp" || { rm -f "$tmp"; die "cannot write the temporary flag"; }
+  if ! ln -T "$tmp" "$path" 2>/dev/null; then
+    rm -f "$tmp"
+    die "a hold flag already exists at $path; never replacing it"
+  fi
+  rm -f "$tmp"
+  sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
+  journal_set "$phase" '{"flag": {"created": true}}'
+}
+
+# flag_remove_own <path> <promotion-id>: remove the flag only when <path> is
+# the one this promotion's journal recorded, it is a regular file carrying
+# <promotion-id> and exactly the bytes this promotion wrote (read through one
+# open descriptor), and the path still names that same file (device and
+# inode) just before it is unlinked. A flag replaced by hand in the last
+# instant between that check and the unlink is the residual window the
+# exclusive-use decision covers.
+flag_remove_own() {
+  local path="$1" fd meta snap dg id
+  [ "$path" = "$(journal_get '.flag.path // empty')" ] || die "$path is not the hold flag this promotion recorded; leaving it"
+  [ -f "$path" ] && [ ! -L "$path" ] || die "no hold flag at $path to remove (or it is not a regular file)"
+  exec {fd}< "$path" || die "cannot open the hold flag $path"
+  # Identity plus size and change time, from the open file; the raw bytes
+  # copied once and both the digest and the id read from that copy.
+  meta="$(stat -L -c '%d:%i:%s:%Z.%z' "/proc/self/fd/$fd")"
+  snap="$(mktemp)" || { exec {fd}<&-; die "cannot snapshot the hold flag"; }
+  cat <&"$fd" > "$snap" || { rm -f "$snap"; exec {fd}<&-; die "cannot read the hold flag $path"; }
+  dg="$(sha256sum < "$snap" | cut -d' ' -f1)"
+  id="$(jq -r .promotion_id < "$snap" 2>/dev/null)"
+  rm -f "$snap"
+  if [ "$id" != "$2" ]; then
+    exec {fd}<&-; die "the hold flag at $path is not this promotion's ($2); leaving it"
+  fi
+  if [ "$dg" != "$(journal_get .flag.digest)" ]; then
+    exec {fd}<&-; die "the hold flag at $path changed since this promotion wrote it; leaving it"
+  fi
+  if [ "$(stat -c '%d:%i:%s:%Z.%z' "$path" 2>/dev/null)" != "$meta" ]; then
+    exec {fd}<&-; die "the hold flag at $path was replaced or written while it was checked; leaving it"
+  fi
+  if ! rm -- "$path"; then
+    exec {fd}<&-; die "cannot remove the hold flag $path"
+  fi
+  exec {fd}<&-
+  sync "$(dirname "$path")" || die "cannot sync $(dirname "$path")"
+}
+
+# --- dev (dry-run only) -------------------------------------------------------------
+# Dev's address is never taken from a setting. It is derived from the
+# listening socket of the dev container's own `arbitron serve` (read through
+# /proc), whose binary must hash to the approved digest. dev_bind records
+# that server (DEV_PID, DEV_PORT, DEV_DIGEST), and every request goes through
+# dev_req, which checks before and after it that the container's server is
+# still that process, still runs the approved bytes and alone holds the port.
+
+DOCKER="${PROMOTE_DOCKER:-docker}"
+PROC="${ARB_PROC:-/proc}"
+DEV_HOME=/home/arbitron
+DEV_CONFIG="$DEV_HOME/.arbitron/config.yaml"
+DEV_PID="" DEV_PORT="" DEV_DIGEST=""
+# The dev container, by name until the preconditions bind its immutable id;
+# from then on every inspect, stop and start names that id.
+DEV_CTR=arbitron-dev
+
+# dev_server_pid: the one `arbitron serve` among the children of the dev
+# container's init.
+dev_server_pid() {
+  local init kids k a0 a1 found=""
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' "$DEV_CTR" 2>/dev/null)" || die "cannot read the dev container's process"
+  [[ "$init" =~ ^[1-9][0-9]*$ ]] || die "the dev container is not running"
+  kids="$(cat "$PROC/$init"/task/*/children 2>/dev/null || true)"
+  for k in $kids; do
+    { IFS= read -r -d '' a0 && IFS= read -r -d '' a1; } < "$PROC/$k/cmdline" 2>/dev/null || continue
+    if [ "$(basename "$a0")" = arbitron ] && [ "$a1" = serve ]; then
+      [ -z "$found" ] || die "more than one arbitron serve in the dev container"
+      found="$k"
+    fi
+  done
+  [ -n "$found" ] || die "no arbitron serve process in the dev container"
+  echo "$found"
+}
+
+# dev_server_is <pid> <digest>: <pid> shares this host's network namespace
+# and its executable hashes to <digest> (the approved bytes, not whatever is
+# staged now).
+dev_server_is() {
+  local ns
+  ns="$(readlink "$PROC/$1/ns/net" 2>/dev/null)" && [ "$ns" = "$(readlink "$PROC/self/ns/net" 2>/dev/null)" ] ||
+    die "the dev server is not in this host's network namespace"
+  [ "$(sha256sum < "$PROC/$1/exe" 2>/dev/null | cut -d' ' -f1)" = "$2" ] ||
+    die "the dev server's binary is not the approved build ($2)"
+}
+
+# dev_listen_port <pid>: the TCP port <pid> listens on that takes IPv4
+# loopback (0.0.0.0, 127.0.0.1 or ::), held by no other socket. With PORT
+# set (the rehearsal passes dev's port) it must be one of those; otherwise
+# there must be exactly one.
+dev_listen_port() {
+  local f l inodes=" " ports p
+  for f in "$PROC/$1"/fd/*; do
+    l="$(readlink "$f" 2>/dev/null)" || continue
+    case "$l" in "socket:["*"]") l="${l#socket:[}"; inodes+="${l%]} " ;; esac
+  done
+  ports="$(awk -v ino="$inodes" '
+    FNR > 1 && $4 == "0A" { n = split($2, a, ":"); p = a[n]
+      if (index(ino, " " $10 " ") == 0) other[p] = 1
+      else if (a[1] == "00000000" || a[1] == "0100007F" || a[1] == "00000000000000000000000000000000") lo[p] = 1 }
+    END { for (p in lo) if (!(p in other)) print p }' "$PROC/$1/net/tcp" "$PROC/$1/net/tcp6" 2>/dev/null)" ||
+    die "cannot read the dev server's sockets"
+  if [ -n "${PORT:-}" ]; then
+    [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || die "PORT '$PORT' is not a port"
+    p="$(printf '%04X' "$PORT")"
+    grep -qx "$p" <<< "$ports" || die "port $PORT is not held (only) by the dev container's arbitron serve"
+    echo "$PORT"; return 0
+  fi
+  [ "$(grep -c . <<< "$ports")" = 1 ] || die "the dev server does not listen on exactly one loopback port held only by it"
+  printf '%d\n' "0x$ports"
+}
+
+# dev_verify: the container's server is still DEV_PID, runs DEV_DIGEST and
+# alone holds DEV_PORT.
+dev_verify() {
+  [ -n "$DEV_PID" ] || die "no dev server bound"
+  [ "$( (dev_server_pid) 2>/dev/null)" = "$DEV_PID" ] || die "the dev server changed; not sending to it"
+  dev_server_is "$DEV_PID" "$DEV_DIGEST"
+  [ "$( (dev_listen_port "$DEV_PID") 2>/dev/null)" = "$DEV_PORT" ] || die "dev's port $DEV_PORT is no longer held only by its server"
+}
+
+# dev_api <method> <url> [body]: one request; prints "<http-code> <body>"
+# (000 when there is no answer). Never through a proxy or a curl config.
+dev_api() {
+  local out code
+  out="$(mktemp)"
+  code="$(curl -q --noproxy '*' -sS -m 10 -o "$out" -w '%{http_code}' -X "$1" \
+    ${3+-H 'Content-Type: application/json' --data-binary "$3"} "$2" 2>/dev/null)" || code="${code:-000}"
+  printf '%s %s' "$code" "$(cat "$out")"; rm -f "$out"
+}
+
+# dev_req <method> <path> [body]: dev_api to the bound server, verified
+# before and after.
+dev_req() {
+  local r
+  dev_verify
+  r="$(dev_api "$1" "http://127.0.0.1:$DEV_PORT$2" "${@:3}")"
+  dev_verify
+  printf '%s' "$r"
+}
+
+# dev_bind <sha> <digest>: find the dev container's server, require it to
+# run <digest> and listen alone on one loopback port, record it, and require
+# its health to report build <sha>'s version. Run it directly (not in a
+# command substitution) so the binding stays; again after every start.
+dev_bind() {
+  local r v pid port
+  pid="$(dev_server_pid)" || exit 1
+  dev_server_is "$pid" "$2"
+  port="$(dev_listen_port "$pid")" || exit 1
+  DEV_PID="$pid" DEV_PORT="$port" DEV_DIGEST="$2"
+  r="$(dev_req GET /api/v1/health)" || exit 1
+  v="$(jq -r '.version // empty' <<< "${r#* }" 2>/dev/null)"
+  [ "${r%% *}" = 200 ] || die "dev's server did not answer its health (${r%% *})"
+  [ "$v" = "main-${1:0:12}" ] || die "dev's server reports version '$v', not build $1's (main-${1:0:12})"
+}
+
+# dev_endpoint <sha> <digest>: dev_bind, printing the endpoint.
+dev_endpoint() { dev_bind "$1" "$2"; echo "http://127.0.0.1:$DEV_PORT"; }
+
+
+# dev_container_ok: the dev container runs the image arbdev.sh picks (the
+# local layer when <root>/local-image/Dockerfile exists), with its builds and
+# home mounts bound to this root's.
+dev_container_ok() {
+  local want img src d
+  if [ -f "$ARB_DEV_ROOT/local-image/Dockerfile" ]; then want=arbitron-dev-tools:local; else want=arbitron-dev-tools:latest; fi
+  img="$("$DOCKER" inspect -f '{{.Config.Image}}' "$DEV_CTR" 2>/dev/null)" || die "cannot inspect the dev container"
+  [ "$img" = "$want" ] || die "the dev container runs image '$img', not $want"
+  for d in /opt/arbitron/builds:builds "$DEV_HOME:home"; do
+    src="$("$DOCKER" inspect -f "{{range .Mounts}}{{if eq .Destination \"${d%%:*}\"}}{{.Source}}{{end}}{{end}}" "$DEV_CTR" 2>/dev/null)" ||
+      die "cannot inspect the dev container's mounts"
+    [ -n "$src" ] && { [ "$src" = "$ARB_DEV_ROOT/${d#*:}" ] || [ "$src" = "$(cd "$ARB_DEV_ROOT/${d#*:}" && pwd -P)" ]; } ||
+      die "the dev container's ${d%%:*} mount is '$src', not this root's ${d#*:}"
+  done
+}
+
+# yaml_db_path <config>: database.path from dev's config, strictly: one plain
+# block `database:` section, one `  path:` line in it, a quoted or plain
+# scalar. Anything else dies.
+yaml_db_path() { yaml_scalar "$1" database path only; }
+
+# yaml_scalar <config> <section> <key> [only]: the value of <section>.<key>,
+# from one plain block `<section>:` section holding exactly one `  <key>:`
+# line (with `only`, holding nothing else). The value is plain, or quoted
+# with no escape; any other form dies.
+yaml_scalar() {
+  local c="$1" sec="$2" key="$3" body lines line
+  body="$(cat -- "$c" 2>/dev/null)" || die "cannot read the config $c"
+  [ "$(grep -ciE "^[\"']?${sec}[\"']?[[:space:]]*:" <<< "$body" || true)" = 1 ] &&
+    grep -qE "^$sec:[[:space:]]*(#.*)?\$" <<< "$body" || die "$c has no single plain $sec: section"
+  lines="$(awk -v s="$sec" '$0 ~ "^" s ":[ \t]*(#.*)?$" { d = 1; next } /^[^ \t#]/ { d = 0 } d && /^[ \t]+[^ \t#]/' <<< "$body")"
+  if [ "${4:-}" = only ]; then
+    [ "$(grep -c . <<< "$lines")" = 1 ] && [[ "$lines" == "  $key:"* ]] || die "$c's $sec: section is not exactly one $key line"
+    line="$lines"
+  else
+    line="$(grep -E "^  $key:" <<< "$lines" || true)"
+    [ "$(grep -c . <<< "$line")" = 1 ] || die "$c's $sec: section does not have exactly one $key line"
+    ! grep -qiE "^[[:space:]]+[\"']?${key}[\"']?[[:space:]]*:" <<< "$(grep -vE "^  $key:" <<< "$lines")" ||
+      die "$c's $sec: section names $key more than once"
+  fi
+  line="${line#  "$key":}"; line="${line#"${line%%[![:space:]]*}"}"
+  if [[ "$line" =~ ^\"([^\"\\]*)\"[[:space:]]*(#.*)?$ ]] || [[ "$line" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]] ||
+     [[ "$line" =~ ^([^[:space:]\"\'\#\&\*\!\|\>\{\[][^[:space:]]*)([[:space:]]+#.*)?[[:space:]]*$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    die "$c's $sec.$key is in a form this script does not parse"
+  fi
+}
+
+# dev_database <pid>: the database the dev server <pid> uses. Its config is
+# dev's own: `arbitron serve` with no arguments or exactly `--config
+# $DEV_CONFIG` (as the image's entrypoint runs it), HOME the home mount, and
+# no ARBITRON_CONFIG or ARBITRON_DATABASE* in its environment. The path in
+# that config lies in the home mount; the file the server holds open on one
+# of its descriptors is that host file (device and inode, read through the
+# descriptor itself), and the path names it in the server's own view too.
+# Prints {path, host, id} as JSON.
+dev_database() {
+  local pid="$1" args=() a env path host here there f held=""
+  while IFS= read -r -d '' a; do args+=("$a"); done < "$PROC/$pid/cmdline" || true
+  [ "${#args[@]}" -ge 2 ] || die "cannot read the dev server's command line"
+  case "${#args[@]}:${args[*]:2}" in
+    2:) ;;
+    4:"--config $DEV_CONFIG") [ "${args[3]}" = "$DEV_CONFIG" ] || die "the dev server's --config is not $DEV_CONFIG" ;;
+    3:"--config=$DEV_CONFIG") ;;
+    *) die "the dev server is not a plain 'arbitron serve' with dev's config (${args[*]})" ;;
+  esac
+  env="$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null)" || die "cannot read the dev server's environment"
+  ! grep -qiE '^ARBITRON_(CONFIG|DATABASE)' <<< "$env" && grep -qx "HOME=$DEV_HOME" <<< "$env" &&
+    [ "$(grep -c '^HOME=' <<< "$env")" = 1 ] || die "the dev server's environment chooses its own config, database or home"
+  path="$(yaml_db_path "$ARB_DEV_ROOT/home/.arbitron/config.yaml")" || exit 1
+  case "$path" in "$DEV_HOME"/*) ;; *) die "dev's database.path '$path' is not in the home mount ($DEV_HOME)" ;; esac
+  case "$path/" in */../*|*/./*|*//*) die "dev's database.path '$path' is not a plain path" ;; esac
+  host="$ARB_DEV_ROOT/home${path#"$DEV_HOME"}"
+  here="$(stat -L -c %d:%i -- "$host" 2>/dev/null)" || die "cannot find dev's database at $host"
+  for f in "$PROC/$pid"/fd/*; do [ "$(stat -L -c %d:%i -- "$f" 2>/dev/null)" = "$here" ] && held=1; done
+  [ -n "$held" ] || die "the dev server does not hold $host open (replaced, or moved aside)"
+  there="$(stat -L -c %d:%i -- "$PROC/$pid/root$path" 2>/dev/null)" && [ "$here" = "$there" ] ||
+    die "the dev server's $path is another file than $host"
+  jq -cn --arg p "$path" --arg h "$host" --arg i "$here" '{path: $p, host: $h, id: $i}'
+}
+
+# dev_nonterminal: the ids of dev's instances in a non-terminal state, read
+# to the last page (dismissed ones included). Dies unless every page is a
+# list of instances.
+dev_nonterminal() {
+  local off=0 r n
+  while :; do
+    r="$(dev_req GET "/api/v1/instances?includeDismissed=true&limit=100&offset=$off")" || exit 1
+    [ "${r%% *}" = 200 ] || die "cannot list dev's instances (${r%% *})"
+    n="$(jq -e 'if type == "array" and all(.[]; (.id | type == "string") and (.state | type == "string")) then length else error("bad") end' <<< "${r#* }" 2>/dev/null)" ||
+      die "dev's instance list is not a list of instances"
+    jq -r '.[] | select(.state | IN("completed", "failed", "cancelled") | not) | "\(.id) (\(.state))"' <<< "${r#* }"
+    [ "$n" -ge 100 ] || return 0
+    off=$((off + 100))
+  done
+}
+
+# flag_absent <path>: no file, link or directory at <path>; a lookup that
+# fails for any other reason dies (it is never taken as absent).
+flag_absent() {
+  local out
+  if out="$(stat -c %F -- "$1" 2>&1)"; then die "a server flag already exists at $1; dev is held by someone else"; fi
+  [[ "$out" == *"No such file or directory"* ]] || die "cannot look up the server flag $1"
+}
+
+PROBE_WF=ARB-promote-probe
+# The probe's script: the script executor parses stdout as JSON.
+PROBE_SCRIPT='#!/bin/sh
+echo "{}"'
+
+# dev_install_probe: ARB-promote-probe, a one-script-node workflow the
+# rehearsal triggers while held, exists on dev with exactly its script:
+# created when absent, its script (re)written when missing or different,
+# never triggered here. A workflow of another shape refuses.
+dev_install_probe() {
+  local r code m
+  r="$(dev_req GET "/api/v1/workflows/$PROBE_WF")" || exit 1; code="${r%% *}"
+  case "$code" in
+    200)
+      jq -e '(.nodes | length) == 1 and .nodes[0].id == "probe" and .nodes[0].type == "script" and .nodes[0].config.scriptFile == "probe.sh"' <<< "${r#* }" >/dev/null 2>&1 ||
+        die "dev's $PROBE_WF is not the one-script-node probe; fix or delete it by hand" ;;
+    404)
+      m='{"name":"ARB-promote-probe","description":"promote-prod.sh dry run: triggered while held, it must stay queued and complete once released. No LLM calls.","author":"promote-prod","inputs":[],"nodes":[{"id":"probe","type":"script","entrypoint":true,"label":"Probe","config":{"scriptFile":"probe.sh","timeoutSeconds":60}}],"edges":[]}'
+      r="$(dev_req POST /api/v1/workflows "$m")" || exit 1
+      [ "${r%% *}" = 201 ] || die "cannot create $PROBE_WF on dev (${r%% *})" ;;
+    *) die "cannot look up $PROBE_WF on dev ($code)" ;;
+  esac
+  r="$(dev_req GET "/api/v1/workflows/$PROBE_WF/files/probe.sh")" || exit 1
+  if [ "${r%% *}" != 200 ] || [ "${r#* }" != "$PROBE_SCRIPT" ]; then
+    r="$(dev_req PUT "/api/v1/workflows/$PROBE_WF/files/probe.sh" "$PROBE_SCRIPT")" || exit 1
+    [ "${r%% *}" = 200 ] || die "cannot write $PROBE_WF's script on dev (${r%% *})"
+  fi
+}
+
+# dev_preconditions <rehearsal-id> <approved-digest>: before anything is held
+# or stopped. This root's marker names the rehearsal; the build binds (its
+# artifact and its canaries); the container, its server and endpoint are
+# dev's own; no server flag; the database is bound by device and inode; no
+# non-terminal instance; the probe workflow is in place. Records it all in
+# the journal; prints the sha. Leaves dev bound (DEV_*).
+dev_preconditions() {
+  local id="$1" m="$ARB_DEV_ROOT/maintenance" sha dg db nt
+  jq -e --arg id "$id" --arg r "$ARB_DEV_ROOT" '.rehearsal == $id and .root == $r' "$m" >/dev/null 2>&1 ||
+    die "$m does not name rehearsal $id of this root (a foreign marker); nothing done"
+  sha="$(jq -r .sha "$m")"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "$m names no build"
+  dg="$(bind_artifact "$ARB_DEV_ROOT/builds" "$sha" "$2")" || exit 1
+  bind_canaries "$ARB_DEV_ROOT/builds" "$sha"
+  DEV_CTR="$("$DOCKER" inspect -f '{{.Id}}' arbitron-dev 2>/dev/null)" && [[ "$DEV_CTR" =~ ^[0-9a-f]{64}$ ]] ||
+    die "cannot read the dev container's id"
+  dev_container_ok
+  dev_bind "$sha" "$dg"
+  flag_absent "$(dev_flag)"
+  db="$(dev_database "$DEV_PID")" || exit 1
+  nt="$(dev_nonterminal)" || exit 1
+  [ -z "$nt" ] || die "dev has non-terminal instances the rehearsal did not create: $(tr '\n' ' ' <<< "$nt")"
+  dev_install_probe
+  journal_set precheck "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --argjson port "$DEV_PORT" --argjson db "$db" \
+    --arg ctr "$DEV_CTR" '{rehearsal: $id, sha: $sha, digest: $dg, port: $port, db: $db, container: $ctr}')"
+  echo "$sha"
+}
+
+# Drain spacing and patience (design: two clean sweeps at least 10 s apart by
+# the clock, never by trusting sleep; 10 minutes to settle).
+SWEEP_GAP=10
+SWEEP_TIMEOUT=600
+SWEEP_RETRY=5
+
+dev_flag() { echo "$ARB_DEV_ROOT/home/.arbitron/server-hold"; }
+
+# hold_report: dev's hold report, refused unless it is the full shape
+# (server.go GetHold): held, configured and quiet booleans, walkers and
+# turns lists, quiet_seconds a number, last_instance_update a string or null.
+hold_report() {
+  local r c
+  r="$(dev_req GET /api/v1/system/hold)" || exit 1
+  [ "${r%% *}" = 200 ] || { echo "no hold report (${r%% *})"; return 1; }
+  jq -ce '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.quiet | type) == "boolean" and
+          (.walkers | type) == "array" and (.turns | type) == "array" and (.quiet_seconds | type) == "number" and
+          has("last_instance_update") and
+          (.last_instance_update == null or (.last_instance_update | type == "string" and
+            test("\\A[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")))' <<< "${r#* }" >/dev/null 2>&1 ||
+    { echo "a malformed hold report"; return 1; }
+  # A well-spelled clock must also be a real date and time (no February 31).
+  c="$(jq -r '.last_instance_update // empty' <<< "${r#* }")"
+  [ -z "$c" ] || date -u -d "$c" >/dev/null 2>&1 || { echo "a malformed hold report (its clock is not a real time)"; return 1; }
+  printf '%s' "${r#* }"
+}
+
+# dev_sweep: one observe-only sweep (it sends no pause or resume). The hold
+# report is read before and after the instance list, and both must be held,
+# configured, empty and quiet with the same last instance update, so an
+# instance created while the list was read is never missed. Returns 0 when
+# clean (also with no children of the server); 2, printing them, when an
+# instance is non-terminal; 1, printing why, otherwise.
+dev_sweep() {
+  local a b nt kids
+  a="$(hold_report)" || { echo "$a"; return 1; }
+  nt="$( (dev_nonterminal) 2>&1)" || { echo "$nt"; return 1; }
+  [ -z "$nt" ] || { echo "$nt"; return 2; }
+  b="$(hold_report)" || { echo "$b"; return 1; }
+  for r in "$a" "$b"; do
+    jq -e '.held == true and .configured == true and .walkers == [] and .turns == [] and .quiet == true and .quiet_seconds >= 10' <<< "$r" >/dev/null ||
+      { echo "the hold report is not held, configured, empty and quiet"; return 1; }
+  done
+  [ "$(jq -c .last_instance_update <<< "$a")" = "$(jq -c .last_instance_update <<< "$b")" ] ||
+    { echo "an instance changed while the list was read"; return 1; }
+  kids="$(cat "$PROC/$DEV_PID"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
+  [ -z "${kids//[[:space:]]/}" ] || { echo "the server has child processes ($kids)"; return 1; }
+}
+
+# dev_abort <id> <reason>: remove this rehearsal's flag (never anyone
+# else's), sending no pause or resume, and die with <reason>.
+dev_abort() {
+  ( flag_remove_own "$(dev_flag)" "$1" ) || die "$2; and the flag could not be removed: stop for the owner"
+  die "$2; the hold was released and nothing was stopped"
+}
+
+# dev_drain <id>: observe until two clean sweeps start at least SWEEP_GAP
+# seconds apart by `date +%s`. A non-terminal instance aborts at once;
+# anything else unclean is retried until SWEEP_TIMEOUT, then aborts; a
+# server that changes aborts. Records the two sweep times.
+dev_drain() {
+  local start now t1="" why rc
+  start="$(date +%s)"
+  while :; do
+    now="$(date +%s)"
+    ( dev_verify ) 2>/dev/null || dev_abort "$1" "the dev server changed during the drain"
+    rc=0; why="$(dev_sweep)" || rc=$?
+    case "$rc" in
+      0)
+        if [ -n "$t1" ] && [ $((now - t1)) -ge "$SWEEP_GAP" ]; then
+          journal_set drain "$(jq -cn --argjson a "$t1" --argjson b "$now" '{drain: {clean_at: [$a, $b]}}')"
+          return 0
+        fi
+        [ -n "$t1" ] || t1="$now"
+        sleep $((SWEEP_GAP - (now - t1) > 0 ? SWEEP_GAP - (now - t1) : 1)) ;;
+      2) dev_abort "$1" "an instance started between the precheck and the hold: $(tr '\n' ' ' <<< "$why")" ;;
+      *)
+        t1=""
+        [ $((now - start)) -lt "$SWEEP_TIMEOUT" ] || dev_abort "$1" "dev did not settle in $((SWEEP_TIMEOUT / 60)) minutes: $why"
+        sleep "$SWEEP_RETRY" ;;
+    esac
+  done
+}
+
+# sqlite_ro <path>: a read-only SQLite URI for <path>, with the characters
+# SQLite's URI parser would read (% ? #) and spaces percent-encoded.
+sqlite_ro() {
+  local p="$1"
+  p="${p//%/%25}"; p="${p//\?/%3F}"; p="${p//#/%23}"; p="${p// /%20}"
+  printf 'file:%s?mode=ro' "$p"
+}
+
+# dev_backup: back up the stopped dev database bound by the preconditions
+# (same device and inode, checked before and after), read-only, then check
+# the copy's integrity and that it has the source's migration set and
+# instance count. Records them.
+dev_backup() {
+  local host id src m_src m_copy n_src n_copy
+  host="$(journal_get .db.host)"; id="$(journal_get .db.id)"
+  [ -e "$host" ] || die "the database $host is missing after the stop; nothing backed up"
+  [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host is not the file bound before the hold (replaced); nothing backed up"
+  [ ! -e "$PROMOTE_DIR/backup.db" ] || die "a backup already exists in $PROMOTE_DIR"
+  # An absolute source: the backup runs from another directory.
+  case "$host" in /*) ;; *) host="${PWD%/}/$host" ;; esac
+  src="$(sqlite_ro "$host")"
+  # Run from the rehearsal's directory, so no host path enters SQLite's
+  # dot-command parser.
+  ( cd "$PROMOTE_DIR" && sqlite3 "$src" '.backup backup.db' ) || die "the backup of $host failed"
+  [ "$(sqlite3 "$PROMOTE_DIR/backup.db" 'PRAGMA integrity_check')" = ok ] || die "the backup copy fails its integrity check"
+  m_src="$(sqlite3 "$src" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+    m_copy="$(sqlite3 "$PROMOTE_DIR/backup.db" 'SELECT version FROM schema_migrations ORDER BY version' | paste -sd, -)" &&
+    n_src="$(sqlite3 "$src" 'SELECT count(*) FROM instances')" &&
+    n_copy="$(sqlite3 "$PROMOTE_DIR/backup.db" 'SELECT count(*) FROM instances')" || die "cannot compare the backup with its source"
+  # The source is still the bound file after the copy and every comparison.
+  [ "$(stat -L -c %d:%i -- "$host")" = "$id" ] || die "the database at $host was replaced during the backup"
+  [ "$m_src" = "$m_copy" ] && [ "$n_src" = "$n_copy" ] || die "the backup differs from its source (migrations or instance count)"
+  journal_set backup "$(jq -cn --arg p "$PROMOTE_DIR/backup.db" --arg m "$m_copy" --argjson n "$n_copy" \
+    '{backup: {path: $p, migrations: ($m | if . == "" then [] else split(",") | map(tonumber) end), instances: $n}}')"
+}
+
+# dry_run_steps <id>: after dev_preconditions (dev bound): hold dev (our
+# flag, created exclusively), drain by observation only, stop the
+# container, back up.
+dry_run_steps() {
+  local id="$1" sha init
+  sha="$(journal_get .sha)"
+  flag_create "$(dev_flag)" "$id" "$sha" "dev rehearsal $id"
+  dev_drain "$id"
+  journal_set stop '{"stop": {"sent": true}}'
+  "$DOCKER" stop "$DEV_CTR" >/dev/null || die "docker stop failed; dev stays held"
+  init="$("$DOCKER" inspect -f '{{.State.Pid}}' "$DEV_CTR" 2>/dev/null)" || die "cannot read the dev container after the stop"
+  [ "$init" = 0 ] || die "the dev container did not stop; dev stays held"
+  journal_set stopped '{"stop": {"done": true}}'
+  dev_backup
+}
+
+HEALTH_WAIT=120
+PROBE_WAIT=120
+
+# dev_wait_bind <sha> <digest>: dev_bind, retried until it passes or
+# HEALTH_WAIT seconds (by the clock) have gone.
+dev_wait_bind() {
+  local start
+  start="$(date +%s)"
+  until ( dev_bind "$1" "$2" ) 2>/dev/null; do
+    [ $(( $(date +%s) - start )) -lt "$HEALTH_WAIT" ] || { dev_bind "$1" "$2"; die "dev did not become healthy"; }
+    sleep 2
+  done
+  dev_bind "$1" "$2"
+}
+
+# hold_is <true|false>: dev's hold report is well formed, configured, and
+# says held: <value>.
+hold_is() {
+  local r
+  r="$(hold_report)" || return 1
+  jq -e --argjson h "$1" '.held == $h and .configured == true' <<< "$r" >/dev/null
+}
+
+# rehearsal_record <id> <json-patch>: merge into rehearsals/<id>.json,
+# written whole and renamed.
+rehearsal_record() {
+  local f="$ARB_DEV_ROOT/rehearsals/$1.json" cur
+  mkdir -p "$ARB_DEV_ROOT/rehearsals"
+  cur="$(cat "$f" 2>/dev/null || echo '{}')"
+  jq -c --argjson p "$2" '. * $p' <<< "$cur" > "$f.tmp" && sync "$f.tmp" && mv -f "$f.tmp" "$f" || die "cannot write $f"
+}
+
+# dry_run_finish <id>: after the backup. Start dev (still held by our flag),
+# bind its server again (the approved bytes, on the earlier port), and
+# check, in order: held and configured; a valid fenced write refused with
+# MAINTENANCE_HOLD; a trigger of the probe that stays queued. Record the
+# build and migration set, release (remove our flag), confirm released, and
+# pass only once the probe instance is seen completed, within the wait,
+# with exactly one execution of its script node, succeeded. Prints a
+# redacted summary.
+dry_run_finish() {
+  local id="$1" sha dg r code body probe start st n act t
+  sha="$(journal_get .sha)"; dg="$(journal_get .digest)"
+  journal_set start '{"start": {"sent": true}}'
+  DEV_CTR="$(journal_get .container)"
+  "$DOCKER" start "$DEV_CTR" >/dev/null || die "docker start failed; dev stays held"
+  # The same container, still this root's image and mounts, before any request.
+  dev_container_ok
+  dev_wait_bind "$sha" "$dg"
+  [ "$DEV_PORT" = "$(journal_get .port)" ] || die "dev came back on port $DEV_PORT, not its earlier endpoint; dev stays held"
+  hold_is true || die "dev did not start held and configured; dev stays held"
+  r="$(dev_req PUT "/api/v1/workflows/@lib/files/promote-probe.txt" "probe $id")" || exit 1; code="${r%% *}"; body="${r#* }"
+  case "$code" in
+    2??) die "a fenced write succeeded while held; dev stays held" ;;
+    503) [ "$(jq -r '.code // empty' <<< "$body" 2>/dev/null)" = MAINTENANCE_HOLD ] ||
+           die "the fenced write was refused with 503 but not MAINTENANCE_HOLD; dev stays held" ;;
+    *) die "the fenced write was refused with $code, not 503 MAINTENANCE_HOLD; dev stays held" ;;
+  esac
+  r="$(dev_req POST "/api/v1/workflows/$PROBE_WF/trigger" '{}')" || exit 1; code="${r%% *}"; body="${r#* }"
+  probe="$(jq -r 'select(.state == "queued") | .instanceId // empty' <<< "$body" 2>/dev/null)"
+  [ "$code" = 202 ] && [[ "$probe" =~ ^[0-9a-f-]{36}$ ]] || die "a trigger while held did not stay queued ($code); dev stays held"
+  r="$(dev_req GET "/api/v1/instances/$probe")" || exit 1
+  [ "${r%% *}" = 200 ] && [ "$(jq -r .state <<< "${r#* }" 2>/dev/null)" = queued ] ||
+    die "the probe instance $probe did not stay queued while held; dev stays held"
+  journal_set released "$(jq -cn --arg p "$probe" '{probe: $p}')"
+  rehearsal_record "$id" "$(jq -cn --arg id "$id" --arg sha "$sha" --arg dg "$dg" --arg p "$probe" \
+    --argjson m "$(journal_get '.backup.migrations')" \
+    '{rehearsal: $id, sha: $sha, digest: $dg, migrations: $m, probe: $p, pass: false}')"
+  flag_remove_own "$(dev_flag)" "$id"
+  hold_is false || die "dev did not release after the flag was removed"
+  start="$(date +%s)"
+  while :; do
+    r="$(dev_req GET "/api/v1/instances/$probe")" || exit 1; t="$(date +%s)"
+    st=""
+    [ "${r%% *}" = 200 ] && [ "$(jq -r '.id // empty' <<< "${r#* }" 2>/dev/null)" = "$probe" ] &&
+      st="$(jq -r '.state // empty' <<< "${r#* }" 2>/dev/null)"
+    [ $((t - start)) -le "$PROBE_WAIT" ] || die "the probe instance $probe did not complete in ${PROBE_WAIT}s (last: ${st:-no answer})"
+    case "$st" in
+      completed) break ;;
+      failed|cancelled) die "the probe instance $probe ended $st" ;;
+    esac
+    sleep 2
+  done
+  r="$(dev_req GET "/api/v1/instances/$probe/trace")" || exit 1
+  n="$(jq -c '[.[] | select(.nodeId == "probe")] | map(.status)' <<< "${r#* }" 2>/dev/null)"
+  [ "${r%% *}" = 200 ] && [ "$n" = '["succeeded"]' ] ||
+    die "the probe instance $probe completed without exactly one succeeded execution of its script node"
+  act="$(jq -r .activation "$ARB_DEV_ROOT/builds/active.json")"
+  rehearsal_record "$id" "$(jq -cn --arg a "$act" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{pass: true, activation: $a, completed_at: $at}')"
+  journal_set passed '{}'
+  printf 'Dev rehearsal %s of build %s (digest %s): held, drained by observation, stopped and backed up (%s migrations, %s instances); restarted held: a fenced write was refused with MAINTENANCE_HOLD and a trigger stayed queued; released, and the queued probe completed. Pass.\n' \
+    "$id" "${sha:0:12}" "${dg:0:12}" "$(journal_get '.backup.migrations | length')" "$(journal_get .backup.instances)"
+}
+
+# dev_container_lock: the per-user container lock arbdev.sh takes (from the
+# account's home in the password database; ARB_DEV_CONTAINER_LOCK for tests).
+dev_container_lock() {
+  local h
+  if [ -n "${ARB_DEV_CONTAINER_LOCK:-}" ]; then echo "$ARB_DEV_CONTAINER_LOCK"; return 0; fi
+  h="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  case "$h" in /?*) echo "$h/.arbitron-dev.container.lock" ;; *) die "no home directory for uid $(id -u)" ;; esac
+}
+
+# held_on <fd> <path>: descriptor <fd> is open on <path>, and <path>'s lock
+# is held (a fresh descriptor cannot take it): the rehearsal's wrapper holds
+# it, and we inherited it.
+held_on() {
+  local fd
+  local a b
+  a="$(stat -L -c %d:%i "/proc/$$/fd/$1" 2>/dev/null)" && b="$(stat -L -c %d:%i -- "$2" 2>/dev/null)" && [ "$a" = "$b" ] || return 1
+  exec {fd}> "$2" || return 1
+  if flock -n "$fd"; then exec {fd}>&-; return 1; fi
+  exec {fd}>&-
+}
+
+# rehearsal_contract <id>: called as `arbdev.sh rehearse` calls it: this
+# root's marker names the rehearsal and our parent as its wrapper, and dev's
+# root lock and the container lock are open, held, on descriptors 9 and 7.
+rehearsal_contract() {
+  jq -e --arg id "$1" --arg r "$ARB_DEV_ROOT" --argjson pp "$PPID" \
+    '.rehearsal == $id and .root == $r and .wrapper_pid == $pp' "$ARB_DEV_ROOT/maintenance" >/dev/null 2>&1 ||
+    die "this root's marker does not name rehearsal $1 with our parent as its wrapper; run me from arbdev.sh rehearse"
+  held_on 9 "$ARB_DEV_ROOT/.arbdev.lock" || die "dev's root lock is not held on descriptor 9; run me from arbdev.sh rehearse"
+  held_on 7 "$(dev_container_lock)" || die "the container lock is not held on descriptor 7; run me from arbdev.sh rehearse"
+}
+
+# take_lock: one run, dry-run or recover at a time, never waiting. It uses
+# descriptor 6: a dev rehearsal passes dev's locks in on 9 and 7.
+take_lock() {
+  mkdir -p "$PROMOTE_ROOT"
+  exec 6> "$PROMOTE_ROOT/.promote.lock"
+  flock -n 6 || die "another promotion holds $PROMOTE_ROOT/.promote.lock"
+}
+
+# in_transient_unit: this process runs inside the transient unit
+# $TRANSIENT_UNIT (systemd-run), so a closed terminal cannot strand a stopped
+# server: our cgroup is that unit's, and systemd reports the unit transient
+# with our invocation id (a persistent unit of the same name is not enough).
+in_transient_unit() {
+  local show
+  [[ "${INVOCATION_ID:-}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [ "$(sed -n 's#^0::.*/##p' "${PROMOTE_CGROUP:-/proc/self/cgroup}" 2>/dev/null)" = "$TRANSIENT_UNIT" ] || return 1
+  show="$("$SYSTEMCTL" show "$TRANSIENT_UNIT" -p Transient -p InvocationID 2>/dev/null)" || return 1
+  grep -qx 'Transient=yes' <<< "$show" && grep -qx "InvocationID=$INVOCATION_ID" <<< "$show"
+}
+
+# dry_run <rehearsal-id> <approved-digest>: the dev rehearsal, inside
+# `arbdev.sh rehearse` (which holds dev's locks and markers): its own journal,
+# the tools, the preconditions, the steps and the finish.
+dry_run() {
+  [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "--rehearsal must be the rehearsal's id (a uuid)"
+  [ -n "${ARB_DEV_ROOT:-}" ] && [ -d "$ARB_DEV_ROOT" ] || die "ARB_DEV_ROOT is not dev's root; run me from arbdev.sh rehearse"
+  rehearsal_contract "$1"
+  # The journal lives where `arbdev.sh rehearse --recover` reads it.
+  export PROMOTE_DIR="$ARB_DEV_ROOT/rehearsals/$1"
+  [ ! -e "$PROMOTE_DIR" ] || die "rehearsal $1 already has a journal at $PROMOTE_DIR; never reused"
+  mkdir -p "$PROMOTE_DIR"
+  bind_tools
+  dev_preconditions "$1" "$2" > /dev/null
+  dry_run_steps "$1"
+  dry_run_finish "$1"
+}
+
+main() {
+  [ $# -ge 1 ] || usage
+  local cmd="$1"; shift
+  case "$cmd" in run|dry-run|recover|watch) ;; *) usage ;; esac
+  local target="" approve="" first="" rehearsal="" foreground=0 seen=" " opt
+  while [ $# -gt 0 ]; do
+    opt="$1"
+    case "$opt" in --target|--approve|--first-promotion|--change-set|--rehearsal|--foreground) ;; *) usage ;; esac
+    # Any prod target refuses at once, before anything else is looked at.
+    if [ "$opt" = --target ] && [ "${2:-}" = prod ]; then refuse_prod; fi
+    case "$seen" in *" $opt "*) die "$opt given more than once" ;; esac
+    seen="$seen$opt "
+    case "$opt" in
+      --foreground) foreground=1; shift; continue ;;
+      --change-set) die "a change set was given; this version promotes builds only (change set steps are the next version)" ;;
+    esac
+    [ $# -ge 2 ] || die "$opt needs a value"
+    case "$opt" in
+      --target) target="$2" ;;
+      --approve) approve="$2" ;;
+      --first-promotion) first="$2" ;;
+      --rehearsal) rehearsal="$2" ;;
+    esac
+    shift 2
+  done
+  case "$target" in
+    dev) [ "$cmd" = dry-run ] || die "target dev takes only dry-run" ;;
+    disposable:/?*) [ "$cmd" != dry-run ] || die "dry-run takes only target dev" ;;
+    *) die "unknown target '$target' (prod, dev or disposable:<absolute dir>)" ;;
+  esac
+  if [ "$foreground" != 1 ] && ! in_transient_unit; then
+    die "run me inside the transient unit: systemd-run --unit=${TRANSIENT_UNIT%.service} ... (or --foreground, for tests and dev only)"
+  fi
+  take_lock
+  if [ "$cmd" = dry-run ]; then
+    dry_run "$rehearsal" "$approve"
+    return 0
+  fi
+  : "$first"
+  die "$cmd: not implemented yet"
+}
+
+# Executed, not sourced (the tests source it for its functions).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -euo pipefail
+  main "$@"
+fi

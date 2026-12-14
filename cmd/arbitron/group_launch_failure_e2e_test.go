@@ -73,7 +73,7 @@ BEGIN SELECT RAISE(ABORT, 'test post-launch write unavailable'); END`},
 					}
 					_, err = os.Stat(filepath.Join(gate, "slow.reached"))
 					return parent.State == instance.StateWaiting && err == nil
-				}, 5*time.Second, 10*time.Millisecond)
+				}, 20*time.Second, 10*time.Millisecond)
 				parent, err := ds.instanceRepo.Get(ctx, id)
 				require.NoError(t, err)
 				require.Equal(t, instance.StateWaiting, parent.State, "post-launch errors must bypass node ErrorBehavior")

@@ -53,7 +53,7 @@ func TestMigration045_CreatesSessionTablesAndColumns(t *testing.T) {
 
 	var version int
 	require.NoError(t, db.DB.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	assert.GreaterOrEqual(t, version, 45)
+	assert.GreaterOrEqual(t, version, 47)
 }
 
 func TestMigration045_RejectsUnknownMoveReasonAndIntentKind(t *testing.T) {

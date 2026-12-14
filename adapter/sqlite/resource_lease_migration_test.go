@@ -44,7 +44,7 @@ func TestMigration044_LeaseHolderAndSupersessionTables(t *testing.T) {
 	assert.Equal(t, 6, cols)
 
 	// Down then up again is clean.
-	down, err := migrationsFS.ReadFile("migrations/044_workspace_mobility.down.sql")
+	down, err := migrationsFS.ReadFile("migrations/046_workspace_mobility.down.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(down))
 	require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestMigration044_LeaseHolderAndSupersessionTables(t *testing.T) {
 		_, err = db.Exec(`SELECT * FROM ` + tbl)
 		require.Error(t, err, tbl)
 	}
-	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version=44`)
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version=46`)
 	require.NoError(t, err)
 	require.NoError(t, RunMigrations(db))
 	for _, tbl := range []string{"workspace_lease_holders", "workspace_lease_supersessions"} {
