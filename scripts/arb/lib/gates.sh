@@ -672,28 +672,47 @@ new_failures() {
 }
 
 # rerun_evidence <log> <pkg> <top> <rc>: the evidence of one re-run, or
-# null when the run is not a complete, consistent run of <top> alone in
-# <pkg>. It reads the raw events (not go_results, which keeps the last of
-# repeated events): every event names <pkg>; the package has exactly one
-# result, pass or fail, and it is fail exactly when go test exited non-zero;
-# every test is <top> or a subtest of it, with at most one run event and
-# exactly one result; a passing package has no failing test.
-# Evidence: {pkg, tests: {<name>: true for each test that passed}}.
+# null when the run is not a complete, well-formed run of <top> alone in
+# <pkg>. The raw events are read in order (go_results would keep the last of
+# repeated events). Every line is a JSON object with Package <pkg>, a known
+# Action, and, if it has a Test key, a string naming <top> or a subtest of
+# it; a package event has no Test key. Each test has at most one run event,
+# before its one result, and no event after that result. The package result
+# is the last event, pass or fail, fail exactly when go test exited
+# non-zero, and a passing package has no failing or unfinished test.
+# Evidence: {pkg, tests}: tests maps each test that passed to true; pkg is
+# "pass" only when the package passed AND <top> passed in this run.
 rerun_evidence() {
   jq -Rn --arg p "$2" --arg t "$3" --argjson rc "$4" '
-    [inputs | fromjson? | select(type == "object")] as $ev
-    | [$ev[] | select(.Action == "pass" or .Action == "fail" or .Action == "skip" or .Action == "run")] as $a
-    | [$a[] | select((.Test | type) != "string" and .Action != "run")] as $pt
-    | ([$a[] | select((.Test | type) == "string")] | group_by(.Test)
-       | map({n: .[0].Test, runs: (map(select(.Action == "run")) | length),
-              terms: (map(select(.Action != "run")) | map(.Action))})) as $byt
-    | if ([$ev[] | .Package] | unique) != [$p] then null
-      elif ($pt | length) != 1 then null
-      elif ($pt[0].Action != "pass" and $pt[0].Action != "fail") then null
-      elif (($pt[0].Action == "fail") != ($rc != 0)) then null
-      elif any($byt[]; .runs > 1 or (.terms | length) != 1 or ((.n == $t or (.n | startswith($t + "/"))) | not)) then null
-      elif $pt[0].Action == "pass" and any($byt[]; .terms[0] == "fail") then null
-      else {pkg: $pt[0].Action, tests: ([$byt[] | select(.terms[0] == "pass") | {key: .n, value: true}] | from_entries)}
+    def target: type == "string" and (. == $t or startswith($t + "/"));
+    def result: . == "pass" or . == "fail" or . == "skip";
+    [inputs | (try fromjson catch null)] as $ev
+    | if any($ev[]; type != "object"
+             or .Package != $p
+             or ((.Action | type) != "string")
+             or ([.Action] | inside(["start", "run", "pause", "cont", "output", "bench", "pass", "fail", "skip"]) | not)
+             or (has("Test") and (.Test | target | not)))
+      then null
+      else
+        (reduce $ev[] as $e ({ok: true, pkg: null, tests: {}};
+          if (.ok | not) then .
+          elif .pkg != null then .ok = false
+          elif ($e | has("Test")) then
+            ($e.Test) as $n | (.tests[$n] // {runs: 0, res: null}) as $s
+            | if $s.res != null then .ok = false
+              elif $e.Action == "run" then (if $s.runs > 0 then .ok = false else .tests[$n] = ($s | .runs = 1) end)
+              elif ($e.Action | result) then .tests[$n] = ($s | .res = $e.Action)
+              else .tests[$n] = $s end
+          elif ($e.Action | result) then .pkg = $e.Action
+          else . end)) as $st
+        | if ($st.ok | not) then null
+          elif ($st.pkg != "pass" and $st.pkg != "fail") then null
+          elif (($st.pkg == "fail") != ($rc != 0)) then null
+          elif $st.pkg == "pass" and any($st.tests[]; .res != "pass" and .res != "skip") then null
+          elif any($st.tests[]; .res == null) then null
+          else {pkg: (if $st.pkg == "pass" and $st.tests[$t].res == "pass" then "pass" else "fail" end),
+                tests: ([$st.tests | to_entries[] | select(.value.res == "pass") | {key, value: true}] | from_entries)}
+          end
       end' "$1"
 }
 
@@ -810,7 +829,7 @@ if want go-tests; then
     if [ "$n" -gt 0 ]; then
       set_gate go-tests fail "$n new failure(s) vs the baseline of $B: $(jq -r '.[0:10] | join("; ")' "$TMP/new.json")$(flaky_note "")"
     elif [ "$(jq length "$TMP/named.bad")" -gt 0 ]; then
-      set_gate go-tests fail "named test(s) did not pass: $(jq -r 'join(", ")' "$TMP/named.bad")"
+      set_gate go-tests fail "named test(s) did not pass: $(jq -r 'join(", ")' "$TMP/named.bad")$(flaky_note "")"
     else
       set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results$(flaky_note "")"
     fi
