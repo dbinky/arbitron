@@ -108,7 +108,7 @@ command -v gh >/dev/null 2>&1 || fail "gh not found"
 REPO="$(arb_gh_repo "$INIT_REPO")"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
 ER="$TR/epics/$EPIC"

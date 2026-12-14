@@ -125,7 +125,8 @@ arb_trusted_root || die "$ARB_ERR"
 arb_load_init "$IN" "$INIT_KEY" || die "$ARB_ERR"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 # The one read of the plan: every rule below and the record use this copy.
 cp "$PLAN" "$TMP/plan.md" || die "plan_file not readable: $PLAN"

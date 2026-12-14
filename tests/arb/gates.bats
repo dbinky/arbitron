@@ -1919,3 +1919,30 @@ esac'
   [ "$status" -ne 0 ]
   [[ "$stderr" == *"evidence"*"lock"* ]]
 }
+
+@test "signals: a gate signalled during a check stops there, cleanly, with no verdict" {
+  touch_go
+  snap > "$T/input"
+  mkdir -p "$T/tmpd"
+  # The build check waits for a release file (bounded), so the signal lands mid-check.
+  TMPDIR="$T/tmpd" GO_BUILD_HOOK=': > "'"$T"'/started"; n=0; until [ -e "'"$T"'/release" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done' \
+    sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" \
+    < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ -e "$T/started" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done
+  if [ ! -e "$T/started" ]; then : > "$T/release"; kill "$pid" 2>/dev/null; wait "$pid" || true; false; fi
+  : > "$T/stub.log"
+  kill -TERM "$pid"
+  : > "$T/release"
+  local rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 1 ]
+  [ ! -s "$T/out" ]
+  [ ! -e "$(evidence)/summary.json" ]
+  run grep -q '^go test' "$T/stub.log"
+  [ "$status" -eq 1 ]
+  # It exits at the signal; it does not run on into its removed working files.
+  [ ! -s "$T/err" ]
+  # Its working directory is gone.
+  [ -z "$(ls -A "$T/tmpd")" ]
+}

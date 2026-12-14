@@ -139,7 +139,7 @@ MAINT="${HOME:-}/.arbitron/maintenance"
 
 TMP="$(mktemp -d)" || fail "cannot create a temporary directory"
 STAGE=""
-trap 'rm -rf "$TMP"; [ -z "$STAGE" ] || rm -f "$STAGE"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"; [ -z "$STAGE" ] || rm -f "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 echo '{}' > "$TMP/start.json"
 

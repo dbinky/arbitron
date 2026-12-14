@@ -77,7 +77,8 @@ IN="$(cat)"
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 if ! printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null && printf '%s' "$IN" | jq -e 'has("scope")' >/dev/null; then
   printf '%s' "$IN" | jq -e '(.scope | type == "array" and all(.[]; type == "string"))
