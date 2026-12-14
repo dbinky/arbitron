@@ -1923,8 +1923,9 @@ esac'
 @test "signals: a gate signalled during a check stops there, cleanly, with no verdict" {
   touch_go
   snap > "$T/input"
+  mkdir -p "$T/tmpd"
   # The build check waits for a release file (bounded), so the signal lands mid-check.
-  GO_BUILD_HOOK=': > "'"$T"'/started"; n=0; until [ -e "'"$T"'/release" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done' \
+  TMPDIR="$T/tmpd" GO_BUILD_HOOK=': > "'"$T"'/started"; n=0; until [ -e "'"$T"'/release" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done' \
     sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" \
     < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
   local pid=$! n=0
@@ -1942,4 +1943,6 @@ esac'
   [ "$status" -eq 1 ]
   # It exits at the signal; it does not run on into its removed working files.
   [ ! -s "$T/err" ]
+  # Its working directory is gone.
+  [ -z "$(ls -A "$T/tmpd")" ]
 }
