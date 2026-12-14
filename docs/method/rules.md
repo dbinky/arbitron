@@ -102,19 +102,13 @@ Incomplete results are never re-run, and a package that does not finish fails
 the gate; a skip never proves a test passed. The baseline is recorded on the
 gate's own OS and toolchain, and is re-recorded when that environment changes.
 
-Arbitron's browser policy is approved but not yet fully in force. The approved
-policy is that the gate image carries a headless browser and that the test and
-race gates set `ARBITRON_REQUIRE_BROWSER=1`, so a browser test that skips fails
-the gate. Because the container already drops capabilities and applies
-no-new-privileges, those gates are also to set
-`ARBITRON_LAYOUT_BROWSERNOSANDBOX=true`: the renderer's test helper is to honour
-the setting, and the few subtests that deliberately launch a sandboxed browser
-skip in the gates with the reason named, while CI keeps running them. At the
-time of writing the gate container does not yet set the two variables, and the
-helper still chooses no-sandbox only when it runs as root, so the current gates
-do not prove this policy and a skipped browser test does not fail them yet.
-When the policy lands, the baseline must be recorded with the same browser the
-gates use.
+A test that needs an external tool, such as a headless browser, must run in
+the gate rather than skip there silently: the gate image carries the tool and
+the gate sets the project's required switch, so a skip of such a test fails it.
+The baseline is recorded with the same tools the gate uses, so a baseline taken
+without a tool is re-recorded once the gate gains it. On Arbitron itself this
+is [decision record 0061](../decisions/0061-gates-run-browser-tests-with-a-browser.md),
+with the sandbox detail in [0065](../decisions/0065-gates-run-chrome-without-its-sandbox.md).
 
 **Enforced by:** the test gate script. A model neither performs nor waives the
 re-runs.
