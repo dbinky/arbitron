@@ -1,0 +1,78 @@
+package mcp
+
+import (
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// legacyFreeTextErrorFiles lists tool files still allowed to build free-text
+// tool errors. Phase 5 converted every tool; it stays empty. A new entry is a
+// regression that must be justified in review.
+var legacyFreeTextErrorFiles = map[string]bool{}
+
+func productionSources(t *testing.T) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		out[name] = string(src)
+	}
+	return out
+}
+
+func TestNoFreeTextToolErrors(t *testing.T) {
+	sources := productionSources(t)
+	names := make([]string, 0, len(sources))
+	for name := range sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if name == "errors.go" {
+			continue // the single place allowed to construct the MCP error result
+		}
+		uses := strings.Contains(sources[name], "NewToolResultError")
+		if legacyFreeTextErrorFiles[name] {
+			if !uses {
+				t.Errorf("%s no longer builds free-text tool errors: delete it from legacyFreeTextErrorFiles", name)
+			}
+			continue
+		}
+		if uses {
+			t.Errorf("%s builds a free-text tool error; return ToolError(err) or ToolErrorCode(code, message)", name)
+		}
+	}
+	for name := range legacyFreeTextErrorFiles {
+		if _, ok := sources[name]; !ok {
+			t.Errorf("%s is listed in legacyFreeTextErrorFiles but does not exist", name)
+		}
+	}
+}
+
+// rawErrorInCodedMessage matches ToolErrorCode calls that forward an error's
+// text; service errors must go through ToolError so 5xx detail is sanitized.
+var rawErrorInCodedMessage = regexp.MustCompile(`ToolErrorCode\([^\n]*\b[a-zA-Z]*[eE]rr\.Error\(\)`)
+
+func TestToolErrorCodeNeverForwardsRawErrors(t *testing.T) {
+	for name, src := range productionSources(t) {
+		for i, line := range strings.Split(src, "\n") {
+			if rawErrorInCodedMessage.MatchString(line) {
+				t.Errorf("%s:%d forwards an error's text through ToolErrorCode; use ToolError(err): %s", name, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}

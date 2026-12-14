@@ -217,12 +217,50 @@ func (s *interactiveSend) wait(ctx context.Context, stream *restclient.Stream) e
 				if done, err := s.runEnded(ctx); done {
 					return stopError(ctx, err, false)
 				}
-				next, err := reconnectStream(ctx, s.rc, s.rc.Stderr, s.open)
-				if err != nil {
+				next, done, err := s.reconnect(ctx, poll.C)
+				if done || err != nil {
 					return stopError(ctx, err, false)
 				}
 				events, stop = pumpFrames(ctx, next)
 				break wake // re-read the same turn after the gap
+			}
+		}
+	}
+}
+
+// reconnect keeps the durable result and run-state polls live while the shared
+// reconnect policy sleeps or dials. Join its worker before returning so it
+// cannot write diagnostics or leave an unused socket after the command exits.
+func (s *interactiveSend) reconnect(ctx context.Context, poll <-chan time.Time) (*restclient.Stream, bool, error) {
+	reconnectCtx, cancel := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	var next *restclient.Stream
+	var reconnectErr error
+	go func() {
+		defer close(finished)
+		next, reconnectErr = reconnectStream(reconnectCtx, s.rc, s.rc.rawErr(), s.open)
+	}()
+	transferred := false
+	defer func() {
+		cancel()
+		<-finished
+		if next != nil && !transferred {
+			_ = next.Close()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, true, ctx.Err()
+		case <-finished:
+			transferred = reconnectErr == nil
+			return next, false, reconnectErr
+		case <-poll:
+			if done, err := s.readTurn(ctx); done {
+				return nil, true, err
+			}
+			if done, err := s.runEnded(ctx); done {
+				return nil, true, err
 			}
 		}
 	}

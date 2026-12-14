@@ -3,31 +3,18 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/instance"
-	"github.com/google/uuid"
 )
 
-// userMeta is the read shape for user_list. It exposes only id/username/role —
-// never the IdP subject or email.
-type userMeta struct {
-	ID       string `json:"id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
-}
-
-func userMetaOf(u instance.User) userMeta {
-	return userMeta{ID: u.ID.String(), Username: u.Username, Role: string(u.Role)}
-}
-
 // RegisterUserTools registers the admin-only user/role-management tools. The
-// admin gate and demotion floors live in the domain UserService; these handlers
-// map its sentinels to clear tool errors.
+// admin gate and demotion floors live in the domain UserService; results are
+// the REST bodies of GET /users and PUT /users/{id}/role.
 func RegisterUserTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("user_list",
@@ -47,69 +34,56 @@ func RegisterUserTools(srv *Server) {
 	)
 }
 
-// userErrorResult maps role-management sentinels to stable tool error messages.
-func userErrorResult(err error) *gomcp.CallToolResult {
+// userToolError mirrors adapter/http/user_handler.go:writeUserError.
+func userToolError(err error) *gomcp.CallToolResult {
 	switch {
-	case errors.Is(err, instance.ErrForbidden):
-		return gomcp.NewToolResultError("forbidden: admin only")
 	case errors.Is(err, instance.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		return ToolErrorCode("UNAUTHENTICATED", "authentication required")
+	case errors.Is(err, instance.ErrForbidden):
+		return ToolErrorCode("FORBIDDEN", "admin only")
 	case errors.Is(err, instance.ErrInvalidRole):
-		return gomcp.NewToolResultError("role must be 'user' or 'admin'")
+		return ToolErrorCode("INVALID_ROLE", "role must be 'user' or 'admin'")
 	case errors.Is(err, instance.ErrNotFound):
-		return gomcp.NewToolResultError("user not found")
+		return ToolErrorCode("NOT_FOUND", "user not found")
 	case errors.Is(err, instance.ErrBootstrapAdminProtected):
-		return gomcp.NewToolResultError("cannot demote a bootstrap admin")
+		return ToolErrorCode("BOOTSTRAP_ADMIN", "cannot demote a bootstrap admin")
 	case errors.Is(err, instance.ErrLastAdmin):
-		return gomcp.NewToolResultError("cannot demote the last admin")
+		return ToolErrorCode("LAST_ADMIN", "cannot demote the last admin")
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("user operation failed: %s", err))
+		return adminInternalError("INTERNAL", "user operation failed: "+err.Error())
 	}
 }
 
 func userListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		if srv.deps.Users == nil {
-			return gomcp.NewToolResultError("user service not available"), nil
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
+		if err != nil {
+			return ToolError(err), nil
 		}
-		window, refused := windowFromArgs(request.GetArguments())
-		if refused != nil {
-			return refused, nil
+		if srv.deps.Users == nil {
+			return unavailable("user service"), nil
 		}
 		users, err := srv.deps.Users.List(ctx)
 		if err != nil {
-			return userErrorResult(err), nil
+			return userToolError(err), nil
 		}
-		users = apimap.WindowUsers(users, window)
-		metas := make([]userMeta, 0, len(users))
-		for _, u := range users {
-			metas = append(metas, userMetaOf(u))
-		}
-		return MarshalResult(metas)
+		return MarshalResult(apimap.Users(apimap.WindowUsers(users, window)))
 	}
 }
 
 func userSetRoleHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
+		}
+		role, _ := request.GetArguments()["role"].(string)
 		if srv.deps.Users == nil {
-			return gomcp.NewToolResultError("user service not available"), nil
-		}
-		args := request.GetArguments()
-		idStr, _ := args["id"].(string)
-		if idStr == "" {
-			return gomcp.NewToolResultError("id is required"), nil
-		}
-		id, err := uuid.Parse(idStr)
-		if err != nil {
-			return gomcp.NewToolResultError("invalid id"), nil
-		}
-		role, _ := args["role"].(string)
-		if role == "" {
-			return gomcp.NewToolResultError("role is required"), nil
+			return unavailable("user service"), nil
 		}
 		if err := srv.deps.Users.SetRole(ctx, id, role); err != nil {
-			return userErrorResult(err), nil
+			return userToolError(err), nil
 		}
-		return MarshalResult(map[string]any{"status": "ok", "id": idStr, "role": role})
+		return MarshalResult(apidto.StatusResult{Status: "ok"})
 	}
 }

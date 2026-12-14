@@ -171,7 +171,8 @@ var classifierDelegates = map[string]bool{
 }
 
 // TestErrorMappers_DelegateToClassifier fails while any named mapper keeps its
-// own sentinel switch instead of calling apimap.ClassifyKnown/Classify.
+// own sentinel switch instead of calling apimap.ClassifyKnown/Classify (or an
+// operation policy built on them, apimap.ClassifySchedule).
 func TestErrorMappers_DelegateToClassifier(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
@@ -202,7 +203,7 @@ func TestErrorMappers_DelegateToClassifier(t *testing.T) {
 					if !ok {
 						return true
 					}
-					if pkg.Name == "apimap" && (sel.Sel.Name == "ClassifyKnown" || sel.Sel.Name == "Classify") {
+					if pkg.Name == "apimap" && (sel.Sel.Name == "ClassifyKnown" || sel.Sel.Name == "Classify" || sel.Sel.Name == "ClassifySchedule") {
 						classifies = true
 					}
 					if pkg.Name == "errors" && sel.Sel.Name == "Is" {

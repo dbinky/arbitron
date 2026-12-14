@@ -144,7 +144,9 @@ func TestRecordListWindows_TraceHistoryInterventions(t *testing.T) {
 				assert.Equal(t, bad.message, message)
 				res := callMCPTool(t, srv, ownerCtx, tc.tool, withArgs(map[string]any{"id": run.ID.String()}, bad.args))
 				require.True(t, res.IsError)
-				assert.Equal(t, bad.message, mcpText(t, res))
+				env := decodeToolErrorText(t, mcpText(t, res))
+				assert.Equal(t, "BAD_REQUEST", env.Code)
+				assert.Equal(t, bad.message, env.Message)
 			}
 			for _, query := range []string{"", "?limit=1&offset=1", "?offset=99"} {
 				rec := apiCall(t, other, http.MethodGet, target+query, nil)

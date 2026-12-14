@@ -89,6 +89,11 @@ func (s *Service) ListFilesExact(ctx context.Context, scope Scope, name string) 
 	if err := s.exactScopeVisible(ctx, id, scope, name); err != nil {
 		return nil, err
 	}
+	if exists, err := s.settledExists(ctx, scope, name); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
 	return s.repo.ListFiles(ctx, scope, name)
 }
 
@@ -108,7 +113,7 @@ func (s *Service) ReadFileExact(ctx context.Context, scope Scope, name, rel stri
 	if s.scopedFiles == nil {
 		return nil, ErrScopedReadUnavailable
 	}
-	exists, err := s.repo.Exists(ctx, scope, name)
+	exists, err := s.settledExists(ctx, scope, name)
 	if err != nil {
 		return nil, err
 	}
@@ -116,4 +121,25 @@ func (s *Service) ReadFileExact(ctx context.Context, scope Scope, name, rel stri
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
 	return s.scopedFiles.ReadScopedFile(scope, name, rel)
+}
+
+// settledExists reports whether name exists in exactly scope after the
+// repository's read settlement. Ordinary-file reads skip settlement in the
+// file reader, so without this a source tree left behind by a committed
+// rename/transfer whose post-commit relocation failed would keep serving the
+// moved workflow's files at its old scope until recovery removed it. A pending
+// relocation at this endpoint surfaces as ErrMutationPending instead.
+// Repositories without settled manifest reads fall back to Exists.
+func (s *Service) settledExists(ctx context.Context, scope Scope, name string) (bool, error) {
+	source, ok := s.repo.(ManifestRepository)
+	if !ok {
+		return s.repo.Exists(ctx, scope, name)
+	}
+	if _, err := source.LoadManifest(ctx, scope, name); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

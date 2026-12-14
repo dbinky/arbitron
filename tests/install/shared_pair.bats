@@ -150,13 +150,55 @@ _fail_shared_placement() {
       "$TEST_SANDBOX/coreutils/rm" -f "$MOCK_BIN/$cmd"
       if [ "$cmd" = install ]; then install_mock recording-install install; fi
       hash -r
-      [ "$status" -ne 0 ] || { echo "$entry/$site incorrectly succeeded: $output"; return 1; }
+      expected_status=1
+      [ "$entry" != "install_binary_system" ] || expected_status=2
+      [ "$status" -eq "$expected_status" ] || { echo "$entry/$site status=$status: $output"; return 1; }
       [[ "$output" == *"placement-failed:$site"* ]] || { echo "$entry/$site not reached: $output"; return 1; }
       [[ "$output" != *"installed arbitron at"* && "$output" != *"installed arb at"* ]]
       [[ "$output" != *"the existing install is unchanged"* ]]
       ! grep -q 'systemctl restart' "$MOCK_LOG" || false
       [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'arbitron-*')" ]
     done
+  done
+}
+
+@test "pre-arb shared upgrades add the CLI or report a partial pair without restart" {
+  for scenario in success missing-cli tampered-cli second-placement; do
+    _pair_release 1.0.0 linux amd64
+    printf OLD-SERVER > "$ARB_PREFIX_BIN/arbitron"
+    rm -f "$ARB_PREFIX_BIN/arb"
+    : > "$MOCK_LOG"
+    unset PAIR_FAIL
+    case "$scenario" in
+      missing-cli) export PAIR_FAIL=arb_1.0.0_linux_amd64 ;;
+      tampered-cli) printf X >> "$REL/arb_1.0.0_linux_amd64" ;;
+      second-placement) export PLACE_SITE=server-install; _fail_shared_placement install ;;
+    esac
+    run upgrade_shared
+    "$TEST_SANDBOX/coreutils/rm" -f "$MOCK_BIN/install"
+    install_mock recording-install install
+    hash -r
+    case "$scenario" in
+      success)
+        [ "$status" -eq 0 ]
+        [ "$(cat "$ARB_PREFIX_BIN/arbitron")" = SERVER-1.0.0 ]
+        [ "$(cat "$ARB_PREFIX_BIN/arb")" = CLI-1.0.0 ]
+        grep -q 'systemctl restart arbitron' "$MOCK_LOG" ;;
+      missing-cli|tampered-cli)
+        [ "$status" -eq 1 ]
+        [ "$(cat "$ARB_PREFIX_BIN/arbitron")" = OLD-SERVER ]
+        [ ! -e "$ARB_PREFIX_BIN/arb" ]
+        [[ "$output" == *"the existing install is unchanged"* ]]
+        ! grep -q 'systemctl restart' "$MOCK_LOG" || false ;;
+      second-placement)
+        [ "$status" -eq 1 ]
+        [ "$(cat "$ARB_PREFIX_BIN/arbitron")" = OLD-SERVER ]
+        [ "$(cat "$ARB_PREFIX_BIN/arb")" = CLI-1.0.0 ]
+        [[ "$output" == *"placement-failed:server-install"* && "$output" == *"pair may be partial"* ]]
+        [[ "$output" != *"the existing install is unchanged"* ]]
+        ! grep -q 'systemctl restart' "$MOCK_LOG" || false ;;
+    esac
+    [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'arbitron-*')" ]
   done
 }
 

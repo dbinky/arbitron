@@ -122,3 +122,7 @@ func TestEngine_ListEnriched_RepoError_Propagates(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, sentinel)
 }
+
+func (r *enricherListRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	panic("unused")
+}

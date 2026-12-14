@@ -36,8 +36,12 @@ func TestLayoutMCPE2E_CancellationAndConcealmentPreserveStore(t *testing.T) {
 				require.True(t, res.IsError, "%s: %s", tool, mcpE2EText(t, res))
 				require.NotContains(t, mcpE2EText(t, res), "Private saved input")
 				require.NotContains(t, mcpE2EText(t, res), "jobGeneration")
-				if caller.name == "canceled" {
-					require.Contains(t, mcpE2EText(t, res), context.Canceled.Error())
+				got := decodeToolErrorText(t, mcpE2EText(t, res))
+				if caller.name == "outsider" {
+					require.Equal(t, "NOT_FOUND", got.Code, "%s conceals the subject from an outsider", tool)
+				} else {
+					require.Equal(t, "INTERNAL_ERROR", got.Code)
+					require.Equal(t, "internal server error", got.Message)
 				}
 				after, err := ds.layout.store.Get(ctx, revision)
 				require.NoError(t, err)

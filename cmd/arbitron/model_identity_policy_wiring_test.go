@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelidentity"
@@ -50,10 +51,8 @@ func TestIdentityPolicyRootWiring(t *testing.T) {
 
 	res := call("model_identity_policy_get", map[string]any{})
 	require.False(t, res.IsError)
-	var got modelidentity.IdentityPolicy
-	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &got))
-	assert.Equal(t, int64(1), got.Revision)
-	assert.Equal(t, modelidentity.InitialRules(), got.Rules)
+	policyText := res.Content[0].(gomcp.TextContent).Text
+	assert.JSONEq(t, shapeJSON(t, apimap.IdentityPolicy(modelidentity.IdentityPolicy{Revision: 1, Rules: modelidentity.InitialRules()})), policyText)
 
 	// The shared ExecutionGate serializes the update: while a snapshot lease is
 	// held the admin edit must wait, and once released it persists revision 2.

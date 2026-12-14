@@ -821,6 +821,36 @@ func TestInteractiveTurnsE2E_RestartInterruptsPendingAndPrunesOld(t *testing.T) 
 	assert.Equal(t, "kept", *res.Reply)
 }
 
+// G-9: a second stack on the same database must not fail the live stack's
+// accepted turn. Stack A holds an accepted turn in flight; stack B boots the
+// same database through the real composition root and is refused with
+// ErrDatabaseInUse before it opens anything, so its turn recovery never runs
+// and A's own result is stored as completed. Restart recovery of truly
+// orphaned turns is TestInteractiveTurnsE2E_RestartInterruptsPendingAndPrunesOld.
+func TestInteractiveTurnsE2E_SecondStackRefusedBeforeRecoveryKeepsLiveTurn(t *testing.T) {
+	s := bootTurnE2EStack(t)
+	s.up.set("block", "owner's reply")
+	turnID := s.accept(t, "held on stack A")
+	s.up.waitEntered(t)
+
+	ds2, err := initStartedDomain(context.Background(), s.configPath)
+	if ds2 != nil {
+		closeOnce(t, ds2)
+	}
+	require.Error(t, err, "a second stack on a live database must be refused")
+	require.True(t, errors.Is(err, adaptsqlite.ErrDatabaseInUse), "refusal must be ErrDatabaseInUse, got %v", err)
+
+	code, body := s.turn(t, turnID)
+	require.Equal(t, http.StatusOK, code, string(body))
+	var res apidto.InteractiveTurnResult
+	require.NoError(t, json.Unmarshal(body, &res))
+	assert.Equal(t, "pending", res.Status, "the refused stack must not have run turn recovery")
+
+	s.up.unblock()
+	res = s.waitTurn(t, turnID, "completed")
+	assert.Equal(t, "owner's reply", *res.Reply)
+}
+
 func TestInteractiveTurnsE2E_ShutdownRecordsInterruptedTurn(t *testing.T) {
 	s := bootTurnE2EStack(t)
 	s.up.set("block", "never delivered")

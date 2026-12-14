@@ -228,13 +228,58 @@ _fail_placement() {
       run "$entry"
       "$TEST_SANDBOX/coreutils/rm" -f "$MOCK_BIN/$cmd"
       hash -r
-      [ "$status" -ne 0 ] || { echo "$entry/$site incorrectly succeeded: $output"; return 1; }
+      expected_status=1
+      [ "$entry" != "download_binary" ] || expected_status=2
+      [ "$status" -eq "$expected_status" ] || { echo "$entry/$site status=$status: $output"; return 1; }
       [[ "$output" == *"placement-failed:$site"* ]] || { echo "$entry/$site not reached: $output"; return 1; }
       [[ "$output" != *"installed arbitron at"* && "$output" != *"installed arb at"* ]]
       [[ "$output" != *"the existing install is unchanged"* ]]
       ! grep -q 'systemctl --user restart' "$MOCK_LOG" || false
       _no_debris
     done
+  done
+}
+
+@test "pre-arb local upgrades add the CLI or report a partial pair without restart" {
+  export ARBITRON_VERSION=2.0.0
+  _pair_release 2.0.0 linux amd64
+  _pair_curl
+  install_mock recording-fake systemctl loginctl
+  for scenario in success missing-cli tampered-cli second-placement; do
+    _pair_release 2.0.0 linux amd64
+    _old_pair
+    rm "$(layout_bin)/arb"
+    : > "$MOCK_LOG"
+    unset PAIR_FAIL
+    case "$scenario" in
+      missing-cli) export PAIR_FAIL=arb_2.0.0_linux_amd64 ;;
+      tampered-cli) printf X >> "$REL/arb_2.0.0_linux_amd64" ;;
+      second-placement) export PLACE_SITE=server-mv; _fail_placement mv ;;
+    esac
+    run run_upgrade
+    "$TEST_SANDBOX/coreutils/rm" -f "$MOCK_BIN/mv"
+    hash -r
+    case "$scenario" in
+      success)
+        [ "$status" -eq 0 ]
+        [ "$(cat "$(layout_bin)/arbitron")" = SERVER-2.0.0 ]
+        [ "$(cat "$(layout_bin)/arb")" = CLI-2.0.0 ]
+        grep -q 'systemctl --user restart arbitron' "$MOCK_LOG" ;;
+      missing-cli|tampered-cli)
+        [ "$status" -eq 1 ]
+        [ "$(cat "$(layout_bin)/arbitron")" = OLD-SERVER ]
+        [ ! -e "$(layout_bin)/arb" ]
+        [[ "$output" == *"the existing install is unchanged"* ]]
+        ! grep -q 'systemctl --user restart' "$MOCK_LOG" || false ;;
+      second-placement)
+        [ "$status" -eq 1 ]
+        [ "$(cat "$(layout_bin)/arbitron")" = OLD-SERVER ]
+        [ "$(cat "$(layout_bin)/arb")" = CLI-2.0.0 ]
+        [[ "$output" == *"placement-failed:server-mv"* && "$output" == *"pair may be partial"* ]]
+        [[ "$output" != *"the existing install is unchanged"* ]]
+        ! grep -q 'systemctl --user restart' "$MOCK_LOG" || false ;;
+    esac
+    _no_debris
   done
 }
 

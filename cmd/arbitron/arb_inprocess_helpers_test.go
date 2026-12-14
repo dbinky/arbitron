@@ -345,7 +345,7 @@ func requireArbBinding(t *testing.T, ex arbExchange, tool string, params map[str
 }
 
 // Logical arguments that carry secrets: they must use a file/stdin/env source.
-var arbSecretArgs = map[string]bool{"api_key": true, "catalog_url": true, "teams_webhook_url": true, "webhookUrl": true}
+var arbSecretArgs = map[string]bool{"api_key": true, "catalogUrl": true, "teamsWebhookUrl": true, "webhookUrl": true}
 
 // MCP string arguments that are JSON-encoded documents: the CLI reads typed JSON.
 var arbJSONEncodedStringArgs = map[string]bool{"manifest": true, "group": true, "variables": true}

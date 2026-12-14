@@ -145,8 +145,21 @@ func stampedRepo(name, rev string) *stubWorkflowRepo {
 	}
 }
 
+// These fixtures exercise effective-name reads only; exact-scope reads are
+// covered at the production root and must not silently become effective reads.
+type effectiveTestLayouts struct{ adaptmcp.LayoutQueryService }
+
+func (l effectiveTestLayouts) WorkflowLayoutExact(_ context.Context, scope workflow.Scope, name string) (layout.View, error) {
+	return layout.View{}, fmt.Errorf("unexpected exact-scope query: %v/%s", scope, name)
+}
+
 func newLayoutToolServer(repo *stubWorkflowRepo, layouts adaptmcp.LayoutQueryService) *adaptmcp.Server {
-	deps := &adaptmcp.Deps{Workflows: repo, FileReader: &stubFileReader{}, Layouts: layouts}
+	var reader layout.WorkflowLayoutReader
+	if layouts != nil {
+		reader = effectiveTestLayouts{layouts}
+	}
+	deps := &adaptmcp.Deps{Workflows: repo, FileReader: &stubFileReader{}, Layouts: layouts,
+		WorkflowRead: layout.NewWorkflowReadService(workflow.NewWorkflowService(repo, nil), reader)}
 	srv := adaptmcp.NewServerWithDeps("test", "0.0.0", deps)
 	adaptmcp.RegisterWorkflowTools(srv)
 	adaptmcp.RegisterLayoutTools(srv)
@@ -274,8 +287,7 @@ func TestWorkflowGet_NotFound_DoesNotQueryLayout(t *testing.T) {
 	srv := newLayoutToolServer(stampedRepo("my-wf", "rev-1"), layouts)
 
 	result := callTool(t, srv, "workflow_get", map[string]any{"name": "other"})
-	assert.True(t, result.IsError)
-	assert.Contains(t, extractText(t, result), "workflow not found: other")
+	assert.Equal(t, "workflow not found: other", requireToolErrorCode(t, result, "NOT_FOUND"))
 	assert.Empty(t, layouts.recorded())
 }
 
@@ -326,18 +338,19 @@ func TestWorkflowLayoutRetry_ErrorMessages(t *testing.T) {
 		name     string
 		err      error
 		expected string
+		code     string
 		want     string
 	}{
-		{"stale revision", nil, "stale", "layout revision conflict: expected stale is not current"},
-		{"retry conflict", layout.ErrRetryConflict, "rev-1", "layout is not eligible for retry"},
-		{"legacy", layout.ErrLegacyRevision, "rev-1", "no arrangement request"},
-		{"not found", workflow.ErrNotFound, "rev-1", "workflow not found: my-wf"},
-		{"shared read-only", workflow.ErrSharedReadOnly, "rev-1", "workflow is shared and read-only: my-wf"},
-		{"forbidden", identity.ErrForbidden, "rev-1", "not authorized"},
-		{"unauthorized", workflow.ErrUnauthorized, "rev-1", "not authorized"},
-		{"store unavailable", layout.ErrStoreUnavailable, "rev-1", "layout status store unavailable; retry later"},
-		{"unexpected", errors.New("boom"), "rev-1", "failed to retry layout: boom"},
-		{"pending mutation", fmt.Errorf("/private/registry: %w", workflow.ErrMutationPending), "rev-1", "workflow destination is awaiting durable mutation recovery; retry shortly"},
+		{"stale revision", nil, "stale", "CONFLICT", "layout revision conflict: expected stale is not current"},
+		{"retry conflict", layout.ErrRetryConflict, "rev-1", "CONFLICT", "layout is not eligible for retry"},
+		{"legacy", layout.ErrLegacyRevision, "rev-1", "CONFLICT", "layout revision has no arrangement request (saved before automatic arrangement); save the workflow to arrange it"},
+		{"not found", workflow.ErrNotFound, "rev-1", "NOT_FOUND", "workflow not found: my-wf"},
+		{"shared read-only", workflow.ErrSharedReadOnly, "rev-1", "CONFLICT", "workflow is shared and read-only: my-wf"},
+		{"forbidden", identity.ErrForbidden, "rev-1", "FORBIDDEN", "not authorized: my-wf"},
+		{"unauthorized", workflow.ErrUnauthorized, "rev-1", "FORBIDDEN", "not authorized: my-wf"},
+		{"store unavailable", layout.ErrStoreUnavailable, "rev-1", "UNAVAILABLE", "layout status store unavailable; retry later"},
+		{"unexpected", errors.New("boom /private/secret.db"), "rev-1", "INTERNAL_ERROR", "internal server error"},
+		{"pending mutation", fmt.Errorf("/private/registry: %w", workflow.ErrMutationPending), "rev-1", "UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,8 +362,8 @@ func TestWorkflowLayoutRetry_ErrorMessages(t *testing.T) {
 			srv := newLayoutToolServer(&stubWorkflowRepo{}, layouts)
 
 			result := callTool(t, srv, "workflow_layout_retry", map[string]any{"name": "my-wf", "expectedRevision": tc.expected})
-			assert.True(t, result.IsError)
-			assert.Contains(t, extractText(t, result), tc.want)
+			assert.Equal(t, tc.want, requireToolErrorCode(t, result, tc.code))
+			assert.NotContains(t, extractText(t, result), "/private/")
 		})
 	}
 }
@@ -446,5 +459,5 @@ func TestWorkflowGet_PreservesManifestNumbers(t *testing.T) {
 	require.NoError(t, decoder.Decode(&out))
 	node := out["nodes"].([]any)[0].(map[string]any)
 	op := node["config"].(map[string]any)["operations"].([]any)[0].(map[string]any)
-	assert.Equal(t, json.Number("9007199254740993"), op["value"], "adding arrangement must not round existing manifest fields")
+	assert.Equal(t, json.Number("9007199254740993"), op["value"], "workflow_get must not round existing manifest fields")
 }

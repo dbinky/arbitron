@@ -13,12 +13,10 @@ DOCS="${REPO_ROOT}/docs/install"
 
 SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
 
-# The method idea doc is scanned for phase-5 claims only: its historical text
-# names `arb login`.
+# Docs that describe arb (phase 4 task 9). The method idea doc is checked only
+# for its pointer to the arb guide: its historical text names `arb login`.
 ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running.md" "${DOCS}"/*.md)
 METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
-SUBSCRIBE_CLAIM='(subscribe[^.]*(removed|deleted|gone|no longer|deprecated|retired))|((removed|deleted|deprecated|retired)[^.]*subscribe)'
-MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|now match|now return)'
 
 @test "docs/install exists with the four expected files" {
   for f in README.md upgrading.md security.md tunnels-and-tls.md; do
@@ -47,8 +45,34 @@ MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|no
   grep -qF "$SH_URL" "${REPO_ROOT}/install.sh"
 }
 
-@test "the ARBITRON_VERSION pin example uses the documented form" {
-  grep -qE "ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+ curl -fsSL ${SH_URL} \| bash" "${DOCS}/README.md"
+@test "every documented ARBITRON_VERSION pin reaches the installer process" {
+  # G-36: a string check cannot tell `ARBITRON_VERSION=x curl ... | bash` (the
+  # pin is set on curl only, so install.sh never sees it) from the working
+  # form. Run each documented pin line with curl stubbed to emit a script that
+  # reports the pin it receives, then require the right-hand bash to see it.
+  local stub="${BATS_TEST_TMPDIR}/stub"
+  mkdir -p "$stub"
+  cat > "${stub}/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' 'echo "pin=${ARBITRON_VERSION:-unset}"'
+STUB
+  chmod +x "${stub}/curl"
+
+  local found=0 f line want got
+  for f in "${DOCS}/README.md" "${DOCS}/upgrading.md"; do
+    local in_file=0
+    while IFS= read -r line; do
+      want="$(sed -nE 's/.*ARBITRON_VERSION=([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"$line")"
+      [ -n "$want" ] || { echo "no version in pin line: $line"; return 1; }
+      got="$(env -u ARBITRON_VERSION PATH="${stub}:${PATH}" bash -c "$line")"
+      [ "$got" = "pin=${want}" ] || {
+        echo "${f#"$REPO_ROOT"/}: '$line' gave '$got', want 'pin=${want}'"; return 1
+      }
+      found=$((found + 1)); in_file=1
+    done < <(grep -F "curl -fsSL ${SH_URL} |" "$f" | grep -E 'ARBITRON_VERSION=[0-9]+\.[0-9]+\.[0-9]+')
+    [ "$in_file" -eq 1 ] || { echo "no pin example in ${f#"$REPO_ROOT"/}"; return 1; }
+  done
+  [ "$found" -ge 2 ]
 }
 
 @test "the cosign verify command documents the dbinky/arbitron trust root" {
@@ -75,30 +99,21 @@ MCP_CHANGE_CLAIM='mcp[^.]*(shape|response|output)s?[^.]*(changed|have changed|no
   tmp="$(mktemp)"
   {
     printf '#!/usr/bin/env bash\n'
-    grep -rhE '^(ARBITRON_VERSION=[^ ]+ )?curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| bash$' "${DOCS}"
+    grep -rhE '^curl -fsSL https://raw\.githubusercontent\.com/dbinky/arbitron/main/install\.sh \| (ARBITRON_VERSION=[^ ]+ )?bash$' "${DOCS}"
   } > "$tmp"
   run shellcheck -S warning "$tmp"
   rm -f "$tmp"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "arb docs make no claim that MCP changed or that the subscribe tools are gone" {
-  set -o pipefail
-  printf 'The subscribe tools were removed.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'instance_subscribe is deprecated in favour of arb.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'We deleted system_subscribe.\n' | grep -qiE "$SUBSCRIBE_CLAIM"
-  printf 'MCP response shapes have changed.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
-  printf 'The MCP output now matches REST.\n' | grep -qiE "$MCP_CHANGE_CLAIM"
-  ! printf 'Call `instance_subscribe` to begin streaming events.\n' | grep -qiE "$SUBSCRIBE_CLAIM" || false
-  ! printf 'The MCP server stays fully supported for MCP clients.\n' | grep -qiE "$MCP_CHANGE_CLAIM" || false
-
-  run grep -niE "$SUBSCRIBE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
-  [ "$status" -eq 1 ] || { echo "subscribe-removal claim: $output"; return 1; }
-  run grep -niE "$MCP_CHANGE_CLAIM" "${ARB_DOCS[@]}" "$METHOD_DOC"
-  [ "$status" -eq 1 ] || { echo "MCP-change claim: $output"; return 1; }
-  grep -qF '`instance_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
-  grep -qF '`system_subscribe`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
-  grep -qF 'claude mcp add --transport http arbitron http://localhost:8080/mcp' "${REPO_ROOT}/README.md"
+@test "arb docs keep MCP documented as supported" {
+  # Phase 5 removed the subscribe tools and aligned MCP results with REST; the
+  # docs say so and link the release notes, and MCP stays documented.
+  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/README.md"
+  grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/AGENTS.md"
+  grep -qF 'claude mcp add --transport http arbitron' "${REPO_ROOT}/README.md"
 }
 
 @test "every arb command the docs show exists in arb commands --json" {

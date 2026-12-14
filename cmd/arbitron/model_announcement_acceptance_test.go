@@ -78,7 +78,7 @@ func (r *announcementReceiver) cards(model string) []string {
 
 func setAnnouncementDestination(t *testing.T, ctx context.Context, ds *domainStack, destination string) {
 	t.Helper()
-	result, _ := mcpToolCaller(t, ctx, ds)("system_settings_update", map[string]any{"teams_webhook_url": destination})
+	result, _ := mcpToolCaller(t, ctx, ds)("system_settings_update", map[string]any{"teamsWebhookUrl": destination})
 	require.False(t, result.IsError, "%+v", result.Content)
 	for _, content := range result.Content {
 		assert.NotContains(t, fmt.Sprint(content), "private-setting")

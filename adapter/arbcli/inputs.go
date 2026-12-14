@@ -501,7 +501,7 @@ func documentValue(rc *RunContext, a Arg, cc *cobra.Command, stdin *stdinSource)
 	case (a.Type == TypeObject || a.Type == TypeArray) && doc[0] != openFor(a.Type):
 		return resolved{}, NewUsageError("--%s %s must hold a JSON %s", name, path, a.Type)
 	}
-	registerDocumentSecrets(rc, doc, isSecretName(a.Name) || isSecretName(a.destName()))
+	registerDocumentSecrets(rc, doc, isSecretName(a.Name) || isSecretName(a.destName()), isCredentialName(a.Name) || isCredentialName(a.destName()))
 	return resolved{set: true, text: string(doc), json: json.RawMessage(doc)}, nil
 }
 

@@ -37,8 +37,11 @@ By default the script installs the **latest** release. Pin a specific version
 with `ARBITRON_VERSION`:
 
 ```bash
-ARBITRON_VERSION=1.2.3 curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | ARBITRON_VERSION=1.2.3 bash
 ```
+
+Set the variable on `bash`, as shown, not before `curl`: only the right-hand
+process runs the installer, so a pin placed on `curl` never reaches it.
 
 Check what is installed with `arbitron version` (prints version + commit + build
 date).
@@ -225,11 +228,21 @@ exits 0. `--no-wait` returns as soon as the server accepts the message.
 `--timeout` bounds the wait (exit 8); the turn keeps going on the server, and
 `arb` never resends a message after a connection failure.
 
+### Recovering an interrupted unpublish
+
+If `arb workflow unpublish <published-name>` fails while removing the final
+registry row, the shared files and publication are already gone. Retrying
+unpublish returns `NOT_FOUND`, while publishing under that name still returns
+`CONFLICT`. After resolving the storage error, an admin can run
+`arb workflow delete <published-name>` to remove the remaining registry entry.
+The private source and run history are preserved, the cleanup records a
+`workflow.delete` audit event, and the published name can then be reused.
+
 ### Checking workflows for retired references
 
 `arb workflow check-refs` reads your workflows and both `@lib` scopes and
 prints one JSON finding per line for every reference to an MCP tool or field
-that a planned release retires. It writes nothing. Exit 0 means the scope it
+that the arb CLI release removed or changed. It writes nothing. Exit 0 means the scope it
 reports as JSON on stderr (your private and visible shared content, not other
 users' private content) was fully scanned and is clean; exit 5 means there are
 findings to fix. Findings are based on the embedded release rules; this is not

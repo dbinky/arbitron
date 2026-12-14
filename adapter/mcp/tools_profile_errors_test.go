@@ -60,9 +60,7 @@ func TestProfileCreate_RetryableSelectionErrorsAreMapped(t *testing.T) {
 			adaptmcp.RegisterProfileTools(srv)
 
 			res := callToolAdmin(t, srv, "profile_create", args)
-			require.True(t, res.IsError)
-			text := extractText(t, res)
-			assert.Contains(t, text, tc.want)
+			text := requireCodedToolError(t, res, tc.err, tc.want)
 			assert.NotContains(t, text, "profile operation failed")
 			assert.NotContains(t, text, "s3cret")
 			assert.NotContains(t, text, "leaky-ref")
@@ -116,9 +114,7 @@ func TestProfileWrites_SelectionErrorsAreSecretFree(t *testing.T) {
 					"selection_mode": "following", "revision": 1,
 					"follow_target": map[string]any{"provider": "openrouter", "tier": "flash"},
 				})
-				require.True(t, res.IsError)
-				message := extractText(t, res)
-				assert.Contains(t, message, tc.want)
+				message := requireCodedToolError(t, res, tc.err, tc.want)
 				assert.NotContains(t, message, "s3cret")
 				assert.NotContains(t, message, "leaky-ref")
 				assert.NotContains(t, message, "catalog.example")

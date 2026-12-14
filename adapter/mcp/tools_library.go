@@ -2,64 +2,63 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
-// routeLibrary adapts workflow.RouteLibrary to a tool result. It returns
-// (true, nil) for the @lib library, (false, result) when the call is refused
-// up front, and (false, nil) for an ordinary workflow call. The rule and its
-// texts live in the domain so REST and MCP cannot drift.
-func routeLibrary(name, scope string) (bool, *gomcp.CallToolResult) {
-	isLib, err := workflow.RouteLibrary(name, scope)
-	if err != nil {
-		return false, gomcp.NewToolResultError(err.Error())
-	}
-	return isLib, nil
+// libraryRouteError reports a refused workflow.RouteLibrary decision. The
+// domain error already carries the caller-facing text (`"@LIB" is reserved;
+// use @lib`, `scope is only valid with name @lib`); REST routeLibraryRequest
+// prints the same text with the same classifier code (phase 2 task 7).
+func libraryRouteError(err error) *gomcp.CallToolResult {
+	return classifiedToolError(err, err.Error())
 }
 
-// parseLibScope maps the scope argument to a workflow.Scope (shared rule).
-func parseLibScope(ctx context.Context, raw string) (scope workflow.Scope, isDefault bool, err error) {
-	return workflow.ParseLibraryScope(ctx, raw)
+// libraryScopeError reports a refused workflow.ParseLibraryScope: an unknown
+// scope (`invalid scope "x": use "private" or "shared"`, BAD_REQUEST) or a
+// missing identity (UNAUTHENTICATED). The domain error text is the message.
+func libraryScopeError(err error) *gomcp.CallToolResult {
+	return classifiedToolError(err, err.Error())
 }
 
-func scopeLabel(s workflow.Scope) string { return workflow.LibraryScopeLabel(s) }
-
-// libToolError maps a library service error to a sanitized tool error.
+// libToolError maps a library service error to a coded tool error. The
+// message is apimap.LibraryErrorMessage, which REST writeLibraryError also
+// prints, so it never carries a server path. ErrLibraryUnavailable is 503 and
+// keeps its fixed text, as the MCP tool always did.
 func libToolError(op, p string, err error) *gomcp.CallToolResult {
-	return gomcp.NewToolResultError(apimap.LibraryErrorMessage(op, p, err))
+	if errors.Is(err, workflow.ErrLibraryUnavailable) {
+		return ToolErrorCode("UNAVAILABLE", apimap.LibraryErrorMessage(op, p, err))
+	}
+	return classifiedToolError(err, apimap.LibraryErrorMessage(op, p, err))
 }
 
 func libraryListHandler(ctx context.Context, srv *Server, rawScope string, window apimap.Window) (*gomcp.CallToolResult, error) {
-	if _, _, err := parseLibScope(ctx, rawScope); err != nil {
-		return gomcp.NewToolResultError(err.Error()), nil
+	if _, _, err := workflow.ParseLibraryScope(ctx, rawScope); err != nil {
+		return libraryScopeError(err), nil
 	}
 	listing, err := workflowSvc(srv).LibraryList(ctx)
 	if err != nil {
 		return libToolError("list", "", err), nil
 	}
-	listing.Private = apimap.ApplyWindow(listing.Private, window)
-	listing.Shared = apimap.ApplyWindow(listing.Shared, window)
-	if listing.Private == nil {
-		listing.Private = []string{}
-	}
-	if listing.Shared == nil {
-		listing.Shared = []string{}
-	}
-	return MarshalResult(listing)
+	out := apimap.LibraryListing(listing)
+	out.Private = apimap.ApplyWindow(out.Private, window)
+	out.Shared = apimap.ApplyWindow(out.Shared, window)
+	return MarshalResult(out)
 }
 
 func libraryReadHandler(ctx context.Context, srv *Server, rawScope, p string) (*gomcp.CallToolResult, error) {
 	if p == "" {
-		return gomcp.NewToolResultError("path is required"), nil
+		return badRequest("path is required"), nil
 	}
-	scope, isDefault, err := parseLibScope(ctx, rawScope)
+	scope, isDefault, err := workflow.ParseLibraryScope(ctx, rawScope)
 	if err != nil {
-		return gomcp.NewToolResultError(err.Error()), nil
+		return libraryScopeError(err), nil
 	}
 	var exact *workflow.Scope
 	if !isDefault {
@@ -69,44 +68,51 @@ func libraryReadHandler(ctx context.Context, srv *Server, rawScope, p string) (*
 	if err != nil {
 		return libToolError("read", p, err), nil
 	}
-	return gomcp.NewToolResultText(string(content)), nil
+	// REST GET /workflows/@lib/files/*?result=json: scope only for an explicit scope.
+	out := apidto.FileContent{Workflow: workflow.LibraryRefName, Path: p, Content: string(content)}
+	if !isDefault {
+		out.Scope = workflow.LibraryScopeLabel(scope)
+	}
+	return MarshalResult(out)
 }
 
 func libraryWriteHandler(ctx context.Context, srv *Server, args map[string]any, rawScope, p string) (*gomcp.CallToolResult, error) {
 	if p == "" {
-		return gomcp.NewToolResultError("path is required"), nil
+		return badRequest("path is required"), nil
 	}
 	rawContent, hasContent := args["content"]
 	if !hasContent {
-		return gomcp.NewToolResultError("content is required"), nil
+		return badRequest("content is required"), nil
 	}
 	content, isString := rawContent.(string)
 	if !isString {
-		return gomcp.NewToolResultError("content must be a string"), nil
+		return badRequest("content must be a string"), nil
 	}
 	if len(content) > maxWriteFileContentBytes {
-		return gomcp.NewToolResultError(fmt.Sprintf("content too large: %d bytes exceeds %d byte limit", len(content), maxWriteFileContentBytes)), nil
+		return badRequest(fmt.Sprintf("content too large: %d bytes exceeds %d byte limit", len(content), maxWriteFileContentBytes)), nil
 	}
-	scope, _, err := parseLibScope(ctx, rawScope)
+	scope, _, err := workflow.ParseLibraryScope(ctx, rawScope)
 	if err != nil {
-		return gomcp.NewToolResultError(err.Error()), nil
+		return libraryScopeError(err), nil
 	}
 	if err := workflowSvc(srv).LibraryWrite(ctx, scope, p, []byte(content)); err != nil {
 		return libToolError("write", p, err), nil
 	}
-	return MarshalResult(map[string]string{"status": "written", "name": workflow.LibraryRefName, "scope": scopeLabel(scope), "path": p})
+	// REST PUT /workflows/@lib/files/* without result=json (the jsonBinding row).
+	return MarshalResult(apidto.StatusResult{Status: "written"})
 }
 
 func libraryDeleteHandler(ctx context.Context, srv *Server, rawScope, p string) (*gomcp.CallToolResult, error) {
 	if p == "" {
-		return gomcp.NewToolResultError("path is required"), nil
+		return badRequest("path is required"), nil
 	}
-	scope, _, err := parseLibScope(ctx, rawScope)
+	scope, _, err := workflow.ParseLibraryScope(ctx, rawScope)
 	if err != nil {
-		return gomcp.NewToolResultError(err.Error()), nil
+		return libraryScopeError(err), nil
 	}
 	if err := workflowSvc(srv).LibraryDelete(ctx, scope, p); err != nil {
 		return libToolError("delete", p, err), nil
 	}
-	return MarshalResult(map[string]string{"status": "deleted", "name": workflow.LibraryRefName, "scope": scopeLabel(scope), "path": p})
+	// REST DELETE /workflows/@lib/files/*?result=json: scope is always present.
+	return MarshalResult(apidto.FileMutationResult{Status: "deleted", Name: workflow.LibraryRefName, Path: p, Scope: workflow.LibraryScopeLabel(scope)})
 }

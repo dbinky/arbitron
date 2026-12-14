@@ -3,46 +3,22 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
-	"github.com/google/uuid"
 )
-
-// tokenMeta is the read shape for token_list. SECURITY: it has NO plaintext and
-// NO token_hash field — the secret material never leaves through a read path.
-type tokenMeta struct {
-	ID         string  `json:"id"`
-	Label      string  `json:"label"`
-	Prefix     string  `json:"prefix"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at,omitempty"`
-}
-
-func tokenMetaOf(t identity.Token) tokenMeta {
-	m := tokenMeta{
-		ID:        t.ID.String(),
-		Label:     t.Label,
-		Prefix:    t.Prefix,
-		CreatedAt: t.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
-	}
-	if t.LastUsedAt != nil {
-		s := t.LastUsedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
-		m.LastUsedAt = &s
-	}
-	return m
-}
 
 // RegisterTokenTools registers the personal-API-token tools. token_create
 // returns the plaintext arb_... exactly once; token_list/token_revoke never
 // expose secret material. Every operation is scoped by the service to the
-// calling user's identity (carried on the tool ctx by the auth middleware on the
-// /mcp mount). On the stdio transport with no HTTP-injected identity, the
-// service reports the request as unauthenticated.
+// calling user's identity. Results are the REST bodies of POST /tokens,
+// GET /tokens and DELETE /tokens/{id}?result=json.
+// DEP-TOKEN-POLICY (owner decision 2026-12-04): retained MCP tools, compared
+// with REST; the arb CLI permanently has no token command (spec non-goal).
 func RegisterTokenTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("token_create",
@@ -68,82 +44,67 @@ func RegisterTokenTools(srv *Server) {
 	)
 }
 
-// tokenErrorResult maps domain sentinels to stable tool error messages.
-func tokenErrorResult(err error) *gomcp.CallToolResult {
+// tokenToolError mirrors adapter/http/token_handler.go:writeTokenError.
+func tokenToolError(err error) *gomcp.CallToolResult {
 	switch {
 	case errors.Is(err, identity.ErrInvalidLabel):
-		return gomcp.NewToolResultError("label is required")
+		return ToolErrorCode("INVALID_LABEL", "label is required")
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		return ToolErrorCode("UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrNotFound):
-		return gomcp.NewToolResultError("token not found")
+		return ToolErrorCode("NOT_FOUND", "token not found")
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("token operation failed: %s", err))
+		return adminInternalError("INTERNAL", "token operation failed: "+err.Error())
 	}
 }
 
 func tokenCreateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.Tokens == nil {
-			return gomcp.NewToolResultError("token service not available"), nil
+			return unavailable("token service"), nil
 		}
-		args := request.GetArguments()
-		label, _ := args["label"].(string)
-		if label == "" {
-			return gomcp.NewToolResultError("label is required"), nil
-		}
+		label, _ := request.GetArguments()["label"].(string)
 		plaintext, tok, err := srv.deps.Tokens.Mint(ctx, label)
 		if err != nil {
-			return tokenErrorResult(err), nil
+			return tokenToolError(err), nil
 		}
-		// The plaintext is returned EXACTLY ONCE here; it is never logged and never
-		// echoed by token_list.
-		return MarshalResult(map[string]any{
-			"token":     tokenMetaOf(*tok),
-			"plaintext": plaintext,
-		})
+		// The plaintext is returned EXACTLY ONCE here; it is never logged and
+		// never echoed by token_list.
+		return MarshalResult(apimap.TokenCreated(*tok, plaintext))
 	}
 }
 
 func tokenListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		if srv.deps.Tokens == nil {
-			return gomcp.NewToolResultError("token service not available"), nil
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
+		if err != nil {
+			return ToolError(err), nil
 		}
-		window, refused := windowFromArgs(request.GetArguments())
-		if refused != nil {
-			return refused, nil
+		if srv.deps.Tokens == nil {
+			return unavailable("token service"), nil
 		}
 		toks, err := srv.deps.Tokens.List(ctx)
 		if err != nil {
-			return tokenErrorResult(err), nil
+			return tokenToolError(err), nil
 		}
-		toks = apimap.WindowTokens(toks, window)
-		metas := make([]tokenMeta, 0, len(toks))
-		for _, t := range toks {
-			metas = append(metas, tokenMetaOf(t))
-		}
-		return MarshalResult(metas)
+		// Window the domain list after the service's visibility scoping, as
+		// REST does; apimap.Tokens never returns nil (encodes as []).
+		return MarshalResult(apimap.Tokens(apimap.WindowTokens(toks, window)))
 	}
 }
 
 func tokenRevokeHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
+		}
 		if srv.deps.Tokens == nil {
-			return gomcp.NewToolResultError("token service not available"), nil
-		}
-		args := request.GetArguments()
-		idStr, _ := args["id"].(string)
-		if idStr == "" {
-			return gomcp.NewToolResultError("id is required"), nil
-		}
-		id, err := uuid.Parse(idStr)
-		if err != nil {
-			return gomcp.NewToolResultError("invalid id"), nil
+			return unavailable("token service"), nil
 		}
 		if err := srv.deps.Tokens.Revoke(ctx, id); err != nil {
-			return tokenErrorResult(err), nil
+			return tokenToolError(err), nil
 		}
-		return MarshalResult(map[string]any{"status": "revoked", "id": idStr})
+		return MarshalResult(apidto.IDStatusResult{Status: "revoked", ID: id.String()})
 	}
 }

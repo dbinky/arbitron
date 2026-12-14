@@ -81,21 +81,21 @@ func (r *NodeExecutionRepo) Create(ctx context.Context, exec *instance.NodeExecu
 	return nil
 }
 
-func (r *NodeExecutionRepo) Update(ctx context.Context, exec *instance.NodeExecution) error {
+// nodeExecutionUpdateParams marshals every mutable node_executions column.
+func nodeExecutionUpdateParams(exec *instance.NodeExecution) (generated.UpdateNodeExecutionParams, error) {
 	outputJSON, err := toNullJSONString(exec.Output)
 	if err != nil {
-		return fmt.Errorf("marshalling output: %w", err)
+		return generated.UpdateNodeExecutionParams{}, fmt.Errorf("marshalling output: %w", err)
 	}
 	errorJSON, err := toNullJSONString(exec.Error)
 	if err != nil {
-		return fmt.Errorf("marshalling error: %w", err)
+		return generated.UpdateNodeExecutionParams{}, fmt.Errorf("marshalling error: %w", err)
 	}
 	llmConvJSON, err := toNullJSONString(exec.LLMConversation)
 	if err != nil {
-		return fmt.Errorf("marshalling llm conversation: %w", err)
+		return generated.UpdateNodeExecutionParams{}, fmt.Errorf("marshalling llm conversation: %w", err)
 	}
-
-	err = r.queries.UpdateNodeExecution(ctx, generated.UpdateNodeExecutionParams{
+	return generated.UpdateNodeExecutionParams{
 		ID:              uuidToString(exec.ID),
 		Status:          string(exec.Status),
 		Output:          outputJSON,
@@ -108,9 +108,43 @@ func (r *NodeExecutionRepo) Update(ctx context.Context, exec *instance.NodeExecu
 		ScriptStderr:    ptrToNullString(exec.ScriptStderr),
 		ScriptExitCode:  intPtrToNullInt64(exec.ScriptExitCode),
 		CompletedAt:     timeToNullString(exec.CompletedAt),
-	})
+	}, nil
+}
+
+func (r *NodeExecutionRepo) Update(ctx context.Context, exec *instance.NodeExecution) error {
+	params, err := nodeExecutionUpdateParams(exec)
+	if err != nil {
+		return err
+	}
+	if err := r.queries.UpdateNodeExecution(ctx, params); err != nil {
+		return fmt.Errorf("updating node execution: %w", err)
+	}
+	return nil
+}
+
+// updateNodeExecutionIn writes exec through tx, scoped to its own instance and
+// node so a record belonging to another run can never be touched, and requires
+// that exactly that record exists. The database has one connection, so a
+// transactional caller must write through its tx rather than the repo handle.
+func updateNodeExecutionIn(ctx context.Context, tx *sql.Tx, exec *instance.NodeExecution) error {
+	p, err := nodeExecutionUpdateParams(exec)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE node_executions SET status = ?, output = ?, error = ?, llm_conversation = ?, llm_model = ?, llm_tokens_in = ?, llm_tokens_out = ?, script_stdout = ?, script_stderr = ?, script_exit_code = ?, completed_at = ?
+WHERE id = ? AND instance_id = ? AND node_id = ?`,
+		p.Status, p.Output, p.Error, p.LLMConversation, p.LLMModel, p.LLMTokensIn, p.LLMTokensOut,
+		p.ScriptStdout, p.ScriptStderr, p.ScriptExitCode, p.CompletedAt,
+		p.ID, uuidToString(exec.InstanceID), exec.NodeID)
 	if err != nil {
 		return fmt.Errorf("updating node execution: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("updating node execution: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("updating node execution %s of instance %s at node %q: no such record", exec.ID, exec.InstanceID, exec.NodeID)
 	}
 	return nil
 }

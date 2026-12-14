@@ -396,6 +396,12 @@
     "path": "$.queued"
   },
   {
+    "tool": "interactive_end_session",
+    "kind": "changed_envelope",
+    "path": "$",
+    "note": "MCP returned the bare node output map; the canonical result is {\"output\": {...}}"
+  },
+  {
     "tool": "interactive_get_history",
     "kind": "removed_key",
     "path": "$.messages"
@@ -981,6 +987,48 @@
     "replacement": "$[].variables"
   },
   {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].Action",
+    "replacement": "$[].action"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].ActorID",
+    "replacement": "$[].actorId"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "changed_value",
+    "path": "$[].Detail",
+    "note": "detail was a JSON-encoded string; it is now the JSON value"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].Detail",
+    "replacement": "$[].detail"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].ID",
+    "replacement": "$[].id"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].OccurredAt",
+    "replacement": "$[].occurredAt"
+  },
+  {
+    "tool": "workflow_audit",
+    "kind": "renamed_key",
+    "path": "$[].Target",
+    "replacement": "$[].target"
+  },
+  {
     "tool": "workflow_create",
     "kind": "removed_key",
     "path": "$.status"
@@ -995,5 +1043,20 @@
     "tool": "workflow_update",
     "kind": "removed_key",
     "path": "$.status"
+  },
+  {
+    "tool": "workflow_write_file",
+    "kind": "removed_key",
+    "path": "$.name"
+  },
+  {
+    "tool": "workflow_write_file",
+    "kind": "removed_key",
+    "path": "$.path"
+  },
+  {
+    "tool": "workflow_write_file",
+    "kind": "removed_key",
+    "path": "$.scope"
   }
 ]

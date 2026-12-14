@@ -115,10 +115,7 @@ func (h *NotificationHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.eventBus != nil {
-		h.eventBus.Publish(uuid.Nil, engine.Event{
-			Type:      "notification.read",
-			Timestamp: time.Now(),
-		})
+		h.eventBus.Publish(uuid.Nil, apimap.NotificationReadEvent(time.Now()))
 	}
 	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "ok"})
 }
@@ -141,11 +138,8 @@ func (h *NotificationHandler) Dismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.eventBus != nil {
-		h.eventBus.Publish(uuid.Nil, engine.Event{
-			Type:      "notification.dismissed",
-			Timestamp: time.Now(),
-			Data:      map[string]any{"id": idStr},
-		})
+		// The parsed id, not the URL's spelling, so the event is canonical.
+		h.eventBus.Publish(uuid.Nil, apimap.NotificationDismissedEvent(id, time.Now()))
 	}
 	WriteJSON(w, http.StatusOK, apidto.StatusResult{Status: "dismissed"})
 }

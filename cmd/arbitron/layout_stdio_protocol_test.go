@@ -382,16 +382,15 @@ func TestLayoutStdioProtocol_NonLocalDeniesAuthoring(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					res := p.call(t, tc.name, tc.tool, tc.args)
 					require.True(t, res.IsError, mcpE2EText(t, res))
-					want := "unauthenticated"
+					want, code := "unauthenticated", "UNAUTHENTICATED"
 					switch tc.tool {
-					// Duplicate is admin-only (TestService_Duplicate_NoIdentity_Forbidden):
-					// authorization runs before any identity lookup.
+					// Admin-only operations authorize before identity lookup.
 					case "workflow_delete", "workflow_rename", "workflow_unpublish", "workflow_archive", "workflow_unarchive", "workflow_transfer_ownership", "workflow_duplicate":
-						want = "not authorized"
-					case "workflow_group_upsert", "workflow_group_delete":
-						want = "not authenticated"
+						want, code = "not authorized", "FORBIDDEN"
 					}
-					require.Contains(t, mcpE2EText(t, res), want)
+					got := decodeToolErrorText(t, mcpE2EText(t, res))
+					require.Equal(t, code, got.Code)
+					require.Contains(t, got.Message, want)
 					for path, before := range files {
 						after, err := os.ReadFile(path)
 						require.NoError(t, err)

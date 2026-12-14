@@ -28,6 +28,7 @@ func newLibraryRESTRouter(t *testing.T, withStore bool) (http.Handler, string) {
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
 	svc := workflow.NewWorkflowService(repo, nil)
+	svc.SetScopedFileReader(filesystem.NewFileReader(root))
 	if withStore {
 		svc.SetLibraryStore(filesystem.NewLibraryStore(root))
 	}

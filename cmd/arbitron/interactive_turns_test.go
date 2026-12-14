@@ -107,3 +107,10 @@ func TestDomainStackClose_JoinsDetachedTurnsAfterCancel(t *testing.T) {
 	assert.Equal(t, []string{"cancel", "wait"}, log, "detached turns are joined after the lifetime is cancelled")
 	assert.Equal(t, interactiveTurnShutdownTimeout, turns.waitedFor)
 }
+
+// The promised literals: week-old finished turns are pruned and shutdown joins
+// running turns for at most 10 s. Comparing a constant with itself pins neither.
+func TestInteractiveTurnConstantsArePromisedValues(t *testing.T) {
+	assert.Equal(t, 7*24*time.Hour, interactiveTurnRetention)
+	assert.Equal(t, 10*time.Second, interactiveTurnShutdownTimeout)
+}

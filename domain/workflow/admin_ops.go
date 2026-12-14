@@ -159,6 +159,7 @@ func (s *Service) setArchivedRegistry(ctx context.Context, name string, archived
 // to the new owner's (CopyTree+Delete, ordered with rollback like Rename); a
 // SHARED workflow has no single private owner folder, so only the registry owner
 // (the publisher/owner attribution) is updated, with no folder move.
+// Transferring to the current owner is a no-op, including its audit event.
 //
 // CROSS-STORE ORDERING (private case; folder + registry are separate stores):
 //  1. requireAdmin; resolve id + scope (ErrNotFound if unknown).
@@ -191,14 +192,7 @@ func (s *Service) transferOwnership(ctx context.Context, name string, newOwnerID
 	// Shared workflow: reassign the owner/publisher attribution only — there is no
 	// per-user private folder to move.
 	if scope.Kind == ScopeShared {
-		if err := s.registry.SetOwner(ctx, id, newOwnerID); err != nil {
-			return err
-		}
-		s.audit.Record(ctx, audit.ActionWorkflowTransfer, name, auditDetail(map[string]string{
-			"to":    newOwnerID.String(),
-			"scope": ScopeLabelShared,
-		}))
-		return nil
+		return s.transferSharedOwnership(ctx, name, id, newOwnerID)
 	}
 
 	// Private workflow: move the folder between user trees alongside the owner
@@ -223,6 +217,30 @@ func (s *Service) transferOwnership(ctx context.Context, name string, newOwnerID
 		"from":  oldOwner.String(),
 		"to":    newOwnerID.String(),
 		"scope": ScopeLabelPrivate,
+	}))
+	return nil
+}
+
+// transferSharedOwnership runs under the caller's mutation lease (and the
+// destination lock on the stamped path). Shared storage scope has no OwnerID,
+// so read attribution from the registry inside that lease before recognizing
+// an already-completed request. A lost response must not repeat the write/audit.
+func (s *Service) transferSharedOwnership(ctx context.Context, name string, id, newOwner uuid.UUID) error {
+	entry, err := s.registry.Resolve(ctx, name)
+	if err != nil {
+		return err
+	}
+	if entry.ID != id || entry.Scope != ScopeShared {
+		return ErrMutationPending
+	}
+	if entry.OwnerID == newOwner {
+		return nil
+	}
+	if err := s.registry.SetOwner(ctx, id, newOwner); err != nil {
+		return err
+	}
+	s.audit.Record(ctx, audit.ActionWorkflowTransfer, name, auditDetail(map[string]string{
+		"to": newOwner.String(), "scope": ScopeLabelShared,
 	}))
 	return nil
 }

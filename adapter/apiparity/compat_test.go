@@ -17,7 +17,7 @@ func TestCompatibilityRules_EmbeddedFileIsCanonical(t *testing.T) {
 	assert.Equal(t, parsed, apiparity.CompatibilityRules(), "the embedded bytes are the file on disk")
 	formatted, err := apiparity.FormatCompatRules(parsed)
 	require.NoError(t, err)
-	assert.Equal(t, string(raw), string(formatted), "compat_rules.json is in canonical form (regenerate with ARB_UPDATE_COMPAT=1)")
+	assert.Equal(t, string(raw), string(formatted), "compat_rules.json is in canonical form (frozen since phase 5; see cmd/arbitron/testdata/frozen-compat-rules.json)")
 }
 
 func TestCompatibilityRules_ToolsAreRetainedRowsOrAllTools(t *testing.T) {

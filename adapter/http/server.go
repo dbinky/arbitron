@@ -839,19 +839,30 @@ func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var req updateQueueConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	var req *updateQueueConfigRequest
+	if err := decoder.Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
 		return
 	}
-
-	if req.GlobalCap != nil && *req.GlobalCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "globalCap must be >= 0 (0 = unlimited)")
+	if _, err := decoder.Token(); req == nil || err != io.EOF {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: expected one JSON object")
 		return
 	}
-	if req.PerUserCap != nil && *req.PerUserCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "perUserCap must be >= 0 (0 = unlimited)")
-		return
+
+	// One checked range for every transport (G-26). A number that does not fit
+	// a Go int, or a fraction, already failed decoding above.
+	for _, c := range []struct {
+		name string
+		v    *int
+	}{{"globalCap", req.GlobalCap}, {"perUserCap", req.PerUserCap}} {
+		if c.v == nil {
+			continue
+		}
+		if problem := settings.QueueCapProblem(c.name, int64(*c.v)); problem != "" {
+			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", problem)
+			return
+		}
 	}
 
 	res, err := h.admin.PatchQueueConfig(r.Context(), req.GlobalCap, req.PerUserCap)
@@ -879,9 +890,14 @@ func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var req updateTeamsConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	var req *updateTeamsConfigRequest
+	if err := decoder.Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
+		return
+	}
+	if _, err := decoder.Token(); req == nil || err != io.EOF {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: expected one JSON object")
 		return
 	}
 

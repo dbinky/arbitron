@@ -36,5 +36,6 @@ func TestWorkflowGet_ReloadMutationPendingIsToolError(t *testing.T) {
 	base.workflowViews["race"] = layout.View{SavedRevision: "B"}
 	res := callTool(t, newLayoutToolServer(repo, base), "workflow_get", map[string]any{"name": "race"})
 	require.True(t, res.IsError)
-	assert.Equal(t, "workflow destination is awaiting durable mutation recovery; retry shortly", extractText(t, res))
+	assert.Equal(t, "workflow destination is awaiting durable mutation recovery; retry shortly", requireToolErrorCode(t, res, "UNAVAILABLE"))
+	assert.NotContains(t, extractText(t, res), "/private/registry")
 }

@@ -156,8 +156,8 @@ type ScriptConfig struct {
 
 // QueueConfig holds queue management settings.
 type QueueConfig struct {
-	GlobalCap  int // 0 = unlimited
-	PerUserCap int // 0 = unlimited
+	GlobalCap  int // 0 = unlimited (config.yaml only; API writes accept 1..256, G-26)
+	PerUserCap int // 0 = unlimited (config.yaml only; API writes accept 1..256, G-26)
 	// HoldFlagPath is the maintenance flag file. While it exists the queue
 	// admits nothing new. Empty (the default) disables the hold.
 	HoldFlagPath string

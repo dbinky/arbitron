@@ -175,7 +175,7 @@ profiles:
 	// route, so the edit cannot be validated and must fail closed, leaving the
 	// row and the live cache untouched.
 	// MCP exposes only the static, actionable message, never resolver diagnostics.
-	wantVersionError := gomcp.NewToolResultError("no specific model version available; set the profile to a fixed model version supported on its routes")
+	wantVersionError := adaptmcp.ToolErrorCode("BAD_REQUEST", "no specific model version available; set the profile to a fixed model version supported on its routes")
 	res := call("profile_update", map[string]any{"alias": "worker", "model": "Vendor/Version-Y"})
 	require.True(t, res.IsError, "unvalidated following model edit must be refused")
 	assert.Equal(t, wantVersionError.Content, res.Content)

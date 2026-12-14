@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -120,13 +121,12 @@ func TestSystemAdmin_EvaluatesOnlyWhenRaised(t *testing.T) {
 	}{
 		{"global raised", 5, 2, 6, 2, true},
 		{"per-user raised", 5, 2, 5, 3, true},
-		{"global to unlimited", 5, 2, 0, 2, true},
-		{"per-user to unlimited", 5, 2, 5, 0, true},
 		{"unchanged", 5, 2, 5, 2, false},
 		{"lowered", 5, 2, 4, 1, false},
-		// Today's REST rule compares numerically, so 0 (unlimited) -> 3 counts as
-		// raised and evaluates; the extraction preserves that.
-		{"unlimited to limited (numeric rule kept)", 0, 0, 3, 3, true},
+		// A STORED 0 (unlimited, from config.yaml) is still honoured. The rule
+		// compares numerically, so leaving it for a limit counts as raised and
+		// evaluates (harmless); the extraction preserves that.
+		{"stored unlimited to limited (numeric rule kept)", 0, 0, 3, 3, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,17 +248,44 @@ func TestSystemAdmin_NonAdminRefusedWithoutSideEffects(t *testing.T) {
 	require.NoError(t, newAdminFixture(0, 0).admin.Authorize(adminCtx()))
 }
 
-func TestSystemAdmin_NegativeCapsAreInvalidAndChangeNothing(t *testing.T) {
+// G-26 (owner decision 2026-12-09): both caps accept exactly 1..256; 0 is no
+// longer "unlimited" through the API. A refusal changes neither cap.
+func TestSystemAdmin_CapsOutsideOneTo256AreInvalidAndChangeNothing(t *testing.T) {
 	f := newAdminFixture(5, 2)
-	_, err := f.admin.UpdateQueueConfig(adminCtx(), -1, 2)
+	for _, tc := range []struct {
+		g, p int
+		want string
+	}{
+		{0, 2, "globalCap must be between 1 and 256"},
+		{-1, 2, "globalCap must be between 1 and 256"},
+		{257, 2, "globalCap must be between 1 and 256"},
+		{5, 0, "perUserCap must be between 1 and 256"},
+		{5, -1, "perUserCap must be between 1 and 256"},
+		{5, 257, "perUserCap must be between 1 and 256"},
+	} {
+		_, err := f.admin.UpdateQueueConfig(adminCtx(), tc.g, tc.p)
+		require.ErrorIs(t, err, settings.ErrInvalid, "%d/%d", tc.g, tc.p)
+		assert.Contains(t, err.Error(), tc.want)
+	}
+	zero := 0
+	_, err := f.admin.PatchQueueConfig(adminCtx(), nil, &zero)
 	require.ErrorIs(t, err, settings.ErrInvalid)
-	assert.Contains(t, err.Error(), "globalCap must be >= 0 (0 = unlimited)")
-	_, err = f.admin.UpdateQueueConfig(adminCtx(), 5, -1)
-	require.ErrorIs(t, err, settings.ErrInvalid)
-	assert.Contains(t, err.Error(), "perUserCap must be >= 0 (0 = unlimited)")
 	assert.Equal(t, config.QueueConfig{GlobalCap: 5, PerUserCap: 2}, f.cfg.Queue)
 	updates, _ := f.queue.snapshot()
 	assert.Empty(t, updates)
+}
+
+// A stored cap outside 1..256 (config.yaml 0 = unlimited, or a large value)
+// is not re-validated: a patch of the other cap keeps it and succeeds.
+func TestSystemAdmin_PatchKeepsStoredOutOfRangeCap(t *testing.T) {
+	f := newAdminFixture(0, 1000)
+	four := 4
+	res, err := f.admin.PatchQueueConfig(adminCtx(), nil, &four)
+	require.NoError(t, err)
+	assert.Equal(t, settings.QueueConfigResult{GlobalCap: 0, PerUserCap: 4}, res)
+	res, err = f.admin.PatchQueueConfig(adminCtx(), &four, nil)
+	require.NoError(t, err)
+	assert.Equal(t, settings.QueueConfigResult{GlobalCap: 4, PerUserCap: 4}, res)
 }
 
 func TestSystemAdmin_QueueUnavailable(t *testing.T) {
@@ -297,9 +324,67 @@ func TestSystemAdmin_TeamsUnavailable(t *testing.T) {
 	require.ErrorIs(t, err, settings.ErrTeamsUnavailable)
 }
 
+// Treating the readback marker as an omitted URL would apply the toggle from
+// an invalid patch. Both fields must stay unchanged on rejection.
+func TestSystemAdmin_RedactedTeamsUpdateIsRejectedAtomically(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "enable"
+		if enabled {
+			name = "disable"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newAdminFixture(0, 0)
+			url := syntheticWebhook
+			f.store.SetTeams(&url, &enabled)
+			marker, toggle := config.RedactedSecret, !enabled
+
+			_, err := f.admin.UpdateTeamsConfig(adminCtx(), settings.TeamsUpdate{
+				WebhookURL: &marker, Enabled: &toggle,
+			})
+
+			assert.ErrorIs(t, err, settings.ErrInvalid)
+			assert.Equal(t, config.TeamsConfig{WebhookURL: syntheticWebhook, Enabled: enabled}, f.store.GetTeams())
+		})
+	}
+}
+
 func TestSystemAdmin_ReadConfigLockedRunsFn(t *testing.T) {
 	f := newAdminFixture(4, 4)
 	var seen config.QueueConfig
 	f.admin.ReadConfigLocked(func() { seen = f.cfg.Queue })
 	assert.Equal(t, config.QueueConfig{GlobalCap: 4, PerUserCap: 4}, seen)
+}
+
+// G-26: one checked range, 1..256, shared by every transport.
+func TestQueueCapProblem_SharedRange(t *testing.T) {
+	assert.Equal(t, int64(1), int64(settings.MinQueueCap))
+	assert.Equal(t, int64(256), int64(settings.MaxQueueCap))
+	for _, n := range []int64{1, 2, 255, 256} {
+		assert.Empty(t, settings.QueueCapProblem("globalCap", n), n)
+	}
+	for _, n := range []int64{0, -1, 257, 2147483647, 2147483648, math.MaxInt64, math.MinInt64} {
+		assert.Equal(t, "globalCap must be between 1 and 256", settings.QueueCapProblem("globalCap", n), n)
+		assert.Equal(t, "perUserCap must be between 1 and 256", settings.QueueCapProblem("perUserCap", n), n)
+	}
+}
+
+func TestSystemAdmin_CapsAbove256AreInvalidAndChangeNothing(t *testing.T) {
+	f := newAdminFixture(5, 2)
+	_, err := f.admin.UpdateQueueConfig(adminCtx(), 2147483648, 2)
+	require.ErrorIs(t, err, settings.ErrInvalid)
+	assert.Contains(t, err.Error(), "globalCap must be between 1 and 256")
+	big := 257
+	_, err = f.admin.PatchQueueConfig(adminCtx(), nil, &big)
+	require.ErrorIs(t, err, settings.ErrInvalid)
+	assert.Contains(t, err.Error(), "perUserCap must be between 1 and 256")
+	assert.Equal(t, config.QueueConfig{GlobalCap: 5, PerUserCap: 2}, f.cfg.Queue)
+	updates, _ := f.queue.snapshot()
+	assert.Empty(t, updates)
+
+	res, err := f.admin.UpdateQueueConfig(adminCtx(), 256, 256)
+	require.NoError(t, err)
+	assert.Equal(t, settings.QueueConfigResult{GlobalCap: 256, PerUserCap: 256}, res)
+	res, err = f.admin.UpdateQueueConfig(adminCtx(), 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, settings.QueueConfigResult{GlobalCap: 1, PerUserCap: 1}, res)
 }

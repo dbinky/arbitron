@@ -41,7 +41,38 @@ prestage() { # prestage <sha>: fake a staged build without compiling
   mkdir -p "$ARB_DEV_ROOT/builds/$1/samples"
   printf '#!/bin/sh\n' > "$ARB_DEV_ROOT/builds/$1/arbitron"
   chmod +x "$ARB_DEV_ROOT/builds/$1/arbitron"
+  printf '#!/bin/sh\n' > "$ARB_DEV_ROOT/builds/$1/arb"
+  chmod +x "$ARB_DEV_ROOT/builds/$1/arb"
   echo '{}' > "$ARB_DEV_ROOT/builds/$1/BUILD.json"
+}
+
+stageable_ref() {
+  # A ref with both command packages and samples; only the compiler is stubbed.
+  mkdir -p "$ARB_DEV_REPO/samples/wf" "$ARB_DEV_REPO/cmd/arbitron" "$ARB_DEV_REPO/cmd/arb"
+  echo 'x' > "$ARB_DEV_REPO/samples/wf/workflow.json"
+  echo 'x' > "$ARB_DEV_REPO/samples/wf/thing_test.go"
+  echo 'package main' > "$ARB_DEV_REPO/cmd/arbitron/main.go"
+  echo 'package main' > "$ARB_DEV_REPO/cmd/arb/main.go"
+  git -C "$ARB_DEV_REPO" add -A
+  git -C "$ARB_DEV_REPO" -c user.email=t@t -c user.name=t commit -q -m three
+  SHA3="$(git -C "$ARB_DEV_REPO" rev-parse HEAD)"
+  cat > "$STUB_DIR/go" <<'EOF2'
+#!/bin/bash
+echo "$*" >> "$GO_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; ./cmd/*) pkg="$1" ;; esac
+  shift
+done
+if [ "$pkg" = ./cmd/arb ] && [ "${GO_FAIL_CLI:-0}" = 1 ]; then
+  echo 'build-cli-failed' >&2; exit 73
+fi
+case "$pkg" in ./cmd/arbitron|./cmd/arb) ;; *) exit 74 ;; esac
+printf '#!/bin/sh\necho BUILT-%s\n' "${pkg##*/}" > "$out"
+chmod +x "$out"
+EOF2
+  chmod +x "$STUB_DIR/go"
+  export ARB_DEV_GO="$STUB_DIR/go"
+  export GO_LOG="$BATS_TEST_TMPDIR/go.log"
 }
 
 @test "init creates config and a private env file with a 32-byte master key" {
@@ -136,29 +167,71 @@ prestage() { # prestage <sha>: fake a staged build without compiling
 }
 
 @test "stage builds the binary, copies samples without tests, writes BUILD.json and exits cleanly" {
-  # A ref with a samples/ tree; a stub go that writes the -o target.
-  mkdir -p "$ARB_DEV_REPO/samples/wf" "$ARB_DEV_REPO/cmd/arbitron"
-  echo 'x' > "$ARB_DEV_REPO/samples/wf/workflow.json"
-  echo 'x' > "$ARB_DEV_REPO/samples/wf/thing_test.go"
-  echo 'package main' > "$ARB_DEV_REPO/cmd/arbitron/main.go"
-  git -C "$ARB_DEV_REPO" add -A
-  git -C "$ARB_DEV_REPO" -c user.email=t@t -c user.name=t commit -q -m three
-  SHA3="$(git -C "$ARB_DEV_REPO" rev-parse HEAD)"
-  cat > "$STUB_DIR/go" <<'EOF2'
-#!/bin/bash
-while [ $# -gt 0 ]; do [ "$1" = -o ] && { printf '#!/bin/sh\n' > "$2"; chmod +x "$2"; }; shift; done
-EOF2
-  chmod +x "$STUB_DIR/go"
-  export ARB_DEV_GO="$STUB_DIR/go"
+  stageable_ref
   run "$SCRIPT" stage "$SHA3"
   [ "$status" -eq 0 ]
   [[ "$output" != *"unbound variable"* ]]
   d="$ARB_DEV_ROOT/builds/$SHA3"
   [ -x "$d/arbitron" ]
+  # The CLI is staged beside the server, both stamped with the same version.
+  [ -x "$d/arb" ]
+  [ "$(grep -c 'buildinfo.Version=' "$GO_LOG")" -eq 2 ]
+  [ "$(grep -o 'buildinfo.Version=[^ ]*' "$GO_LOG" | sort -u | wc -l)" -eq 1 ]
+  grep -q "buildinfo.Commit=$SHA3" "$GO_LOG"
+  grep -q './cmd/arb$' "$GO_LOG"
   [ -f "$d/samples/wf/workflow.json" ]
   [ ! -e "$d/samples/wf/thing_test.go" ]
   [ "$(jq -r .sha "$d/BUILD.json")" = "$SHA3" ]
   [ ! -e "$d.partial" ]
+}
+
+# G-35: an old cache must not count as a deployed pair. Reverting the
+# executable arb check makes these succeed without repairing the sink.
+@test "stage and deploy rebuild a cached server with missing or non-executable arb" {
+  stageable_ref
+  "$SCRIPT" init
+  touch "$HEALTH_FILE"
+  for entry in stage deploy; do
+    for broken in missing non-executable; do
+      prestage "$SHA3"
+      d="$ARB_DEV_ROOT/builds/$SHA3"
+      if [ "$broken" = missing ]; then rm "$d/arb"; else chmod 0644 "$d/arb"; fi
+      : > "$GO_LOG"
+      run "$SCRIPT" "$entry" "$SHA3"
+      [ "$status" -eq 0 ] || { echo "$entry/$broken: $output"; return 1; }
+      [ -x "$d/arbitron" ] && [ -x "$d/arb" ]
+      [ "$("$d/arbitron")" = BUILT-arbitron ]
+      [ "$("$d/arb")" = BUILT-arb ]
+      [ "$(grep -c 'buildinfo.Version=' "$GO_LOG")" -eq 2 ]
+      [ ! -e "$d.partial" ]
+      if [ "$entry" = deploy ]; then
+        [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA3" ]
+        [ "$(jq -r .sha "$ARB_DEV_ROOT/builds/active.json")" = "$SHA3" ]
+      fi
+    done
+  done
+}
+
+@test "a failed rebuild of a pre-arb cache preserves the active build and never restarts" {
+  stageable_ref
+  "$SCRIPT" init
+  prestage "$SHA1"
+  touch "$HEALTH_FILE"
+  "$SCRIPT" deploy "$SHA1"
+  cp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  prestage "$SHA3"
+  d="$ARB_DEV_ROOT/builds/$SHA3"
+  rm "$d/arb"
+  cp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
+  : > "$DOCKER_LOG"
+  GO_FAIL_CLI=1 run "$SCRIPT" deploy "$SHA3"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"build-cli-failed"* && "$output" == *"staging $SHA3 failed"* ]]
+  [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA1" ]
+  cmp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
+  cmp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
+  [ ! -e "$d/arb" ] && [ ! -e "$d.partial" ]
+  [ ! -s "$DOCKER_LOG" ]
 }
 
 @test "dev seccomp profile is the chromium profile plus bubblewrap's mount syscalls" {

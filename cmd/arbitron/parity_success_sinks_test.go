@@ -162,7 +162,7 @@ func paritySuccessSink(t *testing.T, tool string, in caseInput, w *parityWorld) 
 	case "system_settings_update":
 		return func(w *parityWorld) []string {
 			v, err := w.ds.SystemSettings.ReadInternal(w.admin)
-			return problem(err == nil && v.CatalogURL == s("catalog_url") && v.TeamsWebhookURL == s("teams_webhook_url"), "settings raw values not persisted")
+			return problem(err == nil && v.CatalogURL == s("catalogUrl") && v.TeamsWebhookURL == s("teamsWebhookUrl"), "settings raw values not persisted")
 		}
 	case "system_update_queue_config":
 		return func(w *parityWorld) []string {
@@ -394,11 +394,12 @@ func parityWorkflowSink(t *testing.T, tool string, in caseInput, w *parityWorld)
 		}
 		var afterAudit int
 		require.NoError(t, w.ds.db.QueryRow("SELECT COUNT(*) FROM audit_events").Scan(&afterAudit))
-		// Private CRUD/group/file edits and copying are intentionally unaudited:
+		// Private updates, file edits and copying are intentionally unaudited:
 		// workflow/service.go, service_revision.go and library_service.go emit only
-		// shared overrides. Lifecycle operations emit one named audit event.
+		// shared overrides. Lifecycle operations, and create plus group upsert and
+		// delete (G-19, owner decision 2026-12-09), emit one named audit event.
 		switch tool {
-		case "workflow_create", "workflow_update", "workflow_write_file", "workflow_delete_file", "workflow_group_upsert", "workflow_group_delete", "workflow_copy":
+		case "workflow_update", "workflow_write_file", "workflow_delete_file", "workflow_copy":
 			expect(afterAudit == beforeAudit, "private edit unexpectedly emitted an audit event")
 		default:
 			expect(afterAudit == beforeAudit+1, "workflow lifecycle did not emit exactly one audit event")

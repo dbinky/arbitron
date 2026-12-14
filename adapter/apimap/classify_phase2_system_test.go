@@ -15,5 +15,5 @@ func TestClassifyPhase2_SystemAdminRows(t *testing.T) {
 	assert.Equal(t, apimap.Classification{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE"}, apimap.Classify(settings.ErrQueueUnavailable))
 	assert.Equal(t, apimap.Classification{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE"}, apimap.Classify(settings.ErrTeamsUnavailable))
 	assert.Equal(t, apimap.Classification{Status: http.StatusBadRequest, Code: "INVALID_SETTINGS"},
-		apimap.Classify(fmt.Errorf("%w: globalCap must be >= 0 (0 = unlimited)", settings.ErrInvalid)))
+		apimap.Classify(fmt.Errorf("%w: globalCap must be between 1 and 256", settings.ErrInvalid)))
 }

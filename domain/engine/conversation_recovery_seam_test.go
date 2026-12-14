@@ -58,7 +58,7 @@ func liveTurnAcrossRecovery(t *testing.T, reply func(nonce string) []string) (*a
 		}()
 		return ch, nil
 	}
-	c.handler = engine.NewConversationHandler(c.instances, c.nodeExecs, &fakeStreamSelector{chatProv: agent, agentProv: agent},
+	c.handler = newGuardedConversationHandler(c.instances, c.nodeExecs, &fakeStreamSelector{chatProv: agent, agentProv: agent},
 		groupResolverResolver(), c.f.bus, c.queue)
 	c.handler.(groupResolutionSetter).SetGroupResolution(c.f.groups, c.bridge)
 
@@ -160,7 +160,7 @@ func TestSeamResolutionRecovery_LiveEndNeverReplacesARecoveryCloseLandingAfterTh
 func TestSeamResolutionRecovery_LiveEndNeverReopensARecoveryCloseLandingAfterTheGate(t *testing.T) {
 	f := newGroupConvoFixture(t, true, true)
 	repo := &endAfterRead{mockNodeExecutionRepo: f.nodeExecs}
-	h := engine.NewConversationHandler(f.instances, repo, &fakeStreamSelector{chatProv: f.chat, agentProv: f.agent},
+	h := newGuardedConversationHandler(f.instances, repo, &fakeStreamSelector{chatProv: f.chat, agentProv: f.agent},
 		groupResolverResolver(), f.bus, f.queue)
 	h.(groupResolutionSetter).SetGroupResolution(f.groups, f.completer)
 	repo.arm("cancelled") // recovery closes the record right after the gate read it

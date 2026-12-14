@@ -16,22 +16,29 @@ Use this skill when the user wants to:
 - Understand the structure of an existing workflow
 - Troubleshoot validation errors in a workflow definition
 
-## Available MCP tools
+## How to reach Arbitron
 
-These tools interact with the Arbitron workflow engine:
+Use the `arb` command-line client by default; `arb commands --json` lists every
+command. If only the Arbitron MCP server is connected, use the MCP tool in the
+same row; it returns the same JSON.
 
-| Tool | Description |
-|------|-------------|
-| `workflow_list` | List all workflows |
-| `workflow_get` | Get a workflow definition by name |
-| `workflow_create` | Create a new workflow with a manifest |
-| `workflow_update` | Update an existing workflow manifest |
-| `workflow_delete` | Delete a workflow |
-| `workflow_validate` | Validate a workflow definition |
-| `workflow_list_files` | List files in a workflow folder |
-| `workflow_read_file` | Read a file from a workflow folder |
-| `workflow_write_file` | Write or overwrite a file in a workflow folder |
-| `workflow_delete_file` | Delete a file from a workflow folder |
+| Task                                   | `arb` command                                              | MCP tool               |
+| -------------------------------------- | ---------------------------------------------------------- | ---------------------- |
+| List all workflows                     | `arb workflow list`                                        | `workflow_list`        |
+| Get a workflow definition              | `arb workflow get <name>`                                  | `workflow_get`         |
+| Create a workflow from a manifest      | `arb workflow create --file <manifest.json>`               | `workflow_create`      |
+| Update a workflow manifest             | `arb workflow update <name> --file <manifest.json>`        | `workflow_update`      |
+| Delete a workflow                      | `arb workflow delete <name>`                               | `workflow_delete`      |
+| Validate a workflow                    | `arb workflow validate <name>`                             | `workflow_validate`    |
+| List files in a workflow folder        | `arb workflow files list <name>`                           | `workflow_list_files`  |
+| Read a file from a workflow folder     | `arb workflow files read <name> <path>`                    | `workflow_read_file`   |
+| Write or overwrite a file              | `arb workflow files write <name> <path> --file <local>`    | `workflow_write_file`  |
+| Delete a file from a workflow folder   | `arb workflow files delete <name> <path>`                  | `workflow_delete_file` |
+
+`--file -` reads the document or file content from standard input. The same
+file commands work on the shared library with the name `@lib` (add
+`--scope private` or `--scope shared`). The MCP `workflow_read_file` result is a
+JSON object; the file text is its `content` field.
 
 ## Node types
 
@@ -78,11 +85,11 @@ Follow these steps when the user wants to build a new workflow:
 
 4. **Iterate until the user agrees.** Adjust nodes, connections, and configuration based on feedback. Do not proceed to creation until the user confirms the design.
 
-5. **Create the workflow.** Call `workflow_create` with the complete manifest.
+5. **Create the workflow.** Run `arb workflow create --file <manifest.json>` with the complete manifest.
 
-6. **Write supporting files.** Use `workflow_write_file` to create prompt templates, scripts, or any other files the workflow references.
+6. **Write supporting files.** Use `arb workflow files write <name> <path> --file <local>` to create prompt templates, scripts, or any other files the workflow references.
 
-7. **Validate.** Call `workflow_validate` to check the workflow definition for errors.
+7. **Validate.** Run `arb workflow validate <name>` to check the workflow definition for errors.
 
 8. **Report results.** Tell the user whether validation passed. If there are errors, fix them and re-validate.
 
@@ -90,7 +97,7 @@ Follow these steps when the user wants to build a new workflow:
 
 Follow these steps when the user wants to change a workflow:
 
-1. **Load the workflow.** Call `workflow_get` to retrieve the manifest and `workflow_list_files` to see all associated files.
+1. **Load the workflow.** Run `arb workflow get <name>` to retrieve the manifest and `arb workflow files list <name>` to see all associated files.
 
 2. **Present the current structure.** Show the workflow as named nodes and connections in a readable format, not raw JSON. Briefly explain what each node does.
 
@@ -98,13 +105,13 @@ Follow these steps when the user wants to change a workflow:
 
 4. **Propose the changes and confirm.** Describe what you are going to do — which nodes or files will be added, changed, or removed. Get the user's agreement before making any destructive changes such as deleting files or removing nodes.
 
-5. **Apply the changes.** Use `workflow_update` for manifest changes and `workflow_write_file` or `workflow_delete_file` for associated files.
+5. **Apply the changes.** Use `arb workflow update <name> --file <manifest.json>` for manifest changes and `arb workflow files write` or `arb workflow files delete` for associated files.
 
-6. **Validate and report.** Call `workflow_validate` and share the results. Fix any errors before finishing.
+6. **Validate and report.** Run `arb workflow validate <name>` and share the results. Fix any errors before finishing.
 
 ## Behavioral guidelines
 
-- **Always validate.** After creating or modifying a workflow, call `workflow_validate` before considering the task complete.
+- **Always validate.** After creating or modifying a workflow, run `arb workflow validate <name>` before considering the task complete.
 - **Present structure readably.** Show workflows as node names and connections, not raw JSON. Explain what each node does in plain language.
 - **Explain node types in context.** When proposing a node, explain why that type fits. Do not assume the user knows the difference between a Script node and a Tool Call node.
 - **Follow specific instructions directly.** If the user says exactly what they want, do it. Do not second-guess or over-question clear requirements.

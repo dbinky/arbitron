@@ -2,11 +2,13 @@ package schedule_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/schedule"
+	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -219,6 +221,22 @@ func TestService_RunNow_FirerError(t *testing.T) {
 	_, err := svc.RunNow(ctxAs(ownerIdent(owner)), s.ID, schedule.RunNowInput{})
 
 	require.ErrorIs(t, err, schedule.ErrCreatorUnresolved)
+}
+
+// G-31: a workflow missing at fire time is a client-visible not-found. The
+// trigger's wrapped chain (which may name internal stages) is replaced by a
+// fixed message naming only the schedule's own workflow.
+func TestService_RunNow_MissingWorkflowIsNotFound(t *testing.T) {
+	owner := uuid.New()
+	s := enabledSchedule(owner)
+	inner := fmt.Errorf("schedule: triggering run-now: loading %q: %w", "/srv/internal/path", workflow.ErrNotFound)
+	firer := &stubFirer{retErr: inner}
+	svc := schedule.NewService(newRunNowRepo(s), allowCanTriggerRN{}, schedule.WithFirer(firer))
+
+	_, err := svc.RunNow(ctxAs(ownerIdent(owner)), s.ID, schedule.RunNowInput{})
+
+	require.ErrorIs(t, err, workflow.ErrNotFound)
+	assert.Equal(t, fmt.Sprintf("workflow not found: %q", s.WorkflowName), err.Error())
 }
 
 // HasFirer reports wiring state for adapter gating.

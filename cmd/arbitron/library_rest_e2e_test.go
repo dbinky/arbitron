@@ -49,7 +49,7 @@ func TestRESTLibE2E_SharedWriteReachesDiskAndMCP(t *testing.T) {
 	res := callMCPTool(t, srv, libUserCtx(apiRegular(apiRegularUser)), "workflow_read_file",
 		map[string]any{"name": "@lib", "path": "common.md"})
 	require.False(t, res.IsError, mcpText(t, res))
-	assert.Equal(t, "shared text", mcpText(t, res))
+	assert.Equal(t, "shared text", mcpFileContent(t, res).Content)
 }
 
 func TestRESTLibE2E_RegularUserPrivateRoundTrip(t *testing.T) {
@@ -88,7 +88,7 @@ func TestRESTLibE2E_RegularUserSharedWriteForbidden(t *testing.T) {
 	res := callMCPTool(t, srv, libUserCtx(apiRegular(apiRegularUser)), "workflow_write_file",
 		map[string]any{"name": "@lib", "path": "evil.md", "content": "x", "scope": "shared"})
 	require.True(t, res.IsError)
-	assert.Equal(t, restErr.Error, mcpText(t, res), "both transports print the same refusal")
+	requireMCPCodedError(t, res, restErr.Code, restErr.Error, "both transports print the same refusal")
 }
 
 func TestRESTLibE2E_RefusalTextsMatchMCP(t *testing.T) {
@@ -123,9 +123,9 @@ func TestRESTLibE2E_RefusalTextsMatchMCP(t *testing.T) {
 			require.True(t, res.IsError)
 			if tc.name == "reserved spelling" {
 				assert.Equal(t, "workflow not found: @LIB", restErr.Error, "legacy REST refusal is unchanged")
-				assert.Equal(t, `"@LIB" is reserved; use @lib`, mcpText(t, res), "legacy MCP refusal is unchanged")
+				requireMCPCodedError(t, res, restErr.Code, `"@LIB" is reserved; use @lib`, "MCP retains its caller-facing refusal with REST's code")
 			} else {
-				assert.Equal(t, mcpText(t, res), restErr.Error)
+				requireMCPCodedError(t, res, restErr.Code, restErr.Error, tc.name)
 			}
 		})
 	}

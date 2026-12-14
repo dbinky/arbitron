@@ -54,27 +54,11 @@ type scheduleRunNowRequest struct {
 	Force bool `json:"force,omitempty"`
 }
 
-// scheduleErrorSentinels are the schedule sentinels this handler maps, in
-// precedence order; anything else is 500 INTERNAL_ERROR.
-var scheduleErrorSentinels = []error{
-	schedule.ErrNotFound,
-	schedule.ErrExists,
-	schedule.ErrCreatorUnresolved,
-	schedule.ErrRunNowUnavailable,
-	schedule.ErrForbidden,
-	schedule.ErrNotAuthorizedWorkflow,
-	schedule.ErrInvalidCron,
-	schedule.ErrInvalidTimezone,
-	schedule.ErrEmptyWorkflow,
-	schedule.ErrDepartmentNotMember,
-	schedule.ErrQuotaExceeded,
-	schedule.ErrIntervalTooFrequent,
-}
-
-// writeScheduleError maps schedule sentinels to HTTP status via the shared
-// classifier. The message is always err.Error() (WriteError hides it for 5xx).
+// writeScheduleError renders the shared schedule classification (precedence,
+// codes and the 500 fallback live in apimap.ClassifySchedule). The message is
+// always err.Error(); WriteError hides it for 5xx.
 func writeScheduleError(w http.ResponseWriter, err error) {
-	c := apimap.ClassifyKnown(err, scheduleErrorSentinels...)
+	c := apimap.ClassifySchedule(err)
 	WriteError(w, c.Status, c.Code, err.Error())
 }
 

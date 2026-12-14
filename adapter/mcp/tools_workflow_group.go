@@ -4,15 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
-	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -26,7 +25,7 @@ func registerWorkflowGroupTools(srv *Server) {
 		gomcp.NewTool("workflow_group_upsert",
 			gomcp.WithDescription("Create or revise ONE parallel_group node: all settings, ordered tasks with their inputs, and the success/failure continuation targets. "+
 				"Rewrites the group node and all of its outgoing edges atomically and re-validates; nothing is saved when validation fails "+
-				`(the result is then {"valid":false,"errors":[...]}). Body nodes and edges INTO the group are authored with workflow_create/workflow_update.`+
+				`(the tool error then has code GROUP_VALIDATION_FAILED and a second content item {"valid":false,"errors":[...]}). Body nodes and edges INTO the group are authored with workflow_create/workflow_update.`+
 				ParallelGroupGuidance),
 			gomcp.WithString("name", gomcp.Required(), gomcp.Description("Workflow name")),
 			gomcp.WithString("group", gomcp.Required(), gomcp.Description(
@@ -63,86 +62,93 @@ func registerWorkflowGroupTools(srv *Server) {
 func workflowGroupUpsertHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
 		}
 		raw, _ := args["group"].(string)
 		if raw == "" {
-			return gomcp.NewToolResultError("group is required"), nil
+			return badRequest("group is required"), nil
 		}
 		up, err := decodeGroupUpsert(raw)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid group JSON: %s", err)), nil
+			return badRequest("invalid group JSON: " + err.Error()), nil
 		}
 		view, err := workflowSvc(srv).UpsertGroup(ctx, name, up)
 		if err != nil {
-			return groupToolError(name, "upsert", err), nil
+			return groupToolError(name, err), nil
 		}
-		return MarshalResult(view)
+		return groupViewResult(view)
 	}
 }
 
 func workflowGroupGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
-		}
-		window, refused := windowFromArgs(args)
+		name, refused := workflowNameArg(args)
 		if refused != nil {
 			return refused, nil
+		}
+		window, err := apimap.ParseWindowArgs(args)
+		if err != nil {
+			return ToolError(err), nil
 		}
 		nodeID, _ := args["nodeId"].(string)
 		if nodeID == "" {
 			list, err := workflowSvc(srv).ListGroups(ctx, name)
 			if err != nil {
-				return groupToolError(name, "list", err), nil
+				return groupToolError(name, err), nil
 			}
-			list = apimap.ApplyWindow(list, window)
-			if list == nil {
-				list = []workflow.GroupView{}
+			views, err := apimap.GroupViews(list)
+			if err != nil {
+				return ToolError(err), nil
 			}
-			return MarshalResult(list)
+			// Like REST ListGroups: window after projection, never null.
+			out := apimap.ApplyWindow(views, window)
+			if out == nil {
+				out = []apidto.GroupView{}
+			}
+			return MarshalResult(out)
 		}
 		if args["limit"] != nil || args["offset"] != nil {
-			return gomcp.NewToolResultError("limit and offset apply only when nodeId is omitted"), nil
+			// Phase 2 task 2 mode guard (MCP-only; REST GET …/groups/{nodeId} has no window).
+			return badRequest("limit and offset apply only when nodeId is omitted"), nil
 		}
 		view, err := workflowSvc(srv).GetGroup(ctx, name, nodeID)
 		if err != nil {
-			return groupToolError(name, "get", err), nil
+			return groupToolError(name, err), nil
 		}
-		return MarshalResult(view)
+		return groupViewResult(view)
 	}
 }
 
 func workflowGroupDeleteHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		args := request.GetArguments()
-		name, _ := args["name"].(string)
-		if name == "" {
-			return gomcp.NewToolResultError("name is required"), nil
-		}
-		if !safeWorkflowName(name) {
-			return gomcp.NewToolResultError(fmt.Sprintf("invalid workflow name: %s", name)), nil
+		name, refused := workflowNameArg(args)
+		if refused != nil {
+			return refused, nil
 		}
 		nodeID, _ := args["nodeId"].(string)
 		if nodeID == "" {
-			return gomcp.NewToolResultError("nodeId is required"), nil
+			return badRequest("nodeId is required"), nil
 		}
 		res, err := workflowSvc(srv).DeleteGroup(ctx, name, nodeID)
 		if err != nil {
-			return groupToolError(name, "delete", err), nil
+			return groupToolError(name, err), nil
 		}
-		return MarshalResult(res)
+		return MarshalResult(apimap.GroupDeleteResult(res))
 	}
+}
+
+// groupViewResult projects one group view like REST writeGroupView; a
+// projection failure is a sanitized INTERNAL_ERROR.
+func groupViewResult(view *workflow.GroupView) (*gomcp.CallToolResult, error) {
+	dto, err := apimap.GroupView(view)
+	if err != nil {
+		return ToolError(err), nil
+	}
+	return MarshalResult(dto)
 }
 
 // decodeGroupUpsert strictly decodes the group argument: unknown fields (a
@@ -161,50 +167,19 @@ func decodeGroupUpsert(raw string) (workflow.GroupUpsert, error) {
 	return up, nil
 }
 
-// groupValidationResult renders a *workflow.GroupValidationError in
-// workflow_validate's {"valid":false,"errors":[...]} shape with IsError=true.
-// It returns (nil, false) for any other error.
-func groupValidationResult(err error) (*gomcp.CallToolResult, bool) {
-	var gve *workflow.GroupValidationError
-	if !errors.As(err, &gve) {
-		return nil, false
-	}
-	errs := gve.Errors
-	if errs == nil {
-		errs = []workflow.ValidationError{}
-	}
-	res, _ := MarshalResult(map[string]any{"valid": false, "errors": errs})
-	res.IsError = true
-	return res, true
-}
-
-// groupToolError maps a group-operation error to a tool result.
-func groupToolError(name, op string, err error) *gomcp.CallToolResult {
-	if res, ok := groupValidationResult(err); ok {
+// groupToolError maps a group-operation error: structured validation failures
+// first, then the group sentinels via the shared classifier, then the common
+// workflow mapping.
+func groupToolError(name string, err error) *gomcp.CallToolResult {
+	if res := groupValidationToolError(err); res != nil {
 		return res
 	}
 	switch {
 	case errors.Is(err, workflow.ErrGroupUpsertInvalid):
-		return gomcp.NewToolResultError(fmt.Sprintf("invalid group: %s", err))
+		return classifiedToolError(err, "invalid group: "+err.Error())
 	case errors.Is(err, workflow.ErrGroupNotFound):
-		// The wrapped message already reads `parallel group not found: "<id>" in workflow "<name>"`.
-		return gomcp.NewToolResultError(err.Error())
-	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError("not authenticated")
+		// The wrapped message reads `parallel group not found: "<id>" in workflow "<name>"`.
+		return ToolError(err)
 	}
-	if res, ok := mapLifecycleError(name, err); ok {
-		return res
-	}
-	return gomcp.NewToolResultError(fmt.Sprintf("failed to %s parallel group: %s", op, err))
-}
-
-// hasHardValidationError reports whether any finding gates validity; advisory
-// findings (Severity "warning") never do.
-func hasHardValidationError(errs []workflow.ValidationError) bool {
-	for _, e := range errs {
-		if e.Severity != "warning" {
-			return true
-		}
-	}
-	return false
+	return workflowToolError(name, err)
 }

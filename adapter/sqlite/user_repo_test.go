@@ -339,3 +339,35 @@ func TestUserRepo_CountAdmins_ReflectsCurrentAdmins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, n3)
 }
+
+func TestUserRepo_UpdateRoleKeepingAdmin_RefusalsPreserveRole(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewUserRepo(db.DB)
+	ctx := context.Background()
+	admin, err := repo.GetDefaultUser(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(ctx, admin, "user"), instance.ErrLastAdmin)
+	stored, err := repo.GetByID(ctx, admin)
+	require.NoError(t, err)
+	require.Equal(t, identity.RoleAdmin, stored.Role)
+	// The floor covers every non-admin target, not only the literal "user".
+	for _, target := range []string{"reader", "lead", ""} {
+		require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(ctx, admin, target), instance.ErrLastAdmin, "target %q", target)
+		stored, err = repo.GetByID(ctx, admin)
+		require.NoError(t, err)
+		require.Equal(t, identity.RoleAdmin, stored.Role, "target %q", target)
+	}
+	require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(ctx, uuid.New(), "admin"), instance.ErrNotFound)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, repo.UpdateRoleKeepingAdmin(cancelled, admin, "user"), context.Canceled)
+	stored, err = repo.GetByID(ctx, admin)
+	require.NoError(t, err)
+	require.Equal(t, identity.RoleAdmin, stored.Role)
+
+	// Config-driven provisioning intentionally uses the unguarded write. Keep
+	// that separate contract while protecting the runtime management surface.
+	require.NoError(t, repo.UpdateRole(ctx, admin, "user"))
+	require.NoError(t, repo.UpdateRoleKeepingAdmin(ctx, admin, "admin"))
+}

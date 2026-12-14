@@ -24,6 +24,11 @@ const (
 	ActionWorkflowRename           = "workflow.rename"
 	ActionWorkflowDuplicate        = "workflow.duplicate"
 	ActionWorkflowEditShared       = "workflow.edit_shared"
+	// ActionWorkflowGroupUpsert and ActionWorkflowGroupDelete record a
+	// parallel_group node created/revised or removed through the group
+	// operations. Target is the workflow name; detail {"nodeId":...}.
+	ActionWorkflowGroupUpsert = "workflow.group_upsert"
+	ActionWorkflowGroupDelete = "workflow.group_delete"
 	// ActionLibEditShared is emitted when an admin writes or deletes a file in
 	// the shared @lib library. Detail: {"path":..., "op":"write"|"delete"}.
 	ActionLibEditShared = "lib.edit_shared"

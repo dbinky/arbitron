@@ -2,11 +2,11 @@ package mcp_test
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"path/filepath"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/modelidentity"
@@ -86,21 +86,17 @@ func TestIdentityPolicyMCPRoundTrip(t *testing.T) {
 	assert.Zero(t, store.calls)
 	assert.Zero(t, gate.calls)
 
-	// get returns the shipped D2 table and its revision.
-	var got modelidentity.IdentityPolicy
+	// get returns the entire shipped table in the canonical shape.
 	res := callToolCtx(t, srv, admin, "model_identity_policy_get", nil)
 	require.False(t, res.IsError)
-	require.NoError(t, json.Unmarshal([]byte(policyToolText(t, res)), &got))
-	assert.Equal(t, int64(1), got.Revision)
-	assert.Equal(t, modelidentity.InitialRules(), got.Rules)
+	assert.JSONEq(t, canonicalJSON(t, apimap.IdentityPolicy(modelidentity.IdentityPolicy{Revision: 1, Rules: modelidentity.InitialRules()})), policyToolText(t, res))
 
 	// update persists the exact submitted pattern and advances the revision.
 	const pattern = `claude-opus-(\d+)`
 	res = callToolCtx(t, srv, admin, "model_identity_policy_update", map[string]any{"expected_revision": 1, "rules": policyRulesArg(pattern)})
 	require.False(t, res.IsError, policyToolText(t, res))
-	require.NoError(t, json.Unmarshal([]byte(policyToolText(t, res)), &got))
-	assert.Equal(t, int64(2), got.Revision)
-	assert.Equal(t, pattern, got.Rules[0].Pattern)
+	got := modelidentity.IdentityPolicy{Revision: 2, Rules: []modelidentity.PatternRule{{Providers: []string{"anthropic"}, Tier: "opus", Pattern: pattern, VersionGroups: []int{1}}}}
+	assert.JSONEq(t, canonicalJSON(t, apimap.IdentityPolicy(got)), policyToolText(t, res))
 	assert.Equal(t, 1, gate.calls)
 
 	// Close and reopen the file, rerun migrations, then read the trusted source.

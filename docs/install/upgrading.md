@@ -21,8 +21,11 @@ Pin a target version with `ARBITRON_VERSION`; otherwise the latest release is
 used:
 
 ```bash
-ARBITRON_VERSION=1.3.0 curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh | ARBITRON_VERSION=1.3.0 bash
 ```
+
+Set the variable on `bash`, as shown, not before `curl`: only the right-hand
+process runs the installer, so a pin placed on `curl` never reaches it.
 
 Check the running version any time with `arbitron version` (prints version,
 commit, and build date). `arb version` prints the CLI's own version and, when

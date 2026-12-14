@@ -11,7 +11,7 @@ func TestParityExpectedChanges_RejectsApprovedPathWithWrongValue(t *testing.T) {
 		{"instance_set_priority", "success", `{"status":"updated","id":"run","priority":"high"}`, `{"status":"priority_updated"}`, `{"status":"WRONG"}`},
 		{"notification_mark_read", "success", `{"status":"all marked read"}`, `{"status":"ok"}`, `{"status":"WRONG"}`},
 		{"connection_get", "redacted-credentials", `{"name":"fx-cred","provider":"openrouter","base_url":"https://user:SYNTHETIC-PW@example.invalid/x"}`, `{"name":"fx-cred","provider":"openrouter","baseUrl":"https://example.invalid/x"}`, `{"name":"fx-cred","provider":"openrouter","baseUrl":"https://wrong.invalid/x"}`},
-		{"model_catalog_refresh", "offline", `{"changes":null}`, `{"changes":[]}`, `{"changes":[{"lost":"content"}]}`},
+		{"model_catalog_refresh", "offline", `{"changes":[]}`, `{"changes":[]}`, `{"changes":[{"lost":"content"}]}`},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			c := parityFixtureNamed(t, tc.tool+"/"+tc.label)

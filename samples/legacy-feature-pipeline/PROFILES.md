@@ -2,10 +2,10 @@
 
 `workflow.json` references these per-stage profiles by alias. They are **admin
 profiles stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, so a config seed
+`ProfileConfig` shape has no `effort`/context-window fields, so a config seed
 would silently drop the effort levels and the DB is authoritative once non-empty).
 If the profiles table is ever emptied/reseeded, recreate them with these exact
-axes (MCP `profile_create` / `arbitron` admin API).
+axes (`arb profile create`).
 
 ## The rule the lineup encodes
 
@@ -46,9 +46,9 @@ re-routes through `select-work` and is assessed normally.
 ## Prerequisite: none
 
 Every profile here runs on a subscription or on pi's own OAuth store, so none
-needs a `connection_create` first. `coder-pi-sol-high` is the one to understand:
-it names **no connection**, because a connection requires an `api_key` and a
-`base_url` and a ChatGPT subscription has neither. The pi adapter resolves the
+needs an `arb connection create` first. `coder-pi-sol-high` is the one to understand:
+it names **no connection**, because a connection requires an API key and a
+base URL and a ChatGPT subscription has neither. The pi adapter resolves the
 provider from the model's own prefix (`openai-codex/…`) instead, and that
 fallback is restricted to OAuth providers — a key-based provider named only by a
 prefix fails closed rather than borrowing whatever credential pi has on hand.
@@ -75,8 +75,8 @@ codex CLI login does nothing for pi.
   No profile here uses opencode any more — `refine` was retired when the single
   refine node became the three-lane structure — but the constraint still applies
   if one is added back.
-- The Sonnet profiles set `context_window: 1m` explicitly. The Opus 5.5
-  profiles leave `context_window: default`, so they inherit the model's native
+- The Sonnet profiles set context window `1m` explicitly. The Opus 5.5
+  profiles leave context window `default`, so they inherit the model's native
   1M window rather than being pinned to a tier.
 - The `*-sonnet5-*` aliases keep their names for compatibility (workflows reference
   them by alias); since 2026-09-28 they run Sonnet 5.5 (`claude-sonnet-5-5`).

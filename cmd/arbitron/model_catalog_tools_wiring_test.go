@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	adaptcrypto "github.com/arbitron/arbitron/adapter/crypto"
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
@@ -93,7 +94,7 @@ func TestModelCatalogToolsRootRefreshAndList(t *testing.T) {
 
 	res = call(ctx, "model_catalog_refresh")
 	require.False(t, res.IsError, "%+v", res.Content)
-	var report modelcatalog.PublicRefreshReport
+	var report apidto.RefreshReport
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &report))
 	require.Len(t, report.Changes, 1)
 	assert.Equal(t, newModel, report.Changes[0].ToModel)
@@ -115,7 +116,7 @@ func TestModelCatalogToolsRootRefreshAndList(t *testing.T) {
 	res = call(ctx, "model_catalog_list")
 	require.False(t, res.IsError, "%+v", res.Content)
 	text := res.Content[0].(gomcp.TextContent).Text
-	var view modelcatalog.PublicCatalogView
+	var view apidto.CatalogView
 	require.NoError(t, json.Unmarshal([]byte(text), &view))
 	usability := map[string]string{}
 	for _, entry := range view.Entries {
@@ -138,7 +139,7 @@ func TestModelCatalogListReportsStoredPolicyRevisionAcrossEditAndFetchFailure(t 
 	call := mcpToolCaller(t, ctx, ds)
 	res, _ := call("model_catalog_list", nil)
 	require.False(t, res.IsError)
-	var empty modelcatalog.PublicCatalogView
+	var empty apidto.CatalogView
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &empty))
 	assert.Empty(t, empty.Entries, "an unrefreshed catalog invents no classifications")
 	require.NoError(t, ds.Start(ctx))
@@ -153,9 +154,9 @@ func TestModelCatalogListReportsStoredPolicyRevisionAcrossEditAndFetchFailure(t 
 		text := res.Content[0].(gomcp.TextContent).Text
 		var view struct {
 			Entries []struct {
-				NativeID       string `json:"native_id"`
+				NativeID       string `json:"nativeId"`
 				Tier           string `json:"tier"`
-				PolicyRevision int64  `json:"policy_revision"`
+				PolicyRevision int64  `json:"policyRevision"`
 			} `json:"entries"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(text), &view))
@@ -195,7 +196,7 @@ func TestModelCatalogListReportsStoredPolicyRevisionAcrossEditAndFetchFailure(t 
 	leaf.mu.Unlock()
 	res, _ = call("model_catalog_refresh", nil)
 	require.False(t, res.IsError, "%+v", res.Content)
-	var report modelcatalog.PublicRefreshReport
+	var report apidto.RefreshReport
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &report))
 	assert.Equal(t, "fetch_failed", report.PathStatus["catalog"])
 	assertStoredList("flash", 1)

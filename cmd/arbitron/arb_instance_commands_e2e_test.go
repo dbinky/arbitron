@@ -355,9 +355,9 @@ func TestArbInteractiveHistoryPrintsConversation(t *testing.T) {
 	require.Equal(t, conversation, history.Conversation, "arb prints the stored conversation")
 	res := callMCPTool(t, newMCPServer(srv.DS), adminCtxForLocalUser(t, srv.DS), "interactive_get_history", map[string]any{"instanceId": id.String()})
 	require.False(t, res.IsError, mcpText(t, res))
-	got, err := json.Marshal(history.Conversation)
+	got, err := json.Marshal(history)
 	require.NoError(t, err)
-	require.JSONEq(t, mcpText(t, res), string(got), "the CLI and MCP see the same conversation")
+	require.JSONEq(t, mcpText(t, res), string(got), "the CLI and MCP see the same canonical history, including the conversation")
 }
 
 func TestArbInteractiveEndAndAbandonReachTheirRoutes(t *testing.T) {
