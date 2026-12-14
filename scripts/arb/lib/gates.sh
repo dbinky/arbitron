@@ -671,13 +671,38 @@ new_failures() {
         | select(($B.packages[$p] // "absent") != "fail") | "\($p) (package)" ]'
 }
 
+# rerun_evidence <log> <pkg> <top> <rc>: the evidence of one re-run, or
+# null when the run is not a complete, consistent run of <top> alone in
+# <pkg>. It reads the raw events (not go_results, which keeps the last of
+# repeated events): every event names <pkg>; the package has exactly one
+# result, pass or fail, and it is fail exactly when go test exited non-zero;
+# every test is <top> or a subtest of it, with at most one run event and
+# exactly one result; a passing package has no failing test.
+# Evidence: {pkg, tests: {<name>: true for each test that passed}}.
+rerun_evidence() {
+  jq -Rn --arg p "$2" --arg t "$3" --argjson rc "$4" '
+    [inputs | fromjson? | select(type == "object")] as $ev
+    | [$ev[] | select(.Action == "pass" or .Action == "fail" or .Action == "skip" or .Action == "run")] as $a
+    | [$a[] | select((.Test | type) != "string" and .Action != "run")] as $pt
+    | ([$a[] | select((.Test | type) == "string")] | group_by(.Test)
+       | map({n: .[0].Test, runs: (map(select(.Action == "run")) | length),
+              terms: (map(select(.Action != "run")) | map(.Action))})) as $byt
+    | if ([$ev[] | .Package] | unique) != [$p] then null
+      elif ($pt | length) != 1 then null
+      elif ($pt[0].Action != "pass" and $pt[0].Action != "fail") then null
+      elif (($pt[0].Action == "fail") != ($rc != 0)) then null
+      elif any($byt[]; .runs > 1 or (.terms | length) != 1 or ((.n == $t or (.n | startswith($t + "/"))) | not)) then null
+      elif $pt[0].Action == "pass" and any($byt[]; .terms[0] == "fail") then null
+      else {pkg: $pt[0].Action, tests: ([$byt[] | select(.terms[0] == "pass") | {key: .n, value: true}] | from_entries)}
+      end' "$1"
+}
+
 # isolate <new> <results> <baseline> <expected> <label> <flaky-suffix>
 # [go test args]: decision 0063. A new test failure whose exact name PASSED
 # in <baseline> is re-run alone, up to RERUNS times: one go test -count=1
 # -run '^(Top)$' <package> per top-level test, each on a fresh snapshot of
 # HEAD, through the runner and under the semaphore. A run is evidence only
-# when it is complete and consistent: the package has a final result, every
-# started test finished, and go test's exit status agrees with the results.
+# when rerun_evidence finds it a complete, consistent run of that test alone.
 # A test with a pass by its exact name in such a run is flaky, not new. A
 # package's own failure clears only when it passed in the baseline, passed a
 # complete re-run, and every failing test of it in <results> is flaky; a
@@ -702,7 +727,7 @@ isolate() {
        | {p, t: (.n | split("/")[0])}
        | select(.t | test("^[A-Za-z_][A-Za-z0-9_]*$"))]
     | unique | .[0:'"$RERUN_MAX"'] | .[]' "$_iso_new" > "$TMP/$_iso_lab.iso"
-  echo '{"tests":{},"packages":{}}' > "$TMP/$_iso_lab.ok"
+  echo '{"tests":{},"packages":{},"ptop":{}}' > "$TMP/$_iso_lab.ok"
   _iso_k=0
   while IFS= read -r _iso_g; do
     _iso_k=$((_iso_k + 1))
@@ -712,28 +737,23 @@ isolate() {
     while [ "$_iso_try" -le "$RERUNS" ]; do
       _iso_log="$LOGS/$_iso_lab.rerun.$_iso_k.$_iso_try"
       fresh "$H" "$SNAP"
-      if sem_acquire; then :; else return 0; fi
+      if sem_acquire; then :; else ISO_WAIT=$((ISO_WAIT + SEM_WAIT)); return 0; fi
       ISO_WAIT=$((ISO_WAIT + SEM_WAIT))
       _iso_rc=0
       run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
         > "$_iso_log.json" 2> "$_iso_log.stderr" || _iso_rc=$?
       sem_release
-      go_results "$_iso_log.json" > "$TMP/$_iso_lab.rr"
-      # Evidence only from a complete, consistent run of this one package.
-      jq --slurpfile r "$TMP/$_iso_lab.rr" --arg p "$_iso_pkg" --argjson rc "$_iso_rc" '
+      rerun_evidence "$_iso_log.json" "$_iso_pkg" "$_iso_top" "$_iso_rc" > "$TMP/$_iso_lab.rr"
+      jq --slurpfile r "$TMP/$_iso_lab.rr" --arg p "$_iso_pkg" --arg t "$_iso_top" '
         $r[0] as $R
-        | (($R.packages[$p] // "") as $pr
-           | ($pr == "pass" or $pr == "fail")
-             and ($R.incomplete | length) == 0 and ($R.unfinished | length) == 0
-             and (([$R.packages[], $R.tests[][]] | any(. == "fail")) == ($rc != 0))) as $ok
-        | if $ok then
-            .tests[$p] = ((.tests[$p] // {}) + ([($R.tests[$p] // {}) | to_entries[] | select(.value == "pass") | {key, value: true}] | from_entries))
-            | (if $R.packages[$p] == "pass" then .packages[$p] = true else . end)
-          else . end' "$TMP/$_iso_lab.ok" > "$TMP/$_iso_lab.ok2" && mv "$TMP/$_iso_lab.ok2" "$TMP/$_iso_lab.ok"
+        | if $R == null then . else
+            .tests[$p] = ((.tests[$p] // {}) + $R.tests)
+            | (if $R.pkg == "pass" then .packages[$p] = true | .ptop["\($p) \($t)"] = true else . end)
+          end' "$TMP/$_iso_lab.ok" > "$TMP/$_iso_lab.ok2" && mv "$TMP/$_iso_lab.ok2" "$TMP/$_iso_lab.ok"
       # Stop once every new failure under this test, and its package, passed.
       if jq -e --slurpfile n "$_iso_new" --arg p "$_iso_pkg" --arg t "$_iso_top" '
            . as $ok
-           | ($ok.packages[$p] == true)
+           | ($ok.ptop["\($p) \($t)"] == true)
              and all($n[0][] | select(startswith($p + " ") and (endswith(" (package)") | not))
                      | ltrimstr($p + " ") | select(. == $t or startswith($t + "/"));
                      ($ok.tests[$p] // {})[.] == true)' "$TMP/$_iso_lab.ok" >/dev/null; then break; fi
@@ -870,7 +890,10 @@ if want race; then
       else
         new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new"
         if [ "$(jq length "$TMP/race.new")" -gt 0 ]; then
-          isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.bl" "$TMP/race.exp" race " (race)" -race
+          # Only packages go list names at HEAD; none when it cannot list them.
+          if head_pkgs; then grep -Fxf "$TMP/head.pkgs" "$TMP/race.exp" > "$TMP/race.iso.exp" || true
+          else : > "$TMP/race.iso.exp"; fi
+          isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.bl" "$TMP/race.iso.exp" race " (race)" -race
           WAIT_RACE=$((WAIT_RACE + ISO_WAIT))
         fi
         n="$(jq length "$TMP/race.new")"
@@ -1348,7 +1371,7 @@ while (my $l = <STDIN>) {
   my @f = split /\t/, $l, 4;
   my ($kind, $text) = ($f[0], defined $f[3] ? $f[3] : "");
   # Only the go test -json output of go_suite holds go test events.
-  my $go = ($kind eq "log" && $f[1] =~ /^log:(?:baseline|go-test|race-base|race)\.json$/);
+  my $go = ($kind eq "log" && $f[1] =~ /^log:(?:baseline|go-test|race-base|race)(?:\.rerun\.[0-9]+\.[0-9]+)?\.json$/);
   my $d = ($go && $text =~ /^\s*\{/) ? eval { JSON::PP->new->decode($text) } : undef;
   if (ref $d eq "HASH" && defined $d->{Action} && !ref $d->{Action}) {
     # A go test -json event: each string field as the test printed it. A
