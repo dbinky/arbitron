@@ -14,7 +14,9 @@ load helpers
 # SHELLCHECK_RC BATS_RC. GO_TEST_RC=auto (default) exits 1 when the printed
 # events hold a fail. go test prints $T/head.json, or $T/base.json in a
 # snapshot of base (a dir named snap-base); with -race $T/race.json or
-# $T/race-base.json. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
+# $T/race-base.json (go list prints $T/pkgs.head.txt, if any, outside a
+# snapshot of base); a re-run (-run) prints $T/rerun<n>.json for the n-th
+# re-run if it exists, else the same file. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
 setup() {
   arb_setup
   isolate_path
@@ -67,11 +69,34 @@ case "$1" in
     case " $* " in *" -race "*) f=race ;; *) f="" ;; esac
     case "$PWD" in *snap-base*) f="${f:+$f-}base" ;; *) f="${f:-head}" ;; esac
     [ "$f" != race-base ] || [ -z "${GO_RACE_BASE_HOOK:-}" ] || sh -c "$GO_RACE_BASE_HOOK"
+    case " $* " in *" -run "*)
+      n=$(( $(cat "'"$T"'/rerun.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$T"'/rerun.n"
+      # A runaway re-run loop (past 70; go-tests and race make at most 60): kill the
+      # gates.sh this stub runs under (it traps TERM).
+      if [ "$n" -gt 70 ]; then
+        q=$PPID
+        while [ "$q" -gt 1 ]; do
+          case "$(tr "\0" " " < /proc/$q/cmdline)" in *lib/gates.sh*) kill -KILL "$q"; break ;; esac
+          q=$(awk "{ print \$4 }" /proc/$q/stat)
+        done
+        exit 1
+      fi
+      if [ -n "${GO_RERUN_PASS_ANY:-}" ]; then
+        for a in "$@"; do p="$a"; done
+        printf "{\"Action\":\"pass\",\"Package\":\"%s\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Package\":\"%s\"}\n" "$p" "$p"; exit 0
+      fi
+      [ -z "${GO_DIRTY:-}" ] || { [ ! -e "$PWD/.dirty" ] || echo dirty >> "'"$T"'/dirty.log"; : > "$PWD/.dirty"; }
+      [ ! -f "'"$T"'/rerun$n.json" ] || f="rerun$n"
+      if [ -n "${GO_RERUN_RC:-}" ]; then cat "'"$T"'/$f.json"; exit "$GO_RERUN_RC"; fi ;;
+    *) [ "$f" != head ] || [ -z "${GO_HEAD_HOOK:-}" ] || sh -c "$GO_HEAD_HOOK"
+       [ -z "${GO_DIRTY:-}" ] || : > "$PWD/.dirty" ;; esac
     f="'"$T"'/$f.json"; cat "$f"
     if [ "$GO_TEST_RC" = auto ]; then grep -q "\"Action\":\"fail\"" "$f" && exit 1; exit 0; fi
     exit "$GO_TEST_RC" ;;
   list) [ "$GO_LIST_RC" = 0 ] || exit "$GO_LIST_RC"
-        case "$*" in *Deps*) cat "'"$T"'/list.txt" ;; *) cat "'"$T"'/pkgs.txt" ;; esac ;;
+        case "$*" in *Deps*) cat "'"$T"'/list.txt" ;;
+          *) case "$PWD" in *snap-base*) cat "'"$T"'/pkgs.txt" ;;
+               *) if [ -f "'"$T"'/pkgs.head.txt" ]; then cat "'"$T"'/pkgs.head.txt"; else cat "'"$T"'/pkgs.txt"; fi ;; esac ;; esac ;;
 esac'
   stub gofmt '[ -z "${GOFMT_HOOK:-}" ] || sh -c "$GOFMT_HOOK"; cat "'"$T"'/gofmt.out"'
   stub npx 'exit "$NPX_RC"'
@@ -242,6 +267,528 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(j '.new_failures | join(",")')" = "example.com/m/adapter/x (package)" ]
 }
 
+# reruns: the argv of each isolated re-run (go test ... -run ...), one per line.
+reruns() { calls go | grep '^test' | grep -- ' -run ' || true; }
+nflaky() { j '.flaky | length'; }
+head_fail() { { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$1"; }
+# stub_rerun_pass_any: every re-run passes TestA in the package it names.
+stub_rerun_pass_any() { GO_RERUN_PASS_ANY=1; export GO_RERUN_PASS_ANY; }
+# rerun_fail <n>: a valid re-run of TestA alone that fails.
+rerun_fail() { { ev domain/thing TestA run; ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/rerun$1.json"; }
+rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$1.json"; }
+
+@test "go-tests: a new failure that passes when re-run alone is flaky, not new (0063)" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_pass 1
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(j '.new_failures | length')" = 0 ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA" ]
+  [[ "$(gd go-tests)" == *"1 flaky"*TestA* ]]
+  [ "$(reruns | wc -l)" = 1 ]
+}
+
+@test "go-tests: a package still failing its re-runs keeps its failure though its test passed (TestMain)" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing (package)" ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA" ]
+}
+
+@test "go-tests: a package that passed a re-run keeps its failure while a test in it is still new" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing 'Test$(x)' fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  rerun_pass 1
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = 'example.com/m/domain/thing Test$(x),example.com/m/domain/thing (package)' ]
+}
+
+@test "go-tests: at most ten tests are re-run; the rest stay new" {
+  touch_go
+  : > "$T/pkgs.txt"; : > "$T/head.json"; : > "$T/rerun1.json"
+  for i in 01 02 03 04 05 06 07 08 09 10 11; do
+    printf 'example.com/m/p%s\n' "$i" >> "$T/pkgs.txt"
+    { ev "p$i" TestA fail; ev "p$i" - fail; } >> "$T/head.json"
+    { ev "p$i" TestA pass; ev "p$i" - pass; } >> "$T/base.json"
+  done
+  printf 'example.com/m/domain/thing\n' >> "$T/pkgs.txt"
+  { ev domain/thing TestA pass; ev domain/thing TestRoot pass; ev domain/thing - pass; } >> "$T/head.json"
+  stub_rerun_pass_any
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 10 ]
+  [ "$(nflaky)" = 10 ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/p11 TestA,example.com/m/p11 (package)" ]
+}
+
+@test "go-tests: a new failure is re-run three times alone, and counts only if it fails every time" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestA,example.com/m/domain/thing (package)" ]
+  [ "$(nflaky)" = 0 ]
+  [ "$(reruns | wc -l)" = 3 ]
+  reruns | while IFS= read -r l; do
+    [[ " $l " == *" -count=1 "* ]]
+    [[ " $l " == *" -run ^(TestA)\$ "* ]]
+    [[ " $l " == *" example.com/m/domain/thing "* ]]
+    [[ " $l " != *" -race "* ]]
+  done
+}
+
+@test "go-tests: a pass on the third re-run is enough to be flaky" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_pass 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(nflaky)" = 1 ]
+}
+
+@test "go-tests: a re-run that reports no result for the test is not a pass" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestOther pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run passing only the parent does not clear a failing subtest" {
+  touch_go
+  { pass_all; ev domain/thing TestA/sub pass; } > "$T/base.json"
+  { ev domain/thing TestA/sub fail; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA/sub fail; ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(j '.new_failures | join(",")')" == *"TestA/sub"* ]]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA" ]
+  reruns | head -n 1 | grep -q -- ' -run ^(TestA)\$ '
+}
+
+@test "go-tests: a new subtest under a parent already failing in the baseline is re-run through its parent" {
+  touch_go
+  { ev domain/thing TestA/a fail; ev domain/thing TestA/b pass; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/base.json"
+  { ev domain/thing TestA/a fail; ev domain/thing TestA/b fail; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestA/a fail; ev domain/thing TestA/b pass; ev domain/thing TestA fail; ev domain/thing - fail; } > "$T/rerun1.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA/b" ]
+  reruns | head -n 1 | grep -q -- ' -run ^(TestA)\$ '
+}
+
+@test "go-tests: a skip in a re-run is not a pass, for a test or its package" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA skip; ev domain/thing - skip; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  # A skipped package is not a complete run: nothing in it is evidence.
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing - skip; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: with the semaphore on, a failure that never passes is re-run exactly three times" {
+  touch_go
+  head_fail "$T/head.json"
+  # Bounded: the stub kills a runaway re-run loop (see setup).
+  ARB_TEST_SEM_LIMIT=2 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 3 ]
+  [ "$(find "$(evidence)/logs" -name 'go-test.rerun.*.json' | wc -l)" = 3 ]
+}
+
+@test "go-tests: a test named (package) cannot stand in for its package's pass" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing '(package)' pass; ev domain/thing - fail; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | index("example.com/m/domain/thing (package)") != null')" = true ]
+}
+
+@test "go-tests: a re-run with no package result is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do ev domain/thing TestA pass > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run whose exit status contradicts its results is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_pass 1; rerun_pass 2; rerun_pass 3
+  GO_RERUN_RC=1 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run with a test that started and never finished is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA/z run; ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a skipped test in a complete re-run is not a pass" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA skip; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: re-runs go on until the package passes too, not only the test" {
+  touch_go
+  head_fail "$T/head.json"
+  { ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun1.json"
+  rerun_pass 2
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(reruns | wc -l)" = 2 ]
+}
+
+@test "go-tests: one test's re-run is no evidence for another test" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestA pass; ev domain/thing TestRoot pass; ev domain/thing - pass; } > "$T/rerun1.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  [ "$(j '.new_failures | index("example.com/m/domain/thing TestRoot") != null')" = true ]
+}
+
+@test "go-tests: a package's pass in one test's re-run does not stop another test's re-runs" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
+  rerun_pass 1
+  { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun2.json"
+  { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun3.json"
+  { ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun4.json"
+  gates . --only go-tests
+  [ "$(reruns | wc -l)" = 4 ]
+  # Both tests are flaky, but the package never passed with TestRoot alone: it stays new.
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA,example.com/m/domain/thing TestRoot" ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing (package)" ]
+}
+
+@test "go-tests: a re-run whose package passes with a failing test in it is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA/sub fail; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run with a test run twice, or two results for one test, is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing TestA pass; ev domain/thing TestA run; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing TestA run; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing TestA fail; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing - pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run with any event of another test is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing TestRoot pause; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run out of order is no evidence: a run after its result, a result after the package's" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing TestA run; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing - pass; ev domain/thing TestA pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a package pass counts only from a run in which the target test passed" {
+  touch_go
+  head_fail "$T/head.json"
+  { ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun1.json"
+  ev domain/thing - pass > "$T/rerun2.json"
+  { ev domain/thing TestA skip; ev domain/thing - pass; } > "$T/rerun3.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing (package)" ]
+}
+
+@test "go-tests: a re-run without the target's own result is no evidence, nor a subtest event after it" {
+  touch_go
+  { ev domain/thing TestA/sub pass; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/base.json"
+  { ev domain/thing TestA/sub fail; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA/sub run; ev domain/thing TestA/sub pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing TestA pass; ev domain/thing TestA/sub pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: package events other than one leading start, output and the result make a re-run no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing - start; ev domain/thing TestA run; ev domain/thing TestA pass; ev domain/thing - start; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing - run; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a real go test -json run with parallel subtests and attr events is evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  { ev domain/thing - start; ev domain/thing TestA run; ev domain/thing TestA output; ev domain/thing TestA attr
+    ev domain/thing TestA/sub run; ev domain/thing TestA/sub pause; ev domain/thing TestA/sub2 run; ev domain/thing TestA/sub2 pause
+    ev domain/thing TestA/sub cont; ev domain/thing TestA/sub output; ev domain/thing TestA/sub pass
+    ev domain/thing TestA/sub2 cont; ev domain/thing TestA/sub2 pass; ev domain/thing TestA output; ev domain/thing TestA pass
+    ev domain/thing - output; ev domain/thing - pass; } > "$T/rerun1.json"
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA" ]
+}
+
+@test "go-tests: a named test's failure detail still notes the flaky tests" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing TestN skip; ev domain/thing - fail; } > "$T/head.json"
+  rerun_pass 1
+  gates '.named_tests = ["TestN"]' --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *"named test(s) did not pass"*"1 flaky"*TestA* ]]
+}
+
+@test "go-tests: a re-run with a malformed or non-JSON line is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA pass; echo '{"Package":"example.com/m/domain/thing","Action":"pass","Test":7}'; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA pass; echo 'not json'; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  # A truncated or empty action is not an action.
+  for a in pas un ''; do
+    rm -f "$T"/rerun*.json "$T/rerun.n"
+    for n in 1 2 3; do { ev domain/thing TestA run; ev domain/thing TestA "$a"; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+    GO_RERUN_RC=0 gates . --only go-tests
+    [ "$(gs go-tests)" = fail ]
+    [ "$(nflaky)" = 0 ]
+  done
+  # An action go test never emits, or one that is not a string.
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA bogus; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA pass; echo '{"Package":"example.com/m/domain/thing","Action":["pass"]}'; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a re-run that reports another package is no evidence" {
+  touch_go
+  head_fail "$T/head.json"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev domain/thing - pass; ev adapter/x - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+  # Even an event that is not a result.
+  rm -f "$T"/rerun*.json "$T/rerun.n"
+  for n in 1 2 3; do { ev domain/thing TestA pass; ev adapter/x - output; ev domain/thing - pass; } > "$T/rerun$n.json"; done
+  GO_RERUN_RC=0 gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a package skipped in the baseline keeps its failure" {
+  touch_go
+  { ev domain/thing TestA pass; ev domain/thing TestRoot pass; ev domain/thing - skip; } > "$T/base.json"
+  head_fail "$T/head.json"
+  rerun_pass 1
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing (package)" ]
+}
+
+@test "race: a package that go list does not name at HEAD is not re-run" {
+  touch_go
+  printf 'example.com/m/domain/other\n' > "$T/pkgs.head.txt"
+  head_fail "$T/race.json"
+  rerun_pass 1
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+}
+
+@test "go-tests: every re-run gets a fresh snapshot of HEAD" {
+  touch_go
+  head_fail "$T/head.json"
+  GO_DIRTY=1 gates . --only go-tests
+  [ "$(reruns | wc -l)" = 3 ]
+  [ ! -e "$T/dirty.log" ]
+}
+
+@test "race: the first re-run does not see what the race suite wrote" {
+  touch_go
+  head_fail "$T/race.json"
+  GO_DIRTY=1 gates . --only race
+  [ "$(reruns | wc -l)" = 3 ]
+  [ ! -e "$T/dirty.log" ]
+}
+
+@test "go-tests: each failing test is re-run on its own" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | grep -c -- ' -run ^(TestA)\$ ')" = 3 ]
+  [ "$(reruns | grep -c -- ' -run ^(TestRoot)\$ ')" = 3 ]
+  [ "$(reruns | wc -l)" = 6 ]
+}
+
+@test "go-tests: an import path that is a go package pattern is not re-run" {
+  touch_go
+  printf 'example.com/m/domain/thing\nexample.com/m/a...z\n' > "$T/pkgs.txt"
+  { pass_all; ev a...z TestA pass; ev a...z - pass; } > "$T/base.json"
+  { pass_all; ev a...z TestA fail; ev a...z - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+}
+
+@test "go-tests: only a test that passed in the baseline is re-run; a new or skipped test stays new" {
+  touch_go
+  { pass_all; ev domain/thing TestS skip; } > "$T/base.json"
+  { pass_all; ev domain/thing TestNew fail; ev domain/thing TestS fail; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestNew pass; ev domain/thing TestS pass; ev domain/thing - pass; } > "$T/rerun1.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+  [ "$(nflaky)" = 0 ]
+}
+
+@test "go-tests: a subtest new since the baseline is not cleared by its eligible parent's re-run" {
+  touch_go
+  { ev domain/thing TestA/new fail; ev domain/thing TestA fail; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestA/new pass; ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rerun1.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestA/new,example.com/m/domain/thing (package)" ]
+}
+
+@test "go-tests: a package that fails with no failing test is never re-run" {
+  touch_go
+  { pass_all; ev adapter/x - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+}
+
+@test "go-tests: a package's failure is cleared only when every new test failure in it is flaky" {
+  touch_go
+  { ev domain/thing TestA fail; ev domain/thing TestRoot fail; ev domain/thing - fail; } > "$T/head.json"
+  { ev domain/thing TestA pass; ev domain/thing - fail; } > "$T/rerun1.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(j '.new_failures | join(",")')" = "example.com/m/domain/thing TestRoot,example.com/m/domain/thing (package)" ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA" ]
+}
+
+@test "go-tests: a test name that is not a Go identifier, or a package not in the module, is not re-run" {
+  touch_go
+  # Each passed in the baseline, so only the guard under test keeps it from a re-run.
+  { pass_all; ev domain/thing 'Test$(x)' pass; ev adapter/x TestB pass; ev adapter/x - pass; ev other.org/q TestC pass; ev other.org/q - pass; } \
+    | sed 's|example.com/m/other.org|other.org|' > "$T/base.json"
+  { pass_all; ev domain/thing 'Test$(x)' fail; ev domain/thing - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+  { pass_all; ev adapter/x TestB fail; ev adapter/x - fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+  # In the expected list, but not under the module path.
+  printf 'example.com/m/domain/thing\nother.org/q\n' > "$T/pkgs.txt"
+  { pass_all; ev other.org/q TestC fail; ev other.org/q - fail; } | sed 's|example.com/m/other.org|other.org|' > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+}
+
+@test "go-tests: incomplete results still fail, with no re-run" {
+  touch_go
+  { ev domain/thing TestA run; ev domain/thing TestRoot fail; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+}
+
+@test "go-tests: a re-run that needs the semaphore and cannot get it leaves the failure new" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_pass 1
+  mkdir -p "$T/sem"
+  GO_HEAD_HOOK='chmod a-w "$ARB_TEST_SEM"' ARB_TEST_SEM_LIMIT=1 gates . --only go-tests
+  chmod u+w "$T/sem"
+  [ "$(gs go-tests)" = fail ]
+  [ "$(reruns | wc -l)" = 0 ]
+  [ "$(nflaky)" = 0 ]
+}
+
 @test "go-tests: a test that is new and fails is a new failure" {
   touch_go
   { pass_all; ev domain/thing TestNew fail; } > "$T/head.json"
@@ -323,6 +870,26 @@ touch_go() { printf 'package thing\n\nfunc A() int { return 2 }\n' > "$WORK/doma
   [ "$(calls go | grep -- '-race')" != "" ]
   [[ "$(calls go | grep -- '-race')" == *"./domain/thing"* ]]
   [ "$(gs race)" = fail ]
+}
+
+@test "race: a new race failure that passes when re-run alone under -race is flaky (0063)" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA (race)" ]
+  reruns | head -n 1 | grep -q -- ' -race '
+}
+
+@test "race: a race failure that fails every re-run is new" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [ "$(reruns | wc -l)" = 3 ]
+  [ "$(reruns | grep -c -- ' -race ')" = 3 ]
 }
 
 @test "race: a race failure already in the race baseline is not new" {
@@ -870,6 +1437,21 @@ name_events() {
   name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
   name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/head.json"
   gates
+  [ "$(gs secrets)" = pass ]
+}
+
+@test "secrets: a recorded test name in a re-run's log is the target's too" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  local n="TestX/https://h/#token=$(fx 0001)/user"
+  { name_events "$n"; ev domain/thing TestX pass; } > "$T/base.json"
+  { name_events "$n"; ev domain/thing TestX fail; ev domain/thing - fail; } > "$T/head.json"
+  { jq -nc --arg t "$n" '{Action:"run", Package:"example.com/m/domain/thing", Test:$t}'
+    jq -nc --arg t "$n" '{Action:"output", Package:"example.com/m/domain/thing", Test:$t, Output:("=== RUN   " + $t + "\n")}'
+    jq -nc --arg t "$n" '{Action:"pass", Package:"example.com/m/domain/thing", Test:$t}'
+    ev domain/thing TestX pass; ev domain/thing - pass; } > "$T/rerun1.json"
+  gates
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestX" ]
   [ "$(gs secrets)" = pass ]
 }
 
