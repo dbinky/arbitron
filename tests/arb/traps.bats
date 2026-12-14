@@ -1,29 +1,50 @@
 #!/usr/bin/env bats
 
-# A script with cleanup on EXIT must also stop on HUP, INT and TERM. In sh, a
-# trap that only cleans up on a signal returns to the script, which then runs
-# on without its working files (an ARB node's timeout signals the script).
+# Signal handling in every scripts/arb script (POSIX sh). A trap that only
+# cleans up on a signal returns to the script, which runs on without its
+# working files; a script with no signal trap skips its EXIT cleanup. So a
+# script that traps at all uses exactly these two forms, each on its own line:
+#   trap 'trap "" HUP INT TERM; <cleanup>' EXIT   (no signal cuts cleanup short)
+#   trap 'exit 1' HUP INT TERM                    (a signal ends the script)
+# and has both. Any other line that uses trap fails, so a multi-line trap, a
+# trap after other commands on a line, or a reset (trap - TERM) is refused.
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
-scripts() { find "$ROOT/scripts/arb" -name '*.sh' -type f | sort; }
-
-@test "traps: no trap on a signal only cleans up; every signal trap exits" {
-  bad=""
-  for f in $(scripts); do
-    while IFS= read -r l; do
-      case "$l" in *HUP*|*INT*|*TERM*) ;; *) continue ;; esac
-      case "$l" in "trap 'exit 1' HUP INT TERM") ;; *) bad="$bad $f:$l" ;; esac
-    done < <(grep -E "^[[:space:]]*trap " "$f")
-  done
-  [ -z "$bad" ] || { echo "signal traps that do not exit:$bad"; false; }
+# check <file>: prints each offending line; nothing when the file conforms.
+check() {
+  awk -v f="$1" '
+    /^[[:space:]]*#/ { next }
+    !/(^|[^[:alnum:]_-])trap([[:space:]]|$)/ { next }
+    /^[[:space:]]*trap '\''trap "" HUP INT TERM; [^'\'']*'\'' EXIT$/ { ex++; next }
+    /^[[:space:]]*trap '\''exit 1'\'' HUP INT TERM$/ { sig++; next }
+    { print f ":" FNR ": " $0 }
+    END { if (ex + sig > 0 && (ex != 1 || sig != 1)) print f ": needs exactly one EXIT cleanup and one signal trap" }
+  ' "$1"
 }
 
-@test "traps: every script with an EXIT cleanup also exits on HUP, INT and TERM" {
-  bad=""
-  for f in $(scripts); do
-    grep -qE "^[[:space:]]*trap .* EXIT\$" "$f" || continue
-    grep -qxE "[[:space:]]*trap 'exit 1' HUP INT TERM" "$f" || bad="$bad $f"
+@test "traps: every scripts/arb script handles signals in the two allowed forms" {
+  out=""
+  for f in "$ROOT"/scripts/arb/*.sh "$ROOT"/scripts/arb/lib/*.sh; do
+    out="$out$(check "$f")"
   done
-  [ -z "$bad" ] || { echo "no signal trap:$bad"; false; }
+  [ -z "$out" ] || { printf '%s\n' "$out"; false; }
+}
+
+@test "traps: the check refuses what it must" {
+  d="$BATS_TEST_TMPDIR"
+  printf "%s\n" "trap 'rm -rf \"\$TMP\"' EXIT HUP INT TERM" > "$d/combined.sh"
+  printf "%s\n" "trap 'rm -rf \"\$TMP\"' EXIT" "trap 'exit 1' HUP INT TERM" > "$d/unguarded.sh"
+  printf "%s\n" "trap 'trap \"\" HUP INT TERM; rm -rf \"\$TMP\"' EXIT" > "$d/nosignal.sh"
+  printf "%s\n" "trap 'exit 1' HUP INT TERM" > "$d/noexit.sh"
+  printf "%s\n" "trap 'trap \"\" HUP INT TERM; rm -rf \"\$TMP\"' EXIT" "trap 'exit 1' HUP INT TERM" "trap - TERM" > "$d/reset.sh"
+  printf "%s\n" "trap 'trap \"\" HUP INT TERM; rm -rf \"\$TMP\"' EXIT" "x=1; trap 'exit 1' HUP INT TERM" > "$d/inline.sh"
+  printf "%s\n" "trap 'trap \"\" HUP INT TERM; rm -rf" "  \"\$TMP\"' EXIT" "trap 'exit 1' HUP INT TERM" > "$d/multiline.sh"
+  for f in combined unguarded nosignal noexit reset inline multiline; do
+    [ -n "$(check "$d/$f.sh")" ] || { echo "accepted: $f"; false; }
+  done
+  printf "%s\n" "# a trap in a comment" "trap 'trap \"\" HUP INT TERM; rm -rf \"\$TMP\"' EXIT" "  trap 'exit 1' HUP INT TERM" > "$d/good.sh"
+  [ -z "$(check "$d/good.sh")" ]
+  printf 'echo no traps here\n' > "$d/none.sh"
+  [ -z "$(check "$d/none.sh")" ]
 }

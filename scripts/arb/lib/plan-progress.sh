@@ -101,7 +101,7 @@ printf '%s' "$IN" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/nul
 arb_trusted_root || fail "$ARB_ERR"
 arb_load_init "$IN" "$INIT_KEY" || fail "$ARB_ERR"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 arb_load_plan "$(arb_getpath "$IN" "$SLICE_KEY")" "$TMP" || fail "$ARB_ERR"
 arb_sync || fail "$ARB_ERR"

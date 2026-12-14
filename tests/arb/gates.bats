@@ -1922,20 +1922,24 @@ esac'
 
 @test "signals: a gate signalled during a check stops there, cleanly, with no verdict" {
   touch_go
-  GO_BUILD_HOOK=': > "'"$T"'/started"; /bin/sleep 2' \
-    sh -c 'printf "%s" "$1" | sh "$2" --init-key init --slice-key slice --shared-gate "$3" > "$4/out" 2> "$4/err"' \
-    _ "$(snap)" "$LIB/gates.sh" "$SHARED" "$T" 3>&- &
-  local n=0
-  until [ -e "$T/started" ]; do n=$((n + 1)); [ "$n" -lt 300 ]; /bin/sleep 0.1; done
-  local pid
-  pid="$(ps -eo pid=,args= | awk -v l="$LIB/gates.sh" 'index($0, "sh " l) { print $1 }' | head -n 1)"
-  [ -n "$pid" ]
+  snap > "$T/input"
+  # The build check waits for a release file (bounded), so the signal lands mid-check.
+  GO_BUILD_HOOK=': > "'"$T"'/started"; n=0; until [ -e "'"$T"'/release" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done' \
+    sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" \
+    < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ -e "$T/started" ] || [ "$n" -ge 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done
+  if [ ! -e "$T/started" ]; then : > "$T/release"; kill "$pid" 2>/dev/null; wait "$pid" || true; false; fi
   : > "$T/stub.log"
   kill -TERM "$pid"
-  wait
+  : > "$T/release"
+  local rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 1 ]
   [ ! -s "$T/out" ]
   [ ! -e "$(evidence)/summary.json" ]
-  ! grep -q '^go test' "$T/stub.log"
+  run grep -q '^go test' "$T/stub.log"
+  [ "$status" -eq 1 ]
   # It exits at the signal; it does not run on into its removed working files.
   [ ! -s "$T/err" ]
 }

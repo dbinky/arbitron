@@ -131,7 +131,7 @@ SLICE="$(arb_getpath "$IN" "$SLICE_KEY")"
 printf '%s' "$SLICE" | jq -e 'type == "object"' >/dev/null 2>&1 || die "no slice output object at '$SLICE_KEY'"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"

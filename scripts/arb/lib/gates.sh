@@ -238,7 +238,7 @@ BASELINE_OS="${ARB_BASELINE_OS:-linux}"
 TMP="$(mktemp -d)"
 # The prepared dashboard dependencies are made read-only; restore write
 # permission before removing them.
-trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'trap "" HUP INT TERM; chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
