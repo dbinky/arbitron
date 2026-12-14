@@ -52,10 +52,21 @@ the head and reports:
 Arbitron's wrapper adds the project rules:
 
 - forced voids for a change outside the fixed scope, a baseline edit outside
-  the baseline workflow, and, for an individual test that existed at the base,
-  its removal (by package and name for Go, file and title for JS/TS or bats), a
-  skip marker added to it, or a timeout raised on it, without an exact step in
-  the approved plan that authorizes that key by name;
+  the baseline workflow, and, without an exact step in the approved plan that
+  authorizes that key, the removal of a test that existed at the base (by
+  package and name for Go, file and title for JS/TS or bats), a skip marker
+  added to a test that existed at the base, a skip marker added outside any
+  test in a file that existed at the base, or a timeout or deadline raised;
+- a skip or timeout inside a test is keyed by that test. The same change
+  outside any test in an existing file is keyed by the file: for example a
+  skip marker at file level, a `go test -timeout` flag in a Makefile, or a
+  file's test settings. The timeout check covers test files, Makefiles, shell
+  and bats scripts, CI workflows and test configuration. Adding a timeout
+  where an existing test or file had none counts as a raise, while a test or
+  file that is new at the head is exempt;
+- authorization is keyed exactly: a file step does not authorize a named
+  test, a whole-file step does not authorize deleting or skipping a named
+  test, and `- [n/a]` authorizes nothing;
 - judgeable findings for changes to `go.mod` or `go.sum`, generated sqlc files
   and CI configuration;
 - authorization comes only from the recorded approved plan. Prose, a comment or
@@ -79,8 +90,11 @@ comparison reproducible across runs and machines.
 
 **What the scripts check today.** The gate runs the suite and compares each
 test and package with the baseline recorded for the branch point. A test that
-passed in the baseline and fails now is re-run alone, up to three times, in the
-same container. Only a complete, consistent run in which the test itself
+passed in the baseline and fails now is re-run alone, up to three times. Each
+attempt gets a fresh snapshot of the reviewed commit and its own throwaway
+container, so no attempt can see what another one changed; the recorded policy
+called for the attempts to share a container, and the current gate isolates
+them more strictly. Only a complete, consistent run in which the test itself
 records a pass makes it flaky rather than new; a missing result or matching
 output does not. At most ten failing top-level tests per gate are re-run. Any
 failure beyond that limit, or one that fails every re-run, stays a new failure.
