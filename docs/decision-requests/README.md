@@ -25,6 +25,10 @@ Start from [`_template.html`](_template.html). Every page has:
   selectable cards (letter, name, what happens, cost, reversibility). The
   recommended option is badged and preselected. Each card also has an
   optional note field.
+- **Other, last on every question**: after the real options comes one more,
+  *Other: see note*, with the next letter (C after A and B). It means none of
+  the above; the question's note says what to do instead, and the page will
+  not copy the answer until that note is filled in.
 - **The answer panel**: a live answer line, an optional note on the whole
   request, and a copy button.
 
@@ -44,7 +48,14 @@ Note: ask again after Phase 4
 The first line is the contract (design §12): `Answers to DR-NNN:` (the number
 only, never the file name) then
 `<question><letter>` pairs, comma-separated, in question order. Note lines
-follow only when a note was typed.
+follow only when a note was typed. An Other answer is its letter plus its note:
+
+```text
+Answers to DR-040: 1C, 2A
+Note 1: neither; keep the current behaviour and log it
+```
+
+The record for an Other answer states the owner's note as the decision.
 
 ## Style
 
