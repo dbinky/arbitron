@@ -298,6 +298,48 @@ while IFS= read -r rt; do
   fi
 done < "$TMP/roots"
 
+# test_defect (decision 0066): the bare word true, read from the raw front
+# matter (fm_json strips quotes and flattens lists). Such a plan names one
+# top-level root test in a package of the base's module, defined in exactly
+# one _test.go file directly in that package: the only file the fix may
+# change, bound here once from the trusted base.
+TEST_DEFECT=false; TEST_FILE=""
+awk 'NR == 1 { next } $0 == "---" { exit } /^test_defect[ \t]*:/' "$TMP/plan.md" > "$TMP/td"
+if [ -s "$TMP/td" ]; then
+  if [ "$(wc -l < "$TMP/td")" -eq 1 ] && grep -qxE 'test_defect:[ \t]+true[ \t]*' "$TMP/td"; then
+    TEST_DEFECT=true
+  else
+    viol 1 "test_defect must be true (the bare word, once) when present"
+  fi
+fi
+if [ "$TEST_DEFECT" = true ]; then
+  if [ "$(grep -c . "$TMP/roots")" -ne 1 ]; then
+    viol 1 "test_defect plans name exactly one root_test"
+  elif [ -s "$TMP/roots.ok" ]; then
+    td_dir="$(cut -f1 "$TMP/roots.ok")"; td_name="$(cut -f2 "$TMP/roots.ok")"
+    td_re="$(printf '%s' "$td_dir" | sed 's/[.]/[.]/g')"
+    td_mod=true
+    tg cat-file -e "$BASE_SHA:go.mod" 2>/dev/null || td_mod=false
+    tg ls-tree --name-only "$BASE_SHA" -- "$td_dir/" 2>/dev/null | grep -qE "^$td_re/[^/]+\.go\$" || td_mod=false
+    p="$td_dir"
+    while [ "$td_mod" = true ] && [ -n "$p" ] && [ "$p" != . ]; do
+      ! tg cat-file -e "$BASE_SHA:$p/go.mod" 2>/dev/null || td_mod=false
+      case "$p" in */*) p="${p%/*}" ;; *) p="" ;; esac
+    done
+    if [ "$td_mod" != true ]; then
+      viol 1 "test_defect root_test is not a package of the module at the base: $td_dir"
+    else
+      tg grep -l -E -e "^func $td_name\(" "$BASE_SHA" -- "$td_dir/*_test.go" 2>/dev/null |
+        sed "s|^$BASE_SHA:||" | grep -E "^$td_re/[^/]+_test\.go\$" > "$TMP/td.files" || true
+      if [ "$(grep -c . "$TMP/td.files")" -ne 1 ]; then
+        viol 1 "test_defect root_test must be defined in exactly one _test.go file directly in $td_dir"
+      else
+        TEST_FILE="$(cat "$TMP/td.files")"
+      fi
+    fi
+  fi
+fi
+
 # Rule 2: size and R3 areas.
 TASKS="$(grep -c '^T' "$TMP/tasks.tsv" || true)"
 if [ "$TASKS" -gt "$MAX_TASKS" ]; then
@@ -449,7 +491,8 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
   --slurpfile tasks "$TMP/tasks.json" --slurpfile h "$TMP/halts.json" \
   --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" \
   --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$TMP/plan.md")" \
-  --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" '
+  --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" \
+  --argjson td "$TEST_DEFECT" --arg tf "$TEST_FILE" '
   def l($k): $fm[0][$k] // [] | if type == "array" then . else [.] end;
   { verdict: (if ($h[0] | length) > 0 then "halt" elif ($v | length) > 0 then "reject" else "pass" end),
     slice: $slice,
@@ -467,7 +510,9 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     tasks: $tasks[0],
     consumes_resolved: $r,
     violations: $v,
-    halts: $h[0] }' > "$TMP/out.json"
+    halts: $h[0],
+    test_defect: $td }
+  + (if $td then {test_file: $tf} else {} end)' > "$TMP/out.json"
 
 # The record (trust.sh): the copy once, then this verdict beside it.
 PREC="$TR/evidence/$INIT_RUN/plan"
