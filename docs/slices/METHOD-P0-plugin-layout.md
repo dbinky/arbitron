@@ -3,7 +3,7 @@ slice: METHOD-P0-plugin-layout
 title: The Arbitron plugin installs in Claude Code
 root_test: samples:TestPluginLayout_Root
 entry_point: TestPluginLayout_Root
-scope_paths: [plugin/, samples/arb_repairs_doc_test.go, samples/plugin_layout_test.go, tests/release/docs_commands.bats, .github/workflows/installers.yml, docs/slices/METHOD-P0-plugin-layout.md]
+scope_paths: [plugin/, samples/, tests/release/docs_commands.bats, .github/workflows/installers.yml, docs/slices/METHOD-P0-plugin-layout.md]
 produces: [TestPluginLayout_Root]
 consumes: []
 ---
@@ -20,6 +20,10 @@ catch-me-up, ideate, charter, ...) are later slices that build on this layout.
 
 The plugin has no Go code, so the entry point is the layout check itself: the
 loader that consumes these files is Claude Code, outside this repository.
+
+The scope names `samples/` because the root test lives in that package; the
+only files this slice writes there are `samples/plugin_layout_test.go` and the
+skill paths in `samples/arb_repairs_doc_test.go`.
 
 ## Task 1: Move the plugin to the loadable layout
 
