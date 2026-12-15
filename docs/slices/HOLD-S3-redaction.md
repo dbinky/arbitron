@@ -34,11 +34,18 @@ is HOLD-S3's existing root test, which must still pass.
   email addresses at the non-reserved domain to the same local part at
   `example.com`, and every assertion that names them.
 - [ ] Rerun the same command from the first step; it must print
-  `redaction-check: clean`. Then run it over the slice's outgoing commits
-  against the PR target: `bash scripts/ops/redaction-check.sh
-  --require-denylist --diff origin/arb/hold-s3-fence --head HEAD -- .`, which
-  must also be clean. Both runs require the denylist; if it cannot be read,
-  stop and say so (a scan without it is not verification).
+  `redaction-check: clean`.
+- [ ] Commit both files. `git diff --quiet origin/arb/hold-s3-fence HEAD --
+  adapter/http/auth_middleware.go adapter/http/auth_middleware_token_id_test.go`
+  must now exit non-zero (the committed head contains the fix; a scan of an
+  empty range proves nothing), and `git status --porcelain` must print
+  nothing.
+- [ ] Run the check over the slice's outgoing commits against the PR target:
+  `bash scripts/ops/redaction-check.sh --require-denylist --diff
+  origin/arb/hold-s3-fence --head HEAD -- .`, which must be clean. Rerun it
+  after any later commit in this slice. Both scans require the denylist; if
+  it cannot be read, stop and say so (a scan without it is not
+  verification).
 - [ ] The root test `cmd/arbitron:TestMaintenanceHold_WriteFence_Root`
   (`cmd/arbitron/maintenance_hold_fence_test.go`) still passes, as a wiring
   regression check:
