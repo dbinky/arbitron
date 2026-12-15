@@ -1,7 +1,7 @@
 # 0104: While LunaRoute is saturated, ARB doers are GPT and judges Claude
 
 - **Source:** DR-041, question 1 (answered 1A, 2026-12-15, given in the method session and relayed to the books)
-- **Status:** Accepted, temporary
+- **Status:** Superseded by 0113 (2026-12-15), temporary
 
 ## Decision
 
