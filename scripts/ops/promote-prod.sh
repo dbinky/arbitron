@@ -17,6 +17,12 @@
 # The disposable target exists for the tests, which drive the full prod path
 # against a throwaway server.
 #
+# On a stop after pausing it resumes nothing, keeps the hold flag, and reports
+# every run it paused, and every paused or ended run beneath them, to the
+# owner (decision 0088). That report is best effort (0107): SIGKILL or power
+# loss can leave it missing or incomplete; the hold flag and the journal's
+# pause intents are the backstop, and the owner then lists paused runs by hand.
+#
 # Design: docs/designs/2026-12-09-promote-prod.md.
 
 PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
@@ -1520,19 +1526,24 @@ owner_inventory() {
   done
   if ! roots="$(journal_get 'if (.owned | type) == "array" then [.owned[] | select(.root) | .id] else error("no ownership list") end' 2>/dev/null)" || [ -z "$roots" ]; then
     notify "- inventory incomplete: the journal has no ownership list; check every paused run by hand"
-    return 0
+    roots='[]'
   fi
   for i in $(jq -r '.[]' <<< "$roots"); do
     st="$(sqlite3 -readonly "$(sqlite_ro "$SRV_DB")" "SELECT state FROM instances WHERE id = '$i'" 2>/dev/null)" || st=""
     notify "- paused by this promotion (${st:-state unknown}); not resumed, for the owner: $i"
   done
-  if ! rows="$(beneath "$roots" 2>/dev/null)"; then
+  # Runs beneath every root this promotion may have paused: the recorded
+  # ones and the possibly paused ones (decision 0107).
+  local all
+  all="$(jq -c --arg o "$open" '. + ($o | split("\n") | map(select(length > 0))) | unique' <<< "$roots")" || all="$roots"
+  [ "$all" != '[]' ] || return 0
+  if ! rows="$(beneath "$all" 2>/dev/null)"; then
     notify "- inventory incomplete: cannot read the runs beneath this promotion's roots; check them by hand"
     return 0
   fi
   while IFS= read -r i; do
     [ -n "$i" ] || continue
-    jq -e --argjson r "$roots" '.id as $x | $r | index($x)' <<< "$i" > /dev/null && continue # listed above, as ours
+    jq -e --argjson r "$all" '.id as $x | $r | index($x)' <<< "$i" > /dev/null && continue # listed above, as ours
     case "$(jq -r .state <<< "$i")" in
       paused) notify "- paused under a root this promotion paused; not resumed, for the owner: $(jq -r .id <<< "$i")" ;;
       completed|failed|cancelled) notify "- ended under a root this promotion paused ($(jq -r .state <<< "$i")): $(jq -r .id <<< "$i")" ;;
@@ -1561,10 +1572,14 @@ arm_owner_report() {
   OWNER_REPORT_ARMED=1
 }
 owner_report_on_exit() {
-  local rc="$1"
+  # shellcheck disable=SC2034 # hook_pid: the hook's own pid, visible to callees
+  local rc="$1" hook_pid="$BASHPID"
+  # Decision 0107: nothing may cut the cleanup short. A second signal is
+  # ignored; a journal that cannot be written fails only in its own subshell.
+  trap '' TERM INT HUP
   if [ "$rc" != 0 ] && [ "$PAUSE_SENT" = 1 ] &&
      [ "$(journal_get '.phase // ""' 2>/dev/null)" != needs_owner ]; then
-    journal_set needs_owner '{"stopped": "the script failed after pausing"}' > /dev/null 2>&1 || true
+    ( journal_set needs_owner '{"stopped": "the script failed after pausing"}' ) > /dev/null 2>&1 || true
     ( owner_inventory ) 2> /dev/null || true
     ( notify "- stopped for the owner: the script failed after pausing (its error is above)${DRAIN_FENCE:-}" ) 2> /dev/null || true
   fi

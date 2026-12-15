@@ -408,6 +408,21 @@ a resume intent for an instance now `running` or past it, with no other
 intervention after the script's pause, is counted as done and never sent
 again. Every other outstanding intent goes to the owner.
 
+### The owner's report on a stop (0088, 0107)
+
+When the script stops after pausing, it resumes nothing and keeps the hold
+flag. It records `needs_owner` and writes to `notify.md` every run it paused
+(confirmed, or possibly paused when the answer was never recorded) and every
+paused or ended run beneath one of them. An EXIT hook, armed before the
+first pause, writes this report on any failing exit, including TERM, INT and
+HUP, and a lost or unwritable journal.
+
+The report is best effort beyond that (decision 0107). SIGKILL, power loss or
+an exotic failure can leave it missing or incomplete. The backstop is the
+hold flag, which stays up, and the journal's pause intents: when the report
+is missing or says its inventory is incomplete, the owner lists the paused
+runs by hand before lifting the hold.
+
 ## The dry run (dev)
 
 `dry-run` runs only inside `arbdev.sh rehearse`. Its own preconditions:

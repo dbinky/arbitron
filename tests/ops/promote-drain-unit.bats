@@ -683,3 +683,36 @@ fake_srv_req() {
   run env OWNER_REPORT_ARMED=1 PAUSE_SENT=1 bash -c 'PROMOTE_SOURCE_ONLY=1 source "$1"; echo "$OWNER_REPORT_ARMED $PAUSE_SENT"' _ "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
   [ "$output" = "0 0" ]
 }
+
+# --- decision 0107: the last three report edges
+
+@test "0107: a journal that cannot be written still gets the inventory out" {
+  add "$A" running
+  pause_manifest
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; journal_write() { die "journal: cannot write"; }; srv_instances() { return 1; }; sweep_new_running'
+  [ "$status" -ne 0 ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- stopped for the owner" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0107: runs beneath a possibly paused root are listed too" {
+  add "$A" running
+  add "$B" paused "$A"; add "$C" completed "$B"
+  pause_manifest
+  run eval 'OWNER_REPORT_ARMED=0; pause_answer() { exit 1; }; pause_running later'
+  [ "$status" -ne 0 ]
+  grep -q -- "- possibly paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused under a root this promotion paused.*$B" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- ended under a root this promotion paused.*$C" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0107: a signal during the hook's cleanup does not cut it short" {
+  add "$A" running
+  pause_manifest
+  # hook_pid is the hook's own pid (a local the inventory can see).
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; owner_inventory() { kill -TERM "$hook_pid"; /bin/sleep 0.3; notify "- inventory ran"; }; srv_instances() { return 1; }; sweep_new_running'
+  [ "$status" -ne 0 ]
+  grep -q -- "- inventory ran" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- stopped for the owner" "$PROMOTE_DIR/notify.md"
+  [ "$(journal_get .phase)" = needs_owner ]
+}
