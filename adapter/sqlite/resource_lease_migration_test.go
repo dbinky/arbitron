@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration044_LeaseHolderAndSupersessionTables(t *testing.T) {
+func TestMigration046_LeaseHolderAndSupersessionTables(t *testing.T) {
 	db := setupTestDB(t).DB
 	holder := `INSERT INTO workspace_lease_holders(resource_key,generation,token,holder,owner,job_id,job_runner_id,job_generation,boot_id,claimed_at)
 		VALUES(?,?,'11111111-1111-1111-1111-111111111111','h','builtin',?,?,?,?,'t')`

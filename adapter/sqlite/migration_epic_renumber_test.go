@@ -164,3 +164,23 @@ func TestRunMigrations_PreMergeDatabaseIsNotRemapped(t *testing.T) {
 	require.Equal(t, allVersions(t), appliedVersions(t, db))
 	require.Equal(t, freshSchema(t), schemaOf(t, db))
 }
+
+// A crash after the remap and main's 040, before main's 041, leaves 040
+// recorded, the epic tables present and interactive_turns absent: the same
+// signature as an epic database. The next start must finish the upgrade,
+// not remap again.
+func TestRunMigrations_EpicUpgradeInterruptedAfterMain040Resumes(t *testing.T) {
+	for _, last := range []int{44, 48} {
+		t.Run(fmt.Sprintf("epic applied 040-%03d", last), func(t *testing.T) {
+			db := historyDB(t)
+			for v := 40; v <= last; v++ {
+				applyAs(t, db, upFile(t, v+2), v)
+			}
+			require.NoError(t, remapEpicMigrations(db))
+			applyAs(t, db, upFile(t, 40), 40) // main's 040 committed; the crash comes before 041
+			require.NoError(t, RunMigrations(db))
+			require.Equal(t, allVersions(t), appliedVersions(t, db))
+			require.Equal(t, freshSchema(t), schemaOf(t, db))
+		})
+	}
+}

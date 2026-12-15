@@ -99,15 +99,20 @@ const (
 // 042-050 in one transaction, highest first so no two rows collide; main's
 // 040 and 041 then run as pending migrations.
 func remapEpicMigrations(db *sql.DB) error {
-	var has40, invocations, turns int
+	// Main's 040 adds instances.paused_by_instance_id. When it is present the
+	// recorded 040 is main's: either a main database, or an epic upgrade
+	// interrupted after the remap and main's 040, before main's 041. Neither
+	// may be remapped (again).
+	var has40, invocations, turns, main040 int
 	if err := db.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM schema_migrations WHERE version = ?),
 		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'node_invocations'),
-		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'interactive_turns')`,
-		epicFirstVersion).Scan(&has40, &invocations, &turns); err != nil {
+		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'interactive_turns'),
+		(SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'paused_by_instance_id')`,
+		epicFirstVersion).Scan(&has40, &invocations, &turns, &main040); err != nil {
 		return fmt.Errorf("checking for the epic migration history: %w", err)
 	}
-	if has40 == 0 || invocations == 0 || turns > 0 {
+	if has40 == 0 || invocations == 0 || turns > 0 || main040 > 0 {
 		return nil
 	}
 	tx, err := db.Begin()

@@ -13,7 +13,7 @@ var mobilityTables = []string{
 	"step_commit_operations", "builtin_processes", "step_suspensions", "node_retry_progress", "node_retry_failures",
 }
 
-func TestMigration044_WorkspaceMobility(t *testing.T) {
+func TestMigration046_WorkspaceMobility(t *testing.T) {
 	db := setupTestDB(t).DB
 	var applied int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = 46`).Scan(&applied))

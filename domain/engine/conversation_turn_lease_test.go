@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,6 +176,7 @@ func (s laterLosingStore) Renew(ctx context.Context, l engine.TurnLease, ttl tim
 type commitThenLose struct {
 	instance.InteractiveWaitCompleter
 	lose *atomic.Bool
+	lost *atomic.Bool // the lease was in fact lost after the commit
 }
 
 func (c commitThenLose) PersistInteractiveTurnAtNode(ctx context.Context, id uuid.UUID, nodeID string, exec *instance.NodeExecution) (bool, error) {
@@ -182,6 +184,7 @@ func (c commitThenLose) PersistInteractiveTurnAtNode(ctx context.Context, id uui
 	c.lose.Store(true)
 	select {
 	case <-ctx.Done():
+		c.lost.Store(errors.Is(context.Cause(ctx), engine.ErrTurnLeaseLost))
 	case <-time.After(2 * time.Second):
 	}
 	return ok, err
@@ -192,13 +195,14 @@ func (c commitThenLose) PersistInteractiveTurnAtNode(ctx context.Context, id uui
 func TestConversationHandler_TurnLease_LostAfterCommitKeepsTheCommittedTurn(t *testing.T) {
 	instRepo, nodeExecRepo, llm, bus, queue, instanceID := conversationTestSetup(t)
 	h, completer := newGuardedConversationHandlerWith(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
-	lose := &atomic.Bool{}
+	lose, lost := &atomic.Bool{}, &atomic.Bool{}
 	h.(turnLeaseSetter).SetTurnLeases(laterLosingStore{engine.NewMemoryTurnLeaseStore(), lose}, 30*time.Millisecond)
 	h.(interface {
 		SetWaitCompleter(instance.InteractiveWaitCompleter)
-	}).SetWaitCompleter(commitThenLose{completer, lose})
+	}).SetWaitCompleter(commitThenLose{completer, lose, lost})
 	llm.streamCallFn = cannedStream([]string{"done"}, 1, 1)
 	require.NoError(t, h.HandleMessage(convoCtx(), instanceID, "commit me"))
+	require.True(t, lost.Load(), "the lease was lost after the commit, so the test exercised the regression")
 	exec, err := nodeExecRepo.GetByInstanceAndNode(context.Background(), instanceID, "interact")
 	require.NoError(t, err)
 	assert.Len(t, extractMessages(t, exec.LLMConversation), 4, "the committed turn's history stands")
@@ -222,4 +226,38 @@ func TestConversationHandler_TurnLease_SyncTurnKeepsTheCallerDeadline(t *testing
 	require.NoError(t, h.HandleMessage(ctx, instanceID, "bounded"))
 	require.True(t, ok, "the provider sees a deadline")
 	assert.True(t, got.Equal(want), "got %v, want %v", got, want)
+}
+
+// ctxRecordingInstances records the context of every instance read.
+type ctxRecordingInstances struct {
+	*mockInstanceRepo
+	mu   sync.Mutex
+	ctxs []context.Context
+}
+
+func (r *ctxRecordingInstances) Get(ctx context.Context, id uuid.UUID) (*instance.Instance, error) {
+	r.mu.Lock()
+	r.ctxs = append(r.ctxs, ctx)
+	r.mu.Unlock()
+	return r.mockInstanceRepo.Get(ctx, id)
+}
+
+// Ending a synchronous turn releases what claimTurn tied to the caller: the
+// turn's context (the one claimTurn's guarded reload runs under) is done once
+// the call returns, though the caller's context lives on and no lease store
+// would cancel it.
+func TestConversationHandler_SyncTurnContextEndsWithTheTurn(t *testing.T) {
+	instRepo, nodeExecRepo, llm, bus, queue, instanceID := conversationTestSetup(t)
+	rec := &ctxRecordingInstances{mockInstanceRepo: instRepo}
+	h := newGuardedConversationHandler(rec, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+	llm.streamCallFn = cannedStream([]string{"done"}, 1, 1)
+	caller, cancel := context.WithCancel(convoCtx())
+	defer cancel()
+	require.NoError(t, h.HandleMessage(caller, instanceID, "short"))
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.GreaterOrEqual(t, len(rec.ctxs), 2, "a preliminary read and the guarded reload")
+	assert.NoError(t, rec.ctxs[0].Err(), "the preliminary read runs under the live caller context")
+	assert.Error(t, rec.ctxs[1].Err(), "the turn context outlived the turn")
+	assert.NoError(t, caller.Err(), "the caller's context is untouched")
 }

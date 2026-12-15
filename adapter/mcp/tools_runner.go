@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/runner"
 )
@@ -79,8 +81,9 @@ func runnerErrorResult(err error) *gomcp.CallToolResult {
 	case errors.Is(err, runner.ErrInvalidStepLimit):
 		return ToolErrorCode("INVALID_STEP_LIMIT", "stepLimit must be between 1 and 256")
 	default:
-		// REST's code (writeRunnerError), without the server-side text.
-		return ToolErrorCode("INTERNAL", "runner operation failed")
+		// REST's code (writeRunnerError); toolErrorFor logs the status and
+		// code and returns the sanitized message.
+		return toolErrorFor(apimap.Classification{Status: http.StatusInternalServerError, Code: "INTERNAL"}, err)
 	}
 }
 

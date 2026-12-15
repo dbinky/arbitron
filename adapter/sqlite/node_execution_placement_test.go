@@ -27,7 +27,7 @@ func placedExec(instID uuid.UUID, node string, attempt int) *instance.NodeExecut
 	}
 }
 
-func TestMigration042_AddsPlacementColumns(t *testing.T) {
+func TestMigration044_AddsPlacementColumns(t *testing.T) {
 	db := setupTestDB(t)
 	for _, col := range []string{"runner_id", "source_id", "placement_reason", "placement_history"} {
 		var n int
@@ -36,7 +36,7 @@ func TestMigration042_AddsPlacementColumns(t *testing.T) {
 	}
 }
 
-func TestMigration042_AdmitsSourceLoggedOutNotification(t *testing.T) {
+func TestMigration044_AdmitsSourceLoggedOutNotification(t *testing.T) {
 	db := setupTestDB(t)
 	repo := NewNotificationRepo(db.DB)
 	n := &notification.Notification{ID: uuid.New(), WorkflowName: "runner builtin source anthropic_subscription", Type: notification.TypeSourceLoggedOut, CreatedAt: time.Now().UTC().Truncate(time.Second)}
@@ -48,7 +48,7 @@ func TestMigration042_AdmitsSourceLoggedOutNotification(t *testing.T) {
 	assert.Equal(t, uuid.Nil, got[0].InstanceID)
 }
 
-func TestMigration042_DownRemovesColumnsAndRows(t *testing.T) {
+func TestMigration044_DownRemovesColumnsAndRows(t *testing.T) {
 	db := setupTestDB(t)
 	require.NoError(t, NewNotificationRepo(db.DB).Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeSourceLoggedOut, WorkflowName: "x"}))
 	require.NoError(t, NewNotificationRepo(db.DB).Create(context.Background(), &notification.Notification{ID: uuid.New(), Type: notification.TypeScheduleSkipped, WorkflowName: "y"}))

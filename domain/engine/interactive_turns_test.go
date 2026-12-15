@@ -530,9 +530,15 @@ func TestAcceptMessage_StoreCreateFailureReleasesGuard(t *testing.T) {
 
 func TestAcceptMessage_ProviderFailureStoresCodedFailurePublishesErrorAndReleasesGuard(t *testing.T) {
 	f := newTurnFixture(t, true, true)
-	// Production holds a durable lease, so the turn has a full identity.
+	// A turn has a full identity only under a durable lease (whose generation
+	// it carries). Production does not wire a lease store yet; see the PR.
 	f.handler.(turnLeaseSetter).SetTurnLeases(engine.NewMemoryTurnLeaseStore(), time.Minute)
-	f.llm.streamCallFn = func(context.Context, engine.ChatRequest) (<-chan engine.ChatChunk, error) {
+	var accepted engine.InteractiveTurnIdentity
+	f.llm.streamCallFn = func(ctx context.Context, _ engine.ChatRequest) (<-chan engine.ChatChunk, error) {
+		accepted, _ = engine.TurnIdentityFromContext(ctx)
+		if lease, ok := engine.TurnLeaseFromContext(ctx); ok {
+			accepted.Generation = lease.Generation
+		}
 		return nil, errors.New("upstream returned 500: secret-internal-detail")
 	}
 
@@ -554,11 +560,13 @@ func TestAcceptMessage_ProviderFailureStoresCodedFailurePublishesErrorAndRelease
 	assert.Equal(t, turn.ID.String(), data["turnId"])
 	// The detached failure carries the accepted turn identity, as the
 	// synchronous stream's error frame does (InteractiveTurnError).
-	assert.Equal(t, f.instanceID.String(), data["instanceId"])
-	assert.Equal(t, "interact", data["nodeId"])
-	for _, key := range []string{"invocationId", "requestId", "turnIndex", "generation"} {
-		assert.Contains(t, data, key)
-	}
+	require.NoError(t, accepted.Validate(), "the provider ran under the accepted identity")
+	assert.Equal(t, accepted.RunID.String(), data["instanceId"])
+	assert.Equal(t, accepted.NodeID, data["nodeId"])
+	assert.Equal(t, accepted.InvocationID.String(), data["invocationId"])
+	assert.Equal(t, accepted.RequestID.String(), data["requestId"])
+	assert.Equal(t, accepted.TurnIndex, data["turnIndex"])
+	assert.Equal(t, accepted.Generation, data["generation"])
 	assert.NotContains(t, fmt.Sprint(data), "secret-internal-detail")
 	assert.Equal(t, []instance.TurnStatus{instance.TurnFailed}, f.bus.statusesAt("error"),
 		"the failure is stored before interactive.error is published")

@@ -521,9 +521,6 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 	if err != nil {
 		return ctx, turnTarget{}, err
 	}
-	if err := h.requireOrdinaryCompleter(group); err != nil {
-		return ctx, turnTarget{}, err
-	}
 	ctx = ContextWithInstanceID(ctx, instanceID)
 	// Read the maintenance hold and register the turn in one critical section
 	// (beginTurn), so the hold report's turn sample stays honest. Every caller
@@ -563,6 +560,12 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 	// node config under the guard before any event, resolution or session write.
 	inst, nodeID, nodeConfig, group, err := h.loadAndValidate(runCtx, instanceID)
 	if err != nil {
+		h.endTurn(instanceID)
+		return ctx, turnTarget{}, err
+	}
+	// Checked on this authoritative read: the session may have changed kind
+	// since the preliminary one. Nothing durable is written before it.
+	if err := h.requireOrdinaryCompleter(group); err != nil {
 		h.endTurn(instanceID)
 		return ctx, turnTarget{}, err
 	}
@@ -815,9 +818,6 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	if err := h.requireOrdinaryCompleter(group); err != nil {
-		return nil, err
-	}
 
 	// 1a. Reject if a turn is in flight: ending mid-turn would race HandleMessage's
 	// pending state transition + persist (a double-completion). Take the same
@@ -839,6 +839,10 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	// EndSession cannot complete the same session twice.
 	inst, nodeID, _, group, err = h.loadAndValidate(ctx, instanceID)
 	if err != nil {
+		return nil, err
+	}
+	// Checked on this authoritative read, before any invocation or intent.
+	if err := h.requireOrdinaryCompleter(group); err != nil {
 		return nil, err
 	}
 

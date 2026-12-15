@@ -241,7 +241,10 @@ teardown() {
 # stamps, so the Makefile's own ldflags must reach it on any host. A runner
 # left on "dev" is refused by its server's version range.
 @test "the runner reads the version the Makefile's dist ldflags stamp" {
-  flags="$(make -s -C "$REPO_ROOT" --eval 'print-dist-ldflags: ; @echo $(DIST_LDFLAGS)' print-dist-ldflags VERSION=9.8.7 COMMIT=abc1234 DATE=2026-01-02)"
+  # A supplemental makefile, not --eval: macOS ships GNU Make 3.81.
+  # shellcheck disable=SC2016 # $(DIST_LDFLAGS) is for make, not the shell
+  printf 'print-dist-ldflags:\n\t@echo $(DIST_LDFLAGS)\n' > "$BATS_TEST_TMPDIR/print.mk"
+  flags="$(make -s -C "$REPO_ROOT" -f Makefile -f "$BATS_TEST_TMPDIR/print.mk" print-dist-ldflags VERSION=9.8.7 COMMIT=abc1234 DATE=2026-01-02)"
   [ -n "$flags" ]
   out="$BATS_TEST_TMPDIR/arbitron-runner"
   ( cd "$REPO_ROOT" && go build -trimpath -ldflags "$flags" -o "$out" ./cmd/arbitron-runner )

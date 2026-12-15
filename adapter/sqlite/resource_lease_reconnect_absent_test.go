@@ -72,8 +72,8 @@ func TestResourceLease_SupersedeReconnectAbsentNeverAppliesToBuiltIn(t *testing.
 	f.requireUnchanged(t)
 }
 
-// Exercise the real schema upgrade with a populated pre-047 receipt table.
-func TestMigration047_PreservesPopulatedReceiptTable(t *testing.T) {
+// Exercise the real schema upgrade with a populated pre-049 receipt table.
+func TestMigration049_PreservesPopulatedReceiptTable(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	defer db.Close()
@@ -100,8 +100,8 @@ func TestMigration047_PreservesPopulatedReceiptTable(t *testing.T) {
 	require.NoError(t, err, "the upgraded CHECK admits D6")
 }
 
-// Migration 047 widens the receipt kinds without losing earlier receipts.
-func TestMigration047_KeepsSupersessionReceipts(t *testing.T) {
+// Migration 049 widens the receipt kinds without losing earlier receipts.
+func TestMigration049_KeepsSupersessionReceipts(t *testing.T) {
 	f := newSupersedeFixture(t, "mac-1")
 	f.fenceOldJob(t)
 	_, err := f.db.Exec(`UPDATE runners SET liveness = 'lost' WHERE id = 'mac-1'`)

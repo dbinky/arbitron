@@ -100,8 +100,9 @@ func runnerKeyErrorResult(err error) *gomcp.CallToolResult {
 	case errors.Is(err, runner.ErrRevokeNotAcknowledged):
 		return toolErrorFor(apimap.Classification{Status: http.StatusBadRequest, Code: "ACKNOWLEDGEMENT_REQUIRED"}, fmt.Errorf("%w (pass acknowledge=true)", err))
 	default:
-		// REST's code (writeRunnerKeyError), without the server-side text.
-		return ToolErrorCode("INTERNAL_ERROR", "runner key operation failed")
+		// REST's code (writeRunnerKeyError); toolErrorFor logs the status and
+		// code and returns the sanitized message.
+		return toolErrorFor(apimap.Classification{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR"}, err)
 	}
 }
 
