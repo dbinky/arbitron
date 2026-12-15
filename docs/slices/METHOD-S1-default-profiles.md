@@ -4,7 +4,7 @@ title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
 scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/slices/METHOD-S1-default-profiles.md]
-produces: [BundledDefaults, EnqueueDefaultSeeds]
+produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer]
 consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
 ---
@@ -67,9 +67,35 @@ in `samples/`.
   default. The first seven keep today's aliases, kinds, tiers and tools except
   where the table says otherwise (interviewer and planner move to opus with
   high effort, as the samples' interviewer and planner roles run today).
+  One more row, after `rescue`:
 
-- `ProfileSeedStore` gains `EnqueueDefaultSeeds(ctx, candidates []Profile,
-  configCandidates []Profile) ([]string, error)`. In one transaction, for
+  | Alias | Kind | Backend | Follows | Effort | Context | Allowed tools |
+  |---|---|---|---|---|---|---|
+  | toil | agent | claude-code | anthropic/haiku | | | Read, Edit, Grep, Glob, Bash |
+
+- **The roles of decision 0068, and the alias each maps to.** 0068 leaves the
+  final names to this slice; it keeps today's aliases and adds two, so the
+  list stays short (nine aliases; 0068: "about seven profiles, not 32").
+
+  | 0068 role | Alias | Family |
+  |---|---|---|
+  | planner | `planner` | doer family (Anthropic) |
+  | doer | `coder` | doer family |
+  | rescue | `rescue` | doer family |
+  | interviewer | `interviewer` | doer family |
+  | toil | `toil` | doer family (0069: "doers and toil on one") |
+  | judge | `judge`, in the second-family slice (0072) | judge family (OpenAI) |
+  | second-judge | in the second-family slice (0072) | judge family |
+
+  `reviewer`, `assessor`, `default-chat` and `default-agent` are today's
+  generic aliases, kept so upgraded installs and the stage samples keep
+  working (0073); `reviewer` is a doer-family reviewer, never a judge.
+
+- A new port `DefaultSeedEnqueuer` in `domain/provider/profile_store.go`
+  (separate from `ProfileSeedStore`, so no existing fake changes) with
+  `EnqueueDefaultSeeds(ctx, candidates []Profile,
+  configCandidates []Profile) ([]string, error)`, implemented only by the
+  sqlite `ProfileRepo`. In one transaction, for
   each candidate alias that has no row in the new table
   `profile_default_seed(alias TEXT PRIMARY KEY, offered_at TEXT NOT NULL)`:
   record the alias; then, unless a profile with that alias exists or the alias
@@ -85,7 +111,7 @@ in `samples/`.
   `default-agent`, `assessor`, `interviewer`, `planner`, `reviewer`, `coder`)
   that have a profile now. A legacy alias with no profile is left unrecorded,
   so it is offered once at the next boot; if the user deletes it again, it
-  stays deleted (0071). `rescue` is new and is offered at the next boot. On a
+  stays deleted (0071). `rescue` and `toil` are new and are offered at the next boot. On a
   fresh database (no marker) nothing is recorded and every bundled alias is
   offered.
 - **Config overrides on an initialized database.** When a bundled alias is
@@ -96,13 +122,28 @@ in `samples/`.
   even though `PendingProfileSeed` no longer reads the config there, and the
   config stays an override layer over the bundled list.
 
+- **A deleted profile drops its pending seed.** Today deleting a profile
+  leaves any `profile_seed_pending` row for its alias, and `SeedBatch`
+  (startup and the refresh retry) then re-creates it: a default deleted during
+  a catalog outage comes back. Migration 042 also adds
+  `CREATE TRIGGER profiles_clear_seed_on_delete AFTER DELETE ON profiles
+  BEGIN DELETE FROM profile_seed_pending WHERE alias = OLD.alias; END;`
+  (down drops it), like `profiles_revision_floor_on_delete` (migration 031):
+  atomic with every delete path, with no Go change.
+- **Config first, everywhere.** `SeedBatch` takes the first candidate for each
+  alias both when it journals and when it repairs an invalid pending original,
+  so `startWork` builds the candidate list once as the mapped config profiles
+  (`ProfilesFromConfig`) followed by `BundledDefaults()`, and passes that same
+  list to `SeedProfiles` at startup and in `refresh.seedPending`. It passes
+  the mapped config profiles (not `cfg.Profiles`) to `EnqueueDefaultSeeds`.
+
 ## Task 1: The bundled list
 
 - [ ] Add `domain/provider/bundled_defaults_test.go` with
   `TestBundledDefaults_Shape`: aliases are unique; every entry is following
   with a non-empty provider and tier, no model and no connection; every entry
-  passes `ValidateSelection`; the aliases are exactly the contract's table, in
-  its order, with its kinds, backends, tiers, efforts and tools. Confirm it
+  passes `ValidateSelection`; the aliases are exactly the contract's rows (the table plus `toil`), in
+  their order, with its kinds, backends, tiers, efforts and tools. Confirm it
   fails to compile.
 - [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
@@ -116,18 +157,18 @@ in `samples/`.
   re-recorded (also after its profile is deleted); an alias whose profile
   exists is recorded, not enqueued, and the profile is unchanged; an alias in
   `configCandidates` is recorded and its config candidate (not the bundled one) is enqueued; an alias already pending stays
-  pending once; the call never creates the `profile_seed_state` marker. Add
+  pending once; the call never creates the `profile_seed_state` marker. Add `TestDeleteClearsPendingSeed`: with a
+  pending row for an alias, creating then deleting (`DeleteExpected`) that
+  profile leaves `PendingProfileSeed` with no row for it. Add
   `TestMigration042BackfillsLegacyDefaults`: migrating a database that has the
   `profile_seed_state` marker and profiles for only some legacy aliases
-  records exactly those aliases (not the missing legacy ones, not `rescue`),
+  records exactly those aliases (not the missing legacy ones, not `rescue` or `toil`),
   and a database without the marker records none. Confirm they fail.
 - [ ] Add migration `042_profile_default_seed` (up creates the table and does
   the marker-gated backfill in the contract, down drops the table), following
   `adapter/sqlite/migrations/README.md`.
-- [ ] Add `EnqueueDefaultSeeds` to the `ProfileSeedStore` port
-  (`domain/provider/profile_store.go`) and implement it in
-  `adapter/sqlite/profile_seed.go`. Give any test fake that implements the port
-  the method. Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
+- [ ] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`
+  and implement `EnqueueDefaultSeeds` in `adapter/sqlite/profile_seed.go`. Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
 
 ## Task 3: Defaults come from the bundled list at startup (root test)
 
@@ -142,8 +183,8 @@ reachable within this task.
     resolved to the newest model of its tier, with the effort and context
     window the list gives, and nothing is left pending;
   - an upgraded database (profiles present, `profile_seed_state` set) from
-    which the user deleted `assessor` before this release gains `rescue` and
-    `assessor` at the next boot (decision 0073), its other profiles are
+    which the user deleted `assessor` before this release gains `rescue`,
+    `toil` and `assessor` at the next boot (decision 0073), its other profiles are
     unchanged, and after `assessor` is deleted again a restart does not
     recreate it;
   - an upgraded database whose `config.yaml` defines `rescue` itself gains
@@ -153,7 +194,13 @@ reachable within this task.
   - a profile an admin created under a bundled alias before the first boot of
     this release keeps its model, effort and revision;
   - a `config.yaml` that defines `rescue` itself seeds the config's `rescue`,
-    not the bundled one.
+    not the bundled one;
+  - repair keeps config precedence: an upgraded database holding an invalid
+    pending `rescue` original, with distinct valid `rescue` candidates in
+    config and in the bundled list, repairs it from the config's;
+  - with the catalog down at boot, a bundled default created and then deleted
+    through the profile service stays absent after the catalog recovers for a
+    refresh tick and after a restart, and nothing is left pending for it.
   Confirm it fails.
 - [ ] Add to `adapter/config/loader_test.go` a test that the shipped config
   defaults and the fresh-install config template define no profiles. Confirm
@@ -165,10 +212,11 @@ reachable within this task.
   bundled one, and a deleted default stays deleted. Keep the security comment
   about agent tool allowlists, now pointing at the bundled list.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
-  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), cfg.Profiles)`, then pass the bundled
-  list along with the config candidates wherever `SeedProfiles` takes
-  candidates (startup and `refresh.seedPending`), so a pending bundled seed
-  can be prepared and repaired like a config one. Log the enqueued aliases at
+  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles)`
+  (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then pass the one
+  config-first candidate list from the contract to `SeedProfiles` at startup
+  and in `refresh.seedPending`, so a pending bundled seed is prepared and
+  repaired like a config one. Log the enqueued aliases at
   info. A failure returns `seeding profiles: ...` as today.
 - [ ] Move the existing coverage of the shipped defaults to the bundled list,
   keeping each assertion's intent (no test is deleted or skipped):
@@ -185,8 +233,22 @@ reachable within this task.
   - `adapter/config/sample_validation_test.go`: resolve the samples' profiles
     against the bundled list plus any explicit config, not config defaults;
   - `cmd/arbitron/generated_config_boot_test.go`: a generated config has no
-    profile block, `default-chat` comes from the bundled list, and the pending
-    count matches the bundled seeding.
+    profile block, `default-chat` comes from the bundled list, and the frozen
+    pending count is the generated config's aliases plus the bundled aliases
+    it lacks (no longer a fixed 5);
+  - `cmd/arbitron/shipped_default_profiles_test.go`: its exact list of pending
+    aliases is `BundledDefaults()`'s;
+  - the lifecycle root (`buildLifecycleRootWithDependencies` in
+    `cmd/arbitron/model_profiles_lifecycle_test.go`), whose catalog serves no
+    Anthropic models: after `initDomainWithModelDependencies` and before any
+    caller starts it, record every `BundledDefaults()` alias in
+    `profile_default_seed`, so the fixtures take the real "already offered"
+    path. Their own assertions stay as they are, among them
+    `TestPendingFollowingSeedRetriedByScheduledCycleRoot` and
+    `TestPendingFollowingSeedRetriesDespitePublicationFailureRoot` (exactly
+    two pending rows while discovery is down, then none), the discovery,
+    announcement and startup seam tests built on that helper, and their fetch
+    counts.
 - [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
 
 ## Task 4: Docs
@@ -195,6 +257,9 @@ reachable within this task.
   the bundled aliases and what each is for, that they follow Anthropic tiers
   on the Claude Code login, that each is created once by alias (an existing or
   config-defined alias wins, a deleted one stays deleted), and that the
-  second model family's defaults, `judge` among them, come in a later release. Cite decisions
-  0068-0071 by number.
+  second model family's defaults, `judge` among them, come in a later release.
+  Say what an upgrade does (decision 0073): a legacy default deleted before
+  this release is offered once at the first boot of this release, and deleting
+  it again is permanent. Include the 0068 role-to-alias table. Cite decisions
+  0068-0071 and 0073 by number.
 - [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
