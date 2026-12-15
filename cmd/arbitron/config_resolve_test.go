@@ -35,6 +35,9 @@ type resolved struct {
 	Auth struct {
 		Mode string `json:"mode"`
 	} `json:"auth"`
+	Layout struct {
+		Browser string `json:"browser"`
+	} `json:"layout"`
 }
 
 // clearArbitronEnv unsets every ARBITRON_* variable for the test, so the
@@ -366,10 +369,10 @@ func TestConfigResolve_PrintsNoOtherSettings(t *testing.T) {
 	for k := range top {
 		keys = append(keys, k)
 	}
-	assert.ElementsMatch(t, []string{"config", "server", "database", "workspace", "queue", "auth"}, keys)
+	assert.ElementsMatch(t, []string{"config", "server", "database", "workspace", "queue", "auth", "layout"}, keys)
 	// The nested objects hold exactly their listed fields (names only are
 	// compared, so a failure prints no value).
-	want := map[string][]string{"server": {"host", "port", "tls"}, "database": {"path"}, "workspace": {"path"}, "queue": {"holdflagpath"}, "auth": {"mode"}}
+	want := map[string][]string{"server": {"host", "port", "tls"}, "database": {"path"}, "workspace": {"path"}, "queue": {"holdflagpath"}, "auth": {"mode"}, "layout": {"browser"}}
 	for k, fields := range want {
 		var obj map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(top[k], &obj), k)
@@ -499,4 +502,47 @@ func TestConfigResolve_ReportsAnEnvValueThatIsAlsoAParent(t *testing.T) {
 	for _, s := range []string{err.Error(), out, errOut} {
 		assert.NotContains(t, s, "zq3")
 	}
+}
+
+// fakeBrowser writes an executable named name in a new directory and
+// returns its path.
+func fakeBrowser(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	p := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700))
+	return p
+}
+
+// layout.browser is the browser serve's layout renderer would start: the
+// configured layout.browserpath when it names one (decision 0074).
+func TestConfigResolve_ReportsTheConfiguredLayoutBrowser(t *testing.T) {
+	clearArbitronEnv(t)
+	b := fakeBrowser(t, "my-chrome")
+	t.Setenv("PATH", t.TempDir())
+	r, _, err := runResolve(t, "--config", writeConfig(t, blockConfigFor(t)+"layout:\n  browserpath: \""+b+"\"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, b, r.Layout.Browser)
+}
+
+// Without layout.browserpath it is the one serve detects on its own PATH.
+func TestConfigResolve_ReportsTheDetectedLayoutBrowser(t *testing.T) {
+	clearArbitronEnv(t)
+	b := fakeBrowser(t, "chromium")
+	t.Setenv("PATH", filepath.Dir(b))
+	r, _, err := runResolve(t, "--config", writeConfig(t, blockConfigFor(t)))
+	require.NoError(t, err)
+	assert.Equal(t, b, r.Layout.Browser)
+}
+
+// No browser to start is reported as empty, not refused: serve starts
+// without one (its arrangement jobs fail, retryably).
+func TestConfigResolve_NoLayoutBrowserIsEmpty(t *testing.T) {
+	clearArbitronEnv(t)
+	t.Setenv("PATH", t.TempDir())
+	r, out, err := runResolve(t, "--config", writeConfig(t, blockConfigFor(t)))
+	require.NoError(t, err)
+	assert.Empty(t, r.Layout.Browser)
+	assert.Contains(t, out, `"layout":{"browser":""}`)
 }
