@@ -1280,7 +1280,7 @@
           {
             "variable": "feedback",
             "operation": "set",
-            "value": "The last pass failed the reproducing-test check ({{kept-check.reasons}}): {{kept-check.touched}}. Revert test-file changes made after the reproducing commit. In a test-defect plan, change only {{slice.test_file}}, and the root test must pass 20 runs in a row."
+            "value": "The last pass failed the reproducing-test check ({{kept-check.reasons}}): {{kept-check.touched}}. In a test-defect plan (test_defect true) change only the bound test file, {{slice.test_file}}, and its root test must then pass 20 runs in a row; otherwise revert every test-file change made after the reproducing commit."
           }
         ]
       },
@@ -1660,7 +1660,7 @@
           {
             "variable": "outcome",
             "operation": "set",
-            "value": "not_at_base"
+            "value": "halt"
           }
         ]
       },

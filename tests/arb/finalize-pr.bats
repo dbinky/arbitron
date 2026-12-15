@@ -693,3 +693,47 @@ docs_ev() {
   fin . --head "$HEAD_SHA"
   [ "$status" -eq 2 ]
 }
+
+# --- Test-defect plans (decision 0066)
+
+# defect_plan [repeat-jq]: the evidence names a test_defect plan record;
+# with a filter, also a repeat.json for HEAD_SHA (20 of 20 passed, bound
+# to this run, base, head and plan), then the filter.
+defect_plan() {
+  printf -- '---\nslice: S1\ntest_defect: true\n---\n' > "$T/plan.md"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"test_defect": true, "test_file": "pkg/a_test.go"}')"
+  jq --arg ps "$PSHA" '.plan_sha256 = $ps' "$(EVROOT)/summary.json" > "$T/s.json" && mv "$T/s.json" "$(EVROOT)/summary.json"
+  [ $# -eq 0 ] && return 0
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" --arg ps "$PSHA" '
+    {head_sha:$h, base_sha:$b, run_id:"run-0001", runner:"container", plan_sha256:$ps,
+     root:{dir:"pkg", name:"TestA"}, count:20, complete:20, passed:20, failed:0, incomplete:0,
+     semaphore_wait_seconds:0}' | jq "$1" > "$(EVROOT)/repeat.json"
+}
+
+@test "test_defect: 20 passing runs at this head are required" {
+  defect_plan '.'
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+@test "test_defect: no repeat evidence for this head refuses" {
+  defect_plan
+  fin
+  refused
+}
+
+@test "test_defect: repeat evidence that is not 20 of 20, or for another commit, refuses" {
+  for f in '.passed = 19' '.failed = 1' '.complete = 19' '.incomplete = 1' \
+           '.head_sha = "'"$BASE"'"' '.base_sha = "'"$HEAD_SHA"'"' '.run_id = "run-0002"' \
+           '.plan_sha256 = "0000"' '.count = 21' '.runner = "other"'; do
+    defect_plan "$f"
+    fin
+    refused
+  done
+  defect_plan '.'
+  cat "$(EVROOT)/repeat.json" "$(EVROOT)/repeat.json" > "$T/two.json"
+  mv "$T/two.json" "$(EVROOT)/repeat.json"
+  fin
+  refused
+}

@@ -125,16 +125,19 @@ fi
 repeat_evidence() {
   _rep="$TR/evidence/$INIT_RUN/$1/repeat.json"
   [ -f "$_rep" ] || refuse "no repeat evidence for $1 (run gates.sh --repeat first)"
+  # Exactly one object, and the copy checked is the copy judged.
+  jq -s -e 'length == 1 and (.[0] | type) == "object"' "$_rep" >/dev/null 2>&1 ||
+    refuse "the repeat evidence for $1 is not one JSON object"
+  jq -s '.[0]' "$_rep" > "$TMP/rep.json" || refuse "cannot read the repeat evidence for $1"
   jq -e --arg h "$1" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" --arg p "$PLAN_SHA" \
     --arg d "$R_DIR" --arg n "$R_NAME" '
     def n: type == "number" and . >= 0 and . == floor;
     .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")
     and .plan_sha256 == $p and .root == {dir: $d, name: $n} and .count == 20
     and ([.complete, .passed, .failed, .incomplete] | all(n))
-    and .passed + .failed == .complete and .complete + .incomplete == .count' "$_rep" >/dev/null 2>&1 ||
+    and .passed + .failed == .complete and .complete + .incomplete == .count' "$TMP/rep.json" >/dev/null 2>&1 ||
     refuse "the repeat evidence is not for this commit, base, run, runner, plan and root test, or its counts do not add up"
-  jq -e '.complete == 20' "$_rep" >/dev/null || refuse "insufficient evidence: not all 20 runs of the root test completed"
-  cp "$_rep" "$TMP/rep.json"
+  jq -e '.complete == 20' "$TMP/rep.json" >/dev/null || refuse "insufficient evidence: not all 20 runs of the root test completed"
 }
 
 if [ "$DEFECT" = true ] && [ "$MODE" = red ]; then
@@ -227,6 +230,18 @@ if [ "$MODE" = red ]; then
 fi
 
 # kept
+# change_diff: the whole change base..HEAD from the trusted repo (no external
+# diff, no textconv), beside the gate evidence, for the judges: they read it
+# instead of running git in the doer's work tree, where replace refs or local
+# config could show them something else.
+change_diff() {
+  _cd="$TR/evidence/$INIT_RUN/$ARB_HEAD"
+  mkdir -p "$_cd" || fail "cannot create $_cd"
+  tg diff --no-ext-diff --no-textconv "$INIT_BASE" "$ARB_HEAD" -- > "$_cd/change.diff.tmp" ||
+    fail "cannot write the change diff"
+  mv -f "$_cd/change.diff.tmp" "$_cd/change.diff"
+  printf '%s' "$_cd/change.diff"
+}
 RED="$(arb_getpath "$IN" "$RED_KEY.red_sha" | jq -r '. // "" | tostring')"
 printf '%s\n' "$RED" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' || refuse "the node at '$RED_KEY' names no red_sha"
 REC="$RDIR/$RED.json"
@@ -244,7 +259,15 @@ if [ "$DEFECT" = true ]; then
   else
     DESC=false
   fi
-  grep -vxF -- "$TFILE" "$TMP/since" > "$TMP/touched" || true
+  # Every path an outgoing commit touches, not only the net diff: a
+  # production edit made and then reverted is still pushed.
+  if [ "$DESC" = true ]; then
+    tg log -z --format= --name-only --no-renames -m "$RED..$ARB_HEAD" -- | tr '\0' '\n' > "$TMP/hist" ||
+      fail "cannot list the outgoing commits' paths"
+  else
+    : > "$TMP/hist"
+  fi
+  sort -u "$TMP/since" "$TMP/hist" | grep -v '^$' | grep -vxF -- "$TFILE" > "$TMP/touched" || true
   DEFINED=false
   tg show "$ARB_HEAD:$TFILE" 2>/dev/null | grep -qE "^func $R_NAME\\(" && DEFINED=true
   jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson def "$DEFINED" \
@@ -255,6 +278,8 @@ if [ "$DEFECT" = true ]; then
       (if $def then empty else "root_test_not_defined" end) ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
        red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}' > "$TMP/out"
+  DF="$(change_diff)"
+  jq --arg d "$DF" '. + {diff_file: $d}' "$TMP/out" > "$TMP/out2" && mv "$TMP/out2" "$TMP/out"
   if jq -e '.verdict == "kept"' "$TMP/out" >/dev/null; then
     repeat_evidence "$ARB_HEAD"
     if ! jq -e '.passed == 20' "$TMP/rep.json" >/dev/null; then
@@ -275,7 +300,8 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
 else
   DESC=false
 fi
-jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" '
+DF="$(change_diff)"
+jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" --arg df "$DF" '
   [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
-     red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}'
+     red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons, diff_file: $df}'

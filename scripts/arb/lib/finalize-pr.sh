@@ -45,6 +45,8 @@
 #   - plan_sha256 naming an approved plan record of this run and base
 #     (trust.sh arb_load_plan);
 #   - when judge_required, a judge.json beside it (gates.sh --record-judge)
+#   - for a test_defect plan, a repeat.json beside it: 20 of 20 runs of the
+#     root test passed at this commit, run, base, plan and runner
 #     for that sha, verdict pass, ruled on exactly the tamper findings beside
 #     it (findings_sha256), with a legitimate ruling for every judgeable
 #     finding and no forced void, by a judge whose family differs from the
@@ -215,6 +217,18 @@ PROBLEMS="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg 
 # The approved plan the gates judged against must still be a pass record.
 arb_load_plan "$(jq -c '{plan_sha256: (.plan_sha256 // "")}' "$EV/summary.json")" "$TMP" ||
   refuse "the evidence names no approved plan: $ARB_ERR"
+# A test-defect plan (decision 0066): its root test passed all 20 repeated
+# runs at THIS commit (gates.sh --repeat), not only at some earlier pass.
+if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
+  [ -f "$EV/repeat.json" ] || refuse "no repeat evidence for $H: run gates.sh --repeat on this commit"
+  jq -s -e --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" \
+    --slurpfile S "$EV/summary.json" '
+    length == 1 and (.[0] | type == "object" and .head_sha == $h and .base_sha == $b and .run_id == $run
+      and .plan_sha256 == $ps and .runner == $S[0].runner
+      and .count == 20 and .complete == 20 and .passed == 20 and .failed == 0 and .incomplete == 0)' \
+    "$EV/repeat.json" >/dev/null 2>&1 ||
+    refuse "the root test did not pass 20 of 20 repeated runs at $H"
+fi
 if [ "$(jq -r '.judge_required' "$EV/summary.json")" != false ]; then
   [ -f "$EV/judge.json" ] || refuse "the tamper judge has not ruled on $H (judge_required)"
   [ -f "$EV/tamper/findings.json" ] || refuse "no tamper findings beside the judge's ruling"

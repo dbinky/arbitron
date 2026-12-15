@@ -150,7 +150,9 @@ SCOPE="$(jq -c '
         then error("unsafe scope entry: " + .) else . end)' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
 # A test_defect plan (decision 0066) may change only the one test file
 # slice-check bound from the base: that file is the whole scope.
+DEFECT=false
 if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
+  DEFECT=true
   SCOPE="$(jq -c 'if (.test_file | type) == "string" and .test_file != "" then [.test_file]
                   else error("the test_defect record names no test_file") end' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
 fi
@@ -312,6 +314,12 @@ tscan() {
 
 if [ "$(jq -r '.history_rewritten' "$TMP/shared.json")" != true ]; then
   arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$B" "$H" -- || die "$ARB_ERR"
+  # A test-defect plan's scope covers every outgoing commit, not only the net
+  # diff: a production edit made and reverted is still pushed.
+  if [ "$DEFECT" = true ]; then
+    tg log -z --format= --name-only --no-renames -m "$B..$H" -- | tr '\0' '\n' | grep -v '^$' >> "$TMP/paths" || true
+    sort -u "$TMP/paths" -o "$TMP/paths"
+  fi
 
   # Scope (forced).
   jq -Rr --argjson S "$SCOPE" '

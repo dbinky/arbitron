@@ -595,7 +595,12 @@ if [ "$MODE" = repeat ]; then
   [ "$PLAN_OK" = true ] || refuse "no approved plan for this run: ${PLAN_ERR:-no --slice-key given}"
   jq -e '.test_defect == true and (.root_tests | length) == 1 and (.test_file | type) == "string"' "$TMP/plan.json" >/dev/null 2>&1 ||
     refuse "the approved plan is not a test_defect plan (decision 0066)"
-  case "${ARB_TEST_SEM_LIMIT:-}" in ''|*[!0-9]*|0) refuse "repeat mode needs a positive ARB_TEST_SEM_LIMIT in the environment" ;; esac
+  # A plain positive number (1-999): "00", a leading zero or an overflowing
+  # value would pass a digits-only check and then never lock.
+  case "${ARB_TEST_SEM_LIMIT:-}" in
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+    *) refuse "repeat mode needs a positive ARB_TEST_SEM_LIMIT (1-999) in the environment" ;;
+  esac
   SEM_LIMIT="$ARB_TEST_SEM_LIMIT"
   R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
@@ -604,10 +609,12 @@ if [ "$MODE" = repeat ]; then
   R_PKG="$R_MOD/$R_DIR"
   REPEAT=20; R_PASS=0; R_FAIL=0; R_INC=0; R_WAIT=0; R_I=1
   SNAP="$TMP/snap"
-  mkdir -p "$EV/logs/repeat"
+  # Run logs stay temporary: only repeat.json is evidence (the secrets gate
+  # never scans these).
+  mkdir -p "$EV" "$TMP/repeat"
   while [ "$R_I" -le "$REPEAT" ]; do
     fresh "$H" "$SNAP"
-    R_LOG="$EV/logs/repeat/$R_I"
+    R_LOG="$TMP/repeat/$R_I"
     if sem_acquire; then
       R_WAIT=$((R_WAIT + SEM_WAIT))
       R_RC=0

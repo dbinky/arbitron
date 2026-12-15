@@ -2,7 +2,7 @@
 
 # ARB-fix: review
 
-You review a bug fix you did not write. The repository is at `{{init.work_dir}}`; the change is `git -C {{init.work_dir}} diff {{init.base_sha}}..HEAD` (the first commit reproduces the bug in tests only, the later ones fix it; in a test-defect plan, `test_defect: true`, there is no reproducing commit: the defect is in the root test, the change touches only `{{slice.test_file}}`, and you judge whether it removes the flake without weakening what the test asserts). Every script gate has already passed; do not re-run them. The approved plan is at `{{plan_file}}`.
+You review a bug fix you did not write. The repository is at `{{init.work_dir}}`; the change is in `{{kept-check.diff_file}}`, the diff from `{{init.base_sha}}` to the checked commit written from the trusted repo; read it there, not with git in the work tree, whose refs and config the doer controls (the first commit reproduces the bug in tests only, the later ones fix it; in a test-defect plan, `test_defect: true`, there is no reproducing commit: the defect is in the root test, the change touches only `{{slice.test_file}}`, and you judge whether it removes the flake without weakening what the test asserts). Every script gate has already passed; do not re-run them. The approved plan is at `{{plan_file}}`.
 
 ## The bug
 

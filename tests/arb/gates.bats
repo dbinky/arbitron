@@ -2618,3 +2618,20 @@ REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git
   [ "$status" -eq 0 ]
   [ "$(j .incomplete)" = 20 ]
 }
+
+@test "repeat: a semaphore limit that is not a plain positive number refuses" {
+  repeat_setup; all_runs pass
+  for v in 00 007 99999999999999999999 -1; do
+    export ARB_TEST_SEM_LIMIT="$v"
+    repeat
+    [ "$status" -ne 0 ]
+    [ ! -e "$(REPEAT_JSON)" ]
+  done
+}
+
+@test "repeat: keeps no run logs in the evidence" {
+  repeat_setup; all_runs pass
+  repeat
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/trusted/evidence/run-0001/$BASE/logs/repeat" ]
+}

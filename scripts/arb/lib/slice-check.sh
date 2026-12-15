@@ -512,7 +512,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     violations: $v,
     halts: $h[0],
     test_defect: $td }
-  + (if $td then {test_file: $tf} else {} end)' > "$TMP/out.json"
+  + {test_file: (if $td then $tf else "" end)}' > "$TMP/out.json"
 
 # The record (trust.sh): the copy once, then this verdict beside it.
 PREC="$TR/evidence/$INIT_RUN/plan"

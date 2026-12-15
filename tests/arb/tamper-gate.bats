@@ -655,3 +655,11 @@ DEFECT_REC='. + {test_defect: true, test_file: "pkg/a_test.go"}'
   REC='. + {test_defect: true}' gate
   [ "$status" -eq 2 ]
 }
+
+@test "test_defect: a production edit committed and reverted is still out of scope" {
+  replace pkg/a.go 'return 1' 'return 2'
+  replace pkg/a.go 'return 2' 'return 1'
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [[ "$(kinds)" == *out_of_scope* ]]
+}

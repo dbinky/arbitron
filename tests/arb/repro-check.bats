@@ -466,3 +466,43 @@ func TestBugRenamed(t *testing.T) {}'
   kept "$(with_red) | . + {repeat: {passed: 20, complete: 20}}"
   [ "$status" -eq 3 ]
 }
+
+@test "defect: repeat evidence with more than one object is refused" {
+  defect_setup
+  rep 20 0
+  f="$T/trusted/evidence/run-0001/$(head_sha)/repeat.json"
+  cat "$f" "$f" > "$T/two.json"; mv "$T/two.json" "$f"
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "defect kept: a production edit committed and then reverted is outside the test file" {
+  defect_red
+  commit_file "$WORK" pkg/a/a.go 'package a // changed'
+  commit_file "$WORK" pkg/a/a.go 'package a'
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = outside_test_file ]
+  [ "$(j '.touched | join(",")')" = pkg/a/a.go ]
+}
+
+@test "kept writes the change from the trusted repo for the judges" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  d="$(j .diff_file)"
+  [ "$d" = "$T/trusted/evidence/run-0001/$(head_sha)/change.diff" ]
+  grep -q 't.Parallel()' "$d"
+}
+
+@test "kept writes the trusted change for plain plans too" {
+  red_commit
+  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  grep -q 'fixed' "$(j .diff_file)"
+}

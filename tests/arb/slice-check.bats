@@ -638,7 +638,7 @@ detail() { j '[.violations[].detail] | join(" | ")'; }
   check
   [ "$(j .verdict)" = pass ]
   [ "$(j .test_defect)" = false ]
-  [ "$(j 'has("test_file")')" = false ]
+  [ -z "$(j .test_file)" ]
 }
 
 @test "test_defect value must be the bare word true" {
@@ -727,4 +727,13 @@ $v"
   check
   [ "$(j .verdict)" = reject ]
   [[ "$(detail)" == *"defined in exactly one _test.go file"* ]]
+}
+
+@test "a plain plan's record carries an empty test_file, so templates resolve" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$status" -eq 0 ]
+  [ "$(j .test_defect)" = false ]
+  [ "$(j '.test_file | type')" = string ]
+  [ -z "$(j .test_file)" ]
 }
