@@ -16,7 +16,7 @@ setup() {
   PROMOTE_PROC="$F/proc" SRV_PID=100 SRV_BROWSER=/nonexistent SRV_DB="$F/db"
   DRAIN_GAP=1 SWEEP_EVERY=1
   HOLD='{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true}'
-  sqlite3 "$SRV_DB" "CREATE TABLE instances (id TEXT PRIMARY KEY, state TEXT, parent TEXT,
+  sqlite3 "$SRV_DB" "CREATE TABLE instances (id TEXT PRIMARY KEY, state TEXT, parent_instance_id TEXT,
     paused_by_instance_id TEXT, paused_from_state TEXT, waiting_until TEXT, webhook_token TEXT,
     webhook_received_at TEXT, updated_at INTEGER DEFAULT 0)"
   # The script's own srv_req and hold_report give way to the fake server.
@@ -28,7 +28,7 @@ fake_hold_report() { printf '%s' "$HOLD"; }
 db() { sqlite3 "$SRV_DB" "$@"; }
 add() { # add <id> <state> [parent]
   local p=NULL; [ -z "${3:-}" ] || p="'$3'"
-  db "INSERT INTO instances (id, state, parent) VALUES ('$1', '$2', $p)"
+  db "INSERT INTO instances (id, state, parent_instance_id) VALUES ('$1', '$2', $p)"
 }
 st() { db "SELECT state FROM instances WHERE id = '$1'"; }
 touch_row() { db "UPDATE instances SET updated_at = updated_at + 1 WHERE id = '$1'"; }
@@ -43,7 +43,7 @@ fake_srv_req() {
   case "$m $p" in
     "GET /api/v1/instances?"*)
       echo "GET list" >> "$F/log"
-      printf '200 %s' "$(db -json "SELECT id, state, parent AS parentInstanceId FROM instances ORDER BY rowid DESC" | jq -cs '.[0] // []')" ;;
+      printf '200 %s' "$(db -json "SELECT id, state, parent_instance_id AS parentInstanceId FROM instances ORDER BY rowid DESC" | jq -cs '.[0] // []')" ;;
     "GET /api/v1/instances/"*)
       id="${p##*/}"; echo "GET $id" >> "$F/log"
       if [ -f "$F/fail-get-$id" ]; then printf '500 {}'; return 0; fi
@@ -58,7 +58,7 @@ fake_srv_req() {
         running/)
           db "UPDATE instances SET state = 'paused', updated_at = updated_at + 1 WHERE id = '$id';
               UPDATE instances SET paused_from_state = state, state = 'paused', paused_by_instance_id = '$id', updated_at = updated_at + 1
-                WHERE parent = '$id' AND state IN ('running', 'waiting')"
+                WHERE parent_instance_id = '$id' AND state IN ('running', 'waiting')"
           printf '200 {}' ;;
         paused/?*) db "UPDATE instances SET paused_by_instance_id = NULL, updated_at = updated_at + 1 WHERE id = '$id'"; printf '200 {}' ;;
         *) printf '409 {}' ;;
@@ -396,6 +396,74 @@ fake_srv_req() {
   run stop_for_owner "test"
   [ "$(( $(posts resume "$A") + $(posts resume "$B") ))" = 1 ]
   grep -q "deadline passed during cleanup" "$PROMOTE_DIR/notify.md"
+}
+
+@test "cleanup lists a paused child spawned during cleanup whose mark a resume cleared" {
+  add "$A" running
+  pause_manifest; pause_running later
+  eval "orig_$(declare -f srv_req)"
+  # While A's resume is in flight a child appears, cascade-paused; the resume
+  # claims its mark and fails to restore it.
+  srv_req() {
+    if [[ "$2" == */resume ]]; then orig_srv_req "$@"; add "$C" paused "$A"; return 0; fi
+    orig_srv_req "$@"
+  }
+  run stop_for_owner "test"
+  grep -q "$C" "$PROMOTE_DIR/notify.md"
+  [ "$(posts resume "$C")" = 0 ]
+}
+
+@test "cleanup lists a paused grandchild spawned during cleanup" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" completed "$A"
+  eval "orig_$(declare -f srv_req)"
+  srv_req() {
+    if [[ "$2" == */resume ]]; then orig_srv_req "$@"; add "$C" paused "$B"; return 0; fi
+    orig_srv_req "$@"
+  }
+  run stop_for_owner "test"
+  grep -q "$C" "$PROMOTE_DIR/notify.md"
+}
+
+@test "a child that ended without our mark is not reported as ended under our pause" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$C" completed "$A"
+  run drain later
+  [ "$status" -eq 0 ]
+  [ "$(journal_get '.ended_owned | index("'"$C"'") == null')" = true ]
+}
+
+@test "no resume is sent when the deadline passes while its intent is written" {
+  add "$A" running
+  pause_manifest; pause_running later
+  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
+  eval "orig_$(declare -f intent)"
+  intent() { orig_intent "$@"; [ "$1" != resume ] || /bin/sleep 3; }
+  run stop_for_owner "test"
+  [ "$(posts resume "$A")" = 0 ]
+  [ "$(journal_get "[.intents[] | select(.kind == \"answer\" and .op == \"resume\" and .code == \"not_sent\")] | length")" = 1 ]
+}
+
+@test "a late cascade that was cancelled is reported as ended by the drain" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$C" cancelled "$A"; db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
+  run drain later
+  [ "$status" -eq 0 ]
+  [ "$(journal_get '.ended_owned | index("'"$C"'") != null')" = true ]
+}
+
+@test "a first promotion's cleanup past the deadline keeps the unfenced warning" {
+  add "$A" running
+  pause_manifest; pause_running later
+  PROMOTE_DRAIN_TIMEOUT=2 SWEEP_EVERY=1
+  registered_paused() { /bin/sleep 3; echo "$A"; }
+  run drain first
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"admission was not fenced"* ]]
+  [ "$(posts resume "$A")" = 0 ]
 }
 
 @test "an expired drain times out without resuming anything, even with a registration" {

@@ -1272,6 +1272,7 @@ DRAIN_GAP=10
 # Set only by the --announced flag of this run, never inherited (decision
 # 0079): an acknowledgement must come from the owner rerunning the script.
 PROMOTE_ANNOUNCED=0
+DRAIN_FENCE="" # set by drain: the first promotion's unfenced-admission warning
 
 # srv_req <method> <path> [body]: the bound server's API, "<code> <body>".
 srv_req() { dev_api "$1" "http://127.0.0.1:$SRV_PORT$2" "${@:3}"; }
@@ -1366,14 +1367,32 @@ owned_ids() {
 # still_paused <roots-json> <cascades-json>: the instances, one per line,
 # still paused that are among <cascades-json> or are marked as paused by
 # one of <roots-json>, read from the database read-only.
+# sql_ids <json-array>: the array's UUIDs as a quoted SQL list ('' when none).
+sql_ids() {
+  jq -rn --argjson a "$1" '$a | unique | map(select(test("^[0-9a-f-]{36}$")) | "\u0027\(.)\u0027") | join(",")'
+}
+
+# descendants_sql <sql-id-list>: a subquery for every instance spawned, at
+# any depth, under the listed roots (the spawn hierarchy, which a cleared
+# cascade mark does not erase).
+descendants_sql() {
+  printf "(WITH RECURSIVE d(id) AS (SELECT id FROM instances WHERE parent_instance_id IN (%s)
+      UNION SELECT i.id FROM instances i JOIN d ON i.parent_instance_id = d.id) SELECT id FROM d)" "$1"
+}
+
 still_paused() {
-  local out ids
-  ids="$(jq -rn --argjson r "$1" --argjson c "$2" '$r + $c | unique | map(select(test("^[0-9a-f-]{36}$")) | "\u0027\(.)\u0027") | join(",")')" || return 1
+  local out ids rids
+  ids="$(sql_ids "$(jq -cn --argjson r "$1" --argjson c "$2" '$r + $c')")" || return 1
   [ -n "$ids" ] || return 0
+  rids="$(sql_ids "$1")" || return 1
+  # A paused descendant of a root is listed even with no mark: a resume can
+  # claim a late cascade's mark and fail to restore it. It is listed for the
+  # owner, never resumed.
   out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
     "SELECT id FROM instances WHERE state = 'paused'
         AND (paused_by_instance_id IN ($ids)
-             OR (id IN ($ids) AND id NOT IN (SELECT value FROM json_each('$1'))))" 2>&1)" ||
+             OR (id IN ($ids) AND id NOT IN (SELECT value FROM json_each('$1')))
+             OR id IN $(descendants_sql "${rids:-NULL}"))" 2>&1)" ||
     die "cannot read what is still paused: $out"
   [ -z "$out" ] || jq -r '.[].id' <<< "$out"
 }
@@ -1504,9 +1523,9 @@ stop_for_owner() {
   # Past the drain's deadline nothing is resumed: everything stays paused,
   # as on a timeout.
   if drain_expired; then
-    notify "- past the drain's deadline: nothing resumed; stopped for the owner: $1"
+    notify "- past the drain's deadline: nothing resumed; stopped for the owner: $1${DRAIN_FENCE:-}"
     journal_set needs_owner "$(jq -cn --arg r "$1" '{stopped: ("past the drain deadline: " + $r)}')"
-    die "stop for the owner: $1; past the drain's deadline, nothing was resumed and the hold flag stays (see $PROMOTE_DIR/notify.md)"
+    die "stop for the owner: $1; past the drain's deadline, nothing was resumed and the hold flag stays${DRAIN_FENCE:-} (see $PROMOTE_DIR/notify.md)"
   fi
   # The live cascades of our roots, before any resume claims their marks.
   late="$(still_paused "$(journal_get '[.owned[]? | select(.root) | .id]')" '[]' | jq -Rsc 'split("\n") | map(select(length > 0))')" || exit 1
@@ -1531,6 +1550,11 @@ stop_for_owner() {
       continue
     fi
     intent resume "$i"
+    if drain_expired; then # the intent's write took us past it: not sent
+      answer resume "$i" not_sent ""
+      notify "- the drain's deadline passed during cleanup; left paused: $i"
+      continue
+    fi
     r="$(srv_req POST "/api/v1/instances/$i/resume")"
     answer resume "$i" "${r%% *}" "$(printf '%s' "${r#* }" | sha256sum | cut -d' ' -f1)"
     [ "${r%% *}" = 200 ] || notify "- this promotion's pause of $i could not be resumed (${r%% *}); left paused"
@@ -1651,6 +1675,20 @@ drain_clean() {
       *) echo "$i is no longer paused"; return 1 ;;
     esac
   done
+  # A cascade that reached one of our roots after it was paused (a child
+  # spawned since) and then ended still carries our mark: it ended under our
+  # pause, so it is reported too (decision 0082).
+  local rids late
+  rids="$(sql_ids "$(journal_get '[.owned[]? | select(.root) | .id]')")" || { echo "cannot read the journal's owned pauses"; return 1; }
+  if [ -n "$rids" ]; then
+    late="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
+      "SELECT id FROM instances WHERE state IN ('completed', 'failed', 'cancelled')
+          AND paused_by_instance_id IS NOT NULL AND id IN $(descendants_sql "$rids")" 2>&1)" ||
+      { echo "cannot read the roots' descendants: $late"; return 1; }
+    for i in $( [ -z "$late" ] || jq -r '.[].id' <<< "$late"); do
+      grep -qx -- "$i" <<< "$ids" || DRAIN_ENDED+=("$i")
+    done
+  fi
   local P="${PROMOTE_PROC:-/proc}" k others="" browsers=0
   kids="$(cat "$P/$SRV_PID"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
   # The server's own layout browser is not work in flight (decision 0074).
@@ -1668,6 +1706,7 @@ drain_clean() {
 drain() {
   local start now t1="" why="" limit="${PROMOTE_DRAIN_TIMEOUT:-1800}" fence="" i
   [ "$1" != first ] || fence="; admission was not fenced (the server reports configured: false), so a run admitted after the last sweep fails at the restart"
+  DRAIN_FENCE="$fence" # cleanup past the deadline reports it too
   local reg out
   start="$(date +%s)"
   DRAIN_DEADLINE=$((start + limit))
