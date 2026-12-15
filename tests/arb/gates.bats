@@ -2528,3 +2528,93 @@ esac'
   # Its working directory is gone.
   [ -z "$(ls -A "$T/tmpd")" ]
 }
+
+# --- --repeat (decision 0066) ---------------------------------------------
+
+# repeat_setup: HEAD at the base (a Go module, example.com/m, from mkrepo)
+# and a test_defect record for domain/thing:TestRoot.
+repeat_setup() {
+  REC='. + {test_defect: true, test_file: "domain/thing/thing_test.go"}'
+  export ARB_TEST_SEM_LIMIT=2
+}
+# root_run <n> <pass|fail|skip|pkgfail|dead>: the n-th re-run's events.
+root_run() {
+  case "$2" in
+    pass|fail|skip) { ev domain/thing TestRoot run; ev domain/thing TestRoot "$2"
+                      ev domain/thing - "$([ "$2" = fail ] && echo fail || echo pass)"; } > "$T/rerun$1.json" ;;
+    pkgfail) { ev domain/thing TestRoot run; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/rerun$1.json" ;;
+    dead) ev domain/thing TestRoot run > "$T/rerun$1.json" ;;
+  esac
+}
+all_runs() { local i; for i in $(seq 1 20); do root_run "$i" "$1"; done; }
+repeat() { run_lib gates.sh "$(snap | jq -c "${1:-.}")" --init-key init --slice-key slice --repeat; }
+REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git -C "$WORK" rev-parse HEAD)"; }
+
+@test "rerun_evidence reports the root's own result" {
+  root_run 1 skip; root_run 2 fail
+  f="$(sed -n '/^rerun_evidence() {/,/^}/p' "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh")"
+  eval "$f"
+  [ "$(rerun_evidence "$T/rerun1.json" example.com/m/domain/thing TestRoot 0 | jq -r .root)" = skip ]
+  [ "$(rerun_evidence "$T/rerun2.json" example.com/m/domain/thing TestRoot 1 | jq -r .root)" = fail ]
+}
+
+@test "repeat: counts explicit root passes and failures" {
+  repeat_setup; all_runs pass; root_run 3 fail; root_run 7 fail
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(j '[.count, .complete, .passed, .failed, .incomplete] | map(tostring) | join(" ")')" = "20 20 18 2 0" ]
+  [ "$(j '.root.dir + ":" + .root.name')" = domain/thing:TestRoot ]
+  [ "$(j .head_sha)" = "$BASE" ] && [ "$(j .base_sha)" = "$BASE" ] && [ "$(j .run_id)" = run-0001 ] && [ "$(j .runner)" = host ]
+  [ "$(j .plan_sha256 | wc -c)" -eq 65 ]
+  [ "$(jq -c . "$(REPEAT_JSON)")" = "$(printf '%s' "$output" | jq -c .)" ]
+}
+
+@test "repeat: a skipped root, a package-only failure or a dead run is incomplete" {
+  repeat_setup; all_runs pass; root_run 2 skip; root_run 5 pkgfail; root_run 9 dead
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(j '[.complete, .passed, .failed, .incomplete] | map(tostring) | join(" ")')" = "17 17 0 3" ]
+}
+
+@test "repeat: each run gets a fresh snapshot" {
+  repeat_setup; all_runs pass
+  GO_DIRTY=1 repeat
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/dirty.log" ]
+}
+
+@test "repeat: keeps the check-mode evidence" {
+  repeat_setup; all_runs pass
+  gates
+  ev_dir="$T/trusted/evidence/run-0001/$BASE"
+  [ -f "$ev_dir/summary.json" ]
+  before="$(cat "$ev_dir/summary.json" "$ev_dir/tamper/findings.json")"
+  rm -f "$T/rerun.n"
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ev_dir/summary.json" "$ev_dir/tamper/findings.json")" = "$before" ]
+}
+
+@test "repeat: refuses without a test_defect plan" {
+  repeat_setup; all_runs pass; REC=''
+  repeat
+  [ "$status" -eq 3 ]
+  [ ! -e "$(REPEAT_JSON)" ]
+}
+
+@test "repeat: refuses without a semaphore limit from the environment" {
+  repeat_setup; all_runs pass; unset ARB_TEST_SEM_LIMIT
+  repeat '. + {test_sem_limit: 2}'
+  [ "$status" -eq 3 ]
+  [ ! -e "$(REPEAT_JSON)" ]
+}
+
+@test "repeat: semaphore unavailable leaves runs incomplete" {
+  repeat_setup; all_runs pass
+  export ARB_TEST_SEM_LIMIT=1 ARB_TEST_SEM_TIMEOUT=1
+  mkdir -p "$T/sem"; exec 8>>"$T/sem/slot.1"; flock -n 8
+  repeat
+  exec 8>&-
+  [ "$status" -eq 0 ]
+  [ "$(j .incomplete)" = 20 ]
+}
