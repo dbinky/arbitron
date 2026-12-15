@@ -324,3 +324,145 @@ failing_git() {
   [ "$status" -eq 3 ]
   [[ "$stderr" == *"cannot inspect"* ]]
 }
+
+# --- test-defect plans (decision 0066) -------------------------------------
+
+# defect_setup: the root test is already on the base (a flaky test), and the
+# approved record is a test_defect plan bound to pkg/a/a_test.go.
+defect_setup() {
+  commit_file "$WORK" pkg/a/a_test.go "$ROOTSRC"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  printf -- '---\nslice: FIX-2\n---\n' > "$T/plan.md"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"}],"test_defect":true,"test_file":"pkg/a/a_test.go"}')"
+}
+# rep <passed> <failed> [jq-filter]: repeat.json for HEAD, as gates.sh --repeat writes it.
+rep() {
+  local h; h="$(head_sha)"
+  mkdir -p "$T/trusted/evidence/run-0001/$h"
+  jq -n --arg h "$h" --arg b "$BASE" --arg p "$PSHA" --argjson ps "$1" --argjson f "$2" '
+    {head_sha:$h, base_sha:$b, run_id:"run-0001", runner:"container", plan_sha256:$p,
+     root:{dir:"pkg/a", name:"TestBug"}, count:20, complete:($ps + $f), passed:$ps, failed:$f,
+     incomplete:(20 - $ps - $f), semaphore_wait_seconds:0}' | jq "${3:-.}" > "$T/trusted/evidence/run-0001/$h/repeat.json"
+}
+defect_red() { defect_setup; rep 18 2; red; [ "$(j .verdict)" = red ]; RED="$(head_sha)"; }
+FLAKY_FIX='package a
+
+import "testing"
+
+func TestBug(t *testing.T) { t.Parallel() }'
+
+@test "defect red: the base with a failing repeat is red" {
+  defect_setup; rep 18 2
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+  [ "$(j .test_file)" = pkg/a/a_test.go ]
+  jq -e '.verdict == "red"' "$T/trusted/evidence/run-0001/repro/$(head_sha).json"
+}
+
+@test "defect red: twenty passing runs are not reproduced" {
+  defect_setup; rep 20 0
+  red
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = not_reproduced ]
+}
+
+@test "defect red: commits past the base are not red, before any evidence" {
+  defect_setup
+  commit_file "$WORK" pkg/a/other_test.go 'package a'
+  red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = not_red ]
+  [ "$(j '.reasons | join(",")')" = not_at_base ]
+}
+
+@test "defect red: evidence that does not match is refused" {
+  defect_setup
+  for f in '.head_sha = "x"' '.base_sha = "x"' '.run_id = "run-0002"' '.runner = "host"' '.plan_sha256 = "x"' \
+           '.root.name = "TestOther"' '.root.dir = "pkg/b"' '.count = 19' '.complete = 19' '.passed = 17' \
+           '.complete = 1 | .passed = 0 | .failed = 1 | .incomplete = 19' \
+           '.complete = 0 | .passed = 0 | .failed = 0 | .incomplete = 20' \
+           '.count = 21 | .incomplete = 1' '.incomplete = 1'; do
+    rep 18 2 "$f"
+    red
+    [ "$status" -eq 3 ]
+  done
+  rm "$T/trusted/evidence/run-0001/$(head_sha)/repeat.json"
+  red
+  [ "$status" -eq 3 ]
+}
+
+@test "defect red: evidence on stdin is ignored" {
+  defect_setup; rep 20 0
+  red '. + {repeat: {failed: 5, complete: 20}, verdict: "red"}'
+  [ "$(j .verdict)" = not_red ]
+}
+
+@test "defect kept: only the test file changed, twenty green" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  kept "$(with_red)"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "defect kept: an unchanged head or an empty commit is not kept" {
+  defect_red
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = test_file_unchanged ]
+  git -C "$WORK" commit -q --allow-empty -m empty
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = test_file_unchanged ]
+}
+
+@test "defect kept: a production file or another test file is outside the test file" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  commit_file "$WORK" pkg/a/a.go 'package a // changed'
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = outside_test_file ]
+  [ "$(j '.touched | join(",")')" = pkg/a/a.go ]
+  git -C "$WORK" reset -q --hard HEAD~1
+  commit_file "$WORK" pkg/a/b_test.go 'package a'
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = outside_test_file ]
+}
+
+@test "defect kept: a renamed root test is not defined, even with every run incomplete" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go 'package a
+
+import "testing"
+
+func TestBugRenamed(t *testing.T) {}'
+  rep 0 0
+  kept "$(with_red)"
+  [ "$status" -eq 0 ]
+  [ "$(j '.reasons | join(",")')" = root_test_not_defined ]
+}
+
+@test "defect kept: one failing run of twenty is not green" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 19 1
+  kept "$(with_red)"
+  [ "$(j '.reasons | join(",")')" = repeat_not_green ]
+}
+
+@test "defect kept: evidence for another commit or incomplete is refused, stdin ignored" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0 '.head_sha = "x"'
+  kept "$(with_red)"
+  [ "$status" -eq 3 ]
+  rep 19 0
+  kept "$(with_red) | . + {repeat: {passed: 20, complete: 20}}"
+  [ "$status" -eq 3 ]
+}

@@ -625,3 +625,33 @@ GO
   [ "$status" -eq 0 ]
   [[ "$(j .summary)" == from-target* ]]
 }
+
+# --- test-defect plans (decision 0066): the scope is the bound test file
+
+DEFECT_REC='. + {test_defect: true, test_file: "pkg/a_test.go"}'
+
+@test "test_defect: a production edit inside scope_paths is out of scope" {
+  replace pkg/a.go 'return 1' 'return 2'
+  REC="$DEFECT_REC" gate
+  [ "$(kinds)" = out_of_scope ]
+  [ "$(j .force_void)" = true ]
+}
+
+@test "test_defect: a sibling test file inside scope_paths is out of scope" {
+  printf 'package pkg\n' > "$WORK/pkg/b_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$(kinds)" = out_of_scope ]
+}
+
+@test "test_defect: an edit to the bound test file alone is in scope" {
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$status" -eq 0 ]
+  [[ "$(kinds)" != *out_of_scope* ]]
+}
+
+@test "test_defect: a record without its test file is refused" {
+  replace pkg/a.go 'return 1' 'return 2'
+  REC='. + {test_defect: true}' gate
+  [ "$status" -eq 2 ]
+}

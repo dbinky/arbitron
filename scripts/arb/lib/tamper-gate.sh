@@ -148,6 +148,12 @@ SCOPE="$(jq -c '
   | if length == 0 then error("scope_paths is empty") else . end
   | map(if . == "" or . == "." or startswith("/") or test("(^|/)\\.\\.(/|$)") or test("\\\\")
         then error("unsafe scope entry: " + .) else . end)' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
+# A test_defect plan (decision 0066) may change only the one test file
+# slice-check bound from the base: that file is the whole scope.
+if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
+  SCOPE="$(jq -c 'if (.test_file | type) == "string" and .test_file != "" then [.test_file]
+                  else error("the test_defect record names no test_file") end' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
+fi
 
 B="$(tg rev-parse --verify -q "${BASE_ARG:-$INIT_BASE}^{commit}")" || die "base is not a commit: ${BASE_ARG:-$INIT_BASE}"
 H="$(tg rev-parse --verify -q "${HEAD_ARG:-$ARB_HEAD}^{commit}")" || die "head is not a commit: ${HEAD_ARG:-$ARB_HEAD}"
