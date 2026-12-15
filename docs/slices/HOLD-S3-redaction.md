@@ -20,6 +20,12 @@ is HOLD-S3's existing root test, which must still pass.
 
 ## Task 1: Rename the field and move the addresses
 
+- [ ] Before any edit, run the redaction check on the two files and see it
+  fail: `bash scripts/ops/redaction-check.sh --require-denylist --files
+  adapter/http/auth_middleware.go adapter/http/auth_middleware_token_id_test.go`.
+  It must report a `hostname` finding on each line that reads the
+  middleware's `local` field (two today) and an `email` finding on each of the two test addresses. If it reports none of
+  them, stop and say so: the slice's premise is wrong.
 - [ ] In `adapter/http/auth_middleware.go`, rename the `AuthMiddleware`
   struct field `local` (type `*localDeps`) to `localMode`, and every use of it
   in `adapter/http/` (production and tests). Do not rename the type
@@ -27,12 +33,15 @@ is HOLD-S3's existing root test, which must still pass.
 - [ ] In `adapter/http/auth_middleware_token_id_test.go`, change the two
   email addresses at the non-reserved domain to the same local part at
   `example.com`, and every assertion that names them.
-- [ ] Confirm that no line in the slice's diff matches the redaction check:
-  `bash scripts/ops/redaction-check.sh --require-denylist --diff <base> -- .`
-  over the branch's new commit reports nothing (if the denylist is absent
-  there, run it without `--require-denylist` and say so).
+- [ ] Rerun the same command from the first step; it must print
+  `redaction-check: clean`. Then run it over the slice's outgoing commits
+  against the PR target: `bash scripts/ops/redaction-check.sh
+  --require-denylist --diff origin/arb/hold-s3-fence --head HEAD -- .`, which
+  must also be clean. Both runs require the denylist; if it cannot be read,
+  stop and say so (a scan without it is not verification).
 - [ ] The root test `cmd/arbitron:TestMaintenanceHold_WriteFence_Root`
-  (`cmd/arbitron/maintenance_hold_fence_test.go`) still passes:
+  (`cmd/arbitron/maintenance_hold_fence_test.go`) still passes, as a wiring
+  regression check:
   `go test ./cmd/arbitron/ -run '^TestMaintenanceHold_WriteFence_Root$' -count=1`.
 - [ ] Run `go test ./adapter/http/ -count=1` and `gofmt -l adapter/http`.
   No test may be weakened or removed.
