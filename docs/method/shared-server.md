@@ -57,26 +57,41 @@ The flag is a file on disk, so the hold survives the restart in the middle of
 a promotion and lasts until the promotion removes it.
 
 A promotion, under the flag, in order: pause every running instance and record
-the state each had; drain until two consecutive sweeps show no active walker,
-no in-flight state write, no running node execution and no child process; back
-up; swap the binary; run the read-only checks that only ever run against that
+the state each had; drain until two consecutive sweeps at least ten seconds
+apart are quiet — the hold report lists no active walkers and no active turns,
+and no instance has changed state for ten seconds — and every owned pause is
+still paused and the server process has no children; back up the database;
+swap the binary; run the read-only checks that only ever run against that
 server; apply the workflow and library change set; resume exactly the
 instances it paused, children before their waiting parents; then remove the
-flag and tell the other sessions. A rollback before real work resumes restores
-the binary and, if a migration ran, the database backup, with the flag still in
-place.
+flag and tell the other sessions.
+
+A rollback before real work resumes restores the old binary only when the new
+build ran no migration, with the flag still in place. A promotion that ran a
+migration and then failed does not restore the database: it stops in
+`needs_owner` with the server stopped and held and everything paused, keeps
+the backup and the old binary, and leaves the decision to the owner. Database
+restoration is never automatic.
 
 **No session restarts the server outside that protocol.** A project that needs
 a fix deployed asks the session that owns promotion, and does not reach for the
 service manager itself.
 
 [`scripts/ops/promote-prod.sh`](../../scripts/ops/promote-prod.sh) is
-Arbitron's reference implementation of the protocol, with the design it follows
-in [the promotion design](../designs/2026-12-09-promote-prod.md). The version in
-the tree is build-only: `run` and `recover` against the production target
-refuse until the exclusive window (the database-owner lock and the
-promotion-token fence) is deployed, and the disposable target exists for the
-tests that drive the full path against a throwaway server.
+Arbitron's reference script for the protocol, and
+[the promotion design](../designs/2026-12-09-promote-prod.md) is the design it
+follows. The full promotion path is not implemented in the version in the tree:
+`run`, `recover` and `watch` end by refusing as not implemented against the
+disposable target, and any production target refuses even earlier, until the
+exclusive window (the database-owner lock and the promotion-token fence) is
+deployed. What is implemented is the dev dry run: it takes the hold, drains,
+stops and backs up dev, then starts it held and checks the hold report, a
+refused fenced write, a queued trigger and the release. The disposable tests
+exercise that harness and its prerequisite helpers — the journal, the artifact
+and canary bindings, the flag's path and its exclusive create and remove, the
+checks that bind the running server, and the exclusive-use checks — against a
+throwaway server and stubs. They do not drive the full `run`, `recover` and
+`watch` path.
 
 ### Agreed, and not built yet
 
