@@ -1,7 +1,7 @@
 # 0081: The redaction check allows reserved domains and assignments to a `local` field
 
 - **Source:** DR-027, question 1 (answered 1A, 2026-12-14: the owner took the recommended answer on every open request)
-- **Status:** Accepted
+- **Status:** Superseded by [0084](0084-reserved-domain-allowance-withdrawn.md) (DR-030, 2026-12-15)
 - **Applies to:** scripts/ops/redaction-check.sh; HOLD-S3 (the promotion write fence)
 
 ## Decision
