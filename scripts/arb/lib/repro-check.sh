@@ -234,7 +234,14 @@ fi
 # diff, no textconv), beside the gate evidence, for the judges: they read it
 # instead of running git in the doer's work tree, where replace refs or local
 # config could show them something else.
+# The judges start at the workspace's top level, where a harness reads
+# instruction and config files (AGENTS.md, .codex/ and the like): only what
+# the ARB scripts create may be there (review-export.sh holds ARB-docfix to
+# the same rule).
 change_diff() {
+  _extra="$(cd "$INIT_WS" && find . -mindepth 1 -maxdepth 1 ! -name src ! -name work ! -name arb-review -print | sed 's|^\./||' | head -n 20 | tr '\n' ' ')" ||
+    fail "cannot list the workspace"
+  [ -z "$_extra" ] || refuse "the workspace holds files outside src/ and work/, where the judges start: $_extra"
   _cd="$TR/evidence/$INIT_RUN/$ARB_HEAD"
   mkdir -p "$_cd" || fail "cannot create $_cd"
   tg diff --no-ext-diff --no-textconv "$INIT_BASE" "$ARB_HEAD" -- > "$_cd/change.diff.tmp" ||
@@ -261,13 +268,19 @@ if [ "$DEFECT" = true ]; then
   fi
   # Every path an outgoing commit touches, not only the net diff: a
   # production edit made and then reverted is still pushed.
+  # Byte-oriented, as finalize-pr.sh --docs: git's status is checked, a name
+  # holding a control character is refused (a newline would split it into
+  # an allowed name), and no step drops a name that is not UTF-8.
+  : > "$TMP/hist.z"
   if [ "$DESC" = true ]; then
-    tg log -z --format= --name-only --no-renames -m "$RED..$ARB_HEAD" -- | tr '\0' '\n' > "$TMP/hist" ||
+    tg log -z --format= --name-only --no-renames -m "$RED..$ARB_HEAD" -- > "$TMP/hist.z" 2>/dev/null ||
       fail "cannot list the outgoing commits' paths"
-  else
-    : > "$TMP/hist"
   fi
-  sort -u "$TMP/since" "$TMP/hist" | grep -v '^$' | grep -vxF -- "$TFILE" > "$TMP/touched" || true
+  if [ "$(tr -d '\000' < "$TMP/hist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+    refuse "an outgoing commit touches a path holding a control character"
+  fi
+  { tr '\000' '\n' < "$TMP/hist.z"; cat "$TMP/since"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u |
+    { LC_ALL=C grep -avxF -- "$TFILE" || true; } > "$TMP/touched"
   DEFINED=false
   tg show "$ARB_HEAD:$TFILE" 2>/dev/null | grep -qE "^func $R_NAME\\(" && DEFINED=true
   jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson def "$DEFINED" \
@@ -285,6 +298,13 @@ if [ "$DEFECT" = true ]; then
     if ! jq -e '.passed == 20' "$TMP/rep.json" >/dev/null; then
       jq '.verdict = "not_kept" | .reasons = ["repeat_not_green"]' "$TMP/out" > "$TMP/out2" && mv "$TMP/out2" "$TMP/out"
     fi
+  fi
+  # The trusted kept record finalize-pr.sh requires for a test-defect plan.
+  if jq -e '.verdict == "kept"' "$TMP/out" >/dev/null; then
+    mkdir -p "$RDIR"
+    jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" --arg b "$INIT_BASE" \
+      '. + {run_id: $r, plan_sha256: $p, base_sha: $b, test_defect: true}' "$TMP/out" > "$RDIR/.kept-$ARB_HEAD.tmp"
+    mv "$RDIR/.kept-$ARB_HEAD.tmp" "$RDIR/kept-$ARB_HEAD.json"
   fi
   cat "$TMP/out"
   exit 0

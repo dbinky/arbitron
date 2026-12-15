@@ -246,6 +246,15 @@ if [ -n "${ARB_GATE_RUNNER:-}" ]; then
   esac
 fi
 SEM="${ARB_TEST_SEM:-/tmp/arb-test.sem}"
+# Repeat mode takes its limit from the environment only (a plain 1-999:
+# "00", a leading zero or an overflowing value would pass a digits-only
+# check and then never lock), and refuses before anything reads stdin's.
+if [ "$MODE" = repeat ]; then
+  case "${ARB_TEST_SEM_LIMIT:-}" in
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+    *) refuse "repeat mode needs a positive ARB_TEST_SEM_LIMIT (1-999) in the environment" ;;
+  esac
+fi
 SEM_LIMIT="${ARB_TEST_SEM_LIMIT:-$(get test_sem_limit)}"
 [ -n "$SEM_LIMIT" ] || SEM_LIMIT=0
 int_or_die "semaphore limit" "$SEM_LIMIT"
@@ -595,12 +604,6 @@ if [ "$MODE" = repeat ]; then
   [ "$PLAN_OK" = true ] || refuse "no approved plan for this run: ${PLAN_ERR:-no --slice-key given}"
   jq -e '.test_defect == true and (.root_tests | length) == 1 and (.test_file | type) == "string"' "$TMP/plan.json" >/dev/null 2>&1 ||
     refuse "the approved plan is not a test_defect plan (decision 0066)"
-  # A plain positive number (1-999): "00", a leading zero or an overflowing
-  # value would pass a digits-only check and then never lock.
-  case "${ARB_TEST_SEM_LIMIT:-}" in
-    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
-    *) refuse "repeat mode needs a positive ARB_TEST_SEM_LIMIT (1-999) in the environment" ;;
-  esac
   SEM_LIMIT="$ARB_TEST_SEM_LIMIT"
   R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"

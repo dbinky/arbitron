@@ -2621,10 +2621,10 @@ REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git
 
 @test "repeat: a semaphore limit that is not a plain positive number refuses" {
   repeat_setup; all_runs pass
-  for v in 00 007 99999999999999999999 -1; do
+  for v in 00 007 99999999999999999999 -1 x ""; do
     export ARB_TEST_SEM_LIMIT="$v"
     repeat
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 3 ]
     [ ! -e "$(REPEAT_JSON)" ]
   done
 }

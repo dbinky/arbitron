@@ -781,12 +781,14 @@
         "interpreter": "/bin/sh",
         "args": [
           "--init-key",
-          "init"
+          "init",
+          "--head",
+          "{{kept-check.head_sha}}"
         ],
         "timeoutSeconds": 600
       },
       "label": "Push and open the PR",
-      "description": "",
+      "description": "Pushes only the commit the judges reviewed (kept-check.head_sha, whose trusted diff they read).",
       "errorBehavior": {}
     },
     {

@@ -317,8 +317,16 @@ if [ "$(jq -r '.history_rewritten' "$TMP/shared.json")" != true ]; then
   # A test-defect plan's scope covers every outgoing commit, not only the net
   # diff: a production edit made and reverted is still pushed.
   if [ "$DEFECT" = true ]; then
-    tg log -z --format= --name-only --no-renames -m "$B..$H" -- | tr '\0' '\n' | grep -v '^$' >> "$TMP/paths" || true
-    sort -u "$TMP/paths" -o "$TMP/paths"
+    # Byte-oriented, as finalize-pr.sh --docs: git's status is checked, a
+    # name holding a control character is refused (a newline would split it
+    # into an allowed name), and no step drops a name that is not UTF-8.
+    tg log -z --format= --name-only --no-renames -m "$B..$H" -- > "$TMP/hist.z" 2>/dev/null ||
+      die "cannot list the outgoing commits' paths"
+    if [ "$(tr -d '\000' < "$TMP/hist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+      die "an outgoing commit touches a path holding a control character"
+    fi
+    { tr '\000' '\n' < "$TMP/hist.z"; cat "$TMP/paths"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u > "$TMP/paths.all"
+    mv "$TMP/paths.all" "$TMP/paths"
   fi
 
   # Scope (forced).

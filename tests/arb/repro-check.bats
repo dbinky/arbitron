@@ -506,3 +506,60 @@ func TestBugRenamed(t *testing.T) {}'
   [ "$(j .verdict)" = kept ]
   grep -q 'fixed' "$(j .diff_file)"
 }
+
+@test "kept refuses when the workspace top level holds anything but src/ and work/ (judges start there)" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  for f in AGENTS.md .codex; do
+    mkdir -p "$WS/src"
+    if [ "$f" = .codex ]; then mkdir "$WS/.codex"; else echo hi > "$WS/$f"; fi
+    kept "$(with_red)"
+    [ "$status" -eq 3 ]
+    rm -rf "${WS:?}/$f"
+  done
+}
+
+@test "defect kept records a trusted kept verdict for the head" {
+  defect_red
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j .verdict)" = kept ]
+  rec="$T/trusted/evidence/run-0001/repro/kept-$(head_sha).json"
+  [ "$(jq -r '.verdict + " " + .head_sha + " " + .red_sha + " " + .run_id' "$rec")" = "kept $(head_sha) $RED run-0001" ]
+  [ "$(jq -r .test_defect "$rec")" = true ]
+}
+
+@test "defect kept records nothing when not kept" {
+  defect_red
+  commit_file "$WORK" pkg/a/a.go 'package a // changed'
+  rep 20 0
+  kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/kept-$(head_sha).json" ]
+}
+
+@test "defect kept: a reverted path with a control character in its name refuses" {
+  defect_red
+  nl='pkg/a/a_test.go
+'
+  commit_file "$WORK" "$nl" 'x'
+  git -C "$WORK" rm -q "$nl" && git -C "$WORK" commit -q -m revert
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  kept "$(with_red)"
+  [ "$status" -eq 3 ]
+}
+
+@test "defect kept: a reverted path that is not UTF-8 is still outside the test file" {
+  defect_red
+  bad="$(printf 'pkg/a/\377.go')"
+  commit_file "$WORK" "$bad" 'package a'
+  git -C "$WORK" rm -q "$bad" && git -C "$WORK" commit -q -m revert
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  LC_ALL=C.UTF-8 kept "$(with_red)"
+  [ "$(j .verdict)" = not_kept ]
+  [ "$(j '.reasons | join(",")')" = outside_test_file ]
+}

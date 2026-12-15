@@ -663,3 +663,22 @@ DEFECT_REC='. + {test_defect: true, test_file: "pkg/a_test.go"}'
   REC="$DEFECT_REC" gate
   [[ "$(kinds)" == *out_of_scope* ]]
 }
+
+@test "test_defect: a reverted path with a control character in its name is refused" {
+  nl='pkg/a_test.go
+'
+  printf 'x\n' > "$WORK/$nl"; change
+  git -C "$WORK" rm -q "$nl"; git -C "$WORK" commit -q -m revert
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$status" -ne 0 ] || [[ "$(kinds)" == *out_of_scope* ]]
+}
+
+@test "test_defect: a reverted path that is not UTF-8 is still out of scope" {
+  bad="$(printf 'pkg/\377.go')"
+  printf 'package a\n' > "$WORK/$bad"; change
+  git -C "$WORK" rm -q "$bad"; git -C "$WORK" commit -q -m revert
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  LC_ALL=C.UTF-8 REC="$DEFECT_REC" gate
+  [[ "$(kinds)" == *out_of_scope* ]]
+}

@@ -737,3 +737,15 @@ $v"
   [ "$(j '.test_file | type')" = string ]
   [ -z "$(j .test_file)" ]
 }
+
+@test "a root_test declared twice is a violation" {
+  defect_base
+  write_plan "$(printf '%s\nroot_test: adapter/runner:TestOther' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+  write_plan "$(printf '%s\nroot_test:\n  - adapter/runner:TestOther' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+}
