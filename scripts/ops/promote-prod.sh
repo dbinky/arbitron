@@ -1359,7 +1359,7 @@ registered_paused() {
 # journal holds a manifest and an ownership list (an absent journal fails
 # closed).
 owned_ids() {
-  journal_get 'if has("manifest") and (.owned | type) == "array" then .owned[].id else error("no ownership list") end' 2>/dev/null ||
+  journal_get 'if (.manifest | type) == "array" and (.owned | type) == "array" then .owned[].id else error("no ownership list") end' 2>/dev/null ||
     die "the journal has no manifest and ownership list"
 }
 
@@ -1409,6 +1409,10 @@ pause_one() {
   esac
   drain_expired && return 0 # the read took us past the drain's deadline
   intent pause "$id"
+  if drain_expired; then # so did the intent's write: the pause is never sent
+    answer pause "$id" not_sent ""
+    return 0
+  fi
   r="$(srv_req POST "/api/v1/instances/$id/pause")"; code="${r%% *}"
   local digest; digest="$(printf '%s' "${r#* }" | sha256sum | cut -d' ' -f1)"
   if [ "$code" = 409 ]; then
@@ -1496,7 +1500,16 @@ drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DE
 # touched), list what is left in notify.md, keep the hold flag, record
 # needs_owner and stop.
 stop_for_owner() {
-  local roots i r row stamp
+  local roots i r row stamp late
+  # Past the drain's deadline nothing is resumed: everything stays paused,
+  # as on a timeout.
+  if drain_expired; then
+    notify "- past the drain's deadline: nothing resumed; stopped for the owner: $1"
+    journal_set needs_owner "$(jq -cn --arg r "$1" '{stopped: ("past the drain deadline: " + $r)}')"
+    die "stop for the owner: $1; past the drain's deadline, nothing was resumed and the hold flag stays (see $PROMOTE_DIR/notify.md)"
+  fi
+  # The live cascades of our roots, before any resume claims their marks.
+  late="$(still_paused "$(journal_get '[.owned[]? | select(.root) | .id]')" '[]' | jq -Rsc 'split("\n") | map(select(length > 0))')" || exit 1
   # Only a confirmed root pause, and only while it is still exactly the
   # pause this promotion made: paused, no cascade mark, and its stamp
   # unchanged (anything since, an operator's resume and pause, or the
@@ -1513,6 +1526,10 @@ stop_for_owner() {
       done
       continue
     fi
+    if drain_expired; then
+      notify "- the drain's deadline passed during cleanup; left paused: $i"
+      continue
+    fi
     intent resume "$i"
     r="$(srv_req POST "/api/v1/instances/$i/resume")"
     answer resume "$i" "${r%% *}" "$(printf '%s' "${r#* }" | sha256sum | cut -d' ' -f1)"
@@ -1524,7 +1541,7 @@ stop_for_owner() {
   # child spawned after the pause), whether its root was resumed or not.
   local roots_json left
   roots_json="$(journal_get '[.owned[]? | select(.root) | .id]')" || exit 1
-  left="$(still_paused "$roots_json" "$(journal_get '[.owned[]? | select(.root | not) | .id]')")" || exit 1
+  left="$(still_paused "$roots_json" "$(journal_get '[.owned[]? | select(.root | not) | .id]' | jq -c --argjson l "$late" '. + $l')")" || exit 1
   for i in $left; do notify "- still paused after cleanup, for the owner: $i"; done
   notify "- stopped for the owner: $1"
   journal_set needs_owner "$(jq -cn --arg r "$1" '{stopped: $r}')"
@@ -1675,9 +1692,15 @@ drain() {
       # A pass that ended past the deadline does not count.
       if [ -n "$t1" ] && [ $((now - t1)) -ge "$DRAIN_GAP" ] && ! drain_expired; then
         rm -f "$out"
-        journal_set drained "$(jq -cn --argjson a "$t1" --argjson b "$now" \
-          --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
-          '{drain: {clean_at: [$a, $b]}, ended_owned: $e}')"
+        # Merged only into the journal this drain read: one that has lost its
+        # manifest or ownership list since is never recreated as drained.
+        local done_state
+        done_state="$(journal_next 'if (.manifest | type) == "array" and (.owned | type) == "array"
+            then . + {drain: {clean_at: [$a, $b]}, ended_owned: $e, phase: "drained"} else error("journal lost") end' \
+          --argjson a "$t1" --argjson b "$now" \
+          --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')")" ||
+          die "the journal lost its manifest or ownership list during the drain; stop for the owner"
+        journal_write "$done_state"
         for i in $(journal_get '.ended_owned[]'); do notify "- paused by this promotion, then ended on its own (not resumed): $i"; done
         return 0
       fi

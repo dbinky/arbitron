@@ -118,6 +118,23 @@ fake_srv_req() {
   [ "$status" -ne 0 ]
 }
 
+@test "a manifest that is not a list is no journal" {
+  printf '{"manifest":null,"owned":[]}\n' > "$PROMOTE_DIR/state.json"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+}
+
+@test "a drain whose journal vanishes before its last write fails rather than recreate it" {
+  add "$A" running
+  pause_manifest; pause_running later
+  eval "orig_$(declare -f drain_clean)"
+  looks=0
+  drain_clean() { orig_drain_clean "$@" || return 1; looks=$((looks + 1)); [ "$looks" -lt 2 ] || rm -f "$PROMOTE_DIR/state.json"; }
+  run drain later
+  [ "$status" -ne 0 ]
+  [ ! -e "$PROMOTE_DIR/state.json" ] || [ "$(jq -r '.phase' "$PROMOTE_DIR/state.json")" != drained ]
+}
+
 # --- finding 2: cleanup resumes only a pause that is still this promotion's
 
 @test "cleanup leaves alone an owned pause someone touched since, and one that ended" {
@@ -162,6 +179,20 @@ fake_srv_req() {
   run stop_for_owner "test"
   [ "$(posts resume "$A")" = 1 ]
   grep -q "$B" "$PROMOTE_DIR/notify.md"
+}
+
+@test "cleanup lists a late cascade whose mark a resume cleared but did not restore" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$C" paused "$A"; db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
+  eval "orig_$(declare -f srv_req)"
+  # The resume claims C's mark, then fails to restore it.
+  srv_req() {
+    if [[ "$2" == */resume ]]; then db "UPDATE instances SET paused_by_instance_id = NULL WHERE id = '$C'"; db "UPDATE instances SET state = 'running' WHERE id = '$A'"; printf '200 {}'; return 0; fi
+    orig_srv_req "$@"
+  }
+  run stop_for_owner "test"
+  grep -q "$C" "$PROMOTE_DIR/notify.md"
 }
 
 # --- finding 3: the sweep pauses roots only, re-read before each pause
@@ -332,6 +363,39 @@ fake_srv_req() {
   srv_req() { [ "$1" != GET ] || [[ "$2" == *"?"* ]] || /bin/sleep 3; orig_srv_req "$@"; }
   sweep_new_running || true
   [ "$(posts pause "$A")" = 0 ]
+}
+
+@test "no pause is sent when the deadline passes while its intent is written" {
+  add "$A" running
+  pause_manifest
+  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
+  eval "orig_$(declare -f intent)"
+  intent() { orig_intent "$@"; /bin/sleep 3; }
+  sweep_new_running || true
+  [ "$(posts pause "$A")" = 0 ]
+  [ "$(journal_get "[.intents[] | select(.kind == \"answer\" and .instance == \"$A\" and .code == \"not_sent\")] | length")" = 1 ]
+}
+
+@test "cleanup past the deadline resumes nothing and reports the timeout" {
+  add "$A" running
+  pause_manifest; pause_running later
+  DRAIN_DEADLINE=$(( $(date +%s) - 1 ))
+  run stop_for_owner "a registration"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"deadline"* ]]
+  [ "$(posts resume "$A")" = 0 ]
+  [ "$(journal_get .phase)" = needs_owner ]
+}
+
+@test "a deadline that passes during cleanup leaves the remaining roots paused and listed" {
+  add "$A" running; add "$B" running
+  pause_manifest; pause_running later
+  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
+  eval "orig_$(declare -f srv_req)"
+  srv_req() { orig_srv_req "$@"; [[ "$2" != */resume ]] || /bin/sleep 3; }
+  run stop_for_owner "test"
+  [ "$(( $(posts resume "$A") + $(posts resume "$B") ))" = 1 ]
+  grep -q "deadline passed during cleanup" "$PROMOTE_DIR/notify.md"
 }
 
 @test "an expired drain times out without resuming anything, even with a registration" {
