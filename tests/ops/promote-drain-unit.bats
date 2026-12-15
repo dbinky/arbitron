@@ -10,12 +10,12 @@ C=cccccccc-0000-4000-8000-000000000003
 
 setup() {
   PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  OWNER_REPORT_ARMED=1 # bats owns the EXIT trap; the hook's own tests arm it for real in a subshell
   F="$BATS_TEST_TMPDIR"
   PROMOTE_DIR="$F/p1"; mkdir -p "$PROMOTE_DIR" "$F/proc/100/task/100"
   : > "$F/proc/100/task/100/children"
   PROMOTE_PROC="$F/proc" SRV_PID=100 SRV_BROWSER=/nonexistent SRV_DB="$F/db"
   DRAIN_GAP=1 SWEEP_EVERY=1
-  PROMOTE_NO_EXIT_HOOK=1 # bats owns the EXIT trap; the hook's own tests clear this inside run
   HOLD='{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true}'
   sqlite3 "$SRV_DB" "CREATE TABLE instances (id TEXT PRIMARY KEY, state TEXT, parent_instance_id TEXT,
     paused_by_instance_id TEXT, paused_from_state TEXT, waiting_until TEXT, webhook_token TEXT,
@@ -573,7 +573,7 @@ fake_srv_req() {
 @test "0088: a failed sweep listing after a pause stops for the owner with the inventory" {
   add "$A" running
   pause_manifest
-  run eval 'PROMOTE_NO_EXIT_HOOK=; pause_running later; srv_instances() { return 1; }; sweep_new_running'
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; srv_instances() { return 1; }; sweep_new_running'
   [ "$status" -ne 0 ]
   [ "$(journal_get .phase)" = needs_owner ]
   grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
@@ -582,7 +582,7 @@ fake_srv_req() {
 @test "0088: a failed registration read in the drain stops for the owner with the inventory" {
   add "$A" running
   pause_manifest
-  run eval 'PROMOTE_NO_EXIT_HOOK=; pause_running later; registered_paused() { return 1; }; drain later'
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; registered_paused() { return 1; }; drain later'
   [ "$status" -ne 0 ]
   [ "$(journal_get .phase)" = needs_owner ]
   grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
@@ -591,7 +591,7 @@ fake_srv_req() {
 @test "0088: an error before any pause is not reported as a stop for the owner" {
   add "$A" running
   pause_manifest
-  run eval 'PROMOTE_NO_EXIT_HOOK=; arm_owner_report; die "before anything"'
+  run eval 'OWNER_REPORT_ARMED=0; arm_owner_report; die "before anything"'
   [ "$status" -ne 0 ]
   [ "$(journal_get .phase)" != needs_owner ]
 }
@@ -628,4 +628,58 @@ fake_srv_req() {
   run stop_for_owner "test"
   [ "$(grep -c -- "$B" "$PROMOTE_DIR/notify.md")" = 1 ]
   grep -q -- "- paused by this promotion (completed).*$B" "$PROMOTE_DIR/notify.md"
+}
+
+# --- decision 0088, fourth review: the hook never depends on the journal
+
+@test "0088: a lost journal after a pause still stops for the owner, marked incomplete" {
+  add "$A" running
+  pause_manifest
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; rm -f "$PROMOTE_DIR/state.json"; srv_instances() { return 1; }; sweep_new_running'
+  [ "$status" -ne 0 ]
+  grep -q -- "inventory incomplete" "$PROMOTE_DIR/notify.md"
+  [ "$(journal_get .phase)" = needs_owner ]
+}
+
+@test "0088: SIGTERM after a pause stops for the owner with the inventory" {
+  add "$A" running
+  pause_manifest
+  ( OWNER_REPORT_ARMED=0; pause_running later; /bin/sleep 3 ) &
+  local pid=$!
+  /bin/sleep 1
+  kill -TERM "$pid"
+  wait "$pid" || true
+  [ "$(journal_get .phase)" = needs_owner ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: a pause whose answer was never recorded is listed as possibly paused" {
+  add "$A" running
+  pause_manifest
+  run eval 'OWNER_REPORT_ARMED=0; pause_answer() { exit 1; }; pause_running later' # a failed answer write exits, as journal_next does
+  [ "$status" -ne 0 ]
+  grep -q -- "- possibly paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: an unwritable notification still records needs_owner" {
+  add "$A" running
+  pause_manifest
+  run eval 'OWNER_REPORT_ARMED=0; pause_running later; notify() { die "cannot write"; }; registered_paused() { return 1; }; drain later'
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .phase)" = needs_owner ]
+}
+
+@test "0088: nothing is paused unless the owner report is armed" {
+  add "$A" running
+  pause_manifest
+  OWNER_REPORT_ARMED=0
+  arm_owner_report() { :; } # never arms
+  run pause_one "$A"
+  [ "$status" -ne 0 ]
+  [ "$(posts pause "$A")" = 0 ]
+}
+
+@test "0088: an inherited environment cannot preset the hook's flags" {
+  run env OWNER_REPORT_ARMED=1 PAUSE_SENT=1 bash -c 'PROMOTE_SOURCE_ONLY=1 source "$1"; echo "$OWNER_REPORT_ARMED $PAUSE_SENT"' _ "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  [ "$output" = "0 0" ]
 }

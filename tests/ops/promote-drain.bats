@@ -29,6 +29,7 @@ up() {
   export PROMOTE_ROOT="$BATS_TEST_TMPDIR/promote" PROMOTE_PROC=/proc
   mkdir -p "$PROMOTE_ROOT/p1"
   PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  OWNER_REPORT_ARMED=1 # bats owns the EXIT trap; the hook's own tests arm it for real in a subshell
   PROMOTE_DIR="$PROMOTE_ROOT/p1"
   SRV_PORT="$(cat "$D/port")" SRV_PID="$(cat "$D/pid")" SRV_DB="$D/home/.arbitron/data/arbitron.db"
   FLAG="$D/home/.arbitron/maintenance"

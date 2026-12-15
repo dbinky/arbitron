@@ -1415,6 +1415,8 @@ pause_one() {
   esac
   drain_expired && return 0 # the read took us past the drain's deadline
   owned_ids > /dev/null || exit 1 # never pause what the journal could not record
+  [ "$OWNER_REPORT_ARMED" = 1 ] || die "the owner report is not armed; refusing to pause $id"
+  PAUSE_SENT=1
   intent pause "$id"
   if drain_expired; then # so did the intent's write: the pause is never sent
     answer pause "$id" not_sent ""
@@ -1509,7 +1511,13 @@ drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DE
 # it there. It never fails: a part it cannot read is reported as an
 # incomplete inventory instead.
 owner_inventory() {
-  local roots st rows i
+  local roots st rows i open
+  # A pause intent with no answer after it: the request may have reached the
+  # server. Listed whatever the ownership list says.
+  open="$(journal_get '[.intents[]? | select(.op == "pause")] as $p | [$p | to_entries[] | select(.value.kind == "intent") | .key as $k | .value.instance as $x | select([$p[$k + 1:][] | select(.kind == "answer" and .instance == $x)] | length == 0) | $x] | unique | .[]' 2>/dev/null)" || open=""
+  for i in $open; do
+    notify "- possibly paused by this promotion (its answer was never recorded); not resumed, for the owner: $i"
+  done
   if ! roots="$(journal_get 'if (.owned | type) == "array" then [.owned[] | select(.root) | .id] else error("no ownership list") end' 2>/dev/null)" || [ -z "$roots" ]; then
     notify "- inventory incomplete: the journal has no ownership list; check every paused run by hand"
     return 0
@@ -1533,22 +1541,34 @@ owner_inventory() {
 }
 
 # arm_owner_report: decision 0088's report on EVERY stop once a pause has
-# been sent. An EXIT trap in this shell (subshells do not inherit it): when
-# the script ends with a failure, has recorded a pause intent, and has not
-# already recorded needs_owner, it writes the owner inventory and records
-# needs_owner. A stop before any pause is left as it is.
-# PROMOTE_NO_EXIT_HOOK=1 (the unit tests only, whose harness owns the EXIT
-# trap) leaves it unarmed.
-arm_owner_report() { [ "${PROMOTE_NO_EXIT_HOOK:-}" = 1 ] || trap 'owner_report_on_exit $?' EXIT; }
+# been sent. It traps EXIT in this shell (subshells do not inherit it; the
+# script sets no other trap) and turns TERM, INT and HUP into exits so the
+# hook runs for them too. pause_one refuses to pause unless it is armed. The
+# hook acts on a failing exit after PAUSE_SENT (set in this process before
+# the first pause intent, so it does not depend on a journal that may be
+# lost) unless needs_owner is already recorded: it records needs_owner first,
+# then writes the inventory; a notification it cannot write never stops the
+# record. A stop before any pause is left as it is. Both flags are set here,
+# at load, so an inherited environment cannot preset them.
+PAUSE_SENT=0
+OWNER_REPORT_ARMED=0
+arm_owner_report() {
+  [ "$OWNER_REPORT_ARMED" = 1 ] && return 0
+  trap 'owner_report_on_exit $?' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+  OWNER_REPORT_ARMED=1
+}
 owner_report_on_exit() {
-  [ "$1" != 0 ] || return 0
-  [ "$(journal_get '.phase // ""' 2>/dev/null)" != needs_owner ] || return 0
-  local n
-  n="$(journal_get '[.intents[]? | select(.kind == "intent" and .op == "pause")] | length' 2>/dev/null)" || n=unknown
-  [ "$n" != 0 ] || return 0
-  owner_inventory
-  notify "- stopped for the owner: the script failed after pausing (its error is above)${DRAIN_FENCE:-}"
-  journal_set needs_owner '{"stopped": "the script failed after pausing"}' 2>/dev/null || true
+  local rc="$1"
+  if [ "$rc" != 0 ] && [ "$PAUSE_SENT" = 1 ] &&
+     [ "$(journal_get '.phase // ""' 2>/dev/null)" != needs_owner ]; then
+    journal_set needs_owner '{"stopped": "the script failed after pausing"}' > /dev/null 2>&1 || true
+    ( owner_inventory ) 2> /dev/null || true
+    ( notify "- stopped for the owner: the script failed after pausing (its error is above)${DRAIN_FENCE:-}" ) 2> /dev/null || true
+  fi
+  return 0
 }
 
 # stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
