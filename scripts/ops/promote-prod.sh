@@ -1387,6 +1387,10 @@ pause_answer() {
   next="$(journal_next "$5 | .intents = ((.intents // []) + [{kind: \"answer\", op: \$op, instance: \$i, code: (\$code | tonumber? // \$code), body: \$body, at: \$at}])" \
     --arg op "$1" --arg i "$2" --arg code "$3" --arg body "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${@:6}")" || exit 1
   journal_write "$next"
+  # The answer is always recorded; a journal that lost its ownership list
+  # since the pause was checked cannot record whose it is: stop.
+  [ "$(journal_get '.ownership_lost // false')" != true ] ||
+    die "the journal lost its ownership list while $1 of $2 was answered; the answer is recorded"
 }
 
 # pause_one <id>: pause one instance that is running now (re-read first: a
@@ -1434,7 +1438,7 @@ pause_one() {
     esac
   fi
   if [ "$code" != 200 ]; then
-    pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"
+    pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, unconfirmed: true}] else .ownership_lost = true end' --arg id "$id"
     stop_for_owner "the answer to pausing $id was lost or refused ($code); it may be paused, and is left for the owner"
   fi
   # The pause landed. Its row is read at once, so the stamp is the pause's
@@ -1442,8 +1446,8 @@ pause_one() {
   # the promotion-token fence, decision 0053, closes that before prod), and
   # goes in one write with the answer and the root's ownership; then the
   # cascades.
-  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"; stop_for_owner "cannot read $id after pausing it; it is recorded as possibly paused"; }
-  pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, stamp: $row.stamp}])' --arg id "$id" --argjson row "$row"
+  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, unconfirmed: true}] else .ownership_lost = true end' --arg id "$id"; stop_for_owner "cannot read $id after pausing it; it is recorded as possibly paused"; }
+  pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, stamp: $row.stamp}] else .ownership_lost = true end' --arg id "$id" --argjson row "$row"
   # What the pause reached: the paused runs beneath it (decision 0088: by
   # where they sit, never by a mark, so an ended run's old mark is not read).
   c="$(beneath "$(jq -cn --arg i "$id" '[$i]')" | jq -cs '[.[] | select(.state == "paused")]')" || exit 1
@@ -1457,6 +1461,7 @@ pause_one() {
 # promotion instead announces its unheld window.
 pause_running() {
   local r ids i
+  arm_owner_report
   if [ "$1" = first ]; then
     # Decision 0079: the owner announces the unheld window to every
     # orchestrator; the script waits until it is rerun with --announced.
@@ -1519,11 +1524,31 @@ owner_inventory() {
   fi
   while IFS= read -r i; do
     [ -n "$i" ] || continue
+    jq -e --argjson r "$roots" '.id as $x | $r | index($x)' <<< "$i" > /dev/null && continue # listed above, as ours
     case "$(jq -r .state <<< "$i")" in
       paused) notify "- paused under a root this promotion paused; not resumed, for the owner: $(jq -r .id <<< "$i")" ;;
       completed|failed|cancelled) notify "- ended under a root this promotion paused ($(jq -r .state <<< "$i")): $(jq -r .id <<< "$i")" ;;
     esac
   done <<< "$rows"
+}
+
+# arm_owner_report: decision 0088's report on EVERY stop once a pause has
+# been sent. An EXIT trap in this shell (subshells do not inherit it): when
+# the script ends with a failure, has recorded a pause intent, and has not
+# already recorded needs_owner, it writes the owner inventory and records
+# needs_owner. A stop before any pause is left as it is.
+# PROMOTE_NO_EXIT_HOOK=1 (the unit tests only, whose harness owns the EXIT
+# trap) leaves it unarmed.
+arm_owner_report() { [ "${PROMOTE_NO_EXIT_HOOK:-}" = 1 ] || trap 'owner_report_on_exit $?' EXIT; }
+owner_report_on_exit() {
+  [ "$1" != 0 ] || return 0
+  [ "$(journal_get '.phase // ""' 2>/dev/null)" != needs_owner ] || return 0
+  local n
+  n="$(journal_get '[.intents[]? | select(.kind == "intent" and .op == "pause")] | length' 2>/dev/null)" || n=unknown
+  [ "$n" != 0 ] || return 0
+  owner_inventory
+  notify "- stopped for the owner: the script failed after pausing (its error is above)${DRAIN_FENCE:-}"
+  journal_set needs_owner '{"stopped": "the script failed after pausing"}' 2>/dev/null || true
 }
 
 # stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
@@ -1648,7 +1673,13 @@ drain_clean() {
     [ -n "$i" ] || continue
     case "$(jq -r .state <<< "$i")" in
       paused) ;;
-      completed|failed|cancelled) grep -qx -- "$(jq -r .id <<< "$i")" <<< "$ids" || DRAIN_BENEATH+=("$(jq -r .id <<< "$i")") ;;
+      completed|failed|cancelled)
+        local u; u="$(jq -r .id <<< "$i")"
+        if grep -qx -- "$u" <<< "$ids"; then # one of ours: reported as ours, once
+          printf '%s\n' "${DRAIN_ENDED[@]}" | grep -qx -- "$u" || DRAIN_ENDED+=("$u")
+        else
+          DRAIN_BENEATH+=("$u")
+        fi ;;
       *) echo "$(jq -r .id <<< "$i") under a root this promotion paused is $(jq -r .state <<< "$i")"; return 1 ;;
     esac
   done <<< "$rows"

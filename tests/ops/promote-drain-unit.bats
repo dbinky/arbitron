@@ -15,6 +15,7 @@ setup() {
   : > "$F/proc/100/task/100/children"
   PROMOTE_PROC="$F/proc" SRV_PID=100 SRV_BROWSER=/nonexistent SRV_DB="$F/db"
   DRAIN_GAP=1 SWEEP_EVERY=1
+  PROMOTE_NO_EXIT_HOOK=1 # bats owns the EXIT trap; the hook's own tests clear this inside run
   HOLD='{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true}'
   sqlite3 "$SRV_DB" "CREATE TABLE instances (id TEXT PRIMARY KEY, state TEXT, parent_instance_id TEXT,
     paused_by_instance_id TEXT, paused_from_state TEXT, waiting_until TEXT, webhook_token TEXT,
@@ -565,4 +566,66 @@ fake_srv_req() {
   [ "$status" -ne 0 ]
   grep -q -- "inventory incomplete" "$PROMOTE_DIR/notify.md"
   [ "$(journal_get .phase)" = needs_owner ]
+}
+
+# --- decision 0088, third review: one exit hook for every stop after a pause
+
+@test "0088: a failed sweep listing after a pause stops for the owner with the inventory" {
+  add "$A" running
+  pause_manifest
+  run eval 'PROMOTE_NO_EXIT_HOOK=; pause_running later; srv_instances() { return 1; }; sweep_new_running'
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .phase)" = needs_owner ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: a failed registration read in the drain stops for the owner with the inventory" {
+  add "$A" running
+  pause_manifest
+  run eval 'PROMOTE_NO_EXIT_HOOK=; pause_running later; registered_paused() { return 1; }; drain later'
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .phase)" = needs_owner ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: an error before any pause is not reported as a stop for the owner" {
+  add "$A" running
+  pause_manifest
+  run eval 'PROMOTE_NO_EXIT_HOOK=; arm_owner_report; die "before anything"'
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .phase)" != needs_owner ]
+}
+
+@test "0088: a pause answered after the ownership list vanished is still recorded" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" running # started after the first pause, as the sweep finds one
+  eval "orig_$(declare -f intent)"
+  intent() { orig_intent "$@"; journal_write "$(journal_next 'del(.owned)')"; }
+  run pause_one "$B"
+  [ "$status" -ne 0 ]
+  [ "$(journal_get "[.intents[] | select(.kind == \"answer\" and .op == \"pause\" and .instance == \"$B\")] | length")" = 1 ]
+}
+
+@test "0088: an owned run read as paused that ends before the hierarchy read is reported as ended" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" running "$A"; sweep_new_running
+  eval "orig_$(declare -f srv_req)"
+  srv_req() { # the API still says paused; the row has completed by the time the hierarchy is read
+    if [ "$1 $2" = "GET /api/v1/instances/$B" ]; then printf '200 {"id":"%s","state":"paused"}' "$B"; db "UPDATE instances SET state = 'completed' WHERE id = '$B'"; return 0; fi
+    orig_srv_req "$@"
+  }
+  drain_clean later > /dev/null
+  printf '%s\n' "${DRAIN_ENDED[@]}" | grep -qx "$B"
+}
+
+@test "0088: the inventory lists a run this promotion paused once, as its own" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" running "$A"; sweep_new_running
+  db "UPDATE instances SET state = 'completed' WHERE id = '$B'"
+  run stop_for_owner "test"
+  [ "$(grep -c -- "$B" "$PROMOTE_DIR/notify.md")" = 1 ]
+  grep -q -- "- paused by this promotion (completed).*$B" "$PROMOTE_DIR/notify.md"
 }
