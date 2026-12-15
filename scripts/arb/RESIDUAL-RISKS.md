@@ -71,6 +71,19 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
 11. **The wiring check is textual.** It proves that the root test's body
     contains a call-shaped use of the entry point, outside comments and
     strings. It cannot prove that the call runs; dead code would satisfy it.
+    For a bats root (decision 0120) it proves that the root's one plain
+    block names the entry path as a word outside comments (quoting is
+    tracked roughly), and that the root, run alone, reported exactly one
+    passing result. Naming is not running: `: scripts/x.sh` satisfies it.
+    The block check is a strict text rule, not a shell parser: it refuses
+    what it cannot read plainly (a "}" word, a function definition or an
+    @test line inside the body, a hand-written test_* function, a control
+    byte), and a shell construct it does not know may still slip past.
+    The result is only as honest as the suite: suite code that writes a
+    forged result to bats' fd 3 and then `exec`s past bats' exit trap
+    reports a pass it did not earn. A Go test that prints a forged
+    test2json line has the same power. Both are deliberate, visible edits
+    to a test file, which the tamper gate and the cross-family review read.
 12. **The secrets gate is pattern-based.** It catches the credential shapes
     that leak in practice, not every encoding of one.
 13. **A baseline is shared by every run on the same base.** The first recorder
@@ -88,7 +101,8 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     a doer, and a doer's later edits to the plan are judged by `plan-progress.sh`
     against the approved copy.
     The parser's other known gaps:
-    - a tab inside a value truncates it;
+    - a tab inside a value truncates it (a `root_test` or `entry_point`
+      included);
     - a repeated key overwrites the earlier one;
     - a list-valued slice id is read as its first item;
     - an entry point produced by any sibling plan in `plans_dir` is accepted,

@@ -241,6 +241,16 @@ deterministic checker (`@lib/arb/slice-check.sh`) unless:
    through a real entry point (HTTP, MCP, engine trigger or runner protocol).
    A slice that only adds a domain type with no consumer is merged into the
    slice that consumes it.
+   When the behaviour is a script, a workflow file or a CI file (decisions
+   0116 and 0120), the entry point is that file's repository path, inside
+   the slice's `scope_paths`, and the root tests are bats tests,
+   `tests/arb/<file>.bats:<exact plain title>` or a sample's `*_test.bats`.
+   The wiring gate runs each such root alone (`bats --tap --filter`), needs
+   exactly its one passing result, and needs its single plain `@test` block
+   to name the path outside comments. This is how a gate change becomes an
+   ordinary slice. A Go root test keeps a Name or pkg.Name entry point. Epic
+   plans (`plan-strict.pl`), `test_defect` plans and ARB-fix reproductions
+   name Go root tests only.
 2. **It is small.** At most about 8 plan tasks and one area of R3. Bigger
    slices are split.
 3. **Producers come first.** Each type or function the slice consumes is either

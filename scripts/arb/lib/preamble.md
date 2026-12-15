@@ -81,6 +81,15 @@ use it only when no step of your task can move.
   the root test must be named in a step of a task, pass in that package and
   call the entry point directly, in code (mentions in comments or strings do
   not count). Outside the entry point's package, call it as `pkg.Name`.
+- A slice whose behaviour is a script, a workflow file or a CI file (decision
+  0120) names a path `entry_point` (the repository file, inside
+  `scope_paths`) and bats root tests,
+  `tests/arb/<file>.bats:<exact title>` (or a sample's `*_test.bats`), with
+  a plain title: no quotes, backslashes, `$` or backticks. The root must be
+  one plain `@test "<title>" {` block, defined once, closed by a `}` at the
+  start of a line, that passes when run alone and names the entry path in
+  its body, outside comments. Epic plans and `test_defect` plans still name
+  Go root tests only.
 - Never edit the test baseline (`.arbitron/baselines/`). Only `ARB-baseline`
   records baselines.
 - A failure that also fails on the baseline is not yours to fix in this task;
