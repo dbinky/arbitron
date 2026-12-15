@@ -135,7 +135,7 @@ fake_srv_req() {
   [ ! -e "$PROMOTE_DIR/state.json" ] || [ "$(jq -r '.phase' "$PROMOTE_DIR/state.json")" != drained ]
 }
 
-# --- finding 2: cleanup resumes only a pause that is still this promotion's
+# --- finding 2, as amended by decision 0088: cleanup resumes nothing
 
 @test "cleanup leaves alone an owned pause someone touched since, and one that ended" {
   add "$A" running; add "$B" running; add "$C" running
@@ -144,11 +144,10 @@ fake_srv_req() {
   db "UPDATE instances SET state = 'completed' WHERE id = '$B'" # ended on its own
   run stop_for_owner "test"
   [ "$status" -ne 0 ]
-  [ "$(posts resume "$A")" = 0 ]
-  [ "$(posts resume "$B")" = 0 ]
-  [ "$(posts resume "$C")" = 1 ]
+  [ "$(grep -c '^POST resume' "$F/log" || true)" = 0 ]          # decision 0088: nothing is resumed
   [ "$(st "$A")" = paused ]
-  grep -q "$A" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused by this promotion (paused).*$A" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused by this promotion (completed).*$B" "$PROMOTE_DIR/notify.md"
 }
 
 @test "cleanup lists the cascades of a root it cannot resume" {
@@ -159,40 +158,6 @@ fake_srv_req() {
   [ "$status" -ne 0 ]
   [ "$(posts resume "$A")" = 0 ]
   grep -q "$B" "$PROMOTE_DIR/notify.md"
-}
-
-@test "cleanup lists every pause it leaves behind: late cascades, and cascades a resume did not restore" {
-  add "$A" running; add "$B" running "$A"
-  pause_manifest; pause_running later
-  add "$C" paused "$B"                                  # spawned after the snapshot, paused by the cascade
-  db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
-  db "UPDATE instances SET state = 'completed' WHERE id = '$A'"
-  run stop_for_owner "test"
-  grep -q "$C" "$PROMOTE_DIR/notify.md"
-  # A root resumed whose cascade stayed paused (the engine skips a failed
-  # descendant resume).
-  db "DELETE FROM instances"; rm -f "$PROMOTE_DIR/state.json" "$PROMOTE_DIR/notify.md"
-  add "$A" running; add "$B" running "$A"
-  pause_manifest; pause_running later
-  eval "orig_$(declare -f srv_req)"
-  srv_req() { orig_srv_req "$@"; [[ "$2" != */resume ]] || db "UPDATE instances SET state = 'paused' WHERE id = '$B'"; }
-  run stop_for_owner "test"
-  [ "$(posts resume "$A")" = 1 ]
-  grep -q "$B" "$PROMOTE_DIR/notify.md"
-}
-
-@test "cleanup lists a late cascade whose mark a resume cleared but did not restore" {
-  add "$A" running
-  pause_manifest; pause_running later
-  add "$C" paused "$A"; db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
-  eval "orig_$(declare -f srv_req)"
-  # The resume claims C's mark, then fails to restore it.
-  srv_req() {
-    if [[ "$2" == */resume ]]; then db "UPDATE instances SET paused_by_instance_id = NULL WHERE id = '$C'"; db "UPDATE instances SET state = 'running' WHERE id = '$A'"; printf '200 {}'; return 0; fi
-    orig_srv_req "$@"
-  }
-  run stop_for_owner "test"
-  grep -q "$C" "$PROMOTE_DIR/notify.md"
 }
 
 # --- finding 3: the sweep pauses roots only, re-read before each pause
@@ -387,45 +352,6 @@ fake_srv_req() {
   [ "$(journal_get .phase)" = needs_owner ]
 }
 
-@test "a deadline that passes during cleanup leaves the remaining roots paused and listed" {
-  add "$A" running; add "$B" running
-  pause_manifest; pause_running later
-  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
-  eval "orig_$(declare -f srv_req)"
-  srv_req() { orig_srv_req "$@"; [[ "$2" != */resume ]] || /bin/sleep 3; }
-  run stop_for_owner "test"
-  [ "$(( $(posts resume "$A") + $(posts resume "$B") ))" = 1 ]
-  grep -q "deadline passed during cleanup" "$PROMOTE_DIR/notify.md"
-}
-
-@test "cleanup lists a paused child spawned during cleanup whose mark a resume cleared" {
-  add "$A" running
-  pause_manifest; pause_running later
-  eval "orig_$(declare -f srv_req)"
-  # While A's resume is in flight a child appears, cascade-paused; the resume
-  # claims its mark and fails to restore it.
-  srv_req() {
-    if [[ "$2" == */resume ]]; then orig_srv_req "$@"; add "$C" paused "$A"; return 0; fi
-    orig_srv_req "$@"
-  }
-  run stop_for_owner "test"
-  grep -q "$C" "$PROMOTE_DIR/notify.md"
-  [ "$(posts resume "$C")" = 0 ]
-}
-
-@test "cleanup lists a paused grandchild spawned during cleanup" {
-  add "$A" running
-  pause_manifest; pause_running later
-  add "$B" completed "$A"
-  eval "orig_$(declare -f srv_req)"
-  srv_req() {
-    if [[ "$2" == */resume ]]; then orig_srv_req "$@"; add "$C" paused "$B"; return 0; fi
-    orig_srv_req "$@"
-  }
-  run stop_for_owner "test"
-  grep -q "$C" "$PROMOTE_DIR/notify.md"
-}
-
 @test "a child that ended without our mark is not reported as ended under our pause" {
   add "$A" running
   pause_manifest; pause_running later
@@ -435,24 +361,13 @@ fake_srv_req() {
   [ "$(journal_get '.ended_owned | index("'"$C"'") == null')" = true ]
 }
 
-@test "no resume is sent when the deadline passes while its intent is written" {
-  add "$A" running
-  pause_manifest; pause_running later
-  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
-  eval "orig_$(declare -f intent)"
-  intent() { orig_intent "$@"; [ "$1" != resume ] || /bin/sleep 3; }
-  run stop_for_owner "test"
-  [ "$(posts resume "$A")" = 0 ]
-  [ "$(journal_get "[.intents[] | select(.kind == \"answer\" and .op == \"resume\" and .code == \"not_sent\")] | length")" = 1 ]
-}
-
 @test "a late cascade that was cancelled is reported as ended by the drain" {
   add "$A" running
   pause_manifest; pause_running later
   add "$C" cancelled "$A"; db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
   run drain later
   [ "$status" -eq 0 ]
-  [ "$(journal_get '.ended_owned | index("'"$C"'") != null')" = true ]
+  [ "$(journal_get '.ended_beneath | index("'"$C"'") != null')" = true ]
 }
 
 @test "a first promotion's cleanup past the deadline keeps the unfenced warning" {
@@ -517,4 +432,69 @@ fake_srv_req() {
   [ "$output" = "ANN=0" ]
   run bash "$sc" run --target "disposable:$F/x" --announced --announced
   [[ "$output" == *"--announced given more than once"* ]]
+}
+
+# --- decision 0088: fail closed, resume nothing, list everything
+
+@test "0088: cleanup resumes nothing and lists every root it paused, confirmed or not" {
+  add "$A" running; add "$B" running
+  pause_manifest; pause_running later
+  journal_set pause "$(journal_next '{owned: (.owned + [{id: $c, root: true, unconfirmed: true}])}' --arg c "$C")"
+  run stop_for_owner "test"
+  [ "$status" -ne 0 ]
+  [ "$(grep -c '^POST resume' "$F/log" || true)" = 0 ]
+  [ "$(journal_get '[.intents[]? | select(.op == "resume")] | length')" = 0 ]
+  for i in "$A" "$B" "$C"; do grep -q -- "- paused by this promotion.*$i" "$PROMOTE_DIR/notify.md"; done
+  [ "$(st "$A")" = paused ]
+  [[ "$output" == *"nothing was resumed"* ]]
+}
+
+@test "0088: cleanup lists paused and ended runs beneath its roots at any depth, whoever marked them" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" completed "$A"; add "$C" paused "$B"
+  D=dddddddd-0000-4000-8000-000000000004; add "$D" cancelled "$C"
+  db "UPDATE instances SET paused_by_instance_id = 'eeeeeeee-0000-4000-8000-000000000005' WHERE id = '$D'"
+  run stop_for_owner "test"
+  grep -q -- "- paused under a root this promotion paused.*$C" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- ended under a root this promotion paused.*$B" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- ended under a root this promotion paused.*$D" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: the drain is not clean while a run beneath a paused root is running, waiting or queued" {
+  for s in running waiting queued; do
+    db "DELETE FROM instances"; rm -f "$PROMOTE_DIR/state.json" "$PROMOTE_DIR/notify.md"
+    add "$A" running
+    pause_manifest; pause_running later
+    add "$B" completed "$A"; add "$C" "$s" "$B"
+    run drain_clean later
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$C"*"$s"* ]]
+  done
+  db "UPDATE instances SET state = 'paused' WHERE id = '$C'"
+  run drain_clean later
+  [ "$status" -eq 0 ]
+}
+
+@test "0088: runs that ended beneath a root are reported without a claim of whose pause it was" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" completed "$A"; add "$C" cancelled "$A"
+  db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
+  run drain later
+  [ "$status" -eq 0 ]
+  [ "$(journal_get '.ended_beneath | sort | join(" ")')" = "$(printf '%s\n' "$B" "$C" | sort | tr '\n' ' ' | sed 's/ $//')" ]
+  [ "$(journal_get '.ended_owned | length')" = 0 ]
+  grep -q -- "- ended under a root this promotion paused.*$B" "$PROMOTE_DIR/notify.md"
+  ! grep -q "paused by this promotion, then ended.*$B" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: a cancelled run's old mark is never read as a new cascade" {
+  add "$A" running
+  add "$C" cancelled "$A"
+  db "UPDATE instances SET paused_by_instance_id = '$A', paused_from_state = 'waiting' WHERE id = '$C'"
+  pause_manifest
+  run pause_running later
+  [ "$status" -eq 0 ]
+  [ "$(journal_get .phase)" != needs_owner ]
 }

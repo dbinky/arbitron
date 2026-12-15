@@ -69,7 +69,7 @@ announced_first() {
   [ "$(journal_get '[.intents[]? | select(.op == "pause")] | length')" = 0 ]
 }
 
-@test "a waiting instance paused by a cascade stops for the owner, resuming only our own pauses" {
+@test "a waiting instance paused by a cascade stops for the owner, resuming nothing (decision 0088)" {
   up
   op="$(trigger sleeper)"; await "$op" running
   disposable_api "$D" POST "/api/v1/instances/$op/pause" >/dev/null; await "$op" paused
@@ -83,11 +83,11 @@ announced_first() {
   [[ "$output" == *"stop for the owner"* ]]
   [[ "$output" == *"$c"* ]]
   [ "$(journal_get .phase)" = needs_owner ]
-  await "$p" running
-  await "$c" waiting
+  [ "$(state "$p")" = paused ]
+  [ "$(state "$c")" = paused ]
   [ "$(state "$op")" = paused ] # the operator's pause is not ours to resume
-  # Only the root is resumed; its cascade comes back with it.
-  [ "$(journal_get '[.intents[] | select(.op == "resume" and .kind == "intent") | .instance] | join(" ")')" = "$p" ]
+  [ "$(journal_get '[.intents[]? | select(.op == "resume")] | length')" = 0 ]
+  grep -q "$p" "$PROMOTE_DIR/notify.md"
   [ -f "$FLAG" ]
   grep -q "$c" "$PROMOTE_DIR/notify.md"
 }

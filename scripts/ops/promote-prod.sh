@@ -1315,17 +1315,20 @@ pause_manifest() {
   for i in $(jq -r '.[]' <<< "$ops"); do notify "- an operator's pause, left alone: $i"; done
 }
 
-# cascades_of <id>: the instances <id>'s pause paused, one JSON object per
-# line ({id, from, timer, webhook}), read from the database read-only (the
-# API does not show the cascade marks).
-cascades_of() {
-  local out
-  is_instance_id "$1" || die "not an instance id: $1"
+# beneath <roots-json>: every instance spawned, at any depth, under the
+# listed roots (the spawn hierarchy), one JSON object per line
+# ({id, state, from, timer, webhook}), read from the database read-only.
+# Decision 0088: which pause put one there is never inferred (a cascade mark
+# can be old, someone else's, or cleared by a resume); only where it sits.
+beneath() {
+  local rids out
+  rids="$(sql_ids "$1")" || return 1
+  [ -n "$rids" ] || return 0
   out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
-    "SELECT id, paused_from_state AS \"from\", waiting_until IS NOT NULL AS timer,
+    "SELECT id, state, paused_from_state AS \"from\", waiting_until IS NOT NULL AS timer,
             (webhook_token IS NOT NULL AND webhook_received_at IS NULL) AS webhook
-       FROM instances WHERE paused_by_instance_id = '$1'" 2>&1)" ||
-    die "cannot read what pausing $1 cascaded to: $out"
+       FROM instances WHERE id IN $(descendants_sql "$rids")" 2>&1)" ||
+    die "cannot read the runs beneath $1: $out"
   [ -z "$out" ] || jq -c '.[]' <<< "$out"
 }
 
@@ -1364,9 +1367,6 @@ owned_ids() {
     die "the journal has no manifest and ownership list"
 }
 
-# still_paused <roots-json> <cascades-json>: the instances, one per line,
-# still paused that are among <cascades-json> or are marked as paused by
-# one of <roots-json>, read from the database read-only.
 # sql_ids <json-array>: the array's UUIDs as a quoted SQL list ('' when none).
 sql_ids() {
   jq -rn --argjson a "$1" '$a | unique | map(select(test("^[0-9a-f-]{36}$")) | "\u0027\(.)\u0027") | join(",")'
@@ -1378,23 +1378,6 @@ sql_ids() {
 descendants_sql() {
   printf "(WITH RECURSIVE d(id) AS (SELECT id FROM instances WHERE parent_instance_id IN (%s)
       UNION SELECT i.id FROM instances i JOIN d ON i.parent_instance_id = d.id) SELECT id FROM d)" "$1"
-}
-
-still_paused() {
-  local out ids rids
-  ids="$(sql_ids "$(jq -cn --argjson r "$1" --argjson c "$2" '$r + $c')")" || return 1
-  [ -n "$ids" ] || return 0
-  rids="$(sql_ids "$1")" || return 1
-  # A paused descendant of a root is listed even with no mark: a resume can
-  # claim a late cascade's mark and fail to restore it. It is listed for the
-  # owner, never resumed.
-  out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
-    "SELECT id FROM instances WHERE state = 'paused'
-        AND (paused_by_instance_id IN ($ids)
-             OR (id IN ($ids) AND id NOT IN (SELECT value FROM json_each('$1')))
-             OR id IN $(descendants_sql "${rids:-NULL}"))" 2>&1)" ||
-    die "cannot read what is still paused: $out"
-  [ -z "$out" ] || jq -r '.[].id' <<< "$out"
 }
 
 # pause_answer <op> <id> <code> <body-digest> <owned-filter> [jq args...]: the
@@ -1460,9 +1443,9 @@ pause_one() {
   # cascades.
   row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"; exit 1; }
   pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, stamp: $row.stamp}])' --arg id "$id" --argjson row "$row"
-  c="$(cascades_of "$id" | jq -cs .)" || exit 1
-  owned="$(journal_next '.owned + ($c | map({id, from, root: false, by: $id}))' --argjson c "$c" --arg id "$id")" || exit 1
-  journal_set pause "$(jq -cn --argjson o "$owned" '{owned: $o}')"
+  # What the pause reached: the paused runs beneath it (decision 0088: by
+  # where they sit, never by a mark, so an ended run's old mark is not read).
+  c="$(beneath "$(jq -cn --arg i "$id" '[$i]')" | jq -cs '[.[] | select(.state == "paused")]')" || exit 1
   bad="$(jq -r --argjson row "$row" '[$row] + . | .[] | select(.from == "waiting" or .timer == 1 or .webhook == 1) | .id' <<< "$c")"
   [ -z "$bad" ] || stop_for_owner "pausing $id paused waiting or registered instances: $(tr '\n' ' ' <<< "$bad")"
 }
@@ -1514,62 +1497,32 @@ sweep_new_running() {
 # drain_expired: the drain's deadline (DRAIN_DEADLINE, epoch seconds) has
 # passed; false when no drain is running.
 drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DEADLINE" ]; }
-# stop_for_owner <reason>: resume this promotion's own pauses, deepest
-# first (their cascades come back with them; an operator's pause is never
-# touched), list what is left in notify.md, keep the hold flag, record
-# needs_owner and stop.
+# stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
+# every root this promotion paused (confirmed or not) and every run beneath
+# them that is paused or ended is listed for the owner in notify.md, with no
+# claim about whose pause put it there; the hold flag stays, needs_owner is
+# recorded, and the script stops.
 stop_for_owner() {
-  local roots i r row stamp late
-  # Past the drain's deadline nothing is resumed: everything stays paused,
-  # as on a timeout.
-  if drain_expired; then
-    notify "- past the drain's deadline: nothing resumed; stopped for the owner: $1${DRAIN_FENCE:-}"
-    journal_set needs_owner "$(jq -cn --arg r "$1" '{stopped: ("past the drain deadline: " + $r)}')"
-    die "stop for the owner: $1; past the drain's deadline, nothing was resumed and the hold flag stays${DRAIN_FENCE:-} (see $PROMOTE_DIR/notify.md)"
-  fi
-  # The live cascades of our roots, before any resume claims their marks.
-  late="$(still_paused "$(journal_get '[.owned[]? | select(.root) | .id]')" '[]' | jq -Rsc 'split("\n") | map(select(length > 0))')" || exit 1
-  # Only a confirmed root pause, and only while it is still exactly the
-  # pause this promotion made: paused, no cascade mark, and its stamp
-  # unchanged (anything since, an operator's resume and pause, or the
-  # instance ending, is not ours to undo).
-  roots="$(journal_get '[.owned[]? | select(.root and (.unconfirmed | not))] | reverse | .[] | "\(.id) \(.stamp // "")"')" || exit 1
-  while read -r i stamp; do
+  local roots st rows i
+  roots="$(journal_get '[.owned[]? | select(.root) | .id]' 2>/dev/null)" || roots='[]'
+  [ -n "$roots" ] || roots='[]'
+  for i in $(jq -r '.[]' <<< "$roots"); do
+    st="$(sqlite3 -readonly "$(sqlite_ro "$SRV_DB")" "SELECT state FROM instances WHERE id = '$i'" 2>/dev/null)" || st=""
+    notify "- paused by this promotion (${st:-state unknown}); not resumed, for the owner: $i"
+  done
+  rows="$(beneath "$roots")" || exit 1
+  while IFS= read -r i; do
     [ -n "$i" ] || continue
-    row="$(row_of "$i")" || exit 1
-    if ! jq -e --arg s "$stamp" '.state == "paused" and .by == null and (.stamp | tostring) == $s' <<< "$row" >/dev/null; then
-      notify "- paused by this promotion but changed since ($(jq -r .state <<< "$row")); left alone: $i"
-      local k
-      for k in $(journal_get ".owned[] | select(.by == \"$i\") | .id"); do
-        notify "- paused by this promotion through $i, which cannot be resumed; left for the owner: $k"
-      done
-      continue
-    fi
-    if drain_expired; then
-      notify "- the drain's deadline passed during cleanup; left paused: $i"
-      continue
-    fi
-    intent resume "$i"
-    if drain_expired; then # the intent's write took us past it: not sent
-      answer resume "$i" not_sent ""
-      notify "- the drain's deadline passed during cleanup; left paused: $i"
-      continue
-    fi
-    r="$(srv_req POST "/api/v1/instances/$i/resume")"
-    answer resume "$i" "${r%% *}" "$(printf '%s' "${r#* }" | sha256sum | cut -d' ' -f1)"
-    [ "${r%% *}" = 200 ] || notify "- this promotion's pause of $i could not be resumed (${r%% *}); left paused"
-  done <<< "$roots"
-  for i in $(journal_get '.owned[]? | select(.unconfirmed) | .id'); do notify "- may have been paused by this promotion (its answer was lost); left for the owner: $i"; done
-  # Every pause still standing that came from this promotion: a recorded
-  # cascade, or one the database marks as caused by one of our roots (a
-  # child spawned after the pause), whether its root was resumed or not.
-  local roots_json left
-  roots_json="$(journal_get '[.owned[]? | select(.root) | .id]')" || exit 1
-  left="$(still_paused "$roots_json" "$(journal_get '[.owned[]? | select(.root | not) | .id]' | jq -c --argjson l "$late" '. + $l')")" || exit 1
-  for i in $left; do notify "- still paused after cleanup, for the owner: $i"; done
-  notify "- stopped for the owner: $1"
-  journal_set needs_owner "$(jq -cn --arg r "$1" '{stopped: $r}')"
-  die "stop for the owner: $1 (see $PROMOTE_DIR/notify.md)"
+    case "$(jq -r .state <<< "$i")" in
+      paused) notify "- paused under a root this promotion paused; not resumed, for the owner: $(jq -r .id <<< "$i")" ;;
+      completed|failed|cancelled) notify "- ended under a root this promotion paused ($(jq -r .state <<< "$i")): $(jq -r .id <<< "$i")" ;;
+    esac
+  done <<< "$rows"
+  local why="$1"
+  if drain_expired; then why="past the drain deadline: $1"; fi
+  notify "- stopped for the owner: $why${DRAIN_FENCE:-}"
+  journal_set needs_owner "$(jq -cn --arg r "$why" '{stopped: $r}')"
+  die "stop for the owner: $why; nothing was resumed and the hold flag stays${DRAIN_FENCE:-} (see $PROMOTE_DIR/notify.md)"
 }
 
 # server_tmpdir <proc> <pid>: the temporary directory the server's Go
@@ -1660,11 +1613,12 @@ drain_clean() {
   if [ "$1" != first ]; then
     jq -e '.held == true' <<< "$r" >/dev/null || { echo "the server is not held"; return 1; }
   fi
-  # An owned pause that has since ended (its in-flight last node finished)
-  # counts as clean (decision 0082); any other state is someone else's
-  # doing and does not.
-  DRAIN_ENDED=()
-  local ids
+  # Decision 0088: clean only when every root this promotion paused is
+  # paused or ended (an ended one counts, decision 0082) and so is every run
+  # beneath them; ended ones are reported, with no claim about whose pause
+  # it was.
+  DRAIN_ENDED=(); DRAIN_BENEATH=()
+  local ids roots rows
   ids="$(owned_ids)" || { echo "cannot read the journal's owned pauses"; return 1; }
   for i in $ids; do
     st="$(srv_req GET "/api/v1/instances/$i")"
@@ -1675,20 +1629,16 @@ drain_clean() {
       *) echo "$i is no longer paused"; return 1 ;;
     esac
   done
-  # A cascade that reached one of our roots after it was paused (a child
-  # spawned since) and then ended still carries our mark: it ended under our
-  # pause, so it is reported too (decision 0082).
-  local rids late
-  rids="$(sql_ids "$(journal_get '[.owned[]? | select(.root) | .id]')")" || { echo "cannot read the journal's owned pauses"; return 1; }
-  if [ -n "$rids" ]; then
-    late="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
-      "SELECT id FROM instances WHERE state IN ('completed', 'failed', 'cancelled')
-          AND paused_by_instance_id IS NOT NULL AND id IN $(descendants_sql "$rids")" 2>&1)" ||
-      { echo "cannot read the roots' descendants: $late"; return 1; }
-    for i in $( [ -z "$late" ] || jq -r '.[].id' <<< "$late"); do
-      grep -qx -- "$i" <<< "$ids" || DRAIN_ENDED+=("$i")
-    done
-  fi
+  roots="$(journal_get '[.owned[]? | select(.root) | .id]')" || { echo "cannot read the journal's owned pauses"; return 1; }
+  rows="$(beneath "$roots")" || { echo "cannot read the runs beneath the paused roots"; return 1; }
+  while IFS= read -r i; do
+    [ -n "$i" ] || continue
+    case "$(jq -r .state <<< "$i")" in
+      paused) ;;
+      completed|failed|cancelled) DRAIN_BENEATH+=("$(jq -r .id <<< "$i")") ;;
+      *) echo "$(jq -r .id <<< "$i") under a root this promotion paused is $(jq -r .state <<< "$i")"; return 1 ;;
+    esac
+  done <<< "$rows"
   local P="${PROMOTE_PROC:-/proc}" k others="" browsers=0
   kids="$(cat "$P/$SRV_PID"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
   # The server's own layout browser is not work in flight (decision 0074).
@@ -1735,12 +1685,14 @@ drain() {
         # manifest or ownership list since is never recreated as drained.
         local done_state
         done_state="$(journal_next 'if (.manifest | type) == "array" and (.owned | type) == "array"
-            then . + {drain: {clean_at: [$a, $b]}, ended_owned: $e, phase: "drained"} else error("journal lost") end' \
+            then . + {drain: {clean_at: [$a, $b]}, ended_owned: $e, ended_beneath: $u, phase: "drained"} else error("journal lost") end' \
           --argjson a "$t1" --argjson b "$now" \
-          --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')")" ||
+          --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
+          --argjson u "$(printf '%s\n' "${DRAIN_BENEATH[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')")" ||
           die "the journal lost its manifest or ownership list during the drain; stop for the owner"
         journal_write "$done_state"
         for i in $(journal_get '.ended_owned[]'); do notify "- paused by this promotion, then ended on its own (not resumed): $i"; done
+        for i in $(journal_get '.ended_beneath[]'); do notify "- ended under a root this promotion paused: $i"; done
         return 0
       fi
       [ -n "$t1" ] || t1="$now"
