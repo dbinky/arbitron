@@ -78,7 +78,7 @@ type localDeps struct {
 // single authz boundary: REST, WS, and MCP all pass through it, so domain
 // services can trust identity.FromContext unconditionally.
 //
-// The mode-specific fields live in named sub-structs (org/edge/local), exactly
+// The mode-specific fields live in named sub-structs (org/edge/localMode), exactly
 // one of which is non-nil per the active mode. This makes the nil-invariant the
 // two constructors rely on explicit and self-documenting, and a wire-time check
 // (assertModeWired) turns a half-wired mode into a construction-time panic
@@ -88,9 +88,9 @@ type AuthMiddleware struct {
 	users  instance.UserRepository
 	groups identity.GroupConfig // RBAC: default group + leads mapping
 
-	org   *orgDeps   // non-nil iff mode == ModeOrg
-	edge  *edgeDeps  // non-nil iff mode == ModeEdge
-	local *localDeps // non-nil iff mode == ModeLocal
+	org       *orgDeps   // non-nil iff mode == ModeOrg
+	edge      *edgeDeps  // non-nil iff mode == ModeEdge
+	localMode *localDeps // non-nil iff mode == ModeLocal
 }
 
 // assertModeWired enforces the per-mode field invariant at construction time: it
@@ -109,7 +109,7 @@ func (m *AuthMiddleware) assertModeWired() {
 			panic("auth: org mode requires a session repository")
 		}
 	case identity.ModeLocal:
-		if m.local == nil {
+		if m.localMode == nil {
 			panic("auth: local mode requires local state")
 		}
 	default:
@@ -136,7 +136,7 @@ func NewAuthMiddleware(mode identity.Mode, cookieName string, sessions identity.
 		}
 		m.org = od
 	case identity.ModeLocal:
-		m.local = &localDeps{tokens: tokens}
+		m.localMode = &localDeps{tokens: tokens}
 	}
 	m.assertModeWired()
 	return m
@@ -229,10 +229,10 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 	}
 
 	if m.mode == identity.ModeLocal {
-		m.local.once.Do(func() {
+		m.localMode.once.Do(func() {
 			uid, err := m.users.GetDefaultUser(r.Context())
 			if err != nil {
-				m.local.err = err
+				m.localMode.err = err
 				// Log ONCE (guarded by sync.Once): the default identity could not be
 				// established, so local mode will fail every request until restart.
 				slog.Error("auth: could not resolve local default user", "error", err)
@@ -240,16 +240,16 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 			}
 			// Local mode: the single user is admin in the default group, so all
 			// RBAC predicates pass trivially and today's behavior is preserved.
-			m.local.id = identity.LocalAdminIdentity(uid, m.groups)
+			m.localMode.id = identity.LocalAdminIdentity(uid, m.groups)
 		})
-		if m.local.err != nil {
+		if m.localMode.err != nil {
 			// Server-state failure, NOT a missing-credential 401.
-			return identity.Identity{}, m.local.err
+			return identity.Identity{}, m.localMode.err
 		}
 		// The local admin is established first; a bearer can only add its token's
 		// id to a copy of it. A request with no usable bearer (or one that names
 		// another user's or a revoked token) gets the unchanged local admin.
-		id := m.local.id
+		id := m.localMode.id
 		id.TokenID = m.localTokenID(r, id.UserID)
 		return id, nil
 	}
@@ -307,7 +307,7 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 // the repository, and a token-shaped one costs exactly one lookup whether or
 // not it is known. Local mode records no last use.
 func (m *AuthMiddleware) localTokenID(r *http.Request, localAdmin uuid.UUID) uuid.UUID {
-	if m.local.tokens == nil {
+	if m.localMode.tokens == nil {
 		return uuid.Nil
 	}
 	auth := r.Header.Get("Authorization")
@@ -320,7 +320,7 @@ func (m *AuthMiddleware) localTokenID(r *http.Request, localAdmin uuid.UUID) uui
 	if _, ok := identity.ParsePrefix(raw); !ok {
 		return uuid.Nil
 	}
-	tok, err := m.local.tokens.GetByHash(r.Context(), identity.HashToken(raw))
+	tok, err := m.localMode.tokens.GetByHash(r.Context(), identity.HashToken(raw))
 	if err != nil {
 		// An unknown or revoked token is ErrNotFound and ordinary; anything else
 		// is a store fault worth one warning. Never log the header value.

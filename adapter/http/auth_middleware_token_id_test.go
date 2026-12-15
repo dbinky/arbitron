@@ -420,7 +420,7 @@ func serveOrg(t *testing.T, mw *AuthMiddleware, decorate func(*http.Request)) id
 // token repository.
 func TestAuthMiddleware_Edge_TokenID(t *testing.T) {
 	users := newFakeUserRepo()
-	verifier := &fakeEdgeVerifier{email: "alice@corp.example"}
+	verifier := &fakeEdgeVerifier{email: "alice@example.com"}
 	mw := newEdgeMW(t, users, verifier)
 	probe := &identityProbe{}
 
@@ -434,6 +434,6 @@ func TestAuthMiddleware_Edge_TokenID(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.True(t, probe.called)
-	assert.Equal(t, "alice@corp.example", probe.id.Username, "the edge user is the caller")
+	assert.Equal(t, "alice@example.com", probe.id.Username, "the edge user is the caller")
 	assert.Equal(t, uuid.Nil, probe.id.TokenID, "edge mode never carries a token id")
 }
