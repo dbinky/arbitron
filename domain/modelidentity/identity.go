@@ -17,6 +17,9 @@ var (
 	// missing identifier, an unparseable release date, or a canonical id that
 	// contradicts the native id.
 	ErrMalformedEvidence = errors.New("malformed catalog model evidence")
+	// ErrContradictedCanonicalID marks a same-lab alias whose canonical id
+	// names another model. It is malformed evidence about that row alone.
+	ErrContradictedCanonicalID = fmt.Errorf("%w: contradicted canonical model id", ErrMalformedEvidence)
 	// ErrUnsupportedNativeID marks a well-formed catalog row whose native id is
 	// outside the spelling allow-list (nativeIDPattern). Unlike malformed
 	// evidence it does not invalidate its slice: the row alone is skipped, so a
@@ -283,7 +286,11 @@ func CanonicalID(provider, native, source string) (string, error) {
 	if lab, stripped, ok := recognise(provider, native); ok {
 		want := lab + "/" + stripped
 		if source != "" && source != stripped && source != want {
-			return "", fmt.Errorf("%w: canonical model id %q contradicts native id %q on %s", ErrMalformedEvidence, source, native, provider)
+			kind := ErrMalformedEvidence
+			if prefix, _, ok := strings.Cut(source, "/"); ok && prefix == lab {
+				kind = ErrContradictedCanonicalID
+			}
+			return "", fmt.Errorf("%w: canonical model id %q contradicts native id %q on %s", kind, source, native, provider)
 		}
 		return want, nil
 	}

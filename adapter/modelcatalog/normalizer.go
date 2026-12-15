@@ -114,6 +114,11 @@ func (n *Normalizer) normalizeSlice(ctx context.Context, source *url.URL, provid
 			// not evidence that the rest of the slice is damaged.
 			continue
 		}
+		if errors.Is(err, modelidentity.ErrContradictedCanonicalID) {
+			// A same-lab alias names another model: skip the row without
+			// invalidating the other models in its provider slice.
+			continue
+		}
 		if errors.Is(err, modelidentity.ErrMalformedEvidence) {
 			return slice, nil
 		}
