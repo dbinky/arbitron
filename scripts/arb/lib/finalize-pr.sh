@@ -230,7 +230,7 @@ if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
     and .run_id == $run and .plan_sha256 == $ps' "$RD/$INIT_BASE.json" >/dev/null 2>&1 ||
     refuse "no trusted red record of this test-defect plan at the base $INIT_BASE"
   jq -e --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" '
-    .verdict == "kept" and .test_defect == true and .head_sha == $h and .red_sha == $b
+    .verdict == "kept" and .test_defect == true and .head_sha == $h and .red_sha == $b and .base_sha == $b
     and .run_id == $run and .plan_sha256 == $ps' "$RD/kept-$H.json" >/dev/null 2>&1 ||
     refuse "no trusted kept record of this test-defect plan at $H"
   arb_names "$TMP/defect.paths" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"

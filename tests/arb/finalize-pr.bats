@@ -766,7 +766,7 @@ findef() { fin . --head "$HEAD_SHA" "$@"; }
   local rd="$T/trusted/evidence/run-0001/repro"
   for case in rm-red rm-kept red:.verdict=\"not_red\" red:.test_defect=false red:.run_id=\"run-0002\" \
               red:.plan_sha256=\"0000\" red:.red_sha=\"x\" red:.base_sha=\"x\" kept:.verdict=\"not_kept\" kept:.head_sha=\"x\" \
-              kept:.run_id=\"run-0002\" kept:.plan_sha256=\"0000\" kept:.red_sha=\"x\" kept:.test_defect=false; do
+              kept:.run_id=\"run-0002\" kept:.plan_sha256=\"0000\" kept:.red_sha=\"x\" kept:.base_sha=\"x\" kept:.test_defect=false; do
     defect_plan '.'
     case "$case" in
       rm-red) rm "$rd/$BASE.json" ;;
