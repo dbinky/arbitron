@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/not-a-uuid/layout/retry",
+    "body": "{\"expectedRevision\":\"stale\"}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "invalid instance ID: not-a-uuid"
+  }
+}

@@ -300,6 +300,21 @@ func (h *turnLeaseHold) Release() {
 
 // turnLeaseErr re-labels a turn failure caused by a lost lease so callers can
 // tell "fenced" from an ordinary provider error.
+// runCtxErr is ctx.Err() for a turn's run context, which is cancelled through
+// the lease context with the caller's cause (context.WithCancelCause): a caller
+// whose deadline passed reads as context.Canceled there, so the deadline is
+// taken from the cause, keeping errors.Is(err, context.DeadlineExceeded) true.
+func runCtxErr(ctx context.Context) error {
+	err := ctx.Err()
+	if err == nil {
+		return nil
+	}
+	if cause := context.Cause(ctx); errors.Is(cause, context.DeadlineExceeded) {
+		return cause
+	}
+	return err
+}
+
 func turnLeaseErr(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); errors.Is(cause, ErrTurnLeaseLost) && !errors.Is(err, ErrTurnLeaseLost) {
 		if err == nil {

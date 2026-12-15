@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.completed}/priority",
+    "body": "{\"priority\":\"low\"}"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "instance <inst.completed> is not queued (state: completed): instance is not queued"
+  }
+}

@@ -2,7 +2,6 @@ package samples_test
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"testing"
 
@@ -10,124 +9,6 @@ import (
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
-
-// The plan stage sends the open dependency decisions to a person exactly once.
-// The legacy loop (deps-gate -> resolve-deps -> deps-inc -> align-plans) put an
-// interactive node on a cycle; here the one resolve pass is unrolled, so
-// deps-gate offers the human the decisions and deps-gate-2 blocks the stage
-// rather than asking again. Both gates route on deps-count (a script that
-// fails closed), never on a field the LLM may or may not emit (run 5e86d796).
-func TestPlanDepsGatesSendDecisionsToTheHumanOnce(t *testing.T) {
-	wf := loadSample(t, "plan")
-	count := func(id string, needs float64) map[string]any {
-		return map[string]any{id: map[string]any{"needs_resolution": needs}}
-	}
-	// What run 5e86d796's deps-assess reported: nothing blocking, 7 open items.
-	llmSaidNothingBlocks := map[string]any{
-		"blocking_count": float64(0), "has_blocking": false,
-		"unresolved_count": float64(7), "has_unresolved": true,
-	}
-	withAssess := func(out map[string]any, id string) map[string]any {
-		out[id] = llmSaidNothingBlocks
-		return out
-	}
-
-	if got := routeTo(t, wf, "deps-gate", withAssess(count("deps-count", 7), "deps-assess")); got != "resolve-deps" {
-		t.Errorf("deps-gate with 7 decisions -> %q, want resolve-deps", got)
-	}
-	if got := routeTo(t, wf, "deps-gate-2", withAssess(count("deps-count-2", 7), "deps-assess-2")); got != "mark-unresolved" {
-		t.Errorf("deps-gate-2 with 7 decisions -> %q, want mark-unresolved (no second ask)", got)
-	}
-	for _, gate := range []struct{ id, counter string }{{"deps-gate", "deps-count"}, {"deps-gate-2", "deps-count-2"}} {
-		if got := routeTo(t, wf, gate.id, count(gate.counter, 0)); got != "mark-resolved" {
-			t.Errorf("%s with 0 -> %q, want mark-resolved", gate.id, got)
-		}
-	}
-	// deps-count fails closed with needs_resolution=1 on unreadable output.
-	if got := routeTo(t, wf, "deps-gate", count("deps-count", 1)); got == "mark-resolved" {
-		t.Errorf("deps-gate with unreadable assess output proceeded to %q", got)
-	}
-	// Gate 2 must read its own counter: a stale first-pass 0 cannot unblock it.
-	stale := count("deps-count", 0)
-	stale["deps-count-2"] = map[string]any{"needs_resolution": float64(3)}
-	if got := routeTo(t, wf, "deps-gate-2", stale); got != "mark-unresolved" {
-		t.Errorf("deps-gate-2 read the first-pass counter: -> %q, want mark-unresolved", got)
-	}
-}
-
-// The second counter must count the second assessment.
-func TestPlanDepsCountersReadTheirOwnAssessment(t *testing.T) {
-	wf := loadSample(t, "plan")
-	for id, want := range map[string][]string{"deps-count": {"deps-assess"}, "deps-count-2": {"deps-assess-2"}} {
-		n := nodeByID(wf, id)
-		if n.Config.ScriptFile != "scripts/deps-count.sh" || !slices.Equal(n.Config.Args, want) {
-			t.Errorf("%s = %s %q, want scripts/deps-count.sh %q", id, n.Config.ScriptFile, n.Config.Args, want)
-		}
-	}
-	for _, chain := range [][]string{
-		{"align-plans", "deps-assess", "deps-count", "deps-gate"},
-		{"resolve-deps", "push-resolution", "align-plans-2", "deps-assess-2", "deps-count-2", "deps-gate-2"},
-		{"mark-resolved", "list-plans", "checkpoint-push", "finish"},
-		{"mark-unresolved", "list-plans"},
-	} {
-		for i := 0; i+1 < len(chain); i++ {
-			if !hasEdge(wf, chain[i], chain[i+1]) {
-				t.Errorf("missing edge %s -> %s", chain[i], chain[i+1])
-			}
-		}
-	}
-}
-
-// markVars runs a mark-* transform over a store holding deps-assess-2's gaps.
-func markVars(t *testing.T, wf *workflow.Workflow, id string) *variable.VariableStore {
-	t.Helper()
-	vars := variable.NewStore()
-	vars.SetNodeOutput("deps-assess-2", map[string]any{"gaps": []any{"DECISION: a.md — x; decision: y?"}})
-	if _, err := engine.NewTransformExecutor().Execute(context.Background(), nodeByID(wf, id), vars, wf.Name); err != nil {
-		t.Fatal(err)
-	}
-	return vars
-}
-
-// The marks feed finish: plan_status is the manifest status, deps_resolved a
-// bool, deps_gaps the JSON text of deps-assess-2.gaps when blocked (§3.3).
-func TestPlanMarksRecordTheStageOutcome(t *testing.T) {
-	wf := loadSample(t, "plan")
-
-	v := markVars(t, wf, "mark-unresolved")
-	st, _ := v.Get("plan_status")
-	ok, _ := v.Get("deps_resolved")
-	gaps, _ := v.Get("deps_gaps")
-	if st != "blocked" || ok != false {
-		t.Errorf("mark-unresolved: plan_status=%v deps_resolved=%#v, want blocked / false", st, ok)
-	}
-	s, isStr := gaps.(string)
-	var parsed []string
-	if !isStr || json.Unmarshal([]byte(s), &parsed) != nil || len(parsed) != 1 {
-		t.Errorf("mark-unresolved deps_gaps = %#v, want the JSON text of deps-assess-2.gaps", gaps)
-	}
-
-	v = markVars(t, wf, "mark-resolved")
-	st, _ = v.Get("plan_status")
-	ok, _ = v.Get("deps_resolved")
-	gaps, _ = v.Get("deps_gaps")
-	if st != "done" || ok != true || gaps != "" {
-		t.Errorf("mark-resolved: plan_status=%v deps_resolved=%#v deps_gaps=%#v, want done / true / \"\"", st, ok, gaps)
-	}
-}
-
-// resolve-deps runs at most once: nothing in the plan graph may loop.
-func TestPlanIsAcyclic(t *testing.T) {
-	wf := loadSample(t, "plan")
-	for _, n := range wf.Nodes {
-		if onCycle(wf, n.ID) {
-			t.Errorf("node %s sits on a cycle", n.ID)
-		}
-	}
-	if _, ok := findNode(wf, "resolve-deps"); !ok {
-		t.Fatal("plan has no resolve-deps node")
-	}
-}
 
 // implGate runs the transforms on one pass's tail (lift-assess on a pass that
 // stood, skip-assess on a voided one) over the given outputs and inputs, then
@@ -162,6 +43,62 @@ func planSteps(complete bool, unchecked float64, unreadable []any, noBoxes bool)
 	return map[string]any{
 		"all_tasks_complete": complete, "unchecked_steps": unchecked, "checked_steps": float64(2),
 		"tasks_remaining": unchecked, "unreadable": unreadable, "no_checkboxes": noBoxes,
+	}
+}
+
+// withStepless names plans that hold no checkbox of their own.
+func withStepless(steps map[string]any, paths ...string) map[string]any {
+	list := make([]any, 0, len(paths))
+	for _, p := range paths {
+		list = append(list, p)
+	}
+	steps["stepless"] = list
+	return steps
+}
+
+// Before the first pass the plans are counted once: a plan with no checkbox
+// steps (or an unreadable one) stops the stage before any agent runs, because
+// the agent picks the first task with an unticked box and would skip a
+// stepless plan as finished while later tasks wait on what it builds
+// (remote-runners 2026-11-23). Usable plans go on to pass-mark.
+func TestImplPreflightStopsOnUnusablePlans(t *testing.T) {
+	wf := loadSample(t, "implement")
+	if !hasEdge(wf, "record-baseline", "plan-preflight") || !hasEdge(wf, "plan-preflight", "plans-usable?") {
+		t.Fatal("record-baseline must reach plans-usable? through plan-preflight")
+	}
+	if hasEdge(wf, "record-baseline", "pass-mark") {
+		t.Error("record-baseline bypasses the preflight")
+	}
+	if n := nodeByID(wf, "plan-preflight"); n.Config.ScriptFile != "scripts/count-plan-steps.sh" {
+		t.Errorf("plan-preflight runs %v, want the same counter as count-plan-steps", n.Config.ScriptFile)
+	}
+	pre := func(steps map[string]any) map[string]any { return map[string]any{"plan-preflight": steps} }
+	for name, c := range map[string]struct {
+		steps map[string]any
+		want  string
+	}{
+		"usable":        {planSteps(false, 9, []any{}, false), "pass-mark"},
+		"stepless":      {withStepless(planSteps(false, 9, []any{}, false), "docs/plans/x/prose.md"), "mark-unusable-preflight"},
+		"unreadable":    {planSteps(false, 9, []any{"docs/plans/x/gone.md"}, false), "mark-unusable-preflight"},
+		"no checkboxes": {planSteps(false, 0, []any{}, true), "mark-unusable-preflight"},
+	} {
+		if got := routeTo(t, wf, "plans-usable?", pre(c.steps)); got != c.want {
+			t.Errorf("%s -> %s, want %s", name, got, c.want)
+		}
+	}
+
+	vars := variable.NewStore()
+	vars.SetNodeOutput("plan-preflight", withStepless(planSteps(false, 9, []any{}, false), "docs/plans/x/prose.md"))
+	if _, err := engine.NewTransformExecutor().Execute(context.Background(), nodeByID(wf, "mark-unusable-preflight"), vars, wf.Name); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := vars.Get("impl_status")
+	why, _ := vars.Get("blocked_reason")
+	if want := `plans unusable before the first pass: unreadable=[] stepless=["docs/plans/x/prose.md"] no_checkboxes=false; give each plan its checkbox steps and rerun`; st != "blocked" || why != want {
+		t.Errorf("mark-unusable-preflight: %v / %q, want blocked / %q", st, why, want)
+	}
+	if !hasEdge(wf, "mark-unusable-preflight", "finish") {
+		t.Error("mark-unusable-preflight does not go to finish")
 	}
 }
 
@@ -205,6 +142,7 @@ func TestImplGateCompletionIsArithmetic(t *testing.T) {
 	for name, steps := range map[string]map[string]any{
 		"one plan unreadable": planSteps(false, 3, []any{"docs/plans/x/gone.md"}, false),
 		"no checkboxes":       planSteps(false, 0, []any{}, true),
+		"one plan stepless":   withStepless(planSteps(false, 3, []any{}, false), "docs/plans/x/prose.md"),
 	} {
 		if got := implGate(t, wf, "lift-assess", pass(steps, map[string]any{"all_remaining_blocked": true, "notes": "x"}), atCap); got != "mark-unusable" {
 			t.Errorf("%s -> %s, want mark-unusable", name, got)
@@ -263,7 +201,7 @@ func TestImplMarksRecordTheStageOutcome(t *testing.T) {
 		if err := vars.SetInput("max_impl_iterations", float64(200)); err != nil {
 			t.Fatal(err)
 		}
-		vars.SetNodeOutput("count-plan-steps", planSteps(false, 7, []any{"docs/plans/x/gone.md"}, false))
+		vars.SetNodeOutput("count-plan-steps", withStepless(planSteps(false, 7, []any{"docs/plans/x/gone.md"}, false), "docs/plans/x/prose.md"))
 		vars.SetNodeOutput("impl-assess", map[string]any{"notes": "task 3 blocked: no producer"})
 		if _, err := engine.NewTransformExecutor().Execute(context.Background(), nodeByID(wf, id), vars, wf.Name); err != nil {
 			t.Fatal(err)
@@ -277,7 +215,7 @@ func TestImplMarksRecordTheStageOutcome(t *testing.T) {
 		"mark-blocked":             {"blocked", "task 3 blocked: no producer"},
 		"mark-blocked-unexplained": {"blocked", "all remaining tasks blocked (see impl-assess)"},
 		"mark-cap":                 {"blocked", "iteration cap 200 reached; 7 unchecked plan steps remain"},
-		"mark-unusable":            {"blocked", `plan_paths unreadable or contain no checkboxes: unreadable=["docs/plans/x/gone.md"] no_checkboxes=false`},
+		"mark-unusable":            {"blocked", `plan_paths unreadable or contain no checkboxes: unreadable=["docs/plans/x/gone.md"] stepless=["docs/plans/x/prose.md"] no_checkboxes=false`},
 	}
 	for id, w := range want {
 		if st, why := run(id); st != w[0] || why != w[1] {
@@ -300,6 +238,82 @@ func TestImplMarksRecordTheStageOutcome(t *testing.T) {
 		if got := routeTo(t, wf, "mark-blocked?", map[string]any{"impl-assess": c.assess}); got != c.want {
 			t.Errorf("%s -> %s, want %s", name, got, c.want)
 		}
+	}
+}
+
+// stallOut is a stall-check output.
+func stallOut(stalled bool, passes float64) map[string]any {
+	return map[string]any{
+		"stalled": stalled, "passes_without_progress": passes, "window": float64(3),
+		"unchecked_steps": float64(16), "checked_steps": float64(4),
+		"blocked_tasks": []any{map[string]any{
+			"plan": "docs/plans/x/p.md", "task": "Task 3: sas", "step": "Step 2", "note": "no SAS producer",
+		}},
+		"blocked_summary": "docs/plans/x/p.md / Task 3: sas / Step 2: no SAS producer",
+	}
+}
+
+// A loop whose plan checkboxes stop moving ends as blocked instead of running
+// to the iteration cap (lunaroute 2026-11: 39 passes, 12.7h, unchecked_steps
+// frozen at 16, every pass a "partial slice" so the assessor never said
+// blocked). stall-check runs after count-plan-steps on both pass tails, and
+// impl-gate routes its stalled fact before the assessor's claim and the cap;
+// a finished or unusable plan still wins over a stall.
+func TestImplGateStopsAStalledLoop(t *testing.T) {
+	wf := loadSample(t, "implement")
+	if n := nodeByID(wf, "stall-check"); n.Config.ScriptFile != "scripts/stall-check.sh" {
+		t.Errorf("stall-check runs %v, want scripts/stall-check.sh", n.Config.ScriptFile)
+	}
+	if !hasEdge(wf, "count-plan-steps", "stall-check") || !hasEdge(wf, "stall-check", "impl-inc") {
+		t.Error("stall-check must sit between count-plan-steps and impl-inc")
+	}
+	if reachableAvoiding(wf, "count-plan-steps", "impl-gate", "stall-check") {
+		t.Error("count-plan-steps reaches impl-gate without stall-check")
+	}
+
+	under := map[string]any{"impl_iteration": float64(5), "max_impl_iterations": float64(200)}
+	atCap := map[string]any{"impl_iteration": float64(200), "max_impl_iterations": float64(200)}
+	working := planSteps(false, 16, []any{}, false)
+	pass := func(steps, stall, assess map[string]any) map[string]any {
+		return map[string]any{"count-plan-steps": steps, "stall-check": stall, "impl-assess": assess}
+	}
+	partial := map[string]any{"all_remaining_blocked": false, "notes": "partial slice of task 3"}
+
+	if got := implGate(t, wf, "lift-assess", pass(working, stallOut(true, 3), partial), under); got != "mark-stalled" {
+		t.Errorf("stalled pass -> %s, want mark-stalled", got)
+	}
+	if got := implGate(t, wf, "skip-assess", pass(working, stallOut(true, 3), partial), under); got != "mark-stalled" {
+		t.Errorf("stalled voided pass -> %s, want mark-stalled", got)
+	}
+	if got := implGate(t, wf, "lift-assess", pass(working, stallOut(false, 0), partial), under); got != "pass-mark" {
+		t.Errorf("progressing pass -> %s, want pass-mark", got)
+	}
+	if got := implGate(t, wf, "lift-assess", pass(working, stallOut(false, 2), partial), under); got != "pass-mark" {
+		t.Errorf("two passes without progress -> %s, want pass-mark", got)
+	}
+	blocked := map[string]any{"all_remaining_blocked": true, "notes": "task 3 blocked"}
+	if got := implGate(t, wf, "lift-assess", pass(working, stallOut(true, 3), blocked), atCap); got != "mark-stalled" {
+		t.Errorf("stalled beside an assessor block at the cap -> %s, want mark-stalled (first-match)", got)
+	}
+	if got := implGate(t, wf, "lift-assess", pass(planSteps(true, 0, []any{}, false), stallOut(true, 3), partial), under); got != "mark-done" {
+		t.Errorf("complete plan that also looks stalled -> %s, want mark-done", got)
+	}
+	if got := implGate(t, wf, "lift-assess", pass(withStepless(planSteps(false, 16, []any{}, false), "docs/plans/x/prose.md"), stallOut(true, 3), partial), under); got != "mark-unusable" {
+		t.Errorf("stepless plan that also looks stalled -> %s, want mark-unusable", got)
+	}
+
+	vars := variable.NewStore()
+	vars.SetNodeOutput("stall-check", stallOut(true, 3))
+	if _, err := engine.NewTransformExecutor().Execute(context.Background(), nodeByID(wf, "mark-stalled"), vars, wf.Name); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := vars.Get("impl_status")
+	why, _ := vars.Get("blocked_reason")
+	if want := "no plan progress for 3 passes (window 3); 16 unchecked plan steps remain; blocked: docs/plans/x/p.md / Task 3: sas / Step 2: no SAS producer"; st != "blocked" || why != want {
+		t.Errorf("mark-stalled: %v / %q, want blocked / %q", st, why, want)
+	}
+	if !hasEdge(wf, "mark-stalled", "finish") {
+		t.Error("mark-stalled does not go to finish")
 	}
 }
 

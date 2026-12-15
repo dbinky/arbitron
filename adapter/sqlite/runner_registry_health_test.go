@@ -53,7 +53,7 @@ func TestRegistry_ConfirmationModelRoundTrip(t *testing.T) {
 	assert.Equal(t, next, got.Health)
 }
 
-func TestMigration041_SourceRevision(t *testing.T) {
+func TestMigration043_SourceRevision(t *testing.T) {
 	db := setupTestDB(t)
 	_, err := db.DB.Exec(`INSERT INTO runners (id, name, created_at, updated_at) VALUES ('builtin', 'builtin', '2026-11-20T00:00:00Z', '2026-11-20T00:00:00Z')`)
 	require.NoError(t, err)

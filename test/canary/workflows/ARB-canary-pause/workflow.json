@@ -1,0 +1,128 @@
+{
+  "name": "ARB-canary-pause",
+  "description": "Canary: a gated step the runner pauses mid-run and resumes. Each step records a ledger entry; a final gated audit step reads the ledger after any duplicate could have written. No LLM calls.",
+  "author": "canary",
+  "inputs": [
+    {
+      "name": "gate",
+      "type": "string",
+      "required": true,
+      "description": "Token the slow step waits on (the runner uploads gates/<token> to release it)."
+    },
+    {
+      "name": "audit_gate",
+      "type": "string",
+      "required": true,
+      "description": "Token the audit step waits on."
+    },
+    {
+      "name": "api",
+      "type": "string",
+      "required": true,
+      "description": "The server's REST base URL; gated steps report arrival to it."
+    },
+    {
+      "name": "wf",
+      "type": "string",
+      "required": true,
+      "description": "This workflow's installed name (it may carry a namespace)."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "begin",
+      "type": "script",
+      "entrypoint": true,
+      "label": "Begin",
+      "config": {
+        "scriptFile": "tick.sh",
+        "args": [
+          "begin",
+          "-",
+          "{{workspace}}"
+        ],
+        "timeoutSeconds": 60
+      }
+    },
+    {
+      "id": "slow",
+      "type": "script",
+      "label": "Gated step",
+      "config": {
+        "scriptFile": "tick.sh",
+        "args": [
+          "slow",
+          "{{gate}}",
+          "{{workspace}}",
+          "600",
+          "{{api}}",
+          "{{wf}}"
+        ],
+        "timeoutSeconds": 660
+      }
+    },
+    {
+      "id": "after",
+      "type": "script",
+      "label": "After",
+      "config": {
+        "scriptFile": "tick.sh",
+        "args": [
+          "after",
+          "-",
+          "{{workspace}}"
+        ],
+        "timeoutSeconds": 60
+      }
+    },
+    {
+      "id": "audit",
+      "type": "script",
+      "label": "Audit ledger",
+      "config": {
+        "scriptFile": "tick.sh",
+        "args": [
+          "audit",
+          "{{audit_gate}}",
+          "{{workspace}}",
+          "600",
+          "{{api}}",
+          "{{wf}}"
+        ],
+        "timeoutSeconds": 660
+      }
+    },
+    {
+      "id": "finish",
+      "type": "transform",
+      "label": "Finish",
+      "config": {
+        "operations": [
+          {
+            "variable": "ledger",
+            "operation": "set",
+            "value": "{{audit.ledger}}"
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "begin",
+      "target": "slow"
+    },
+    {
+      "source": "slow",
+      "target": "after"
+    },
+    {
+      "source": "after",
+      "target": "audit"
+    },
+    {
+      "source": "audit",
+      "target": "finish"
+    }
+  ]
+}

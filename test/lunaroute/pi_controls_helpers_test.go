@@ -263,3 +263,18 @@ func publishPiModelControlExperiment(ctx context.Context, root, bin, model strin
 	}
 	return nil
 }
+
+// piControlsVersionVerdict says what the installed-schema test does with the
+// installed pi: "run" when it is the reviewed piControlsVersion, otherwise
+// "skip" (another schema is not evidence either way, like a missing binary),
+// or "fail" under the release gate, where the evidence is required.
+func piControlsVersionVerdict(installed string, releaseGate bool) string {
+	switch {
+	case strings.TrimSpace(installed) == piControlsVersion:
+		return "run"
+	case releaseGate:
+		return "fail"
+	default:
+		return "skip"
+	}
+}

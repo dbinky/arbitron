@@ -1,7 +1,8 @@
 package mcp
 
 // RegisterAllTools registers all MCP tools (workflow, instance, trace, system,
-// streaming, interactive, and layout retry) with the given server.
+// interactive, connection, profile, token, user, layout retry and schedule)
+// with the given server.
 func RegisterAllTools(srv *Server) {
 	RegisterWorkflowTools(srv)
 	RegisterInstanceTools(srv)
@@ -9,7 +10,6 @@ func RegisterAllTools(srv *Server) {
 	RegisterSystemTools(srv)
 	RegisterModelIdentityPolicyTools(srv)
 	RegisterModelCatalogTools(srv)
-	RegisterStreamingTools(srv)
 	RegisterInteractiveTools(srv)
 	RegisterConnectionTools(srv)
 	RegisterProfileTools(srv)

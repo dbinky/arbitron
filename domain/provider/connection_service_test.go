@@ -338,3 +338,78 @@ func TestConnectionService_GetReturnsConnectionWithoutKeyField(t *testing.T) {
 		)
 	}
 }
+
+// G-1: GET masks secret-looking extras (bedrock access-key-id contains "key") as
+// REDACTED; a client writing the read back must not replace the stored value.
+func TestConnectionService_UpdatePatch_RedactedExtraPreservesStoredSecret(t *testing.T) {
+	store := newMemConnStore(provider.Connection{
+		Name: "bed", Provider: "bedrock", BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+		Extras: map[string]string{"region": "us-east-1", "access-key-id": "AKIA-OLD"},
+	})
+	svc := provider.NewConnectionService(store, fakeProfileLister{})
+
+	submitted := map[string]string{"region": "us-west-2", "access-key-id": provider.RedactedMarker}
+	require.NoError(t, svc.UpdatePatch(admins(), provider.Connection{
+		Name: "bed", Provider: "bedrock", BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+	}, &submitted, nil))
+
+	got, err := store.Get(context.Background(), "bed")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"region": "us-west-2", "access-key-id": "AKIA-OLD"}, got.Extras)
+	assert.Equal(t, provider.RedactedMarker, submitted["access-key-id"], "the caller's map is not mutated")
+}
+
+// A marker with no stored value to preserve cannot be stored as a secret.
+func TestConnectionService_UpdatePatch_RedactedExtraWithoutStoredValueRefused(t *testing.T) {
+	store := newMemConnStore(provider.Connection{
+		Name: "c", Provider: "openrouter", BaseURL: "https://x", Extras: map[string]string{"a": "b"},
+	})
+	svc := provider.NewConnectionService(store, fakeProfileLister{})
+
+	submitted := map[string]string{"api-token": provider.RedactedMarker}
+	err := svc.UpdatePatch(admins(), provider.Connection{Name: "c", Provider: "openrouter", BaseURL: "https://x"}, &submitted, nil)
+	assert.ErrorIs(t, err, provider.ErrRedactedValue)
+	got, _ := store.Get(context.Background(), "c")
+	assert.Equal(t, map[string]string{"a": "b"}, got.Extras, "nothing persisted")
+}
+
+// A URL carrying a redacted query/fragment value, or a redacted base URL, is
+// refused: part of the URL was lost on read and cannot be merged back.
+func TestConnectionService_UpdatePatch_RedactedURLValuesRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		baseURL string
+		extras  map[string]string
+	}{
+		"base url marker":      {baseURL: provider.RedactedMarker},
+		"base url query":       {baseURL: "https://x/v1?api_key=REDACTED"},
+		"extra url query":      {baseURL: "https://x", extras: map[string]string{"proxy": "https://p/?token=REDACTED"}},
+		"extra url fragment":   {baseURL: "https://x", extras: map[string]string{"proxy": "https://p/#sig=REDACTED"}},
+		"extra whole fragment": {baseURL: "https://x", extras: map[string]string{"proxy": "https://p/#REDACTED"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newMemConnStore(provider.Connection{
+				Name: "c", Provider: "openrouter", BaseURL: "https://x", Extras: map[string]string{"proxy": "https://u:pw@p/?token=real"},
+			})
+			svc := provider.NewConnectionService(store, fakeProfileLister{})
+			var extras *map[string]string
+			if tc.extras != nil {
+				extras = &tc.extras
+			}
+			err := svc.UpdatePatch(admins(), provider.Connection{Name: "c", Provider: "openrouter", BaseURL: tc.baseURL}, extras, nil)
+			assert.ErrorIs(t, err, provider.ErrRedactedValue)
+			got, _ := store.Get(context.Background(), "c")
+			assert.Equal(t, "https://x", got.BaseURL)
+			assert.Equal(t, "https://u:pw@p/?token=real", got.Extras["proxy"])
+		})
+	}
+}
+
+// Ordinary values that merely contain the word are not refused.
+func TestConnectionService_UpdatePatch_NonMarkerValuesAccepted(t *testing.T) {
+	store := newMemConnStore(provider.Connection{Name: "c", Provider: "openrouter", BaseURL: "https://x"})
+	svc := provider.NewConnectionService(store, fakeProfileLister{})
+	extras := map[string]string{"note": "REDACTED-by-ops", "proxy": "https://p/?token=real"}
+	require.NoError(t, svc.UpdatePatch(admins(), provider.Connection{Name: "c", Provider: "openrouter", BaseURL: "https://x"}, &extras, nil))
+	got, _ := store.Get(context.Background(), "c")
+	assert.Equal(t, extras, got.Extras)
+}

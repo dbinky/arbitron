@@ -827,3 +827,7 @@ func TestWebhookHandler_SetWebhookReceivedFails_StillReturns200(t *testing.T) {
 	assert.Contains(t, queueRepo.setQueuedCalls, instanceID)
 	queueRepo.mu.Unlock()
 }
+
+func (r *mockWebhookInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}

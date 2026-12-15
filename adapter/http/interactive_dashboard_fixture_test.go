@@ -147,6 +147,10 @@ func TestInteractiveIdentityDashboardFixture(t *testing.T) {
 		require.NoError(t, intents.Persist(ctx, in))
 		p := dashboardFixtureProvider{t: t, turn: turn, binding: binding, fail: mode == "error", legacy: mode == "legacy"}
 		handler := engine.NewConversationHandler(instances, execs, p, p, bus, dashboardFixtureQueue{t: t, runID: turn.RunID, owner: owner})
+		// main: every turn write is guarded by "the run still waits at the node".
+		handler.(interface {
+			SetWaitCompleter(instance.InteractiveWaitCompleter)
+		}).SetWaitCompleter(sqlite.NewQueueRepo(db))
 		if p.legacy {
 			caller := identity.WithIdentity(ctx, identity.Identity{UserID: owner, Role: identity.RoleUser})
 			require.NoError(t, handler.HandleMessage(caller, inst.ID, in.Message))
@@ -213,7 +217,7 @@ func TestInteractiveIdentityDashboardFixture(t *testing.T) {
 				return
 			}
 		}
-		errorHandler.writeInteractiveError(r.Context(), conn, &sync.Mutex{}, "An error occurred processing your request", nil, acceptedError)
+		errorHandler.writeInteractiveError(r.Context(), conn, &sync.Mutex{}, "An error occurred processing your request", "", nil, acceptedError)
 		finished <- nil
 	}))
 	defer srv.Close()

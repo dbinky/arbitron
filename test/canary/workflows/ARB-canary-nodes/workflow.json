@@ -1,0 +1,53 @@
+{
+  "name": "ARB-canary-nodes",
+  "description": "Canary: script -> transform -> conditional (both branches by input) -> parallel_group; checks variables flow between nodes. No LLM calls.",
+  "author": "canary",
+  "inputs": [
+    {"name": "path", "type": "string", "required": true, "description": "Which conditional branch to take: left or right."}
+  ],
+  "nodes": [
+    {"id": "seed", "type": "script", "entrypoint": true, "label": "Seed",
+     "config": {"scriptFile": "seed.sh", "args": ["{{path}}", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "shape", "type": "transform", "label": "Shape",
+     "config": {"operations": [
+       {"variable": "token_copy", "operation": "set", "value": "{{seed.token}}"},
+       {"variable": "route", "operation": "set", "value": "{{seed.path}}"}]}},
+    {"id": "route-check", "type": "conditional", "label": "Route",
+     "config": {"conditions": [{"field": "route", "operator": "eq", "value": "left", "output": "left"}],
+                "defaultOutput": "right"}},
+    {"id": "went-left", "type": "transform", "label": "Left",
+     "config": {"operations": [{"variable": "branch_taken", "operation": "set", "value": "left"}]}},
+    {"id": "went-right", "type": "transform", "label": "Right",
+     "config": {"operations": [{"variable": "branch_taken", "operation": "set", "value": "right"}]}},
+    {"id": "fan", "type": "parallel_group", "label": "Fan out",
+     "config": {"group": {
+       "form": "branches",
+       "tasks": [{"key": "a", "entry": "task-a"}, {"key": "b", "entry": "task-b"}],
+       "completionRule": "all_succeed",
+       "unfinishedBehavior": "wait_for_remaining",
+       "gatherMode": "results"}}},
+    {"id": "task-a", "type": "transform", "label": "Task A",
+     "config": {"operations": [{"variable": "a_val", "operation": "set", "value": "{{token_copy}}-a"}]}},
+    {"id": "task-b", "type": "script", "label": "Task B",
+     "config": {"scriptFile": "task.sh", "args": ["{{token_copy}}", "{{workspace}}"], "timeoutSeconds": 60}},
+    {"id": "done", "type": "transform", "label": "Gather",
+     "config": {"operations": [
+       {"variable": "a_result", "operation": "set", "value": "{{fan.byKey.a.result.a_val}}"},
+       {"variable": "b_result", "operation": "set", "value": "{{fan.byKey.b.result.task-b.b_val}}"},
+       {"variable": "outcome", "operation": "set", "value": "gathered"}]}},
+    {"id": "fan-failed", "type": "transform", "label": "Group failed",
+     "config": {"operations": [{"variable": "outcome", "operation": "set", "value": "group_failed"}]}}
+  ],
+  "edges": [
+    {"source": "seed", "target": "shape"},
+    {"source": "shape", "target": "route-check"},
+    {"source": "route-check", "target": "went-left", "output": "left"},
+    {"source": "route-check", "target": "went-right", "output": "right"},
+    {"source": "went-left", "target": "fan"},
+    {"source": "went-right", "target": "fan"},
+    {"source": "fan", "target": "task-a", "output": "task", "label": "a"},
+    {"source": "fan", "target": "task-b", "output": "task", "label": "b"},
+    {"source": "fan", "target": "done", "output": "success"},
+    {"source": "fan", "target": "fan-failed", "output": "failure"}
+  ]
+}

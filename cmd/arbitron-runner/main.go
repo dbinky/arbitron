@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -51,7 +52,7 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			logger.Info("arbitron-runner starting", "version", version, "server", cfg.ServerURL)
+			logger.Info("arbitron-runner starting", "version", buildinfo.Version, "server", cfg.ServerURL)
 			if err := agent.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				return err
 			}

@@ -2,9 +2,9 @@
 
 `workflow.json` references these profiles by alias. They are **admin profiles
 stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, and the DB is
+`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
 authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (MCP `profile_create` / `arbitron` admin API).
+recreate them with these exact axes (`arb profile create`).
 
 | alias | kind | backend | model | effort | context | tools | used by |
 |-------|------|---------|-------|--------|---------|-------|---------|
@@ -35,7 +35,9 @@ pass is voided without one.
 
 Completion is decided by `scripts/count-plan-steps.sh`, never by `impl-assess`:
 `llm_call` `outputSchema` is not enforced, so only `all_remaining_blocked` is
-read, and only when present and true.
+read, and only when present and true. Before it, `scripts/stall-check.sh`
+stops the loop as blocked once 3 consecutive passes tick no checkbox, naming
+the unresolved `> BLOCKED` notes in the plans.
 
 - **Following vs pinned** is an admin profile property. A following profile
   tracks its model family's newest release; a pinned one stays on its model id.

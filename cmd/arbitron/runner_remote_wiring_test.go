@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,9 +17,9 @@ import (
 // invented: each is one of the package's Min values AND passes that package's
 // own CheckVersion (only the highest floor passes every floor).
 func TestRemoteCompatTableUsesHarnessFloors(t *testing.T) {
-	orig := version
-	t.Cleanup(func() { version = orig })
-	version = "0.2.0" // a released server stamp: runners 0.2.x are admitted
+	orig := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = orig })
+	buildinfo.Version = "0.2.0" // a released server stamp: runners 0.2.x are admitted
 	c, err := remoteCompatTable()
 	require.NoError(t, err)
 	assert.Equal(t, "0.2.0", c.RunnerMin)
@@ -52,7 +53,7 @@ func TestRemoteCompatTableUsesHarnessFloors(t *testing.T) {
 	assert.Contains(t, got.Reason, "claude")
 	hello.HarnessVersions["claude"] = c.Harness["claude"] + " (Claude Code)"
 	assert.Equal(t, runner.CompatCompatible, c.Check(hello, "/srv/ws").State)
-	version = "dev"
+	buildinfo.Version = "dev"
 	unstamped, err := remoteCompatTable()
 	require.NoError(t, err)
 	assert.Equal(t, runner.CompatIncompatible, unstamped.Check(hello, "/srv/ws").State, "an unstamped server never admits remote runners")

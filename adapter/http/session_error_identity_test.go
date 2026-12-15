@@ -78,6 +78,10 @@ func TestStreamHandler_RouterErrorCarriesExactAcceptedIdentity(t *testing.T) {
 	convo := engine.NewConversationHandler(instRepo, execs, failingSessionStream{intents: intents, calls: calls}, probeProfileResolver{
 		"reviewer": binding,
 	}, bus, probeQueueManager{})
+	// main: every turn write is guarded by "the run still waits at the node".
+	convo.(interface {
+		SetWaitCompleter(instance.InteractiveWaitCompleter)
+	}).SetWaitCompleter(sqlite.NewQueueRepo(db))
 	convo.(interface{ SetInvocationStore(engine.InvocationStore) }).SetInvocationStore(invocations)
 	convo.(interface{ SetTurnIntents(engine.TurnIntentStore) }).SetTurnIntents(intents)
 	convo.(interface {

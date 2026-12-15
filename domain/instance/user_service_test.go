@@ -81,6 +81,13 @@ func (r *fakeUserSvcRepo) CountAdmins(context.Context) (int, error) {
 	}
 	return r.adminCount, nil
 }
+
+func (r *fakeUserSvcRepo) UpdateRoleKeepingAdmin(ctx context.Context, id uuid.UUID, role string) error {
+	if u := r.byID[id]; u != nil && u.Role == identity.RoleAdmin && role == "user" && r.adminCount <= 1 {
+		return ErrLastAdmin
+	}
+	return r.UpdateRole(ctx, id, role)
+}
 func (r *fakeUserSvcRepo) ListDepartments(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }

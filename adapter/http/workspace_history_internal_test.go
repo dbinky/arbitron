@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"testing"
 
 	"github.com/arbitron/arbitron/domain/instance"
@@ -15,8 +16,8 @@ func TestWorkspaceHistory_DTOsPreserveExactOperation(t *testing.T) {
 	moves := []instance.WorkspaceMove{{From: "mac-1", To: "mac-2", Generation: 2, TargetJobID: &job, InvocationID: &inv,
 		NodeID: "edit", OperationID: "agent", FromGeneration: 1, ToGeneration: 2}}
 	for name, dto := range map[string]any{
-		"instance":  toInstanceResponse(&instance.Instance{WorkspaceMoves: moves}),
-		"execution": toNodeExecutionResponse(&instance.NodeExecution{WorkspaceMoves: moves}),
+		"instance":  apimap.Instance(&instance.Instance{WorkspaceMoves: moves}),
+		"execution": apimap.NodeExecution(&instance.NodeExecution{WorkspaceMoves: moves}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, err := json.Marshal(dto)

@@ -1148,3 +1148,134 @@ assert_isolated() {
   [ ! -e "$T/gremlins.args" ]
   [ -z "$(git -C "$WORK" status --porcelain)" ]
 }
+
+# --- StrykerJS: the package's dependencies -----------------------------------------
+
+# npm_stub [exit] : records its cwd and arguments, creates node_modules, exits as told
+npm_stub() {
+  stub npm "pwd -P >> '$T/npm.cwds'
+printf '%s\n' \"\$*\" >> '$T/npm.args'
+mkdir -p node_modules/.bin
+exit ${1-0}"
+}
+
+js_project_with_deps() {
+  put web/package.json '{"name":"w","devDependencies":{"vitest":"4.0.0"}}'
+  put web/src/x.js 'x'
+  put web/src/y.js 'y'
+  [ "${1-}" = nolock ] || put web/package-lock.json '{"lockfileVersion":3}'
+  feature
+}
+
+@test "StrykerJS: a package with dependencies and a lockfile is installed with npm ci --ignore-scripts before Stryker runs" {
+  js_project_with_deps
+  npm_stub
+  strykerjs_stub
+  # Stryker must find the installed tree.
+  stub stryker "[ -d node_modules ] || { echo 'no node_modules' >&2; exit 7; }
+[ \"\$1\" = run ] || exit 9
+cp '$FX/strykerjs.json' \"\$(jq -r .jsonReporter.fileName \"\$2\")\""
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(cat "$T/npm.args")" = "ci --ignore-scripts --no-audit --no-fund" ]
+  [ "$(cat "$T/npm.cwds")" = "$(cd "$WORK/web" && pwd -P)" ]
+}
+
+@test "StrykerJS: an existing node_modules is used as is, with no install" {
+  js_project_with_deps
+  mkdir -p "$WORK/web/node_modules"
+  npm_stub
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ ! -e "$T/npm.args" ]
+}
+
+@test "StrykerJS: a package that declares no dependencies needs no install" {
+  js_project
+  npm_stub
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ ! -e "$T/npm.args" ]
+}
+
+@test "StrykerJS: dependencies without a lockfile exit 1 naming the package, and nothing is installed" {
+  js_project_with_deps nolock
+  npm_stub
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *web* && "$stderr" == *package-lock.json* ]] || { echo "$stderr"; return 1; }
+  [ ! -e "$T/npm.args" ]
+}
+
+@test "StrykerJS: a failed install exits 1 before Stryker runs" {
+  js_project_with_deps
+  npm_stub 1
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"npm ci"* ]] || { echo "$stderr"; return 1; }
+  [ ! -e "$T/strykerjs.cwd" ]
+}
+
+@test "StrykerJS: tools may write caches into the package's node_modules (vite's .vite-temp); the source tree stays read-only" {
+  js_project_with_deps
+  mkdir -p "$WORK/web/node_modules"
+  strykerjs_stub
+  stub stryker "[ \"\$1\" = run ] || exit 9
+mkdir -p node_modules/.vite-temp || { echo 'node_modules not writable' >&2; exit 7; }
+if ( : > src/planted ) 2>/dev/null; then echo 'source tree writable' >&2; exit 8; fi
+cp '$FX/strykerjs.json' \"\$(jq -r .jsonReporter.fileName \"\$2\")\""
+  # Only the run's own paths are writable here, not the whole test directory.
+  printf '%s' '["web/src/x.js"]' > "$T/targets.json"
+  snap="$(jq -nc --arg w "$WORK" --arg ws "$WS" --arg mb "$BASE_SHA" '{work_dir:$w, workspace:$ws, scope:{merge_base:$mb}}')"
+  run --separate-stderr env -u HARDEN_SANDBOX_RW HARDEN_SANDBOX_RO="$FX" PATH="$STUBS:$SYS" sh -c 'printf "%s" "$1" | sh "$2" "$3" "$4" "$5"' _ \
+    "$snap" "$D/mutate-js.sh" "$T/targets.json" 'npm run test:unit' "$T/out.json"
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ ! -e "$WORK/web/src/planted" ]
+}
+
+# cpus_stub <n> : getconf reports n online processors
+cpus_stub() { stub getconf "[ \"\$1\" = _NPROCESSORS_ONLN ] && echo $1"; }
+
+@test "StrykerJS: runs one test command per 12 processors, since each test command uses every core itself" {
+  js_project
+  cpus_stub 24
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 2 ]
+}
+
+@test "StrykerJS: never fewer than one test command at a time" {
+  js_project
+  cpus_stub 4
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 1 ]
+}
+
+@test "StrykerJS: an unreadable processor count runs one at a time" {
+  js_project
+  strykerjs_stub
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 1 ]
+}
+
+@test "StrykerJS: HARDEN_JS_CONCURRENCY overrides it; a value that is not a positive integer is refused" {
+  js_project
+  cpus_stub 24
+  strykerjs_stub
+  export HARDEN_JS_CONCURRENCY=5
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(jq -r .concurrency "$T/strykerjs.cfg")" = 5 ]
+  export HARDEN_JS_CONCURRENCY=0
+  run_adapter js '["web/src/x.js"]' 'npm run test:unit'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *HARDEN_JS_CONCURRENCY* ]]
+}

@@ -13,10 +13,10 @@ var mobilityTables = []string{
 	"step_commit_operations", "builtin_processes", "step_suspensions", "node_retry_progress", "node_retry_failures",
 }
 
-func TestMigration044_WorkspaceMobility(t *testing.T) {
+func TestMigration046_WorkspaceMobility(t *testing.T) {
 	db := setupTestDB(t).DB
 	var applied int
-	require.NoError(t, db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = 44`).Scan(&applied))
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = 46`).Scan(&applied))
 	require.Equal(t, 1, applied)
 	for _, tbl := range mobilityTables {
 		var n int
@@ -86,7 +86,7 @@ func TestMigration044_WorkspaceMobility(t *testing.T) {
 	require.Equal(t, 1, cols)
 
 	// Down then up again is clean.
-	down, err := migrationsFS.ReadFile("migrations/044_workspace_mobility.down.sql")
+	down, err := migrationsFS.ReadFile("migrations/046_workspace_mobility.down.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(down))
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestMigration044_WorkspaceMobility(t *testing.T) {
 		_, err = db.Exec(`SELECT * FROM ` + tbl)
 		require.Error(t, err, tbl)
 	}
-	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version=44`)
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version=46`)
 	require.NoError(t, err)
 	require.NoError(t, RunMigrations(db))
 	for _, tbl := range mobilityTables {

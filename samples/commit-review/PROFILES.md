@@ -4,8 +4,8 @@
 review node shares `commit-review.md` and differs only in its profile alias.
 These are **admin profiles stored in the arbitron DB** (most are shared with
 `pr-review`), not seedable from `config.yaml`, which has no `effort` or
-`context_window` fields. If the profiles table is emptied or reseeded, recreate
-them with these exact axes (MCP `profile_create`).
+context-window fields. If the profiles table is emptied or reseeded, recreate
+them with these exact axes (`arb profile create`).
 
 A node's `model_profile` is not templated, so a new reviewer means a new
 `review-<name>` node, a new branch on `route`, and a new value in

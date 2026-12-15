@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.completed}/pause"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "instance <inst.completed> is not running (state: completed): instance is not running"
+  }
+}

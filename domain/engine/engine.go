@@ -10,12 +10,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/queue"
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
@@ -24,18 +26,22 @@ import (
 // Engine is the core workflow execution engine. It orchestrates the loading,
 // validation, and step-by-step execution of workflow graphs.
 type Engine struct {
-	recoveryNotices   RecoveryNoticeSource
-	workspaceHistory  WorkspaceHistorySource
-	workflows         workflow.Repository
-	instances         instance.InstanceRepository
-	nodeExecutions    instance.NodeExecutionRepository
-	snapshots         instance.VariableSnapshotRepository
-	users             instance.UserRepository
-	executors         map[workflow.NodeType]NodeExecutor
-	eventBus          EventBus
-	queueManager      QueueManager
-	queueRepo         instance.QueueRepository
-	scheduler         TimerScheduler
+	recoveryNotices  RecoveryNoticeSource
+	workspaceHistory WorkspaceHistorySource
+	workflows        workflow.Repository
+	instances        instance.InstanceRepository
+	nodeExecutions   instance.NodeExecutionRepository
+	snapshots        instance.VariableSnapshotRepository
+	users            instance.UserRepository
+	executors        map[workflow.NodeType]NodeExecutor
+	eventBus         EventBus
+	queueManager     QueueManager
+	queueRepo        instance.QueueRepository
+	scheduler        TimerScheduler
+	// maintenanceHold gates work started by hand (Retry, interactive sends) while
+	// the server is held. Guarded by walkersMu, so a read is atomic with the
+	// walker registration that follows it. Nil means no hold.
+	maintenanceHold   queue.Hold
 	webhookRegistry   WebhookRegistrar
 	notifications     notification.Repository
 	dismissals        instance.DismissalRepository
@@ -54,6 +60,10 @@ type Engine struct {
 	modelSnapshotter provider.ModelSnapshotter // optional; when set, a trigger pins every model alias the run uses
 	pinRelease       func(uuid.UUID)           // optional; drops a terminal run's cached pins
 	pinGate          ModelPinGate              // optional; serializes the pin capture against advancement and admin edits
+	// turnInterrupter cancels a run's in-flight interactive turn once a
+	// cancel has been committed (pause lets the turn finish, G-37). Optional (nil in unit fakes); the
+	// composition root installs the conversation handler.
+	turnInterrupter atomic.Pointer[TurnInterrupter]
 	// spawnLinks is the link-addressed read surface. It is NEVER nil: NewEngine
 	// installs NoopSpawnLinks{} and SetSpawnLinks rejects nil, so the cancel
 	// cascade can never be silently downgraded to a no-op by a missed wiring
@@ -82,9 +92,26 @@ type Engine struct {
 	// through mu, and freezing makes a post-startup registration a loud panic
 	// rather than a data race — see RegisterExecutor.
 	executorsFrozen bool
-	mu              sync.Mutex
-	contexts        map[uuid.UUID]context.CancelFunc
-	wg              sync.WaitGroup
+	// mu guards executor and group configuration (executors, executorsFrozen,
+	// groupHandler, groupSupport). Every node dispatch reads executors through
+	// it, so nothing that touches storage may hold it.
+	mu sync.Mutex
+	// walkersMu guards the walker registry (contexts, registrations) and every
+	// state write that must be atomic with a registration change: start, retry,
+	// resume, park, cancel and stranded-parent adoption. It is deliberately NOT
+	// mu, so a slow storage write in a lifecycle transition cannot stall
+	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
+	// reverse.
+	walkersMu sync.Mutex
+	// contexts maps each instance id to its current registration.
+	contexts map[uuid.UUID]*walkerReg
+	// registrations holds every live walker registration by identity, so two
+	// walkers under one instance id are both reported by Walkers.
+	registrations map[*walkerReg]struct{}
+	// spawnWaits is the repository AdoptStrandedParent suspends through. Guarded
+	// by walkersMu; set once by the composition root via SetSpawnWaits.
+	spawnWaits instance.SpawnWaitRepository
+	wg         sync.WaitGroup
 }
 
 // NewEngine constructs a new Engine with all required dependencies.
@@ -111,7 +138,8 @@ func NewEngine(
 		queueManager:        queueManager,
 		queueRepo:           queueRepo,
 		defaultAgentBackend: defaultAgentBackend,
-		contexts:            make(map[uuid.UUID]context.CancelFunc),
+		contexts:            make(map[uuid.UUID]*walkerReg),
+		registrations:       make(map[*walkerReg]struct{}),
 		// Non-nil from birth so cascadeCancel never has to nil-check a
 		// containment control. The composition root overwrites this with the real
 		// repository via SetSpawnLinks.
@@ -220,6 +248,32 @@ func (e *Engine) SetPinCacheRelease(release func(uuid.UUID)) {
 		panic("engine: SetPinCacheRelease requires a non-nil release func")
 	}
 	e.pinRelease = release
+}
+
+// TurnInterrupter cancels the in-flight interactive turn of a run, if any.
+// Only a committed cancel uses it; pause lets the turn finish (G-37).
+// It must not block: the turn records its own TURN_INTERRUPTED failure.
+type TurnInterrupter interface {
+	InterruptTurn(instanceID uuid.UUID)
+}
+
+// SetTurnInterrupter installs the hook that lets a committed cancel
+// reach a detached interactive turn, which otherwise listens only to the
+// server lifetime. A nil interrupter is rejected.
+func (e *Engine) SetTurnInterrupter(t TurnInterrupter) {
+	if t == nil {
+		panic("engine: SetTurnInterrupter requires a non-nil interrupter")
+	}
+	e.turnInterrupter.Store(&t)
+}
+
+// interruptTurn runs after the state write, and the turn side registers before
+// re-reading state (conversationHandler.claimTurn), so one of them always
+// observes the other: a turn admitted concurrently with the write still stops.
+func (e *Engine) interruptTurn(instanceID uuid.UUID) {
+	if t := e.turnInterrupter.Load(); t != nil {
+		(*t).InterruptTurn(instanceID)
+	}
 }
 
 // workflowModelAliases returns the distinct non-empty aliases of the serialized
@@ -533,6 +587,9 @@ func (e *Engine) TriggerWithDepartment(ctx context.Context, workflowName string,
 	// whitespace-only value is as absent as an empty one.
 	if strings.TrimSpace(priority) == "" {
 		priority = string(instance.PriorityNormal)
+	}
+	if err := instance.ValidatePriority(priority); err != nil {
+		return uuid.Nil, false, err
 	}
 	spec := triggerSpec{
 		workflowName:       workflowName,
@@ -1060,14 +1117,10 @@ func (e *Engine) GetInterventions(ctx context.Context, id uuid.UUID) ([]instance
 // StartInstance transitions a queued instance to running and launches the
 // graph walker goroutine. It implements queue.InstanceStarter.
 func (e *Engine) StartInstance(ctx context.Context, id uuid.UUID) error {
-	if err := e.instances.UpdateState(ctx, id, instance.StateRunning); err != nil {
+	runCtx, err := e.enterRunning(ctx, id)
+	if err != nil {
 		return fmt.Errorf("failed to transition to running: %w", err)
 	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	e.mu.Lock()
-	e.contexts[id] = cancel
-	e.mu.Unlock()
 
 	e.eventBus.Publish(id, Event{
 		Type:      "instance.started",
@@ -1095,28 +1148,35 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 	// reads it via closure so notifications carry the correct workflow name.
 	var workflowName string
 
+	// The walker removes only its OWN registration on exit: by then a Resume or
+	// Retry may have registered a successor under the same id, and deleting
+	// that would make the live successor look stranded (AdoptStrandedParent).
+	// Registered FIRST so it runs LAST: a registration ends only after panic
+	// recovery and the terminal write it performs have finished.
+	defer func() {
+		e.walkersMu.Lock()
+		e.deregisterWalkerLocked(ctx, instanceID)
+		e.walkersMu.Unlock()
+	}()
+
 	defer func() {
 		if r := recover(); r != nil {
 			// A panic in the run loop should not crash the process.
 			// Mark the instance as failed and log via event bus.
+			// Announce the failure only once it is stored (G-41).
 			if e.failInstance(ctx, instanceID, "") {
 				e.emitNotification(context.Background(), instanceID, workflowName, notification.TypeFailed)
+				e.eventBus.Publish(instanceID, Event{
+					Type:      EventTypeInstanceFailed,
+					Timestamp: time.Now(),
+					Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
+				})
 			}
-			e.eventBus.Publish(instanceID, Event{
-				Type:      EventTypeInstanceFailed,
-				Timestamp: time.Now(),
-				Data:      map[string]any{"error": fmt.Sprintf("panic: %v", r)},
-			})
 			capacityFreed = false // ensure we notify below
 		}
 		if !capacityFreed {
 			e.queueManager.NotifyCapacityFreed(context.Background())
 		}
-	}()
-	defer func() {
-		e.mu.Lock()
-		delete(e.contexts, instanceID)
-		e.mu.Unlock()
 	}()
 
 	inst, err := e.instances.Get(ctx, instanceID)
@@ -1222,26 +1282,13 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// and check the affected row count to detect concurrent state changes.
 
 		// Check for pause/cancel by re-reading instance state.
-		freshInst, err := e.instances.Get(ctx, instanceID)
-		if err != nil {
-			e.failInstance(ctx, instanceID, currentNodeID)
+		switch e.stopForPauseOrCancel(ctx, instanceID, currentNodeID, &capacityFreed) {
+		case walkerStop:
 			return
-		}
-
-		if freshInst.State == instance.StatePaused || freshInst.State == instance.StateCancelled {
-			// The instance was paused/cancelled externally. Stop execution.
-			// The caller already called NotifyCapacityFreed.
-			capacityFreed = true
-			// Pause lets the in-flight node finish, so currentNodeID is now the
-			// NEXT node. Record it: Resume restarts at current_node_id, and a
-			// stale value would run the finished node a second time.
-			if freshInst.State == instance.StatePaused &&
-				(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != currentNodeID) {
-				if err := e.instances.UpdateCurrentNode(ctx, instanceID, currentNodeID); err != nil {
-					slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", currentNodeID, "error", err)
-				}
-			}
-			return
+		case walkerRecheck:
+			// Resumed while this walker was finishing its node: re-read at the
+			// top of the loop so a pause that landed in between is not missed.
+			continue
 		}
 
 		// Check context cancellation.
@@ -1324,8 +1371,12 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		})
 
 		// Execute the node with retry logic. Each attempt is individually recorded.
+		// The registration names the node while it runs, so the report shows what
+		// this walker is doing; it is cleared before the next node starts.
 		lastNodeID = currentNodeID
+		e.setWalkerNode(ctx, currentNodeID, string(node.Type))
 		result, nodeExec, invocationID, completions, execErr := e.executeWithRetry(execCtx, instanceID, node, vars, *wf)
+		e.clearWalkerNode(ctx)
 
 		if execErr != nil {
 			var persistenceErr *stepPersistenceError
@@ -1385,22 +1436,25 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		// the retention with size/file-count so the operator can see how
 		// much sensitive data is sitting on disk.
 		e.warnWorkspaceRetained(instanceID, "set_completed_failed")
-	} else {
-		if terminalInvocation != uuid.Nil {
-			if err := e.invocationStore().Commit(context.WithoutCancel(ctx), terminalInvocation); err != nil {
-				slog.Warn("failed to close terminal invocation", "instanceID", instanceID, "error", err)
-			}
-		}
-		e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
-		// Keep workspaces still needed by gathering or active descendants.
-		if e.retainGroupTaskWorkspace(ctx, inst) {
-			e.warnWorkspaceRetained(instanceID, "group_task_retained")
-		} else {
-			e.cleanupWorkspace(instanceID)
-		}
-		// A completed run may be somebody's awaited child.
-		e.OnChildTerminal(context.Background(), instanceID)
+		// The stored state is still live, so instance.completed must not be
+		// published: watchers (arb instance watch, subtree streams, the gather
+		// reconciler) treat it as durable success.
+		return
 	}
+	if terminalInvocation != uuid.Nil {
+		if err := e.invocationStore().Commit(context.WithoutCancel(ctx), terminalInvocation); err != nil {
+			slog.Warn("failed to close terminal invocation", "instanceID", instanceID, "error", err)
+		}
+	}
+	e.emitNotification(ctx, instanceID, workflowName, notification.TypeCompleted)
+	// Keep workspaces still needed by gathering or active descendants.
+	if e.retainGroupTaskWorkspace(ctx, inst) {
+		e.warnWorkspaceRetained(instanceID, "group_task_retained")
+	} else {
+		e.cleanupWorkspace(instanceID)
+	}
+	// A completed run may be somebody's awaited child.
+	e.OnChildTerminal(context.Background(), instanceID)
 	e.eventBus.Publish(instanceID, Event{
 		Type:      EventTypeInstanceCompleted,
 		Timestamp: time.Now(),
@@ -1554,14 +1608,16 @@ func (e *Engine) handleNodeError(
 		return "", true
 
 	default: // "halt" or unrecognized
+		// Announce the failure only once it is stored (G-41): a refused write
+		// leaves the run live, and watchers treat instance.failed as terminal.
 		if e.failInstance(ctx, instanceID, currentNodeID) {
 			e.emitNotification(ctx, instanceID, workflowName, notification.TypeFailed)
+			e.eventBus.Publish(instanceID, Event{
+				Type:      EventTypeInstanceFailed,
+				Timestamp: time.Now(),
+				Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
+			})
 		}
-		e.eventBus.Publish(instanceID, Event{
-			Type:      EventTypeInstanceFailed,
-			Timestamp: time.Now(),
-			Data:      map[string]any{"failedNodeId": currentNodeID, "error": execErr.Error()},
-		})
 		return "", true
 	}
 }
@@ -1662,6 +1718,13 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 	var lastErr error
 	var lastExec *instance.NodeExecution
 
+	// attemptNode carries the per-attempt timeout: after an attempt runs out
+	// of its own node timeout, the next one gets a scaled timeout. NodeConfig
+	// is a value, so changing TimeoutSeconds on this copy leaves the manifest
+	// node untouched. A run resumed at a later attempt starts again from the
+	// node's own timeout: the scaling is not journalled.
+	attemptNode := node
+
 	for attempt := first; attempt <= maxAttempts; attempt++ {
 		var wait time.Duration
 		switch {
@@ -1692,14 +1755,35 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 			// finalize it; otherwise dispatch keeps Phase-1 immediate completion.
 			attemptCtx = ContextWithStepCompletionSink(attemptCtx, receipts)
 		}
-		result, err := executor.Execute(attemptCtx, node, vars, wf.Name)
+		result, err := executor.Execute(attemptCtx, attemptNode, vars, wf.Name)
 		completedAt := time.Now()
+
+		var nextTimeout int
+		timedOut := isNodeTimeout(ctx, attemptNode, err)
+		if timedOut {
+			nextTimeout = nextTimeoutSeconds(attemptNode.Config.TimeoutSeconds, node.Config.TimeoutSeconds, node.Config.TimeoutRetryScale)
+			err = &nodeTimeoutError{
+				node:        attemptNode,
+				timeoutSecs: attemptNode.Config.TimeoutSeconds,
+				attempt:     attempt,
+				maxAttempts: maxAttempts,
+				nextSecs:    nextTimeout,
+				err:         err,
+			}
+		}
 
 		execStatus := instance.NodeStatusSucceeded
 		var execError map[string]any
 		if err != nil {
 			execStatus = instance.NodeStatusFailed
 			execError = map[string]any{"error": err.Error()}
+			if timedOut {
+				execError["timedOut"] = true
+				execError["timeoutSeconds"] = attemptNode.Config.TimeoutSeconds
+			}
+		}
+		if timedOut {
+			attemptNode.Config.TimeoutSeconds = nextTimeout
 		}
 
 		var execOutput map[string]any
@@ -1945,15 +2029,52 @@ func (e *Engine) findNextNode(currentNodeID string, outputPort string, adj map[s
 	return targets[0].nodeID
 }
 
-// Pause sets a running or waiting instance to paused state. The graph walker will
+// Pause sets a running or waiting instance to paused state, then pauses every
+// active descendant it spawned (see pause_cascade.go). The graph walker will
 // detect this on its next iteration and stop. For waiting instances, the timer
 // keeps counting (do NOT cancel the scheduler entry).
+//
+// An instance that is already paused is not an error when the call has an
+// effect: if a parent's cascade paused it, the operator now owns the pause
+// (the marker is cleared so resuming the parent leaves it paused); otherwise
+// its still-active descendants are swept. With neither, ErrNotRunning stands.
 func (e *Engine) Pause(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
 		return err
 	}
+	if inst.State == instance.StatePaused {
+		return e.repause(ctx, inst)
+	}
+	if err := e.pauseOwn(ctx, inst); err != nil {
+		return err
+	}
+	e.cascadePause(context.WithoutCancel(ctx), instanceID, instanceID, map[uuid.UUID]bool{instanceID: true})
+	return nil
+}
 
+// repause handles Pause on an already-paused run.
+func (e *Engine) repause(ctx context.Context, inst *instance.Instance) error {
+	by, err := e.spawnLinks.CascadePausedBy(ctx, inst.ID)
+	if err != nil {
+		return fmt.Errorf("reading cascade pause of %s: %w", inst.ID, err)
+	}
+	if by != nil {
+		if err := e.spawnLinks.ClearCascadePause(ctx, inst.ID); err != nil {
+			return fmt.Errorf("claiming pause of %s: %w", inst.ID, err)
+		}
+		e.recordIntervention(ctx, inst, instance.ActionPause, nil)
+		return nil
+	}
+	if e.cascadePause(context.WithoutCancel(ctx), inst.ID, inst.ID, map[uuid.UUID]bool{inst.ID: true}) == 0 {
+		return fmt.Errorf("instance %s is not running (state: %s): %w", inst.ID, inst.State, instance.ErrNotRunning)
+	}
+	return nil
+}
+
+// pauseOwn pauses the named run itself.
+func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
+	instanceID := inst.ID
 	switch inst.State {
 	case instance.StateRunning:
 		if err := e.instances.UpdateState(ctx, instanceID, instance.StatePaused); err != nil {
@@ -1978,6 +2099,8 @@ func (e *Engine) Pause(ctx context.Context, instanceID uuid.UUID) error {
 	default:
 		return fmt.Errorf("instance %s is not running (state: %s): %w", instanceID, inst.State, instance.ErrNotRunning)
 	}
+	// Pause never interrupts an in-flight interactive turn: the turn finishes
+	// and records its reply, as an agent step does (owner decision G-37).
 	e.recordIntervention(ctx, inst, instance.ActionPause, nil)
 	return nil
 }
@@ -1989,6 +2112,11 @@ func (e *Engine) Pause(ctx context.Context, instanceID uuid.UUID) error {
 //   - Timer not expired: transition back to waiting
 //
 // If the instance was paused from running (WaitingUntil is nil), resume normally.
+//
+// Every restoring write is conditional on the run still being paused
+// (InstanceRepository.RestorePaused): a cancellation that lands after the
+// authorized read below wins, and Resume returns ErrNotPaused with no walker,
+// no resumed event and no intervention record (G-17).
 func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
@@ -1998,28 +2126,72 @@ func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
 		return fmt.Errorf("instance %s is not paused (state: %s): %w", instanceID, inst.State, instance.ErrNotPaused)
 	}
 
-	var resumeErr error
-	switch {
-	case inst.WebhookToken != nil:
-		resumeErr = e.resumeFromWebhookWait(ctx, instanceID, inst)
-	case inst.WaitingUntil != nil:
-		resumeErr = e.resumeFromTimerWait(ctx, instanceID, inst)
-	default:
-		resumeErr = e.resumeFromRunning(ctx, instanceID)
+	// A run an ancestor's cascade paused carries that ancestor's marker. A
+	// direct resume claims it (a later resume of the ancestor must not act on
+	// this run again), restores the run to where the cascade took it from, and
+	// resumes the run's own subtree that the same ancestor's pause holds.
+	// Otherwise the run's own pause is being lifted: resume what IT stopped.
+	cascadeBy := instanceID
+	from := instance.State("")
+	by, err := e.spawnLinks.CascadePausedBy(ctx, instanceID)
+	if err != nil {
+		return fmt.Errorf("reading cascade pause of %s: %w", instanceID, err)
 	}
-	if resumeErr != nil {
-		return resumeErr
+	if by != nil {
+		claimedFrom, claimed, err := e.spawnLinks.ClaimCascadePause(ctx, instanceID, *by)
+		if err != nil {
+			return fmt.Errorf("claiming cascade pause of %s: %w", instanceID, err)
+		}
+		if claimed {
+			from, cascadeBy = claimedFrom, *by
+		}
+	}
+	if err := e.restoreFromPause(ctx, inst, from); err != nil {
+		return err
 	}
 	e.recordIntervention(ctx, inst, instance.ActionResume, nil)
+	e.cascadeResume(context.WithoutCancel(ctx), instanceID, cascadeBy, map[uuid.UUID]bool{instanceID: true})
 	return nil
+}
+
+// restoreFromPause returns a paused run to where its pause took it from. A run
+// a cascade paused out of the queue goes back to the queue at its original
+// position rather than starting out of turn; everything else resumes by its
+// wait (resumePaused). from is "" when the paused-from state is unknown.
+func (e *Engine) restoreFromPause(ctx context.Context, inst *instance.Instance, from instance.State) error {
+	if from != instance.StateQueued {
+		return e.resumePaused(ctx, inst)
+	}
+	queuedAt := time.Now()
+	if inst.QueuedAt != nil {
+		queuedAt = *inst.QueuedAt
+	}
+	if err := e.instances.RestorePaused(ctx, inst.ID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: queuedAt}); err != nil {
+		return fmt.Errorf("re-queueing %s: %w", inst.ID, err)
+	}
+	e.publishResumedEvent(inst.ID)
+	e.queueManager.NotifyCapacityFreed(context.Background())
+	return nil
+}
+
+// resumePaused moves a paused run back to the state its wait implies. It does
+// no authorization and records no intervention; callers do both.
+func (e *Engine) resumePaused(ctx context.Context, inst *instance.Instance) error {
+	switch {
+	case inst.WebhookToken != nil:
+		return e.resumeFromWebhookWait(ctx, inst.ID, inst)
+	case inst.WaitingUntil != nil:
+		return e.resumeFromTimerWait(ctx, inst.ID, inst)
+	default:
+		return e.resumeFromRunning(ctx, inst.ID)
+	}
 }
 
 // resumeFromWebhookWait handles resume for instances paused during a webhook wait.
 func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Webhook received while paused -> go to queued.
 	if inst.WebhookReceivedAt != nil {
-		now := time.Now()
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -2029,15 +2201,15 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 
 	// Webhook timeout expired while paused -> fail.
 	if inst.WaitingUntil != nil && time.Now().After(*inst.WaitingUntil) {
-		if e.webhookRegistry != nil {
-			e.webhookRegistry.Deactivate(*inst.WebhookToken)
-		}
 		failedNodeID := ""
 		if inst.CurrentNodeID != nil {
 			failedNodeID = *inst.CurrentNodeID
 		}
-		if err := e.instances.SetFailed(ctx, instanceID, failedNodeID); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateFailed, FailedNodeID: failedNodeID}); err != nil {
 			return fmt.Errorf("failed to fail expired webhook instance on resume: %w", err)
+		}
+		if e.webhookRegistry != nil {
+			e.webhookRegistry.Deactivate(*inst.WebhookToken)
 		}
 		e.eventBus.Publish(instanceID, Event{
 			Type:      EventTypeInstanceFailed,
@@ -2050,7 +2222,7 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 	}
 
 	// No webhook received and timeout not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2061,10 +2233,9 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
 	// Timer expired while paused -> go to queued.
 	if time.Now().After(*inst.WaitingUntil) {
-		now := time.Now()
 		// Keep waiting_until: the run reads it to complete the timer node
 		// (consumeFinishedWait) instead of arming a new timer.
-		if err := e.queueRepo.SetQueued(ctx, instanceID, now); err != nil {
+		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -2073,7 +2244,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 	}
 
 	// Timer has not expired -> go back to waiting.
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateWaiting); err != nil {
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2081,21 +2252,99 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 }
 
 // resumeFromRunning handles resume for instances that were running when paused.
+//
+// THE WALKER HANDOFF. Pause does not stop the node in flight; the walker only
+// notices `paused` at its next loop iteration. So when Resume arrives, the
+// paused run's walker may still be alive inside a node. Starting a second
+// walker then would run that node again and walk one graph with two goroutines.
+// Instead, the state write and the "is a walker still registered?" check happen
+// under e.walkersMu, the same lock parkWalker takes to re-check the state and
+// deregister. Exactly one of two outcomes follows: the live walker sees
+// `running` and carries on, or it has already parked and a fresh walker starts.
 func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) error {
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateRunning); err != nil {
+	e.walkersMu.Lock()
+	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateRunning}); err != nil {
+		e.walkersMu.Unlock()
 		return fmt.Errorf("failed to update state: %w", err)
 	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	e.mu.Lock()
-	e.contexts[instanceID] = cancel
-	e.mu.Unlock()
+	if _, live := e.contexts[instanceID]; live {
+		e.walkersMu.Unlock()
+		e.publishResumedEvent(instanceID)
+		return nil
+	}
+	runCtx := e.registerWalkerLocked(instanceID)
+	e.walkersMu.Unlock()
 
 	e.publishResumedEvent(instanceID)
 
 	e.wg.Add(1)
 	go e.run(runCtx, instanceID)
 	return nil
+}
+
+// walkerStep is the action stopForPauseOrCancel asks the run loop to take.
+type walkerStep int
+
+const (
+	// walkerProceed: no pause or cancel is in force; run the next node.
+	walkerProceed walkerStep = iota
+	// walkerRecheck: a pause was lifted while this walker finished its node,
+	// so Resume handed the run back to it; re-read state at the loop top.
+	walkerRecheck
+	// walkerStop: the walker must return without a terminal write.
+	walkerStop
+)
+
+// stopForPauseOrCancel re-reads the run's state and stops the walker when a
+// pause or cancel landed while its node was in flight. The run loop calls it at
+// the top of each iteration, where nextNodeID names the node about to run.
+//
+// walkerRecheck means the pause was lifted while this walker was finishing its
+// node: Resume handed the run back to this walker instead of starting a second
+// one, so it keeps walking.
+func (e *Engine) stopForPauseOrCancel(ctx context.Context, instanceID uuid.UUID, nextNodeID string, capacityFreed *bool) walkerStep {
+	freshInst, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		e.failInstance(ctx, instanceID, nextNodeID)
+		return walkerStop
+	}
+	if freshInst.State != instance.StatePaused && freshInst.State != instance.StateCancelled {
+		return walkerProceed
+	}
+	// The instance was paused/cancelled externally. The caller already called
+	// NotifyCapacityFreed.
+	*capacityFreed = true
+	// Pause lets the in-flight node finish, so nextNodeID is now the NEXT node.
+	// Record it: Resume restarts at current_node_id, and a stale value would run
+	// the finished node a second time.
+	if freshInst.State == instance.StatePaused &&
+		(freshInst.CurrentNodeID == nil || *freshInst.CurrentNodeID != nextNodeID) {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, nextNodeID); err != nil {
+			slog.Error("failed to record next node for paused instance", "instanceID", instanceID, "nodeID", nextNodeID, "error", err)
+		}
+	}
+	if freshInst.State == instance.StatePaused {
+		if !e.parkWalker(ctx, instanceID) {
+			*capacityFreed = false
+			return walkerRecheck
+		}
+	}
+	return walkerStop
+}
+
+// parkWalker is the walker's half of the resume handoff (see
+// resumeFromRunning). Under e.walkersMu it re-reads the run's state: still paused, it
+// deregisters the walker and reports true (the walker exits); resumed in the
+// meantime, it reports false and the walker continues. A read failure parks:
+// a later Resume then starts a fresh walker.
+func (e *Engine) parkWalker(ctx context.Context, instanceID uuid.UUID) bool {
+	e.walkersMu.Lock()
+	defer e.walkersMu.Unlock()
+	if fresh, err := e.instances.Get(ctx, instanceID); err == nil && fresh.State == instance.StateRunning {
+		return false
+	}
+	e.deregisterWalkerLocked(ctx, instanceID)
+	return true
 }
 
 // publishResumedEvent emits a standard instance.resumed event.
@@ -2182,11 +2431,11 @@ func (e *Engine) cancelAuthorized(ctx context.Context, instanceID uuid.UUID) err
 		if err := e.setCancelledState(ctx, instanceID); err != nil {
 			return err
 		}
-		e.mu.Lock()
-		if cancelFn, ok := e.contexts[instanceID]; ok {
-			cancelFn()
+		e.walkersMu.Lock()
+		if reg, ok := e.contexts[instanceID]; ok {
+			reg.cancel()
 		}
-		e.mu.Unlock()
+		e.walkersMu.Unlock()
 		e.publishCancelledEvent(instanceID)
 		e.queueManager.NotifyCapacityFreed(context.Background())
 
@@ -2208,6 +2457,7 @@ func (e *Engine) cancelAuthorized(ctx context.Context, instanceID uuid.UUID) err
 	default:
 		return fmt.Errorf("instance %s cannot be cancelled (state: %s): %w", instanceID, inst.State, instance.ErrCannotCancel)
 	}
+	e.interruptTurn(instanceID)
 	e.recordIntervention(ctx, inst, instance.ActionCancel, nil)
 	// A cancelled run may be somebody's awaited child; a cancelled child routes
 	// its parent through the failure port (there is no separate cancellation
@@ -2235,6 +2485,62 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
+// retryTransitionLocked performs Retry's hold check and every write the retry
+// makes, ending with the running transition and walker registration. The whole
+// section is atomic with respect to e.walkersMu: no admission that passed the
+// hold read can be observed without its walker, and a hold raised before the
+// read refuses the retry with nothing written.
+func (e *Engine) retryTransitionLocked(
+	ctx context.Context,
+	instanceID uuid.UUID,
+	inst *instance.Instance,
+	variableEdits map[string]any,
+) (context.Context, error) {
+	e.walkersMu.Lock()
+	defer e.walkersMu.Unlock()
+
+	if e.maintenanceHold != nil && e.maintenanceHold.Held(ctx) {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
+	}
+
+	// Apply variable edits.
+	if variableEdits != nil {
+		for k, v := range variableEdits {
+			inst.Variables[k] = v
+		}
+		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
+			return nil, fmt.Errorf("failed to update variables: %w", err)
+		}
+	}
+
+	// Set the instance to running, keeping the current node as the failed node.
+	if inst.FailedNodeID != nil {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
+			return nil, fmt.Errorf("failed to update current node: %w", err)
+		}
+	}
+
+	// Resurface on a new outcome: clear this instance's dismissals for every
+	// user so the now-running item reappears in Active and, when it reaches a
+	// fresh terminal state, in Completed/Failed. A new result is new information
+	// the user should see. This MUST run before flipping the instance to running:
+	// if the clear fails after the state flip, the instance would be stranded in
+	// running with no run goroutine (an unrecoverable stuck-running window). By
+	// clearing first, a clear failure aborts the retry while the instance is
+	// still failed and retryable.
+	if e.dismissals != nil {
+		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
+			return nil, fmt.Errorf("failed to clear dismissals on retry: %w", err)
+		}
+	}
+
+	runCtx, err := e.enterRunningLocked(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update state: %w", err)
+	}
+	return runCtx, nil
+}
+
 // Retry resumes a failed instance from the failed node, optionally
 // applying variable edits.
 func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error {
@@ -2252,45 +2558,14 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 		return fmt.Errorf("group task %s has an immutable terminal outcome: %w", instanceID, instance.ErrCannotRetry)
 	}
 
-	// Apply variable edits.
-	if variableEdits != nil {
-		for k, v := range variableEdits {
-			inst.Variables[k] = v
-		}
-		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
-			return fmt.Errorf("failed to update variables: %w", err)
-		}
+	// From the live hold read through the running transition and walker
+	// registration, one walkersMu section: a hold raised before the read refuses
+	// with nothing written, and one raised after it cannot stop a retry whose
+	// walker the report can already see.
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
+	if err != nil {
+		return err
 	}
-
-	// Set the instance to running, keeping the current node as the failed node.
-	if inst.FailedNodeID != nil {
-		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
-			return fmt.Errorf("failed to update current node: %w", err)
-		}
-	}
-
-	// Resurface on a new outcome: clear this instance's dismissals for every
-	// user so the now-running item reappears in Active and, when it reaches a
-	// fresh terminal state, in Completed/Failed. A new result is new information
-	// the user should see. This MUST run before flipping the instance to running:
-	// if the clear fails after the state flip, the instance would be stranded in
-	// running with no run goroutine (an unrecoverable stuck-running window). By
-	// clearing first, a clear failure aborts the retry while the instance is
-	// still failed and retryable.
-	if e.dismissals != nil {
-		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
-			return fmt.Errorf("failed to clear dismissals on retry: %w", err)
-		}
-	}
-
-	if err := e.instances.UpdateState(ctx, instanceID, instance.StateRunning); err != nil {
-		return fmt.Errorf("failed to update state: %w", err)
-	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	e.mu.Lock()
-	e.contexts[instanceID] = cancel
-	e.mu.Unlock()
 
 	e.eventBus.Publish(instanceID, Event{
 		Type:      "instance.retrying",

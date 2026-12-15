@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
 )
 
@@ -501,6 +502,12 @@ func (s *Service) RunNow(ctx context.Context, id uuid.UUID, in RunNowInput) (Run
 	}
 	// Coalesce by default; Force opts into a concurrent run.
 	instID, fired, err := s.firer.Fire(ctx, *sched, !in.Force)
+	if errors.Is(err, workflow.ErrNotFound) {
+		// G-31: a missing or deleted workflow is the client's not-found, not a
+		// server fault. Replace the trigger chain with a fixed message naming
+		// only the schedule's own workflow.
+		return RunNowResult{}, fmt.Errorf("%w: %q", workflow.ErrNotFound, sched.WorkflowName)
+	}
 	if err != nil {
 		return RunNowResult{}, err
 	}

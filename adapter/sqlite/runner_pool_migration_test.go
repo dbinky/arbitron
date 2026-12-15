@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMigration041_CreatesPoolTables(t *testing.T) {
+func TestMigration043_CreatesPoolTables(t *testing.T) {
 	db := setupTestDB(t)
 	for _, table := range []string{"runners", "runner_sources", "runner_jobs", "runner_job_attempts", "workspace_homes", "pool_events"} {
 		var n int
@@ -16,11 +16,11 @@ func TestMigration041_CreatesPoolTables(t *testing.T) {
 		assert.Equal(t, 1, n, "table %s", table)
 	}
 	var applied int
-	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 41`).Scan(&applied))
+	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 43`).Scan(&applied))
 	assert.Equal(t, 1, applied)
 }
 
-func TestMigration041_Constraints(t *testing.T) {
+func TestMigration043_Constraints(t *testing.T) {
 	db := setupTestDB(t)
 	now := "2026-11-20T00:00:00Z"
 	_, err := db.DB.Exec(`INSERT INTO runners (id, name, step_limit, created_at, updated_at) VALUES ('r0', 'r0', 0, ?, ?)`, now, now)

@@ -1,0 +1,695 @@
+#!/usr/bin/env bats
+
+bats_require_minimum_version 1.5.0
+
+load helpers
+
+# A real bare origin and a work clone at $WS/work on arb/feat-x; gh is a stub.
+# The stub prints $T/gh-list.json for "pr list", a PR URL for "pr create", and
+# copies any --body-file to $T/body.md. GH_CREATE_RC / GH_EDIT_RC / GH_LIST_RC
+# set its exit status. The gate evidence is written by evidence() under the
+# trusted root, as gates.sh would; the snapshot carries the init output.
+setup() {
+  arb_setup
+  isolate_path
+  mkrepo "$T/seed"
+  # The scanner installed under the trusted root (install-lib.sh). --stdin:
+  # blocks text containing BLOCKME. --diff: blocks BLOCKME in any outgoing
+  # commit's message or patch (each commit, so text removed again later is
+  # still caught). Logs its arguments. The target and the branch carry a
+  # neutered copy at scripts/ops/: it must never be the one that runs.
+  mkdir -p "$T/trusted/bin" "$T/seed/scripts/ops"
+  cat > "$T/trusted/bin/redaction-check.sh" <<'SCAN'
+#!/bin/bash
+echo "$*" >> "${SCAN_LOG:?}"
+if [ "$2" = --diff ]; then
+  if git log -p --format=%B "$3..$5" | grep -q BLOCKME; then echo "commit: denylist" >&2; exit 1; fi
+  exit 0
+fi
+if grep -q BLOCKME; then echo "pr-text:1: denylist" >&2; exit 1; fi
+exit 0
+SCAN
+  printf '#!/bin/bash\nexit 0\n' > "$T/seed/scripts/ops/redaction-check.sh"
+  git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m scanner
+  export SCAN_LOG="$T/scan.log"
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  WS="$T/ws"
+  WORK="$WS/work"
+  mkdir -p "$WS"
+  git clone -q "$T/origin.git" "$WORK"
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -b arb/feat-x
+  commit_file "$WORK" a.txt one
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  export ARB_TRUSTED_ROOT="$T/trusted" ARB_TEST_MODE=1
+  evidence
+  echo '[]' > "$T/gh-list.json"
+  export GH_CREATE_RC=0 GH_EDIT_RC=0 GH_LIST_RC=0
+  stub gh '
+prev=""
+for a in "$@"; do [ "$prev" = --body-file ] && cp "$a" "'"$T"'/body.md"; prev="$a"; done
+case "$1 $2" in
+  "pr list") [ "$GH_LIST_RC" = 0 ] || exit "$GH_LIST_RC"; cat "'"$T"'/gh-list.json" ;;
+  "pr create") [ "$GH_CREATE_RC" = 0 ] || exit "$GH_CREATE_RC"; echo "https://example.com/o/r/pull/42" ;;
+  "pr edit") exit "$GH_EDIT_RC" ;;
+esac'
+}
+
+EVROOT() { printf '%s/trusted/evidence/run-0001/%s' "$T" "${1:-$HEAD_SHA}"; }
+
+# evidence [jq-filter]: a passing gates.sh summary for HEAD_SHA, judged
+# against an approved plan record of the run (approve_plan).
+evidence() {
+  mkdir -p "$(EVROOT)"
+  printf -- '---\nslice: S1\n---\n' > "$T/plan.md"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{}')"
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" --arg ps "$PSHA" '
+    {verdict:"pass", partial:false, tier:"R2", base_sha:$b, head_sha:$h, run_id:"run-0001",
+     runner:"container", slice_run:true, judge_required:false, plan_sha256:$ps,
+     gates: ({build:{status:"pass", detail:"ok /var/tmp/private-ws"}, "go-tests":{status:"pass"}, race:{status:"pass"},
+              dashboard:{status:"skipped", reason:"no_dashboard_change"},
+              "embedded-dist":{status:"skipped", reason:"no_dashboard_change"},
+              scripts:{status:"skipped", reason:"no_script_change"}, format:{status:"skipped", reason:"no_go_file"},
+              layering:{status:"skipped", reason:"no_go_change"}, sqlc:{status:"skipped", reason:"no_generated_change"},
+              secrets:{status:"pass"}, tamper:{status:"pass"}, wiring:{status:"pass"}})}' |
+    jq "${1:-.}" > "$(EVROOT)/summary.json"
+}
+
+snap() {
+  jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg u "file://$T/origin.git" '
+    {init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/feat-x", run_id:"run-0001", repo_url:$u},
+     slug:"feat-x", pr_title:"Add feat x", pr_body:"Implements feat x."}'
+}
+
+fin() { run_lib finalize-pr.sh "$(snap | jq -c "${1:-.}")" --init-key init "${@:2}"; }
+
+remote_sha() { git -C "$T/origin.git" rev-parse --verify -q "refs/heads/$1" || true; }
+
+refused() {
+  [ "$status" -eq 3 ]
+  [ -z "$output" ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+  [ "$(calls gh | grep -c '^pr ' || true)" = 0 ]
+}
+
+# --- Happy path
+
+@test "pushes the evidenced commit and creates a PR against the target" {
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+  [ "$(j '[.pushed, .action, .pr_number, .pr_url, .branch, .target, .head_sha] | map(tostring) | join(" ")')" = \
+    "true created 42 https://example.com/o/r/pull/42 arb/feat-x main $HEAD_SHA" ]
+  [[ "$(calls gh | grep '^pr create')" == *"--base main --head arb/feat-x --title Add feat x"* ]]
+}
+
+@test "an open PR for the branch is updated instead" {
+  echo '[{"number":7,"url":"https://example.com/o/r/pull/7"}]' > "$T/gh-list.json"
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(j .action)" = updated ]
+  [ "$(j .pr_number)" = 7 ]
+  [ "$(calls gh | grep -c '^pr create' || true)" = 0 ]
+  [[ "$(calls gh | grep '^pr edit')" == "pr edit 7 "* ]]
+}
+
+@test "the PR lookup is scoped to this head and base" {
+  fin
+  [[ "$(calls gh | grep '^pr list')" == *"--head arb/feat-x --base main --state open"* ]]
+}
+
+@test "gh is pointed at the init repo_url, not the work tree's remote" {
+  fin
+  [[ "$(calls gh | grep '^pr create')" == *"--repo file://$T/origin.git"* ]]
+}
+
+@test "the body carries pr_body and a gate table with statuses only" {
+  fin
+  grep -qF 'Implements feat x.' "$T/body.md"
+  grep -qF '| build | pass |' "$T/body.md"
+  grep -qF '| dashboard | skipped |' "$T/body.md"
+  grep -qF 'Verdict: pass' "$T/body.md"
+  ! grep -qF '/var/tmp/private-ws' "$T/body.md"
+}
+
+@test "the default title names the slug" {
+  fin 'del(.pr_title)'
+  [[ "$(calls gh | grep '^pr create')" == *"--title arb: feat-x"* ]]
+}
+
+@test "a multi-line title is flattened to one line" {
+  fin '.pr_title = "one\ntwo"'
+  [[ "$(calls gh | grep '^pr create')" == *"--title one two"* ]]
+}
+
+@test "--draft opens a draft PR" {
+  fin . --draft
+  [[ "$(calls gh | grep '^pr create')" == *--draft* ]]
+}
+
+@test "a second run after new commits fast-forwards the remote branch" {
+  fin
+  commit_file "$WORK" b.txt two
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  echo '[{"number":42,"url":"https://example.com/o/r/pull/42"}]' > "$T/gh-list.json"
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+# --- PR #22 review, item 1: only trusted evidence for exactly this commit
+
+@test "a caller-supplied passing gates object is ignored: no evidence refuses" {
+  rm -rf "$T/trusted/evidence"
+  fin ".gates = {verdict:\"pass\", head_sha:\"$HEAD_SHA\", gates:{}} | .gates_verdict = \"pass\""
+  refused
+}
+
+@test "evidence for an earlier commit refuses once HEAD has moved" {
+  commit_file "$WORK" b.txt two
+  fin
+  refused
+}
+
+@test "evidence for another base or run refuses" {
+  evidence ".base_sha = \"$HEAD_SHA\""
+  fin
+  refused
+  evidence '.run_id = "run-other"'
+  fin
+  refused
+}
+
+@test "a failing, partial or malformed verdict refuses" {
+  evidence '.verdict = "fail"'
+  fin
+  refused
+  evidence '.verdict = "pass" | .partial = true'
+  fin
+  refused
+  echo nope > "$(EVROOT)/summary.json"
+  fin
+  refused
+}
+
+@test "a failed or missing gate inside a pass verdict refuses" {
+  evidence '.gates.build.status = "fail"'
+  fin
+  refused
+  evidence 'del(.gates.secrets)'
+  fin
+  refused
+}
+
+@test "a gate skipped as not selected, or with no reason, refuses" {
+  evidence '.gates.secrets = {status:"skipped", reason:"not_selected"}'
+  fin
+  refused
+  evidence '.gates.secrets = {status:"skipped"}'
+  fin
+  refused
+}
+
+@test "race skipped at R2 for any reason but no Go package refuses" {
+  evidence '.gates.race = {status:"skipped", reason:"tier_r1"}'
+  fin
+  refused
+  evidence '.gates.race = {status:"skipped", reason:"no_go_package"}'
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "wiring skipped as not a slice refuses, whatever the summary claims" {
+  evidence '.gates.wiring = {status:"skipped", reason:"not_a_slice"}'
+  fin
+  refused
+  evidence '.gates.wiring = {status:"skipped", reason:"not_a_slice"} | .slice_run = false'
+  fin
+  refused
+}
+
+@test "evidence claiming a lower tier than the diff refuses" {
+  evidence '.tier = "R1" | .gates.race = {status:"skipped", reason:"tier_r1"}'
+  fin
+  refused
+}
+
+@test "gates from a host or custom runner refuse outside test mode" {
+  evidence '.runner = "host"'
+  ARB_TEST_MODE= fin
+  refused
+  evidence '.runner = "custom"'
+  ARB_TEST_MODE= fin
+  refused
+}
+
+# judged [jq-filter]: tamper findings with one judgeable finding (T1) and a
+# passing judge.json for HEAD_SHA, as gates.sh --record-judge writes them.
+judged() {
+  mkdir -p "$(EVROOT)/tamper"
+  jq -n '{force_void:false, findings:[{id:"T1", kind:"go_mod_changed", judgeable:true}]}' > "$(EVROOT)/tamper/findings.json"
+  jq -n --arg h "$HEAD_SHA" --arg fs "$(sha256_of "$(EVROOT)/tamper/findings.json")" \
+    '{sha:$h, verdict:"pass", judgeable:["T1"], rulings:[{id:"T1", legitimate:true}],
+      findings_sha256:$fs, doer_family:"openai", judge_family:"anthropic"}' | jq "${1:-.}" > "$(EVROOT)/judge.json"
+}
+
+@test "judge_required needs a passing judge verdict for this commit" {
+  evidence '.judge_required = true'
+  fin
+  refused
+  judged '.verdict = "void"'
+  fin
+  refused
+  judged '.sha = "0000000000000000000000000000000000000000"'
+  fin
+  refused
+  judged
+  fin
+  [ "$status" -eq 0 ]
+}
+
+# --- item 5: the work tree's git config, remotes and hooks play no part
+
+@test "a redirected origin and the work tree's hooks are ignored" {
+  git init -q --bare "$T/evil.git"
+  git -C "$WORK" remote set-url origin "$T/evil.git"
+  git -C "$WORK" config remote.origin.pushurl "$T/evil.git"
+  mkdir -p "$T/hooks"
+  printf '#!/bin/sh\ntouch "%s/HOOK_RAN"\n' "$T" > "$T/hooks/pre-push"
+  printf '#!/bin/sh\ntouch "%s/HOOK_RAN"\n' "$T" > "$T/hooks/reference-transaction"
+  chmod +x "$T/hooks/"*
+  git -C "$WORK" config core.hooksPath "$T/hooks"
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+  [ -z "$(git -C "$T/evil.git" for-each-ref)" ]
+  [ ! -e "$T/HOOK_RAN" ]
+}
+
+# --- Bad input (exit 2)
+
+@test "a branch outside arb/ exits 2" {
+  fin '.init.branch = "main"'
+  [ "$status" -eq 2 ]
+  fin '.init.branch = "feature/x"'
+  [ "$status" -eq 2 ]
+}
+
+@test "a branch equal to the target exits 2" {
+  fin '.init.target = "arb/feat-x"'
+  [ "$status" -eq 2 ]
+}
+
+@test "no --init-key or an incomplete init output exits 2" {
+  run_lib finalize-pr.sh "$(snap)"
+  [ "$status" -eq 2 ]
+  for k in work_dir workspace branch target run_id repo_url base_sha; do
+    fin "del(.init.$k)"
+    [ "$status" -eq 2 ]
+  done
+}
+
+@test "invalid ref names exit 2" {
+  fin '.init.target = "-main"'
+  [ "$status" -eq 2 ]
+  fin '.init.branch = "arb/a..b"'
+  [ "$status" -eq 2 ]
+}
+
+@test "non-JSON stdin and unknown flags exit 2" {
+  run_lib finalize-pr.sh 'x' --init-key init
+  [ "$status" -eq 2 ]
+  fin . --force
+  [ "$status" -eq 2 ]
+}
+
+# --- Failures (exit 1)
+
+@test "a rejected (non-fast-forward) push exits 1 and opens no PR" {
+  git clone -q "$T/origin.git" "$T/other"
+  git -C "$T/other" checkout -q -b arb/feat-x
+  commit_file "$T/other" z.txt theirs
+  git -C "$T/other" push -q origin arb/feat-x
+  fin
+  [ "$status" -eq 1 ]
+  [ "$(calls gh | grep -c '^pr create' || true)" = 0 ]
+}
+
+@test "a gh failure exits 1 after the push" {
+  GH_CREATE_RC=1 fin
+  [ "$status" -eq 1 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+@test "missing gh exits 1 and pushes nothing" {
+  rm "$T/stubs/gh"
+  fin
+  [ "$status" -eq 1 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "stdout is one JSON object" {
+  fin
+  [ "$(printf '%s' "$output" | jq -s length)" = 1 ]
+}
+
+# --- Redaction: everything published is scanned first (item 6)
+
+@test "title and body are scanned by the trusted root's redaction check before anything is pushed" {
+  fin
+  [ "$status" -eq 0 ]
+  grep -q -- '--require-denylist --stdin pr-text' "$SCAN_LOG"
+}
+
+@test "the whole outgoing change is scanned in --diff mode against the fetched target" {
+  fin
+  [ "$status" -eq 0 ]
+  grep -qx -- "--require-denylist --diff refs/arb/target --head $HEAD_SHA -- ." "$SCAN_LOG"
+}
+
+@test "a title or body the redaction check flags refuses: nothing pushed, no gh call" {
+  fin '.pr_title = "Fix BLOCKME thing"'
+  refused
+  fin '.pr_body = "see BLOCKME"'
+  refused
+}
+
+@test "an outgoing commit message the redaction check flags refuses" {
+  printf 'b\n' > "$WORK/b.txt"
+  git -C "$WORK" add -A
+  git -C "$WORK" commit -q -m "mention BLOCKME"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+}
+
+@test "book text added in one commit and removed in a later one still refuses" {
+  commit_file "$WORK" docs/state/notes.md "BLOCKME detail"
+  commit_file "$WORK" docs/state/notes.md "clean"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+}
+
+@test "neither the branch's nor the target's scanner is ever run" {
+  printf '#!/bin/bash\ntouch "%s/BRANCH_SCANNER"\nexit 0\n' "$T" > "$WORK/scripts/ops/redaction-check.sh"
+  git -C "$WORK" commit -qam "neuter scanner"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence '.gates.scripts = {status:"pass"}'
+  fin '.pr_body = "see BLOCKME"'
+  refused
+  [ ! -e "$T/BRANCH_SCANNER" ]
+}
+
+@test "no scanner under the trusted root refuses (fails closed), even when the target has one" {
+  rm "$T/trusted/bin/redaction-check.sh"
+  fin
+  refused
+}
+
+# --- PR #22 review round 2
+
+@test "a skip reason the diff does not support refuses" {
+  commit_file "$WORK" dashboard/src/a.ts "x"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  evidence '.gates.dashboard = {status:"pass"} | .gates["embedded-dist"] = {status:"pass"}'
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "a Go change cannot carry format, layering or race skips" {
+  commit_file "$WORK" domain/x.go "package x"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence '.gates.layering = {status:"pass"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"} | .gates.layering = {status:"pass"} | .gates.race = {status:"skipped", reason:"no_go_package"}'
+  fin
+  refused
+  evidence '.gates.format = {status:"pass"} | .gates.layering = {status:"pass"}'
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "build, go-tests, secrets, tamper and wiring are never skippable" {
+  for g in build go-tests secrets tamper wiring; do
+    evidence ".gates[\"$g\"] = {status:\"skipped\", reason:\"no_go_change\"}"
+    fin
+    refused
+  done
+}
+
+@test "the base is revalidated against the target fetched for publication" {
+  git -C "$T/seed" checkout -q --orphan other
+  printf 'z\n' > "$T/seed/z.txt"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m unrelated
+  git -C "$T/seed" push -q -f "$T/origin.git" other:main
+  fin
+  refused
+}
+
+@test "the evidence must name an approved plan record of this run" {
+  evidence 'del(.plan_sha256)'
+  fin
+  refused
+  evidence '.plan_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'
+  fin
+  refused
+  evidence
+  r="$T/trusted/evidence/run-0001/plan/$PSHA.json"
+  jq '.verdict = "reject"' "$r" > "$r.new" && mv "$r.new" "$r"
+  fin
+  refused
+}
+
+@test "the judge must be of another family than the doer" {
+  evidence '.judge_required = true'
+  judged '.judge_family = "openai"'
+  fin
+  refused
+  judged '.judge_family = "OpenAI"'
+  fin
+  refused
+  judged 'del(.doer_family)'
+  fin
+  refused
+}
+
+@test "every judgeable finding needs a legitimate ruling, on the findings that were judged" {
+  evidence '.judge_required = true'
+  judged '.rulings = []'
+  fin
+  refused
+  judged '.rulings = [{id:"T1", legitimate:false}]'
+  fin
+  refused
+  judged
+  jq '.findings += [{id:"T2", kind:"github_changed", judgeable:true}]' "$(EVROOT)/tamper/findings.json" > "$T/f.json"
+  mv "$T/f.json" "$(EVROOT)/tamper/findings.json"
+  fin
+  refused
+}
+
+
+@test "the installed scanner reads the whole outgoing change, not only the books" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  commit_file "$WORK" notes/build.txt "the runner is ci.internal"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"outgoing commits"* ]]
+}
+
+@test "the installed scanner passes a clean code change" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  commit_file "$WORK" notes/build.txt "nothing private"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  [ "$status" -eq 0 ]
+}
+
+@test "a changed path with a control character refuses" {
+  commit_file "$WORK" "scripts/a	b.sh" "echo hi"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"control character"* ]]
+}
+
+@test "a changed path holding a newline refuses (arb_names counts control bytes, not lines)" {
+  commit_file "$WORK" "$(printf 'docs/a\nb.md')" "hi"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence
+  fin
+  refused
+  [[ "$stderr" == *"control character"* ]]
+}
+
+@test "the destination branch name is scanned before the push" {
+  cp "$BATS_TEST_DIRNAME/../../scripts/ops/redaction-check.sh" "$T/trusted/bin/redaction-check.sh"
+  printf 'AcmeSecretProj\n' > "$T/deny"; export ARB_REDACT_DENYLIST="$T/deny"
+  fin '.init.branch = "arb/AcmeSecretProj-fix"'
+  refused
+  [ -z "$(remote_sha arb/AcmeSecretProj-fix)" ]
+}
+
+@test "finalize holds the run's evidence lock: a gate run in progress makes it wait" {
+  mkdir -p "$T/trusted/evidence/run-0001"
+  flock "$T/trusted/evidence/run-0001/.lock" sleep 4 &
+  holder=$!; sleep 0.5
+  ARB_EVIDENCE_LOCK_WAIT=1 fin
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  refused
+  [[ "$stderr" == *"evidence"*"lock"* ]]
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+# --- --docs (ARB-docfix): docs-check.sh evidence instead of gates.sh's
+
+# docs_head: HEAD becomes BASE plus a docs-only commit, with a docs-check
+# record for it (docs_ev [jq-filter]).
+docs_head() {
+  git -C "$WORK" reset -q --hard "$BASE"
+  commit_file "$WORK" docs/guide.md '# Guide'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  docs_ev
+}
+# finalize --docs for the commit the judge approved: the work tree's HEAD.
+findocs() { fin "${1:-.}" --docs --head "$(git -C "$WORK" rev-parse HEAD)" "${@:2}"; }
+docs_ev() {
+  mkdir -p "$(EVROOT)"
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" '
+    {verdict:"pass", base_sha:$b, head_sha:$h, run_id:"run-0001", files:["docs/guide.md"], file_count:1,
+     reasons:[], reason_count:0, truncated:false}' | jq "${1:-.}" > "$(EVROOT)/docs.json"
+}
+
+@test "--docs: pushes a docs-only commit on the record docs-check.sh writes, with no gate evidence or plan on disk" {
+  docs_head
+  rm -rf "$T/trusted/evidence/run-0001/plan" "$(EVROOT)/docs.json"
+  find "$T/trusted/evidence" -name summary.json -delete
+  local py; py="$(PATH=/usr/bin:/bin command -v python3)"; ln -sf "$py" "$T/bin/python3"
+  run_lib docs-check.sh "$(snap)" --init-key init
+  [ "$(j .verdict)" = pass ] || { echo "$output | $stderr"; return 1; }
+  [ ! -e "$T/trusted/evidence/run-0001/plan" ]
+  [ -z "$(find "$T/trusted/evidence" -name summary.json)" ]
+  findocs .
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+  grep -q '^## Docs check' "$T/body.md"
+  if grep -q '^## Gates' "$T/body.md"; then echo "body has a Gates section"; return 1; fi
+  grep -q -- "--diff refs/arb/target --head $HEAD_SHA" "$SCAN_LOG"
+}
+
+@test "--docs: a reverted path holding a newline cannot split into two in-scope names" {
+  docs_head
+  local nl; nl="$(printf 'guide.md\ndocs/payload.go')"
+  mkdir -p "$WORK/$(dirname "$nl")" 2>/dev/null || true
+  printf 'x\n' > "$WORK/$nl"; git -C "$WORK" add -A; git -C "$WORK" commit -qm add-nl
+  git -C "$WORK" rm -q -- "$nl"; git -C "$WORK" commit -qm rm-nl
+  commit_file "$WORK" docs/guide.md '# Guide, again'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  findocs .
+  refused
+}
+
+@test "--docs: refuses when any outgoing commit touched a path outside the docs scope, even if reverted" {
+  docs_head
+  commit_file "$WORK" a.txt changed
+  git -C "$WORK" revert --no-edit HEAD >/dev/null
+  commit_file "$WORK" docs/guide.md '# Guide, edited'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  findocs .
+  refused
+}
+
+@test "--docs: refuses without a docs-check record" {
+  docs_head
+  rm "$(EVROOT)/docs.json"
+  findocs .
+  refused
+}
+
+@test "--docs: refuses a record that failed, or is for another commit, base or run" {
+  docs_head
+  local f
+  for f in '.verdict = "fail"' '.head_sha = "0000000000000000000000000000000000000000"' \
+           '.base_sha = "0000000000000000000000000000000000000000"' '.run_id = "run-0002"'; do
+    docs_ev "$f"
+    findocs .
+    [ "$status" -eq 3 ] || { echo "not refused ($status): $f"; return 1; }
+    refused
+  done
+}
+
+@test "--docs: refuses a diff with any path outside the docs scope, whatever the record says" {
+  docs_head
+  commit_file "$WORK" a.txt two
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  findocs .
+  refused
+  git -C "$WORK" reset -q --hard HEAD~1
+  commit_file "$WORK" docs/.gitattributes '*.md -diff'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  findocs .
+  refused
+}
+
+@test "--docs: the redaction check still blocks" {
+  docs_head
+  commit_file "$WORK" docs/guide.md 'BLOCKME'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  findocs .
+  refused
+}
+
+@test "--docs: a reverted source path with an invalid UTF-8 name is still out of scope, in a UTF-8 locale" {
+  docs_head
+  local bad; bad="$(printf 'src\377.go')"
+  printf 'x\n' > "$WORK/$bad"; git -C "$WORK" add -A; git -C "$WORK" commit -qm add-bad
+  git -C "$WORK" rm -q -- "$bad"; git -C "$WORK" commit -qm rm-bad
+  commit_file "$WORK" docs/guide.md '# Guide, again'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"; docs_ev
+  LC_ALL=C.UTF-8 LANG=C.UTF-8 findocs .
+  refused
+}
+
+@test "--docs: --head is required, and must be a full commit id" {
+  docs_head
+  fin . --docs
+  [ "$status" -eq 2 ]
+  fin . --docs --head HEAD
+  [ "$status" -eq 2 ]
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "--docs: refuses when HEAD is not the approved commit, even if HEAD has a passing record" {
+  docs_head
+  local approved="$HEAD_SHA"
+  commit_file "$WORK" docs/guide.md '# Guide, changed after approval'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  docs_ev
+  fin . --docs --head "$approved"
+  refused
+  [ -z "$(remote_sha arb/feat-x)" ]
+}
+
+@test "--head without --docs is bad input" {
+  docs_head
+  fin . --head "$HEAD_SHA"
+  [ "$status" -eq 2 ]
+}

@@ -1,0 +1,20 @@
+{
+  "path": "workflow files write",
+  "description": "Write a workflow file from --file or stdin; name @lib writes a library file (private by default)",
+  "tool": "workflow_write_file",
+  "marker": "",
+  "positionals": [
+    {"name": "name", "description": "Workflow name, or @lib for the library", "required": true},
+    {"name": "path", "description": "Relative file path", "required": true}
+  ],
+  "flags": [
+    {"name": "server", "type": "string", "required": false, "description": "Server URL (overrides ARB_SERVER and the config file; default http://localhost:8080)"},
+    {"name": "ca-cert", "type": "path", "required": false, "description": "Extra CA certificate (PEM) to trust (overrides ARB_CA_CERT and the config file)"},
+    {"name": "table", "type": "boolean", "required": false, "description": "Render the result as a plain table (columns are not a stable contract)"},
+    {"name": "file", "type": "file", "required": false, "description": "File content: --file <path>, --file -, or stdin when --file is absent"},
+    {"name": "scope", "type": "string", "required": false, "description": "Only with @lib: omit to write private; shared needs admin"}
+  ],
+  "inputs": [
+    {"name": "content", "kind": "content", "flags": ["file"], "env": "", "required": true}
+  ]
+}

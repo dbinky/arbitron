@@ -250,7 +250,7 @@ func wiredHandler(t *testing.T, h interface{}, f ckFixture) *memIntents {
 func TestConversationHandler_TurnCheckpoint_AgentTurnCommitsExactPair(t *testing.T) {
 	instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
 	setWorkspaceVar(instRepo, id, "/srv/ws/run-1")
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
 	f := newCkFixture()
 	intents := wiredHandler(t, h, f)
 	llm.streamCallFn = receiptStream("mac-a", true, "thread-1", "edited")
@@ -280,7 +280,7 @@ func TestConversationHandler_TurnCheckpoint_AgentTurnCommitsExactPair(t *testing
 }
 func TestConversationHandler_TurnCheckpoint_StatelessChatAndEndSession(t *testing.T) {
 	instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindChat, Provider: "openrouter", Model: interactiveChatModel, ConnectionRef: "openrouter-main"}}, bus, queue)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindChat, Provider: "openrouter", Model: interactiveChatModel, ConnectionRef: "openrouter-main"}}, bus, queue)
 	f := newCkFixture()
 	wiredHandler(t, h, f)
 	llm.streamCallFn = receiptStream("builtin", false, "", "ok")
@@ -300,7 +300,7 @@ func TestConversationHandler_TurnCheckpoint_FailureKeepsPriorPairAndPendingInten
 		t.Run(name, func(t *testing.T) {
 			instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
 			setWorkspaceVar(instRepo, id, "/srv/ws/run-1")
-			h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
+			h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: interactiveChatModel, Backend: "codex"}}, bus, queue)
 			f := newCkFixture()
 			mut(&f)
 			intents := wiredHandler(t, h, f)
@@ -351,4 +351,53 @@ func TestConversationHandler_TurnCheckpoint_TurnsKeyByInvocationAndTurnIndex(t *
 	require.Len(t, f.store.keys, 2)
 	assert.Equal(t, f.store.keys[0].InvocationID, f.store.keys[1].InvocationID)
 	assert.Equal(t, f.store.keys[0].TurnIndex+1, f.store.keys[1].TurnIndex)
+}
+
+// A missing wait completer is a wiring fault: an ordinary session refuses
+// before it records an intent, dispatches or commits anything.
+func TestConversationHandler_TurnCheckpoint_MissingCompleterRefusesBeforeAnyWrite(t *testing.T) {
+	for _, op := range []string{"message", "end"} {
+		t.Run(op, func(t *testing.T) {
+			instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
+			h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), bindingResolver{b: provider.ResolvedBinding{Kind: provider.ProfileKindChat, Provider: "claude-cli", Model: interactiveChatModel}}, bus, queue)
+			f := newCkFixture()
+			intents := wiredHandler(t, h, f)
+			llm.streamCallFn = receiptStream("builtin", false, "", "ok")
+			var err error
+			if op == "message" {
+				err = h.HandleMessage(convoCtx(), id, "hello")
+			} else {
+				_, err = h.EndSession(convoCtx(), id)
+			}
+			require.ErrorIs(t, err, engine.ErrWaitCompleterMissing)
+			assert.Empty(t, intents.persisted, "no intent recorded")
+			assert.Empty(t, f.committer.commits, "nothing committed")
+			assert.Empty(t, llm.getCapturedReqs(), "nothing dispatched")
+			inst, gerr := instRepo.Get(context.Background(), id)
+			require.NoError(t, gerr)
+			assert.Equal(t, instance.StateWaiting, inst.State)
+		})
+	}
+}
+
+// A missing completer is refused before the durable turn lease is taken: a
+// crash after acquiring it, with no intent recorded, would leave an occupied
+// lease that recovery cannot reclaim.
+func TestConversationHandler_MissingCompleterRefusesBeforeTakingTheLease(t *testing.T) {
+	for _, op := range []string{"message", "end"} {
+		t.Run(op, func(t *testing.T) {
+			instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
+			h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+			spy := &rrLeaseSpy{TurnLeaseStore: engine.NewMemoryTurnLeaseStore()}
+			h.(turnLeaseSetter).SetTurnLeases(spy, time.Minute)
+			var err error
+			if op == "message" {
+				err = h.HandleMessage(convoCtx(), id, "hello")
+			} else {
+				_, err = h.EndSession(convoCtx(), id)
+			}
+			require.ErrorIs(t, err, engine.ErrWaitCompleterMissing)
+			assert.Zero(t, spy.acquires, "no lease taken")
+		})
+	}
 }

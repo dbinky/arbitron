@@ -46,6 +46,9 @@ ORDER BY created_at DESC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: UpdateInstanceState :exec
+-- A direct pause uses a hand-written conditional UPDATE in InstanceRepo.UpdateState:
+-- UPDATE instances SET state = 'paused', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+-- WHERE id = ? AND state IN ('running','waiting'); zero rows is ErrNotRunning.
 UPDATE instances SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?;
 
 -- name: UpdateInstanceVariables :exec

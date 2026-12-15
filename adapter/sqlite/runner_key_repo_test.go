@@ -127,7 +127,7 @@ func TestRunnerKeyRepo_RevokeIdempotentAndTouch(t *testing.T) {
 	assert.ErrorIs(t, repo.Revoke(ctx, uuid.New(), at), runner.ErrKeyNotFound)
 }
 
-func TestMigration043_RejectsMalformedMachineKey(t *testing.T) {
+func TestMigration045_RejectsMalformedMachineKey(t *testing.T) {
 	db := setupTestDB(t)
 	_, err := db.DB.Exec(`INSERT INTO runner_keys (id, name, runner_id, key_hash, prefix, machine_public_key, created_at)
 		VALUES ('x', 'n', 'n', 'h', 'p', X'0102', '2026-11-20T00:00:00Z')`)

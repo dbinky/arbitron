@@ -1,0 +1,12 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.resumetarget}/resume"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "status": "resumed"
+  }
+}

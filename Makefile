@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -9,16 +9,24 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v/
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 DATE    ?= $(shell git show -s --format=%cI HEAD 2>/dev/null)
 
-# The os/arch matrix for server artifacts (4 targets). Pure-Go (CGO_ENABLED=0)
+# The os/arch matrix for release artifacts (4 targets; each gets an arbitron_*
+# server binary and an arb_* CLI binary; the darwin targets also get an
+# arbitron-runner_* binary). Pure-Go (CGO_ENABLED=0)
 # cross-compiles every target from a single host — no per-OS runner needed.
 DIST_PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 # Remote-runner agent targets: macOS only.
 RUNNER_PLATFORMS := darwin/amd64 darwin/arm64
 
 # Reproducible build flags: -trimpath strips local paths; -buildid= zeroes the
-# build id; -s -w drop symbol/debug tables; -X stamps the version vars consumed
-# by `arbitron version`.
-DIST_LDFLAGS = -s -w -buildid= -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# build id; -s -w drop symbol/debug tables; -X stamps the shared build-info
+# package read by `arbitron version`, the MCP initialize handshake and `arb`.
+BUILDINFO_PKG := github.com/arbitron/arbitron/adapter/buildinfo
+DIST_LDFLAGS = -s -w -buildid= -X $(BUILDINFO_PKG).Version=$(VERSION) -X $(BUILDINFO_PKG).Commit=$(COMMIT) -X $(BUILDINFO_PKG).Date=$(DATE)
+
+# The files dist/SHA256SUMS covers, spelled out so no artifact is hashed twice
+# and none is missed: the server binaries, the samples tarball, the CLI binaries,
+# the darwin runner binaries.
+DIST_SUMMED := arbitron_$(VERSION)_* arbitron_samples_$(VERSION).tar.gz arb_$(VERSION)_* arbitron-runner_$(VERSION)_*
 
 # Install dashboard packages once per lockfile change. A real file target (not a
 # phony step) so `make -j` runs npm ci exactly once, before every Node consumer,
@@ -76,11 +84,11 @@ test-ui: $(DASHBOARD_DEPS)
 # job when its inputs change; together they are exactly test-all.
 test-all: test-gate test-font-portability
 
-test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-render test-dashboard-browser
+test-gate: check-ui-fresh test-go-fresh-ui test-ui test-scripts test-ops test-arb test-render test-dashboard-browser
 
 # Workflow script tests: shellcheck every listed script (SCRIPT_LINT; each task
 # appends its new or changed scripts), bats for *_test.bats, sh for *_test.sh.
-SCRIPT_LINT := $(addprefix samples/feature-pipeline/scripts/,intake.sh intake-check.sh adopt-ideate.sh halt.sh) samples/_lib/checkpoint-push.sh samples/_lib/notify-teams.sh samples/_lib/init-workspace.sh samples/_lib/pass-mark.sh samples/_lib/finalize-docs.sh samples/_lib/manifest-read.sh samples/_lib/manifest-append.sh samples/_lib/tamper-gate.sh samples/_lib/tamper-verdict.sh samples/_lib/commit-leftovers.sh samples/_lib/clear-owned-docs.sh samples/ideate/scripts/finalize-ideate.sh samples/plan/scripts/deps-count.sh samples/plan/scripts/list-plans.sh $(addprefix samples/implement/scripts/,count-plan-steps.sh baseline-check.sh persist-baseline.sh import-baseline.sh record-baseline.sh) $(addprefix samples/ralph-loop/scripts/,init-workspace.sh derive-scope.sh record-baseline.sh import-baseline.sh push-and-pr.sh record-pass-commit.sh verify-ralph-seed.sh) $(addprefix samples/harden/scripts/,scope.sh detect.sh mutate.sh mutate-go.sh mutate-csharp.sh sandbox.sh mutate-js.sh mutate-python.sh mutate-java.sh mutate-rust.sh score.sh equivalence.sh report.sh clean-check.sh state-guard.sh)
+SCRIPT_LINT := $(addprefix samples/feature-pipeline/scripts/,intake.sh intake-check.sh adopt-ideate.sh halt.sh) samples/_lib/checkpoint-push.sh samples/_lib/notify-teams.sh samples/_lib/auth-preflight.sh samples/_lib/init-workspace.sh samples/_lib/pass-mark.sh samples/_lib/finalize-docs.sh samples/_lib/manifest-read.sh samples/_lib/manifest-append.sh samples/_lib/tamper-gate.sh samples/_lib/tamper-verdict.sh samples/_lib/commit-leftovers.sh samples/_lib/clear-owned-docs.sh samples/ideate/scripts/finalize-ideate.sh samples/plan/scripts/deps-count.sh samples/plan/scripts/list-plans.sh samples/plan/scripts/plan-audit.sh $(addprefix samples/implement/scripts/,count-plan-steps.sh stall-check.sh baseline-check.sh persist-baseline.sh import-baseline.sh record-baseline.sh) $(addprefix samples/ralph-loop/scripts/,init-workspace.sh derive-scope.sh record-baseline.sh import-baseline.sh push-and-pr.sh record-pass-commit.sh verify-ralph-seed.sh) $(addprefix samples/harden/scripts/,scope.sh detect.sh mutate.sh suite-summary.sh mutate-go.sh mutate-csharp.sh sandbox.sh mutate-js.sh mutate-python.sh mutate-java.sh mutate-rust.sh score.sh equivalence.sh report.sh clean-check.sh state-guard.sh)
 test-scripts:
 	shellcheck $(SCRIPT_LINT)
 	bats $(shell find samples -name '*_test.bats')
@@ -130,10 +138,13 @@ install-samples:
 	for d in samples/*/; do cp -R "$${d%/}" $(DEST)/; done
 	@echo "installed samples into $(DEST)"
 
-# Cross-compile 4 server and 2 darwin runner binaries into dist/, then hash both
-# artifact families and the samples tarball with basename-only SHA256SUMS entries.
-# The release signature covers these checksums; artifacts are raw binaries.
-# Builds from CURRENT adapter/dashboard/dist — CI runs `make ui` first.
+# Cross-compile the 4 server binaries arbitron_<version>_<os>_<arch>, the 4
+# CLI binaries arb_<version>_<os>_<arch> and the 2 darwin runner binaries
+# arbitron-runner_<version>_darwin_<arch> into dist/ with the same ldflags, then
+# emit dist/SHA256SUMS with basename-only entries (so `sha256sum -c SHA256SUMS`
+# works from inside dist/). The artifact is the raw binary (no tar/zip). This
+# target builds from the CURRENT adapter/dashboard/dist — CI runs `make ui`
+# first to rebuild the SPA from source before calling it.
 dist: clean-dist samples-tarball
 	@mkdir -p dist
 	@for platform in $(DIST_PLATFORMS); do \
@@ -142,6 +153,10 @@ dist: clean-dist samples-tarball
 		echo "building $$out"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
 			-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arbitron || exit 1; \
+		out=dist/arb_$(VERSION)_$${os}_$${arch}; \
+		echo "building $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arb || exit 1; \
 	done
 	@for platform in $(RUNNER_PLATFORMS); do \
 		os=$${platform%/*}; arch=$${platform#*/}; \
@@ -150,7 +165,8 @@ dist: clean-dist samples-tarball
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
 			-ldflags "$(DIST_LDFLAGS)" -o $$out ./cmd/arbitron-runner || exit 1; \
 	done
-	@cd dist && (sha256sum arbitron_* arbitron-runner_* > SHA256SUMS 2>/dev/null || shasum -a 256 arbitron_* arbitron-runner_* > SHA256SUMS)
+	@cd dist && (sha256sum $(DIST_SUMMED) > SHA256SUMS 2>/dev/null || shasum -a 256 $(DIST_SUMMED) > SHA256SUMS)
+	@test "$$(wc -l < dist/SHA256SUMS)" -eq 11 || { echo "dist/SHA256SUMS must list 11 artifacts" >&2; exit 1; }
 	@echo "wrote dist/SHA256SUMS:"; cat dist/SHA256SUMS
 
 # Release = dist plus a detached cosign keyless signature over SHA256SUMS. Signing
@@ -182,3 +198,41 @@ test-release:
 test-install:
 	shellcheck install.sh
 	bats tests/install
+
+# Lint + test the operations scripts (scripts/ops: redaction check, promotion).
+test-ops:
+	shellcheck scripts/ops/*.sh scripts/ops/hooks/pre-push
+	bats tests/ops
+
+# Use the repo's git hooks (the redaction check before every push).
+install-hooks:
+	git config core.hooksPath scripts/ops/hooks
+
+# Lint + test the dev/test server tooling (deploy/dev): shellcheck the scripts,
+# then run the stubbed bats suite (no Docker or Go build needed).
+test-deploy:
+	shellcheck deploy/dev/arbdev.sh deploy/dev/entrypoint.sh
+	bats tests/deploy
+
+# Lint + test the private ARB script library (scripts/arb/lib, installed into
+# the owner's private @lib/arb/ by scripts/arb/install-lib.sh) and its
+# installer, then run the stubbed bats suite under tests/arb (no Go, Node,
+# Docker, gh or server needed). Requires `shellcheck` and `bats` on PATH.
+test-arb:
+	shellcheck $(wildcard scripts/arb/*.sh scripts/arb/lib/*.sh)
+	bats tests/arb
+
+# Lint + test the canary runner (test/canary): shellcheck the runner and the
+# workflow scripts, then run the stubbed bats suite (no server needed). The
+# canary itself runs against a live server: test/canary/run.sh --base-url URL.
+test-canary:
+	shellcheck test/canary/*.sh
+	shellcheck -s sh test/canary/workflows/*/*.sh
+	bats tests/canary/run.bats
+
+# The canary restart scenario against a real, disposable server: builds
+# ./cmd/arbitron, starts a scratch server (temp home/DB, local auth, free
+# loopback port), SIGKILLs it mid-run and starts a replacement. Needs go,
+# bats, ss and setsid; not part of test-canary because of the build time.
+test-canary-integration:
+	ARB_CANARY_INTEGRATION=1 bats tests/canary/integration.bats

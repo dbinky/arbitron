@@ -213,3 +213,35 @@ func TestTurnLeaseFromContext_SeesRecoveredLease(t *testing.T) {
 	_, ok = engine.TurnLeaseFromContext(engine.ContextWithRecoveredTurnLease(context.Background(), engine.TurnLease{}))
 	assert.False(t, ok)
 }
+
+// Without a durable lease store, the in-process turn guard is the only thing
+// that keeps a recovery move off a session whose turn is streaming.
+func TestConversationHandler_RecoverSessionWithoutLeaseStoreRefusesWhileATurnStreams(t *testing.T) {
+	instRepo, nodeExecRepo, llm, bus, queueMgr, id := conversationTestSetup(t)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queueMgr)
+	mover := &rrMover{store: engine.NewMemoryTurnLeaseStore()}
+	h.(interface {
+		SetSessionMover(engine.SessionMover, int)
+	}).SetSessionMover(mover, 2)
+	started, release := make(chan struct{}), make(chan struct{})
+	llm.streamCallFn = func(ctx context.Context, _ engine.ChatRequest) (<-chan engine.ChatChunk, error) {
+		close(started)
+		ch := make(chan engine.ChatChunk)
+		go func() {
+			defer close(ch)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}()
+		return ch, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.HandleMessage(convoCtx(), id, "long turn") }()
+	<-started
+	err := h.(engine.SessionRecoverer).RecoverSession(systemCtx(id), id, "interact", engine.MoveReasonDrain, "mac-a")
+	assert.ErrorIs(t, err, instance.ErrInteractiveTurnInProgress)
+	assert.Empty(t, mover.reqs, "no move while the turn streams")
+	close(release)
+	<-done
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"log/slog"
 	"strings"
 	"time"
@@ -148,7 +149,7 @@ func remoteCompatTable() (runner.CompatTable, error) {
 	if claude == "" || cdx == "" {
 		return runner.CompatTable{}, fmt.Errorf("remote runners: no harness floor satisfies its own version table (claude %q, codex %q)", claude, cdx)
 	}
-	minRunner, maxRunner := runner.ReleaseRunnerRange(version)
+	minRunner, maxRunner := runner.ReleaseRunnerRange(buildinfo.Version)
 	return runner.CompatTable{
 		ProtocolMin:        runnerproto.ProtocolVersion,
 		ProtocolMax:        runnerproto.ProtocolVersion,

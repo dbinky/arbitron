@@ -3,19 +3,15 @@ package main
 import (
 	"fmt"
 
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"github.com/spf13/cobra"
 )
 
-// Build metadata, stamped by the Makefile dist target:
-// -ldflags "-X main.version=… -X main.commit=… -X main.date=…".
-var (
-	version = "dev"
-	commit  = "none"
-	date    = "unknown"
-)
-
+// Build metadata comes from the shared build-info package, which the Makefile
+// dist target stamps for every binary (DIST_LDFLAGS); the server derives the
+// runner versions it accepts from the same package.
 func versionString() string {
-	return fmt.Sprintf("arbitron-runner %s (commit %s, built %s)", version, commit, date)
+	return buildinfo.Line("arbitron-runner")
 }
 
 func newVersionCmd() *cobra.Command {

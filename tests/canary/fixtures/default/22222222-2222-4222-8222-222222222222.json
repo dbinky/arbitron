@@ -1,0 +1,1 @@
+{"workflowName":"ARB-canary-spawn-child","state":"completed","currentNodeId":"answer","variables":{"topic":"canary","factor":3,"gate":"-","calc":{"doubled":6},"answer":"child-saw-canary","workspace":"/w/10"}}

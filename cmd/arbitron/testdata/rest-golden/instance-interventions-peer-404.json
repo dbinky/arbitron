@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "GET",
+    "path": "/api/v1/instances/{inst.completed}/interventions"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "instance not found: <inst.completed>"
+  }
+}

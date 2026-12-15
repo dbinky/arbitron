@@ -510,3 +510,26 @@ EOF
   run --separate-stderr sh "$SCRIPT" --run-dir "$T/absent" -- true
   [ "$status" -eq 125 ]
 }
+
+@test "a tool installed under a user-level npm prefix (~/.npm-global) runs; the prefix's npmrc stays unreadable" {
+  # npm's recommended no-sudo layout: bin/<tool> is a symlink into lib/node_modules.
+  P="$T/home/.npm-global"
+  mkdir -p "$P/bin" "$P/lib/node_modules/fake-tool/bin" "$P/etc"
+  printf '#!/bin/sh\necho npm-global-tool-ran\n' > "$P/lib/node_modules/fake-tool/bin/cli.js"
+  chmod +x "$P/lib/node_modules/fake-tool/bin/cli.js"
+  ln -s ../lib/node_modules/fake-tool/bin/cli.js "$P/bin/fake-tool"
+  echo "//registry.example.invalid/:_authToken=npm-secret" > "$P/etc/npmrc"
+  run --separate-stderr env PATH="$P/bin:$PATH" sh "$SCRIPT" --run-dir "$WS" --cwd "$WORK" -- sh -c '
+    fake-tool
+    if cat "$1" >/dev/null 2>&1; then echo "READ npmrc"; else echo "denied npmrc"; fi' _ "$P/etc/npmrc"
+  [ "$status" -eq 0 ] || { echo "$output"; echo "$stderr"; return 1; }
+  [[ "$output" == *npm-global-tool-ran* ]] || { echo "$output"; echo "$stderr"; return 1; }
+  [[ "$output" == *"denied npmrc"* ]] || { echo "$output"; return 1; }
+}
+
+@test "localhost resolves inside the sandbox (from /etc/hosts, no DNS) while the network stays closed" {
+  command -v getent >/dev/null || skip "getent is not available on this host"
+  run --separate-stderr sbx --cwd "$WORK" -- getent hosts localhost
+  [ "$status" -eq 0 ] || { echo "$output"; echo "$stderr"; return 1; }
+  [[ "$output" == *127.0.0.1* || "$output" == *::1* ]] || { echo "$output"; return 1; }
+}

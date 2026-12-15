@@ -72,12 +72,12 @@ func TestResourceLease_SupersedeReconnectAbsentNeverAppliesToBuiltIn(t *testing.
 	f.requireUnchanged(t)
 }
 
-// Exercise the real schema upgrade with a populated pre-047 receipt table.
-func TestMigration047_PreservesPopulatedReceiptTable(t *testing.T) {
+// Exercise the real schema upgrade with a populated pre-049 receipt table.
+func TestMigration049_PreservesPopulatedReceiptTable(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	defer db.Close()
-	before, err := migrationsFS.ReadFile("migrations/044_workspace_mobility.up.sql")
+	before, err := migrationsFS.ReadFile("migrations/046_workspace_mobility.up.sql")
 	require.NoError(t, err)
 	_, schema, found := strings.Cut(string(before), "CREATE TABLE workspace_lease_supersessions (")
 	require.True(t, found)
@@ -88,7 +88,7 @@ func TestMigration047_PreservesPopulatedReceiptTable(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO workspace_lease_supersessions VALUES ('run:y', 3, 'other', 4, 'reconnect_absent', 'job-2', 8, 't')`)
 	require.Error(t, err, "the old CHECK refuses D6")
-	upgrade, err := migrationsFS.ReadFile("migrations/047_runner_job_absences.up.sql")
+	upgrade, err := migrationsFS.ReadFile("migrations/049_runner_job_absences.up.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(upgrade))
 	require.NoError(t, err)
@@ -100,8 +100,8 @@ func TestMigration047_PreservesPopulatedReceiptTable(t *testing.T) {
 	require.NoError(t, err, "the upgraded CHECK admits D6")
 }
 
-// Migration 047 widens the receipt kinds without losing earlier receipts.
-func TestMigration047_KeepsSupersessionReceipts(t *testing.T) {
+// Migration 049 widens the receipt kinds without losing earlier receipts.
+func TestMigration049_KeepsSupersessionReceipts(t *testing.T) {
 	f := newSupersedeFixture(t, "mac-1")
 	f.fenceOldJob(t)
 	_, err := f.db.Exec(`UPDATE runners SET liveness = 'lost' WHERE id = 'mac-1'`)

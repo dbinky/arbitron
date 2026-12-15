@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arbitron/arbitron/adapter/apimap"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,27 +85,31 @@ func RegisterRunnerKeyTools(srv *Server) {
 
 func runnerKeyErrorResult(err error) *gomcp.CallToolResult {
 	switch {
+	// Codes match REST's writeRunnerKeyError; the two validation errors
+	// forward their own (4xx) text, and an unexpected failure is sanitized.
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		return ToolErrorCode("UNAUTHORIZED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):
-		return gomcp.NewToolResultError("admin role required")
+		return ToolErrorCode("FORBIDDEN", "admin role required")
 	case errors.Is(err, runner.ErrInvalidKeyName):
-		return gomcp.NewToolResultError(err.Error())
+		return toolErrorFor(apimap.Classification{Status: http.StatusBadRequest, Code: "INVALID_NAME"}, err)
 	case errors.Is(err, runner.ErrKeyNameTaken):
-		return gomcp.NewToolResultError("a runner key with this name already exists")
+		return ToolErrorCode("NAME_TAKEN", "a runner key with this name already exists")
 	case errors.Is(err, runner.ErrKeyNotFound):
-		return gomcp.NewToolResultError("runner key not found")
+		return ToolErrorCode("NOT_FOUND", "runner key not found")
 	case errors.Is(err, runner.ErrRevokeNotAcknowledged):
-		return gomcp.NewToolResultError(err.Error() + " (pass acknowledge=true)")
+		return toolErrorFor(apimap.Classification{Status: http.StatusBadRequest, Code: "ACKNOWLEDGEMENT_REQUIRED"}, fmt.Errorf("%w (pass acknowledge=true)", err))
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("runner key operation failed: %s", err))
+		// REST's code (writeRunnerKeyError); toolErrorFor logs the status and
+		// code and returns the sanitized message.
+		return toolErrorFor(apimap.Classification{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR"}, err)
 	}
 }
 
 func runnerKeyCreateHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.RunnerKeys == nil {
-			return gomcp.NewToolResultError("runner key service not available"), nil
+			return unavailable("runner key service"), nil
 		}
 		name, _ := request.GetArguments()["name"].(string)
 		plaintext, k, err := srv.deps.RunnerKeys.Create(ctx, name)
@@ -121,7 +127,7 @@ func runnerKeyCreateHandler(srv *Server) server.ToolHandlerFunc {
 func runnerKeyListHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, _ gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.RunnerKeys == nil {
-			return gomcp.NewToolResultError("runner key service not available"), nil
+			return unavailable("runner key service"), nil
 		}
 		keys, err := srv.deps.RunnerKeys.List(ctx)
 		if err != nil {
@@ -138,13 +144,13 @@ func runnerKeyListHandler(srv *Server) server.ToolHandlerFunc {
 func runnerKeyRevokeHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
 		if srv.deps.RunnerKeys == nil {
-			return gomcp.NewToolResultError("runner key service not available"), nil
+			return unavailable("runner key service"), nil
 		}
 		args := request.GetArguments()
 		idStr, _ := args["id"].(string)
 		id, err := uuid.Parse(idStr)
 		if err != nil {
-			return gomcp.NewToolResultError("invalid id"), nil
+			return badRequest("invalid id"), nil
 		}
 		ack, _ := args["acknowledge"].(bool)
 		if err := srv.deps.RunnerKeys.Revoke(ctx, id, runner.RevokeAck{Acknowledged: ack}); err != nil {

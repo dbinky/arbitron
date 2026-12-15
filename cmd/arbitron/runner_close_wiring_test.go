@@ -291,7 +291,8 @@ func TestRunnerAdminRoot_NonAdminMutationRefusedWithZeroChanges(t *testing.T) {
 		t.Helper()
 		isErr, text := asViewer(tool, args)
 		require.True(t, isErr, "%s must be refused: %s", tool, text)
-		assert.Equal(t, "admin only", text, tool)
+		// MCP tool errors carry main's coded envelope, matching REST's code.
+		assert.JSONEq(t, `{"error":{"code":"FORBIDDEN","message":"admin only"}}`, text, tool)
 	}
 	unchanged := func(want rcState, step string) {
 		t.Helper()

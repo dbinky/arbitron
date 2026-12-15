@@ -1,0 +1,1925 @@
+{
+  "summary": "mutation score 80.96% (gate 80%) after 0 rounds; 341 survivors in 48 files; gate passed",
+  "score": 80.96,
+  "threshold": 80,
+  "gate_passed": true,
+  "focus_items": [
+    {
+      "id": "harden:dashboard/src/routes/Settings.tsx",
+      "file": "dashboard/src/routes/Settings.tsx",
+      "mutants": [
+        {
+          "line": 10,
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\""
+        },
+        {
+          "line": 11,
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\""
+        },
+        {
+          "line": 20,
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]"
+        },
+        {
+          "line": 27,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 27,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 29,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 29,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 30,
+          "mutator": "ArrayDeclaration",
+          "replacement": "[]"
+        },
+        {
+          "line": 33,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 35,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 38,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 39,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 46,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 47,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 48,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 51,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 53,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 65,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 75,
+          "mutator": "LogicalOperator",
+          "replacement": "busy && !modelSettings"
+        },
+        {
+          "line": 87,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 87,
+          "mutator": "LogicalOperator",
+          "replacement": "busy && !modelSettings"
+        },
+        {
+          "line": 91,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 91,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 91,
+          "mutator": "LogicalOperator",
+          "replacement": "message || <span className={styles.saveMessage}>{message}</span>"
+        },
+        {
+          "line": 92,
+          "mutator": "LogicalOperator",
+          "replacement": "error || <span className={styles.saveError} role=\"alert\">{error}</span>"
+        },
+        {
+          "line": 98,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 98,
+          "mutator": "LogicalOperator",
+          "replacement": "busy && !modelSettings"
+        },
+        {
+          "line": 105,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 105,
+          "mutator": "LogicalOperator",
+          "replacement": "busy && !modelSettings"
+        },
+        {
+          "line": 107,
+          "mutator": "OptionalChaining",
+          "replacement": "modelSettings.catalogUrl"
+        },
+        {
+          "line": 108,
+          "mutator": "MethodExpression",
+          "replacement": "webhook"
+        },
+        {
+          "line": 108,
+          "mutator": "MethodExpression",
+          "replacement": "webhook"
+        },
+        {
+          "line": 111,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 137,
+          "mutator": "BooleanLiteral",
+          "replacement": "true"
+        },
+        {
+          "line": 138,
+          "mutator": "BooleanLiteral",
+          "replacement": "true"
+        },
+        {
+          "line": 149,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 151,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 152,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 153,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 154,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 155,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 160,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 162,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 165,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 170,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 172,
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]"
+        },
+        {
+          "line": 175,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 176,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 176,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 176,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 176,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'queue.status'"
+        },
+        {
+          "line": 182,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 182,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 183,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 183,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 183,
+          "mutator": "EqualityOperator",
+          "replacement": "data.runningCount == null"
+        },
+        {
+          "line": 184,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 184,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 184,
+          "mutator": "EqualityOperator",
+          "replacement": "data.queuedCount == null"
+        },
+        {
+          "line": 184,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 185,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 185,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 185,
+          "mutator": "EqualityOperator",
+          "replacement": "data.waitingCount == null"
+        },
+        {
+          "line": 190,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "(event.type === 'instance.created' || event.type === 'instance.started' || event.type === 'instance.completed' || event.type === 'instance.failed' || event.type === 'instance.cancelled' || event.type === 'instance.paused') && event.type === 'instance.resumed'"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "(event.type === 'instance.created' || event.type === 'instance.started' || event.type === 'instance.completed' || event.type === 'instance.failed' || event.type === 'instance.cancelled') && event.type === 'instance.paused'"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "(event.type === 'instance.created' || event.type === 'instance.started' || event.type === 'instance.completed' || event.type === 'instance.failed') && event.type === 'instance.cancelled'"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "(event.type === 'instance.created' || event.type === 'instance.started' || event.type === 'instance.completed') && event.type === 'instance.failed'"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "(event.type === 'instance.created' || event.type === 'instance.started') && event.type === 'instance.completed'"
+        },
+        {
+          "line": 190,
+          "mutator": "LogicalOperator",
+          "replacement": "event.type === 'instance.created' && event.type === 'instance.started'"
+        },
+        {
+          "line": 191,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 191,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.started'"
+        },
+        {
+          "line": 192,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 192,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 192,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.completed'"
+        },
+        {
+          "line": 193,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 193,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 193,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.failed'"
+        },
+        {
+          "line": 194,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 194,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 194,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.cancelled'"
+        },
+        {
+          "line": 195,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 195,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 195,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.paused'"
+        },
+        {
+          "line": 196,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 196,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 196,
+          "mutator": "EqualityOperator",
+          "replacement": "event.type !== 'instance.resumed'"
+        },
+        {
+          "line": 197,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 198,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 199,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 200,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 201,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 204,
+          "mutator": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]"
+        },
+        {
+          "line": 208,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 209,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 211,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 212,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 214,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 215,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 217,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 218,
+          "mutator": "BooleanLiteral",
+          "replacement": "true"
+        },
+        {
+          "line": 220,
+          "mutator": "ArrayDeclaration",
+          "replacement": "[]"
+        },
+        {
+          "line": 224,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 225,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 228,
+          "mutator": "MethodExpression",
+          "replacement": "teamsWebhook"
+        },
+        {
+          "line": 231,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 231,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 231,
+          "mutator": "EqualityOperator",
+          "replacement": "trimmed === ''"
+        },
+        {
+          "line": 231,
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\""
+        },
+        {
+          "line": 231,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        },
+        {
+          "line": 232,
+          "mutator": "StringLiteral",
+          "replacement": "\"Stryker was here!\""
+        },
+        {
+          "line": 235,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 236,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 237,
+          "mutator": "BooleanLiteral",
+          "replacement": "true"
+        },
+        {
+          "line": 241,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 245,
+          "mutator": "LogicalOperator",
+          "replacement": "error && !config"
+        },
+        {
+          "line": 279,
+          "mutator": "ArrowFunction",
+          "replacement": "() => undefined"
+        },
+        {
+          "line": 289,
+          "mutator": "ArrowFunction",
+          "replacement": "() => undefined"
+        },
+        {
+          "line": 293,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 293,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 293,
+          "mutator": "LogicalOperator",
+          "replacement": "saveMsg || <span className={styles.saveMessage}>{saveMsg}</span>"
+        },
+        {
+          "line": 294,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 294,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 294,
+          "mutator": "LogicalOperator",
+          "replacement": "saveErr || <span className={styles.saveError}>{saveErr}</span>"
+        },
+        {
+          "line": 300,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 321,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 321,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 337,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 337,
+          "mutator": "ConditionalExpression",
+          "replacement": "true"
+        },
+        {
+          "line": 337,
+          "mutator": "LogicalOperator",
+          "replacement": "config.server.publicBaseUrl && '(not set — deep links disabled)'"
+        },
+        {
+          "line": 337,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 341,
+          "mutator": "LogicalOperator",
+          "replacement": "teamsSaveMsg || <span className={styles.saveMessage}>{teamsSaveMsg}</span>"
+        },
+        {
+          "line": 342,
+          "mutator": "LogicalOperator",
+          "replacement": "teamsSaveErr || <span className={styles.saveError}>{teamsSaveErr}</span>"
+        },
+        {
+          "line": 348,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 361,
+          "mutator": "StringLiteral",
+          "replacement": "``"
+        },
+        {
+          "line": 362,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 362,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 369,
+          "mutator": "StringLiteral",
+          "replacement": "``"
+        },
+        {
+          "line": 375,
+          "mutator": "StringLiteral",
+          "replacement": "``"
+        },
+        {
+          "line": 381,
+          "mutator": "StringLiteral",
+          "replacement": "``"
+        }
+      ]
+    },
+    {
+      "id": "harden:dashboard/src/test-setup.ts",
+      "file": "dashboard/src/test-setup.ts",
+      "mutants": [
+        {
+          "line": 8,
+          "mutator": "ObjectLiteral",
+          "replacement": "{}"
+        },
+        {
+          "line": 22,
+          "mutator": "OptionalChaining",
+          "replacement": "nativeLs.getItem"
+        },
+        {
+          "line": 22,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 22,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 22,
+          "mutator": "EqualityOperator",
+          "replacement": "typeof nativeLs?.setItem === 'function'"
+        },
+        {
+          "line": 22,
+          "mutator": "OptionalChaining",
+          "replacement": "nativeLs.setItem"
+        },
+        {
+          "line": 22,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 22,
+          "mutator": "ConditionalExpression",
+          "replacement": "false"
+        },
+        {
+          "line": 22,
+          "mutator": "EqualityOperator",
+          "replacement": "typeof nativeLs?.getItem === 'function'"
+        },
+        {
+          "line": 22,
+          "mutator": "LogicalOperator",
+          "replacement": "typeof nativeLs?.getItem !== 'function' && typeof nativeLs?.setItem !== 'function'"
+        },
+        {
+          "line": 22,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 24,
+          "mutator": "ObjectLiteral",
+          "replacement": "{}"
+        },
+        {
+          "line": 25,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 28,
+          "mutator": "ArrowFunction",
+          "replacement": "() => undefined"
+        },
+        {
+          "line": 29,
+          "mutator": "ArrowFunction",
+          "replacement": "() => undefined"
+        },
+        {
+          "line": 30,
+          "mutator": "ArrowFunction",
+          "replacement": "() => undefined"
+        },
+        {
+          "line": 30,
+          "mutator": "LogicalOperator",
+          "replacement": "Array.from(store.keys())[i] && null"
+        },
+        {
+          "line": 32,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 34,
+          "mutator": "BlockStatement",
+          "replacement": "{}"
+        },
+        {
+          "line": 35,
+          "mutator": "CallExpression",
+          "replacement": ";"
+        },
+        {
+          "line": 38,
+          "mutator": "StringLiteral",
+          "replacement": "\"\""
+        },
+        {
+          "line": 41,
+          "mutator": "BooleanLiteral",
+          "replacement": "false"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/exitcodes.go",
+      "file": "adapter/arbcli/exitcodes.go",
+      "mutants": [
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:14"
+        },
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:31"
+        },
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:31"
+        },
+        {
+          "line": 25,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 27,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 27,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:31"
+        },
+        {
+          "line": 29,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:14"
+        },
+        {
+          "line": 29,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 29,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:31"
+        },
+        {
+          "line": 29,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:31"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:14"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:31"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:31"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/apimap/window.go",
+      "file": "adapter/apimap/window.go",
+      "mutants": [
+        {
+          "line": 29,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:7"
+        },
+        {
+          "line": 64,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "line": 80,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:8"
+        },
+        {
+          "line": 83,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:8"
+        },
+        {
+          "line": 98,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:15"
+        },
+        {
+          "line": 105,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:15"
+        },
+        {
+          "line": 121,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:11"
+        },
+        {
+          "line": 124,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:11"
+        },
+        {
+          "line": 128,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:32"
+        },
+        {
+          "line": 131,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:25"
+        },
+        {
+          "line": 131,
+          "mutator": "INVERT_NEGATIVES",
+          "replacement": "col:25"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/reconnect.go",
+      "file": "adapter/arbcli/reconnect.go",
+      "mutants": [
+        {
+          "line": 19,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:41"
+        },
+        {
+          "line": 19,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:58"
+        },
+        {
+          "line": 19,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:75"
+        },
+        {
+          "line": 112,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 114,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 116,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 118,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:17"
+        },
+        {
+          "line": 118,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 123,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:23"
+        },
+        {
+          "line": 131,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:15"
+        },
+        {
+          "line": 196,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:40"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/inputs.go",
+      "file": "adapter/arbcli/inputs.go",
+      "mutants": [
+        {
+          "line": 62,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:91"
+        },
+        {
+          "line": 164,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:61"
+        },
+        {
+          "line": 290,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:15"
+        },
+        {
+          "line": 292,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:22"
+        },
+        {
+          "line": 412,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:96"
+        },
+        {
+          "line": 493,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:16"
+        },
+        {
+          "line": 501,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:15"
+        },
+        {
+          "line": 501,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:39"
+        },
+        {
+          "line": 501,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:63"
+        },
+        {
+          "line": 554,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:12"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/mcp/tools_instance.go",
+      "file": "adapter/mcp/tools_instance.go",
+      "mutants": [
+        {
+          "line": 164,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:40"
+        },
+        {
+          "line": 168,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:49"
+        },
+        {
+          "line": 175,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "line": 182,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:48"
+        },
+        {
+          "line": 182,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:48"
+        },
+        {
+          "line": 185,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:49"
+        },
+        {
+          "line": 185,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:49"
+        },
+        {
+          "line": 190,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "line": 224,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:23"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/checkrefs.go",
+      "file": "adapter/arbcli/checkrefs.go",
+      "mutants": [
+        {
+          "line": 37,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:167"
+        },
+        {
+          "line": 139,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:40"
+        },
+        {
+          "line": 139,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:51"
+        },
+        {
+          "line": 304,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:71"
+        },
+        {
+          "line": 396,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "line": 432,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:13"
+        },
+        {
+          "line": 434,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:23"
+        },
+        {
+          "line": 434,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:23"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/commands_workflow.go",
+      "file": "adapter/arbcli/commands_workflow.go",
+      "mutants": [
+        {
+          "line": 15,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:24"
+        },
+        {
+          "line": 23,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:24"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:13"
+        },
+        {
+          "line": 31,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:31"
+        },
+        {
+          "line": 34,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:43"
+        },
+        {
+          "line": 36,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/interactive_send.go",
+      "file": "adapter/arbcli/interactive_send.go",
+      "mutants": [
+        {
+          "line": 110,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "line": 138,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:26"
+        },
+        {
+          "line": 140,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:26"
+        },
+        {
+          "line": 240,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:36"
+        },
+        {
+          "line": 251,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "line": 312,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:22"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/composite_args.go",
+      "file": "adapter/arbcli/composite_args.go",
+      "mutants": [
+        {
+          "line": 45,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:42"
+        },
+        {
+          "line": 87,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:15"
+        },
+        {
+          "line": 87,
+          "mutator": "INCREMENT_DECREMENT",
+          "replacement": "col:42"
+        },
+        {
+          "line": 92,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:9"
+        },
+        {
+          "line": 92,
+          "mutator": "INVERT_NEGATIVES",
+          "replacement": "col:9"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/runner.go",
+      "file": "adapter/arbcli/runner.go",
+      "mutants": [
+        {
+          "line": 199,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:16"
+        },
+        {
+          "line": 266,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:15"
+        },
+        {
+          "line": 274,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 278,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:14"
+        },
+        {
+          "line": 280,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:16"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/http/workflow_admin_handler.go",
+      "file": "adapter/http/workflow_admin_handler.go",
+      "mutants": [
+        {
+          "line": 326,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:34"
+        },
+        {
+          "line": 328,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:45"
+        },
+        {
+          "line": 330,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:35"
+        },
+        {
+          "line": 332,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:47"
+        },
+        {
+          "line": 334,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:36"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/restclient/client.go",
+      "file": "adapter/restclient/client.go",
+      "mutants": [
+        {
+          "line": 168,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:22"
+        },
+        {
+          "line": 168,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:22"
+        },
+        {
+          "line": 168,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:48"
+        },
+        {
+          "line": 184,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "line": 230,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/command.go",
+      "file": "adapter/arbcli/command.go",
+      "mutants": [
+        {
+          "line": 156,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "line": 156,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:22"
+        },
+        {
+          "line": 156,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:34"
+        },
+        {
+          "line": 336,
+          "mutator": "INCREMENT_DECREMENT",
+          "replacement": "col:16"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/instance_watch.go",
+      "file": "adapter/arbcli/instance_watch.go",
+      "mutants": [
+        {
+          "line": 21,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:32"
+        },
+        {
+          "line": 107,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:45"
+        },
+        {
+          "line": 145,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:12"
+        },
+        {
+          "line": 181,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/secrets.go",
+      "file": "adapter/arbcli/secrets.go",
+      "mutants": [
+        {
+          "line": 58,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:73"
+        },
+        {
+          "line": 137,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:16"
+        },
+        {
+          "line": 137,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:49"
+        },
+        {
+          "line": 140,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:15"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/http/server.go",
+      "file": "adapter/http/server.go",
+      "mutants": [
+        {
+          "line": 247,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:19"
+        },
+        {
+          "line": 474,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 487,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:21"
+        },
+        {
+          "line": 492,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:23"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/mcp/tools_system.go",
+      "file": "adapter/mcp/tools_system.go",
+      "mutants": [
+        {
+          "line": 343,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "line": 363,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:40"
+        },
+        {
+          "line": 399,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:16"
+        },
+        {
+          "line": 406,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:16"
+        }
+      ]
+    },
+    {
+      "id": "harden:domain/engine/interactive_turns.go",
+      "file": "domain/engine/interactive_turns.go",
+      "mutants": [
+        {
+          "line": 59,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:29"
+        },
+        {
+          "line": 75,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "line": 254,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:17"
+        },
+        {
+          "line": 325,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:29"
+        }
+      ]
+    },
+    {
+      "id": "harden:domain/settings/system_admin.go",
+      "file": "domain/settings/system_admin.go",
+      "mutants": [
+        {
+          "line": 70,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:12"
+        },
+        {
+          "line": 106,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "line": 138,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:51"
+        },
+        {
+          "line": 140,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:47"
+        }
+      ]
+    },
+    {
+      "id": "harden:domain/workflow/manifest_read.go",
+      "file": "domain/workflow/manifest_read.go",
+      "mutants": [
+        {
+          "line": 22,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "line": 27,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "line": 46,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "line": 50,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:43"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/arbcli/commands_cli.go",
+      "file": "adapter/arbcli/commands_cli.go",
+      "mutants": [
+        {
+          "line": 83,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:54"
+        },
+        {
+          "line": 92,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "line": 216,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:12"
+        }
+      ]
+    },
+    {
+      "id": "harden:adapter/mcp/workflow_errors.go",
+      "file": "adapter/mcp/workflow_errors.go",
+      "mutants": [
+        {
+          "line": 136,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:43"
+        },
+        {
+          "line": 148,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:43"
+        },
+        {
+          "line": 150,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:72"
+        }
+      ]
+    },
+    {
+      "id": "harden:other",
+      "files": [
+        "cmd/arbitron/interactive_turns.go",
+        "domain/layout/workflow_read.go",
+        "adapter/apimap/profile.go",
+        "adapter/apiparity/compat.go",
+        "adapter/arbcli/server.go",
+        "adapter/http/connection_handler.go",
+        "adapter/http/stream_handler.go",
+        "adapter/http/workflow_handler.go",
+        "adapter/mcp/provider_errors.go",
+        "domain/engine/instance_list_query.go",
+        "domain/workflow/exact_scope.go",
+        "adapter/apimap/instance_layout.go",
+        "adapter/apimap/record_window.go",
+        "adapter/apimap/redact_url.go",
+        "adapter/apimap/workflow_admin.go",
+        "adapter/arbcli/handshake.go",
+        "adapter/arbcli/table_output.go",
+        "adapter/http/identity_policy_handler.go",
+        "adapter/http/library_routes.go",
+        "adapter/http/notification_handler.go",
+        "adapter/http/profile_handler.go",
+        "adapter/http/result_query.go",
+        "adapter/mcp/tools_schedule.go",
+        "domain/workflow/library_route.go"
+      ],
+      "mutants": [
+        {
+          "file": "cmd/arbitron/interactive_turns.go",
+          "line": 14,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:36"
+        },
+        {
+          "file": "cmd/arbitron/interactive_turns.go",
+          "line": 14,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:41"
+        },
+        {
+          "file": "cmd/arbitron/interactive_turns.go",
+          "line": 17,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:41"
+        },
+        {
+          "file": "domain/layout/workflow_read.go",
+          "line": 48,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "file": "domain/layout/workflow_read.go",
+          "line": 51,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "file": "domain/layout/workflow_read.go",
+          "line": 57,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:38"
+        },
+        {
+          "file": "adapter/apimap/profile.go",
+          "line": 64,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:29"
+        },
+        {
+          "file": "adapter/apimap/profile.go",
+          "line": 71,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:28"
+        },
+        {
+          "file": "adapter/apiparity/compat.go",
+          "line": 109,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:17"
+        },
+        {
+          "file": "adapter/apiparity/compat.go",
+          "line": 112,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:17"
+        },
+        {
+          "file": "adapter/arbcli/server.go",
+          "line": 75,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:18"
+        },
+        {
+          "file": "adapter/arbcli/server.go",
+          "line": 77,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:25"
+        },
+        {
+          "file": "adapter/http/connection_handler.go",
+          "line": 175,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:59"
+        },
+        {
+          "file": "adapter/http/connection_handler.go",
+          "line": 231,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:99"
+        },
+        {
+          "file": "adapter/http/stream_handler.go",
+          "line": 275,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:13"
+        },
+        {
+          "file": "adapter/http/stream_handler.go",
+          "line": 275,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:36"
+        },
+        {
+          "file": "adapter/http/workflow_handler.go",
+          "line": 194,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "file": "adapter/http/workflow_handler.go",
+          "line": 209,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:73"
+        },
+        {
+          "file": "adapter/mcp/provider_errors.go",
+          "line": 28,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:33"
+        },
+        {
+          "file": "adapter/mcp/provider_errors.go",
+          "line": 28,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:33"
+        },
+        {
+          "file": "domain/engine/instance_list_query.go",
+          "line": 89,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:25"
+        },
+        {
+          "file": "domain/engine/instance_list_query.go",
+          "line": 93,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:12"
+        },
+        {
+          "file": "domain/workflow/exact_scope.go",
+          "line": 73,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:29"
+        },
+        {
+          "file": "domain/workflow/exact_scope.go",
+          "line": 75,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "file": "adapter/apimap/instance_layout.go",
+          "line": 40,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:11"
+        },
+        {
+          "file": "adapter/apimap/record_window.go",
+          "line": 24,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:15"
+        },
+        {
+          "file": "adapter/apimap/redact_url.go",
+          "line": 22,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:9"
+        },
+        {
+          "file": "adapter/apimap/workflow_admin.go",
+          "line": 86,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "file": "adapter/arbcli/handshake.go",
+          "line": 36,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:38"
+        },
+        {
+          "file": "adapter/arbcli/table_output.go",
+          "line": 134,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:31"
+        },
+        {
+          "file": "adapter/http/identity_policy_handler.go",
+          "line": 126,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:50"
+        },
+        {
+          "file": "adapter/http/library_routes.go",
+          "line": 142,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:86"
+        },
+        {
+          "file": "adapter/http/notification_handler.go",
+          "line": 79,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:32"
+        },
+        {
+          "file": "adapter/http/profile_handler.go",
+          "line": 231,
+          "mutator": "CONDITIONALS_BOUNDARY",
+          "replacement": "col:24"
+        },
+        {
+          "file": "adapter/http/result_query.go",
+          "line": 80,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:76"
+        },
+        {
+          "file": "adapter/mcp/tools_schedule.go",
+          "line": 213,
+          "mutator": "CONDITIONALS_NEGATION",
+          "replacement": "col:10"
+        },
+        {
+          "file": "domain/workflow/library_route.go",
+          "line": 23,
+          "mutator": "ARITHMETIC_BASE",
+          "replacement": "col:71"
+        }
+      ]
+    }
+  ]
+}

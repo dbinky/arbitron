@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,10 @@ type mockInstanceRepo struct {
 	// waiting — so a test can assert event-emission happened at-or-after the
 	// transition.
 	onUpdateState func(id uuid.UUID, state instance.State)
+	// onSetFailed, when set, runs after SetFailed commits and releases the
+	// lock, while the failing walker is still inside failInstance (its exit
+	// defers have not run yet).
+	onSetFailed func(id uuid.UUID)
 	// corruptRunning, when set, names running rows ListRunning reports as
 	// *instance.CorruptPinsError instead of returning them.
 	corruptRunning map[uuid.UUID]bool
@@ -111,6 +116,19 @@ type mockInstanceRepo struct {
 	// lock: it models an independent reader (the queue evaluator) acting on
 	// the committed row before Create's caller continues.
 	onCreate func(inst *instance.Instance)
+	// beforeGet, when set, runs at the start of Get, before the row is read.
+	// Tests use it to hold a lookup open while another goroutine acts.
+	beforeGet func(id uuid.UUID)
+	// beforeSetFailed, when set, runs at the start of SetFailed, before the
+	// terminal write commits. Tests use it to hold the write open while the
+	// failing walker is still inside failInstance.
+	beforeSetFailed func(id uuid.UUID)
+	// setFailedErr, when set, makes SetFailed refuse the terminal write
+	// (nothing is stored), as a rejected SQLite update would.
+	setFailedErr error
+	// beforeUpdateVariables, when set, runs at the start of UpdateVariables,
+	// before the write commits.
+	beforeUpdateVariables func(id uuid.UUID)
 }
 
 func newMockInstanceRepo() *mockInstanceRepo {
@@ -129,6 +147,9 @@ func (r *mockInstanceRepo) Create(_ context.Context, inst *instance.Instance) er
 }
 
 func (r *mockInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+	if hook := r.beforeGet; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.getErr != nil {
@@ -236,6 +257,9 @@ func (r *mockInstanceRepo) UpdateState(_ context.Context, id uuid.UUID, state in
 }
 
 func (r *mockInstanceRepo) UpdateVariables(_ context.Context, id uuid.UUID, variables map[string]any) error {
+	if hook := r.beforeUpdateVariables; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inst, ok := r.instances[id]
@@ -260,10 +284,17 @@ func (r *mockInstanceRepo) UpdateCurrentNode(_ context.Context, id uuid.UUID, no
 }
 
 func (r *mockInstanceRepo) SetFailed(_ context.Context, id uuid.UUID, failedNodeID string) error {
+	if hook := r.beforeSetFailed; hook != nil {
+		hook(id)
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r.setFailedErr != nil {
+		r.mu.Unlock()
+		return r.setFailedErr
+	}
 	inst, ok := r.instances[id]
 	if !ok {
+		r.mu.Unlock()
 		return fmt.Errorf("instance not found: %s", id)
 	}
 	inst.State = instance.StateFailed
@@ -271,6 +302,11 @@ func (r *mockInstanceRepo) SetFailed(_ context.Context, id uuid.UUID, failedNode
 	now := time.Now()
 	inst.CompletedAt = &now
 	inst.UpdatedAt = now
+	hook := r.onSetFailed
+	r.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	return nil
 }
 
@@ -286,6 +322,36 @@ func (r *mockInstanceRepo) SetCompleted(_ context.Context, id uuid.UUID) error {
 	inst.CompletedAt = &now
 	inst.UpdatedAt = now
 	return nil
+}
+
+// RestorePaused mirrors the real conditional write: only a still-paused run
+// moves, and a lost race writes nothing and reports ErrNotPaused. Running and
+// waiting go through UpdateState and failed through SetFailed so their error
+// injections and hooks keep applying.
+func (r *mockInstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	r.mu.Lock()
+	inst, ok := r.instances[id]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("instance not found: %s", id)
+	}
+	if inst.State != instance.StatePaused {
+		r.mu.Unlock()
+		return fmt.Errorf("restoring %s: %w", id, instance.ErrNotPaused)
+	}
+	if restore.State == instance.StateQueued {
+		at := restore.QueuedAt
+		inst.State = instance.StateQueued
+		inst.QueuedAt = &at
+		inst.UpdatedAt = time.Now()
+		r.mu.Unlock()
+		return nil
+	}
+	r.mu.Unlock()
+	if restore.State == instance.StateFailed {
+		return r.SetFailed(ctx, id, restore.FailedNodeID)
+	}
+	return r.UpdateState(ctx, id, restore.State)
 }
 
 func (r *mockInstanceRepo) ListRunning(_ context.Context) ([]instance.Instance, error) {
@@ -490,7 +556,8 @@ func (r *mockNodeExecutionRepo) GetByInstanceAndNode(_ context.Context, instance
 	defer r.mu.Unlock()
 	for _, e := range r.executions {
 		if e.InstanceID == instanceID && e.NodeID == nodeID {
-			return e, nil
+			cp := *e // like the real store: a read never aliases the stored record
+			return &cp, nil
 		}
 	}
 	return nil, fmt.Errorf("execution not found for instance %s node %s", instanceID, nodeID)
@@ -660,6 +727,38 @@ type mockQueueRepo struct {
 	instRepo        *mockInstanceRepo
 	setQueuedErr    error
 	setQueuedErrFor map[uuid.UUID]error
+	// beforeNodeWake, when set, runs at the top of SetQueuedIfWaitingAtNode,
+	// BEFORE the predicate is evaluated: a test uses it to move the parent on
+	// between a caller's validation/adoption and its queue write.
+	beforeNodeWake func(id uuid.UUID)
+}
+
+var _ instance.NodeAddressedWaker = (*mockQueueRepo)(nil)
+
+// SetQueuedIfWaitingAtNode mirrors the real conditional UPDATE
+// (state = 'waiting' AND current_node_id = ?): a NULL current node never
+// matches, exactly as in SQL.
+func (r *mockQueueRepo) SetQueuedIfWaitingAtNode(ctx context.Context, id uuid.UUID, nodeID string, queuedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	hook := r.beforeNodeWake
+	r.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
+	if r.instRepo == nil {
+		return false, nil
+	}
+	r.instRepo.mu.Lock()
+	inst, ok := r.instRepo.instances[id]
+	match := ok && inst.State == instance.StateWaiting && inst.CurrentNodeID != nil && *inst.CurrentNodeID == nodeID
+	r.instRepo.mu.Unlock()
+	if !match {
+		return false, nil
+	}
+	if err := r.SetQueued(ctx, id, queuedAt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *mockQueueRepo) CountRunning(_ context.Context) (int, error) { return 0, nil }
@@ -1448,18 +1547,23 @@ func TestEngine_Trigger_StampsRunNowOrigin(t *testing.T) {
 // Tests: Instance lifecycle
 // ---------------------------------------------------------------------------
 
+// A pause that lands while a NON-final node is in flight parks the run before
+// the next node. A pause during the FINAL node lets the run complete instead
+// (owner decision G-44, pinned by TestEngine_PauseDuringFinalNodeCompletesWithoutRerun),
+// so this test pauses during the middle node: B is in flight, C must not start.
 func TestEngine_PauseRunning(t *testing.T) {
 	f := newTestFixtures()
 
-	// Use a workflow with a node that blocks until cancelled
 	wf := &workflow.Workflow{
 		Name: "pause-wf",
 		Nodes: []workflow.Node{
 			{ID: "A", Type: workflow.NodeTypeScript, Entrypoint: true},
 			{ID: "B", Type: workflow.NodeTypeScript},
+			{ID: "C", Type: workflow.NodeTypeScript},
 		},
 		Edges: []workflow.Edge{
 			{Source: "A", Target: "B"},
+			{Source: "B", Target: "C"},
 		},
 	}
 	f.workflowRepo.add(wf)
@@ -1476,6 +1580,11 @@ func TestEngine_PauseRunning(t *testing.T) {
 			return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
 		}
 	})
+	var cCalls atomic.Int32
+	f.executor.onNode("C", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		cCalls.Add(1)
+		return &engine.NodeResult{Output: map[string]any{}}, nil
+	})
 
 	id, _, err := f.engine.Trigger(context.Background(), "pause-wf", nil, "normal")
 	require.NoError(t, err)
@@ -1488,9 +1597,13 @@ func TestEngine_PauseRunning(t *testing.T) {
 
 	// Release B so the run loop can check the pause
 	close(bDone)
+	// Drain the walker so the final state is settled, not a transient read.
+	f.engine.Shutdown()
 
-	inst := waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StatePaused)
+	inst, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
 	assert.Equal(t, instance.StatePaused, inst.State)
+	assert.Zero(t, cCalls.Load(), "the node after the pause must not start")
 }
 
 func TestEngine_ResumeFromPaused(t *testing.T) {
@@ -1643,7 +1756,8 @@ func TestEngine_RerunCompleted(t *testing.T) {
 func TestEngine_RerunNonTerminalFails(t *testing.T) {
 	f := newTestFixtures()
 
-	// Use a two-node workflow so pause can be detected between nodes.
+	// Use a three-node workflow so B is not the final node: the pause has a
+	// next-node parking point and cannot race the terminal write.
 	wf := &workflow.Workflow{
 		Name: "rerun-nonterminal-wf",
 		Inputs: []workflow.InputField{
@@ -1652,9 +1766,11 @@ func TestEngine_RerunNonTerminalFails(t *testing.T) {
 		Nodes: []workflow.Node{
 			{ID: "A", Type: workflow.NodeTypeScript, Entrypoint: true},
 			{ID: "B", Type: workflow.NodeTypeScript},
+			{ID: "C", Type: workflow.NodeTypeScript},
 		},
 		Edges: []workflow.Edge{
 			{Source: "A", Target: "B"},
+			{Source: "B", Target: "C"},
 		},
 	}
 	f.workflowRepo.add(wf)

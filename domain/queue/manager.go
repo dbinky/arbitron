@@ -32,15 +32,28 @@ type TimerSchedulerPort interface {
 	Cancel(instanceID uuid.UUID)
 }
 
+// Hold reports whether fresh queue admissions are currently held. It is read
+// live at every admission boundary; nil (unset) means no hold.
+type Hold interface {
+	Held(ctx context.Context) bool
+}
+
 // Manager is the queue management domain service. It is the single authority
 // on capacity decisions, queue evaluation, and dequeuing.
 type Manager struct {
 	queue           instance.QueueRepository
 	instances       instance.InstanceRepository
-	config          *config.Config
+	caps            *config.QueueCapsStore
 	starter         InstanceStarter
 	webhookRegistry WebhookRegistryPort
 	scheduler       TimerSchedulerPort
+	// hold gates fresh admissions. Optional: nil means today's behaviour.
+	hold Hold
+	// heldSeq counts every admission-boundary observation of a held queue.
+	// ackSeq is the highest value the watcher has acknowledged. Work is pending
+	// while heldSeq > ackSeq. Both are guarded by mu.
+	heldSeq uint64
+	ackSeq  uint64
 	// childTerminal is an OPTIONAL, nil-safe hook invoked when this Manager
 	// drives an instance to a terminal state. It exists because the
 	// webhook-timeout path below fails an instance from INSIDE domain/queue,
@@ -68,9 +81,17 @@ func NewManager(
 	return &Manager{
 		queue:     queue,
 		instances: instances,
-		config:    cfg,
+		caps:      config.NewQueueCapsStore(cfg),
 		starter:   starter,
 	}
+}
+
+// SetQueueCapsStore installs the runtime caps shared with the administration
+// services. The composition root calls this before starting queue work.
+func (m *Manager) SetQueueCapsStore(caps *config.QueueCapsStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.caps = caps
 }
 
 // SetWebhookRegistry sets the webhook registry on the manager.
@@ -82,6 +103,47 @@ func (m *Manager) SetWebhookRegistry(reg WebhookRegistryPort) {
 // initialization to break circular dependencies.
 func (m *Manager) SetScheduler(s TimerSchedulerPort) {
 	m.scheduler = s
+}
+
+// SetHold sets the hold gate on the manager. Nil (unset) means no hold.
+func (m *Manager) SetHold(h Hold) {
+	m.mu.Lock()
+	m.hold = h
+	m.mu.Unlock()
+}
+
+// observeHoldLocked reports whether admissions are currently held and counts
+// each held observation. m.mu must be held.
+func (m *Manager) observeHoldLocked(ctx context.Context) bool {
+	if m.hold == nil || !m.hold.Held(ctx) {
+		return false
+	}
+	m.heldSeq++
+	return true
+}
+
+// heldSeqSnapshot returns the current held-observation counter for the watcher.
+func (m *Manager) heldSeqSnapshot() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.heldSeq
+}
+
+// ackSeqSnapshot returns the highest held-observation counter the watcher has
+// acknowledged. Work is pending while heldSeq > ackSeq.
+func (m *Manager) ackSeqSnapshot() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ackSeq
+}
+
+// acknowledgeHeld marks seq as drained. It never lowers ackSeq.
+func (m *Manager) acknowledgeHeld(seq uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if seq > m.ackSeq {
+		m.ackSeq = seq
+	}
 }
 
 // SetChildTerminalHook wires the callback invoked when this Manager drives an
@@ -134,8 +196,8 @@ func (m *Manager) CanStart(ctx context.Context, ownerID uuid.UUID) (bool, error)
 
 // canStartLocked performs the capacity check assuming m.mu is already held.
 func (m *Manager) canStartLocked(ctx context.Context, ownerID uuid.UUID) (bool, error) {
-	globalCap := m.config.Queue.GlobalCap
-	perUserCap := m.config.Queue.PerUserCap
+	caps := m.caps.Caps()
+	globalCap, perUserCap := caps.GlobalCap, caps.PerUserCap
 
 	// Check global cap (skip if 0 = unlimited)
 	if globalCap > 0 {
@@ -170,7 +232,11 @@ func (m *Manager) Evaluate(ctx context.Context) error {
 
 func (m *Manager) evaluateLocked(ctx context.Context) error {
 	for {
-		next, err := m.queue.NextEligible(ctx, m.config.Queue.GlobalCap, m.config.Queue.PerUserCap)
+		if m.observeHoldLocked(ctx) {
+			return nil
+		}
+		caps := m.caps.Caps()
+		next, err := m.queue.NextEligible(ctx, caps.GlobalCap, caps.PerUserCap)
 		if handled, ferr := m.failCorrupt(ctx, err); handled {
 			if ferr != nil {
 				return ferr
@@ -184,6 +250,9 @@ func (m *Manager) evaluateLocked(ctx context.Context) error {
 			return nil // no more eligible
 		}
 
+		if m.observeHoldLocked(ctx) {
+			return nil
+		}
 		if err := m.starter.StartInstance(ctx, next.ID); err != nil {
 			slog.Error("queue evaluate: failed to start instance", "instanceID", next.ID, "error", err)
 			return err
@@ -224,6 +293,9 @@ func (m *Manager) Enqueue(ctx context.Context, id uuid.UUID, ownerID uuid.UUID) 
 	if inst.State != instance.StateQueued {
 		return inst.State == instance.StateRunning, nil
 	}
+	if m.observeHoldLocked(ctx) {
+		return false, nil
+	}
 
 	canStart, err := m.canStartLocked(ctx, ownerID)
 	if err != nil {
@@ -231,6 +303,9 @@ func (m *Manager) Enqueue(ctx context.Context, id uuid.UUID, ownerID uuid.UUID) 
 	}
 
 	if canStart {
+		if m.observeHoldLocked(ctx) {
+			return false, nil
+		}
 		if err := m.starter.StartInstance(ctx, id); err != nil {
 			return false, err
 		}
@@ -314,7 +389,6 @@ func (m *Manager) OnTimerFired(ctx context.Context, instanceID uuid.UUID, timerT
 // UpdateConfig updates the queue capacity configuration at runtime.
 func (m *Manager) UpdateConfig(globalCap, perUserCap int) {
 	m.mu.Lock()
-	m.config.Queue.GlobalCap = globalCap
-	m.config.Queue.PerUserCap = perUserCap
+	m.caps.Swap(&globalCap, &perUserCap)
 	m.mu.Unlock()
 }

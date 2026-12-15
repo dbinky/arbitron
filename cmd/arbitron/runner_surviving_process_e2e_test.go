@@ -121,6 +121,11 @@ func TestPhase3E2E_SurvivingProcessStopsBeforeRestore(t *testing.T) {
 	// job/process/claim, fence it, confirm death, restore, and only then repeat.
 	old := st.ds
 	require.NoError(t, old.db.Close())
+	// A crashed process's owner lock dies with it; release it as main's crash
+	// simulations do, so the restarted process can open the database.
+	if old.ownerLock != nil {
+		require.NoError(t, old.ownerLock.Release())
+	}
 	restarted, restartErr := initStartedDomain(context.Background(), st.configPath)
 	// Register after startup so even a refused recovery can release the old
 	// TERM-ignoring fixture before the abandoned engine is joined.

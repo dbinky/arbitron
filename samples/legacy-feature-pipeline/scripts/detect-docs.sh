@@ -55,7 +55,7 @@ jq -n \
   --argjson designs "$DESIGNS" \
   --argjson plans "$PLANS" '
   # Tokens that carry no identifying signal and would otherwise depress scores.
-  def filler: ["app","the","a","an","of","for","and","pretinder","feature"];
+  def filler: ["app","the","a","an","of","for","and","feature"];
 
   # Strip .md, a leading ISO date, and the role suffix -> the bare feature slug.
   def bare:

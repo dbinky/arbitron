@@ -18,6 +18,8 @@ func TestConversationHandler_CheckpointEndExistingOutputCannotBypassCommit(t *te
 	before.Output = map[string]any{"answer": "already set"}
 	prior, pin := "session:prior-native-bundle", "mac-a"
 	before.SessionCheckpointRef, before.SessionPinRunner = &prior, &pin
+	// Reads return copies (as the real store does): write the seeded record back.
+	require.NoError(t, execs.Update(context.Background(), before))
 	h := buildConversationHandler(instRepo, execs, llm, bus, queue)
 	f := newCkFixture()
 	intents := wiredHandler(t, h, f)

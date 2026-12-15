@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ func TestToNodeExecutionResponse_Placement(t *testing.T) {
 		RunnerID: &runner, SourceID: &src, PlacementReason: &reason,
 		PlacementHistory: []instance.PlacementRecord{{JobID: "j1", RunnerID: "builtin", SourceID: src, Reason: reason, Outcome: "completed", Generation: 1, At: at}},
 	}
-	raw, err := json.Marshal(toNodeExecutionResponse(exec))
+	raw, err := json.Marshal(apimap.NodeExecution(exec))
 	require.NoError(t, err)
 	var m map[string]any
 	require.NoError(t, json.Unmarshal(raw, &m))
@@ -37,7 +38,7 @@ func TestToNodeExecutionResponse_Placement(t *testing.T) {
 }
 
 func TestToNodeExecutionResponse_NoPlacementOmitted(t *testing.T) {
-	raw, err := json.Marshal(toNodeExecutionResponse(&instance.NodeExecution{ID: uuid.New(), InstanceID: uuid.New(), NodeID: "T", StartedAt: time.Now()}))
+	raw, err := json.Marshal(apimap.NodeExecution(&instance.NodeExecution{ID: uuid.New(), InstanceID: uuid.New(), NodeID: "T", StartedAt: time.Now()}))
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "runnerId")
 	assert.NotContains(t, string(raw), "placementHistory")

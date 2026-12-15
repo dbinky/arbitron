@@ -22,6 +22,10 @@ func RunMigrations(db *sql.DB) error {
 		return fmt.Errorf("creating schema_migrations table: %w", err)
 	}
 
+	if err := remapEpicMigrations(db); err != nil {
+		return err
+	}
+
 	entries, err := migrationsFS.ReadDir("migrations")
 	if err != nil {
 		return fmt.Errorf("reading migrations directory: %w", err)
@@ -75,5 +79,54 @@ func RunMigrations(db *sql.DB) error {
 		}
 	}
 
+	return nil
+}
+
+// The remote-runners epic numbered its migrations 040-048 before main's
+// 040_cascade_pause and 041_interactive_turns existed; the merge renumbered
+// them 042-050. A database that ran the epic records 040-048 for the epic's
+// content. Its first migration created node_invocations and none created
+// interactive_turns (main's 041), so version 40 with node_invocations and
+// without interactive_turns identifies the epic history. Every merged
+// database that has node_invocations ran 041 first, so it is never remapped.
+const (
+	epicFirstVersion = 40
+	epicLastVersion  = 48
+	epicVersionShift = 2
+)
+
+// remapEpicMigrations moves an epic database's recorded versions 040-048 to
+// 042-050 in one transaction, highest first so no two rows collide; main's
+// 040 and 041 then run as pending migrations.
+func remapEpicMigrations(db *sql.DB) error {
+	// Main's 040 adds instances.paused_by_instance_id. When it is present the
+	// recorded 040 is main's: either a main database, or an epic upgrade
+	// interrupted after the remap and main's 040, before main's 041. Neither
+	// may be remapped (again).
+	var has40, invocations, turns, main040 int
+	if err := db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM schema_migrations WHERE version = ?),
+		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'node_invocations'),
+		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'interactive_turns'),
+		(SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'paused_by_instance_id')`,
+		epicFirstVersion).Scan(&has40, &invocations, &turns, &main040); err != nil {
+		return fmt.Errorf("checking for the epic migration history: %w", err)
+	}
+	if has40 == 0 || invocations == 0 || turns > 0 || main040 > 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning epic migration remap: %w", err)
+	}
+	for v := epicLastVersion; v >= epicFirstVersion; v-- {
+		if _, err := tx.Exec(`UPDATE schema_migrations SET version = ? WHERE version = ?`, v+epicVersionShift, v); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("remapping epic migration %d: %w", v, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing epic migration remap: %w", err)
+	}
 	return nil
 }

@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/workflows/arb-golden/layout/retry",
+    "body": "{\"expectedRevision\":\"stale\"}"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "body": {
+    "code": "CONFLICT",
+    "error": "layout: revision has no arrangement request"
+  }
+}

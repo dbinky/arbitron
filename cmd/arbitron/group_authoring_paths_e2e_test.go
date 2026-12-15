@@ -62,7 +62,7 @@ func TestGroupAuthoringE2E_DrivePathsRefusedBeforePersistence(t *testing.T) {
 						}
 						res := callMCPTool(t, srv, ctx, tool, args)
 						require.True(t, res.IsError, mcpText(t, res))
-						v := decodeGroupValidation(t, mcpText(t, res))
+						v := mcpGroupFindings(t, res)
 						assert.False(t, v.Valid)
 						assert.Contains(t, groupCodes(v.Errors), "GROUP_INVALID_REPO_PATH")
 						assert.NotContains(t, groupCodes(v.Errors), "GROUP_CHECKER_UNAVAILABLE")

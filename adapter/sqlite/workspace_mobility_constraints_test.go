@@ -9,7 +9,7 @@ import (
 
 const mobilityToken = "11111111-1111-1111-1111-111111111111"
 
-func TestMigration044_CandidateAndFenceConstraints(t *testing.T) {
+func TestMigration046_CandidateAndFenceConstraints(t *testing.T) {
 	db := setupTestDB(t).DB
 	_, err := db.Exec(`INSERT INTO workspace_homes(run_id,runner_id,generation,updated_at) VALUES('run','builtin',1,'t')`)
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestMigration044_CandidateAndFenceConstraints(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestMigration044_RetryProgressSurvivesReopen(t *testing.T) {
+func TestMigration046_RetryProgressSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "retry.db")
 	db, err := Open(path)
 	require.NoError(t, err)

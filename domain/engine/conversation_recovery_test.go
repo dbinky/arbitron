@@ -158,7 +158,7 @@ func newRRHarness(t *testing.T, resolver provider.ProfileResolver, withMover boo
 	if resolver == nil {
 		resolver = interactiveResolver()
 	}
-	h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), resolver, bus, queueMgr)
+	h := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), resolver, bus, queueMgr)
 	r := &rrHarness{h: h, inst: instRepo, execs: nodeExecRepo, llm: llm, bus: bus, id: id,
 		leases: &rrLeaseSpy{TurnLeaseStore: engine.NewMemoryTurnLeaseStore()}, intents: newRRIntents()}
 	h.(interface {

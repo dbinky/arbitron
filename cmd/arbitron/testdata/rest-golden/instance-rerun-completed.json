@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.completed}/rerun"
+  },
+  "status": 201,
+  "contentType": "application/json",
+  "body": {
+    "instanceId": "<uuid>",
+    "state": "running"
+  }
+}

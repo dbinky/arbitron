@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	adaptcrypto "github.com/arbitron/arbitron/adapter/crypto"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/instance"
@@ -238,7 +239,7 @@ func TestCatalogProspectiveBootstrapAtomicFrozenEventsRoot(t *testing.T) {
 				res, _ := call("model_catalog_list", nil)
 				require.False(t, res.IsError, "%+v", res.Content)
 				text := res.Content[0].(gomcp.TextContent).Text
-				var listed modelcatalog.PublicCatalogView
+				var listed apidto.CatalogView
 				require.NoError(t, json.Unmarshal([]byte(text), &listed))
 				require.Len(t, listed.Entries, len(models))
 				found := false

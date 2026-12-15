@@ -3,12 +3,13 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
+	"net/http"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/runner"
 )
@@ -65,29 +66,33 @@ func RegisterRunnerTools(srv *Server) {
 
 func runnerErrorResult(err error) *gomcp.CallToolResult {
 	switch {
+	// Codes match REST's writeRunnerError; an unexpected failure is
+	// sanitized like every other 5xx tool error.
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return gomcp.NewToolResultError("authentication required")
+		return ToolErrorCode("UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):
-		return gomcp.NewToolResultError("admin only")
+		return ToolErrorCode("FORBIDDEN", "admin only")
 	case errors.Is(err, runner.ErrRunnerNotFound):
-		return gomcp.NewToolResultError("runner not found")
+		return ToolErrorCode("NOT_FOUND", "runner not found")
 	case errors.Is(err, runner.ErrSourceNotFound):
-		return gomcp.NewToolResultError("source not found")
+		return ToolErrorCode("NOT_FOUND", "source not found")
 	case errors.Is(err, runner.ErrDrainUnavailable):
-		return gomcp.NewToolResultError("drain is not configured")
+		return ToolErrorCode("DRAIN_UNAVAILABLE", "drain is not configured")
 	case errors.Is(err, runner.ErrInvalidStepLimit):
-		return gomcp.NewToolResultError("stepLimit must be between 1 and 256")
+		return ToolErrorCode("INVALID_STEP_LIMIT", "stepLimit must be between 1 and 256")
 	default:
-		return gomcp.NewToolResultError(fmt.Sprintf("runner operation failed: %s", err))
+		// REST's code (writeRunnerError); toolErrorFor logs the status and
+		// code and returns the sanitized message.
+		return toolErrorFor(apimap.Classification{Status: http.StatusInternalServerError, Code: "INTERNAL"}, err)
 	}
 }
 
-var errRunnerUnavailable = gomcp.NewToolResultError("runner service not available")
+var errRunnerUnavailable = unavailable("runner service")
 
 func runnerArg(request gomcp.CallToolRequest, name string) (string, *gomcp.CallToolResult) {
 	v, _ := request.GetArguments()[name].(string)
 	if v == "" {
-		return "", gomcp.NewToolResultError(name + " is required")
+		return "", badRequest(name + " is required")
 	}
 	return v, nil
 }
@@ -151,7 +156,7 @@ func runnerEventsHandler(srv *Server) server.ToolHandlerFunc {
 		limit := 0
 		if v, ok := request.GetArguments()["limit"].(float64); ok {
 			if v < 0 || v != math.Trunc(v) {
-				return gomcp.NewToolResultError("limit must be a non-negative integer"), nil
+				return badRequest("limit must be a non-negative integer"), nil
 			}
 			limit = int(v)
 		}
@@ -180,7 +185,7 @@ func runnerUpdateHandler(srv *Server) server.ToolHandlerFunc {
 		var p runner.RunnerConfigPatch
 		if v, ok := args["stepLimit"].(float64); ok {
 			if v != math.Trunc(v) {
-				return gomcp.NewToolResultError("stepLimit must be an integer"), nil
+				return badRequest("stepLimit must be an integer"), nil
 			}
 			n := int(v)
 			p.StepLimit = &n
@@ -190,7 +195,7 @@ func runnerUpdateHandler(srv *Server) server.ToolHandlerFunc {
 			for k, v := range raw {
 				s, ok := v.(string)
 				if !ok {
-					return gomcp.NewToolResultError("labels values must be strings"), nil
+					return badRequest("labels values must be strings"), nil
 				}
 				p.Labels[k] = s
 			}

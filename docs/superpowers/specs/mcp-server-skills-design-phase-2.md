@@ -1,5 +1,7 @@
 # Phase 5 Implementation Design — Phase 2: MCP Streaming & Interactive
 
+> **Superseded (arb CLI release):** the MCP event-subscription tools this document describes (`instance_subscribe`, `instance_unsubscribe`, `system_subscribe`, `system_unsubscribe`) never delivered events and have been removed; use `arb instance watch` and `arb system watch`. MCP tool results and errors also changed shape. See [MCP response changes](../../reference/mcp-response-changes.md). The text below is kept as originally written.
+
 ## Overview
 
 This phase adds real-time event streaming to the MCP server, implements the Streamable HTTP transport for remote access, wires interactive session participation through MCP, and defines reconnection behavior. After this phase, Claude Code has full feature parity with the dashboard for monitoring and interactive sessions.

@@ -1,0 +1,6 @@
+self-hosted-runner:
+  # arb-ci: the general self-hosted runners; arb-books: the dedicated runner
+  # for the books (redaction) check.
+  labels:
+    - arb-ci
+    - arb-books

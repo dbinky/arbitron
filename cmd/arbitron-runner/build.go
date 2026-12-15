@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -148,7 +149,7 @@ func buildAgent(ctx context.Context, cfg config.Config, logger *slog.Logger) (*r
 		return nil, err
 	}
 	return runneragent.New(runneragent.Config{
-		OS: runtime.GOOS, Arch: runtime.GOARCH, ProtocolVersion: runnerproto.ProtocolVersion, RunnerVersion: version,
+		OS: runtime.GOOS, Arch: runtime.GOARCH, ProtocolVersion: runnerproto.ProtocolVersion, RunnerVersion: buildinfo.Version,
 		HarnessVersions: inv.HarnessVersions(), WorkspaceRoot: wsRoot, ScratchRoot: cfg.ScratchRoot,
 		Capabilities: capabilities,
 		Heartbeat:    cfg.Heartbeat, ProbeInterval: cfg.ProbeInterval,

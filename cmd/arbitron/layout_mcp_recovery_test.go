@@ -126,8 +126,7 @@ func TestLayoutMCPE2E_PendingRelocationReadAndSave(t *testing.T) {
 		{"workflow_delete_file", map[string]any{"name": "pending", "path": "support.txt"}},
 	} {
 		res := callMCPToolE2E(t, srv, ctx, tc.tool, tc.args)
-		assert.True(t, res.IsError, tc.tool)
-		assert.Equal(t, "workflow destination is awaiting durable mutation recovery; retry shortly", mcpE2EText(t, res), tc.tool)
+		requireMCPCodedError(t, res, "UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly", tc.tool)
 	}
 	assert.Equal(t, rev, manifestRevisionOnDisk(t, ds, "pending"))
 	assert.Equal(t, 1, layoutE2ECountRows(t, ds.db, "pending"))
@@ -158,8 +157,7 @@ func TestLayoutMCPE2E_PendingSharedAuthoring(t *testing.T) {
 		{"workflow_unpublish", map[string]any{"name": "shared"}},
 	} {
 		res := callMCPToolE2E(t, srv, ctx, tc.tool, tc.args)
-		assert.True(t, res.IsError, tc.tool)
-		assert.Equal(t, "workflow destination is awaiting durable mutation recovery; retry shortly", mcpE2EText(t, res), tc.tool)
+		requireMCPCodedError(t, res, "UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly", tc.tool)
 	}
 	assert.Equal(t, wf.SavedRevision(), layoutE2ESavedRevision(t, e.sharedPath("shared")))
 	require.NoFileExists(t, e.privatePath("copied"))

@@ -87,7 +87,7 @@ teardown() {
   grep -qE 'prompt_secret API_KEY "Paste your Anthropic API key"' "$INSTALL_SH"
   grep -qE 'prompt_secret OIDC_CLIENT_SECRET' "$INSTALL_SH"
   # And the old echoing prompt_default must no longer be used for these secrets.
-  ! grep -qE 'prompt_default API_KEY "Paste your Anthropic API key"' "$INSTALL_SH"
+  ! grep -qE 'prompt_default API_KEY "Paste your Anthropic API key"' "$INSTALL_SH" || false
   ! grep -qE 'prompt_default OIDC_CLIENT_SECRET' "$INSTALL_SH"
 }
 

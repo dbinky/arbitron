@@ -100,7 +100,7 @@ _stage_runner_release() {
   [ ! -e "$(runner_bin)/arbitron-runner" ]
 }
 
-@test "the server download path still fetches the server artifact" {
+@test "the server download path still fetches the server and CLI pair, never the runner" {
   export ARBITRON_VERSION="1.2.3"
   local sum
   sum="$(printf BIN | shasum -a 256 | cut -d' ' -f1)"
@@ -108,13 +108,15 @@ _stage_runner_release() {
     for a in \"\$@\"; do prev=\"\$last\"; last=\"\$a\"; if [ \"\$prev\" = \"-o\" ]; then dest=\"\$a\"; fi; done
     case \"\$*\" in
       *SHA256SUMS.sig*|*SHA256SUMS.pem*) exit 22 ;;
-      *SHA256SUMS*) printf '%s  arbitron_1.2.3_darwin_arm64\n' '${sum}' > \"\$dest\" ;;
+      *SHA256SUMS*) printf '%s  arbitron_1.2.3_darwin_arm64\n%s  arb_1.2.3_darwin_arm64\n' '${sum}' '${sum}' > \"\$dest\" ;;
       *) printf BIN > \"\$dest\" ;;
     esac
   "
-  run fetch_binary_to "$TEST_SANDBOX/srv/arbitron"
+  run fetch_pair_to "$TEST_SANDBOX/srv"
   [ "$status" -eq 0 ]
   mock_log_has "arbitron_1.2.3_darwin_arm64"
+  ! grep -q "arbitron-runner_" "$MOCK_LOG"
+  [ -f "$TEST_SANDBOX/srv/arbitron" ]
 }
 
 @test "the runner workspace root prompt defaults to /opt/arbitron/workspaces" {
