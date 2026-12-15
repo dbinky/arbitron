@@ -521,6 +521,11 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 	if err != nil {
 		return ctx, turnTarget{}, err
 	}
+	// Refuse a missing completer before the durable lease is taken; the
+	// guarded reload checks again, as the session's kind can change.
+	if err := h.requireOrdinaryCompleter(group); err != nil {
+		return ctx, turnTarget{}, err
+	}
 	ctx = ContextWithInstanceID(ctx, instanceID)
 	// Read the maintenance hold and register the turn in one critical section
 	// (beginTurn), so the hold report's turn sample stays honest. Every caller
@@ -553,7 +558,7 @@ func (h *conversationHandler) claimTurn(ctx context.Context, instanceID uuid.UUI
 		runCtx, cancelDeadline = context.WithDeadlineCause(runCtx, deadline, context.DeadlineExceeded)
 		release = func() { cancelDeadline(); cancel(context.Canceled) }
 	}
-	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	stop := contextAfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	slot.addCleanup(func() { stop(); release() })
 	// The preliminary read can become stale before the guard is acquired (for
 	// example, EndSession may have completed). Reload authorization, state and
@@ -792,6 +797,9 @@ func (h *conversationHandler) runTurn(ctx context.Context, instanceID uuid.UUID,
 	return committedTurnErr(ctx, h.handleNormalResponse(ctx, instanceID, nodeExec, messages, persistSessionID, fullResponse, group, beforePublish))
 }
 
+// contextAfterFunc registers claimTurn's caller bridge (a test seam).
+var contextAfterFunc = context.AfterFunc
+
 // committedTurnErr labels a failed write as lease loss when the lease went,
 // but leaves a successful write alone: once the guarded write committed the
 // turn, a lease lost afterwards cannot undo it, and reporting it as a failure
@@ -816,6 +824,11 @@ func (h *conversationHandler) EndSession(ctx context.Context, instanceID uuid.UU
 	// 1. Load and validate instance state (auth/state gate first).
 	inst, nodeID, _, group, err := h.loadAndValidate(ctx, instanceID)
 	if err != nil {
+		return nil, err
+	}
+	// Refuse a missing completer before the durable lease is taken; the
+	// guarded reload checks again, as the session's kind can change.
+	if err := h.requireOrdinaryCompleter(group); err != nil {
 		return nil, err
 	}
 

@@ -261,3 +261,24 @@ func TestConversationHandler_SyncTurnContextEndsWithTheTurn(t *testing.T) {
 	assert.Error(t, rec.ctxs[1].Err(), "the turn context outlived the turn")
 	assert.NoError(t, caller.Err(), "the caller's context is untouched")
 }
+
+// Every caller bridge a synchronous turn registers is unregistered when the
+// turn ends, so a long-lived caller context (a websocket) does not retain
+// turn contexts until it disconnects.
+func TestConversationHandler_SyncTurnUnregistersTheCallerBridge(t *testing.T) {
+	var registered, stopped atomic.Int32
+	restore := engine.SetContextAfterFunc(func(ctx context.Context, f func()) func() bool {
+		registered.Add(1)
+		stop := context.AfterFunc(ctx, f)
+		return func() bool { stopped.Add(1); return stop() }
+	})
+	defer restore()
+	instRepo, nodeExecRepo, llm, bus, queue, instanceID := conversationTestSetup(t)
+	h := buildConversationHandler(instRepo, nodeExecRepo, llm, bus, queue)
+	llm.streamCallFn = cannedStream([]string{"done"}, 1, 1)
+	caller, cancel := context.WithCancel(convoCtx())
+	defer cancel()
+	require.NoError(t, h.HandleMessage(caller, instanceID, "short"))
+	require.Positive(t, registered.Load(), "the turn registered a caller bridge")
+	assert.Equal(t, registered.Load(), stopped.Load(), "every bridge is unregistered when the turn ends")
+}

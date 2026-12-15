@@ -379,3 +379,25 @@ func TestConversationHandler_TurnCheckpoint_MissingCompleterRefusesBeforeAnyWrit
 		})
 	}
 }
+
+// A missing completer is refused before the durable turn lease is taken: a
+// crash after acquiring it, with no intent recorded, would leave an occupied
+// lease that recovery cannot reclaim.
+func TestConversationHandler_MissingCompleterRefusesBeforeTakingTheLease(t *testing.T) {
+	for _, op := range []string{"message", "end"} {
+		t.Run(op, func(t *testing.T) {
+			instRepo, nodeExecRepo, llm, bus, queue, id := conversationTestSetup(t)
+			h := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llm), interactiveResolver(), bus, queue)
+			spy := &rrLeaseSpy{TurnLeaseStore: engine.NewMemoryTurnLeaseStore()}
+			h.(turnLeaseSetter).SetTurnLeases(spy, time.Minute)
+			var err error
+			if op == "message" {
+				err = h.HandleMessage(convoCtx(), id, "hello")
+			} else {
+				_, err = h.EndSession(convoCtx(), id)
+			}
+			require.ErrorIs(t, err, engine.ErrWaitCompleterMissing)
+			assert.Zero(t, spy.acquires, "no lease taken")
+		})
+	}
+}
