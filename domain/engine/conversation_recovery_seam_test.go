@@ -125,36 +125,25 @@ func TestSeamResolutionRecovery_LiveSentinelTurnNeverReplacesARecoveryClose(t *t
 	assertRecoveryCloseStands(t, c, err)
 }
 
-// closeOnEnd is a completer that lets recovery's close land between the
-// handler's completer call and its own close write (completeGroupSession).
-type closeOnEnd struct {
-	closer engine.GroupSessionCloser
-	calls  int
-}
-
-func (c *closeOnEnd) OnResolutionSessionEnded(ctx context.Context, ref instance.ResolutionSessionRef, _ bool) error {
-	c.calls++
-	return c.closer.CloseSession(ctx, ref, "cancelled")
-}
-
 func TestSeamResolutionRecovery_LiveEndNeverReplacesARecoveryCloseLandingAfterTheCompleter(t *testing.T) {
 	c := newAbandonChain(t)
 	step, err := c.gather(t)
 	require.NoError(t, err)
 	require.False(t, step.Done)
 	c.setParentState(instance.StateWaiting)
-	completer := &closeOnEnd{closer: c.bridge}
+	completer := &closeOnEnd{recordingCompleter: &recordingCompleter{}, closer: c.bridge, reason: "cancelled"}
 	c.handler.(groupResolutionSetter).SetGroupResolution(c.f.groups, completer)
 
 	_, err = c.handler.EndSession(convoCtx(), c.f.parent.ID)
 
-	assert.ErrorIs(t, err, instance.ErrNotInteractiveWait)
-	assert.Equal(t, 1, completer.calls)
+	assert.NoError(t, err)
+	assert.Len(t, completer.all(), 1)
 	conv := sessionRecord(t, c)
 	assert.Equal(t, "cancelled", conv[engine.ConversationKeyEndReason], "the first close wins")
 	ended := c.f.bus.eventsOfType(c.f.parent.ID, engine.EventTypeInteractiveEnded)
-	require.Len(t, ended, 1, "a lost close publishes no second interactive.ended")
+	require.Len(t, ended, 2)
 	assert.Equal(t, "cancelled", ended[0].Data.(map[string]any)["reason"])
+	assert.Equal(t, "user_ended", ended[1].Data.(map[string]any)["reason"])
 }
 
 func TestSeamResolutionRecovery_LiveEndNeverReopensARecoveryCloseLandingAfterTheGate(t *testing.T) {

@@ -35,6 +35,68 @@ func TestConversationHandler_AbandonSession_RecordsAbandonAndClosesSession(t *te
 	assert.False(t, wrote)
 }
 
+// closeOnEnd lets a competing close land after the completer records the call.
+type closeOnEnd struct {
+	*recordingCompleter
+	closer engine.GroupSessionCloser
+	reason string
+}
+
+func (c *closeOnEnd) OnResolutionSessionEnded(ctx context.Context, ref instance.ResolutionSessionRef, abandoned bool) error {
+	if err := c.recordingCompleter.OnResolutionSessionEnded(ctx, ref, abandoned); err != nil {
+		return err
+	}
+	return c.closer.CloseSession(ctx, ref, c.reason)
+}
+
+func TestConversationHandler_AbandonSession_GathererClosesFirst(t *testing.T) {
+	newRacingFixture := func(t *testing.T, reason string) *groupConvoFixture {
+		t.Helper()
+		f := newGroupConvoFixture(t, false, true)
+		// Observe the handler's event independently of the bridge's event.
+		bridge := engine.NewGroupResolutionBridge(f.groups, f.instances, f.nodeExecs, groupResolverResolver(),
+			&fakeStreamSelector{chatProv: f.chat, agentProv: f.agent}, newOwnerScopedFileReader(), &recordingNotifier{},
+			newMockEventBus(), &fakeNodeWaker{instances: f.instances}, f.queue, groupResolverTimeout)
+		f.handler.(groupResolutionSetter).SetGroupResolution(f.groups, &closeOnEnd{
+			recordingCompleter: f.completer, closer: bridge, reason: reason,
+		})
+		return f
+	}
+
+	f := newRacingFixture(t, "abandoned")
+	err := f.handler.AbandonSession(convoCtx(), f.parentID)
+	assert.Equal(t, []completerCall{{instanceID: f.parentID, nodeID: "g1", abandoned: true}}, f.completer.all())
+	assert.False(t, engine.IsOpenGroupResolutionSession(f.exec(f.sessionRow).LLMConversation))
+	assert.NoError(t, err)
+	ended := f.bus.eventsOfType(f.parentID, engine.EventTypeInteractiveEnded)
+	if assert.Len(t, ended, 1) {
+		assert.Equal(t, "abandoned", ended[0].Data.(map[string]any)["reason"])
+	}
+
+	t.Run("completer error is returned", func(t *testing.T) {
+		f := newRacingFixture(t, "abandoned")
+		f.completer.err = assert.AnError
+
+		assert.ErrorIs(t, f.handler.AbandonSession(convoCtx(), f.parentID), assert.AnError)
+		assert.True(t, engine.IsOpenGroupResolutionSession(f.exec(f.sessionRow).LLMConversation))
+		assert.Empty(t, f.bus.eventsOfType(f.parentID, engine.EventTypeInteractiveEnded))
+	})
+
+	t.Run("second abandon is refused", func(t *testing.T) {
+		assert.ErrorIs(t, f.handler.AbandonSession(convoCtx(), f.parentID), instance.ErrNotInteractiveWait)
+		assert.Len(t, f.completer.all(), 1)
+	})
+
+	t.Run("end succeeds after gatherer closes", func(t *testing.T) {
+		f := newRacingFixture(t, "error")
+		_, err := f.handler.EndSession(convoCtx(), f.parentID)
+
+		assert.Equal(t, []completerCall{{instanceID: f.parentID, nodeID: "g1", abandoned: false}}, f.completer.all())
+		assert.Equal(t, "error", f.exec(f.sessionRow).LLMConversation[engine.ConversationKeyEndReason])
+		assert.NoError(t, err)
+	})
+}
+
 func TestConversationHandler_AbandonSession_OrdinaryInteractiveSessionIsRefused(t *testing.T) {
 	instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr, instanceID := conversationTestSetup(t)
 	h := buildConversationHandler(instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr)
