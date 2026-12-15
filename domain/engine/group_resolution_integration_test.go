@@ -283,10 +283,32 @@ func TestGroupResolutionBridge_GatherAndConversationReachFileAndPersistenceSinks
 			info, err := os.Stat(filepath.Join(parentDir, "shared.txt"))
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
-			latest, err := nodes.GetByInstanceAndNode(ctx, parent.ID, node)
-			require.NoError(t, err)
-			assert.False(t, engine.IsOpenGroupResolutionSession(latest.LLMConversation))
-			assert.Equal(t, 2, latest.Attempt)
+			if mode == "automatic-restart" {
+				// After RecoverRun the engine walks the group node once more, so a
+				// fresh attempt-1 execution becomes the node's newest row (decision
+				// 0046). The resolution is the attempt-2 execution, read by attempt.
+				executions, err := nodes.ListByInstance(ctx, parent.ID)
+				require.NoError(t, err)
+				var resolution *instance.NodeExecution
+				matches := 0
+				for i := range executions {
+					if executions[i].NodeID != node || executions[i].Attempt != 2 {
+						continue
+					}
+					resolution = &executions[i]
+					matches++
+				}
+				require.Equal(t, 1, matches, "exactly one attempt-2 execution of the group node")
+				_, ok := engine.GroupResolutionIdentityOf(resolution.LLMConversation)
+				require.True(t, ok, "resolution conversation must carry a group-resolution identity")
+				assert.False(t, engine.IsOpenGroupResolutionSession(resolution.LLMConversation))
+				assert.Equal(t, 2, resolution.Attempt)
+			} else {
+				latest, err := nodes.GetByInstanceAndNode(ctx, parent.ID, node)
+				require.NoError(t, err)
+				assert.False(t, engine.IsOpenGroupResolutionSession(latest.LLMConversation))
+				assert.Equal(t, 2, latest.Attempt)
+			}
 			assert.Equal(t, wantOutcome, f.groups.snapshot(f.runID).Gather.Attempts[0].Outcome)
 			notices, err := notifications.List(ctx, notification.ListFilters{})
 			require.NoError(t, err)
