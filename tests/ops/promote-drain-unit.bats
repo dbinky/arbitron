@@ -1,0 +1,267 @@
+#!/usr/bin/env bats
+# promote-prod.sh Task 14, the cases a live server cannot stage on demand:
+# pause, sweep, cleanup and drain against a fake server whose instances live
+# in a small SQLite database (the columns the script reads), and a fake
+# /proc. Plan: docs/plans/2026-12-09-promote-prod-build.md, Task 14.
+
+A=aaaaaaaa-0000-4000-8000-000000000001
+B=bbbbbbbb-0000-4000-8000-000000000002
+C=cccccccc-0000-4000-8000-000000000003
+
+setup() {
+  PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  F="$BATS_TEST_TMPDIR"
+  PROMOTE_DIR="$F/p1"; mkdir -p "$PROMOTE_DIR" "$F/proc/100/task/100"
+  : > "$F/proc/100/task/100/children"
+  PROMOTE_PROC="$F/proc" SRV_PID=100 SRV_BROWSER=/nonexistent SRV_DB="$F/db"
+  DRAIN_GAP=1 SWEEP_EVERY=1
+  HOLD='{"held":true,"configured":true,"walkers":[],"turns":[],"quiet":true}'
+  sqlite3 "$SRV_DB" "CREATE TABLE instances (id TEXT PRIMARY KEY, state TEXT, parent TEXT,
+    paused_by_instance_id TEXT, paused_from_state TEXT, waiting_until TEXT, webhook_token TEXT,
+    webhook_received_at TEXT, updated_at INTEGER DEFAULT 0)"
+  # The script's own srv_req and hold_report give way to the fake server.
+  srv_req() { fake_srv_req "$@"; }
+  hold_report() { fake_hold_report "$@"; }
+}
+
+fake_hold_report() { printf '%s' "$HOLD"; }
+db() { sqlite3 "$SRV_DB" "$@"; }
+add() { # add <id> <state> [parent]
+  local p=NULL; [ -z "${3:-}" ] || p="'$3'"
+  db "INSERT INTO instances (id, state, parent) VALUES ('$1', '$2', $p)"
+}
+st() { db "SELECT state FROM instances WHERE id = '$1'"; }
+touch_row() { db "UPDATE instances SET updated_at = updated_at + 1 WHERE id = '$1'"; }
+posts() { grep -c "^POST $1 $2\$" "$F/log" 2>/dev/null || true; } # posts <op> <id>
+
+# srv_req: the fake server. A pause of a running instance pauses it and
+# cascades to its running or waiting children (marking them); a pause of a
+# cascade-paused instance claims the mark (200), as the engine does; any
+# other pause is 409. A resume restores the instance and its cascades.
+fake_srv_req() {
+  local m="$1" p="$2" id
+  case "$m $p" in
+    "GET /api/v1/instances?"*)
+      echo "GET list" >> "$F/log"
+      printf '200 %s' "$(db -json "SELECT id, state, parent AS parentInstanceId FROM instances" | jq -cs '.[0] // []')" ;;
+    "GET /api/v1/instances/"*)
+      id="${p##*/}"; echo "GET $id" >> "$F/log"
+      if [ -f "$F/fail-get-$id" ]; then printf '500 {}'; return 0; fi
+      if [ -f "$F/script-$id" ] && [ -s "$F/script-$id" ]; then # scripted states, one per read
+        db "UPDATE instances SET state = '$(head -1 "$F/script-$id")' WHERE id = '$id'"; sed -i 1d "$F/script-$id"
+      fi
+      printf '200 %s' "$(db -json "SELECT id, state FROM instances WHERE id = '$id'" | jq -c '.[0]')" ;;
+    "POST /api/v1/instances/"*/pause)
+      id="${p%/pause}"; id="${id##*/}"; echo "POST pause $id" >> "$F/log"
+      [ ! -f "$F/lose-$id" ] || { db "UPDATE instances SET state = 'paused' WHERE id = '$id'"; printf '000 '; return 0; }
+      case "$(db "SELECT state || '/' || IFNULL(paused_by_instance_id, '') FROM instances WHERE id = '$id'")" in
+        running/)
+          db "UPDATE instances SET state = 'paused', updated_at = updated_at + 1 WHERE id = '$id';
+              UPDATE instances SET paused_from_state = state, state = 'paused', paused_by_instance_id = '$id', updated_at = updated_at + 1
+                WHERE parent = '$id' AND state IN ('running', 'waiting')"
+          printf '200 {}' ;;
+        paused/?*) db "UPDATE instances SET paused_by_instance_id = NULL, updated_at = updated_at + 1 WHERE id = '$id'"; printf '200 {}' ;;
+        *) printf '409 {}' ;;
+      esac ;;
+    "POST /api/v1/instances/"*/resume)
+      id="${p%/resume}"; id="${id##*/}"; echo "POST resume $id" >> "$F/log"
+      [ "$(st "$id")" = paused ] || { printf '409 {}'; return 0; }
+      db "UPDATE instances SET state = 'running', updated_at = updated_at + 1 WHERE id = '$id';
+          UPDATE instances SET state = paused_from_state, paused_by_instance_id = NULL, paused_from_state = NULL
+            WHERE paused_by_instance_id = '$id'"
+      printf '200 {}' ;;
+    *) printf '404 {}' ;;
+  esac
+}
+
+# --- finding 1: the drain's result is the clean look, never a later read
+
+@test "the drain lists as ended exactly what its last clean look saw, reading nothing after it" {
+  add "$A" running; add "$B" running
+  pause_manifest; pause_running later
+  printf 'paused\ncompleted\n' > "$F/script-$B"
+  : > "$F/log"
+  drain later
+  [ "$(journal_get '.ended_owned | join(" ")')" = "$B" ]
+  # Each owned instance read once per look, two looks, nothing after.
+  [ "$(grep -c "^GET $A\$" "$F/log")" = 2 ]
+  [ "$(grep -c "^GET $B\$" "$F/log")" = 2 ]
+}
+
+@test "an owned instance that cannot be read is not clean" {
+  add "$A" running
+  pause_manifest; pause_running later
+  touch "$F/fail-$A" "$F/fail-get-$A"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot read $A (500)"* ]]
+}
+
+# --- finding 2: cleanup resumes only a pause that is still this promotion's
+
+@test "cleanup leaves alone an owned pause someone touched since, and one that ended" {
+  add "$A" running; add "$B" running; add "$C" running
+  pause_manifest; pause_running later
+  touch_row "$A"                                                # resumed and re-paused by an operator
+  db "UPDATE instances SET state = 'completed' WHERE id = '$B'" # ended on its own
+  run stop_for_owner "test"
+  [ "$status" -ne 0 ]
+  [ "$(posts resume "$A")" = 0 ]
+  [ "$(posts resume "$B")" = 0 ]
+  [ "$(posts resume "$C")" = 1 ]
+  [ "$(st "$A")" = paused ]
+  grep -q "$A" "$PROMOTE_DIR/notify.md"
+}
+
+# --- finding 3: the sweep pauses roots only, re-read before each pause
+
+@test "the sweep pauses a new parent and never claims its child's cascade" {
+  pause_manifest
+  add "$A" running; add "$B" running "$A"
+  sweep_new_running
+  [ "$(posts pause "$A")" = 1 ]
+  [ "$(posts pause "$B")" = 0 ]
+  [ "$(db "SELECT paused_by_instance_id FROM instances WHERE id = '$B'")" = "$A" ]
+  [ "$(journal_get "[.owned[] | select(.id == \"$B\" and .root)] | length")" = 0 ]
+}
+
+@test "an instance listed running but paused by the time of its pause is not claimed" {
+  add "$A" running
+  pause_manifest
+  db "UPDATE instances SET state = 'paused', paused_by_instance_id = '$C' WHERE id = '$A'" # another pause's cascade
+  pause_running later
+  [ "$(posts pause "$A")" = 0 ]
+  [ "$(db "SELECT paused_by_instance_id FROM instances WHERE id = '$A'")" = "$C" ]
+}
+
+# --- findings 4 and 9: registrations, each predicate on its own
+
+@test "a cascade that was waiting stops for the owner" {
+  add "$A" running; add "$B" waiting "$A"
+  pause_manifest
+  run pause_running later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"stop for the owner"* ]]
+  [[ "$output" == *"$B"* ]]
+}
+
+@test "a running cascade with a timer registration stops for the owner" {
+  add "$A" running; add "$B" running "$A"
+  db "UPDATE instances SET waiting_until = 'x' WHERE id = '$B'"
+  pause_manifest
+  run pause_running later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$B"* ]]
+}
+
+@test "a running cascade with an open webhook registration stops for the owner" {
+  add "$A" running; add "$B" running "$A"
+  db "UPDATE instances SET webhook_token = 't' WHERE id = '$B'"
+  pause_manifest
+  run pause_running later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$B"* ]]
+}
+
+@test "a used webhook registration does not stop" {
+  add "$A" running; add "$B" running "$A"
+  db "UPDATE instances SET webhook_token = 't', webhook_received_at = 'x' WHERE id = '$B'"
+  pause_manifest
+  pause_running later
+}
+
+@test "a root that holds a registration when paused stops for the owner" {
+  add "$A" running
+  db "UPDATE instances SET waiting_until = 'x' WHERE id = '$A'"
+  pause_manifest
+  run pause_running later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$A"* ]]
+}
+
+@test "the drain stops for the owner when any paused instance holds a registration, ours or not" {
+  add "$A" running; add "$C" paused
+  pause_manifest; pause_running later
+  db "UPDATE instances SET webhook_token = 't' WHERE id = '$C'"
+  run drain later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"stop for the owner"* ]]
+  [[ "$output" == *"$C"* ]]
+}
+
+# --- finding 6: the answer and ownership land in one journal write
+
+@test "a lost pause answer is journalled with the instance as possibly ours, in one write" {
+  add "$A" running
+  pause_manifest
+  touch "$F/lose-$A"
+  journal_write() { printf '%s\n' "$1" >> "$F/writes"; printf '%s\n' "$1" > "$PROMOTE_DIR/state.json"; }
+  run pause_running later
+  [ "$status" -ne 0 ]
+  # The first state holding the answer already holds the ownership.
+  first="$(jq -c --arg a "$A" 'select([.intents[]? | select(.kind == "answer" and .instance == $a)] | length > 0)' "$F/writes" | head -1)"
+  [ "$(jq -r --arg a "$A" '[.owned[]? | select(.id == $a and .unconfirmed)] | length' <<< "$first")" = 1 ]
+  [ "$(posts resume "$A")" = 0 ] # never resumed: it may not be ours
+}
+
+@test "a pause's intent is journalled before the request and its ownership with its answer" {
+  add "$A" running
+  pause_manifest
+  journal_write() { printf '%s\n' "$1" >> "$F/writes"; printf '%s\n' "$1" > "$PROMOTE_DIR/state.json"; }
+  srv_req() {
+    if [ "$1" = POST ]; then journal_get "[.intents[] | select(.kind == \"intent\" and .op == \"pause\")] | length" > "$F/intents-at-post"; fi
+    fake_srv_req "$@"
+  }
+  pause_running later
+  [ "$(cat "$F/intents-at-post")" = 1 ]
+  first="$(jq -c --arg a "$A" 'select([.intents[]? | select(.kind == "answer" and .instance == $a)] | length > 0)' "$F/writes" | head -1)"
+  [ "$(jq -r --arg a "$A" '[.owned[]? | select(.id == $a and .root)] | length' <<< "$first")" = 1 ]
+}
+
+# --- finding 7: the deadline before success, and no sweep after it
+
+@test "a drain past its deadline times out even when its look is clean" {
+  add "$A" running
+  pause_manifest; pause_running later
+  PROMOTE_DRAIN_TIMEOUT=1 SWEEP_EVERY=2
+  : > "$F/log"
+  run drain later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not drain"* ]]
+  [ "$(journal_get .phase)" = needs_owner ]
+  [ "$(grep -c '^GET list$' "$F/log")" = 1 ] # one sweep, none after the deadline
+}
+
+# --- finding 5: at most one layout browser is exempt
+
+@test "two children that each look like the layout browser block the drain" {
+  layout_browser_child() { return 0; }
+  printf '201 202' > "$F/proc/100/task/100/children"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"child processes"* ]]
+  printf '201' > "$F/proc/100/task/100/children"
+  drain_clean later
+}
+
+# --- finding 8: the announcement is acknowledged only by a later run's flag
+
+@test "a first promotion stops after writing its announcement even when already flagged" {
+  add "$A" running
+  pause_manifest
+  PROMOTE_ANNOUNCED=1
+  run pause_running first
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--announced"* ]]
+  [ "$(posts pause "$A")" = 0 ]
+  run pause_running first
+  [ "$status" -eq 0 ]
+  [ "$(posts pause "$A")" = 1 ]
+}
+
+@test "an inherited PROMOTE_ANNOUNCED is ignored; only the flag sets it" {
+  PROMOTE_ANNOUNCED=1 PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  [ "$PROMOTE_ANNOUNCED" = 0 ]
+  run bash "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh" run --target "disposable:$F/x" --announced --announced
+  [[ "$output" == *"--announced given more than once"* ]]
+}

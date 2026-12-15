@@ -50,6 +50,13 @@ await() { # await <id> <state>
   echo "instance $1 is $s, not $2" >&2; return 1
 }
 hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
+# announced_first: a first promotion's pause, as the owner reruns it with
+# --announced after the first run wrote the announcement (decision 0079).
+announced_first() {
+  run pause_running first
+  [ "$status" -ne 0 ] && [[ "$output" == *"--announced"* ]]
+  PROMOTE_ANNOUNCED=1 pause_running first
+}
 
 @test "a later promotion that is not held refuses before any pause" {
   up
@@ -177,7 +184,7 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
   DISPOSABLE_HOLDFLAG="" up
   id="$(trigger sleeper)"; await "$id" running
   pause_manifest
-  PROMOTE_ANNOUNCED=1 pause_running first
+  announced_first
   export PROMOTE_DRAIN_TIMEOUT=3
   run drain first
   [ "$status" -ne 0 ]
@@ -189,7 +196,7 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
 @test "an instance that starts running during the drain is paused by the 5 s sweep" {
   DISPOSABLE_HOLDFLAG="" up
   pause_manifest
-  PROMOTE_ANNOUNCED=1 pause_running first
+  announced_first
   ( rc=0; (drain first) > "$BATS_TEST_TMPDIR/drain.out" 2>&1 || rc=$?; echo "$rc" > "$BATS_TEST_TMPDIR/drain.rc" ) &
   /bin/sleep 1
   late="$(trigger brief)"
@@ -220,7 +227,7 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
   hold
   pause_manifest
   pause_running later
-  export PROMOTE_DRAIN_TIMEOUT=12
+  export PROMOTE_DRAIN_TIMEOUT=30 # past the 10 s quiet window, even under load
   run drain later
   [ "$status" -ne 0 ]
   [[ "$output" == *"child processes"* ]]
@@ -263,7 +270,7 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
   up
   id="$(trigger quick)"
   hold
-  journal_set pause "$(jq -cn --arg i "$id" '{owned: [{id: $i, root: true}], ended_owned: [$i]}')"
+  journal_set pause "$(jq -cn --arg i "$id" '{owned: [{id: $i, root: true, stamp: "x"}]}')"
   await "$id" completed
   run stop_for_owner "a test"
   [ "$status" -ne 0 ]
@@ -303,7 +310,7 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
   DISPOSABLE_HOLDFLAG="" up
   id="$(trigger sleeper)"; await "$id" running
   pause_manifest
-  unset PROMOTE_ANNOUNCED
+  PROMOTE_ANNOUNCED=0
   run pause_running first
   [ "$status" -ne 0 ]
   [[ "$output" == *"--announced"* ]]
