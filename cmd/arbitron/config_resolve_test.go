@@ -540,7 +540,9 @@ func TestConfigResolve_ReportsTheDetectedLayoutBrowser(t *testing.T) {
 // without one (its arrangement jobs fail, retryably).
 func TestConfigResolve_NoLayoutBrowserIsEmpty(t *testing.T) {
 	clearArbitronEnv(t)
-	t.Setenv("PATH", t.TempDir())
+	// A configured browser that does not exist is unusable, with no fallback
+	// search, whatever the host has installed.
+	t.Setenv("ARBITRON_LAYOUT_BROWSERPATH", filepath.Join(t.TempDir(), "no-such-browser"))
 	r, out, err := runResolve(t, "--config", writeConfig(t, blockConfigFor(t)))
 	require.NoError(t, err)
 	assert.Empty(t, r.Layout.Browser)

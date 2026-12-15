@@ -105,6 +105,19 @@ fake_srv_req() {
   [ "$status" -ne 0 ]
 }
 
+@test "a drain look without the journal's ownership list is not clean" {
+  add "$A" running
+  pause_manifest; pause_running later
+  rm "$PROMOTE_DIR/state.json"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+  printf '{"manifest":[],"owned":null}\n' > "$PROMOTE_DIR/state.json"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+  run sweep_new_running
+  [ "$status" -ne 0 ]
+}
+
 # --- finding 2: cleanup resumes only a pause that is still this promotion's
 
 @test "cleanup leaves alone an owned pause someone touched since, and one that ended" {
@@ -128,6 +141,26 @@ fake_srv_req() {
   run stop_for_owner "test"
   [ "$status" -ne 0 ]
   [ "$(posts resume "$A")" = 0 ]
+  grep -q "$B" "$PROMOTE_DIR/notify.md"
+}
+
+@test "cleanup lists every pause it leaves behind: late cascades, and cascades a resume did not restore" {
+  add "$A" running; add "$B" running "$A"
+  pause_manifest; pause_running later
+  add "$C" paused "$B"                                  # spawned after the snapshot, paused by the cascade
+  db "UPDATE instances SET paused_by_instance_id = '$A' WHERE id = '$C'"
+  db "UPDATE instances SET state = 'completed' WHERE id = '$A'"
+  run stop_for_owner "test"
+  grep -q "$C" "$PROMOTE_DIR/notify.md"
+  # A root resumed whose cascade stayed paused (the engine skips a failed
+  # descendant resume).
+  db "DELETE FROM instances"; rm -f "$PROMOTE_DIR/state.json" "$PROMOTE_DIR/notify.md"
+  add "$A" running; add "$B" running "$A"
+  pause_manifest; pause_running later
+  eval "orig_$(declare -f srv_req)"
+  srv_req() { orig_srv_req "$@"; [[ "$2" != */resume ]] || db "UPDATE instances SET state = 'paused' WHERE id = '$B'"; }
+  run stop_for_owner "test"
+  [ "$(posts resume "$A")" = 1 ]
   grep -q "$B" "$PROMOTE_DIR/notify.md"
 }
 
@@ -291,9 +324,32 @@ fake_srv_req() {
   [ "$(grep -c '^POST pause' "$F/log")" -le 1 ]
 }
 
+@test "no pause is sent once the deadline passes during the read before it" {
+  add "$A" running
+  pause_manifest
+  DRAIN_DEADLINE=$(( $(date +%s) + 2 ))
+  eval "orig_$(declare -f srv_req)"
+  srv_req() { [ "$1" != GET ] || [[ "$2" == *"?"* ]] || /bin/sleep 3; orig_srv_req "$@"; }
+  sweep_new_running || true
+  [ "$(posts pause "$A")" = 0 ]
+}
+
+@test "an expired drain times out without resuming anything, even with a registration" {
+  add "$A" running
+  pause_manifest; pause_running later
+  PROMOTE_DRAIN_TIMEOUT=2 SWEEP_EVERY=1
+  eval "orig_$(declare -f sweep_new_running)"
+  sweep_new_running() { /bin/sleep 3; db "UPDATE instances SET waiting_until = 'x' WHERE id = '$A'"; orig_sweep_new_running; }
+  run drain later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not drain"* ]]
+  [ "$(posts resume "$A")" = 0 ]
+}
+
 # --- finding 5: at most one layout browser is exempt
 
 @test "two children that each look like the layout browser block the drain" {
+  pause_manifest
   layout_browser_child() { return 0; }
   printf '201 202' > "$F/proc/100/task/100/children"
   run drain_clean later
