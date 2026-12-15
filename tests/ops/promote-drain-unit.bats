@@ -43,7 +43,7 @@ fake_srv_req() {
   case "$m $p" in
     "GET /api/v1/instances?"*)
       echo "GET list" >> "$F/log"
-      printf '200 %s' "$(db -json "SELECT id, state, parent AS parentInstanceId FROM instances" | jq -cs '.[0] // []')" ;;
+      printf '200 %s' "$(db -json "SELECT id, state, parent AS parentInstanceId FROM instances ORDER BY rowid DESC" | jq -cs '.[0] // []')" ;;
     "GET /api/v1/instances/"*)
       id="${p##*/}"; echo "GET $id" >> "$F/log"
       if [ -f "$F/fail-get-$id" ]; then printf '500 {}'; return 0; fi
@@ -97,6 +97,14 @@ fake_srv_req() {
   [[ "$output" == *"cannot read $A (500)"* ]]
 }
 
+@test "a drain look that cannot read the journal is not clean" {
+  add "$A" running
+  pause_manifest; pause_running later
+  printf 'not json' > "$PROMOTE_DIR/state.json"
+  run drain_clean later
+  [ "$status" -ne 0 ]
+}
+
 # --- finding 2: cleanup resumes only a pause that is still this promotion's
 
 @test "cleanup leaves alone an owned pause someone touched since, and one that ended" {
@@ -111,6 +119,16 @@ fake_srv_req() {
   [ "$(posts resume "$C")" = 1 ]
   [ "$(st "$A")" = paused ]
   grep -q "$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "cleanup lists the cascades of a root it cannot resume" {
+  add "$A" running; add "$B" running "$A"
+  pause_manifest; pause_running later
+  db "UPDATE instances SET state = 'completed' WHERE id = '$A'"
+  run stop_for_owner "test"
+  [ "$status" -ne 0 ]
+  [ "$(posts resume "$A")" = 0 ]
+  grep -q "$B" "$PROMOTE_DIR/notify.md"
 }
 
 # --- finding 3: the sweep pauses roots only, re-read before each pause
@@ -132,6 +150,20 @@ fake_srv_req() {
   pause_running later
   [ "$(posts pause "$A")" = 0 ]
   [ "$(db "SELECT paused_by_instance_id FROM instances WHERE id = '$A'")" = "$C" ]
+}
+
+@test "the sweep pauses only the parent whichever order the list has" {
+  pause_manifest
+  add "$B" running "$A"; add "$A" running # newest first: the parent is listed first
+  sweep_new_running
+  [ "$(posts pause "$A")" = 1 ]
+  [ "$(posts pause "$B")" = 0 ]
+  db "DELETE FROM instances"; rm -f "$F/log" "$PROMOTE_DIR/state.json"
+  pause_manifest
+  add "$A" running; add "$B" running "$A" # the child is listed first
+  sweep_new_running
+  [ "$(posts pause "$A")" = 1 ]
+  [ "$(posts pause "$B")" = 0 ]
 }
 
 # --- findings 4 and 9: registrations, each predicate on its own
@@ -177,6 +209,16 @@ fake_srv_req() {
   run pause_running later
   [ "$status" -ne 0 ]
   [[ "$output" == *"$A"* ]]
+}
+
+@test "the drain stops for the owner when any instance is paused from waiting, ours or not" {
+  add "$A" running; add "$C" paused
+  pause_manifest; pause_running later
+  db "UPDATE instances SET paused_from_state = 'waiting', paused_by_instance_id = '$B' WHERE id = '$C'"
+  run drain later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"stop for the owner"* ]]
+  [[ "$output" == *"$C"* ]]
 }
 
 @test "the drain stops for the owner when any paused instance holds a registration, ours or not" {
@@ -232,6 +274,23 @@ fake_srv_req() {
   [ "$(grep -c '^GET list$' "$F/log")" = 1 ] # one sweep, none after the deadline
 }
 
+@test "a pass that ends past the deadline neither succeeds nor pauses" {
+  add "$A" running
+  pause_manifest; pause_running later
+  PROMOTE_DRAIN_TIMEOUT=6 SWEEP_EVERY=1 # the second sweep starts near 4 s and ends near 7 s
+  # Every sweep listing takes 3 s and finds a new instance.
+  eval "orig_$(declare -f sweep_new_running)"
+  n=0
+  sweep_new_running() { /bin/sleep 3; n=$((n + 1)); add "$(printf 'dddddddd-0000-4000-8000-%012d' "$n")" running; orig_sweep_new_running; }
+  : > "$F/log"
+  run drain later
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not drain"* ]]
+  ! grep -q '"drained"' <<< "$(journal_get .phase)"
+  # Pauses happen only while the deadline is ahead.
+  [ "$(grep -c '^POST pause' "$F/log")" -le 1 ]
+}
+
 # --- finding 5: at most one layout browser is exempt
 
 @test "two children that each look like the layout browser block the drain" {
@@ -260,8 +319,14 @@ fake_srv_req() {
 }
 
 @test "an inherited PROMOTE_ANNOUNCED is ignored; only the flag sets it" {
-  PROMOTE_ANNOUNCED=1 PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
-  [ "$PROMOTE_ANNOUNCED" = 0 ]
-  run bash "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh" run --target "disposable:$F/x" --announced --announced
+  local sc="$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
+  run env PROMOTE_ANNOUNCED=1 bash -c 'PROMOTE_SOURCE_ONLY=1 source "$1"; echo "ANN=$PROMOTE_ANNOUNCED"' _ "$sc"
+  [ "$output" = "ANN=0" ]
+  # main parses the flag: stop it where it would take the lock.
+  run env PROMOTE_ANNOUNCED=0 bash -c 'PROMOTE_SOURCE_ONLY=1 source "$1"; take_lock() { echo "ANN=$PROMOTE_ANNOUNCED"; exit 0; }; main run --target "disposable:$2" --foreground "${@:3}"' _ "$sc" "$F/x" --announced
+  [ "$output" = "ANN=1" ]
+  run env PROMOTE_ANNOUNCED=1 bash -c 'PROMOTE_SOURCE_ONLY=1 source "$1"; take_lock() { echo "ANN=$PROMOTE_ANNOUNCED"; exit 0; }; main run --target "disposable:$2" --foreground' _ "$sc" "$F/x"
+  [ "$output" = "ANN=0" ]
+  run bash "$sc" run --target "disposable:$F/x" --announced --announced
   [[ "$output" == *"--announced given more than once"* ]]
 }

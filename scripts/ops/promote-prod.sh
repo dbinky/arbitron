@@ -1342,14 +1342,15 @@ row_of() {
   jq -c '.[0]' <<< "$out"
 }
 
-# registered_paused: the paused instances, anyone's, that hold a timer or an
-# open webhook registration (a restart recovers only waiting ones), one id
-# per line.
+# registered_paused: the paused instances, anyone's, that were paused from
+# waiting or hold a timer or an open webhook registration (a restart
+# recovers only waiting ones), one id per line.
 registered_paused() {
   local out
   out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
     "SELECT id FROM instances WHERE state = 'paused'
-        AND (waiting_until IS NOT NULL OR (webhook_token IS NOT NULL AND webhook_received_at IS NULL))" 2>&1)" ||
+        AND (paused_from_state = 'waiting' OR waiting_until IS NOT NULL
+             OR (webhook_token IS NOT NULL AND webhook_received_at IS NULL))" 2>&1)" ||
     die "cannot read the paused instances: $out"
   [ -z "$out" ] || jq -r '.[].id' <<< "$out"
 }
@@ -1405,13 +1406,15 @@ pause_one() {
     pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"
     stop_for_owner "the answer to pausing $id was lost or refused ($code); it may be paused, and is left for the owner"
   fi
-  # The pause landed; the answer and the root's ownership go in one write,
-  # then the root's row and its cascades.
-  pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true}])' --arg id "$id"
-  row="$(row_of "$id")" || exit 1
+  # The pause landed. Its row is read at once, so the stamp is the pause's
+  # own (an operator's resume and pause in the moments between is not seen;
+  # the promotion-token fence, decision 0053, closes that before prod), and
+  # goes in one write with the answer and the root's ownership; then the
+  # cascades.
+  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"; exit 1; }
+  pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, stamp: $row.stamp}])' --arg id "$id" --argjson row "$row"
   c="$(cascades_of "$id" | jq -cs .)" || exit 1
-  owned="$(journal_next '[.owned[] | if .id == $id and .root then . + {stamp: $row.stamp} else . end]
-      + ($c | map({id, from, root: false, by: $id}))' --arg id "$id" --argjson c "$c" --argjson row "$row")" || exit 1
+  owned="$(journal_next '.owned + ($c | map({id, from, root: false, by: $id}))' --argjson c "$c" --arg id "$id")" || exit 1
   journal_set pause "$(jq -cn --argjson o "$owned" '{owned: $o}')"
   bad="$(jq -r --argjson row "$row" '[$row] + . | .[] | select(.from == "waiting" or .timer == 1 or .webhook == 1) | .id' <<< "$c")"
   [ -z "$bad" ] || stop_for_owner "pausing $id paused waiting or registered instances: $(tr '\n' ' ' <<< "$bad")"
@@ -1442,17 +1445,27 @@ pause_running() {
   for i in $ids; do pause_one "$i"; done
 }
 
-# sweep_new_running: pause any instance now running that this promotion
-# does not already own. pause_one re-reads each first, so a child its
-# parent's pause has just cascaded to is skipped, never claimed.
+# sweep_new_running: pause any instance now running whose parent is not
+# running (its parent's pause reaches it; the list is newest first, so a
+# child can come before its parent) and that this promotion does not
+# already own. pause_one re-reads each first, so one paused since is
+# skipped, never claimed. Nothing is paused once the drain's deadline has
+# passed.
 sweep_new_running() {
   local all owned ids i
   all="$(srv_instances)" || exit 1
   owned="$(journal_get '[.owned[]?.id]')" || exit 1
-  ids="$(jq -r --argjson o "$owned" 'select(.state == "running") | select(.id as $i | $o | index($i) | not) | .id' <<< "$all")"
-  for i in $ids; do pause_one "$i"; done
+  ids="$(jq -rs --argjson o "$owned" '. as $all | .[] | select(.state == "running")
+    | select(.parent as $p | $p == null or ([$all[] | select(.id == $p and .state == "running")] | length == 0))
+    | select(.id as $i | $o | index($i) | not) | .id' <<< "$all")" || die "cannot read the sweep's listing"
+  for i in $ids; do
+    drain_expired && return 0 # no pause once the deadline has passed
+    pause_one "$i"
+  done
 }
-
+# drain_expired: the drain's deadline (DRAIN_DEADLINE, epoch seconds) has
+# passed; false when no drain is running.
+drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DEADLINE" ]; }
 # stop_for_owner <reason>: resume this promotion's own pauses, deepest
 # first (their cascades come back with them; an operator's pause is never
 # touched), list what is left in notify.md, keep the hold flag, record
@@ -1469,6 +1482,10 @@ stop_for_owner() {
     row="$(row_of "$i")" || exit 1
     if ! jq -e --arg s "$stamp" '.state == "paused" and .by == null and (.stamp | tostring) == $s' <<< "$row" >/dev/null; then
       notify "- paused by this promotion but changed since ($(jq -r .state <<< "$row")); left alone: $i"
+      local k
+      for k in $(journal_get ".owned[] | select(.by == \"$i\") | .id"); do
+        notify "- paused by this promotion through $i, which cannot be resumed; left for the owner: $k"
+      done
       continue
     fi
     intent resume "$i"
@@ -1504,8 +1521,8 @@ for e in env:
 # server's config resolve reports), it runs with --remote-debugging-pipe,
 # it has exactly one --user-data-dir, a chromedp-runner<digits> directory
 # directly in the server's temporary directory (flags after -- do not
-# count), and its automation pipes, fds 3 and 4, are pipes whose other ends
-# the server holds.
+# count), and its automation pipes, fds 3 (read) and 4 (write), are two
+# pipes whose other ends the server holds the opposite way.
 layout_browser_child() {
   local P="$1" srv="$2" kid="$3" b="$4" id args a tmp pipe=0 dirs=()
   id="$(stat -L -c %d:%i -- "$b" 2>/dev/null)" || return 1
@@ -1522,15 +1539,39 @@ layout_browser_child() {
   [ "$pipe" = 1 ] && [ "${#dirs[@]}" = 1 ] || return 1
   tmp="$(server_tmpdir "$P" "$srv")" || return 1
   [[ "${dirs[0]}" =~ ^(.*)/chromedp-runner[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" = "$tmp" ] || return 1
-  # Its automation pipes (fds 3 and 4) are the server's: the server holds
-  # the other end of each.
-  local fd end held
-  held="$(for end in "$P/$srv"/fd/*; do readlink "$end" 2>/dev/null; echo; done)"
-  for fd in 3 4; do
-    end="$(readlink "$P/$kid/fd/$fd" 2>/dev/null)" || return 1
-    [[ "$end" =~ ^pipe:\[[0-9]+\]$ ]] || return 1
-    grep -qxF -- "$end" <<< "$held" || return 1
+  # Its automation pipes are the server's: it reads commands on fd 3 and
+  # writes answers on fd 4, two different pipes, and the server holds the
+  # other end of each the opposite way (writing to 3's, reading from 4's).
+  local in out
+  in="$(pipe_end "$P" "$kid" 3 0)" && out="$(pipe_end "$P" "$kid" 4 1)" && [ "$in" != "$out" ] || return 1
+  server_holds "$P" "$srv" "$in" 1 && server_holds "$P" "$srv" "$out" 0
+}
+
+# fd_mode <proc> <pid> <fd>: the descriptor's access mode (0 read, 1 write,
+# 2 both), from its fdinfo flags.
+fd_mode() {
+  local f
+  f="$(sed -n 's/^flags:[[:space:]]*\([0-7][0-7]*\)$/\1/p' "$1/$2/fdinfo/$3" 2>/dev/null)"
+  [ -n "$f" ] || return 1
+  echo $((8#$f & 3))
+}
+
+# pipe_end <proc> <pid> <fd> <mode>: the pipe <fd> is, when it is a pipe
+# open in <mode>.
+pipe_end() {
+  local e
+  e="$(readlink "$1/$2/fd/$3" 2>/dev/null)" && [[ "$e" =~ ^pipe:\[[0-9]+\]$ ]] && [ "$(fd_mode "$1" "$2" "$3")" = "$4" ] || return 1
+  printf '%s\n' "$e"
+}
+
+# server_holds <proc> <server-pid> <pipe> <mode>: the server has <pipe> open
+# in <mode>.
+server_holds() {
+  local d
+  for d in "$1/$2"/fd/*; do
+    [ "$(readlink "$d" 2>/dev/null)" = "$3" ] && [ "$(fd_mode "$1" "$2" "${d##*/}")" = "$4" ] && return 0
   done
+  return 1
 }
 
 # drain_clean <first|later>: one clean look. The hold report shows no walker
@@ -1550,7 +1591,9 @@ drain_clean() {
   # counts as clean (decision 0082); any other state is someone else's
   # doing and does not.
   DRAIN_ENDED=()
-  for i in $(journal_get '.owned[]?.id'); do
+  local ids
+  ids="$(journal_get '.owned[]?.id')" || { echo "cannot read the journal's owned pauses"; return 1; }
+  for i in $ids; do
     st="$(srv_req GET "/api/v1/instances/$i")"
     [ "${st%% *}" = 200 ] || { echo "cannot read $i (${st%% *})"; return 1; }
     case "$(jq -r .state <<< "${st#* }" 2>/dev/null)" in
@@ -1578,6 +1621,7 @@ drain() {
   [ "$1" != first ] || fence="; admission was not fenced (the server reports configured: false), so a run admitted after the last sweep fails at the restart"
   local reg out
   start="$(date +%s)"
+  DRAIN_DEADLINE=$((start + limit))
   while :; do
     now="$(date +%s)"
     if [ $((now - start)) -ge "$limit" ]; then
@@ -1593,7 +1637,8 @@ drain() {
     out="$(mktemp)"
     # why keeps the last look's reason, for the timeout report.
     if drain_clean "$1" > "$out"; then
-      if [ -n "$t1" ] && [ $((now - t1)) -ge "$DRAIN_GAP" ]; then
+      # A pass that ended past the deadline does not count.
+      if [ -n "$t1" ] && [ $((now - t1)) -ge "$DRAIN_GAP" ] && ! drain_expired; then
         rm -f "$out"
         journal_set drained "$(jq -cn --argjson a "$t1" --argjson b "$now" \
           --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" \

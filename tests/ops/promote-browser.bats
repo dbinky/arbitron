@@ -22,7 +22,13 @@ child() {
   mkdir -p "$P/200/fd" "$P/100/fd"
   ln -sfn 'pipe:[501]' "$P/200/fd/3"; ln -sfn 'pipe:[502]' "$P/200/fd/4"
   ln -sfn 'pipe:[501]' "$P/100/fd/7"; ln -sfn 'pipe:[502]' "$P/100/fd/8"
+  # The browser reads commands on 3 and writes on 4; the server, the reverse.
+  mkdir -p "$P/200/fdinfo" "$P/100/fdinfo"
+  mode 200 3 0; mode 200 4 1; mode 100 7 1; mode 100 8 0
 }
+
+# mode <pid> <fd> <0|1|2>: the descriptor's access mode (read, write, both).
+mode() { printf 'pos:\t0\nflags:\t0200%s\nmnt_id:\t15\n' "$3" > "$P/$1/fdinfo/$2"; }
 
 ours() { layout_browser_child "$P" 100 200 "$BIN/chrome"; }
 not_ours() { run ours; [ "$status" -ne 0 ]; }
@@ -113,4 +119,23 @@ not_ours() { run ours; [ "$status" -ne 0 ]; }
   not_ours
   child "$BIN/chrome" --remote-debugging-pipe -- --user-data-dir="$TMP/chromedp-runner123"
   not_ours
+}
+
+@test "a browser whose two pipes are one, or run the wrong way, is not" {
+  child "$BIN/chrome" --remote-debugging-pipe --user-data-dir="$TMP/chromedp-runner123"
+  ln -sfn 'pipe:[501]' "$P/200/fd/4"; mode 200 4 1
+  ln -sfn 'pipe:[501]' "$P/100/fd/9"; mode 100 9 0 # the server holds both ends of that one pipe
+  not_ours
+  rm "$P/100/fd/9" "$P/100/fdinfo/9"
+  child "$BIN/chrome" --remote-debugging-pipe --user-data-dir="$TMP/chromedp-runner123"
+  mode 200 3 1
+  not_ours
+  child "$BIN/chrome" --remote-debugging-pipe --user-data-dir="$TMP/chromedp-runner123"
+  mode 100 7 0
+  not_ours
+  child "$BIN/chrome" --remote-debugging-pipe --user-data-dir="$TMP/chromedp-runner123"
+  rm "$P/200/fdinfo/4"
+  not_ours
+  child "$BIN/chrome" --remote-debugging-pipe --user-data-dir="$TMP/chromedp-runner123"
+  ours
 }
