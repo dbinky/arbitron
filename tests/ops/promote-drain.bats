@@ -87,9 +87,9 @@ announced_first() {
   [ "$(state "$c")" = paused ]
   [ "$(state "$op")" = paused ] # the operator's pause is not ours to resume
   [ "$(journal_get '[.intents[]? | select(.op == "resume")] | length')" = 0 ]
-  grep -q "$p" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused by this promotion.*$p" "$PROMOTE_DIR/notify.md"
   [ -f "$FLAG" ]
-  grep -q "$c" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused under a root this promotion paused.*$c" "$PROMOTE_DIR/notify.md"
 }
 
 @test "a lost pause answer stops for the owner" {

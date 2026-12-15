@@ -1410,6 +1410,7 @@ pause_one() {
     *) return 0 ;; # paused by someone else, or waiting: not ours to pause
   esac
   drain_expired && return 0 # the read took us past the drain's deadline
+  owned_ids > /dev/null || exit 1 # never pause what the journal could not record
   intent pause "$id"
   if drain_expired; then # so did the intent's write: the pause is never sent
     answer pause "$id" not_sent ""
@@ -1433,7 +1434,7 @@ pause_one() {
     esac
   fi
   if [ "$code" != 200 ]; then
-    pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"
+    pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"
     stop_for_owner "the answer to pausing $id was lost or refused ($code); it may be paused, and is left for the owner"
   fi
   # The pause landed. Its row is read at once, so the stamp is the pause's
@@ -1441,8 +1442,8 @@ pause_one() {
   # the promotion-token fence, decision 0053, closes that before prod), and
   # goes in one write with the answer and the root's ownership; then the
   # cascades.
-  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"; exit 1; }
-  pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned // []) + [{id: $id, root: true, stamp: $row.stamp}])' --arg id "$id" --argjson row "$row"
+  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, unconfirmed: true}])' --arg id "$id"; stop_for_owner "cannot read $id after pausing it; it is recorded as possibly paused"; }
+  pause_answer pause "$id" "$code" "$digest" '.owned = ((.owned | if type == "array" then . else error("no ownership list") end) + [{id: $id, root: true, stamp: $row.stamp}])' --arg id "$id" --argjson row "$row"
   # What the pause reached: the paused runs beneath it (decision 0088: by
   # where they sit, never by a mark, so an ended run's old mark is not read).
   c="$(beneath "$(jq -cn --arg i "$id" '[$i]')" | jq -cs '[.[] | select(.state == "paused")]')" || exit 1
@@ -1497,20 +1498,25 @@ sweep_new_running() {
 # drain_expired: the drain's deadline (DRAIN_DEADLINE, epoch seconds) has
 # passed; false when no drain is running.
 drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DEADLINE" ]; }
-# stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
-# every root this promotion paused (confirmed or not) and every run beneath
-# them that is paused or ended is listed for the owner in notify.md, with no
-# claim about whose pause put it there; the hold flag stays, needs_owner is
-# recorded, and the script stops.
-stop_for_owner() {
+# owner_inventory: decision 0088's report for the owner, written to
+# notify.md: every root this promotion paused (confirmed or not), and every
+# run beneath one that is paused or ended, with no claim about whose pause put
+# it there. It never fails: a part it cannot read is reported as an
+# incomplete inventory instead.
+owner_inventory() {
   local roots st rows i
-  roots="$(journal_get '[.owned[]? | select(.root) | .id]' 2>/dev/null)" || roots='[]'
-  [ -n "$roots" ] || roots='[]'
+  if ! roots="$(journal_get 'if (.owned | type) == "array" then [.owned[] | select(.root) | .id] else error("no ownership list") end' 2>/dev/null)" || [ -z "$roots" ]; then
+    notify "- inventory incomplete: the journal has no ownership list; check every paused run by hand"
+    return 0
+  fi
   for i in $(jq -r '.[]' <<< "$roots"); do
     st="$(sqlite3 -readonly "$(sqlite_ro "$SRV_DB")" "SELECT state FROM instances WHERE id = '$i'" 2>/dev/null)" || st=""
     notify "- paused by this promotion (${st:-state unknown}); not resumed, for the owner: $i"
   done
-  rows="$(beneath "$roots")" || exit 1
+  if ! rows="$(beneath "$roots" 2>/dev/null)"; then
+    notify "- inventory incomplete: cannot read the runs beneath this promotion's roots; check them by hand"
+    return 0
+  fi
   while IFS= read -r i; do
     [ -n "$i" ] || continue
     case "$(jq -r .state <<< "$i")" in
@@ -1518,6 +1524,13 @@ stop_for_owner() {
       completed|failed|cancelled) notify "- ended under a root this promotion paused ($(jq -r .state <<< "$i")): $(jq -r .id <<< "$i")" ;;
     esac
   done <<< "$rows"
+}
+
+# stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
+# the owner gets the inventory (owner_inventory), the hold flag stays,
+# needs_owner is recorded, and the script stops.
+stop_for_owner() {
+  owner_inventory
   local why="$1"
   if drain_expired; then why="past the drain deadline: $1"; fi
   notify "- stopped for the owner: $why${DRAIN_FENCE:-}"
@@ -1635,7 +1648,7 @@ drain_clean() {
     [ -n "$i" ] || continue
     case "$(jq -r .state <<< "$i")" in
       paused) ;;
-      completed|failed|cancelled) DRAIN_BENEATH+=("$(jq -r .id <<< "$i")") ;;
+      completed|failed|cancelled) grep -qx -- "$(jq -r .id <<< "$i")" <<< "$ids" || DRAIN_BENEATH+=("$(jq -r .id <<< "$i")") ;;
       *) echo "$(jq -r .id <<< "$i") under a root this promotion paused is $(jq -r .state <<< "$i")"; return 1 ;;
     esac
   done <<< "$rows"
@@ -1663,6 +1676,7 @@ drain() {
   # Past the deadline, the drain stops at once: everything stays paused
   # (nothing is resumed), and the hold flag stays.
   timed_out() {
+    owner_inventory
     notify "- the drain timed out after ${limit}s: ${why:-no two clean looks ${DRAIN_GAP}s apart}$fence"
     journal_set needs_owner "$(jq -cn --arg w "${why:-}" '{stopped: ("drain timeout: " + $w)}')"
     die "did not drain in ${limit}s (${why:-no two clean looks ${DRAIN_GAP}s apart}); everything is left paused and the hold flag in place$fence: stop for the owner"

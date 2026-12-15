@@ -498,3 +498,71 @@ fake_srv_req() {
   [ "$status" -eq 0 ]
   [ "$(journal_get .phase)" != needs_owner ]
 }
+
+# --- decision 0088, second review
+
+@test "0088: a drain timeout lists every paused root and every run beneath it" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" completed "$A"; add "$C" paused "$B"
+  PROMOTE_DRAIN_TIMEOUT=1 SWEEP_EVERY=2
+  run drain later
+  [ "$status" -ne 0 ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- ended under a root this promotion paused.*$B" "$PROMOTE_DIR/notify.md"
+  grep -q -- "- paused under a root this promotion paused.*$C" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: a pause never recreates a lost ownership list" {
+  add "$A" running; add "$B" running
+  pause_manifest
+  pause_one "$A"
+  journal_write "$(journal_next 'del(.owned)')"
+  run pause_one "$B"
+  [ "$status" -ne 0 ]
+  [ "$(journal_get '.owned | type')" = null ]
+  [ "$(posts pause "$B")" = 0 ] # refused before anything is paused
+  [ "$(st "$B")" = running ]
+}
+
+@test "0088: cleanup without an ownership list says its inventory is incomplete" {
+  add "$A" running
+  pause_manifest; pause_running later
+  journal_write "$(journal_next 'del(.owned)')"
+  run stop_for_owner "test"
+  [ "$status" -ne 0 ]
+  grep -q -- "inventory incomplete" "$PROMOTE_DIR/notify.md"
+  [ "$(journal_get .phase)" = needs_owner ]
+}
+
+@test "0088: a run the sweep paused and that ended is reported once, as this promotion's" {
+  add "$A" running
+  pause_manifest; pause_running later
+  add "$B" running "$A"
+  sweep_new_running
+  db "UPDATE instances SET state = 'completed' WHERE id = '$B'"
+  run drain later
+  [ "$status" -eq 0 ]
+  [ "$(journal_get '.ended_owned | index("'"$B"'") != null')" = true ]
+  [ "$(journal_get '.ended_beneath | index("'"$B"'") == null')" = true ]
+}
+
+@test "0088: a read failure after a pause stops for the owner with the inventory" {
+  add "$A" running
+  pause_manifest
+  row_of() { return 1; }
+  run pause_one "$A"
+  [ "$status" -ne 0 ]
+  [ "$(journal_get .phase)" = needs_owner ]
+  grep -q -- "- paused by this promotion.*$A" "$PROMOTE_DIR/notify.md"
+}
+
+@test "0088: a failed read of the runs beneath still records needs_owner, marked incomplete" {
+  add "$A" running
+  pause_manifest; pause_running later
+  beneath() { return 1; }
+  run stop_for_owner "test"
+  [ "$status" -ne 0 ]
+  grep -q -- "inventory incomplete" "$PROMOTE_DIR/notify.md"
+  [ "$(journal_get .phase)" = needs_owner ]
+}
