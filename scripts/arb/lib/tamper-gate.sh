@@ -330,10 +330,14 @@ if [ "$(jq -r '.history_rewritten' "$TMP/shared.json")" != true ]; then
   fi
 
   # Scope (forced).
-  jq -Rr --argjson S "$SCOPE" '
+  # A test-defect scope is one file, matched exactly: a path beneath its name
+  # (pkg/a_test.go/x.go) is out of scope.
+  jq -Rr --argjson S "$SCOPE" --argjson exact "$DEFECT" '
     . as $p
     | select(($S | any(.[]; . as $s
-        | if endswith("/") then ($p | startswith($s)) else ($p == $s or ($p | startswith($s + "/"))) end)) | not)' \
+        | if $exact then $p == $s
+          elif endswith("/") then ($p | startswith($s))
+          else ($p == $s or ($p | startswith($s + "/"))) end)) | not)' \
     "$TMP/paths" | while IFS= read -r p; do add out_of_scope "$p" 0 "outside scope_paths" false; done
 
   while IFS= read -r p; do

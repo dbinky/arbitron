@@ -749,3 +749,25 @@ $v"
   [ "$(j .verdict)" = reject ]
   [[ "$(detail)" == *"root_test is declared more than once"* ]]
 }
+
+@test "a front-matter _dup key cannot clear the duplicate root_test violation" {
+  defect_base
+  write_plan "$(printf '%s\nroot_test: adapter/runner:TestOther\n_dup: []' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+}
+
+@test "test_defect accepts a tab after the colon and refuses near-misses of true" {
+  defect_base
+  write_plan "$(printf '%s\ntest_defect:\ttrue' "$GOOD_FM")"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .test_defect)" = true ]
+  for v in truet ttrue 'true t' tru; do
+    write_plan "$(printf '%s\ntest_defect: %s' "$GOOD_FM" "$v")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [ "$(j .test_defect)" = false ]
+  done
+}

@@ -166,10 +166,11 @@ fm_json() {
     END { if (!done) print "X\tunterminated" }
   ' "$1" | jq -Rn '
     reduce (inputs | split("\t")) as $r ({_error: "none", _end: 0};
-      # A key declared twice keeps only its last value: listed in _dup, so a
-      # check can refuse what it would otherwise silently drop.
-      if $r[0] == "S" then (if has($r[1]) then ._dup += [$r[1]] else . end) | .[$r[1]] = $r[2]
-      elif $r[0] == "E" then (if has($r[1]) then ._dup += [$r[1]] else . end) | .[$r[1]] = []
+      # A key declared twice keeps only its last value: listed under "-dup"
+      # (no front-matter key can start with "-", so a plan cannot write it),
+      # so a check can refuse what it would otherwise silently drop.
+      if $r[0] == "S" then (if has($r[1]) then .["-dup"] += [$r[1]] else . end) | .[$r[1]] = $r[2]
+      elif $r[0] == "E" then (if has($r[1]) then .["-dup"] += [$r[1]] else . end) | .[$r[1]] = []
       elif $r[0] == "L" then .[$r[1]] = ((.[$r[1]] // []) + [$r[2]])
       elif $r[0] == "Z" then ._end = ($r[1] | tonumber)
       elif $r[0] == "X" then ._error = $r[1]
@@ -232,7 +233,7 @@ SLICE="$(jq -r '.slice // "" | if type == "array" then (.[0] // "") else . end' 
 [ "$ERR" != none ] || [ -n "$SLICE" ] || viol format "front matter has no slice id"
 # A second root_test line would replace the first unseen (decision 0066: a
 # test-defect plan binds exactly one root test).
-if jq -e '(._dup // []) | index("root_test")' "$TMP/fm.json" >/dev/null 2>&1; then
+if jq -e '(.["-dup"] // []) | index("root_test")' "$TMP/fm.json" >/dev/null 2>&1; then
   viol format "root_test is declared more than once in the front matter"
 fi
 
@@ -313,7 +314,7 @@ done < "$TMP/roots"
 TEST_DEFECT=false; TEST_FILE=""
 awk 'NR == 1 { next } $0 == "---" { exit } /^test_defect[ \t]*:/' "$TMP/plan.md" > "$TMP/td"
 if [ -s "$TMP/td" ]; then
-  if [ "$(wc -l < "$TMP/td")" -eq 1 ] && grep -qxE 'test_defect:[ \t]+true[ \t]*' "$TMP/td"; then
+  if [ "$(wc -l < "$TMP/td")" -eq 1 ] && grep -qxE 'test_defect:[[:blank:]]+true[[:blank:]]*' "$TMP/td"; then
     TEST_DEFECT=true
   else
     viol 1 "test_defect must be true (the bare word, once) when present"

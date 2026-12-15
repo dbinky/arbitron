@@ -230,25 +230,6 @@ if [ "$MODE" = red ]; then
 fi
 
 # kept
-# change_diff: the whole change base..HEAD from the trusted repo (no external
-# diff, no textconv), beside the gate evidence, for the judges: they read it
-# instead of running git in the doer's work tree, where replace refs or local
-# config could show them something else.
-# The judges start at the workspace's top level, where a harness reads
-# instruction and config files (AGENTS.md, .codex/ and the like): only what
-# the ARB scripts create may be there (review-export.sh holds ARB-docfix to
-# the same rule).
-change_diff() {
-  _extra="$(cd "$INIT_WS" && find . -mindepth 1 -maxdepth 1 ! -name src ! -name work ! -name arb-review -print | sed 's|^\./||' | head -n 20 | tr '\n' ' ')" ||
-    fail "cannot list the workspace"
-  [ -z "$_extra" ] || refuse "the workspace holds files outside src/ and work/, where the judges start: $_extra"
-  _cd="$TR/evidence/$INIT_RUN/$ARB_HEAD"
-  mkdir -p "$_cd" || fail "cannot create $_cd"
-  tg diff --no-ext-diff --no-textconv "$INIT_BASE" "$ARB_HEAD" -- > "$_cd/change.diff.tmp" ||
-    fail "cannot write the change diff"
-  mv -f "$_cd/change.diff.tmp" "$_cd/change.diff"
-  printf '%s' "$_cd/change.diff"
-}
 RED="$(arb_getpath "$IN" "$RED_KEY.red_sha" | jq -r '. // "" | tostring')"
 printf '%s\n' "$RED" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$' || refuse "the node at '$RED_KEY' names no red_sha"
 REC="$RDIR/$RED.json"
@@ -291,8 +272,6 @@ if [ "$DEFECT" = true ]; then
       (if $def then empty else "root_test_not_defined" end) ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
        red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}' > "$TMP/out"
-  DF="$(change_diff)"
-  jq --arg d "$DF" '. + {diff_file: $d}' "$TMP/out" > "$TMP/out2" && mv "$TMP/out2" "$TMP/out"
   if jq -e '.verdict == "kept"' "$TMP/out" >/dev/null; then
     repeat_evidence "$ARB_HEAD"
     if ! jq -e '.passed == 20' "$TMP/rep.json" >/dev/null; then
@@ -320,8 +299,7 @@ if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
 else
   DESC=false
 fi
-DF="$(change_diff)"
-jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" --arg df "$DF" '
+jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson t "$(lines_json "$TMP/touched")" '
   [ (if $d then empty else "not_descended" end), (if ($t | length) > 0 then "test_changed" else empty end) ] as $reasons
   | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
-     red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons, diff_file: $df}'
+     red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}'

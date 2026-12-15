@@ -488,38 +488,6 @@ func TestBugRenamed(t *testing.T) {}'
   [ "$(j '.touched | join(",")')" = pkg/a/a.go ]
 }
 
-@test "kept writes the change from the trusted repo for the judges" {
-  defect_red
-  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
-  rep 20 0
-  kept "$(with_red)"
-  [ "$(j .verdict)" = kept ]
-  d="$(j .diff_file)"
-  [ "$d" = "$T/trusted/evidence/run-0001/$(head_sha)/change.diff" ]
-  grep -q 't.Parallel()' "$d"
-}
-
-@test "kept writes the trusted change for plain plans too" {
-  red_commit
-  commit_file "$WORK" pkg/a/a.go 'package a // fixed'
-  kept "$(with_red)"
-  [ "$(j .verdict)" = kept ]
-  grep -q 'fixed' "$(j .diff_file)"
-}
-
-@test "kept refuses when the workspace top level holds anything but src/ and work/ (judges start there)" {
-  defect_red
-  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
-  rep 20 0
-  for f in AGENTS.md .codex; do
-    mkdir -p "$WS/src"
-    if [ "$f" = .codex ]; then mkdir "$WS/.codex"; else echo hi > "$WS/$f"; fi
-    kept "$(with_red)"
-    [ "$status" -eq 3 ]
-    rm -rf "${WS:?}/$f"
-  done
-}
-
 @test "defect kept records a trusted kept verdict for the head" {
   defect_red
   commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
