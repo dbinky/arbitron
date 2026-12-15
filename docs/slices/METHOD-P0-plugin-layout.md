@@ -5,7 +5,7 @@ root_test: samples:TestPluginLayout_Root
 entry_point: TestPluginLayout_Root
 scope_paths: [plugin/, .claude-plugin/marketplace.json, samples/, tests/release/docs_commands.bats, .github/workflows/installers.yml, docs/slices/METHOD-P0-plugin-layout.md]
 produces: [TestPluginLayout_Root]
-consumes: [TestCIClaudeCLI_Root]
+consumes: [scripts/ci/claude-cli-check.sh]
 ---
 
 # METHOD-P0-plugin-layout
