@@ -276,6 +276,13 @@ func (x *ParallelGroupExecutor) recoverLostWake(ctx context.Context, node workfl
 	if !ready {
 		return nil, false, nil
 	}
+	if report := run.Gather; run.State == instance.GroupRunResolvingConflicts && report != nil && report.ActiveSession != nil {
+		// The operator owns the next wake while the resolution attempt is open.
+		idx := latestAttemptIndex(report, report.MergeIndex)
+		if idx >= 0 && report.Attempts[idx].EndedAt == nil {
+			return nil, false, nil
+		}
+	}
 	claimed, err := x.claims.ClaimWaitingParent(ctx, instanceID, node.ID)
 	if err != nil {
 		slog.Error("parallel_group: claiming the parent back from waiting failed; relying on the group sweep",
