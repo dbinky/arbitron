@@ -12,7 +12,7 @@ depends_on: []
 # METHOD-S1-default-profiles
 
 Arbitron Method §9 step 3 (docs/ideas/arbitron-method.md §4.5), first of
-three slices. It carries out decisions 0068 (the bundled workflows name role
+three slices. It carries out decisions 0073 (upgrades), 0068 (the bundled workflows name role
 aliases), 0070 (defaults follow provider tiers) and 0071 (a deleted default
 stays deleted). Decision 0069 (two families) is completed by a later change:
 the second family's roles, `judge` among them, follow an OpenAI tier
@@ -69,26 +69,32 @@ in `samples/`.
   high effort, as the samples' interviewer and planner roles run today).
 
 - `ProfileSeedStore` gains `EnqueueDefaultSeeds(ctx, candidates []Profile,
-  configAliases map[string]bool) ([]string, error)`. In one transaction, for
+  configCandidates []Profile) ([]string, error)`. In one transaction, for
   each candidate alias that has no row in the new table
   `profile_default_seed(alias TEXT PRIMARY KEY, offered_at TEXT NOT NULL)`:
-  record the alias; then, unless a profile with that alias exists, the alias is
-  already pending, or `configAliases` names it, insert the candidate into
-  `profile_seed_pending`. It returns the aliases it enqueued. An alias already
+  record the alias; then, unless a profile with that alias exists or the alias
+  is already pending, insert a candidate into `profile_seed_pending`: the
+  config's candidate when `configCandidates` has that alias, otherwise the
+  bundled one. It returns the aliases it enqueued. An alias already
   recorded is never offered again, so a deleted default stays deleted (0071)
   and an existing profile is never overwritten. It does not touch
   `profile_seed_state`.
-- **Upgrades.** Migration 042 creates the table and, when the
-  `profile_seed_state` marker exists (the one-time config seed already ran on
-  this database), records the seven legacy aliases (`default-chat`,
+- **Upgrades** (decision 0073, DR-025). Migration 042 creates the table and,
+  when the `profile_seed_state` marker exists (an upgraded database), records
+  as offered only those of the seven legacy aliases (`default-chat`,
   `default-agent`, `assessor`, `interviewer`, `planner`, `reviewer`, `coder`)
-  as offered. Those aliases were offered by that seed, so one the user has
-  since deleted stays deleted (0071); `rescue` is new and is offered at the
-  next boot. On a fresh database (no marker) nothing is recorded and every
-  bundled alias is offered.
-- The config file stays an override layer: an alias defined in `config.yaml`
-  is recorded but never enqueued from the bundled list; the config's own
-  candidate seeds it as today.
+  that have a profile now. A legacy alias with no profile is left unrecorded,
+  so it is offered once at the next boot; if the user deletes it again, it
+  stays deleted (0071). `rescue` is new and is offered at the next boot. On a
+  fresh database (no marker) nothing is recorded and every bundled alias is
+  offered.
+- **Config overrides on an initialized database.** When a bundled alias is
+  first offered and `configCandidates` has it, `EnqueueDefaultSeeds` records
+  the alias and enqueues the CONFIG's candidate for that alias (not the
+  bundled one), unless a profile with that alias exists or it is already
+  pending. So a config-defined alias reaches an initialized database once,
+  even though `PendingProfileSeed` no longer reads the config there, and the
+  config stays an override layer over the bundled list.
 
 ## Task 1: The bundled list
 
@@ -109,11 +115,12 @@ in `samples/`.
   recorded and enqueued; an alias already recorded is neither enqueued nor
   re-recorded (also after its profile is deleted); an alias whose profile
   exists is recorded, not enqueued, and the profile is unchanged; an alias in
-  `configAliases` is recorded, not enqueued; an alias already pending stays
+  `configCandidates` is recorded and its config candidate (not the bundled one) is enqueued; an alias already pending stays
   pending once; the call never creates the `profile_seed_state` marker. Add
   `TestMigration042BackfillsLegacyDefaults`: migrating a database that has the
-  `profile_seed_state` marker records exactly the seven legacy aliases, and one
-  without the marker records none. Confirm they fail.
+  `profile_seed_state` marker and profiles for only some legacy aliases
+  records exactly those aliases (not the missing legacy ones, not `rescue`),
+  and a database without the marker records none. Confirm they fail.
 - [ ] Add migration `042_profile_default_seed` (up creates the table and does
   the marker-gated backfill in the contract, down drops the table), following
   `adapter/sqlite/migrations/README.md`.
@@ -135,9 +142,12 @@ reachable within this task.
     resolved to the newest model of its tier, with the effort and context
     window the list gives, and nothing is left pending;
   - an upgraded database (profiles present, `profile_seed_state` set) from
-    which the user deleted `assessor` before this release gains `rescue` at
-    the next boot, does not regain `assessor`, and its other profiles are
-    unchanged;
+    which the user deleted `assessor` before this release gains `rescue` and
+    `assessor` at the next boot (decision 0073), its other profiles are
+    unchanged, and after `assessor` is deleted again a restart does not
+    recreate it;
+  - an upgraded database whose `config.yaml` defines `rescue` itself gains
+    the config's `rescue`, not the bundled one;
   - a bundled default deleted through the profile service is not recreated by
     a restart;
   - a profile an admin created under a bundled alias before the first boot of
@@ -155,8 +165,7 @@ reachable within this task.
   bundled one, and a deleted default stays deleted. Keep the security comment
   about agent tool allowlists, now pointing at the bundled list.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
-  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), configAliases)` where
-  `configAliases` holds the aliases of `cfg.Profiles`, then pass the bundled
+  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), cfg.Profiles)`, then pass the bundled
   list along with the config candidates wherever `SeedProfiles` takes
   candidates (startup and `refresh.seedPending`), so a pending bundled seed
   can be prepared and repaired like a config one. Log the enqueued aliases at
