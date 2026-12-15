@@ -41,7 +41,10 @@ Every page has:
 - **One card per question**: the question, why it matters, and its options as
   cards with a letter, a name, what happens, the cost and whether it can be
   undone. The recommended option is badged and preselected, and each question
-  has an optional note field.
+  has an optional note field. The last option on every question is always
+  *Other: see note*, taking the next letter after the real ones (C after A and
+  B). It means none of the above: the note says what to do instead, and the
+  page will not copy the answer until that note is filled in.
 - **The answer panel**: a live answer line, an optional note on the whole
   request, and a copy button.
 
@@ -62,13 +65,21 @@ never the file name, then one `<question><letter>` pair per question,
 comma-separated, in question order. Note lines follow only when a note was
 typed.
 
+An Other answer is its letter plus its note, and the note is required:
+
+```text
+Answers to DR-040: 1C, 2A
+Note 1: neither; keep the current behaviour and log it
+```
+
 ## Closing a request
 
 An answer closes a request in three parts, and all three are required:
 
 1. Each answer becomes a numbered decision record in
    [docs/decisions/](../decisions/), one per question: the source request and
-   question, the context, the decision, and its consequences.
+   question, the context, the decision, and its consequences. The record for
+   an Other answer states the owner's note as the decision.
 2. The page is marked answered, with the answer and links to those records.
    [DR-001](../decision-requests/DR-001-arbitron-promotion-safety.html) is an
    example: answered `1A, 2A, 3A, 4A`, linking
