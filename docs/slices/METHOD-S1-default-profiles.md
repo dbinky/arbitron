@@ -3,8 +3,8 @@ slice: METHOD-S1-default-profiles
 title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
-scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/slices/METHOD-S1-default-profiles.md]
-produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles]
+scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
+produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds]
 consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
 ---
@@ -145,7 +145,8 @@ in `samples/`.
   enter the journal only through `EnqueueDefaultSeeds`, and the snapshot
   still takes config-only aliases on a marker-free database, as today. The
   marker logic, the pending read and `SeedBatch` are unchanged, so
-  config-first repair (below) still sees the full candidate list.
+  config-first repair (below) sees every candidate except those for a
+  frozen pending alias.
 - **Upgrades** (decision 0073, DR-025). Migration 042 creates the table and,
   when the `profile_seed_state` marker exists (an upgraded database), records
   as offered (`source = ''`) only those of the seven legacy aliases
@@ -159,13 +160,15 @@ in `samples/`.
   journaled the shipped config defaults and explicit `config.yaml` profiles
   alike, with no record of which was which, so a row that survives an
   upgrade (for example the stock `coder`, frozen during a catalog outage)
-  has no known origin. Ruling, from docs/ideas/arbitron-method.md §4.5
-  ("an alias defined in `config.yaml` wins over the bundled default") and
+  has no known origin. Ruling, decision 0129 (the owner's answer to DR-055, option 1A:
+  treat such a row as stock), consistent with docs/ideas/arbitron-method.md
+  §4.5 ("an alias defined in `config.yaml` wins over the bundled default") and
   the frozen-original rule, which protects one config snapshot from a
   later one: a legacy pending row whose profile equals, field for field
   (`reflect.DeepEqual`), the shipped default of the release before this one
   for that alias is treated as a bundled candidate; any other legacy row is
-  a config snapshot and stays frozen. The shipped defaults of the release
+  a config snapshot, kept under the frozen-seed rule below (frozen if it is
+  a well-formed following selection, otherwise repairable as today). The shipped defaults of the release
   before this one are the profile entries this slice removes from the
   loader's defaults; they stay in `adapter/config/loader.go` as
   `LegacyStockProfiles() []domainconfig.ProfileConfig`, used only for this
@@ -259,9 +262,58 @@ in `samples/`.
 - **Config first, everywhere.** `SeedBatch` takes the first candidate for each
   alias both when it journals and when it repairs an invalid pending original,
   so `startWork` builds the candidate list once as the mapped config profiles
-  (`ProfilesFromConfig`) followed by `BundledDefaults()`, and passes that same
-  list to `SeedProfiles` at startup and in `refresh.seedPending`. It passes
-  the mapped config profiles (not `cfg.Profiles`) to `EnqueueDefaultSeeds`.
+  (`ProfilesFromConfig`) followed by the `BundledDefaults()` entries, leaves
+  out every candidate whose alias has a frozen pending seed (below), and
+  passes that same list to
+  `SeedProfiles` at startup and in `refresh.seedPending`. It passes the
+  mapped config profiles (not `cfg.Profiles`) to `EnqueueDefaultSeeds`.
+- **A frozen seed survives an outage.** `SeedBatch` repairs a pending
+  original from the current candidate after ANY preparation error, including
+  a temporary one (the catalog cannot prove the model yet). So any candidate
+  for an alias with a valid pending original could replace it during an
+  outage: the bundled entry, once the alias's `config.yaml` entry is removed,
+  or an edited `config.yaml` entry (for example one moved from Sonnet to
+  Opus while only Opus can be prepared). The frozen-original rule says a
+  valid pending original stays as it is until it can be stored. So a new
+  port method `FrozenPendingSeeds(ctx) ([]string, error)` on
+  `DefaultSeedEnqueuer`, implemented by the sqlite `ProfileRepo` and called
+  by `startWork` right after `EnqueueDefaultSeeds`, returns every alias that
+  has a `profile_seed_pending` row whose original is a well-formed following
+  selection (`provider.NormalizeSelection` accepts it and its
+  `SelectionMode` is `following`) and whose `profile_default_seed.source` is
+  not `bundled`. The freeze is protection against catalog outages: only a
+  well-formed following original's preparation reads the catalog
+  (`ValidateSelection`, `domain/provider/selection.go`), so only such an
+  original can be refused because the catalog is down. A bundled-sourced
+  one reads the catalog too but is not frozen, because only its own bundled
+  entry can replace it (below). Every other original is not frozen,
+  whatever its `source`. That includes the ones that can never be stored: a
+  pinned original with an empty `Model` or a mutable alias such as `sonnet`
+  (`TestSeedBatchPinnedRequiresExplicitVersion`), or a shape
+  `NormalizeSelection` rejects, such as a pinned original with a
+  `FollowTarget` or a following one without. (A pinned original can also be
+  refused for a recoverable reason that is not the catalog, for example
+  while `VersionRequests` reads connections, workflows or active runs; the
+  freeze does not cover that case, which behaves as today.) For an
+  original that is not frozen, `SeedBatch` behaves as today: it keeps only
+  the first candidate for each alias, the config one where there is one
+  (the candidate list is config first), and repairs a refused
+  original from that candidate only if it differs from the original and
+  prepares; if it does not, the original stays pending, even when a later
+  bundled candidate would have prepared. `startWork` leaves every candidate, config or
+  bundled, for a frozen alias out of the list, so a frozen original (a
+  config-owned one, or a legacy `source = ''` one) stays pending through an
+  outage and is stored as it is on the first boot at which it validates.
+  One that never validates for a reason other than the catalog (for example
+  a following original on a route that allows only pinned profiles) stays
+  pending and is not repaired by a candidate; it is left to an admin. A
+  pending row
+  with `source = 'bundled'` has no config candidate (`EnqueueDefaultSeeds`
+  has already given a config candidate precedence), so only its own bundled
+  entry can repair it. An alias with no pending row keeps all its candidates,
+  so the one-time snapshot and its recorded-alias filter still see them.
+  `SeedBatch` is unchanged. The list is computed once per boot; config is
+  read only at boot too.
 
 ## Task 1: The bundled list
 
@@ -341,6 +393,18 @@ in `samples/`.
     target, one subtest faults the pending-row update and one faults the
     `source` transition itself (`''` to `bundled`, or `''` to `config`);
     the legacy pending payload and `source = ''` survive.
+- [ ] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
+  pending following original with `source = 'config'` is returned; a
+  pending following original with `source = ''` is returned; a pending
+  following original for an alias with no `profile_default_seed` row (a
+  config-only alias) is returned; a pending original that is pinned but has
+  a `FollowTarget` is not returned, and neither is a following one with no
+  `FollowTarget`, each for `source = 'config'`; a pending following row with
+  `source = 'bundled'` is not returned; a pending pinned original (no
+  `FollowTarget`) is not returned, for each of the models `""`, `sonnet` and
+  `claude-sonnet-4-5-20250929` and each of the sources `config`, `''` and
+  `bundled`; an alias with no pending row is not returned, whether or not a
+  profile is stored for it.
 - [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
@@ -381,7 +445,7 @@ in `samples/`.
   `toil`). A second database without the marker but with a profile for a
   legacy alias (`coder`) records none, so the test fails if either the alias
   filter or the marker guard is missing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic' -count=1`
+- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
   and confirm each fails (compile failure or missing table).
 - [ ] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
@@ -408,7 +472,12 @@ reachable within this task.
     the way `buildLifecycleRootWithDependencies` does, so a test drives the
     refresh loop with the existing `rootTicker`, `rootTick` and
     `rootReports` helpers (`cmd/arbitron/model_profiles_e2e_test.go`).
-    Existing callers leave both nil and are unchanged.
+    It also gains an optional `withoutSonnet bool` field, read under its
+    mutex like `down`: while it is set and the catalog is up, the fetch
+    serves `shippedDefaultsCatalog` with every Sonnet-tier model removed, so
+    a profile following `anthropic`/`sonnet` cannot be prepared while one
+    following `anthropic`/`opus` can. Existing callers leave all three unset
+    and are unchanged.
   - `prepareRootDB(t, configYAML string, legacy bool, seed func(*testing.T, *sql.DB)) (configPath string)`:
     calls `generatedConfigRoot`; writes `configYAML` to the config path, or,
     when it is empty, lets `adapterconfig.Load` generate the fresh-install
@@ -453,11 +522,14 @@ reachable within this task.
   - marker-free, already recorded: `prepareRootDB` with `legacy` false,
     `seed` recording every `BundledDefaults()` alias in
     `profile_default_seed` (no marker, no profiles), and a config defining
-    one config-only following alias `extra` (chat, `anthropic`/`sonnet`).
-    After `bootRootAt`, no bundled alias is stored or in
-    `profile_seed_pending`, the marker exists, and `extra` is stored the
-    same way the fresh case stores its defaults: through startup, the
-    one-time snapshot takes `extra` and skips the recorded aliases.
+    one config-only following alias `extra` (chat, `anthropic`/`sonnet`)
+    and a config `rescue` (as in the config-`rescue` case), an alias that is
+    already recorded. After `bootRootAt`, no bundled alias, `rescue`
+    included, is stored or in `profile_seed_pending`, the marker exists, and
+    `extra` is stored the same way the fresh case stores its defaults:
+    through startup, the one-time snapshot takes `extra` and skips every
+    recorded alias, though the config and bundled candidates for those
+    aliases reach it (none of them has a pending row, so none is frozen).
   - upgrade (decision 0073): `prepareRootDB` with `legacy` true, `seed`
     writing the marker and profiles for every legacy alias except
     `assessor` (deleted before this release). Before booting, the test
@@ -521,6 +593,51 @@ reachable within this task.
     one. A second case with the same frozen stock `coder` and no config
     `coder` stores the bundled `coder` (`claude-sonnet-5-5`, the bundled
     tools), per decision 0124.
+  - a config seed survives an outage: first boot with a `config.yaml` that
+    defines `rescue` (as in the config-`rescue` case) and a `shippedCatalog`
+    that is down and has ticks; the pending `rescue` is the config's with
+    `source = 'config'`. The test closes the stack, removes the `rescue`
+    block from `config.yaml`, and restarts with `bootRootAt`, the catalog
+    still down; after `rootTicker`, `rootTick` and `rootReports` the
+    pending `rescue` is still the config's (not the bundled Opus one) and
+    nothing is stored for it. The catalog then comes back without its
+    Sonnet tier (`down` false, `withoutSonnet` true): the config `rescue`
+    cannot be prepared and the bundled Opus `rescue` could be. `rootTick`,
+    `rootReports`, and the test waits (`require.Eventually`, up to 10
+    seconds) until the bundled `planner` (an Opus-tier alias pending since
+    the first boot) is stored and not pending, which shows the seed retry
+    for that tick has run. It then asserts that `rescue` is still pending,
+    is the config's, has `profile_default_seed.source = 'config'`, and is
+    not stored: startup gave `SeedBatch` no bundled `rescue` candidate to
+    repair it with. The catalog then recovers fully (`withoutSonnet`
+    false), `rootTick`,
+    `rootReports`, and the test waits (`require.Eventually`, up to 10
+    seconds) until `rescue` is stored and not pending, then asserts it is
+    the config's (following `anthropic`/`sonnet` with the config's tools).
+  - a permanently invalid pinned seed is still repaired: `prepareRootDB`
+    with `legacy` false and `seed` writing the marker, recording `rescue` in
+    `profile_default_seed` with `source = 'config'`, and a pending `rescue`
+    original that is pinned (no `FollowTarget`) with `Model` `sonnet`; the
+    `config.yaml` defines `rescue` pinned to `claude-sonnet-4-5-20250929`
+    with the config-`rescue` case's tools. After `bootRootAt` with the
+    catalog up, the test waits (`require.Eventually`, up to 10 seconds)
+    until `rescue` is stored and not pending, then asserts it is pinned to
+    `claude-sonnet-4-5-20250929`: the invalid original was not frozen.
+  - a later config edit does not replace a frozen seed: first boot with a
+    `config.yaml` that defines `rescue` (as in the config-`rescue` case,
+    following `anthropic`/`sonnet`) and a `shippedCatalog` that is down and
+    has ticks; the pending `rescue` is the config's. The test closes the
+    stack, changes that `rescue` block to follow `anthropic`/`opus`, and
+    restarts with `bootRootAt` and the catalog back without its Sonnet tier
+    (`down` false, `withoutSonnet` true): the edited config `rescue` could be
+    prepared and the original cannot. `rootTicker`, `rootTick`,
+    `rootReports`, and the test waits (`require.Eventually`, up to 10
+    seconds) until the bundled `planner` is stored and not pending; it then
+    asserts that `rescue` is still pending, its original is the Sonnet one
+    from the first boot, and nothing is stored for it. The catalog recovers
+    fully, `rootTick`, `rootReports`, and the test waits (`require.Eventually`,
+    up to 10 seconds) until `rescue` is stored and not pending, then asserts
+    it follows `anthropic`/`sonnet` (the frozen original, not the edit).
   - outage, then admin create and delete: `bootShippedDefaults` with a
     `shippedCatalog` that is down and has ticks. `rootTicker`, then the test
     requires that `rescue` and `coder` are in `profile_seed_pending` (via
@@ -568,8 +685,10 @@ reachable within this task.
   the seven aliases and `coder`'s pre-0124 tier.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
-  (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then pass the one
-  config-first candidate list from the contract to `SeedProfiles` at startup
+  (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
+  `FrozenPendingSeeds(ctx)`, and pass the one config-first candidate list
+  from the contract (config profiles, then the bundled entries, without any
+  candidate for a frozen alias) to `SeedProfiles` at startup
   and in `refresh.seedPending`, so a pending bundled seed is prepared and
   repaired like a config one. Log the enqueued (and replaced) aliases at
   info. A failure returns `seeding profiles: ...` as today. Run
@@ -644,4 +763,19 @@ reachable within this task.
   this release is offered once at the first boot of this release, and deleting
   it again is permanent. Include the 0068 role-to-alias table. Cite decisions
   0068-0071 and 0073 by number.
+- [ ] In `docs/install/upgrading.md`, add a section
+  `### Default profiles are bundled (bundled default profiles release)`
+  directly before the latest-model profiles release section, and leave that
+  section's text unchanged: the bundled defaults are offered once per alias
+  at the first boot of this release, an alias defined in `config.yaml` wins
+  over the bundled default while that alias is still pending, and a deleted
+  default stays deleted (link `docs/install/README.md`'s "Default profiles").
+  State decision 0129's upgrade exception in plain words: a pending default
+  left by an earlier release that exactly matches that release's stock
+  default, for an alias with no stored profile, counts as stock, so it is
+  replaced by the current `config.yaml` entry for that alias or, if there is
+  none, by the bundled default; any other pending original that follows a
+  tier is kept as it is through a catalog outage, and one that can never be
+  stored (pinned to an empty or mutable model, or malformed) is repaired from
+  the current entry.
 - [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
