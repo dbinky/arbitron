@@ -10,7 +10,10 @@ Move profiles from the immutable, config-loaded `StaticProfileResolver` to a
 **database-backed** store fronted by an in-memory **cache**, resolved at runtime
 with no authz (engine path). Extend the domain `Profile`/`ResolvedBinding` with
 the two new axes. **Seed once** from `config.yaml` when the table is empty; the
-DB is the source of truth thereafter.
+DB is the source of truth thereafter. (Historical for the bundled default
+aliases: they are now offered once per alias on initialized installs too, and
+a `config.yaml` entry replaces a pending bundled candidate; see "Startup
+seeding" below and docs/slices/METHOD-S1-default-profiles.md.)
 
 ## Domain changes (`domain/provider`)
 
@@ -93,6 +96,14 @@ service validate before calling it.)
 port over to the cache-backed resolver).
 
 ## Startup seeding (`cmd/arbitron/main.go` `initDomain`)
+
+> **Historical (superseded for the bundled default aliases):** the procedure
+> below, gated on an empty profile table, and its test expectations describe
+> the design as first built. For the bundled defaults, startup now offers
+> each alias once, per alias, on every install, with an alias defined in
+> `config.yaml` replacing a pending bundled candidate (not a valid
+> config-owned pending original); see
+> docs/slices/METHOD-S1-default-profiles.md for the current contract.
 
 Replace the `NewStaticProfileResolver(domainProfiles, connStore)` wiring with:
 1. Build `ProfileRepo` (store) + `ProfileCache`.
