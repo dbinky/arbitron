@@ -2635,3 +2635,319 @@ REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git
   [ "$status" -eq 0 ]
   [ ! -e "$T/trusted/evidence/run-0001/$BASE/logs/repeat" ]
 }
+
+# --- decision 0120 (DR-049; 0116): bats root tests and path entry points
+
+# bats_slice: a gate script, its bats suite, and a plan naming the suite's
+# test as the root and the script as the entry point. The bats stub answers a
+# --filter run (the wiring gate running the root alone) with $TAP_ROOT.
+bats_slice() {
+  mkdir -p "$WORK/tests/arb" "$WORK/scripts/arb/lib"
+  printf '#!/bin/sh\necho gate\n' > "$WORK/scripts/arb/lib/gate.sh"
+  printf '%s\n' '#!/usr/bin/env bats' '' '@test "the gate refuses: a missing file" {' '  # the comment names nothing' '  run "$ROOT/scripts/arb/lib/gate.sh" --x' '  [ "$status" -eq 1 ]' '}' '' '@test "another test" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"
+  change
+  ROOTS='[{"dir":"tests/arb/gate.bats","name":"the gate refuses: a missing file","kind":"bats"}]'
+  ENTRY=scripts/arb/lib/gate.sh
+  export TAP_ROOT="${TAP_ROOT-$(printf '1..1\nok 1 the gate refuses: a missing file')}"
+  stub bats 'case "$*" in *--filter*) printf "%s\n" "$TAP_ROOT" ;; esac; exit "$BATS_RC"'
+}
+
+# root_body <lines...>: replace gate.bats with the root test made of <lines>.
+root_body() {
+  { printf '%s\n' '#!/usr/bin/env bats' '' '@test "the gate refuses: a missing file" {'; printf '%s\n' "$@"; printf '}\n'; } > "$WORK/tests/arb/gate.bats"
+  change
+}
+
+@test "0120 wiring: a bats root test that passed alone and names the entry path passes" {
+  bats_slice
+  gates
+  [ "$(gs wiring)" = pass ]
+  [[ "$(calls bats)" == *"--tap --filter ^the gate refuses: a missing file\$ tests/arb/gate.bats"* ]]
+}
+
+@test "0120 wiring: a bats root test the filtered run does not find fails" {
+  export TAP_ROOT='1..0'; bats_slice
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"did not run alone"* ]]
+}
+
+@test "0120 wiring: a bats root test that failed or was skipped fails" {
+  export TAP_ROOT="$(printf '1..1\nnot ok 1 the gate refuses: a missing file')"; bats_slice
+  BATS_RC=1 gates
+  [ "$(gs wiring)" = fail ]
+  export TAP_ROOT="$(printf '1..1\nok 1 the gate refuses: a missing file # skip not here')"
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "0120 wiring: extra TAP lines around the root's result fail (a forged result)" {
+  export TAP_ROOT="$(printf '1..1\nok 1 the gate refuses: a missing file\n# ok 1 the gate refuses: a missing file # skip')"; bats_slice
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"did not run alone"* ]]
+  grep -qF '# ok 1 the gate refuses: a missing file # skip' "$(evidence)/logs/wiring-bats.log"
+}
+
+@test "0120 wiring: a bats root whose body names the path only in a comment fails" {
+  bats_slice
+  for body in '  # run scripts/arb/lib/gate.sh' '# run scripts/arb/lib/gate.sh' '  true;# scripts/arb/lib/gate.sh' '  true # scripts/arb/lib/gate.sh'; do
+    root_body "$body" '  run true'
+    gates
+    [ "$(gs wiring)" = fail ]
+    [[ "$(gd wiring)" == *"does not name the entry path"* ]]
+  done
+}
+
+@test "0120 wiring: a longer path containing the entry path does not count" {
+  bats_slice
+  for body in '  run "$ROOT/scripts/arb/lib/gate.sh.bak"' '  run sh "$ROOT/scripts/arb/lib/gate.sh".bak' '  run sh x/scripts/arb/lib/gate.sh-old' '  run sh "$ROOT/scripts/arb/lib/gate.sh backup"' '  run sh "$ROOT/old scripts/arb/lib/gate.sh"' '  run sh "x"scripts/arb/lib/gate.sh'; do
+    root_body "$body"
+    gates
+    [ "$(gs wiring)" = fail ]
+  done
+}
+
+@test "0120 wiring: a closing '} # end' still ends the root's body" {
+  bats_slice
+  { printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '} # end'; } > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = pass ]
+}
+
+@test "0120 wiring: a root body that runs into the next test fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  run true' '  }' '@test "other" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a root test defined twice fails" {
+  bats_slice
+  printf '%s\n' 'if false; then' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' 'fi' '@test "the gate refuses: a missing file" {' '  run true' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a root test name is compared literally (no escape processing)" {
+  bats_slice
+  ROOTS='[{"dir":"tests/arb/gate.bats","name":"the \\147ate refuses: a missing file","kind":"bats"}]'
+  export TAP_ROOT="$(printf '1..1\nok 1 the gate refuses: a missing file')"
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "0120 wiring: an entry path missing at the head fails" {
+  bats_slice
+  ENTRY=scripts/arb/lib/nope.sh
+  root_body '  run "$ROOT/scripts/arb/lib/nope.sh"'
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not a regular file"* ]]
+}
+
+@test "0120 wiring: an entry path that is a symlink or a directory fails" {
+  bats_slice
+  rm "$WORK/scripts/arb/lib/gate.sh"; ln -s other.sh "$WORK/scripts/arb/lib/gate.sh"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not a regular file"* ]]
+  rm "$WORK/scripts/arb/lib/gate.sh"; mkdir "$WORK/scripts/arb/lib/gate.sh"; printf x > "$WORK/scripts/arb/lib/gate.sh/f"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "0120 wiring: a bats root runs even when the change is outside samples/, scripts/ and tests/" {
+  bats_slice
+  mkdir -p "$WORK/.github/workflows"; printf 'a: 1\n' > "$WORK/.github/workflows/x.yml"
+  root_body '  run grep -q a: "$ROOT/.github/workflows/x.yml"'
+  set_base
+  printf 'a: 2\n' > "$WORK/.github/workflows/x.yml"; change
+  ENTRY=.github/workflows/x.yml
+  gates
+  [ "$(gs scripts)" = skipped ]
+  [ "$(gs wiring)" = pass ]
+  [[ "$(calls bats)" == *"--filter"* ]]
+}
+
+@test "0120 wiring: a bats root test with a Name entry point fails" {
+  bats_slice
+  ENTRY=A
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"a bats root test needs a path entry point"* ]]
+}
+
+@test "0120 wiring: a Go root in a directory named *.bats stays a Go root" {
+  touch_go
+  ROOTS='[{"dir":"domain/thing.bats","name":"TestRoot"}]'
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"absent in example.com/m/domain/thing.bats"* ]]
+}
+
+@test "0120 wiring: a bats root exits nonzero despite a clean result line fails" {
+  bats_slice
+  BATS_RC=1 gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"bats exited 1"* ]]
+}
+
+@test "0120 wiring: a Go root test with a path entry point fails" {
+  touch_go
+  ENTRY=domain/thing/thing.go
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"a path entry point needs a bats root test"* ]]
+}
+
+@test "0120 wiring: a root body closed early by an indented brace, then a helper, fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  true' '  }' 'helper() {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a second definition in another spelling fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' '@test   "the gate refuses: a missing file" {' '  true' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a failed root's TAP stays out of the summary" {
+  export TAP_ROOT="$(printf '1..1\nnot ok 1 the gate refuses: a missing file\n# token=ghp_%s' "$(printf 'a%.0s' $(seq 1 36))")"; bats_slice
+  BATS_RC=1 gates
+  [ "$(gs wiring)" = fail ]
+  grep -qF '# token=ghp_aaaa' "$(evidence)/logs/wiring-bats.log"
+  [[ "$(gd wiring)" != *ghp_* ]]
+  [[ "$(gd wiring)" == *"logs/wiring-bats.log"* ]]
+}
+
+@test "0120 wiring: a root defined once but not in the plain form fails" {
+  bats_slice
+  printf '%s\n' '@test   "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a lone indented brace inside the root's body fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  true' '  }' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a function defined inside the root's body fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  helper() { run "$ROOT/scripts/arb/lib/gate.sh"; }' '  true' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a root closed early by a trailing brace, then a function helper, fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  true; }' 'function helper {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a carriage return anywhere in the suite fails" {
+  bats_slice
+  printf '@test "the gate refuses: a missing file" {\n  run "$ROOT/scripts/arb/lib/gate.sh"\n}\n@test "the gate refuses: a missing\rfile" {\n  true\n}\n' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: the path is found inside quotes after a slash or the quote" {
+  bats_slice
+  for body in '  run sh "scripts/arb/lib/gate.sh"' "  run sh '\$ROOT/scripts/arb/lib/gate.sh' --x" '  run scripts/arb/lib/gate.sh'; do
+    root_body "$body"
+    gates
+    [ "$(gs wiring)" = pass ]
+  done
+}
+
+@test "0120 wiring: a stray closing brace mid-body fails even without a helper" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  true; }' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a function with a subshell body inside the root fails" {
+  bats_slice
+  for def in '  function helper ( run "$ROOT/scripts/arb/lib/gate.sh" )' '  helper() ( run "$ROOT/scripts/arb/lib/gate.sh" )'; do
+    printf '%s\n' '@test "the gate refuses: a missing file" {' "$def" '  true' '}' > "$WORK/tests/arb/gate.bats"; change
+    gates
+    [ "$(gs wiring)" = fail ]
+    [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+  done
+}
+
+@test "0120 wiring: a brace token followed by an operator ends the root early, and fails" {
+  bats_slice
+  for l in '  true; };' '  true; } >/dev/null'; do
+    printf '%s\n' '@test "the gate refuses: a missing file" {' "$l" '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' > "$WORK/tests/arb/gate.bats"; change
+    gates
+    [ "$(gs wiring)" = fail ]
+  done
+}
+
+@test "0120 wiring: a function defined after a separator or with spaced parentheses fails" {
+  bats_slice
+  for def in '  helper( ) ( run "$ROOT/scripts/arb/lib/gate.sh" )' '  true; helper() ( run "$ROOT/scripts/arb/lib/gate.sh" )'; do
+    printf '%s\n' '@test "the gate refuses: a missing file" {' "$def" '  true' '}' > "$WORK/tests/arb/gate.bats"; change
+    gates
+    [ "$(gs wiring)" = fail ]
+  done
+}
+
+@test "0120 wiring: a NUL byte in the suite fails" {
+  bats_slice
+  printf '@test "the gate refuses: a missing file" {\n  \000# run "$ROOT/scripts/arb/lib/gate.sh"\n  run "$ROOT/scripts/arb/lib/gate.sh"\n}\n' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a hand-written test_ function anywhere in the suite fails" {
+  bats_slice
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' "$(printf 'test%sthe_gate() { true; }' _)" > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+}
+
+@test "0120 wiring: a quoted path glued to a longer prefix does not count" {
+  bats_slice
+  root_body '  run sh old"scripts/arb/lib/gate.sh"'
+  gates
+  [ "$(gs wiring)" = fail ]
+}
+
+@test "0120 wiring: a test_ function defined inside a case arm fails; a python fixture string does not" {
+  bats_slice
+  fn="$(printf 'test%sthe_gate' _)"
+  for def in "  darwin*) $fn() { true; } ;;" "  linux*) $fn() [[ -d / ]] ;;" "  *) $fn() # the helper"; do
+    printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' 'case "$OSTYPE" in' "$def" 'esac' > "$WORK/tests/arb/gate.bats"; change
+    gates
+    [ "$(gs wiring)" = fail ]
+  done
+  gates
+  [ "$(gs wiring)" = fail ]
+  [[ "$(gd wiring)" == *"is not one plain @test block"* ]]
+  printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' '@test "other" {' "  printf 'def test_a():\n' > x.py" '}' > "$WORK/tests/arb/gate.bats"; change
+  gates
+  [ "$(gs wiring)" = pass ]
+}

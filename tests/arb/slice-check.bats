@@ -771,3 +771,154 @@ $v"
     [ "$(j .test_defect)" = false ]
   done
 }
+
+# --- decision 0120 (DR-049; 0116, DR-047): a path entry point, bats root tests
+
+BATS_FM='slice: S03-gate
+depends_on: []
+root_test: tests/arb/gate.bats:the gate refuses: a missing file
+entry_point: scripts/arb/lib/gate.sh
+scope_paths: [scripts/arb/lib/gate.sh, tests/arb/gate.bats]
+produces: []
+consumes: []'
+BATS_BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file
+- [ ] make it pass'
+
+@test "0120: a bats root test with a path entry point passes and is bound" {
+  BODY="$BATS_BODY" write_plan "$BATS_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"tests/arb/gate.bats","name":"the gate refuses: a missing file","kind":"bats"}]' ]
+  [ "$(j .entry_point)" = scripts/arb/lib/gate.sh ]
+  [ "$(j .entry_kind)" = path ]
+}
+
+@test "0120: a Name entry point is still kind name" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$(j .entry_kind)" = name ]
+}
+
+@test "0120: a path entry point outside scope_paths rejects" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^entry_point: .*|entry_point: scripts/arb/lib/other.sh|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"entry_point path is outside scope_paths"* ]]
+}
+
+@test "0120: a malformed path entry point rejects" {
+  for e in scripts/../x.sh /abs/x.sh scripts//x.sh scripts/lib/ './scripts/x.sh' 'scripts/a b.sh'; do
+    BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed "s|^entry_point: .*|entry_point: $e|;s|^scope_paths: .*|scope_paths: [scripts/, tests/arb/gate.bats]|")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"entry_point is not a clean relative path"* ]] || [[ "$(detail)" == *"more than one entry_point"* ]]
+  done
+}
+
+@test "0120: a bats root test needs a path entry point" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^entry_point: .*|entry_point: Existing|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"a bats root test needs a path entry_point"* ]]
+}
+
+@test "0120: a bats root test outside scope_paths rejects" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh]|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test package is outside scope_paths"* ]]
+}
+
+@test "0120: a bats root test the scripts gate does not run rejects" {
+  for f in tests/install/gate.bats tests/arb/sub/gate.bats samples/x/gate.bats scripts/gate.bats; do
+    BODY="$(printf '%s\n' "$BATS_BODY" | sed "s|tests/arb/gate.bats|$f|")" write_plan "$(printf '%s\n' "$BATS_FM" | sed "s|tests/arb/gate.bats|$f|g;s|^scope_paths: .*|scope_paths: [scripts/, tests/, samples/]|")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"root_test must be"* ]]
+  done
+}
+
+@test "0120: a sample's _test.bats suite is a bats root test" {
+  BODY="$(printf '%s\n' "$BATS_BODY" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|')" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|g')"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests[0].dir')" = samples/x/gate_test.bats ]
+}
+
+@test "0120: a bats root test with an empty name rejects" {
+  BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:
+- [ ] make it pass' write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^root_test: .*|root_test: "tests/arb/gate.bats:"|')"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test must be"* ]]
+}
+
+@test "0120: a test_defect plan cannot name a bats root test" {
+  BODY="$BATS_BODY" write_plan "$BATS_FM
+test_defect: true"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"test_defect plans name a Go root test, not a bats test"* ]]
+}
+
+@test "0120: a Go root in a directory named *.bats records no kind (a Go root)" {
+  BODY='## Task 1: x
+- [ ] write domain/thing.bats:TestRoot
+- [ ] make it pass' write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^root_test: .*|root_test: domain/thing.bats:TestRoot|;s|^scope_paths: .*|scope_paths: [domain/, adapter/runner/, cmd/arbitron/]|')"
+  check
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"domain/thing.bats","name":"TestRoot"}]' ]
+}
+
+@test "0120: a directory-only scope does not cover a bats suite file" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh, tests/arb/gate.bats/]|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test package is outside scope_paths"* ]]
+}
+
+@test "0120: a step naming a longer bats test title does not name the root" {
+  BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file incorrectly
+- [ ] make it pass' write_plan "$BATS_FM"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test is not named in any task step"* ]]
+  BODY='## Task 1: the gate
+- [ ] write `tests/arb/gate.bats:the gate refuses: a missing file` first
+- [ ] make it pass' write_plan "$BATS_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  BODY="## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file's other case
+- [ ] make it pass" write_plan "$BATS_FM"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "0120: a bats root title must be plain: no quote, backslash, dollar, backtick or edge blank" {
+  for t in 'the \147ate' 'say \"hi\"' 'cost $x' 'it`s' "it's" 'trailing ' "$(printf 'caf\303\251')"; do
+    BODY="## Task 1: the gate
+- [ ] write \`tests/arb/gate.bats:$t\`
+- [ ] make it pass" write_plan "$(printf '%s\n' "$BATS_FM" | T="$t" awk '/^root_test:/ { print "root_test: \"tests/arb/gate.bats:" ENVIRON["T"] "\""; next } 1')"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"root_test must be"* ]]
+  done
+}
+
+@test "0120: a Go root test with a path entry point rejects" {
+  BODY='## Task 1: the job
+- [ ] write cmd/arbitron:TestLayoutBuild_Hosted reading .github/workflows/layout.yml
+- [ ] change it' write_plan 'slice: S04-ci
+depends_on: []
+root_test: cmd/arbitron:TestLayoutBuild_Hosted
+entry_point: .github/workflows/layout.yml
+scope_paths: [.github/workflows/layout.yml, cmd/arbitron/]
+produces: []
+consumes: []'
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"a path entry_point needs bats root tests only"* ]]
+}
