@@ -52,8 +52,9 @@ jobs:
     if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     # Own pushes and PRs run on the self-hosted runners; fork PRs stay on GitHub-hosted runners.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","arb-ci"]') || 'ubuntu-latest' }}
-    # test-render alone allows 90 minutes.
-    timeout-minutes: 120
+    # test-render alone allows 90 minutes. The self-hosted runners share a
+    # loaded host, where make test-gate runs past 120 minutes (decision 0126).
+    timeout-minutes: 240
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
