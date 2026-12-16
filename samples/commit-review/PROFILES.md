@@ -16,8 +16,8 @@ A node's `model_profile` is not templated, so a new reviewer means a new
 | reviewer-codex-high | agent | codex | | gpt-6.1-sol | high | default | Read,Write,Edit,Grep,Glob,Bash | gpt-sol (default) |
 | reviewer-opus-high | agent | claude-code | | claude-opus-5-5 | high | default | Read,Grep,Glob,Bash(gh:\*),Bash(git:\*) | opus |
 | reviewer-sonnet5-high | agent | claude-code | | claude-sonnet-5-5 | high | 1m | Read,Grep,Glob,Bash(gh:\*),Bash(git:\*) | sonnet |
-| reviewer-GLM | agent | opencode | ollama-cloud | glm-5.2 | default | default | Read,Grep,Glob,Bash | glm |
-| reviewer-ds4-pro | agent | opencode | ollama-cloud | deepseek-v4-pro | default | default | Read,Grep,Glob,Bash | deepseek |
+| reviewer-LR-GLM | agent | pi | lunaroute | glm-5.3 | default | default | Read,Grep,Glob,Bash | glm |
+| reviewer-LR-deepseek | agent | pi | lunaroute | deepseek-4.1-flash | default | default | Read,Grep,Glob,Bash | deepseek |
 
 All selections are pinned. The reviewer needs `gh` on PATH and an authenticated
 `gh` login on the server; it never needs a checkout.
