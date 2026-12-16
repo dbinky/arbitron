@@ -11,4 +11,4 @@ slice-check accepts an entry_point that is a repository path (a script, a CI wor
 
 ## Consequences
 
-The slices above wait for that gate slice. Loading and parsing a config file is a weaker proof than calling code; that is the nature of configuration.
+The slices above wait until the 0120 bootstrap pull request merges and its changes are synced to the live shared library (@lib/arb); only after both does every gate-script change go through ARB-slice. Loading and parsing a config file is a weaker proof than calling code; that is the nature of configuration.
