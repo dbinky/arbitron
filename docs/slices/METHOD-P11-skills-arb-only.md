@@ -33,16 +33,13 @@ from that test and keeps its README and AGENTS.md checks.
 The skills are plugin files, not Go code, so the entry point is the most used
 of them, `plugin/skills/workflow-running/SKILL.md`, and the root test is a bats
 test that names that path and loads and parses it (decisions 0116 and 0120),
-with the helper METHOD-P1 adds, `tests/arb/plugin_skill.bash`: it parses
-front matter only for the entry skill, then applies the same checks to every
-skill file, `plugin/skills/*/SKILL.md`, that no MCP tool or fallback is named
-and that the file names an `arb` command. That every `arb` command a skill
-names exists is checked by the existing Go test
-`TestRepairedDocsUseRealArbCommands`, whose source of skill paths is the
-`pluginSkillDocs()` glob METHOD-P1 adds in place of the three hard-coded
-`repairedAgentDocs` skill paths: with it the Go test covers these three
-skills, at the paths METHOD-P0 moves them to, and every skill the plugin
-ships. This slice runs only after the 0120 gate change is merged and live.
+then applies the same checks to every other skill directory, with the helper
+METHOD-P1 adds, `tests/arb/plugin_skill.bash`. The root test checks that no
+MCP tool or fallback is named; that every `arb` command a skill names exists is
+checked by the existing Go test `TestRepairedDocsUseRealArbCommands`, which
+covers these three skills (`repairedAgentDocs`, at the paths METHOD-P0 moves
+them to) and every skill in `pluginSkillDocs()`. This slice runs only after the
+0120 gate change is merged and live.
 
 ## Task 1: The arb-only contract, red
 
