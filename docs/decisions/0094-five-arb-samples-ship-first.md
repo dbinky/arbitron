@@ -2,6 +2,7 @@
 
 - **Source:** DR-035, question 2 (answered 2A, 2026-12-15)
 - **Status:** Accepted
+- **Amended by:** 0101 (DR-038, question 1, answered 1A): ARB-slice ships with ARB-review, not before it, once ARB-review's judge panel is built from the families present; ARB-fix, ARB-docfix, ARB-baseline and ARB-gate-smoke ship first.
 - **Applies to:** the bundled ARB samples; METHOD-S4
 
 ## Decision

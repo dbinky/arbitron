@@ -8,8 +8,8 @@ they say nothing about pipelines, tests or tooling.
 ## Its risk-tier path map
 
 A map from repository paths to risk tiers, and the dials each tier sets: how
-many judges, how much hardening, whether a race run or a canary is needed, and
-whether the owner must approve. The highest tier the change touches sets the
+many judges, how much hardening, and whether a race run or a canary is needed.
+The highest tier the change touches sets the
 depth, and the tier is recomputed if the change grows. See
 [rules.md](rules.md#risk-tiers-set-review-depth).
 
