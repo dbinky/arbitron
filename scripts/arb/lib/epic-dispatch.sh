@@ -211,6 +211,14 @@ committed() {
   jq -r .commit "$_ap"
 }
 
+# TMP and STAGE: this run's scratch directory, and a staging file or repo
+# removed on any exit before it is renamed into place. The one EXIT cleanup
+# and signal trap cover route mode and the approve and pack modes below.
+TMP=""
+STAGE=""
+trap 'trap "" HUP INT TERM; [ -z "$TMP" ] || rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
+trap 'exit 1' HUP INT TERM
+
 if [ "$MODE" = route ]; then
   [ -z "$HAVE_G$HAVE_C$HAVE_V$HAVE_F$HAVE_M$HAVE_MG" ] || die "--route takes only --init-key and --epic"
   IN="$(tr '\000' '\001')"
@@ -327,13 +335,11 @@ if [ "$MODE" = route ]; then
     apleaf "$_g"
     MAINT="${HOME:-}/.arbitron/maintenance"
     [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
-    _stage="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
-    trap 'rm -f "$_stage"' EXIT
-    trap 'exit 1' HUP INT TERM
-    printf '%s\n' "$ST" > "$_stage" && sync "$_stage" || fail "cannot write state.json durably"
+    STAGE="$(mktemp "$ER/.state.XXXXXX")" || fail "cannot write state.json"
+    printf '%s\n' "$ST" > "$STAGE" && sync "$STAGE" || fail "cannot write state.json durably"
     [ ! -e "$MAINT" ] || { echo "epic-dispatch: maintenance: deferred" >&2; exit 3; }
-    mv -fT -- "$_stage" "$ER/state.json" || fail "cannot write state.json"
-    trap - EXIT
+    mv -fT -- "$STAGE" "$ER/state.json" || fail "cannot write state.json"
+    STAGE=""
     sync "$ER" || fail "state.json was replaced but is not known durable"
   fi
   if printf '%s' "$ST" | jq -e '.approval == null' >/dev/null; then
@@ -388,11 +394,6 @@ ER="$TR/epics/$EPIC"
 TREPO="$TR/repos/$INIT_RUN"
 
 TMP="$(mktemp -d)"
-# STAGE: this step's staging file or repo, removed on any exit before it is
-# renamed into place.
-STAGE=""
-trap 'trap "" HUP INT TERM; rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
-trap 'exit 1' HUP INT TERM
 
 # load_record: one private copy of the check record, validated, then used.
 load_record() {
