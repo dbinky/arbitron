@@ -4,7 +4,7 @@ title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
 scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/slices/METHOD-S1-default-profiles.md]
-produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer]
+produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles]
 consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
 ---
@@ -111,7 +111,7 @@ in `samples/`.
 - A new port `DefaultSeedEnqueuer` in `domain/provider/profile_store.go`
   (separate from `ProfileSeedStore`, so no existing fake changes) with
   `EnqueueDefaultSeeds(ctx, candidates []Profile,
-  configCandidates []Profile) ([]string, error)`, implemented only by the
+  configCandidates []Profile, legacyStock []Profile) ([]string, error)`, implemented only by the
   sqlite `ProfileRepo`. It uses a new table
   `profile_default_seed(alias TEXT PRIMARY KEY, offered_at TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT '' CHECK (source IN ('', 'bundled', 'config')),
@@ -155,6 +155,39 @@ in `samples/`.
   user deletes it again, it stays deleted (0071). `rescue` and `toil` are new
   and are offered at the next boot. On a fresh database (no marker) nothing is
   recorded and every bundled alias is offered.
+- **Legacy pending rows (ruling).** Before this release `PendingProfileSeed`
+  journaled the shipped config defaults and explicit `config.yaml` profiles
+  alike, with no record of which was which, so a row that survives an
+  upgrade (for example the stock `coder`, frozen during a catalog outage)
+  has no known origin. Ruling, from docs/ideas/arbitron-method.md §4.5
+  ("an alias defined in `config.yaml` wins over the bundled default") and
+  the frozen-original rule, which protects one config snapshot from a
+  later one: a legacy pending row whose profile equals, field for field
+  (`reflect.DeepEqual`), the shipped default of the release before this one
+  for that alias is treated as a bundled candidate; any other legacy row is
+  a config snapshot and stays frozen. The shipped defaults of the release
+  before this one are the profile entries this slice removes from the
+  loader's defaults; they stay in `adapter/config/loader.go` as
+  `LegacyStockProfiles() []domainconfig.ProfileConfig`, used only for this
+  classification, and `startWork` passes them, mapped by
+  `ProfilesFromConfig`, as `legacyStock`. In its transaction
+  `EnqueueDefaultSeeds`, for every recorded alias whose `source` is `''`,
+  that has no profile, and whose pending row's profile equals that alias's
+  `legacyStock` entry, rewrites that pending row (position kept) to the
+  first config candidate for the alias with `source = 'config'` when
+  `configCandidates` has one, and otherwise to the alias's current
+  `candidates` (bundled) entry with `source = 'bundled'`. A pending stock
+  row was never stored, so the install lacks that profile, and decision
+  0124 seeds the current bundled candidate wherever an install lacks the
+  alias: a stock pending `coder` becomes the Sonnet `coder`, not the old
+  Opus one. Only stored profiles are never re-pointed. Consequence: an
+  explicit config profile identical to the old stock default is
+  indistinguishable from it and is treated the same. While that alias is
+  still in `config.yaml` at the upgrade, the config candidate is what gets
+  seeded, so the choice holds. If the alias was removed from `config.yaml`
+  before the upgrade while its row was still pending, the row is replaced
+  by the current bundled candidate: an explicitly chosen Opus `coder`
+  becomes the Sonnet one. An admin can re-point it at any time (0124).
 - **Config overrides on an initialized database.** When a bundled alias is
   first offered and `configCandidates` has it, `EnqueueDefaultSeeds` records
   the alias and enqueues the CONFIG's candidate for that alias (not the
@@ -181,7 +214,11 @@ in `samples/`.
   ones. The next `SeedBatch` (the recovery tick, or startup for a pinned
   candidate) seeds the config's profile. A pending row with `source = ''`
   (a legacy config snapshot) or `source = 'config'` is never rewritten by
-  `EnqueueDefaultSeeds`. `SeedBatch` is not changed: it still repairs an
+  this step. The one exception is the legacy ruling above: a
+  `source = ''` row whose profile equals its alias's `legacyStock` entry,
+  with no profile stored, is converted by that earlier step in the same
+  transaction; a `source = ''` row that differs from its `legacyStock`
+  entry is never rewritten. `SeedBatch` is not changed: it still repairs an
   invalid pending original through `ReplaceProfileSeed`, whatever its
   source, as the legacy-`rescue` subtest requires. Config is read only at boot, so the override
   takes effect at the restart that loads the edited `config.yaml`.
@@ -256,8 +293,54 @@ in `samples/`.
   keeps its position, gets `source = 'config'`, and the alias is returned; a
   pending row with `source = 'config'` is not rewritten by a different
   config candidate (the frozen-original rule); a pending row with
-  `source = ''` (a legacy snapshot) is not rewritten; nothing is inserted
+  `source = ''` (a legacy snapshot whose profile explicitly differs from
+  the `legacyStock` entry passed for its alias) is not rewritten; nothing is inserted
   when the `bundled` row is no longer pending.
+- [ ] In the same file add `TestEnqueueDefaultSeedsLegacyStockRow`, one
+  subtest each, with alias `coder` recorded (`source = ''`) and a valid
+  pending `coder` row: when the row equals `coder`'s `legacyStock` entry
+  and `configCandidates` has a different `coder`, the call replaces the
+  pending row with the config candidate (position kept) and sets
+  `source = 'config'`; when it equals the `legacyStock` entry and there is
+  no config `coder`, the call replaces the pending row with `coder`'s
+  `candidates` entry (following `anthropic`/`sonnet`) and sets
+  `source = 'bundled'`; when it differs from the `legacyStock` entry, a
+  config `coder` does not replace it and `source` stays `''`; when a
+  `coder` profile is stored, nothing changes.
+- [ ] In the same file add `TestDefaultSeedWritesAreAtomic`: five cases
+  (the four operations below, the legacy conversion counted once per
+  destination), each making two writes, with one subtest per write: ten
+  subtests. So a failure is injected after the other write of the pair has
+  succeeded, whichever order the implementation uses. A failure is
+  injected with a test-only trigger on the test database,
+  `CREATE TRIGGER f BEFORE <INSERT|UPDATE> ON <table> WHEN NEW.alias = '<alias>' BEGIN SELECT RAISE(ABORT, 'injected'); END;`;
+  a trigger that faults a `source` change is always
+  `BEFORE UPDATE OF source ON profile_default_seed` with a `WHEN` that names
+  the exact transition (`OLD.source = '<from>' AND NEW.source = '<to>'`),
+  so an earlier `config_json` update in the same call cannot fire it,
+  and every subtest requires the call to return an error and BOTH rows to
+  be exactly as they were before the call (compared by reading both tables
+  before and after):
+  - first offer of a new alias `a` (an INSERT into `profile_default_seed`
+    and an INSERT into `profile_seed_pending`): one subtest faults each
+    insert; afterwards there is no `profile_default_seed` row and no
+    pending row for `a`, and once the trigger is dropped the same call
+    enqueues `a` with `source = 'bundled'`;
+  - `ReplaceProfileSeed` repairing an invalid pending `rescue` from the
+    bundled list (an UPDATE of `profile_seed_pending` and the `source`
+    transition `''` to `bundled`): one subtest faults each; the original
+    pending payload and `source = ''` survive;
+  - the config-replaces-pending-bundled step for `rescue` (an UPDATE of
+    `profile_seed_pending` and the `source` transition `bundled` to
+    `config`): one subtest faults each; the bundled pending payload and
+    `source = 'bundled'` survive;
+  - the legacy-stock conversion of a pending `coder` equal to its
+    `legacyStock` entry (an UPDATE of `profile_seed_pending` and an UPDATE
+    of `profile_default_seed.source`), once to the current bundled
+    candidate (no config `coder`) and once to a config override: for each
+    target, one subtest faults the pending-row update and one faults the
+    `source` transition itself (`''` to `bundled`, or `''` to `config`);
+    the legacy pending payload and `source = ''` survive.
 - [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
@@ -298,7 +381,7 @@ in `samples/`.
   `toil`). A second database without the marker but with a profile for a
   legacy alias (`coder`) records none, so the test fails if either the alias
   filter or the marker guard is missing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource' -count=1`
+- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic' -count=1`
   and confirm each fails (compile failure or missing table).
 - [ ] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
@@ -422,6 +505,22 @@ reachable within this task.
     `rootTick` and `rootReports` it waits (`require.Eventually`, up to 10
     seconds) until `rescue` is stored and not pending, then asserts it is
     the config's (following `anthropic`/`sonnet` with the config's tools).
+  - upgrade with a frozen stock `coder` and a new override: `prepareRootDB`
+    with `legacy` true; `seed` writes the marker and a valid pending
+    `coder` original built in the test from fixed literal values, the old
+    loader default independent of `LegacyStockProfiles()`:
+    `domainconfig.ProfileConfig{Alias: "coder", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: {Provider: "anthropic", Tier: "opus"}, AllowedTools: ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]}`
+    mapped by `ProfilesFromConfig` (field names as in `domainconfig`), with
+    no `coder` profile; the
+    `config.yaml` defines a distinct `coder` (agent, `claude-code`,
+    following `anthropic`/`sonnet`, tools Read, Grep). After `bootRootAt`
+    with the catalog up and ticks, `rootTicker`, `rootTick` and
+    `rootReports`, the test waits (`require.Eventually`, up to 10 seconds)
+    until `coder` is stored and not pending, then asserts it is the
+    config's (`claude-sonnet-5-5`, tools Read, Grep), not the stock Opus
+    one. A second case with the same frozen stock `coder` and no config
+    `coder` stores the bundled `coder` (`claude-sonnet-5-5`, the bundled
+    tools), per decision 0124.
   - outage, then admin create and delete: `bootShippedDefaults` with a
     `shippedCatalog` that is down and has ticks. `rootTicker`, then the test
     requires that `rescue` and `coder` are in `profile_seed_pending` (via
@@ -460,8 +559,15 @@ reachable within this task.
   created once by alias at startup, an alias defined here overrides the
   bundled one, and a deleted default stays deleted. Keep the security comment
   about agent tool allowlists, now pointing at the bundled list.
+- [ ] Keep the removed loader default profiles as
+  `LegacyStockProfiles()` in `adapter/config/loader.go` (a fresh slice each
+  call; the seven legacy aliases with the values they had before this
+  slice, `coder` following `anthropic`/`opus`) with a comment that they are
+  only used to classify pending rows journaled before this release, and add
+  `TestLegacyStockProfiles` to `adapter/config/loader_test.go` asserting
+  the seven aliases and `coder`'s pre-0124 tier.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
-  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles)`
+  `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then pass the one
   config-first candidate list from the contract to `SeedProfiles` at startup
   and in `refresh.seedPending`, so a pending bundled seed is prepared and
