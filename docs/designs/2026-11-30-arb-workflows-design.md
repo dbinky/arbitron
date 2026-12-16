@@ -445,12 +445,9 @@ survives the orchestrator's terminal session and can stop and start the
    the promotion's own token (see "Write fence" below). The file is on disk,
    so the hold survives the restart and lasts until step 10.
 
-   **First promotion only.** The build on prod already serves the hold — it
-   pauses on request, and its hold report lists walkers — but its config
-   does not name the flag path, so the queue is not held: only cooperating
-   sessions honour the flag until step 6 adds the config line while the
-   server is stopped. The pause sweep in step 3 is then the only fence
-   against the queue: a run admitted between the last
+   **First promotion only.** The build on prod predates the server hold, so
+   nothing but cooperating sessions honours the flag until step 6. The pause
+   sweep in step 3 is then the only fence: a run admitted between the last
    sweep and the stop is failed by the restart (listed for a retry), and work
    admitted after the backup and before the stop can have external effects
    (a push, a PR, a message) that a database restore would not undo. The
@@ -477,17 +474,14 @@ survives the orchestrator's terminal session and can stop and start the
    No single signal is proof on its own. Give up after a set timeout, report,
    and leave everything paused for the owner's call.
 
-   **First promotion only:** the build reports walkers as usual — the hold
-   report is in it — but with no flag path configured the report does not
-   say the server is held. The drain uses the walker signal all the same,
-   and the report says that admission was not fenced.
+   **First promotion only:** the old build cannot report walkers, so the
+   drain uses the other three signals plus a settle period (no instance or
+   node-execution state change for 60 seconds), and the report says that the
+   walker signal was unavailable.
 5. **Backup.** Take an online SQLite backup and verify it (integrity check and
    a row count of the instance table). Keep the previous binary.
 6. **Swap.** Stop the `arbitron` unit immediately after the last clean sweep,
-   install the binary, start it, and wait for `/api/v1/health`. On the first
-   promotion, add the `queue.holdflagpath` config line naming the flag while
-   the unit is stopped, keeping the old config beside it, so the server
-   starts held.
+   install the binary, start it, and wait for `/api/v1/health`.
 7. **Post-swap checks.** The only checks that ever run against prod; they are
    not pipelines:
    - health, version and migration state;
@@ -498,18 +492,19 @@ survives the orchestrator's terminal session and can stop and start the
    on dev (step 1).
 8. **Apply the workflow and library change set** (if any), still under the
    hold, then verify it (below). The first promotion carries no change set:
-   it only installs the build that brings the hold's write fence and adds
-   the flag path to the config, so every workflow or library change is
-   applied and, if need be, rolled back while the fence is enforced.
+   it only installs the build that brings the hold and its write fence, so
+   every workflow or library change is applied and, if need be, rolled back
+   while the fence is enforced.
 9. **Rollback cutoff.** Steps 6–8 passed, or the promotion rolls back now:
    - first roll the change set back from its snapshot, while the new build
      is still running and its write fence holds;
    - then restore the previous binary and, if a migration ran, the database
      backup;
-   - restart with the flag still in place. The first promotion has already
-     added the config line, so the old binary honours the hold too, and the
-     rollback continues only if the restarted server reports the hold
-     configured and held; a binary that restarts unheld stops for the owner;
+   - restart with the flag still in place. The old binary may not honour the
+     hold (first promotion), so the script re-runs the step 3 sweep against
+     it until step 10 resumes the manifest. That sweep only catches work
+     after it has been admitted; the recovery report says so and lists
+     anything it caught;
    - then continue at step 10 on the old build.
 
    Up to this point no real work has run since the backup (except the
