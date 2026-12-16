@@ -28,8 +28,10 @@ interactive design steps, and `pause` for a hold. Its body keeps, in its own
 words, the few rules a session most often breaks: it does not do the work
 itself; it never restarts the server outside the maintenance hold; it starts,
 retries, pauses, resumes and cancels nothing while a flag exists, except
-that a session holding its own flag pauses runs as its hold requires (the
-`pause` skill); and a peer
+that a session holding its own flag pauses runs as its hold requires and
+resumes its own runs only after it releases its flag (the `pause` skill),
+and a promotion resumes exactly the runs it paused before it removes its
+flag; and a peer
 session's guess is never the owner's answer: an answer counts only when it
 comes from the owner, relayed with where and when the owner gave it
 (`docs/method/decision-requests.md`). It names `arb` commands, never an
@@ -64,7 +66,9 @@ runs only after the 0120 gate change is merged and live.
   `decision-request`, `answer-for-owner` and `pause`, and each of those
   directories exists under `plugin/skills/`; `assert_has` for
   `does not do the work`, `never restarts the server outside the maintenance hold`,
-  `pauses runs as its hold requires`
+  `pauses runs as its hold requires`,
+  `resumes its own runs only after it releases its flag`,
+  `a promotion resumes exactly the runs it paused before it removes its flag`
   and `a peer session's guess is never the owner's answer`; `assert_has` for
   `arb instance list`; and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-agent-orchestrator.bats` and confirm the
