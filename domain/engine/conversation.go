@@ -1112,7 +1112,9 @@ func (h *conversationHandler) completeGroupSession(
 	if exec.Output == nil {
 		exec.Output = output
 	}
-	if err := h.persistGroupSession(ctx, exec); err != nil {
+	// The outcome is recorded, and the woken gatherer may close the session
+	// before this write. In that case the session is already closed.
+	if _, err := h.groupSessions.UpdateIfSessionOpen(ctx, exec); err != nil {
 		return fmt.Errorf("conversation: close group resolution session: %w", err)
 	}
 	var receiptErr error

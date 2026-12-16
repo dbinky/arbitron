@@ -1,9 +1,10 @@
 <!DOCTYPE html>
+<!-- Save as DR-<nnn>-<project>-<decision-name>.html, e.g. DR-023-arbitron-default-profiles.html (see README.md). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DR-021: No ARB workflow carries a fix that lives in a test</title>
+<title>DR-042 · The public contract for an agent step's start directory</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
 <style>
 /* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
@@ -61,6 +62,9 @@ header{display:grid;gap:16px}
 .opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
 .opt-body .k{color:var(--dim);font-weight:600}
 .qnote{display:grid;gap:6px}
+.option.other .opt-name{font-style:italic}
+.qnote.need textarea{outline:2px solid var(--q)}
+.qnote.need label::after{content:" (required: Other is picked)";color:var(--q)}
 .qnote label{font-size:13px;color:var(--dim)}
 textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
 textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
@@ -86,56 +90,55 @@ footer .mark{width:20px}
 </style>
 </head>
 <body>
-<main data-dr="DR-021">
+<main data-dr="DR-042">
 <header>
-<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-021</span></div>
-<h1>No ARB workflow carries a fix that lives in a test</h1>
-<div class="chips"><span class="chip">Opened 2026-12-14</span><span class="chip">Source: dispatching the layout-test flake on main</span><span class="chip">Reversible</span><span class="chip">Blocks: the Go flake fixes on main (layout retry, model-catalog selector)</span></div>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-042</span></div>
+<h1>The public contract for an agent step's start directory</h1>
+<div class="chips"><span class="chip answered">Answered 2026-12-15: 1A, 2A → records <a href="../decisions/0105-agent-start-dir-is-a-literal-relative-path.md">0105</a>, <a href="../decisions/0106-start-dir-findings-are-validated-and-enforced-at-run-time.md">0106</a></span><span class="chip">Opened 2026-12-15</span><span class="chip">Source: JUDGE-S1's plan critic</span><span class="chip">Wire contract: hard to change once shipped</span><span class="chip">Blocks: JUDGE-S1, then JUDGE-S2</span></div>
 <div class="spectrum"></div>
 </header>
 <div class="summary">
-<p><strong>The decision:</strong> which ARB workflow fixes a flaky test whose defect is in the test itself.</p>
-<p><strong>Recommendation:</strong> 1A. ARB-fix gains a test-defect mode: the reproduction is the named test failing at least once in repeated runs at the base, the fix may change only that test&rsquo;s file, and it passes only when the repeated runs all pass.</p>
-<p><strong>If no answer:</strong> the flakes stay. Since decision 0063 the gates re-run them and record them as flaky, so they block nothing, but they stay unfixed.</p>
+<p><strong>The decision:</strong> the workflow field, path rules and validation findings by which an agent_call node names the directory its agent starts in (decision 0014).</p><p><strong>Recommendation:</strong> 1A, 2A: a literal relative startDir on agent_call only, hard validation errors with two codes; reported by validation and enforced at run time, saves unchanged.</p><p><strong>Why:</strong> decisions 0014 and 0090 settle that judges start in a prepared directory inside the workspace, and when; they do not fix the public field. The plan picked one, and the critic, rightly, will not let a plan settle a wire contract.</p><p><strong>If no answer:</strong> JUDGE-S1 and JUDGE-S2 wait, and with them judge isolation before ARB-epic (0090).</p>
 </div>
 <section class=prose><h2>Background</h2>
-<p><code>TestLayoutQueryE2E_HistoricalRetryAfterRenameTransferDelete</code> deletes a workflow before its two runs are terminal. <code>Delete</code> correctly refuses while runs are live, so the test fails about 2&ndash;3 times in 8. The fix is in the test: wait for both runs to be terminal first. The model-catalog selector test that fails only under load is probably the same kind.</p>
-<p>ARB-fix cannot carry such a fix. Its reproduction must be a test that fails on the branch every time (since 0063 the gate re-runs a failure, so a flake does not count as red), and once the reproduction is committed, test files are frozen, so the fix cannot touch the test. ARB-slice can change tests, but it starts with an interactive design stage and runs harden and refine: a heavy route for a few lines. Decision 0032 opened a path for dashboard flakes, which are reproduced with a Vitest change; Go has none.</p>
+<p>Decision 0014 has every ARB judge start in a directory the run prepares, inside its workspace and away from the doer's instruction files; decision 0090 schedules it before ARB-epic. JUDGE-S1 adds the field and its validation; JUDGE-S2 makes claude-code, codex and pi start there and opencode refuse it.</p><p>Today an ordinary workflow save does not run node-config validation; workflow_validate does. A start directory is also checked again at run time, where a bad value fails the node before any agent starts.</p>
 </section>
-<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">How should a flake whose defect is in the test be fixed?</h2><p class="why">After bootstrap, every change merged to main comes from an ARB run; no current run fits.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A test-defect mode in ARB-fix<span class=rec>Recommended</span></span><span>A plan field marks the run as a test defect and names the test. The reproduce step adds nothing; a script runs the test 20 times at the base, under the gate&rsquo;s container and semaphore, and needs at least one failure. The fix may change only that test&rsquo;s file (the tamper gate enforces it), and it passes only when 20 runs at the head all pass, on top of the normal gates and cross-family review. Built by hand as bootstrap library work with bats tests and a cross-family review, then the flakes go through it.</span><span class="facts"><span class="k">Cost</span><span>A library PR first. A flake rarer than about 1 in 20 may not reproduce, and the run stops saying so.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Route them through ARB-slice</span><span>A one-task plan whose root test is the flaky test, through the full slice: design, implement, harden, refine, review.</span><span class="facts"><span class="k">Cost</span><span>Hours of model time and an interactive design stage for a few lines; nothing proves the flake was ever reproduced or is gone.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Leave them to 0063</span><span>Record the flakes in the books and do not fix them now.</span><span class="facts"><span class="k">Cost</span><span>Gates run longer while they re-run, and a real regression in those tests is harder to see.</span><span class="k">Reversible</span><span>Yes</span></span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">What does the start-directory field look like?</h2><p class="why">It is a wire contract: manifests, the MCP tools and the dashboard will carry it, and renaming it later breaks saved workflows.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A literal relative path on agent_call only<span class=rec>Recommended</span></span><span><code>config.startDir</code> on agent_call nodes, omitted when unused (today's behaviour). It must be a clean, relative, slash-separated literal path inside the workspace: no <code>..</code>, no absolute path, no backslash, drive letter, control character or <code>{{</code> template. An invalid value is an error with code <code>start_dir_invalid</code>; the field on any other node type, interactive_agent included, is an error with code <code>start_dir_not_agent_call</code>. Both make the workflow invalid.</span><span class="facts"><span class="k">Cost</span><span>A start directory cannot be computed from a variable; the ARB workflows use fixed names, so they do not need it.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Templates allowed</span><span>As A, but <code>{{...}}</code> is allowed and resolved at run time; the resolved path is checked against the same rules then.</span><span class="facts"><span class="k">Cost</span><span>Validation can check only the literal parts; a bad value surfaces only when the node runs.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option other"><input type="radio" autocomplete="off" name="q1" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 1.</span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section><section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">Where are the findings enforced?</h2><p class="why">The critic asks for a root test through the authoring path, which only means something if saves enforce the findings.</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" autocomplete="off" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Validation reports, run time enforces<span class=rec>Recommended</span></span><span>workflow_validate (and the dashboard's validation) reports both findings; saves behave as today; JUDGE-S2 checks the value again at run time and fails the node before any agent starts. The root test goes through the composed server's workflow_validate tool.</span><span class="facts"><span class="k">Cost</span><span>A workflow with a bad start directory can be saved; it fails when that node runs.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Saves refuse it</span><span>Saving a workflow with either finding is refused, through MCP, REST and the dashboard.</span><span class="facts"><span class="k">Cost</span><span>The save path changes for every workflow, an R3 change of its own outside this slice.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option other"><input type="radio" autocomplete="off" name="q2" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 2.</span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
 <section class="answer" aria-labelledby="answer-t">
 <h2 id="answer-t">Your answer</h2>
 <p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
-<output id="answer-line" aria-live="polite">Answers to DR-021: 1A</output>
+<output id="answer-line" aria-live="polite">Answers to DR-042: 1A, 2A</output>
 <label for="answer-note">Note on the whole request (optional)</label>
 <textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
 <div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
 </section>
-<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
 </main>
 <script>
 (function(){
   var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
   var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
   var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  var missing=[];
   function clean(s){return s.replace(/\s+/g," ").trim();}
   function line(){
     var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
-    var parts=[],notes=[];
+    var parts=[],notes=[];missing=[];
     qs.forEach(function(q){
       var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
       parts.push(n+(c?c.value:"?"));
-      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+      var t=q.querySelector("textarea"),has=t&&clean(t.value);if(has)notes.push("Note "+n+": "+clean(t.value));
+      var need=!!(c&&c.hasAttribute("data-other")&&!has);q.querySelector(".qnote").classList.toggle("need",need);if(need)missing.push(n);
     });
     var text="Answers to "+id+": "+parts.join(", ");
     if(notes.length)text+="\n"+notes.join("\n");
     if(clean(note.value))text+="\nNote: "+clean(note.value);
     return text;
   }
-  function render(){out.textContent=line();status.textContent="";}
+  function render(){out.textContent=line();status.textContent=missing.length?"Other is picked on question "+missing.join(", ")+": add its note.":"";}
   document.addEventListener("change",render);document.addEventListener("input",render);
   btn.addEventListener("click",function(){
     var text=line();
+    if(missing.length){status.textContent="Other is picked on question "+missing.join(", ")+": add its note before copying.";return;}
     function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
       status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
     try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}

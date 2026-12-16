@@ -1663,9 +1663,9 @@ func diffFieldNames(a, b reflect.Value, prefix string) []string {
 	return out
 }
 
-// Inspection refuses sibling keys that the decoder's case-insensitive match
-// (Unicode simple folding) could take either of, at any level, while Load
-// keeps loading them. The refusal names no key, since a key can be a value
+// Load and LoadExisting refuse sibling keys that the decoder's case-insensitive
+// match (Unicode simple folding) could take either of, at any level.
+// The refusal names no key, since a key can be a value
 // mistakenly nested (here a credential-shaped one).
 func TestLoadExisting_RefusesSiblingKeysThatFoldTogether(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
@@ -1677,8 +1677,8 @@ func TestLoadExisting_RefusesSiblingKeysThatFoldTogether(t *testing.T) {
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := adapterconfig.Load(p); err != nil {
-			t.Fatalf("%s: Load: %v", name, err)
+		if _, err := adapterconfig.Load(p); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+			t.Errorf("%s: Load did not refuse sibling keys that fold together", name)
 		}
 		_, err := adapterconfig.LoadExisting(p)
 		if err == nil || !strings.Contains(err.Error(), "differ only in case") {

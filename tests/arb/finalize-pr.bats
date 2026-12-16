@@ -688,8 +688,105 @@ docs_ev() {
   [ -z "$(remote_sha arb/feat-x)" ]
 }
 
-@test "--head without --docs is bad input" {
-  docs_head
-  fin . --head "$HEAD_SHA"
+@test "--head without --docs binds the push to the approved commit" {
+  fin . --head "$BASE"
+  refused
+  fin . --head HEAD
   [ "$status" -eq 2 ]
+  fin . --head "$HEAD_SHA"
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+# --- Test-defect plans (decision 0066)
+
+# defect_plan [repeat-jq]: HEAD changes only the bound test file pkg/a_test.go;
+# the evidence names a test_defect plan record binding root pkg:TestA, with
+# the trusted red record at the base and kept record at HEAD (repro-check.sh);
+# with a filter, also a repeat.json for HEAD (20 of 20 passed, bound to this
+# run, base, head, plan and root), then the filter.
+defect_plan() {
+  git -C "$WORK" reset -q --hard "$BASE"
+  commit_file "$WORK" pkg/a_test.go 'package pkg // steadier'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  printf -- '---\nslice: S1\ntest_defect: true\n---\n' > "$T/plan.md"
+  DSHA="$(approve_plan "$T/plan.md" "$BASE" '{"test_defect": true, "test_file": "pkg/a_test.go", "root_tests": [{"dir": "pkg", "name": "TestA"}]}')"
+  # evidence() approves a plain plan of its own (and sets PSHA): the summary
+  # is then pointed at the test-defect plan.
+  evidence ".plan_sha256 = \"$DSHA\" | .gates.format = {status:\"pass\"} | .gates.layering = {status:\"pass\"}"
+  local rd="$T/trusted/evidence/run-0001/repro"
+  mkdir -p "$rd"
+  jq -n --arg b "$BASE" --arg ps "$DSHA" '{verdict:"red", red_sha:$b, base_sha:$b, run_id:"run-0001", plan_sha256:$ps, test_defect:true}' > "$rd/$BASE.json"
+  jq -n --arg b "$BASE" --arg h "$HEAD_SHA" --arg ps "$DSHA" '{verdict:"kept", red_sha:$b, head_sha:$h, base_sha:$b, run_id:"run-0001", plan_sha256:$ps, test_defect:true, reasons:[]}' > "$rd/kept-$HEAD_SHA.json"
+  [ $# -eq 0 ] && return 0
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" --arg ps "$DSHA" '
+    {head_sha:$h, base_sha:$b, run_id:"run-0001", runner:"container", plan_sha256:$ps,
+     root:{dir:"pkg", name:"TestA"}, count:20, complete:20, passed:20, failed:0, incomplete:0,
+     semaphore_wait_seconds:0}' | jq "$1" > "$(EVROOT)/repeat.json"
+}
+
+findef() { fin . --head "$HEAD_SHA" "$@"; }
+
+@test "test_defect: 20 passing runs, the red and kept records and the approved head publish" {
+  defect_plan '.'
+  findef
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+@test "test_defect: no repeat evidence for this head refuses" {
+  defect_plan
+  findef
+  refused
+}
+
+@test "test_defect: --head is required" {
+  defect_plan '.'
+  fin
+  refused
+}
+
+@test "test_defect: repeat evidence that is not 20 of 20, or for another commit or root, refuses" {
+  for f in '.passed = 19' '.failed = 1' '.complete = 19' '.incomplete = 1' \
+           '.head_sha = "'"$BASE"'"' '.base_sha = "'"$HEAD_SHA"'"' '.run_id = "run-0002"' \
+           '.plan_sha256 = "0000"' '.count = 21' '.runner = "other"' \
+           '.root.name = "TestB"' '.root.dir = "other"' 'del(.root)'; do
+    defect_plan "$f"
+    findef
+    refused
+  done
+  defect_plan '.'
+  cat "$(EVROOT)/repeat.json" "$(EVROOT)/repeat.json" > "$T/two.json"
+  mv "$T/two.json" "$(EVROOT)/repeat.json"
+  findef
+  refused
+}
+
+@test "test_defect: a missing or mismatched red or kept record refuses" {
+  local rd="$T/trusted/evidence/run-0001/repro"
+  for case in rm-red rm-kept red:.verdict=\"not_red\" red:.test_defect=false red:.run_id=\"run-0002\" \
+              red:.plan_sha256=\"0000\" red:.red_sha=\"x\" red:.base_sha=\"x\" kept:.verdict=\"not_kept\" kept:.head_sha=\"x\" \
+              kept:.run_id=\"run-0002\" kept:.plan_sha256=\"0000\" kept:.red_sha=\"x\" kept:.base_sha=\"x\" kept:.test_defect=false; do
+    defect_plan '.'
+    case "$case" in
+      rm-red) rm "$rd/$BASE.json" ;;
+      rm-kept) rm "$rd/kept-$HEAD_SHA.json" ;;
+      red:*) jq "${case#red:}" "$rd/$BASE.json" > "$T/r.json" && mv "$T/r.json" "$rd/$BASE.json" ;;
+      kept:*) jq "${case#kept:}" "$rd/kept-$HEAD_SHA.json" > "$T/r.json" && mv "$T/r.json" "$rd/kept-$HEAD_SHA.json" ;;
+    esac
+    findef
+    refused
+  done
+}
+
+@test "test_defect: a change beyond the bound test file refuses" {
+  defect_plan '.'
+  commit_file "$WORK" a.txt more
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence ".plan_sha256 = \"$DSHA\" | .gates.format = {status:\"pass\"} | .gates.layering = {status:\"pass\"}"
+  local rd="$T/trusted/evidence/run-0001/repro"
+  jq --arg h "$HEAD_SHA" '.head_sha = $h' "$rd/kept-$(git -C "$WORK" rev-parse HEAD~1).json" > "$rd/kept-$HEAD_SHA.json"
+  jq --arg h "$HEAD_SHA" '.head_sha = $h' "$(EVROOT "$(git -C "$WORK" rev-parse HEAD~1)")/repeat.json" > "$(EVROOT)/repeat.json"
+  findef
+  refused
 }
