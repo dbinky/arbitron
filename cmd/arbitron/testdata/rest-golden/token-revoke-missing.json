@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "DELETE",
+    "path": "/api/v1/tokens/{inst.missing}"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "token not found"
+  }
+}

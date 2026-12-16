@@ -290,7 +290,7 @@ func TestScheduleTools_RunNow_AdminCanFire(t *testing.T) {
 	assert.Equal(t, 1, firer.calls)
 }
 
-// Failure: creator unresolved => MCP error mentioning conflict.
+// Failure: creator unresolved => CONFLICT, as REST.
 func TestScheduleTools_RunNow_CreatorUnresolved(t *testing.T) {
 	repo := newMCPSchedRepo()
 	owner := uuid.New()
@@ -300,5 +300,5 @@ func TestScheduleTools_RunNow_CreatorUnresolved(t *testing.T) {
 	res := callSchedule(t, srv, userCtx(owner), "schedule_run_now", map[string]any{"id": s.ID.String()})
 
 	assert.True(t, res.IsError)
-	assert.Contains(t, schedTextOf(t, res), "conflict")
+	requireToolErrorCode(t, res, "CONFLICT")
 }

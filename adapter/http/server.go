@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,10 +15,16 @@ import (
 	"github.com/go-chi/httprate"
 	"github.com/google/uuid"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
+	"github.com/arbitron/arbitron/adapter/apimap"
+	"github.com/arbitron/arbitron/domain/audit"
 	"github.com/arbitron/arbitron/domain/config"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
+	"github.com/arbitron/arbitron/domain/modelidentity"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/settings"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -52,6 +57,13 @@ type QueueManagerPort interface {
 	Evaluate(ctx context.Context) error
 }
 
+// HoldReportService is the domain service behind GET /system/hold. The report is
+// authorized INSIDE the service (engine.HoldReporter), so the handler only maps
+// its sentinels; the route's admin gate is a second, transport-level check.
+type HoldReportService interface {
+	Report(ctx context.Context) (engine.HoldReport, error)
+}
+
 // RouterDeps bundles all dependencies required by NewRouter, replacing
 // the previous 14-parameter function signature.
 type RouterDeps struct {
@@ -61,9 +73,11 @@ type RouterDeps struct {
 	// for the workflow CRUD/list/load handlers. Optional: when nil, a default
 	// service over Workflows (no publisher lookup) is constructed by the handler.
 	WorkflowSvc *workflow.Service
-	Instances   instance.InstanceRepository
-	NodeExecs   instance.NodeExecutionRepository
-	Snapshots   instance.VariableSnapshotRepository
+	// WorkflowRead supplies the canonical manifest plus retained arrangement.
+	WorkflowRead *layout.WorkflowReadService
+	Instances    instance.InstanceRepository
+	NodeExecs    instance.NodeExecutionRepository
+	Snapshots    instance.VariableSnapshotRepository
 	// Dismissals is the per-user instance dismissal repository. When non-nil
 	// (together with DismissalUsers), the dismiss/restore/dismiss-all routes are
 	// registered and GET /instances becomes per-user-aware.
@@ -135,6 +149,10 @@ type RouterDeps struct {
 	// outlives any single request and the probe forks at most once per TTL. Nil
 	// omits the backends list (legacy/tests).
 	BackendHealth BackendHealthChecker
+	// HoldReporter powers GET /system/hold, the maintenance report promotion's
+	// drain and the stalled-launch procedure read. The route stays registered
+	// when nil and reports itself unavailable (legacy/tests).
+	HoldReporter HoldReportService
 	// Layouts supplies authorized revision-scoped status/retry and the instance layout block.
 	// Routes remain registered when nil, reporting explicit unavailability.
 	Layouts LayoutQueryService
@@ -143,6 +161,31 @@ type RouterDeps struct {
 	// SubtreeEvents enables ?subtree=1 only when GraphState is also set.
 	// Otherwise subtree requests return 501; per-instance mode is unchanged.
 	SubtreeEvents SubtreeSubscriber
+	// SystemAdmin owns queue/Teams authorization and mutations. Nil builds a legacy fallback.
+	SystemAdmin *settings.SystemAdmin
+	// InstanceList owns the dismissal-aware list. Nil uses the handler's legacy seams.
+	InstanceList *engine.InstanceListQuery
+	// Version is the server build version reported by GET /api/v1/health
+	// (buildinfo.Version in production). Empty is reported verbatim so a
+	// missing composition-root wiring is visible.
+	Version string
+	// Connections powers the admin-only connection routes; nil disables them.
+	Connections *provider.ConnectionService
+	// ModelDiscovery powers connection model listing; nil reports unavailable.
+	ModelDiscovery *provider.ModelDiscoveryService
+	// Profiles enables profile and provider-capabilities routes.
+	// Read/write authorization lives in the shared profile service.
+	Profiles *provider.ProfileService
+	// ModelCatalog enables GET /model-catalog and POST /model-catalog/refresh.
+	// It is the same refresh coordinator admin face used by MCP. Nil omits routes.
+	ModelCatalog ModelCatalogAdmin
+	// IdentityPolicy enables GET/PUT /model-identity-policy (admin-only in the service).
+	IdentityPolicy *modelidentity.PolicyService
+	// AuditSvc backs GET /workflows/{name}/audit (admin gate in the service).
+	// Nil keeps the route registered and answering 503 UNAVAILABLE.
+	AuditSvc *audit.Service
+	// InteractiveTurns serves detached sends, durable results and history. Nil disables the routes.
+	InteractiveTurns engine.InteractiveTurnService
 }
 
 // NewRouter creates the chi router with all API routes wired up.
@@ -210,11 +253,15 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 
 	wfHandler := NewWorkflowHandler(d.Workflows, d.Service, d.FileReader, d.Instances, d.ProfileChecker)
 	wfHandler.SetWorkflowService(d.WorkflowSvc)
+	wfHandler.SetWorkflowRead(d.WorkflowRead)
+	// Lifecycle, audit and group routes share the publisher-aware workflow service.
+	wfAdmin := NewWorkflowAdminHandler(wfHandler.wfSvc, d.AuditSvc)
 	if d.ConnChecker != nil {
 		wfHandler.SetConnectionChecker(d.ConnChecker)
 	}
 	instHandler := NewInstanceHandler(d.Instances, d.NodeExecs, d.Snapshots, d.Service)
 	instHandler.SetLayouts(d.Layouts)
+	instHandler.SetInstanceList(d.InstanceList)
 	layoutHandler := NewLayoutHandler(d.Layouts)
 	if d.GraphState != nil {
 		instHandler.SetGraphState(d.GraphState)
@@ -239,11 +286,20 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		streamHandler.SetSubtreeStreaming(d.SubtreeEvents, d.GraphState, 0)
 	}
 	sysStreamHandler := NewSystemStreamHandler(d.EventBus, d.Instances)
-	settings := d.Settings
-	if settings == nil {
-		settings = config.NewSettingsStore(&d.Config.Notifications.Teams)
+	settingsStore := d.Settings
+	if settingsStore == nil {
+		settingsStore = config.NewSettingsStore(&d.Config.Notifications.Teams)
 	}
-	sysHandler := &SystemHandler{config: d.Config, settings: settings, systemSettings: d.SystemSettings, queueManager: d.QueueManager, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth}
+	systemAdmin := d.SystemAdmin
+	if systemAdmin == nil {
+		// Legacy/test fallback over the same config and settings.
+		var queue settings.QueueConfigurator
+		if d.QueueManager != nil {
+			queue = d.QueueManager
+		}
+		systemAdmin = settings.NewSystemAdmin(settingsStore, queue, config.NewQueueCapsStore(d.Config))
+	}
+	sysHandler := &SystemHandler{config: d.Config, settings: settingsStore, systemSettings: d.SystemSettings, admin: systemAdmin, queueRepo: d.QueueRepo, backendHealth: d.BackendHealth, holdReporter: d.HoldReporter}
 
 	var interactiveHandler *InteractiveHandler
 	if d.ConversationHandler != nil {
@@ -265,9 +321,10 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		// System-wide WebSocket stream
 		r.Get("/ws", sysStreamHandler.HandleWebSocket)
 
-		// System endpoints
+		// System endpoints. /health is the arb version handshake: build version
+		// plus the integer REST apiVersion.
 		r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
-			WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			WriteJSON(w, http.StatusOK, apidto.Health{Status: "ok", Version: d.Version, APIVersion: apidto.APIVersion})
 		})
 
 		// Whoami: returns the caller's identity projection (RBAC Phase 1). Behind
@@ -281,6 +338,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 		r.Get("/system/config", sysHandler.GetConfig)
 		r.Put("/system/config/queue", sysHandler.UpdateQueueConfig)
 		r.Put("/system/config/teams", sysHandler.UpdateTeamsConfig)
+		r.Get("/system/hold", sysHandler.GetHold)
 
 		// Department dashboard stats (Phase 4). Inside the auth group so the
 		// service reads the caller identity from context for the department clamp.
@@ -309,6 +367,17 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 			r.Get("/{name}/files/*", wfHandler.ReadFile)
 			r.Put("/{name}/files/*", wfHandler.WriteFile)
 			r.Delete("/{name}/files/*", wfHandler.DeleteFile)
+			r.Post("/{name}/rename", wfAdmin.Rename)
+			r.Post("/{name}/duplicate", wfAdmin.Duplicate)
+			r.Post("/{name}/unpublish", wfAdmin.Unpublish)
+			r.Post("/{name}/archive", wfAdmin.Archive)
+			r.Post("/{name}/unarchive", wfAdmin.Unarchive)
+			r.Post("/{name}/transfer", wfAdmin.Transfer)
+			r.Get("/{name}/audit", wfAdmin.Audit)
+			r.Get("/{name}/groups", wfAdmin.ListGroups)
+			r.Get("/{name}/groups/{nodeId}", wfAdmin.GetGroup)
+			r.Put("/{name}/groups/{nodeId}", wfAdmin.UpsertGroup)
+			r.Delete("/{name}/groups/{nodeId}", wfAdmin.DeleteGroup)
 		})
 
 		// Schedule endpoints (org-readiness Phase 3). Static /enable & /disable
@@ -376,6 +445,12 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 				r.Post("/{id}/interact/end", interactiveHandler.EndSession)
 				r.Post("/{id}/interactive/abandon", interactiveHandler.AbandonSession)
 			}
+			if d.InteractiveTurns != nil {
+				turnHandler := NewInteractiveTurnHandler(d.InteractiveTurns)
+				r.Post("/{id}/interact/messages", turnHandler.Send)
+				r.Get("/{id}/interact/turns/{turnId}", turnHandler.Turn)
+				r.Get("/{id}/interact/history", turnHandler.History)
+			}
 		})
 
 		// Personal API token endpoints. The service scopes every call to the
@@ -405,6 +480,44 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 			r.Route("/users", func(r chi.Router) {
 				r.Get("/", uh.List)
 				r.Put("/{id}/role", uh.SetRole)
+			})
+		}
+
+		// Model profiles and provider capabilities share the MCP service.
+		if d.Profiles != nil {
+			ph := NewProfileHandler(d.Profiles)
+			r.Route("/profiles", func(r chi.Router) {
+				r.Get("/", ph.List)
+				r.Post("/", ph.Create)
+				r.Get("/{alias}", ph.Get)
+				r.Put("/{alias}", ph.Update)
+				r.Delete("/{alias}", ph.Delete)
+			})
+			r.Get("/providers/capabilities", ph.Capabilities)
+		}
+
+		// Admin model catalog and identity policy use the same services as MCP.
+		if d.ModelCatalog != nil {
+			mh := NewModelCatalogHandler(d.ModelCatalog)
+			r.Get("/model-catalog", mh.List)
+			r.Post("/model-catalog/refresh", mh.Refresh)
+		}
+		if d.IdentityPolicy != nil {
+			ih := NewIdentityPolicyHandler(d.IdentityPolicy)
+			r.Get("/model-identity-policy", ih.Get)
+			r.Put("/model-identity-policy", ih.Update)
+		}
+
+		// Connection authorization lives in the shared services.
+		if d.Connections != nil {
+			ch := NewConnectionHandler(d.Connections, d.ModelDiscovery)
+			r.Route("/connections", func(r chi.Router) {
+				r.Get("/", ch.List)
+				r.Post("/", ch.Create)
+				r.Get("/{name}", ch.Get)
+				r.Put("/{name}", ch.Update)
+				r.Delete("/{name}", ch.Delete)
+				r.Get("/{name}/models", ch.Models)
 			})
 		}
 	})
@@ -488,24 +601,27 @@ type BackendHealthChecker interface {
 	Backends(ctx context.Context) []config.RedactedBackend
 }
 
-// SystemHandler handles system configuration endpoints.
+// SystemHandler handles transport parsing; SystemAdmin owns queue/Teams authorization and updates.
 type SystemHandler struct {
-	mu             sync.Mutex // guards the runtime-mutable Queue caps on config
 	config         *config.Config
 	settings       *config.SettingsStore // synchronized owner of Teams settings
 	systemSettings *settings.Service
-	queueManager   QueueManagerPort
+	admin          *settings.SystemAdmin
 	queueRepo      instance.QueueRepository
 	// backendHealth is the shared, TTL-cached backend-health component injected
 	// from the composition root. When nil, the handler omits the backends list
 	// (legacy/tests) rather than forking an uncached probe per request.
 	backendHealth BackendHealthChecker
+	// holdReporter powers GET /system/hold. When nil the route reports itself
+	// unavailable rather than inventing a report (legacy/tests only: production
+	// always builds one, with a nil hold when no flag file is configured).
+	holdReporter HoldReportService
 }
 
-// requireAdmin refuses a server-wide write from anyone but an admin: 401 with
-// no identity, 403 for a non-admin. It reports whether the caller may proceed.
-// The queue caps and the Teams alert webhook have no domain service to hold
-// the check, so the handler is the boundary (as for system settings).
+// requireAdmin refuses a server-wide read or write from anyone but an admin: 401
+// with no identity, 403 for a non-admin. It reports whether the caller may
+// proceed. GET /system/hold uses it ahead of its service's own check, so a
+// non-admin is refused even when no hold reporter is configured.
 func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	id, ok := identity.FromContext(r.Context())
 	if !ok {
@@ -519,16 +635,31 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func writeSystemSettingsError(w http.ResponseWriter, err error) {
+// writeSystemAdminError preserves the system routes' dependency error responses.
+func writeSystemAdminError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, identity.ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
-	case errors.Is(err, identity.ErrForbidden):
-		WriteError(w, http.StatusForbidden, "FORBIDDEN", "admin only")
-	case errors.Is(err, settings.ErrInvalid):
-		WriteError(w, http.StatusBadRequest, "INVALID_SETTINGS", err.Error())
+	case errors.Is(err, settings.ErrQueueUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "queue manager not available")
+	case errors.Is(err, settings.ErrTeamsUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "teams settings not available")
 	default:
-		WriteError(w, http.StatusInternalServerError, "INTERNAL", "system settings unavailable")
+		writeSystemSettingsError(w, err)
+	}
+}
+
+func writeSystemSettingsError(w http.ResponseWriter, err error) {
+	c := apimap.ClassifyKnown(err, identity.ErrUnauthenticated, identity.ErrForbidden, settings.ErrInvalid)
+	switch c.Code {
+	case "UNAUTHENTICATED":
+		WriteError(w, c.Status, c.Code, "authentication required")
+	case "FORBIDDEN":
+		WriteError(w, c.Status, c.Code, "admin only")
+	case "INVALID_SETTINGS":
+		WriteError(w, c.Status, c.Code, err.Error())
+	default:
+		// Documented local override: unknown settings errors have always been
+		// code "INTERNAL" with a fixed message, not "INTERNAL_ERROR".
+		WriteError(w, c.Status, "INTERNAL", "system settings unavailable")
 	}
 }
 
@@ -542,7 +673,7 @@ func (h *SystemHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		writeSystemSettingsError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, values)
+	WriteJSON(w, http.StatusOK, apimap.SystemSettings(values))
 }
 
 func (h *SystemHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -594,7 +725,7 @@ func (h *SystemHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeSystemSettingsError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, values)
+	WriteJSON(w, http.StatusOK, apimap.SystemSettings(values))
 }
 
 // GetConfig handles GET /system/config using the shared redacted allow-list.
@@ -607,9 +738,8 @@ func (h *SystemHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	teams := h.settings.GetTeams()
-	h.mu.Lock()
-	resp := config.Redact(h.config, teams)
-	h.mu.Unlock()
+	var resp config.RedactedConfig
+	h.admin.ReadConfigLocked(func() { resp = config.Redact(h.config, teams) })
 
 	resp.Queue.RunningCount = running
 	resp.Queue.QueuedCount = queued
@@ -622,6 +752,77 @@ func (h *SystemHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	if h.backendHealth != nil {
 		resp.Backends = h.backendHealth.Backends(r.Context())
 	}
+	WriteJSON(w, http.StatusOK, apimap.SystemConfig(resp))
+}
+
+// holdReportResponse is the wire shape of GET /system/hold. The lists are
+// always present ([] never null) and the clock is RFC 3339 or null, because the
+// drain and the stalled-launch procedure parse them rather than treat an absent
+// key as zero.
+type holdReportResponse struct {
+	Held               bool             `json:"held"`
+	Configured         bool             `json:"configured"`
+	Walkers            []holdWalkerJSON `json:"walkers"`
+	Turns              []uuid.UUID      `json:"turns"`
+	LastInstanceUpdate *string          `json:"last_instance_update"`
+	QuietSeconds       int64            `json:"quiet_seconds"`
+	Quiet              bool             `json:"quiet"`
+}
+
+// holdWalkerJSON is one live walker registration in the hold report.
+type holdWalkerJSON struct {
+	InstanceID uuid.UUID `json:"instance_id"`
+	NodeID     string    `json:"node_id"`
+	NodeType   string    `json:"node_type"`
+	Since      string    `json:"since"`
+}
+
+// GetHold handles GET /system/hold: whether the server is held, the walkers and
+// interactive turns it is driving, and when an instance last changed. Admin
+// only. The service re-checks the caller, so the authorization boundary does not
+// depend on this gate.
+func (h *SystemHandler) GetHold(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if h.holdReporter == nil {
+		WriteError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "maintenance report unavailable")
+		return
+	}
+	report, err := h.holdReporter.Report(r.Context())
+	if err != nil {
+		switch {
+		case errors.Is(err, identity.ErrUnauthenticated):
+			writeSystemSettingsError(w, identity.ErrUnauthenticated)
+		case errors.Is(err, identity.ErrForbidden):
+			writeSystemSettingsError(w, identity.ErrForbidden)
+		default:
+			slog.Error("system hold report failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "INTERNAL", "maintenance report unavailable")
+		}
+		return
+	}
+	resp := holdReportResponse{
+		Held:         report.Held,
+		Configured:   report.Configured,
+		Walkers:      make([]holdWalkerJSON, 0, len(report.Walkers)),
+		Turns:        make([]uuid.UUID, 0, len(report.Turns)),
+		QuietSeconds: report.QuietSeconds,
+		Quiet:        report.Quiet,
+	}
+	if !report.LastInstanceUpdate.IsZero() {
+		at := report.LastInstanceUpdate.UTC().Format(APITimeFormat)
+		resp.LastInstanceUpdate = &at
+	}
+	for _, walker := range report.Walkers {
+		resp.Walkers = append(resp.Walkers, holdWalkerJSON{
+			InstanceID: walker.InstanceID,
+			NodeID:     walker.NodeID,
+			NodeType:   walker.NodeType,
+			Since:      walker.Since.UTC().Format(APITimeFormat),
+		})
+	}
+	resp.Turns = append(resp.Turns, report.Turns...)
 	WriteJSON(w, http.StatusOK, resp)
 }
 
@@ -631,62 +832,45 @@ type updateQueueConfigRequest struct {
 	PerUserCap *int `json:"perUserCap"`
 }
 
-// UpdateQueueConfig handles PUT /system/config/queue.
+// UpdateQueueConfig parses a partial update; the shared service authorizes and applies it.
 func (h *SystemHandler) UpdateQueueConfig(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
+	if err := h.admin.Authorize(r.Context()); err != nil {
+		writeSystemSettingsError(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var req updateQueueConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	var req *updateQueueConfigRequest
+	if err := decoder.Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
 		return
 	}
-
-	if req.GlobalCap != nil && *req.GlobalCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "globalCap must be >= 0 (0 = unlimited)")
-		return
-	}
-	if req.PerUserCap != nil && *req.PerUserCap < 0 {
-		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "perUserCap must be >= 0 (0 = unlimited)")
+	if _, err := decoder.Token(); req == nil || err != io.EOF {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: expected one JSON object")
 		return
 	}
 
-	h.mu.Lock()
-	oldGlobalCap := h.config.Queue.GlobalCap
-	oldPerUserCap := h.config.Queue.PerUserCap
-
-	newGlobalCap := oldGlobalCap
-	newPerUserCap := oldPerUserCap
-	if req.GlobalCap != nil {
-		newGlobalCap = *req.GlobalCap
-	}
-	if req.PerUserCap != nil {
-		newPerUserCap = *req.PerUserCap
-	}
-	h.config.Queue.GlobalCap = newGlobalCap
-	h.config.Queue.PerUserCap = newPerUserCap
-	h.mu.Unlock()
-
-	h.queueManager.UpdateConfig(newGlobalCap, newPerUserCap)
-
-	// If cap was raised, trigger queue evaluation.
-	capRaised := (newGlobalCap == 0 && oldGlobalCap > 0) ||
-		(newGlobalCap > oldGlobalCap) ||
-		(newPerUserCap == 0 && oldPerUserCap > 0) ||
-		(newPerUserCap > oldPerUserCap)
-	if capRaised {
-		go func() {
-			if err := h.queueManager.Evaluate(context.Background()); err != nil {
-				slog.Error("queue config update: evaluation failed", "error", err)
-			}
-		}()
+	// One checked range for every transport (G-26). A number that does not fit
+	// a Go int, or a fraction, already failed decoding above.
+	for _, c := range []struct {
+		name string
+		v    *int
+	}{{"globalCap", req.GlobalCap}, {"perUserCap", req.PerUserCap}} {
+		if c.v == nil {
+			continue
+		}
+		if problem := settings.QueueCapProblem(c.name, int64(*c.v)); problem != "" {
+			WriteError(w, http.StatusBadRequest, "BAD_REQUEST", problem)
+			return
+		}
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"globalCap":  newGlobalCap,
-		"perUserCap": newPerUserCap,
-	})
+	res, err := h.admin.PatchQueueConfig(r.Context(), req.GlobalCap, req.PerUserCap)
+	if err != nil {
+		writeSystemAdminError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, apimap.QueueConfig(res))
 }
 
 // updateTeamsConfigRequest is the JSON body for updating Teams notification
@@ -701,13 +885,19 @@ type updateTeamsConfigRequest struct {
 // config.ValidateTeamsWebhookURL (absolute https + non-private host);
 // otherwise the request is rejected and config is left unchanged.
 func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
+	if err := h.admin.Authorize(r.Context()); err != nil {
+		writeSystemSettingsError(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var req updateTeamsConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	var req *updateTeamsConfigRequest
+	if err := decoder.Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: "+err.Error())
+		return
+	}
+	if _, err := decoder.Token(); req == nil || err != io.EOF {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request body: expected one JSON object")
 		return
 	}
 
@@ -718,12 +908,10 @@ func (h *SystemHandler) UpdateTeamsConfig(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Route the partial update through the synchronized store so the HTTP
-	// writer, the MCP writer, and the notifier's live read all share one mutex.
-	result := h.settings.SetTeams(req.WebhookURL, req.Enabled)
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"enabled":    result.Enabled,
-		"webhookUrl": config.RedactWebhookURL(result.WebhookURL),
-	})
+	result, err := h.admin.UpdateTeamsConfig(r.Context(), settings.TeamsUpdate{WebhookURL: req.WebhookURL, Enabled: req.Enabled})
+	if err != nil {
+		writeSystemAdminError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, apimap.TeamsConfig(result))
 }

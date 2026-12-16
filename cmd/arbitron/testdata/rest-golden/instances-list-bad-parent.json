@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/instances?parent=not-a-uuid"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "INVALID_PARENT",
+    "error": "invalid parent selector \"not-a-uuid\": expected \"roots\" or an instance UUID"
+  }
+}

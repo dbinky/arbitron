@@ -278,10 +278,14 @@ func TestRouter_Health(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 
-	var resp map[string]string
+	// /health now carries the version handshake: apiVersion is a number, so
+	// decode into map[string]any (the deprecated NewRouter sets no Version).
+	var resp map[string]any
 	err := json.NewDecoder(w.Body).Decode(&resp)
 	require.NoError(t, err)
 	assert.Equal(t, "ok", resp["status"])
+	assert.Equal(t, "", resp["version"])
+	assert.Equal(t, float64(1), resp["apiVersion"])
 }
 
 // ---------------------------------------------------------------------------

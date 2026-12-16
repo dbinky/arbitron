@@ -45,7 +45,7 @@ func TestAuthMiddleware_MissingUsers_PanicsAtWireTime(t *testing.T) {
 func TestAuthMiddleware_WellWired_NoPanic(t *testing.T) {
 	require.NotPanics(t, func() {
 		m := NewAuthMiddleware(identity.ModeLocal, "", nil, nil, newFakeUserRepo(), wiringGroups())
-		assert.NotNil(t, m.local)
+		assert.NotNil(t, m.localMode)
 		assert.Nil(t, m.org)
 		assert.Nil(t, m.edge)
 	})
@@ -53,6 +53,6 @@ func TestAuthMiddleware_WellWired_NoPanic(t *testing.T) {
 		m := NewEdgeAuthMiddleware(cfHeader, &fakeEdgeVerifier{}, &fakeEmailProvisioner{}, newFakeUserRepo(), wiringGroups())
 		assert.NotNil(t, m.edge)
 		assert.Nil(t, m.org)
-		assert.Nil(t, m.local)
+		assert.Nil(t, m.localMode)
 	})
 }

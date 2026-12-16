@@ -65,7 +65,8 @@ rm -rf "$OUT" "$INIT_WS"/.arb-review.tmp.* || fail "cannot remove the earlier ex
 
 TMP="$(mktemp -d)"
 NEW=""
-trap 'rm -rf "$TMP" ${NEW:+"$NEW"}' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; rm -rf "$TMP" ${NEW:+"$NEW"}' EXIT
+trap 'exit 1' HUP INT TERM
 arb_sync || fail "$ARB_ERR"
 [ "$ARB_HEAD" = "$SHA" ] || refuse "HEAD $ARB_HEAD is not $SHA"
 arb_dirty > "$TMP/dirty" || fail "$ARB_ERR"

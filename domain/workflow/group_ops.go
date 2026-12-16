@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/arbitron/arbitron/domain/audit"
 )
 
 // GroupUpsert is the complete author-supplied definition of ONE parallel_group
@@ -74,6 +76,7 @@ func (s *Service) UpsertGroup(ctx context.Context, workflowName string, up Group
 	if err != nil {
 		return nil, err
 	}
+	s.audit.Record(ctx, audit.ActionWorkflowGroupUpsert, workflowName, auditDetail(map[string]string{"nodeId": up.NodeID}))
 	graph, _ := AnalyzeGroups(wf)
 	view, _ := buildGroupView(wf, graph, up.NodeID, findings)
 	return view, nil
@@ -158,6 +161,7 @@ func (s *Service) DeleteGroup(ctx context.Context, workflowName, nodeID string) 
 	if err := s.Update(ctx, workflowName, wf); err != nil {
 		return nil, err
 	}
+	s.audit.Record(ctx, audit.ActionWorkflowGroupDelete, workflowName, auditDetail(map[string]string{"nodeId": nodeID}))
 	return &GroupDeleteResult{NodeID: nodeID, RetainedNodes: retained}, nil
 }
 

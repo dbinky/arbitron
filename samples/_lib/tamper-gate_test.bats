@@ -1484,3 +1484,25 @@ sed_replace_tests_line() {
   [ "$(j '.clean')" = "false" ]
   [ "$(j '[.findings[].kind]|index("assertions_dropped")!=null')" = "true" ]
 }
+
+@test "classify JS test-runner setup files as tests, not source" {
+  mkdir -p "$WORK/web/src"
+  echo x > "$WORK/web/src/test-setup.ts"
+  echo x > "$WORK/web/src/setupTests.js"
+  echo x > "$WORK/web/src/setup-tests.tsx"
+  echo x > "$WORK/web/vitest.setup.ts"
+  echo x > "$WORK/web/jest.setup.mjs"
+  echo x > "$WORK/web/src/setup.ts"
+  echo x > "$WORK/web/src/contestsetup.ts"
+  change
+  gate_raw --classify "$BASE" HEAD
+  role() { j ".files[] | select(.path==\"web/$1\") | .role"; }
+  [ "$(role src/test-setup.ts)" = "test" ]
+  [ "$(role src/setupTests.js)" = "test" ]
+  [ "$(role src/setup-tests.tsx)" = "test" ]
+  [ "$(role vitest.setup.ts)" = "test" ]
+  [ "$(role jest.setup.mjs)" = "test" ]
+  # Ordinary setup code, and a word that merely contains "test", stay source.
+  [ "$(role src/setup.ts)" = "source" ]
+  [ "$(role src/contestsetup.ts)" = "source" ]
+}

@@ -338,3 +338,7 @@ func TestHTTPAuthzE2E_InstancePause(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 }
+
+func (r *httpAuthzInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
+}

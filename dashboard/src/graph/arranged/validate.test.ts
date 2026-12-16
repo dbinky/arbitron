@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -715,6 +715,13 @@ describe('resolveDisplayGeometry', () => {
   })
 })
 
+// These tests run the Go layout engine (`go run` from the repository root,
+// one level above dashboard/). A copy of the package on its own, as a mutation
+// tester makes, has no repository around it: the tests are skipped there, and
+// run wherever the repository is (every local and CI run).
+const repoRoot = resolve('..')
+const hasRepoRoot = existsSync(join(repoRoot, 'go.mod'))
+
 describe('server geometry parity and fixture transforms', () => {
   it.each(Object.keys(RENDERER_CONTRACT))('rejects any same-version change to contract.%s', key => {
     const geo = fixtureGeometry()
@@ -932,7 +939,7 @@ describe('server geometry parity and fixture transforms', () => {
   })
 
   // Test-only measurements establish wire/geometry parity, not rendered acceptance.
-  it.each(['default', 'zero policy values'])(
+  it.skipIf(!hasRepoRoot).each(['default', 'zero policy values'])(
     'validates all three Go Arrange samples with %s',
     policy => {
       const dir = mkdtempSync(join(tmpdir(), 'arbitron-layout-parity-'))
@@ -969,7 +976,7 @@ func main() {
 `,
         )
         const raw = execFileSync('go', ['run', main], {
-          cwd: resolve('..'),
+          cwd: repoRoot,
           encoding: 'utf8',
           timeout: 60_000,
         })

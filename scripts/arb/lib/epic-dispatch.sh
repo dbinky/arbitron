@@ -391,7 +391,7 @@ TMP="$(mktemp -d)"
 # STAGE: this step's staging file or repo, removed on any exit before it is
 # renamed into place.
 STAGE=""
-trap 'rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 
 # load_record: one private copy of the check record, validated, then used.

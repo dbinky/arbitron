@@ -406,6 +406,24 @@ func (r *InstanceRepo) List(ctx context.Context, filters instance.ListFilters) (
 }
 
 func (r *InstanceRepo) UpdateState(ctx context.Context, id uuid.UUID, state instance.State) error {
+	if state == instance.StatePaused {
+		// Pause's authorized read can precede a cancellation or completion.
+		// Check eligibility in the write so a stale request cannot reopen it.
+		const q = `UPDATE instances SET state = 'paused', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ')
+ WHERE id = ? AND state IN ('running','waiting')`
+		res, err := r.db.ExecContext(ctx, q, uuidToString(id))
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("pausing instance: %w", err)
+		}
+		if n == 0 {
+			return fmt.Errorf("pausing instance %s: %w", id, instance.ErrNotRunning)
+		}
+		return nil
+	}
 	err := r.queries.UpdateInstanceState(ctx, generated.UpdateInstanceStateParams{
 		ID:    uuidToString(id),
 		State: string(state),
@@ -461,6 +479,44 @@ func (r *InstanceRepo) SetCompleted(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RestorePaused implements instance.InstanceRepository. The `state = 'paused'`
+// predicate is the whole point: a cancellation that commits after Resume's
+// authorized read wins, and this write then matches no row.
+func (r *InstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	var (
+		q    string
+		args []any
+	)
+	switch restore.State {
+	case instance.StateRunning, instance.StateWaiting:
+		q = `UPDATE instances SET state = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{string(restore.State), uuidToString(id)}
+	case instance.StateQueued:
+		q = `UPDATE instances SET state = 'queued', queued_at = ?, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(timeToString(restore.QueuedAt)), uuidToString(id)}
+	case instance.StateFailed:
+		q = `UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = ` + updatedAtOnWrite + `, updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state = 'paused'`
+		args = []any{stringToNullString(restore.FailedNodeID), uuidToString(id)}
+	default:
+		return fmt.Errorf("restoring paused instance %s: unsupported state %q", id, restore.State)
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("restoring paused instance %s: %w", id, instance.ErrNotPaused)
+	}
+	return nil
+}
+
 // listRunningWithLinkSQL keeps recovery reads on the full spawn/group link
 // projection, including depth. queries/instances.sql documents the predicate.
 const listRunningWithLinkSQL = `SELECT ` + instanceColumnsWithLink + ` FROM instances WHERE state = 'running'`
@@ -482,55 +538,48 @@ func (r *InstanceRepo) UpdatePriority(ctx context.Context, id uuid.UUID, priorit
 	return nil
 }
 
+// updatedAtOnWrite is the SQL stamp for instances.updated_at on the updates
+// written below. It is evaluated by SQLite when the statement runs, not in Go
+// before the write queues behind the single connection: a write delayed in the
+// pool would otherwise land with a timestamp older than the write itself, and
+// ActivityClock would report the server as quieter than it is. The format is
+// the one timeToString produces (fixed-width UTC RFC3339), so stored stamps
+// stay comparable as strings. The same expression is what the generated
+// queries use (see UpdateInstanceCurrentNode).
+const updatedAtOnWrite = `strftime('%Y-%m-%dT%H:%M:%SZ')`
+
+// SetWaiting stamps updated_at when the statement executes (hand-written for
+// that reason; see updatedAtOnWrite).
 func (r *InstanceRepo) SetWaiting(ctx context.Context, id uuid.UUID, waitingUntil *time.Time) error {
-	now := timeToString(time.Now().UTC())
 	idStr := uuidToString(id)
 	if waitingUntil != nil {
-		err := r.queries.SetWaitingWithTimer(ctx, generated.SetWaitingWithTimerParams{
-			WaitingUntil: timeToNullString(waitingUntil),
-			UpdatedAt:    now,
-			ID:           idStr,
-		})
-		if err != nil {
+		q := `UPDATE instances SET state = 'waiting', waiting_until = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+		if _, err := r.db.ExecContext(ctx, q, timeToNullString(waitingUntil), idStr); err != nil {
 			return fmt.Errorf("setting instance waiting: %w", err)
 		}
-	} else {
-		// When clearing waiting_until, we intentionally do NOT change the state.
-		// The caller is responsible for state transitions (e.g. back to 'running').
-		// This matches the Postgres adapter behavior.
-		err := r.queries.ClearWaitingUntil(ctx, generated.ClearWaitingUntilParams{
-			UpdatedAt: now,
-			ID:        idStr,
-		})
-		if err != nil {
-			return fmt.Errorf("clearing waiting_until: %w", err)
-		}
+		return nil
+	}
+	// When clearing waiting_until, we intentionally do NOT change the state.
+	// The caller is responsible for state transitions (e.g. back to 'running').
+	// This matches the Postgres adapter behavior.
+	q := `UPDATE instances SET waiting_until = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, idStr); err != nil {
+		return fmt.Errorf("clearing waiting_until: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookFields(ctx context.Context, id uuid.UUID, token *string, secretHash *string) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookFields(ctx, generated.SetWebhookFieldsParams{
-		WebhookToken:      ptrToNullString(token),
-		WebhookSecretHash: ptrToNullString(secretHash),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_token = ?, webhook_secret_hash = ?, webhook_received_at = NULL, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, ptrToNullString(token), ptrToNullString(secretHash), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook fields: %w", err)
 	}
 	return nil
 }
 
 func (r *InstanceRepo) SetWebhookReceived(ctx context.Context, id uuid.UUID, receivedAt time.Time) error {
-	now := timeToString(time.Now().UTC())
-	err := r.queries.SetWebhookReceived(ctx, generated.SetWebhookReceivedParams{
-		WebhookReceivedAt: stringToNullString(timeToString(receivedAt)),
-		UpdatedAt:         now,
-		ID:                uuidToString(id),
-	})
-	if err != nil {
+	q := `UPDATE instances SET webhook_received_at = ?, updated_at = ` + updatedAtOnWrite + ` WHERE id = ?`
+	if _, err := r.db.ExecContext(ctx, q, stringToNullString(timeToString(receivedAt)), uuidToString(id)); err != nil {
 		return fmt.Errorf("setting webhook received: %w", err)
 	}
 	return nil

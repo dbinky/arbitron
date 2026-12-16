@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/arbitron/arbitron/adapter/backendhealth"
+	"github.com/arbitron/arbitron/adapter/buildinfo"
 	"github.com/arbitron/arbitron/adapter/claudecli"
 	"github.com/arbitron/arbitron/adapter/codex"
 	configadapter "github.com/arbitron/arbitron/adapter/config"
@@ -46,6 +47,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -192,7 +194,7 @@ func newRootCmd() *cobra.Command {
 		Use:     "arbitron",
 		Short:   "Arbitron workflow orchestration engine",
 		Long:    "Arbitron is a Go-based workflow orchestration engine with hexagonal architecture.",
-		Version: version,
+		Version: buildinfo.Version,
 	}
 
 	// Make `--version`/`-v` print the same rich line as the `version` subcommand
@@ -206,6 +208,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newMCPCmd())
 	rootCmd.AddCommand(newConnectionCmd())
 	rootCmd.AddCommand(newVersionCmd())
+	rootCmd.AddCommand(newConfigCmd())
 
 	return rootCmd
 }
@@ -270,30 +273,43 @@ type domainStack struct {
 	// IdentityPolicy is the persisted, admin-editable D2 identity policy. Its
 	// mutation gate is injected with the shared ExecutionGate (B4/B12); until
 	// then updates fail closed.
-	IdentityPolicy *modelidentity.PolicyService
-	layout         *layoutStack
-	cfg            *config.Config
-	settings       *config.SettingsStore
-	logger         *slog.Logger
-	logCloser      io.Closer
-	db             *sql.DB
-	eng            *engine.Engine
-	workflowRepo   workflow.Repository
-	workflowSvc    *workflow.Service
-	auditSvc       *audit.Service
-	publishedRepo  *adaptsqlite.PublishedWorkflowRepo
-	instanceRepo   instance.InstanceRepository
-	nodeExecRepo   instance.NodeExecutionRepository
-	snapshotRepo   instance.VariableSnapshotRepository
-	fileReader     engine.FileReader
-	bus            engine.EventBus
-	queueMgr       *queue.Manager
-	queueRepo      instance.QueueRepository
+	IdentityPolicy    *modelidentity.PolicyService
+	layout            *layoutStack
+	cfg               *config.Config
+	settings          *config.SettingsStore
+	systemAdmin       *settingsdomain.SystemAdmin
+	queueCaps         *config.QueueCapsStore
+	instanceListQuery *engine.InstanceListQuery
+	logger            *slog.Logger
+	logCloser         io.Closer
+	db                *sql.DB
+	// ownerLock is the exclusive hold on the database file, taken before the
+	// open and released by Close after the database closes (DBLOCK-S1). It is
+	// nil for an unowned test peer or an in-memory database.
+	ownerLock     *adaptsqlite.OwnerLock
+	eng           *engine.Engine
+	workflowRepo  workflow.Repository
+	workflowSvc   *workflow.Service
+	workflowRead  *layout.WorkflowReadService
+	auditSvc      *audit.Service
+	publishedRepo *adaptsqlite.PublishedWorkflowRepo
+	instanceRepo  instance.InstanceRepository
+	nodeExecRepo  instance.NodeExecutionRepository
+	snapshotRepo  instance.VariableSnapshotRepository
+	fileReader    engine.FileReader
+	bus           engine.EventBus
+	queueMgr      *queue.Manager
+	queueRepo     instance.QueueRepository
 	// queueHold is the shared maintenance flag-file hold. initDomain wires it
 	// into the queue manager before any admission; Start later gives it to the
 	// watcher that drains work once the flag clears.
-	queueHold           queue.Hold
-	holdWatcher         *queue.HoldWatcher
+	queueHold   queue.Hold
+	holdWatcher *queue.HoldWatcher
+	// holdReporter powers GET /system/hold. It is built from the same live hold
+	// as the queue and the conversation handler, so the report, the refusals
+	// and the admission gate can never disagree about whether the server is
+	// held.
+	holdReporter        *engine.HoldReporter
 	scheduler           *queue.Scheduler
 	schedulerCancel     context.CancelFunc
 	scheduleEval        *schedule.Evaluator
@@ -301,12 +317,15 @@ type domainStack struct {
 	webhookRegistry     *adapthttp.WebhookRegistry
 	notifRepo           notification.Repository
 	dismissalRepo       instance.DismissalRepository
+	turnRepo            instance.InteractiveTurnRepository // accepted interactive turns (migration 041)
 	conversationHandler engine.ConversationHandler
-	pinLookup           *providersadapter.PinLookup // run-pin cache shared by the pinning resolver
-	profileChecker      workflow.ProfileChecker
-	profileResolver     provider.ProfileResolver // the live cache-backed resolver the executors use
-	connChecker         workflow.ConnectionChecker
-	connStore           provider.ConnectionStore
+	// interactiveTurns shares the conversation handler and its durable turn store.
+	interactiveTurns engine.InteractiveTurnService
+	pinLookup        *providersadapter.PinLookup // run-pin cache shared by the pinning resolver
+	profileChecker   workflow.ProfileChecker
+	profileResolver  provider.ProfileResolver // the live cache-backed resolver the executors use
+	connChecker      workflow.ConnectionChecker
+	connStore        provider.ConnectionStore
 	// profile-editing Phase 4: admin services exposed through the MCP profile_*
 	// and connection_* tools. profileSvc carries the capability ruleset +
 	// store-bound cache (its Reload recaches after a write); connSvc is the admin
@@ -408,6 +427,8 @@ func (ds *domainStack) close(ctx context.Context) {
 	// The lifecycle context (cancelled above) ends the spawn and group sweeps
 	// and the gather watch; join them, bounded, before closing the database.
 	waitRecoveryWorkers(ds.recoveryWG, ds.groupWatchDone, recoveryShutdownTimeout, logger)
+	// Join cancelled turns before closing their durable store.
+	ds.waitInteractiveTurns(logger)
 	// Stop the bearer last-used flusher's owned goroutine, draining any pending
 	// touches synchronously before the DB closes.
 	if ds.authMW != nil {
@@ -430,6 +451,13 @@ func (ds *domainStack) close(ctx context.Context) {
 	if ds.db != nil {
 		ds.db.Close()
 	}
+	// The owner lock outlives the database connection it guards: it is
+	// released only after the database has closed, never before (DBLOCK-S1).
+	if ds.ownerLock != nil {
+		if err := ds.ownerLock.Release(); err != nil {
+			logger.Error("owner lock release error", "error", err)
+		}
+	}
 	if ds.logCloser != nil {
 		ds.logCloser.Close()
 	}
@@ -446,6 +474,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		Engine:              ds.eng,
 		Workflows:           ds.workflowRepo,
 		WorkflowSvc:         ds.workflowSvc,
+		WorkflowRead:        ds.workflowRead,
 		AuditSvc:            ds.auditSvc,
 		Instances:           ds.instanceRepo,
 		NodeExecs:           ds.nodeExecRepo,
@@ -455,12 +484,15 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		Config:              ds.cfg,
 		Settings:            ds.settings,
 		SystemSettings:      ds.SystemSettings,
+		SystemAdmin:         ds.systemAdmin,
 		IdentityPolicy:      ds.IdentityPolicy,
 		ModelCatalog:        modelCatalog,
 		QueueManager:        ds.queueMgr,
+		QueueCaps:           ds.queueCaps,
 		QueueRepo:           ds.queueRepo,
 		Notifications:       ds.notifRepo,
 		ConversationHandler: ds.conversationHandler,
+		InteractiveTurns:    ds.interactiveTurns,
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
 		Connections:         ds.connStore,
@@ -473,6 +505,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		ScheduleService:     ds.scheduleSvc,
 		Logger:              ds.logger,
 		BackendHealth:       ds.backendHealth,
+		InstanceList:        ds.instanceListQuery,
 	}
 	if q := ds.layoutQuery(); q != nil {
 		deps.Layouts = q
@@ -488,6 +521,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		Service:             ds.eng,
 		Workflows:           ds.workflowRepo,
 		WorkflowSvc:         ds.workflowSvc,
+		WorkflowRead:        ds.workflowRead,
 		Instances:           ds.instanceRepo,
 		NodeExecs:           ds.nodeExecRepo,
 		Snapshots:           ds.snapshotRepo,
@@ -502,6 +536,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		QueueRepo:           ds.queueRepo,
 		NotifHandler:        notifHandler,
 		ConversationHandler: ds.conversationHandler,
+		InteractiveTurns:    ds.interactiveTurns,
 		WebhookHandler:      adapthttp.NewWebhookHandler(ds.webhookRegistry, ds.instanceRepo, ds.nodeExecRepo, ds.scheduler, ds.queueRepo, ds.queueMgr),
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
@@ -514,6 +549,17 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		DashboardStats:      ds.dashboardSvc,
 		ScheduleHandler:     adapthttp.NewScheduleHandler(ds.scheduleSvc),
 		BackendHealth:       ds.backendHealth,
+		SystemAdmin:         ds.systemAdmin,
+		InstanceList:        ds.instanceListQuery,
+		// /health version handshake (arb CLI phase 2).
+		Version: buildinfo.Version,
+		// Share the admin-gated connection services with MCP.
+		Connections:    ds.connSvc,
+		ModelDiscovery: ds.modelDiscovery,
+		Profiles:       ds.profileSvc,
+		IdentityPolicy: ds.IdentityPolicy,
+		AuditSvc:       ds.auditSvc,
+		HoldReporter:   ds.holdReporter,
 	}
 	// Assign Layouts only for a non-nil query, avoiding a typed-nil interface.
 	if q := ds.layoutQuery(); q != nil {
@@ -525,6 +571,10 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 	}
 	if ds.subtreeEvents != nil {
 		deps.SubtreeEvents = ds.subtreeEvents
+	}
+	// Reuse MCP's single refresh coordinator; never assign a typed-nil interface.
+	if ds.modelRefresh != nil {
+		deps.ModelCatalog = ds.modelRefresh.admin
 	}
 	return deps
 }
@@ -605,9 +655,33 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		logger.Warn(warning)
 	}
 
+	// 2a. Take the database owner lock (DBLOCK-S1): a second arbitron process
+	// on the same database is refused HERE, before anything is opened, created
+	// or recovered. The lock covers the whole life of the stack; a failed
+	// assembly below releases it through the deferred cleanup registered right
+	// after the acquire, so an Open failure is covered too. A test-only peer
+	// stack (unownedTestPeer) takes no lock; production always does.
+	dbOpenPath := cfg.Database.Path
+	var ownerLock *adaptsqlite.OwnerLock
+	if !modelDeps.unownedTestPeer {
+		dbOpenPath, err = adaptsqlite.ResolveDatabasePath(cfg.Database.Path)
+		if err != nil {
+			return nil, fmt.Errorf("resolving database path: %w", err)
+		}
+		ownerLock, err = adaptsqlite.AcquireOwner(dbOpenPath)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !assembled {
+				ownerLock.Release()
+			}
+		}()
+	}
+
 	// 3. Open SQLite database.
-	logger.Info("opening database", "path", cfg.Database.Path)
-	db, err := adaptsqlite.Open(cfg.Database.Path)
+	logger.Info("opening database", "path", dbOpenPath)
+	db, err := adaptsqlite.Open(dbOpenPath)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -773,6 +847,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	workflowSvc.SetRegistry(identityRepo)
 	workflowSvc.SetRevisionStamper(ls.stamper)
 	workflowSvc.SetMutationCoordinator(ls.mutations)
+	workflowSvc.SetScopedFileReader(fileReader)
 	// The workflow-stats read path is gated by the service's visibility predicate
 	// (CanSeePublication / ownership); wire the instance repo behind that boundary
 	// so GET /workflows/{name}/stats cannot read across user/department scopes.
@@ -1129,7 +1204,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// 12. Create the queue manager and wire it to the engine. The maintenance
 	// hold is installed before any recovery or admission, so a restart with the
 	// flag present admits nothing; an empty path leaves today's behaviour.
+	caps := config.NewQueueCapsStore(cfg)
 	queueMgr := queue.NewManager(queueRepo, instanceRepo, cfg, eng)
+	queueMgr.SetQueueCapsStore(caps)
 	var queueHold queue.Hold
 	if cfg.Queue.HoldFlagPath != "" {
 		flagHold := filesystem.NewFlagFileHold(cfg.Queue.HoldFlagPath)
@@ -1137,6 +1214,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		queueHold = flagHold
 	}
 	eng.SetQueueManager(queueMgr)
+	// The engine's Retry refusal reads the same live hold as the queue. Nil
+	// (no flag path) preserves today's behaviour.
+	eng.SetMaintenanceHold(queueHold)
 
 	// 12-pos. Wire the queue manager as the enricher's queue-position provider
 	// so queued rows carry their priority-aware position (Phase 2). The manager
@@ -1220,7 +1300,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// 12a-2. Create the per-user dismissal repo and wire it to the engine so
 	// Retry resurfaces dismissed items on their new outcome.
 	dismissalRepo := adaptsqlite.NewDismissalRepo(db)
+	instanceListQuery := engine.NewInstanceListQuery(eng, dismissalRepo, userRepo)
 	eng.SetDismissals(dismissalRepo)
+	turnRepo := adaptsqlite.NewInteractiveTurnRepo(db)
 	eng.SetPinCacheRelease(pinLookup.Release)
 
 	// Shared authorized layout reads/retries use manifest and snapshot policies.
@@ -1230,6 +1312,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// Teams settings, shared across the HTTP adapter, the MCP adapter, and the
 	// Teams notifier so all three route reads/writes through one mutex.
 	settings := config.NewSettingsStore(&cfg.Notifications.Teams)
+	systemAdmin := settingsdomain.NewSystemAdmin(settings, queueMgr, caps)
 	systemSettings := settingsdomain.NewService(adaptsqlite.NewSettingsRepo(db))
 	identityPolicy := modelidentity.NewPolicyService(adaptsqlite.NewModelIdentityPolicyRepo(db))
 	executionGate := provider.NewExecutionGate()
@@ -1469,6 +1552,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	conversationHandler := engine.NewConversationHandler(
 		instanceRepo, nodeExecRepo, interactiveStreamSel, interactiveResolver, bus, queueMgr,
 	)
+	// The concrete handler reads the same live hold before it registers an
+	// interactive turn. The ConversationHandler interface stays unchanged.
+	holdSetter, ok := conversationHandler.(interface{ SetMaintenanceHold(queue.Hold) })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot accept the maintenance hold")
+	}
+	holdSetter.SetMaintenanceHold(queueHold)
 	// Wire the intervention repo so admin participation in another user's
 	// interactive session is attributed. The setter lives on the concrete type.
 	if s, ok := conversationHandler.(interface {
@@ -1493,6 +1583,21 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	}); ok {
 		s.SetAuditRecorder(auditSvc)
 	}
+	// The maintenance report samples the queue's admission barrier, the
+	// engine's live walkers and this handler's active turns. It is built even
+	// when no flag path is configured (a nil hold reports configured=false), so
+	// GET /system/hold always answers from the real stack.
+	activeTurns, ok := conversationHandler.(interface{ ActiveTurns() []uuid.UUID })
+	if !ok {
+		return nil, errors.New("the conversation handler cannot report active turns")
+	}
+	holdReporter := newMaintenanceHoldReporter(
+		queueHold,
+		queueMgr.AdmissionBarrier,
+		eng.Walkers,
+		activeTurns.ActiveTurns,
+		instanceRepo,
+	)
 
 	// 12d-group-files. The bridge uses the same run-scoped pinning resolver,
 	// profile selector, file reader, notifier and node-addressed queue as
@@ -1512,6 +1617,28 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		return nil, errors.New("the conversation handler cannot host parallel-group conflict-resolution sessions")
 	}
 	groupSessions.SetGroupResolution(groupRunRepo, groupResolution)
+	turnService, ok := conversationHandler.(interface {
+		engine.InteractiveTurnService
+		SetTurnStore(instance.InteractiveTurnRepository)
+	})
+	if !ok {
+		return nil, errors.New("the conversation handler cannot record accepted interactive turns")
+	}
+	turnService.SetTurnStore(turnRepo)
+	waitCompleter, ok := conversationHandler.(interface {
+		SetWaitCompleter(instance.InteractiveWaitCompleter)
+	})
+	if !ok {
+		return nil, errors.New("the conversation handler cannot complete interactive waits conditionally")
+	}
+	waitCompleter.SetWaitCompleter(queueRepo)
+	// A committed run cancel must reach an accepted turn, whose context
+	// is otherwise detached from everything but the server lifetime.
+	turnInterrupter, ok := conversationHandler.(engine.TurnInterrupter)
+	if !ok {
+		return nil, errors.New("the conversation handler cannot interrupt in-flight interactive turns")
+	}
+	eng.SetTurnInterrupter(turnInterrupter)
 	gatherer := engine.NewGroupGatherer(groupRunRepo, workingArea, groupResolution, bus)
 	groupExecutor.SetGatherer(gatherer)
 	groupPruner := engine.NewGroupResourcePruner(
@@ -1567,9 +1694,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		IdentityPolicy:        identityPolicy,
 		catalogStore:          catalogStore,
 		settings:              settings,
+		systemAdmin:           systemAdmin,
+		queueCaps:             caps,
+		instanceListQuery:     instanceListQuery,
 		logger:                logger,
 		logCloser:             logCloser,
 		db:                    db,
+		ownerLock:             ownerLock,
 		eng:                   eng,
 		workflowRepo:          workflowRepo,
 		workflowSvc:           workflowSvc,
@@ -1593,7 +1724,10 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		webhookRegistry:       webhookRegistry,
 		notifRepo:             notifRepo,
 		dismissalRepo:         dismissalRepo,
+		turnRepo:              turnRepo,
 		conversationHandler:   conversationHandler,
+		interactiveTurns:      turnService,
+		holdReporter:          holdReporter,
 		pinLookup:             pinLookup,
 		profileChecker:        profileChecker,
 		profileResolver:       profileResolver,
@@ -1620,6 +1754,11 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		awaitInitialDiscovery: defaultAwaitInitialDiscovery,
 		subtreeEvents:         subtreeEvents,
 	}
+	var workflowLayouts layout.WorkflowLayoutReader
+	if q := ds.layoutQuery(); q != nil {
+		workflowLayouts = q
+	}
+	ds.workflowRead = layout.NewWorkflowReadService(ds.workflowSvc, workflowLayouts)
 	skipSeed := func(alias string, cause error) {
 		logger.Warn("skipped config profile", "alias", alias, "error", cause)
 	}
@@ -1683,8 +1822,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	// 15. Create the MCP server (mounted at /mcp on the HTTP router) and
 	// the full API router with embedded dashboard.
-	mcpSrv := adaptmcp.NewServerWithDeps("arbitron", "0.1.0", ds.mcpDeps())
-	adaptmcp.RegisterAllTools(mcpSrv)
+	mcpSrv := newMCPServer(ds)
 
 	routerDeps := ds.httpDeps()
 	routerDeps.DashboardHandler = dashboard.Handler()
@@ -1804,8 +1942,7 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	}
 	defer ds.Close(context.Background())
 
-	mcpSrv := adaptmcp.NewServerWithDeps("arbitron", "0.1.0", ds.mcpDeps())
-	adaptmcp.RegisterAllTools(mcpSrv)
+	mcpSrv := newMCPServer(ds)
 
 	stdioCtx, err := ds.stdioContext(ctx)
 	if err != nil {
@@ -1813,6 +1950,16 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	}
 	ds.logger.Info("MCP stdio server starting")
 	return mcpSrv.ServeStdio(stdioCtx)
+}
+
+// newMCPServer is the ONE construction site of the production MCP server: the
+// HTTP-mounted server in runServe and the stdio server in runMCP both use it, so
+// both report the build-info version in the MCP initialize handshake and both
+// register the same tool set.
+func newMCPServer(ds *domainStack) *adaptmcp.Server {
+	srv := adaptmcp.NewServerWithDeps("arbitron", buildinfo.Version, ds.mcpDeps())
+	adaptmcp.RegisterAllTools(srv)
+	return srv
 }
 
 // startMCPStack is the stdio MCP initialization: the stack is built, the

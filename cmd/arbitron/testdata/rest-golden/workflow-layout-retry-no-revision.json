@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/workflows/arb-golden/layout/retry",
+    "body": "{}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "expectedRevision is required"
+  }
+}

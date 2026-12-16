@@ -170,7 +170,7 @@ arb_trusted_root || die "$ARB_ERR"
 mkdir -p "$TR" || fail "cannot create the trusted root"
 REC="$TR/arb-admission.json"
 TMP="$(mktemp -d "$TR/.arb-admission.XXXXXX")" || fail "cannot create a staging directory"
-trap 'rm -rf "$TMP"' EXIT
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
 command exec 8>>"$TR/arb-admission.lock" || fail "cannot open the admission lock"

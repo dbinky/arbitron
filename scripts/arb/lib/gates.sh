@@ -9,6 +9,20 @@
 #            [--replace]                                 ARB-baseline
 #   gates.sh --init-key <key> --record-judge --judge-key <key>
 #            --doer-family <family> --judge-family <family>
+#   gates.sh --init-key <key> --slice-key <key> --repeat   test-defect plans
+#
+# REPEAT MODE (decision 0066) runs the approved test_defect plan's one root
+# test REPEAT (20) times on the work tree's HEAD, each in a fresh snapshot,
+# through the runner, under the semaphore, with check mode's refusals. A run
+# is passed only on the root's own pass and the package's pass, failed only
+# on the root's own fail; anything else (a skip, a package-only failure, an
+# incomplete run, no semaphore slot) is incomplete. stdout and
+# <evidence>/repeat.json: {head_sha, base_sha, run_id, runner, plan_sha256,
+# root: {dir, name}, count, complete, passed, failed, incomplete,
+# semaphore_wait_seconds}. It writes nothing else and removes nothing. It
+# refuses (exit 3) without a test_defect record or a positive
+# ARB_TEST_SEM_LIMIT from the environment (stdin never sets it here). Exit 0
+# whatever the counts: repro-check.sh judges them.
 #
 # TRUST (trust.sh). Everything that decides the verdict is trusted: the
 # arguments (owner-authored, in the manifest), the init node's output
@@ -30,7 +44,7 @@
 # not the merge-base of HEAD and the target (fetched from repo_url).
 #
 # stdout: {verdict, partial, tier, base_sha, head_sha, run_id, runner, gates,
-#   failed, new_failures, judge_required, baseline, semaphore, evidence_dir,
+#   failed, new_failures, flaky, judge_required, baseline, semaphore, evidence_dir,
 #   duration_seconds}. gates maps each gate (fixed order below) to
 #   {status: pass|fail|skipped, reason, detail}; reason is a code for a skip
 #   (not_selected, tier_r1, no_go_package, no_go_file, no_go_change,
@@ -63,6 +77,12 @@
 #                  finished, and the results agree with go test's exit
 #                  status. A missing baseline is recorded first, from a
 #                  snapshot of base_sha, into <trusted root>/baselines/<base>.json.
+#                  A new failure of a test that passed in the baseline is
+#                  re-run alone up to 3 times (decision 0063, isolate
+#                  below); one that passes once in a complete run is
+#                  flaky: kept out of new_failures, listed in flaky, and
+#                  named in the gate's detail. The race gate does the same
+#                  under -race. Incomplete results are never re-run.
 #   race           go test -race at R2/R3 on every package the change reaches:
 #                  the directory of each added, modified or DELETED Go file,
 #                  and every package when go.mod/go.sum changed or a
@@ -100,8 +120,12 @@
 #   secrets        no credential-shaped string on a line ANY outgoing commit
 #                  adds (each commit against its first parent, so text added
 #                  and removed again is still caught), in any outgoing commit
-#                  message, or in this run's logs (findings name
-#                  file@commit:line, never the text)
+#                  message, or in this run's logs. The target's own content
+#                  is not charged to the branch: a merge line that is, exactly,
+#                  a line of the target's tree at that path, and a log value
+#                  that is a whole value the target's tree also holds (its
+#                  tests print its fixtures). Private key markers are never
+#                  excused. Findings name file@commit:line, never the text
 #   tamper         the sibling tamper-gate.sh with the approved plan: a
 #                  forced void fails; judgeable findings pass and set
 #                  judge_required (resolved by --record-judge). Without
@@ -179,6 +203,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --record-baseline) MODE=record ;;
     --record-judge) MODE=judge ;;
+    --repeat) MODE=repeat ;;
     --only) [ $# -ge 2 ] || die "--only needs a gate list"; ONLY="$2"; shift ;;
     --init-key) [ $# -ge 2 ] || die "--init-key needs a key"; INIT_KEY="$2"; shift ;;
     --slice-key) [ $# -ge 2 ] || die "--slice-key needs a key"; SLICE_KEY="$2"; shift ;;
@@ -221,6 +246,15 @@ if [ -n "${ARB_GATE_RUNNER:-}" ]; then
   esac
 fi
 SEM="${ARB_TEST_SEM:-/tmp/arb-test.sem}"
+# Repeat mode takes its limit from the environment only (a plain 1-999:
+# "00", a leading zero or an overflowing value would pass a digits-only
+# check and then never lock), and refuses before anything reads stdin's.
+if [ "$MODE" = repeat ]; then
+  case "${ARB_TEST_SEM_LIMIT:-}" in
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+    *) refuse "repeat mode needs a positive ARB_TEST_SEM_LIMIT (1-999) in the environment" ;;
+  esac
+fi
 SEM_LIMIT="${ARB_TEST_SEM_LIMIT:-$(get test_sem_limit)}"
 [ -n "$SEM_LIMIT" ] || SEM_LIMIT=0
 int_or_die "semaphore limit" "$SEM_LIMIT"
@@ -234,7 +268,8 @@ BASELINE_OS="${ARB_BASELINE_OS:-linux}"
 TMP="$(mktemp -d)"
 # The prepared dashboard dependencies are made read-only; restore write
 # permission before removing them.
-trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
@@ -325,6 +360,62 @@ why() {
 
 # fresh <sha> <dir>: a new snapshot of <sha> (see WHERE BRANCH CODE RUNS).
 fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; }
+
+# rerun_evidence <log> <pkg> <top> <rc>: the evidence of one re-run, or
+# null when the run is not a complete, well-formed run of <top> alone in
+# <pkg>. The raw events are read in order (go_results would keep the last of
+# repeated events). Every line is a JSON object with Package <pkg>, a known
+# Action, and, if it has a Test key, a string naming <top> or a subtest of
+# it; a package event has no Test key. Each test has at most one run event,
+# before its one result, and no event after that result. The package result
+# is the last event, pass or fail, fail exactly when go test exited
+# non-zero, and a passing package has no failing or unfinished test.
+# A package event (no Test key) is start (once, first), output or the
+# result; <top> itself must have a result, and no subtest event comes after
+# it. The bar is the main suite's: complete and consistent, not a proof
+# against a test that fakes its own output (it could in the main run too).
+# Evidence: {pkg, root, tests}: tests maps each test that passed to true; pkg
+# is "pass" only when the package passed AND <top> passed in this run; root is
+# <top>'s own result (pass, fail or skip).
+rerun_evidence() {
+  jq -Rn --arg p "$2" --arg t "$3" --argjson rc "$4" '
+    def target: type == "string" and (. == $t or startswith($t + "/"));
+    def result: . == "pass" or . == "fail" or . == "skip";
+    [inputs | (try fromjson catch null)] as $ev
+    | if any($ev[]; type != "object"
+             or .Package != $p
+             or ((.Action | type) != "string")
+             or (.Action | IN("start", "run", "pause", "cont", "output", "attr", "bench", "pass", "fail", "skip") | not)
+             or (has("Test") and (.Test | target | not))
+             or ((has("Test") | not) and (.Action | IN("start", "output", "pass", "fail", "skip") | not)))
+      then null
+      else
+        (reduce $ev[] as $e ({ok: true, pkg: null, seen: false, tests: {}};
+          if (.ok | not) then .
+          elif .pkg != null then .ok = false
+          elif $e.Action == "start" then (if .seen then .ok = false else .seen = true end)
+          elif ($e | has("Test")) then
+            ($e.Test) as $n | (.tests[$n] // {runs: 0, res: null}) as $s
+            | .seen = true
+            | if $s.res != null then .ok = false
+              elif $n != $t and .tests[$t].res != null then .ok = false
+              elif $e.Action == "run" then (if $s.runs > 0 then .ok = false else .tests[$n] = ($s | .runs = 1) end)
+              elif ($e.Action | result) then .tests[$n] = ($s | .res = $e.Action)
+              else .tests[$n] = $s end
+          elif ($e.Action | result) then .pkg = $e.Action
+          else .seen = true end)) as $st
+        | if ($st.ok | not) then null
+          elif ($st.pkg != "pass" and $st.pkg != "fail") then null
+          elif (($st.pkg == "fail") != ($rc != 0)) then null
+          elif $st.pkg == "pass" and any($st.tests[]; .res != "pass" and .res != "skip") then null
+          elif any($st.tests[]; .res == null) then null
+          elif $st.tests[$t].res == null then null
+          else {pkg: (if $st.pkg == "pass" and $st.tests[$t].res == "pass" then "pass" else "fail" end),
+                root: $st.tests[$t].res,
+                tests: ([$st.tests | to_entries[] | select(.value.res == "pass") | {key, value: true}] | from_entries)}
+          end
+      end' "$1"
+}
 
 # --- Counting semaphore -----------------------------------------------------
 SEM_WAIT=0
@@ -509,6 +600,54 @@ arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$H" || refuse "$ARB_ERR"
 B="$INIT_BASE"
 
+if [ "$MODE" = repeat ]; then
+  [ "$PLAN_OK" = true ] || refuse "no approved plan for this run: ${PLAN_ERR:-no --slice-key given}"
+  jq -e '.test_defect == true and (.root_tests | length) == 1 and (.test_file | type) == "string"' "$TMP/plan.json" >/dev/null 2>&1 ||
+    refuse "the approved plan is not a test_defect plan (decision 0066)"
+  SEM_LIMIT="$ARB_TEST_SEM_LIMIT"
+  R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
+  R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
+  R_MOD="$(tg show "$B:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
+  [ -n "$R_MOD" ] || refuse "no module path in the base go.mod"
+  R_PKG="$R_MOD/$R_DIR"
+  REPEAT=20; R_PASS=0; R_FAIL=0; R_INC=0; R_WAIT=0; R_I=1
+  SNAP="$TMP/snap"
+  # Run logs stay temporary: only repeat.json is evidence (the secrets gate
+  # never scans these).
+  mkdir -p "$EV" "$TMP/repeat"
+  while [ "$R_I" -le "$REPEAT" ]; do
+    fresh "$H" "$SNAP"
+    R_LOG="$TMP/repeat/$R_I"
+    if sem_acquire; then
+      R_WAIT=$((R_WAIT + SEM_WAIT))
+      R_RC=0
+      run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" -run "^($R_NAME)\$" "$R_PKG" \
+        > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
+      sem_release
+      case "$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
+              jq -r 'if . == null then "incomplete" elif .root == "fail" then "failed"
+                     elif .root == "pass" and .pkg == "pass" then "passed" else "incomplete" end')" in
+        passed) R_PASS=$((R_PASS + 1)) ;;
+        failed) R_FAIL=$((R_FAIL + 1)) ;;
+        *) R_INC=$((R_INC + 1)) ;;
+      esac
+    else
+      R_WAIT=$((R_WAIT + SEM_WAIT)); R_INC=$((R_INC + 1))
+    fi
+    R_I=$((R_I + 1))
+  done
+  jq -n --arg h "$H" --arg b "$B" --arg run "$INIT_RUN" --arg runner "$RUNNER_KIND" --arg psha "$PLAN_SHA" \
+    --arg d "$R_DIR" --arg n "$R_NAME" --argjson c "$REPEAT" --argjson p "$R_PASS" --argjson f "$R_FAIL" \
+    --argjson i "$R_INC" --argjson w "$R_WAIT" '
+    {head_sha: $h, base_sha: $b, run_id: $run, runner: $runner, plan_sha256: $psha,
+     root: {dir: $d, name: $n}, count: $c, complete: ($p + $f), passed: $p, failed: $f,
+     incomplete: $i, semaphore_wait_seconds: $w}' > "$TMP/repeat.json"
+  cp "$TMP/repeat.json" "$EV/repeat.json.tmp.$$"
+  mv -f "$EV/repeat.json.tmp.$$" "$EV/repeat.json"
+  cat "$TMP/repeat.json"
+  exit 0
+fi
+
 rm -rf "$EV"
 mkdir -p "$EV/logs"
 LOGS="$EV/logs"
@@ -565,6 +704,7 @@ want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not s
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 echo '[]' > "$TMP/new.json"
+echo '[]' > "$TMP/flaky.json"
 JUDGE=false
 
 # --- build ---------------------------------------------------------------
@@ -659,6 +799,97 @@ new_failures() {
         | select(($B.packages[$p] // "absent") != "fail") | "\($p) (package)" ]'
 }
 
+
+# isolate <new> <results> <baseline> <expected> <label> <flaky-suffix>
+# [go test args]: decision 0063. A new test failure whose exact name PASSED
+# in <baseline> is re-run alone, up to RERUNS times: one go test -count=1
+# -run '^(Top)$' <package> per top-level test, each on a fresh snapshot of
+# HEAD, through the runner and under the semaphore. A run is evidence only
+# when rerun_evidence finds it a complete, consistent run of that test alone.
+# A test with a pass by its exact name in such a run is flaky, not new. A
+# package's own failure clears only when it passed in the baseline, every
+# failing test of it in <results> is flaky, and the package passed in a
+# re-run of each failing top-level test; a
+# package failing with no failing test is never re-run. Re-run only: module
+# packages from <expected> that are literal import paths (no go package
+# pattern), Go identifiers as top-level names, at most RERUN_MAX tests. All
+# else stays new, as does everything when the semaphore cannot be had.
+# Rewrites <new>; adds "<pkg> <Test><flaky-suffix>" to $TMP/flaky.json; adds
+# the semaphore wait to ISO_WAIT. Variables are _iso_*: sh has no locals, and
+# sem_acquire uses _i and _t0.
+RERUNS=3; RERUN_MAX=10
+isolate() {
+  _iso_new="$1"; _iso_res="$2"; _iso_bl="$3"; _iso_exp="$4"; _iso_lab="$5"; _iso_suf="$6"; shift 6
+  ISO_WAIT=0
+  jq -c --slurpfile b "$_iso_bl" --rawfile e "$_iso_exp" --arg m "$MOD" '
+    ($e | split("\n") | map(select(. != "") | {key: ., value: true}) | from_entries) as $E
+    | [.[] | select(endswith(" (package)") | not) | capture("^(?<p>[^ ]+) (?<n>.+)$")
+       | select($E[.p] == true)
+       | select(.p | test("^[A-Za-z0-9._~/-]+$") and (contains("...") | not))
+       | select(.p == $m or (.p | startswith($m + "/")))
+       | select(((($b[0].tests[.p] // {})[.n]) // "") == "pass")
+       | {p, t: (.n | split("/")[0])}
+       | select(.t | test("^[A-Za-z_][A-Za-z0-9_]*$"))]
+    | unique | .[0:'"$RERUN_MAX"'] | .[]' "$_iso_new" > "$TMP/$_iso_lab.iso"
+  echo '{"tests":{},"packages":{},"ptop":{}}' > "$TMP/$_iso_lab.ok"
+  _iso_k=0
+  while IFS= read -r _iso_g; do
+    _iso_k=$((_iso_k + 1))
+    _iso_pkg="$(printf '%s' "$_iso_g" | jq -r .p)"
+    _iso_top="$(printf '%s' "$_iso_g" | jq -r .t)"
+    _iso_try=1
+    while [ "$_iso_try" -le "$RERUNS" ]; do
+      _iso_log="$LOGS/$_iso_lab.rerun.$_iso_k.$_iso_try"
+      fresh "$H" "$SNAP"
+      if sem_acquire; then :; else ISO_WAIT=$((ISO_WAIT + SEM_WAIT)); return 0; fi
+      ISO_WAIT=$((ISO_WAIT + SEM_WAIT))
+      _iso_rc=0
+      run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
+        > "$_iso_log.json" 2> "$_iso_log.stderr" || _iso_rc=$?
+      sem_release
+      rerun_evidence "$_iso_log.json" "$_iso_pkg" "$_iso_top" "$_iso_rc" > "$TMP/$_iso_lab.rr"
+      jq --slurpfile r "$TMP/$_iso_lab.rr" --arg p "$_iso_pkg" --arg t "$_iso_top" '
+        $r[0] as $R
+        | if $R == null then . else
+            .tests[$p] = ((.tests[$p] // {}) + $R.tests)
+            | (if $R.pkg == "pass" then .packages[$p] = true | .ptop["\($p) \($t)"] = true else . end)
+          end' "$TMP/$_iso_lab.ok" > "$TMP/$_iso_lab.ok2" && mv "$TMP/$_iso_lab.ok2" "$TMP/$_iso_lab.ok"
+      # Stop once every new failure under this test, and its package, passed.
+      if jq -e --slurpfile n "$_iso_new" --arg p "$_iso_pkg" --arg t "$_iso_top" '
+           . as $ok
+           | ($ok.ptop["\($p) \($t)"] == true)
+             and all($n[0][] | select(startswith($p + " ") and (endswith(" (package)") | not))
+                     | ltrimstr($p + " ") | select(. == $t or startswith($t + "/"));
+                     ($ok.tests[$p] // {})[.] == true)' "$TMP/$_iso_lab.ok" >/dev/null; then break; fi
+      _iso_try=$((_iso_try + 1))
+    done
+  done < "$TMP/$_iso_lab.iso"
+  jq -n --slurpfile n "$_iso_new" --slurpfile ok "$TMP/$_iso_lab.ok" --slurpfile b "$_iso_bl" \
+     --slurpfile r "$_iso_res" --arg suf "$_iso_suf" '
+    $ok[0] as $OK | $b[0] as $B | $r[0] as $R
+    | [$n[0][] | select(endswith(" (package)") | not) | capture("^(?<p>[^ ]+) (?<n>.+)$")
+       | select(((($B.tests[.p] // {})[.n]) // "") == "pass" and (($OK.tests[.p] // {})[.n]) == true)] as $fl
+    | ($fl | map({key: "\(.p) \(.n)", value: true}) | from_entries) as $FL
+    | [$n[0][] | select(endswith(" (package)") | not) | select($FL[.] != true)] as $left
+    | { new: ($left + [$n[0][] | select(endswith(" (package)")) | rtrimstr(" (package)") as $p
+                        | select(
+                            ((($B.packages[$p] // "") == "pass") and ($OK.packages[$p] == true)
+                             and all(($R.tests[$p] // {}) | to_entries[] | select(.value == "fail"); $FL["\($p) \(.key)"] == true)
+                             and all(($R.tests[$p] // {}) | to_entries[] | select(.value == "fail") | .key | split("/")[0];
+                                     $OK.ptop["\($p) \(.)"] == true))
+                            | not)
+                        | "\($p) (package)"]),
+        flaky: ($fl | map("\(.p) \(.n)" + $suf)) }' > "$TMP/$_iso_lab.iso.out"
+  jq '.new' "$TMP/$_iso_lab.iso.out" > "$_iso_new"
+  jq -s '.[0] + .[1].flaky | unique' "$TMP/flaky.json" "$TMP/$_iso_lab.iso.out" > "$TMP/flaky2.json" && mv "$TMP/flaky2.json" "$TMP/flaky.json"
+}
+
+# flaky_note <suffix>: "; N flaky (failed, then passed alone): ..." or "".
+flaky_note() {
+  jq -r --arg s "$1" '[.[] | select(if $s == "" then (endswith(" (race)") | not) else endswith($s) end)]
+    | if length == 0 then "" else "; \(length) flaky (failed, then passed alone): \(.[0:10] | join("; "))" end' "$TMP/flaky.json"
+}
+
 # not_passing <results> <names-file>: names without a pass, or with a fail.
 not_passing() {
   jq -Rn --slurpfile h "$1" '
@@ -676,14 +907,18 @@ if want go-tests; then
     set_gate go-tests fail "$BL_ERR"
   else
     new_failures "$BL_PATH" "$TMP/go-test.res" > "$TMP/new.json"
+    if [ "$(jq length "$TMP/new.json")" -gt 0 ]; then
+      isolate "$TMP/new.json" "$TMP/go-test.res" "$BL_PATH" "$TMP/head.pkgs" go-test ""
+      WAIT_GO=$((WAIT_GO + ISO_WAIT))
+    fi
     not_passing "$TMP/go-test.res" "$TMP/named" > "$TMP/named.bad"
     n="$(jq length "$TMP/new.json")"
     if [ "$n" -gt 0 ]; then
-      set_gate go-tests fail "$n new failure(s) vs the baseline of $B: $(jq -r '.[0:10] | join("; ")' "$TMP/new.json")"
+      set_gate go-tests fail "$n new failure(s) vs the baseline of $B: $(jq -r '.[0:10] | join("; ")' "$TMP/new.json")$(flaky_note "")"
     elif [ "$(jq length "$TMP/named.bad")" -gt 0 ]; then
-      set_gate go-tests fail "named test(s) did not pass: $(jq -r 'join(", ")' "$TMP/named.bad")"
+      set_gate go-tests fail "named test(s) did not pass: $(jq -r 'join(", ")' "$TMP/named.bad")$(flaky_note "")"
     else
-      set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results"
+      set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results$(flaky_note "")"
     fi
   fi
 fi
@@ -760,9 +995,16 @@ if want race; then
         set_gate race fail "$SUITE_ERR"
       else
         new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new"
+        if [ "$(jq length "$TMP/race.new")" -gt 0 ]; then
+          # Only packages go list names at HEAD; none when it cannot list them.
+          if head_pkgs; then grep -Fxf "$TMP/head.pkgs" "$TMP/race.exp" > "$TMP/race.iso.exp" || true
+          else : > "$TMP/race.iso.exp"; fi
+          isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.bl" "$TMP/race.iso.exp" race " (race)" -race
+          WAIT_RACE=$((WAIT_RACE + ISO_WAIT))
+        fi
         n="$(jq length "$TMP/race.new")"
-        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")"
-        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)"; fi
+        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")$(flaky_note " (race)")"
+        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)$(flaky_note " (race)")"; fi
         jq -s 'add | unique' "$TMP/new.json" "$TMP/race.new" > "$TMP/new2.json" && mv "$TMP/new2.json" "$TMP/new.json"
       fi
     fi
@@ -1144,54 +1386,266 @@ if want wiring; then
 fi
 
 # --- secrets (last: it scans this run's logs) ------------------------------------
+# SECRETS_PL: the one detector. Input lines are records (kind<TAB>where<TAB>
+# line<TAB>text), or with the argument "plain" bare text. For each credential-
+# shaped value it prints rec<TAB>kind<TAB>exempt<TAB>value<TAB>ctx<TAB>package
+# <TAB>name (plain: exempt<TAB>value), rec being the input line number, ctx
+# "name" when the value is inside go test name <name> of <package> (else
+# "-", "-", "-"). Boundaries are
+# lookarounds, so one match never consumes the next one's delimiter. exempt is
+# 1 only when the value is provably whole (a quoted value, its quote escaped
+# or not, followed by its own closing quote and then, in a record, the end of
+# the line (in free text a quote, a space, or more of a shell word may be part
+# of the value), or, in the target tree, the end, whitespace or , ; ) ] }; an unquoted one in a record only
+# by the end of its line, since a space or a quote may be part of it; in the
+# target tree (plain), where it is a source literal, by the end, a space or a
+# quote) and it is not a private key marker (a format, not a key).
+# shellcheck disable=SC2016 # Perl source: nothing in it is the shell's.
+SECRETS_PL='
+use JSON::PP;
+my $plain = (@ARGV && $ARGV[0] eq "plain");
+my @P = (
+  [qr/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/, 0],
+  [qr/(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9])/, 1],
+  [qr/(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{30,})/, 1],
+  [qr/(github_pat_[A-Za-z0-9_]{30,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(xox[abposr]-[A-Za-z0-9-]{10,})/, 1],
+  [qr/(?<![A-Za-z0-9_])(lr_[A-Za-z0-9]{16,})/, 1],
+  [qr/(AIza[0-9A-Za-z_-]{35})/, 1],
+  [qr/(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/, 1],
+  [qr/(?i)authorization:\s*bearer\s+([A-Za-z0-9._-]{16,})/, 1],
+  [qr/(?i)(?<![A-Za-z0-9_])(?:api[_-]?key|apikey|secret|token|password|passwd|master[_-]?key|client[_-]?secret|access[_-]?key)["\x27]?\s*[:=]\s*((?:\\?["\x27])?)([A-Za-z0-9+\/_.-]{16,})(\()?/, 2],
+);
+# scan <text> <kind> [<package> <name> <from> <to>]: a match lying wholly in
+# <text>[from, to), the span of go test name <name> of <package>, is in that
+# name (a name with a control character never is).
+# $frag: the text is a go test Output fragment without its newline: its end
+# is not the end of a line or a word, so nothing in it is excused.
+our $frag;
+sub scan {
+  my ($text, $kind, $pkg, $name, $from, $to) = @_;
+  $name = undef if defined $name && ($name =~ /[\x00-\x1f\x7f]/ || $pkg =~ /[\x00-\x1f\x7f]/);
+  for my $p (@P) {
+    my ($re, $how) = @$p;
+    while ($text =~ /$re/g) {
+      my $ctx = (!$frag && defined $name && $-[0] >= $from && $+[0] <= $to) ? "name\t$pkg\t$name" : "-\t-\t-";
+      my ($q, $v, $call, $end) = ("", $1, undef, $+[1]);
+      if ($how == 2) {
+        ($q, $v, $call, $end) = ($1, $2, $3, $+[2]);
+        next if defined $call && $q eq "";                    # a call: key = f(...)
+        next if $v =~ /^[A-Z][A-Z0-9_]*$/ && $v =~ /_/;       # an env var NAME
+      }
+      my $after = substr($text, $end);
+      my $ex = (!$how || $frag) ? 0
+             : $q ne "" ? ((substr($after, 0, length $q) eq $q && substr($after, length $q) =~ ($plain ? qr/^(?:$|[\s,;)\]}])/ : qr/^\r?\n?$/)) ? 1 : 0)
+             : $plain ? ($after =~ /^(?:$|[\s"\x27])/ ? 1 : 0)
+             : ($after =~ /^\r?\n?$/ ? 1 : 0);
+      print $plain ? "$ex\t$v\n" : "$.\t$kind\t$ex\t$v\t$ctx\n";
+    }
+  }
+}
+# walk <decoded JSON> <kind>: each key and string value as text, and each
+# key with its string value as "key=value", which ends where the value ends:
+# the parser, not the punctuation around it, says where a JSON value ends.
+sub walk {
+  my ($d, $kind) = @_;
+  if (ref $d eq "HASH") {
+    for my $k (sort keys %$d) {
+      my $v = $d->{$k};
+      scan($k, $kind);
+      if (!ref $v) { next if !defined $v; scan($v, $kind); scan("$k=$v", $kind); }
+      else { walk($v, $kind); }
+    }
+  } elsif (ref $d eq "ARRAY") {
+    for my $v (@$d) { if (ref $v) { walk($v, $kind) } elsif (defined $v) { scan($v, $kind) } }
+  }
+}
+# scan_text <text> <kind>: a log text is scanned as printed, and one that is
+# a JSON object or array is also walked (its decoded strings may hold what the
+# printed escapes hide). Every hit counts on its own: a value hidden under a
+# repeated key, or by an escaped quote, is met as printed.
+sub scan_text {
+  my ($text, $kind) = @_;
+  scan($text, $kind);
+  my $d = ($kind eq "log" && $text =~ /^\s*[\{\[]/) ? eval { JSON::PP->new->decode($text) } : undef;
+  walk($d, $kind) if ref $d;
+}
+while (my $l = <STDIN>) {
+  chomp $l;
+  if ($plain) { scan($l, ""); next; }
+  my @f = split /\t/, $l, 4;
+  my ($kind, $text) = ($f[0], defined $f[3] ? $f[3] : "");
+  # Only the go test -json output of go_suite holds go test events.
+  my $go = ($kind eq "log" && $f[1] =~ /^log:(?:baseline|go-test|race-base|race)(?:\.rerun\.[0-9]+\.[0-9]+)?\.json$/);
+  my $d = ($go && $text =~ /^\s*\{/) ? eval { JSON::PP->new->decode($text) } : undef;
+  if (ref $d eq "HASH" && defined $d->{Action} && !ref $d->{Action}) {
+    # A go test -json event: each string field as the test printed it. A
+    # test name (the Test field, or the name in an "=== RUN" or "--- PASS:"
+    # Output header) is a name of its package; the rest is text.
+    my $pkg = defined $d->{Package} && !ref $d->{Package} ? $d->{Package} : "-";
+    for my $k (sort keys %$d) {
+      my $v = $d->{$k};
+      next if !defined $v || ref $v;
+      local $frag = ($k eq "Output" && $v !~ /\n\z/) ? 1 : 0;
+      if ($k eq "Test") { scan($v, $kind, $pkg, $v, 0, length $v); next; }
+      # A header names a test only when it names the test of the event and the
+      # line ends with the name (a result header may add its duration).
+      my $t = defined $d->{Test} && !ref $d->{Test} ? $d->{Test} : undef;
+      if ($k eq "Output" && defined $t
+          && ($v =~ /^(\s*=== (?:RUN|PAUSE|CONT|NAME)\s+)(\S+)\r?\n?\z/ || $v =~ /^(\s*--- (?:PASS|FAIL|SKIP): )(\S+)(?: \(\d+(?:\.\d+)?s\))?\r?\n?\z/)
+          && $2 eq $t) {
+        my ($pre, $n) = ($1, $2);
+        scan($v, $kind, $pkg, $n, length $pre, length($pre) + length $n);
+        next;
+      }
+      scan_text($v, $kind);
+    }
+  } else {
+    scan_text($text, $kind);
+  }
+}
+close STDOUT or exit 3;
+'
+# Lines of the target tree worth running SECRETS_PL over (a superset of what
+# it matches, case-insensitive).
+SECRETS_PREFILTER='private key|akia|asia|gh[pousr]_|github_pat_|sk-|xox|lr_|aiza|eyj|bearer|key|secret|token|passw'
+
+# secrets_added <from> <commit> <short> <kind>: a record for each line
+# <commit> adds against <from>, binary blobs read as text (a binary blob
+# replaced by text still shows its lines). Header lines come only before a
+# file's first hunk: an added line that reads "++ x" shows as "+++ x" and
+# stays a line.
+secrets_added() {
+  tg diff --text --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$1" "$2" -- > "$TMP/c.diff" 2>/dev/null || return 1
+  awk -v c="$3" -v k="$4" '/^diff --git / { hdr = 1; next }
+       hdr && /^\+\+\+ / { f = substr($0, 5); sub(/\t$/, "", f); sub(/^b\//, "", f); next }
+       /^@@ / { hdr = 0; split($3, a, ","); n = substr(a[1], 2) + 0; next }
+       hdr { next }
+       /^\+/ { printf "%s\t%s@%s\t%d\t%s\n", k, f, c, n, substr($0, 2); n++ }' "$TMP/c.diff"
+}
+
 if want secrets; then
-  # Records: where<TAB>line<TAB>text for the lines EVERY outgoing commit adds
-  # (against its first parent), every commit message, and every log line.
-  : > "$TMP/rec.tsv"
+  # Records: kind<TAB>where<TAB>line<TAB>text. kind is src (a line an outgoing
+  # commit adds against its first parent), merge (the same, for a merge
+  # commit), msg (a commit message line) or log (a line of this run's logs).
+  : > "$TMP/rec.tsv"; : > "$TMP/merge.base"
   SECRETS_ERR=""
   tg rev-list --reverse "$B..$H" > "$TMP/commits" 2>/dev/null || SECRETS_ERR="cannot list the commits $B..$H"
   EMPTY_TREE="$(tg hash-object -t tree /dev/null)"
-  while IFS= read -r c; do
+  while [ -z "$SECRETS_ERR" ] && IFS= read -r c; do
     sc="$(printf '%s' "$c" | cut -c1-12)"
     p="$(tg rev-parse --verify -q "$c^1" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
-    tg diff --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=d "$p" "$c" -- > "$TMP/c.diff" 2>/dev/null ||
-      { SECRETS_ERR="cannot diff $sc"; break; }
-    awk -v c="$sc" '/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
-         /^--- / { next }
-         /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; next }
-         /^\+/ { printf "%s@%s\t%d\t%s\n", f, c, n, substr($0, 2); n++ }' "$TMP/c.diff" >> "$TMP/rec.tsv"
-    tg log -1 --format=%B "$c" 2>/dev/null | awk -v c="$sc" '{ printf "message@%s\t%d\t%s\n", c, NR, $0 }' >> "$TMP/rec.tsv"
+    if tg rev-parse --verify -q "$c^2" > /dev/null 2>&1; then
+      # A merge: its lines against its first parent, and against the target
+      # history it incorporates (merge-base with B; a merge keeping a line the
+      # target deleted adds nothing against its first parent, but does
+      # against that). Its hits are excused only against that same tree.
+      mb="$(tg merge-base "$c" "$B" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
+      printf '%s\t%s\n' "$sc" "$mb" >> "$TMP/merge.base"
+      { secrets_added "$p" "$c" "$sc" merge && secrets_added "$mb" "$c" "$sc" merge; } > "$TMP/c.recs" ||
+        { SECRETS_ERR="cannot diff $sc"; break; }
+      LC_ALL=C sort -u "$TMP/c.recs" >> "$TMP/rec.tsv" || { SECRETS_ERR="cannot diff $sc"; break; }
+    else
+      secrets_added "$p" "$c" "$sc" src >> "$TMP/rec.tsv" || { SECRETS_ERR="cannot diff $sc"; break; }
+    fi
+    # A key body can change under an unchanged header: every private key
+    # marker in a file this commit changes is a hit of that commit.
+    if [ -z "$SECRETS_ERR" ]; then
+      rc=0; tg grep -n -z -E -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$c" -- > "$TMP/c.pem" 2>/dev/null || rc=$?
+      if [ "$rc" -gt 1 ]; then SECRETS_ERR="cannot read the tree of $sc"; break; fi
+      kind=src; tg rev-parse --verify -q "$c^2" > /dev/null 2>&1 && kind=merge
+      tg diff --name-only --no-renames --diff-filter=d -z "$p" "$c" -- > "$TMP/c.names" 2>/dev/null ||
+        { SECRETS_ERR="cannot diff $sc"; break; }
+      if [ "$kind" = merge ]; then
+        tg diff --name-only --no-renames --diff-filter=d -z "$mb" "$c" -- >> "$TMP/c.names" 2>/dev/null ||
+          { SECRETS_ERR="cannot diff $sc"; break; }
+      fi
+      perl -0 -e 'my ($c, $k, $names) = @ARGV; open my $n, "<", $names or exit 3; my %ch; while (my $x = <$n>) { chomp $x; $ch{$x} = 1 }
+        $/ = "\n"; while (my $l = <STDIN>) { chomp $l; my ($path, $ln, $t) = split /\0/, $l, 3; next unless defined $t;
+          $path =~ s/^[^:]*://; print "$k\t$path\@$c\t$ln\t$t\n" if $ch{$path} }' "$sc" "$kind" "$TMP/c.names" < "$TMP/c.pem" >> "$TMP/rec.tsv" ||
+        { SECRETS_ERR="the private key scan of $sc failed"; break; }
+    fi
+    { tg log -1 --format=%B "$c" > "$TMP/c.msg" 2>/dev/null &&
+      awk -v c="$sc" '{ printf "msg\tmessage@%s\t%d\t%s\n", c, NR, $0 }' "$TMP/c.msg" >> "$TMP/rec.tsv"; } ||
+      { SECRETS_ERR="cannot read the message of $sc"; break; }
   done < "$TMP/commits"
-  find "$LOGS" -type f | sort > "$TMP/logfiles"
-  while IFS= read -r f; do
-    awk -v w="log:${f#"$LOGS"/}" '{ printf "%s\t%d\t%s\n", w, NR, $0 }' "$f" >> "$TMP/rec.tsv"
-  done < "$TMP/logfiles"
-  cut -f3- "$TMP/rec.tsv" > "$TMP/rec.txt"
-  {
-    grep -nE \
-      -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-      -e '(^|[^A-Za-z0-9])(AKIA|ASIA)[0-9A-Z]{16}([^A-Za-z0-9]|$)' \
-      -e '(^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}' \
-      -e 'github_pat_[A-Za-z0-9_]{30,}' \
-      -e '(^|[^A-Za-z0-9_])sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}' \
-      -e '(^|[^A-Za-z0-9_])xox[abposr]-[A-Za-z0-9-]{10,}' \
-      -e '(^|[^A-Za-z0-9_])lr_[A-Za-z0-9]{16,}' \
-      -e 'AIza[0-9A-Za-z_-]{35}' \
-      -e 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' \
-      "$TMP/rec.txt" | cut -d: -f1
-    grep -niE 'authorization:[[:space:]]*bearer[[:space:]]+[A-Za-z0-9._-]{16,}' "$TMP/rec.txt" | cut -d: -f1
-    # key = value: skip a call (value followed by "(") and an env var NAME.
-    grep -noiE "(^|[^A-Za-z0-9_])(api[_-]?key|apikey|secret|token|password|passwd|master[_-]?key|client[_-]?secret|access[_-]?key)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9+/_.-]{16,}[(]?" "$TMP/rec.txt" |
-      awk -F: '{ n = $1; m = substr($0, length(n) + 2)
-                 if (m ~ /\($/) next
-                 v = m; sub(/^.*[:=][[:space:]]*["\047]?/, "", v)
-                 if (v ~ /^[A-Z][A-Z0-9_]*$/ && v ~ /_/) next
-                 print n }'
-  } 2>/dev/null | sort -un > "$TMP/hits" || true
+  if [ -z "$SECRETS_ERR" ]; then
+    { find "$LOGS" -type f > "$TMP/logfiles.raw" && sort "$TMP/logfiles.raw" > "$TMP/logfiles"; } || SECRETS_ERR="cannot list this run's logs"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    while IFS= read -r f; do
+      awk -v w="log:${f#"$LOGS"/}" '{ printf "log\t%s\t%d\t%s\n", w, NR, $0 }' "$f" >> "$TMP/rec.tsv" ||
+        { SECRETS_ERR="cannot read the log ${f#"$LOGS"/}"; break; }
+    done < "$TMP/logfiles"
+  fi
+  [ -n "$SECRETS_ERR" ] || perl -e "$SECRETS_PL" < "$TMP/rec.tsv" > "$TMP/hits.all" || SECRETS_ERR="the credential scan failed"
+
+  # The target's own content is not the branch's:
+  # - a merge line is the branch's unless that exact line is in the target
+  #   tree the merge incorporates, at the same path (a merge of the target
+  #   brings the target's lines; one restoring a line the target deleted is
+  #   still charged); a private key marker only when the merge's whole file
+  #   is that tree's file (a header alone vouches for no key);
+  # - a log value is the branch's unless it is a whole value (exempt 1) that
+  #   the target's tree holds as a whole value too (the target's tests print
+  #   the target's fixtures), or one inside a go test name that the target's
+  #   own baseline run (ordinary or -race) recorded, complete, for that package (a subtest name
+  #   built from a fixture). src and msg hits always count; without a
+  #   baseline no name is excused.
+  : > "$TMP/trusted.vals"
+  if [ -z "$SECRETS_ERR" ] && awk -F '\t' '$2 == "log" && $3 == 1 { f = 1 } END { exit !f }' "$TMP/hits.all"; then
+    rc=0; tg grep -I -h -i -E -e "$SECRETS_PREFILTER" "$B" -- > "$TMP/tree.cand" 2>/dev/null || rc=$?
+    if [ "$rc" -gt 1 ]; then SECRETS_ERR="cannot read the target's tree"
+    elif ! perl -e "$SECRETS_PL" plain < "$TMP/tree.cand" > "$TMP/tree.hits"; then SECRETS_ERR="the credential scan of the target's tree failed"
+    else awk -F '\t' '$1 == 1 { print $2 }' "$TMP/tree.hits" | LC_ALL=C sort -u > "$TMP/trusted.vals"; fi
+  fi
+  : > "$TMP/merge.ok"; : > "$TMP/trusted.names"
+  TAB="$(printf '\t')"
+  if [ -z "$SECRETS_ERR" ] && [ -f "$BL_DIR/$B.json" ] && awk -F '\t' '$2 == "log" && $5 == "name" { f = 1 } END { exit !f }' "$TMP/hits.all"; then
+    jq -r '[(.tests // {}), (.race.tests // {})][] | to_entries[] | .key as $p | .value | keys[] | "\($p)\t\(.)"' "$BL_DIR/$B.json" > "$TMP/trusted.names" ||
+      SECRETS_ERR="cannot read the baseline's test names"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    awk -F '\t' 'FILENAME == ARGV[1] { if ($2 == "merge") m[$1] = 1; next }
+         (FNR in m) { w = $2; sc = w; sub(/@[0-9a-f]+$/, "", w); sub(/^.*@/, "", sc)
+                      t = $0; for (i = 1; i <= 3; i++) sub(/^[^\t]*\t/, "", t)
+                      printf "%d\t%s\t%s\t%s\n", FNR, sc, w, t }' "$TMP/hits.all" "$TMP/rec.tsv" > "$TMP/merge.hits" ||
+      SECRETS_ERR="cannot read the merge findings"
+    awk -F '\t' '$2 == "merge" && $4 ~ /^-----BEGIN/ { print $1 }' "$TMP/hits.all" > "$TMP/merge.pem" ||
+      SECRETS_ERR="cannot read the merge findings"
+    while [ -z "$SECRETS_ERR" ] && IFS= read -r row; do
+      n="${row%%"$TAB"*}"; rest="${row#*"$TAB"}"; msc="${rest%%"$TAB"*}"; rest="${rest#*"$TAB"}"
+      path="${rest%%"$TAB"*}"; text="${rest#*"$TAB"}"
+      mb="$(awk -F '\t' -v s="$msc" '$1 == s { print $2; exit }' "$TMP/merge.base")"
+      mc="$(grep -E "^$msc" "$TMP/commits" | head -n 1)"
+      [ -n "$mb" ] && [ -n "$mc" ] || continue
+      if grep -qx "$n" "$TMP/merge.pem"; then
+        a="$(tg rev-parse --verify -q "$mc:$path" 2>/dev/null)" || continue
+        [ "$a" = "$(tg rev-parse --verify -q "$mb:$path" 2>/dev/null)" ] && printf '%s\n' "$n" >> "$TMP/merge.ok"
+        continue
+      fi
+      printf '%s\n' "$text" > "$TMP/m.line"
+      if tg show "$mb:$path" > "$TMP/m.blob" 2>/dev/null && grep -Fxq -f "$TMP/m.line" "$TMP/m.blob"; then
+        printf '%s\n' "$n" >> "$TMP/merge.ok"
+      fi
+    done < "$TMP/merge.hits"
+  fi
+  if [ -z "$SECRETS_ERR" ]; then
+    awk -F '\t' 'FILENAME == ARGV[1] { tv[$0] = 1; next }
+         FILENAME == ARGV[2] { ok[$0] = 1; next }
+         FILENAME == ARGV[3] { tn[$1, $2] = 1; next }
+         $2 == "log" && $3 == 1 && ($4 in tv) { next }
+         $2 == "log" && $5 == "name" && (($6 SUBSEP $7) in tn) { next }
+         $2 == "merge" && ($1 in ok) { next }
+         { print $1 }' "$TMP/trusted.vals" "$TMP/merge.ok" "$TMP/trusted.names" "$TMP/hits.all" > "$TMP/hits.kept" ||
+      SECRETS_ERR="cannot sift the credential findings"
+    [ -n "$SECRETS_ERR" ] || sort -un "$TMP/hits.kept" > "$TMP/hits" || SECRETS_ERR="cannot sort the credential findings"
+  fi
   if [ -n "$SECRETS_ERR" ]; then
     set_gate secrets fail "$SECRETS_ERR"
   elif [ -s "$TMP/hits" ]; then
-    awk -F '\t' 'NR == FNR { hit[$1] = 1; next } (FNR in hit) { print $1 ":" $2 }' "$TMP/hits" "$TMP/rec.tsv" > "$TMP/hits.where"
+    awk -F '\t' 'FILENAME == ARGV[1] { hit[$1] = 1; next } (FNR in hit) { print $2 ":" $3 }' "$TMP/hits" "$TMP/rec.tsv" > "$TMP/hits.where"
     set_gate secrets fail "credential-shaped string at: $(head -n 20 "$TMP/hits.where" | tr '\n' ' ')"
   else
     set_gate secrets pass "no credential-shaped strings in any outgoing commit, its message, or this run's logs"
@@ -1200,7 +1654,7 @@ fi
 
 # --- summary (the evidence) ----------------------------------------------------
 END="$(date +%s)"
-jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg order "$ALL_GATES" \
+jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --slurpfile F "$TMP/flaky.json" --arg order "$ALL_GATES" \
   --arg only "$ONLY" --arg tier "$TIER" --arg b "$B" --arg h "$H" --arg runner "$RUNNER_KIND" --arg run "$INIT_RUN" \
   --argjson judge "$JUDGE" --arg blp "$BL_PATH" --argjson blr "$BL_RECORDED" --argjson bln "$NEED_BASE" \
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
@@ -1217,6 +1671,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --arg orde
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
       new_failures: $N[0],
+      flaky: $F[0],
       judge_required: $judge,
       baseline: {sha: $b, source: (if $bln then "trusted_root" else null end),
                  path: (if $bln then $blp else null end), recorded: $blr},

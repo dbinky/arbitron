@@ -43,12 +43,15 @@ func TestWalkerRegistration_PredecessorCleanupPreservesSuccessor(t *testing.T) {
 	require.NotNil(t, successorReg)
 	require.NotSame(t, predecessorReg, successorReg)
 	require.Same(t, successorReg, registeredFor(e, id), "the successor replaced the predecessor's entry")
+	require.Len(t, e.Walkers(), 2, "both live registrations under one id are reported by identity")
 
 	deregisterLocked(e, predecessor, id)
 	assert.Same(t, successorReg, registeredFor(e, id), "predecessor cleanup must not remove its successor")
+	assert.Len(t, e.Walkers(), 1, "only the predecessor's own registration ended")
 
 	deregisterLocked(e, successor, id)
 	assert.Nil(t, registeredFor(e, id), "the successor's own cleanup removes its entry")
+	assert.Empty(t, e.Walkers())
 }
 
 // A context that carries no registration (a caller that never registered)

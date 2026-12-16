@@ -2,10 +2,10 @@
 
 `workflow.json` references this profile by alias. It is an **admin profile
 stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, so a config seed
+`ProfileConfig` shape has no `effort`/context-window fields, so a config seed
 would silently drop the effort level and the DB is authoritative once
 non-empty). If the profiles table is ever emptied/reseeded, recreate it with
-these exact axes (MCP `profile_create` / `arbitron` admin API).
+these exact axes (`arb profile create`).
 
 | alias | kind | backend | model | effort | context | tools | used by |
 |-------|------|---------|-------|--------|---------|-------|---------|
@@ -26,6 +26,6 @@ The family of the profile is the vendor of its `model`, not its backend (spec
 - **Each child run pins its models when it is spawned.** A run started by a
   parent pipeline keeps the models it resolved at spawn time, even if a profile
   is edited while it runs.
-- The Opus 5.5 profile leaves `context_window: default`, so it inherits the
+- The Opus 5.5 profile leaves context window `default`, so it inherits the
   model's native 1M window rather than being pinned to a tier. A long jam needs
   that headroom.

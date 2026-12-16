@@ -1,0 +1,36 @@
+package apiparity
+
+// restOnlyTable classifies routes without MCP tools. Legacy entries share a
+// method/path with a canonical binding and identify their result kind in Reason.
+var restOnlyTable = []RESTOnly{
+	{Method: "GET", Path: "/health", Reason: "health and version handshake helper used by every client"},
+	{Method: "GET", Path: "/me", Reason: "caller identity projection for the dashboard"},
+	{Method: "GET", Path: "/system/hold", Reason: "admin maintenance-hold report (decision 0031: REST-only for now)"},
+	{Method: "GET", Path: "/ws", Reason: "system event websocket (replaces system_subscribe)"},
+	{Method: "GET", Path: "/dashboard/stats", Reason: "dashboard department statistics"},
+	{Method: "GET", Path: "/instances/{id}/graph-state", Reason: "dashboard graph state view"},
+	{Method: "GET", Path: "/instances/{id}/layout", Reason: "layout read view (retry maps to instance_layout_retry)"},
+	{Method: "GET", Path: "/instances/{id}/ws", Reason: "instance event websocket (replaces instance_subscribe)"},
+	{Method: "POST", Path: "/instances/dismiss-all", Reason: "per-user dashboard dismissals"},
+	{Method: "POST", Path: "/instances/{id}/dismiss", Reason: "per-user dashboard dismissals"},
+	{Method: "POST", Path: "/instances/{id}/restore", Reason: "per-user dashboard dismissals"},
+	{Method: "GET", Path: "/workflows/{name}/layout", Reason: "layout read view (retry maps to workflow_layout_retry)"},
+	{Method: "GET", Path: "/workflows/{name}/group-layout", Reason: "dashboard group layout read view"},
+	{Method: "POST", Path: "/schedules/{id}/enable", Reason: "alias of schedule_update with enabled=true"},
+	{Method: "POST", Path: "/schedules/{id}/disable", Reason: "alias of schedule_update with enabled=false"},
+	{Method: "POST", Path: "/webhooks/wait/{token}", Reason: "inbound webhook receiver for waiting runs"},
+	{Method: "POST", Path: "/auth/device/approve", Reason: "device authorization grant (browser approval)"},
+	{Method: "POST", Path: "/auth/device/deny", Reason: "device authorization grant (browser denial)"},
+	{Method: "GET", Path: "~/auth/login", Reason: "OIDC browser login (outside /api/v1)"},
+	{Method: "GET", Path: "~/auth/callback", Reason: "OIDC browser login callback (outside /api/v1)"},
+	{Method: "POST", Path: "~/auth/logout", Reason: "OIDC browser logout (outside /api/v1)"},
+	{Method: "POST", Path: "~/auth/device/code", Reason: "device authorization grant start (outside /api/v1)"},
+	{Method: "POST", Path: "~/auth/device/token", Reason: "device authorization grant token poll (outside /api/v1)"},
+	{Method: "PUT", Path: "/workflows/{name}/files/*", Reason: "legacy-json: original written-status result; workflow_write_file binds ?result=json with name/path/scope"},
+	{Method: "GET", Path: "/workflows/{name}", Reason: "legacy-json: original manifest projection; workflow_get binds ?result=json with retained arrangement"},
+	{Method: "GET", Path: "/workflows/{name}/files/*", Reason: "legacy-raw: application/octet-stream file bytes; workflow_read_file binds ?result=json"},
+	{Method: "DELETE", Path: "/workflows/{name}/files/*", Reason: "legacy-no-content: 204 file delete; workflow_delete_file binds ?result=json"},
+	{Method: "DELETE", Path: "/workflows/{name}", Reason: "legacy-no-content: 204 workflow delete; workflow_delete binds ?result=json"},
+	{Method: "DELETE", Path: "/schedules/{id}", Reason: "legacy-no-content: 204 schedule delete; schedule_delete binds ?result=json"},
+	{Method: "DELETE", Path: "/tokens/{id}", Reason: "legacy-no-content: 204 token revoke; token_revoke binds ?result=json"},
+}

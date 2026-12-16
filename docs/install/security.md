@@ -84,8 +84,9 @@ checksum-bearing dependency — is **SHA256-verified against the release
 `SHA256SUMS` before it is executed or moved into place**. A mismatch aborts the
 install leaving **no artifact** behind. This gate is **not bypassable**.
 
-Release artifacts are named `arbitron_<version>_<os>_<arch>` and published
-on GitHub Releases for `dbinky/arbitron` alongside `SHA256SUMS`,
+Release artifacts are named `arbitron_<version>_<os>_<arch>` (the server) and
+`arb_<version>_<os>_<arch>` (the CLI) and published on GitHub Releases for
+`dbinky/arbitron` alongside one `SHA256SUMS` that lists both,
 `SHA256SUMS.sig`, and `SHA256SUMS.pem`.
 
 ### Defense-in-depth: verify the cosign signature

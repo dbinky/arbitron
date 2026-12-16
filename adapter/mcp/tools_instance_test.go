@@ -3,7 +3,6 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/workflow"
 )
 
 // --- Instance Mocks ---
@@ -214,15 +214,6 @@ func (s *stubEngine) SetPriority(_ context.Context, id uuid.UUID, priority strin
 // --- Helpers ---
 
 func newInstanceServer(instRepo *stubInstanceRepo, eng *stubEngine) *adaptmcp.Server {
-	// instance_list now flows through the scoped Engine.ListInstances service.
-	// Default the engine's list to the repo's listFn so the existing list-filter
-	// tests (which seed instRepo.listFn) keep exercising the same path; scoping is
-	// unit-tested in the engine.
-	if eng.listFn == nil && instRepo != nil {
-		eng.listFn = func(ctx context.Context, f instance.ListFilters) ([]instance.InstanceSummary, error) {
-			return instRepo.List(ctx, f)
-		}
-	}
 	if eng.getFn == nil && instRepo != nil {
 		eng.getFn = func(ctx context.Context, id uuid.UUID) (*instance.Instance, error) {
 			return instRepo.Get(ctx, id)
@@ -239,139 +230,12 @@ func newInstanceServer(instRepo *stubInstanceRepo, eng *stubEngine) *adaptmcp.Se
 
 // --- Tests ---
 
-func TestInstanceList(t *testing.T) {
-	t.Run("happy path returns summaries", func(t *testing.T) {
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, _ instance.ListFilters) ([]instance.InstanceSummary, error) {
-				return []instance.InstanceSummary{
-					{ID: uuid.New(), WorkflowName: "wf1", State: instance.StateRunning},
-				}, nil
-			},
-		}
-		srv := newInstanceServer(repo, &stubEngine{})
-		result := callTool(t, srv, "instance_list", nil)
-
-		assert.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "wf1")
-	})
-
-	t.Run("passes state filter", func(t *testing.T) {
-		var capturedFilters instance.ListFilters
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, f instance.ListFilters) ([]instance.InstanceSummary, error) {
-				capturedFilters = f
-				return nil, nil
-			},
-		}
-		srv := newInstanceServer(repo, &stubEngine{})
-		callTool(t, srv, "instance_list", map[string]any{"state": "running"})
-
-		require.NotNil(t, capturedFilters.State)
-		assert.Equal(t, instance.StateRunning, *capturedFilters.State)
-	})
-
-	t.Run("passes workflowName filter", func(t *testing.T) {
-		var capturedFilters instance.ListFilters
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, f instance.ListFilters) ([]instance.InstanceSummary, error) {
-				capturedFilters = f
-				return nil, nil
-			},
-		}
-		srv := newInstanceServer(repo, &stubEngine{})
-		callTool(t, srv, "instance_list", map[string]any{"workflowName": "my-wf"})
-
-		require.NotNil(t, capturedFilters.WorkflowName)
-		assert.Equal(t, "my-wf", *capturedFilters.WorkflowName)
-	})
-
-	t.Run("domain error returned as tool error", func(t *testing.T) {
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, _ instance.ListFilters) ([]instance.InstanceSummary, error) {
-				return nil, errors.New("db error")
-			},
-		}
-		srv := newInstanceServer(repo, &stubEngine{})
-		result := callTool(t, srv, "instance_list", nil)
-
-		assert.True(t, result.IsError)
-	})
-
-	t.Run("delegates to the scoped Engine.ListInstances, not the repo", func(t *testing.T) {
-		// The repo's List must NOT be consulted; scoping lives in the engine
-		// service. Make the repo error so a regression to the repo path is loud.
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, _ instance.ListFilters) ([]instance.InstanceSummary, error) {
-				return nil, errors.New("repo path must not be used")
-			},
-		}
-		eng := &stubEngine{
-			listFn: func(_ context.Context, _ instance.ListFilters) ([]instance.InstanceSummary, error) {
-				return []instance.InstanceSummary{{ID: uuid.New(), WorkflowName: "scoped-wf"}}, nil
-			},
-		}
-		srv := newInstanceServer(repo, eng)
-		result := callTool(t, srv, "instance_list", nil)
-
-		assert.False(t, result.IsError)
-		assert.Contains(t, extractText(t, result), "scoped-wf")
-	})
-
-	t.Run("nil repo result produces JSON array not null", func(t *testing.T) {
-		// Edge case: repo returns nil slice (zero instances); handler must normalise
-		// to [] so LLM clients can iterate without a nil-dereference on JSON null.
-		repo := &stubInstanceRepo{
-			listFn: func(_ context.Context, _ instance.ListFilters) ([]instance.InstanceSummary, error) {
-				return nil, nil
-			},
-		}
-		srv := newInstanceServer(repo, &stubEngine{})
-		result := callTool(t, srv, "instance_list", nil)
-
-		assert.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Equal(t, "[]", text)
-	})
-
-	t.Run("nil Engine.ListEnriched result produces JSON array not null", func(t *testing.T) {
-		// The previous subtest exercises stubEngine's own default ListEnriched,
-		// which delegates through ListInstances and always rebuilds the result
-		// with make([]T, len(summaries)) — a non-nil empty slice even when the
-		// repo returns nil. That never reaches instanceListHandler's own
-		// `enriched == nil` normalisation at all: deleting that normalisation
-		// entirely still leaves every other test in this file green. Drive
-		// ListEnriched itself to return a literal nil slice so the handler's own
-		// guard is what turns it into "[]", not the stub's reconstruction.
-		eng := &stubEngine{
-			listEnrichedFn: func(_ context.Context, _ instance.ListFilters) ([]instance.EnrichedInstanceSummary, error) {
-				return nil, nil
-			},
-		}
-		srv := newInstanceServer(&stubInstanceRepo{}, eng)
-		result := callTool(t, srv, "instance_list", nil)
-
-		assert.False(t, result.IsError)
-		text := extractText(t, result)
-		assert.Equal(t, "[]", text)
-	})
-
-	t.Run("caller identity context is forwarded to engine", func(t *testing.T) {
-		// Verifies the MCP tool passes its call context (which carries the auth
-		// identity injected by callTool) through to Engine.ListInstances, so the
-		// engine's ownerConstraint resolves the authenticated caller rather than
-		// falling back to the default user.
-		eng := &stubEngine{}
-		srv := newInstanceServer(&stubInstanceRepo{}, eng)
-
-		result := callTool(t, srv, "instance_list", nil)
-		assert.False(t, result.IsError, extractText(t, result))
-
-		require.NotNil(t, eng.capturedListCtx, "engine ListInstances must receive the MCP call context")
-		id, ok := identity.FromContext(eng.capturedListCtx)
-		require.True(t, ok, "engine context must carry the caller identity")
-		assert.Equal(t, mcpTestUserID, id.UserID, "forwarded identity must be the authenticated caller")
-	})
+func TestInstanceList_UnavailableWithoutInstanceListQuery(t *testing.T) {
+	// instance_list reads through the shared REST list query; without it the
+	// tool reports UNAVAILABLE instead of falling back to a different list.
+	srv := newInstanceServer(&stubInstanceRepo{}, &stubEngine{})
+	msg := requireToolErrorCode(t, callTool(t, srv, "instance_list", map[string]any{}), "UNAVAILABLE")
+	assert.Equal(t, "instance list not available", msg)
 }
 
 func TestInstanceGet(t *testing.T) {
@@ -410,16 +274,15 @@ func TestInstanceGet(t *testing.T) {
 
 	t.Run("domain error returned as tool error", func(t *testing.T) {
 		repo := &stubInstanceRepo{
-			getFn: func(_ context.Context, _ uuid.UUID) (*instance.Instance, error) {
-				return nil, errors.New("not found")
+			getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+				return nil, fmt.Errorf("load %s: %w", id, instance.ErrNotFound)
 			},
 		}
 		srv := newInstanceServer(repo, &stubEngine{})
 		result := callTool(t, srv, "instance_get", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "not found")
+		msg := requireToolErrorCode(t, result, "NOT_FOUND")
+		assert.Contains(t, msg, "not found")
 	})
 
 	t.Run("nil instance without error returns not found", func(t *testing.T) {
@@ -428,9 +291,8 @@ func TestInstanceGet(t *testing.T) {
 		srv := newInstanceServer(&stubInstanceRepo{}, &stubEngine{})
 		result := callTool(t, srv, "instance_get", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "not found")
+		msg := requireToolErrorCode(t, result, "NOT_FOUND")
+		assert.Contains(t, msg, "not found")
 	})
 }
 
@@ -497,15 +359,35 @@ func TestInstanceTrigger(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			triggerFn: func(_ string, _ map[string]any, _ string) (uuid.UUID, bool, error) {
-				return uuid.Nil, false, errors.New("workflow not found")
+				return uuid.Nil, false, fmt.Errorf("failed to load workflow: %w", workflow.ErrNotFound)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_trigger", map[string]any{"workflowName": "missing"})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "workflow not found")
+		msg := requireToolErrorCode(t, result, "NOT_FOUND")
+		assert.Contains(t, msg, "workflow not found")
+	})
+
+	t.Run("whitespace-only priority is the default, as on REST and in the engine", func(t *testing.T) {
+		// Engine.TriggerWithDepartment treats a whitespace-only priority as absent
+		// and REST POST /workflows/{name}/trigger forwards it untouched, so MCP
+		// must not answer 400 for an input the other transports accept.
+		var capturedPriority string
+		eng := &stubEngine{
+			triggerFn: func(_ string, _ map[string]any, priority string) (uuid.UUID, bool, error) {
+				capturedPriority = priority
+				return uuid.New(), true, nil
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_trigger", map[string]any{
+			"workflowName": "wf",
+			"priority":     "  ",
+		})
+
+		assert.False(t, result.IsError, "whitespace-only priority must behave like an omitted one")
+		assert.Equal(t, "normal", capturedPriority)
 	})
 
 	t.Run("invalid priority value returns error", func(t *testing.T) {
@@ -559,15 +441,14 @@ func TestInstancePause(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			pauseFn: func(_ uuid.UUID) error {
-				return errors.New("not running")
+				return fmt.Errorf("pause: %w", instance.ErrNotRunning)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_pause", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "not running")
+		msg := requireToolErrorCode(t, result, "CONFLICT")
+		assert.Contains(t, msg, "not running")
 	})
 
 	t.Run("invalid id returns error", func(t *testing.T) {
@@ -620,15 +501,14 @@ func TestInstanceResume(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			resumeFn: func(_ uuid.UUID) error {
-				return errors.New("not paused")
+				return fmt.Errorf("resume: %w", instance.ErrNotPaused)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_resume", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "not paused")
+		msg := requireToolErrorCode(t, result, "CONFLICT")
+		assert.Contains(t, msg, "not paused")
 	})
 
 	t.Run("invalid id returns error", func(t *testing.T) {
@@ -706,15 +586,14 @@ func TestInstanceCancel(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			cancelFn: func(_ uuid.UUID) error {
-				return errors.New("already terminal")
+				return fmt.Errorf("cancel: %w", instance.ErrCannotCancel)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_cancel", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "already terminal")
+		msg := requireToolErrorCode(t, result, "CONFLICT")
+		assert.Contains(t, msg, "cannot be cancelled")
 	})
 
 	t.Run("non-owner gets the not-found tool error (gate enforced in the service)", func(t *testing.T) {
@@ -807,15 +686,14 @@ func TestInstanceRetry(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			retryFn: func(_ uuid.UUID, _ map[string]any) error {
-				return errors.New("not failed")
+				return fmt.Errorf("retry: %w", instance.ErrNotFailed)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_retry", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "not failed")
+		msg := requireToolErrorCode(t, result, "CONFLICT")
+		assert.Contains(t, msg, "not failed")
 	})
 }
 
@@ -838,15 +716,14 @@ func TestInstanceRerun(t *testing.T) {
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
 			rerunFn: func(_ uuid.UUID) (uuid.UUID, error) {
-				return uuid.Nil, errors.New("cannot rerun")
+				return uuid.Nil, fmt.Errorf("rerun: %w", instance.ErrCannotRerun)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_rerun", map[string]any{"id": uuid.New().String()})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "cannot rerun")
+		msg := requireToolErrorCode(t, result, "CONFLICT")
+		assert.Contains(t, msg, "cannot be rerun")
 	})
 
 	t.Run("invalid id returns error", func(t *testing.T) {
@@ -923,8 +800,8 @@ func TestInstanceSetPriority(t *testing.T) {
 
 	t.Run("engine error returned as tool error", func(t *testing.T) {
 		eng := &stubEngine{
-			setPriorityFn: func(_ uuid.UUID, _ string) error {
-				return errors.New("instance not found")
+			setPriorityFn: func(id uuid.UUID, _ string) error {
+				return fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
 			},
 		}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
@@ -933,9 +810,8 @@ func TestInstanceSetPriority(t *testing.T) {
 			"priority": "low",
 		})
 
-		assert.True(t, result.IsError)
-		text := extractText(t, result)
-		assert.Contains(t, text, "instance not found")
+		msg := requireToolErrorCode(t, result, "NOT_FOUND")
+		assert.Contains(t, msg, "not found")
 	})
 
 	t.Run("invalid priority value returns error", func(t *testing.T) {
@@ -999,55 +875,6 @@ func TestInstanceGet_DepartmentAndVisibilityInResponse(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 1 / Task 6: MCP instance_list returns enriched fields
-// ---------------------------------------------------------------------------
-
-// TestInstanceList_ReturnsEnrichedFields verifies the MCP instance_list tool
-// flows through Engine.ListEnriched so MCP clients receive the same enriched
-// fields (run name, submitter, friendly step, model, backend, retry count) the
-// HTTP path returns.
-func TestInstanceList_ReturnsEnrichedFields(t *testing.T) {
-	id := uuid.New()
-	eng := &stubEngine{
-		listEnrichedFn: func(_ context.Context, _ instance.ListFilters) ([]instance.EnrichedInstanceSummary, error) {
-			return []instance.EnrichedInstanceSummary{{
-				InstanceSummary: instance.InstanceSummary{ID: id, WorkflowName: "wf", State: instance.StateRunning, Priority: instance.PriorityNormal, CreatedAt: time.Now(), UpdatedAt: time.Now()},
-				RunName:         "MyTitle — wf",
-				Submitter:       instance.Submitter{Name: "alice"},
-				FriendlyStep:    "Generate",
-				Model:           "gpt-4o",
-				Backend:         "claude-code",
-				RetryCount:      2,
-				ChildCount:      3,
-			}}, nil
-		},
-	}
-	srv := newInstanceServer(&stubInstanceRepo{}, eng)
-
-	res := callTool(t, srv, "instance_list", nil)
-	require.False(t, res.IsError, "tool must not error")
-	body := extractText(t, res)
-	assert.Contains(t, body, "MyTitle — wf", "run name reaches the MCP result")
-	assert.Contains(t, body, "Generate", "friendly step reaches the MCP result")
-	assert.Contains(t, body, "gpt-4o", "model reaches the MCP result")
-	assert.Contains(t, body, "claude-code", "backend reaches the MCP result")
-	assert.Contains(t, body, "alice", "submitter name reaches the MCP result")
-	assert.Contains(t, body, "2", "retry count reaches the MCP result")
-
-	// EnrichedInstanceSummary.ChildCount carries no JSON tag — the same
-	// untagged convention already used by its siblings RetryCount/QueuePosition/
-	// FailedNodeID — so MCP marshals it under its bare Go field name
-	// "ChildCount" rather than REST's DTO-mapped "childCount". Decode (not
-	// substring-match) so a tag added only on one side, or the count silently
-	// dropping to 0, fails this test instead of slipping through.
-	var rows []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &rows))
-	require.Len(t, rows, 1)
-	assert.Equal(t, float64(3), rows[0]["ChildCount"],
-		"ChildCount must reach the MCP result under its Go field name")
-}
-
-// ---------------------------------------------------------------------------
 // FA #30: ErrForbidden on intervention paths (404-vs-403 MCP adapter mapping)
 // ---------------------------------------------------------------------------
 
@@ -1067,6 +894,7 @@ func TestInstancePause_ErrForbidden_IsError(t *testing.T) {
 
 	assert.True(t, result.IsError,
 		"ErrForbidden must produce an error result — a dept peer cannot pause the run")
+	requireToolErrorCode(t, result, "FORBIDDEN")
 	// The error message must contain distinguishing content from ErrForbidden,
 	// not silently succeed or return a generic "not found".
 	text := extractText(t, result)
@@ -1086,7 +914,12 @@ func TestInstanceCancel_ErrForbidden_IsError(t *testing.T) {
 
 	assert.True(t, result.IsError,
 		"ErrForbidden must produce an error result on Cancel — dept peer cannot intervene")
+	requireToolErrorCode(t, result, "FORBIDDEN")
 	text := extractText(t, result)
 	assert.NotContains(t, text, "not found",
 		"ErrForbidden must not be collapsed to ErrNotFound at the MCP adapter")
+}
+
+func (s *stubInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
+	return nil
 }

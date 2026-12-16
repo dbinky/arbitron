@@ -880,6 +880,13 @@ arbitron_artifact_name() {
   printf '%s\n' "arbitron_${version}_${os}_${arch}"
 }
 
+# arb_artifact_name <version> <os> <arch> — the CLI artifact published beside
+# the server and listed in the same SHA256SUMS. Pure string in/out.
+arb_artifact_name() {
+  local version="$1" os="$2" arch="$3"
+  printf '%s\n' "arb_${version}_${os}_${arch}"
+}
+
 # arbitron_release_base <version> — the release download base URL for a resolved
 # (concrete) version, built from the canonical ARBITRON_REPO constant (NOT the Go
 # module path). The version is always concrete here (arbitron_resolve_version
@@ -889,74 +896,66 @@ arbitron_release_base() {
   printf 'https://github.com/%s/releases/download/v%s\n' "$ARBITRON_REPO" "$version"
 }
 
-# fetch_binary_to <dest> — resolve version + os/arch, fetch the artifact and its
-# SHA256SUMS, verify, and place the verified binary at <dest>. Aborts (non-zero,
-# no artifact at <dest>) on any download or checksum failure. Shared with the
-# system install (install_binary_system) so the verify contract is identical.
-fetch_binary_to() {
-  local dest="$1" tmpdir rc
+# fetch_pair_to <destdir> — resolve version/os/arch once, fetch both artifacts
+# against one SHA256SUMS and verify its optional signature before staging either.
+# Download/verification failures return 1; placement failures return 2 so callers
+# do not promise an unchanged install after a potentially partial placement.
+fetch_pair_to() {
+  local destdir="$1" tmpdir rc
   tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/arbitron-bin.XXXXXX")" || return 1
-  # Clean the temp dir up on a SIGINT/SIGTERM mid-download (Ctrl-C during a slow
-  # curl). We deliberately do NOT use a RETURN trap: callers (notably bats) may
-  # run under functrace (set -T), where a RETURN trap is inherited by the nested
-  # verify_download/verify_signature calls and fires on THEIR return — deleting
-  # the temp dir before the binary is moved into place. Cleanup is centralised
-  # here on the single path every return in _fetch_binary_to funnels back to.
+  # No RETURN trap: under functrace it would run on nested verify calls and
+  # delete the downloads before placement. All worker returns clean up here.
   trap 'rm -rf "${tmpdir:-}"' INT TERM
-  _fetch_binary_to "$dest" "$tmpdir"
-  rc=$?
+  if _fetch_pair_to "$destdir" "$tmpdir"; then rc=0; else rc=$?; fi
   trap - INT TERM
   rm -rf "$tmpdir"
   return "$rc"
 }
 
-# _fetch_binary_to <dest> <tmpdir> — resolve version/os/arch, download the
-# artifact + SHA256SUMS into <tmpdir>, run the mandatory fail-closed verify gate,
-# and place the verified binary at <dest>. Returns non-zero on any failure;
-# temp-dir cleanup is the caller's (fetch_binary_to) responsibility.
-_fetch_binary_to() {
-  local dest="$1" tmpdir="$2"
-  local version os arch base artifact sumsfile tmpbin
+# _fetch_pair_to <destdir> <tmpdir> — the worker; fetch_pair_to owns cleanup.
+_fetch_pair_to() {
+  local destdir="$1" tmpdir="$2"
+  local version os arch base sumsfile server cli name
   version="$(arbitron_resolve_version)" || return 1
   os="$(detect_os)"   || return 1
   arch="$(detect_arch)" || return 1
   base="$(arbitron_release_base "$version")"
 
-  # The release artifact uses the Go-style OS token (darwin/linux).
+  # Release artifacts use the Go-style OS token (darwin/linux).
   local ostoken="$os"
   [ "$os" = "macos" ] && ostoken="darwin"
-  artifact="$(arbitron_artifact_name "$version" "$ostoken" "$arch")"
+  server="$(arbitron_artifact_name "$version" "$ostoken" "$arch")"
+  cli="$(arb_artifact_name "$version" "$ostoken" "$arch")"
 
-  # Fetch SHA256SUMS (+ optional signature material) into the temp dir.
   sumsfile="$tmpdir/SHA256SUMS"
   if ! curl -fsSL -o "$sumsfile" "${base}/SHA256SUMS"; then
     log_error "could not fetch SHA256SUMS from ${base}"
     return 1
   fi
   # Best-effort fetch of the cosign material; verify_signature decides if it is
-  # required. A missing .sig/.pem never bypasses the (already mandatory) checksum.
+  # required. Missing material never bypasses the mandatory checksums.
   curl -fsSL -o "${sumsfile}.sig" "${base}/SHA256SUMS.sig" 2>/dev/null || true
   curl -fsSL -o "${sumsfile}.pem" "${base}/SHA256SUMS.pem" 2>/dev/null || true
 
-  # Download the binary to a temp file, then run the mandatory fail-closed gate
-  # BEFORE anything is made executable or moved into place.
-  log_info "downloading $artifact"
-  tmpbin="$tmpdir/$artifact"
-  if ! curl -fsSL -o "$tmpbin" "${base}/${artifact}"; then
-    log_error "download failed: ${base}/${artifact}"
-    return 1
-  fi
-  if ! verify_download "$tmpbin" "$artifact" "$sumsfile"; then
-    log_error "binary download/verification failed"
-    return 1
-  fi
+  for name in "$server" "$cli"; do
+    log_info "downloading $name"
+    if ! curl -fsSL -o "$tmpdir/$name" "${base}/${name}"; then
+      log_error "download failed: ${base}/${name}"
+      return 1
+    fi
+    if ! verify_download "$tmpdir/$name" "$name" "$sumsfile"; then
+      log_error "binary download/verification failed"
+      return 1
+    fi
+  done
   if ! verify_signature "$sumsfile"; then
     log_error "signature verification failed; refusing to install"
     return 1
   fi
 
-  mkdir -p "$(dirname "$dest")"
-  mv "$tmpbin" "$dest"
+  mkdir -p "$destdir" || return 2
+  mv "$tmpdir/$server" "$destdir/arbitron" || return 2
+  mv "$tmpdir/$cli" "$destdir/arb" || return 2
 }
 
 # fetch_samples_to <destdir> — download + checksum-verify the samples tarball for
@@ -977,7 +976,7 @@ fetch_samples_to() {
 }
 
 # _fetch_samples_to <destdir> <tmpdir> <base> <tarball> — inner body;
-# temp-dir cleanup is fetch_samples_to's responsibility (mirrors _fetch_binary_to).
+# temp-dir cleanup is fetch_samples_to's responsibility (mirrors _fetch_pair_to).
 _fetch_samples_to() {
   local destdir="$1" tmpdir="$2" base="$3" tarball="$4"
   local sumsfile="$tmpdir/SHA256SUMS"
@@ -1055,15 +1054,31 @@ EOF
   return 0
 }
 
-# download_binary — local install: fetch the verified binary into
-# $(layout_bin)/arbitron mode 0755. Aborts on a mismatch leaving no binary.
+# download_binary — stage the verified pair beside the targets for same-filesystem
+# renames, mode 0755, CLI first and server last. Verification failures leave both
+# existing binaries untouched; placement failures can leave a partial pair.
 download_binary() {
-  local bin
-  bin="$(layout_bin)/arbitron"
-  mkdir -p "$(layout_bin)"
-  fetch_binary_to "$bin" || return 1
-  chmod 0755 "$bin"
-  log_info "installed arbitron at $bin"
+  local bindir stage rc
+  bindir="$(layout_bin)"
+  mkdir -p "$bindir" || return 2
+  stage="$(mktemp -d "$bindir/.arbitron-stage.XXXXXX")" || return 2
+  if fetch_pair_to "$stage"; then
+    :
+  else
+    rc=$?
+    rm -rf "$stage"
+    return "$rc"
+  fi
+  if ! chmod 0755 "$stage/arb" "$stage/arbitron" ||
+     ! mv -f "$stage/arb" "$bindir/arb" ||
+     ! mv -f "$stage/arbitron" "$bindir/arbitron"; then
+    rm -rf "$stage"
+    log_error "could not place the binaries into $bindir"
+    return 2
+  fi
+  rm -rf "$stage"
+  log_info "installed arbitron at $bindir/arbitron"
+  log_info "installed arb at $bindir/arb"
 }
 
 # ===========================================================================
@@ -1138,18 +1153,27 @@ create_system_layout() {
   _make_dir "$ARB_LOG" 0750 "${user}:${user}"
 }
 
-# install_binary_system — fetch the verified binary and place it at
-# /usr/local/bin/arbitron, 0755 root:root.
+# install_binary_system — verify both artifacts before installing the CLI then
+# server into $ARB_PREFIX_BIN, 0755 root:root. Placement is not a transaction.
 install_binary_system() {
-  local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/arbitron-sysbin.XXXXXX")" || return 1
-  if ! fetch_binary_to "$tmp"; then
-    rm -f "$tmp"
-    return 1
+  local stage rc
+  stage="$(mktemp -d "${TMPDIR:-/tmp}/arbitron-sysbin.XXXXXX")" || return 2
+  if fetch_pair_to "$stage"; then
+    :
+  else
+    rc=$?
+    rm -rf "$stage"
+    return "$rc"
   fi
-  install -m 0755 -o root -g root "$tmp" "$ARB_PREFIX_BIN/arbitron"
-  rm -f "$tmp"
+  if ! install -m 0755 -o root -g root "$stage/arb" "$ARB_PREFIX_BIN/arb" ||
+     ! install -m 0755 -o root -g root "$stage/arbitron" "$ARB_PREFIX_BIN/arbitron"; then
+    rm -rf "$stage"
+    log_error "could not install the binaries into $ARB_PREFIX_BIN"
+    return 2
+  fi
+  rm -rf "$stage"
   log_info "installed arbitron at $ARB_PREFIX_BIN/arbitron"
+  log_info "installed arb at $ARB_PREFIX_BIN/arb"
 }
 
 # --- Task 2: shared config Q&A + config.yaml + arbitron.env -----------------
@@ -1611,6 +1635,7 @@ print_shared_summary() {
   log_info "  Service:    systemd unit 'arbitron' (systemctl status arbitron)"
   log_info "  Logs:       $ARB_LOG (journalctl -u arbitron)"
   log_info "  Config:     $ARB_ETC/config.yaml"
+  log_info "  CLI:        $ARB_PREFIX_BIN/arb"
   if [ "${SCFG_TLS_ENABLED:-false}" = "false" ] && [ -n "$SCFG_PUBLIC_BASE_URL" ]; then
     log_info "  TLS is terminated by your tunnel/proxy — the installer never provisions it."
   fi
@@ -1628,7 +1653,7 @@ run_shared_install() {
   resolve_dependencies || die "dependency resolution failed"
   ensure_service_account
   create_system_layout
-  install_binary_system || die "binary download failed; nothing was installed"
+  install_binary_system || die "binary installation failed; placement may be partial"
 
   generate_master_key
   write_shared_config
@@ -1648,7 +1673,10 @@ run_shared_install() {
 upgrade_shared() {
   require_root
   log_info "Upgrading Arbitron (config, data and secrets are preserved)"
-  install_binary_system || die "binary download failed; the existing install is unchanged"
+  install_binary_system || {
+    [ "$?" -ne 2 ] || die "binary placement failed; the pair may be partial; service was not restarted"
+    die "binary download failed; the existing install is unchanged"
+  }
   systemctl restart "$ARBITRON_SYSTEMD_UNIT"
   local _up_port; _up_port="$(read_existing_config_value server.port 2>/dev/null)"
   PORT="${_up_port:-8080}" health_check_shared || true
@@ -1693,7 +1721,7 @@ uninstall_shared() {
   require_root
   log_info "Uninstalling Arbitron (shared)"
   shared_service_remove
-  rm -f "$ARB_PREFIX_BIN/arbitron"
+  rm -f "$ARB_PREFIX_BIN/arbitron" "$ARB_PREFIX_BIN/arb"
   rm -f "$ARB_ETC/config.yaml" "$ARB_ETC/arbitron.env"
   if prompt_yes_no REMOVE_DATA "Also remove all data ($ARB_LIB)? This is irreversible." no; then
     rm -rf "$ARB_LIB"
@@ -1970,7 +1998,7 @@ run_fresh() {
   run_config_qa
   resolve_dependencies || die "dependency resolution failed"
   generate_master_key
-  download_binary || die "binary download failed; nothing was installed"
+  download_binary || die "binary installation failed; placement may be partial"
   write_config_yaml
   write_secrets_env
   if [ "${CFG_SEED_SAMPLES:-yes}" = "yes" ]; then
@@ -1987,7 +2015,10 @@ run_fresh() {
 # PRESERVES config + data + secrets. Surfaces the forward-only migration caveat.
 run_upgrade() {
   log_info "Upgrading Arbitron (config, data and secrets are preserved)"
-  download_binary || die "binary download failed; the existing install is unchanged"
+  download_binary || {
+    [ "$?" -ne 2 ] || die "binary placement failed; the pair may be partial; service was not restarted"
+    die "binary download failed; the existing install is unchanged"
+  }
   service_restart
   # read_existing_config_value returns exit 0 with EMPTY stdout when the key is
   # absent, so `|| echo 8080` never fires — capture then parameter-default,
@@ -2018,7 +2049,7 @@ run_uninstall() {
   log_info "Uninstalling Arbitron"
   service_stop
   service_remove
-  rm -f "$(layout_bin)/arbitron" "$(layout_config)"
+  rm -f "$(layout_bin)/arbitron" "$(layout_bin)/arb" "$(layout_config)"
   if prompt_yes_no REMOVE_DATA "Also remove all data (DB, workspaces, logs)? This is irreversible." no; then
     rm -rf "$(layout_data)" "$(layout_workspaces)" "$(layout_logs)" "$(layout_secrets_env)"
     log_info "removed data, workspaces, logs and secrets"
@@ -2046,6 +2077,7 @@ print_summary() {
   log_info "  Service:   ${svc}"
   log_info "  Logs:      $(layout_logs)"
   log_info "  Config:    $(layout_config)"
+  log_info "  CLI:       $(layout_bin)/arb  (export ARB_SERVER=http://127.0.0.1:${port})"
 }
 
 # ---------------------------------------------------------------------------

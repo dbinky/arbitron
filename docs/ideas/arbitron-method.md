@@ -1,6 +1,6 @@
 # The Arbitron Method: goal-orchestrated development as "how you use Arbitron"
 
-**Status:** idea / not started. Picked up after the remote-runners epic lands.
+**Status:** In progress since 2026-12-14, alongside the remote-runners epic (not after it). Steps 1-6 of §9 are being built; see §10 for what existed when the work started.
 **Written:** 2026-12-01
 **Scope:**
 - the **method**: goal-orchestrated, multi-model development on Arbitron, written up as Arbitron's own docs and shown in the open on Arbitron itself, ledger included
@@ -33,9 +33,10 @@ Today that assembly lives in one project's private methodology doc, a pile of lo
 
 ## 2. What exists today (grounding)
 
-- **Bundled workflows.** `samples/` ships the stage pipelines (`ideate`, `spec`, `design`, `plan`, `implement`, `harden`, `ralph-loop`, `pr-review`, `feature-pipeline`, `legacy-feature-pipeline`) and the shared `_lib`. They are seeded at boot (`domain/samples/seeder.go:49`), and `_lib` files are seeded per file, create-if-absent (`domain/samples/seeder_lib.go:25`).
-- **Profile seeding.** Profiles come only from `profiles` in `config.yaml` (`adapter/config/profiles.go:16`), and only once per database: the first seed writes a marker, and the marker is set as soon as any profile exists (`adapter/sqlite/profile_seed.go:16-34`). The config shape has no effort or context-window fields (`domain/config/config.go:126-146`), so a rich profile can't be seeded. A fresh install therefore has no profiles the bundled workflows name; `samples/ideate/PROFILES.md` documents them by hand.
-- **Control surfaces.** The MCP server exposes 88 tools (`adapter/mcp`). The `arbitron` binary is the server and admin entry point (`serve`, `mcp`, `connection`, `version`: `cmd/arbitron/main.go:192-226`); it is not a client for a running server.
+- **Bundled workflows.** `samples/` ships the stage pipelines (`ideate`, `spec`, `design`, `plan`, `implement`, `harden`, `ralph-loop`, `pr-review`, `feature-pipeline`, `legacy-feature-pipeline`), `commit-review` and `harness-update`, and the shared `_lib`. They are seeded at boot (`domain/samples/seeder.go:49`), and `_lib` files are seeded per file, create-if-absent (`domain/samples/seeder_lib.go:25`).
+- **Profile seeding.** Profiles still come only from `profiles` in `config.yaml` (`adapter/config/profiles.go:16`), and still seed once per database: the first seed writes the `profile_seed_state` marker, and the marker is set as soon as any profile exists (`adapter/sqlite/profile_seed.go:16-34`). The shipped config defines seven following defaults: `default-chat`, `default-agent`, `assessor`, `interviewer`, `reviewer`, `coder` and `planner` (`adapter/config/loader.go:138-144`). The config shape still has no effort or context-window fields (`domain/config/config.go:126-145`), so a rich profile can't be seeded. A fresh install still has no profiles many bundled workflows name; `samples/ideate/PROFILES.md` documents them by hand.
+- **Control surfaces.** The MCP server exposes 80 tool names (`adapter/mcp/tools_*.go`), one of them conditional: `schedule_run_now` registers only when a firer is wired (`adapter/mcp/tools_schedule.go:73-76`). The `arb` CLI now ships as a separate REST-only client at parity with MCP, with local mode only in version 1 (`cmd/arb/main.go`; [`arbitron-cli.md`](arbitron-cli.md); [install guide](../install/README.md#the-arb-command-line-client)). The `arbitron` binary is still the server and admin entry point (`serve`, `mcp`, `connection`, `version`: `cmd/arbitron/main.go:192-226`); it is not a client for a running server.
+- **Redaction check and ledger.** The redaction check exists as `scripts/ops/redaction-check.sh`; CI runs it on bookkeeping PRs (`.github/workflows/books.yml:24-87`), and the denylist lives outside the repo. The ledger is in place under `docs/state/orchestrator/` (`STATUS.md`, `inflight.md`, `journal/`), with `docs/state/epics.md`, `docs/decision-requests/` and `docs/decisions/`.
 - **Tokens.** API tokens are minted with `token_create` / `token_list` / `token_revoke` (`adapter/mcp/tools_token.go:45`). The remote-runners design adds runner keys as a separate kind that never grants REST or MCP access (`docs/ideas/remote-runners.md` §11).
 - **The ARB design.** `docs/designs/2026-11-30-arb-workflows-design.md` defines the `ARB-*` catalogue, gates, model routing, escalation, the orchestrator's cycle and ledger, promotion to prod and the bootstrap order. This idea packages and generalises it; it does not replace it.
 
@@ -106,11 +107,13 @@ Shipped from this repo so it is versioned with the server (skills never name MCP
 | `adopt` skill | Sets the method up in a repo: methodology doc from a template, ledger folders, a project `@lib`, starter workflows from `samples/`, the redaction check |
 | Orchestrator agent | The cycle and its rules, as an agent definition |
 | Maintenance hook | Blocks workflow triggers, resumes, retries and cancels while the maintenance flag exists |
-| Connection | The Arbitron MCP server today; the CLI (§4.4) once it ships |
+| Connection | The `arb` CLI (§4.4) by default, with the Arbitron MCP server as fallback |
 
 ### 4.4 The CLI
 
 > **Superseded by [`arbitron-cli.md`](arbitron-cli.md)** (2026-12-03), which is now the source of truth: the binary is `arb`, it uses REST only, REST is brought to parity with MCP, and version 1 targets local mode only. The text below is the original direction.
+
+> **Using it today:** `arb` ships with every release. See [The `arb` command-line client](../install/README.md#the-arb-command-line-client) for install, server selection, output and exit codes.
 
 A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` server binary, that can do everything the MCP server does:
 
@@ -122,8 +125,10 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 
 ### 4.5 Default profiles
 
-- **A bundled list of default profiles**, each named by role (planner, doer, judge, toil, rescue) and carrying model family, backend, effort and context window, so a bundled workflow names roles, not one install's aliases.
-- **At startup, every missing default is created by alias; existing profiles are never overwritten.** This matches how `_lib` is seeded, and it means a new release that adds a sample also adds its profiles on existing installs.
+- **A bundled list of default profiles**, each named by role (planner, doer, judge, second-judge, rescue, interviewer, toil) and carrying model family, backend, effort and context window, so a bundled workflow names roles, not one install's aliases (decision 0068). The live `ARB-*` workflows keep today's aliases until the remote-runners epic is merged and promoted; until then the build maps each to its role through a checked-in table.
+- **Two families by default** (decision 0069): doers and toil on one family, judges on the other, so a judge is never the doer's family out of the box.
+- **Each default follows a provider tier** (decision 0070), with effort and context window set per role, so none goes stale between releases. The OpenAI family follows its tiers once model catalog discovery covers the codex backend (decision 0072); until then its defaults wait, or name a fixed model if codex cannot list its models without a model call.
+- **Each default alias is offered once, at the first startup of the release that ships it; existing profiles are never overwritten, and a default an admin deleted is not offered again (decision 0071).** A new release that adds a sample therefore adds its profiles on existing installs. One exception (decision 0073): at the first startup of the release that brings the bundled list, an upgraded install is offered every legacy default it lacks, even one deleted before the upgrade; deleting it again is permanent.
 - **Connections can't be defaulted**: they need credentials. A default profile whose connection doesn't exist yet is "defined, not runnable", and validation and the dashboard say exactly what's missing ("profile `doer` needs a connection named `…`"). The `adopt` skill walks through adding connections.
 - The config file stays an override layer: an alias defined in `config.yaml` wins over the bundled default.
 
@@ -141,7 +146,7 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 3. **Two front doors that drift.** `ideate` (skill, in the REPL) and the `ideate` sample workflow (unattended) must produce the same idea-doc format, or goals can't consume both. One template, used by both.
 4. **Generalising too early.** The `ARB-*` set is the second project-specific workflow set, and the first one isn't public. Shared `common-*` workflows wait until ARB has run its first epic and the differences are written down; the cheapest shared tier (`@lib` scripts) comes first, workflows last.
 5. **The CLI's auth across modes.** Local, multi-user and edge modes authenticate differently today. A device flow fits multi-user; local can use loopback; edge is unsolved.
-6. **Default profiles vs. the seed marker.** Today's seed runs once per database (`adapter/sqlite/profile_seed.go:16`). Per-alias create-if-absent defaults are a different mechanism; the two must not fight (a deleted default should stay deleted, which needs its own marker per alias).
+6. **Default profiles vs. the seed marker.** Today's seed runs once per database (`adapter/sqlite/profile_seed.go:16`). Per-alias create-if-absent defaults are a different mechanism; the two must not fight (a deleted default stays deleted, with its own marker per alias: decision 0071).
 7. **Harness lock-in.** The orchestrator is Claude Code (for `/goal`, skills and hooks); the workflows are not. The method docs should stay harness-neutral so the orchestrator can be repackaged later.
 
 ## 6. Decisions locked
@@ -171,22 +176,34 @@ A separate Go binary (name open, e.g. `arb`), distinct from the `arbitron` serve
 | Name of the method, its docs folder and the plugin | Owner | "The Arbitron Method", `docs/method/`, plugin `arbitron` |
 | Name of the CLI binary | Owner | `arb` |
 | CLI auth in edge mode | Design at build time | Device flow behind the edge's own login |
-| Should the CLI ship before the plugin, so skills use it from day one? | Owner | Plugin first on MCP; switch skills to the CLI when it lands |
-| A deleted default profile: stays deleted, or comes back? | Owner | Stays deleted (per-alias marker) |
+| Should the CLI ship before the plugin, so skills use it from day one? | Owner | Settled in practice: the plugin shipped first, and its three shipped skills now use `arb` by default; the remaining §4.3 skills are still to build |
+| A deleted default profile: stays deleted, or comes back? | Owner | Decided: stays deleted, per-alias marker (decision 0071) |
 | Do bookkeeping PRs get squashed daily? | Owner | No, accepted for now |
 | Can `ideate`/`charter` later launch the orchestrator session themselves? | Owner, after a spike | No; print the goal |
 
 ## 9. Suggested sequencing
 
-After the remote-runners epic is merged and promoted:
+Steps 1-6 run alongside the remote-runners epic, in this order:
 
 1. **Redaction check** and the ledger layout, so everything after it is published safely.
 2. **Method docs**, drafted from the ARB design and the remote-runners run as the worked example.
 3. **Default profiles** (bundled list, per-alias seeding, "not runnable" reporting), so a fresh install can run the samples.
 4. **`ARB-*` into `samples/`**, with their profiles in the default list.
 5. **The plugin**: `goal`, `catch-me-up`, `ideate` and `charter` first; then `decision-request`, `answer-for-owner`, `pause`, `adopt`, the orchestrator agent and the hook.
-6. **The CLI**: REST gap-fill, the commands, the parity test, device-flow login; then switch the plugin's skills to it.
+6. **The CLI**: the CLI itself has shipped (§4.4) with REST parity and local-mode support, and the three shipped plugin skills already use it by default; what remains of this step is org-mode login and the other auth work in [`arbitron-cli.md`](arbitron-cli.md) §10. The rest of the plugin is step 5.
 7. **A first outside adoption**, ideally a fresh repo set up with `adopt`, to find what only made sense on Arbitron. Then revisit `common-*`.
+
+## 10. Audit at the start of the work (2026-12-14)
+
+| Piece | What exists | Gap | §9 step |
+|---|---|---|---|
+| Redaction check | `scripts/ops/redaction-check.sh`, run by CI on bookkeeping PRs (`.github/workflows/books.yml`); the denylist lives outside the repo | none for Arbitron itself; it lives under `scripts/ops`, so `adopt` needs a portable copy | 1, 5 |
+| Ledger layout | as §4.6 describes (`docs/state/orchestrator/`, `docs/state/epics.md`, `docs/decision-requests/`, `docs/decisions/`) | none | 1 |
+| Method docs | none (`docs/method/` does not exist) | all of §4.1 | 2 |
+| Default profiles | seven generic following defaults (`adapter/config/loader.go:138-144`), seeded once per database | 10 of the 12 bundled `workflow.json` files name aliases no default provides (for example `pr-review` needs eight, `ralph-loop` nine); `feature-pipeline` names none itself but its children do, so 11 of the 12 samples cannot run on a fresh install. There is no per-alias create-if-absent seeding, no role-named list and no "defined, not runnable" reporting (§4.5, §5.6) | 3 |
+| `ARB-*` in `samples/` | not shipped; the live workflows are mirrored under `docs/state/orchestrator/arbitron-export/` and their scripts under `scripts/arb/lib` | generate `samples/` from those two sources with a drift test, so `samples/` never becomes a second source | 4 |
+| Plugin | `plugin/plugin.json`, `plugin/mcp/arbitron.json` (wired to `arbitron mcp`) and three skills (`workflow-authoring`, `workflow-running`, `workflow-scheduling`) that call `arb` by default | every §4.3 piece | 5 |
+| CLI | `arb` shipped (local mode only; `cmd/arb`, `adapter/arbcli`, `adapter/restclient`) | the plugin's three shipped skills already use it by default; org-mode login is later (`arbitron-cli.md` §10) | 6 |
 
 ## Appendix: related
 

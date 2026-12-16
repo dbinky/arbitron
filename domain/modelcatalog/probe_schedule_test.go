@@ -40,10 +40,18 @@ func TestSelectorConsumesCursorWithinPathAndResetsForNewConfiguration(t *testing
 	}
 }
 
-type deadlineProbe struct{ calls atomic.Int32 }
+// deadlineProbe is a check during which the scan's budget runs out: the first
+// call ends the context (end), and every call waits for that and fails with it.
+// The budget ends inside an attempt by construction, not by a wall-clock race
+// (a 1ms deadline could expire before the first attempt started).
+type deadlineProbe struct {
+	calls atomic.Int32
+	end   context.CancelFunc
+}
 
 func (p *deadlineProbe) Check(ctx context.Context, path ExecutionPath, cand modelidentity.Entry) (UsabilityEvidence, error) {
 	p.calls.Add(1)
+	p.end()
 	<-ctx.Done()
 	return UsabilityEvidence{}, ctx.Err()
 }
@@ -51,10 +59,10 @@ func (p *deadlineProbe) Check(ctx context.Context, path ExecutionPath, cand mode
 // Discarding a timed-out attempt's position/unknown evidence allows that same
 // hung path to consume every later budget before any other path is considered.
 func TestSelectorRetainsUnknownAttemptOnBudgetDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	in := discoveryFixture()
-	probe := &deadlineProbe{}
+	probe := &deadlineProbe{end: cancel}
 	out := (&AdvanceSelector{Probe: probe}).Select(ctx, in)
 	require.GreaterOrEqual(t, probe.calls.Load(), int32(1))
 	require.LessOrEqual(t, probe.calls.Load(), int32(probeWorkers))

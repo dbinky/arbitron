@@ -2,20 +2,22 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/adapter/apimap"
 )
 
-// RegisterTraceTools registers all trace and variable inspection tools with the server.
+// RegisterTraceTools registers all trace and variable inspection tools with the
+// server. Each returns the canonical REST body of its parity row.
 func RegisterTraceTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("trace_get",
 			gomcp.WithDescription("Get all node executions for a workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		traceGetHandler(srv),
 	)
@@ -41,6 +43,8 @@ func RegisterTraceTools(srv *Server) {
 		gomcp.NewTool("variables_history",
 			gomcp.WithDescription("Get the variable snapshot history for a workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		variablesHistoryHandler(srv),
 	)
@@ -49,83 +53,64 @@ func RegisterTraceTools(srv *Server) {
 		gomcp.NewTool("trace_interventions",
 			gomcp.WithDescription("Get the intervention audit trail (admin actions) for a workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
+			gomcp.WithNumber("limit", gomcp.Description(windowLimitDescription)),
+			gomcp.WithNumber("offset", gomcp.Description(windowOffsetDescription)),
 		),
 		traceInterventionsHandler(srv),
 	)
 }
 
-func traceInterventionsHandler(srv *Server) server.ToolHandlerFunc {
-	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
-		}
-
-		// Scoped read: GetInterventions returns ErrNotFound for a non-owner
-		// non-admin (existence not leaked). Visible to owner + admins.
-		ivs, err := srv.deps.Engine.GetInterventions(ctx, id)
-		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get interventions: %s", err)), nil
-		}
-		if ivs == nil {
-			ivs = []instance.Intervention{}
-		}
-		return MarshalResult(ivs)
-	}
-}
-
 func traceGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
 		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+			return ToolError(err), nil
 		}
-
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
+		}
 		execs, err := srv.deps.Engine.GetTrace(ctx, id)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get trace: %s", err)), nil
+			return instanceReadError("get trace", err, "instance not found: "+id.String()), nil
 		}
-		if execs == nil {
-			execs = []instance.NodeExecution{}
-		}
-		return MarshalResult(execs)
+		return MarshalResult(apimap.NodeExecutions(apimap.WindowNodeExecutions(execs, window)))
 	}
 }
 
 func traceGetNodeHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		instID, err := ParseUUID(request, "instanceId")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		instID, bad := uuidArg(request, "instanceId")
+		if bad != nil {
+			return bad, nil
 		}
-
-		args := request.GetArguments()
-		nodeID, _ := args["nodeId"].(string)
+		nodeID, _ := request.GetArguments()["nodeId"].(string)
 		if nodeID == "" {
-			return gomcp.NewToolResultError("nodeId is required"), nil
+			return badRequest("nodeId is required"), nil
 		}
-
+		notFound := "node execution not found: " + nodeID
 		exec, err := srv.deps.Engine.GetNodeTrace(ctx, instID, nodeID)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get node execution: %s", err)), nil
+			// Covers both an absent/invisible instance and a missing execution,
+			// with REST's node-oriented message.
+			return instanceReadError("get node execution", err, notFound), nil
 		}
 		if exec == nil {
-			return gomcp.NewToolResultError("node execution not found"), nil
+			return ToolErrorCode("NOT_FOUND", notFound), nil
 		}
-		return MarshalResult(exec)
+		return MarshalResult(apimap.NodeExecution(exec))
 	}
 }
 
 func variablesGetHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
-		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-
 		vars, err := srv.deps.Engine.GetVariables(ctx, id)
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get instance: %s", err)), nil
+			return instanceReadError("get variables", err, "instance not found: "+id.String()), nil
 		}
 		return MarshalResult(vars)
 	}
@@ -133,18 +118,38 @@ func variablesGetHandler(srv *Server) server.ToolHandlerFunc {
 
 func variablesHistoryHandler(srv *Server) server.ToolHandlerFunc {
 	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
-		id, err := ParseUUID(request, "id")
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
 		if err != nil {
-			return gomcp.NewToolResultError(err.Error()), nil
+			return ToolError(err), nil
 		}
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
+		}
+		snaps, err := srv.deps.Engine.GetVariableHistory(ctx, id)
+		if err != nil {
+			return instanceReadError("get variable history", err, "instance not found: "+id.String()), nil
+		}
+		return MarshalResult(apimap.VariableSnapshots(apimap.WindowVariableSnapshots(snaps, window)))
+	}
+}
 
-		snapshots, err := srv.deps.Engine.GetVariableHistory(ctx, id)
+func traceInterventionsHandler(srv *Server) server.ToolHandlerFunc {
+	return func(ctx context.Context, request gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		window, err := apimap.ParseWindowArgs(request.GetArguments())
 		if err != nil {
-			return gomcp.NewToolResultError(fmt.Sprintf("failed to get variable history: %s", err)), nil
+			return ToolError(err), nil
 		}
-		if snapshots == nil {
-			snapshots = []instance.VariableSnapshot{}
+		id, bad := uuidArg(request, "id")
+		if bad != nil {
+			return bad, nil
 		}
-		return MarshalResult(snapshots)
+		// Scoped read: a caller who may not see the run gets ErrNotFound
+		// (existence not leaked), mapped to NOT_FOUND exactly as REST does.
+		ivs, err := srv.deps.Engine.GetInterventions(ctx, id)
+		if err != nil {
+			return instanceReadError("get interventions", err, "instance not found: "+id.String()), nil
+		}
+		return MarshalResult(apimap.Interventions(apimap.WindowInterventions(ivs, window)))
 	}
 }

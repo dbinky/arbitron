@@ -8,17 +8,18 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/arbitron/arbitron/domain/config"
+
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
 // Server wraps the mcp-go MCPServer, providing a higher-level API for
-// registering Arbitron workflow tools and serving them over stdio.
+// registering Arbitron workflow tools and serving them over stdio or HTTP.
 type Server struct {
 	mcpServer *server.MCPServer
 	tools     []gomcp.Tool
 	deps      *Deps
-	subs      *SubscriptionManager
 }
 
 // NewServer constructs a new MCP Server with the given name and version.
@@ -32,12 +33,17 @@ func NewServer(name, version string) *Server {
 }
 
 // NewServerWithDeps constructs a new MCP Server pre-wired with domain dependencies.
+// Live observation is not an MCP capability: agents use `arb instance watch`
+// and `arb system watch` (the REST websockets).
 func NewServerWithDeps(name, version string, deps *Deps) *Server {
 	srv := NewServer(name, version)
-	srv.deps = deps
-	if deps != nil && deps.EventBus != nil {
-		srv.subs = NewSubscriptionManager(deps.EventBus)
+	// Legacy callers may omit the cap store; production supplies the shared store.
+	if deps != nil && deps.Config != nil {
+		if deps.QueueCaps == nil {
+			deps.QueueCaps = config.NewQueueCapsStore(deps.Config)
+		}
 	}
+	srv.deps = deps
 	return srv
 }
 
@@ -55,12 +61,6 @@ func (s *Server) ListTools() []gomcp.Tool {
 // MCPServer returns the underlying mcp-go MCPServer for advanced use cases.
 func (s *Server) MCPServer() *server.MCPServer {
 	return s.mcpServer
-}
-
-// Subscriptions returns the SubscriptionManager for event streaming, or nil
-// if no EventBus was provided.
-func (s *Server) Subscriptions() *SubscriptionManager {
-	return s.subs
 }
 
 // HTTPHandler returns an http.Handler for serving the MCP protocol over

@@ -1,0 +1,32 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/notifications?dismissed=false"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "hasMore": false,
+    "items": [
+      {
+        "createdAt": "<time>",
+        "dismissed": false,
+        "id": "<notif.unread>",
+        "instanceId": "<inst.completed>",
+        "read": false,
+        "type": "completed",
+        "workflowName": "arb-golden"
+      },
+      {
+        "createdAt": "<time>",
+        "dismissed": false,
+        "id": "<notif.read>",
+        "instanceId": "<inst.failed>",
+        "read": true,
+        "type": "failed",
+        "workflowName": "arb-golden"
+      }
+    ]
+  }
+}

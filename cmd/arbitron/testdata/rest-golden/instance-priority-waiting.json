@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/instances/{inst.waiting}/priority",
+    "body": "{\"priority\":\"high\"}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "status": "priority_updated"
+  }
+}

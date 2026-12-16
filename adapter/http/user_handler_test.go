@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
@@ -21,6 +22,17 @@ func newUserHandler(bootstrap ...string) (*UserHandler, *fakeUserRepo) {
 	repo := newFakeUserRepo()
 	svc := instance.NewUserService(repo, instance.NewProvisioner(repo, bootstrap, identity.GroupConfig{DefaultGroup: "default"}))
 	return NewUserHandler(svc), repo
+}
+
+func (r *fakeUserRepo) UpdateRoleKeepingAdmin(ctx context.Context, id uuid.UUID, role string) error {
+	n, err := r.CountAdmins(ctx)
+	if err != nil {
+		return err
+	}
+	if u := r.byID[id]; u != nil && u.Role == identity.RoleAdmin && role == "user" && n <= 1 {
+		return instance.ErrLastAdmin
+	}
+	return r.UpdateRole(ctx, id, role)
 }
 
 func userHTTPReq(method, target, body string, role identity.Role, idParam string) *http.Request {
@@ -38,7 +50,7 @@ func userHTTPReq(method, target, body string, role identity.Role, idParam string
 }
 
 // Happy path: admin promotes; admin demotes when another admin remains; GET /users
-// returns userView without subject or email.
+// returns apidto.User without subject or email.
 func TestUserHandler_HappyPath(t *testing.T) {
 	h, repo := newUserHandler()
 	target := uuid.New()
@@ -66,7 +78,7 @@ func TestUserHandler_HappyPath(t *testing.T) {
 	assert.NotContains(t, body, "u@example.com", "admin list must not leak IdP email value")
 	assert.NotContains(t, body, "subject", "admin list must not leak 'subject' field name")
 	assert.NotContains(t, body, "email", "admin list must not leak 'email' field name")
-	var views []userView
+	var views []apidto.User
 	require.NoError(t, json.Unmarshal([]byte(body), &views))
 	assert.Len(t, views, 2)
 }

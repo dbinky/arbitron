@@ -73,7 +73,10 @@ Field lessons that apply directly and are designed in from the start:
 - **A `BLOCKED:` line burns rescue passes.** The watch looks for it and answers
   early.
 - **Merge only on CI that saw the current PR target** (`main`, or the epic
-  branch for a slice).
+  branch for a slice). Until main is merged into the remote-runners epic
+  branch, a PR into it may merge on a local strict redaction check and CI
+  failures that are all baseline or shown flaky, recorded in the journal
+  (0059).
 - **Resumed branches use the merge-base as `base_sha`.** Otherwise the tamper
   gate voids the pass.
 - **Cancelling a run does not kill its processes.** Nothing ties a process
@@ -171,8 +174,8 @@ The pass/fail verdict comes only from this script.
 | Gate | Check |
 |---|---|
 | Build | `go build ./...`, `go vet` on touched packages |
-| Go tests | `go test ./...` compared with the **Linux** branch-point baseline: no new failures, and the slice's named tests pass |
-| Race | `go test -race` on touched packages (R2/R3) |
+| Go tests | `go test ./...` compared with the **Linux** branch-point baseline: no new failures, and the slice's named tests pass. A new failure of a test that passed in the baseline is re-run alone up to three times; it counts unless one complete re-run shows it passing, and then it is recorded as flaky (decision 0063). At most ten failing top-level tests per gate are re-run (a test's failing subtests share its re-runs); the rest count as new. A package's own failure clears only when it passed in the baseline, every failing test in it is flaky, and the package passed in a re-run of each failing top-level test. Skips and incomplete re-runs prove nothing |
+| Race | `go test -race` on touched packages (R2/R3), with the same re-runs under `-race` |
 | Dashboard | `npx tsc --noEmit && npx vitest run` when `dashboard/` changed |
 | Embedded dist | `adapter/dashboard/dist` matches a fresh `npm run build` when `dashboard/` changed (`make ui` can fail on lock drift, so the gate builds with npm directly) |
 | Scripts | shellcheck + bats + `*_test.sh` when `samples/` or `scripts/` changed |
@@ -274,7 +277,9 @@ Rules:
   them the author's, drawn from Claude, GPT and DeepSeek. So a GLM doer is
   judged by Claude and GPT; a Claude author (designer, contract drafter,
   rescue doer) by GPT and DeepSeek. If no eligible panel can be formed, the
-  pass blocks; it is never judged by a weaker panel.
+  pass blocks; it is never judged by a weaker panel. When a rescue leaves one
+  eligible family at R3, the run stops `blocked_no_panel`, that family
+  reviews, and the owner is the second judge (0057, 0058).
 - **Agent tools are never pattern-scoped on codex.** Once remote-runners lands,
   codex refuses `Bash(gh:*)`-style scopes with `ErrToolScopeUnsupported`. ARB
   codex profiles use plain `Read/Grep/Glob/Bash`, and pushes happen in script
@@ -295,7 +300,7 @@ Rules:
 | `ARB-research` | Research before design | Gather (LR) → synthesise (Opus) → critique (GPT) → `docs/research/YYYY-MM-DD-topic.md` |
 | `ARB-docfix` | Docs only | Edit (LR) → link and format check → judge → PR |
 | `ARB-contract` | Contract change: manifest schema, MCP or REST shape, runner protocol, migration, `@lib` script interface | Draft the change, its docs and its compatibility tests (Opus) → gates → two-family review → PR → decision request; merges only on the owner's answer |
-| `ARB-fix` | Bug or regression | Reproducing test first (must fail on the branch, pass after) → fix (LR) → tamper → gates → review → PR. Promotes itself to `ARB-slice` if review finds more than its budget |
+| `ARB-fix` | Bug or regression | Reproducing test first (must fail on the branch, pass after) → fix (LR) → tamper → gates → review → PR. Promotes itself to `ARB-slice` if review finds more than its budget. A plan with `test_defect: true` (a flaky Go test whose defect is in the test, decision 0066) skips the reproduce pass: the root test runs 20 times at the base and must fail at least once; the fix may change only the file that defines it, and must pass 20 runs of 20 |
 | `ARB-slice` | One vertical slice | Design (interactive Opus; orchestrator answers) → plan + critic + slice-check → implement one task per pass (LR, tamper-gated, two strikes to rescue) → harden (R2/R3) → refine (by tier) → `ARB-review` |
 | `ARB-epic` | A whole design or spec | Kickoff (interactive Opus) cuts slices with `depends_on` → slice-check + critic → contract slices first → dispatcher triggers `ARB-slice` per ready slice → evidence pack → final canary |
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |

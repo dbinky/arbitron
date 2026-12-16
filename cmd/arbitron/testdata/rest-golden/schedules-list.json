@@ -1,0 +1,29 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/schedules"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "schedules": [
+      {
+        "createdAt": "<time>",
+        "creatorId": "<user.local>",
+        "cronExpr": "0 0 1 1 *",
+        "department": "",
+        "enabled": false,
+        "id": "<sched.seeded>",
+        "lastFiredAt": null,
+        "timezone": "UTC",
+        "updatedAt": "<time>",
+        "variables": {
+          "topic": "scheduled"
+        },
+        "workflowId": "<uuid>",
+        "workflowName": "arb-golden"
+      }
+    ]
+  }
+}

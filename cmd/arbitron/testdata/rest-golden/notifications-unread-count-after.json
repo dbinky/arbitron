@@ -1,0 +1,12 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "GET",
+    "path": "/api/v1/notifications/unread-count"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "count": 0
+  }
+}

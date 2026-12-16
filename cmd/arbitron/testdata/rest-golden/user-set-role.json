@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/users/{user.owner2}/role",
+    "body": "{\"role\":\"user\"}"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "body": {
+    "status": "ok"
+  }
+}

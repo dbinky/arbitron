@@ -1,4 +1,11 @@
 import '@testing-library/jest-dom'
+import { configure } from '@testing-library/react'
+
+// findBy*/waitFor give up after 1s by default. On a loaded machine (shared CI
+// runners, mutation testing running the suite many times at once) a render can
+// take longer than that, and a test fails on timing alone. A wait with its own
+// `timeout` still uses it; the 30s testTimeout still ends a hung test.
+configure({ asyncUtilTimeout: 10_000 })
 
 // jsdom does not implement scrollIntoView — mock it globally so component
 // auto-scroll effects don't throw in tests.

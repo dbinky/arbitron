@@ -1,9 +1,10 @@
 name: release
 
-# Tag-triggered release: build the 6 cross-compiled artifacts, generate
-# SHA256SUMS, cosign-sign it (keyless OIDC), self-verify, and upload to the
-# GitHub Release. A workflow_dispatch with dry_run=true exercises the whole
-# pipeline against a throwaway draft/pre-release without touching `latest`.
+# Tag-triggered release: build the 8 cross-compiled binaries (4 arbitron_*
+# server, 4 arb_* CLI) plus the samples tarball, generate SHA256SUMS,
+# cosign-sign it (keyless OIDC), self-verify, and upload to the GitHub Release.
+# A workflow_dispatch with dry_run=true exercises the whole pipeline against a
+# throwaway draft/pre-release without touching `latest`.
 on:
   push:
     tags:
@@ -70,6 +71,10 @@ jobs:
       - name: Self-verify checksums and signature
         run: |
           cd dist
+          # 4 arbitron_* + 4 arb_* binaries + the samples tarball, each once.
+          test "$(wc -l < SHA256SUMS)" -eq 9
+          test "$(grep -cE '  arbitron_[^ ]+_(darwin|linux)_(amd64|arm64)$' SHA256SUMS)" -eq 4
+          test "$(grep -cE '  arb_[^ ]+_(darwin|linux)_(amd64|arm64)$' SHA256SUMS)" -eq 4
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum -c SHA256SUMS
           else
@@ -93,13 +98,15 @@ jobs:
           prerelease: ${{ github.event_name == 'workflow_dispatch' }}
           files: |
             dist/arbitron_*
+            dist/arb_*
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
             dist/SHA256SUMS.pem
 
   # On a real tag, re-download the published artifacts and re-verify them — this
   # proves the *published* release (not just the build dir) is consumable by the
-  # install scripts. Skipped on dry-run dispatch.
+  # install scripts: the linux/amd64 server AND CLI checksum-verify, and the CLI
+  # runs. Skipped on dry-run dispatch.
   verify-release:
     needs: build
     if: github.ref_type == 'tag'
@@ -118,8 +125,13 @@ jobs:
             --pattern 'SHA256SUMS' \
             --pattern 'SHA256SUMS.sig' \
             --pattern 'SHA256SUMS.pem' \
-            --pattern 'arbitron_*_linux_amd64'
-          grep 'arbitron_.*_linux_amd64$' SHA256SUMS | sha256sum -c -
+            --pattern 'arbitron_*_linux_amd64' \
+            --pattern 'arb_*_linux_amd64'
+          test "$(wc -l < SHA256SUMS)" -eq 9
+          test "$(grep -cE '  arbitron_[^ ]+_(darwin|linux)_(amd64|arm64)$' SHA256SUMS)" -eq 4
+          test "$(grep -cE '  arb_[^ ]+_(darwin|linux)_(amd64|arm64)$' SHA256SUMS)" -eq 4
+          grep -E '  arbitron_[^ ]+_linux_amd64$' SHA256SUMS | sha256sum -c -
+          grep -E '  arb_[^ ]+_linux_amd64$' SHA256SUMS | sha256sum -c -
           # contract: must match install.sh cosign identity
           # (--certificate-identity-regexp). This tag-anchored identity is the one
           # the installers pin against; keep all three copies in lock-step.
@@ -128,3 +140,7 @@ jobs:
             --certificate SHA256SUMS.pem \
             --certificate-identity-regexp "https://github.com/dbinky/arbitron/.github/workflows/release.yml@refs/tags/v.*" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          # The published CLI runs (no server needed for the command inventory).
+          arb_bin="$(ls arb_*_linux_amd64)"
+          chmod +x "$arb_bin"
+          "./$arb_bin" commands --json > /dev/null

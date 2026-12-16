@@ -1,0 +1,13 @@
+{
+  "request": {
+    "actor": "peer",
+    "method": "GET",
+    "path": "/api/v1/system/settings"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "body": {
+    "code": "FORBIDDEN",
+    "error": "admin only"
+  }
+}

@@ -382,16 +382,15 @@ func TestLayoutStdioProtocol_NonLocalDeniesAuthoring(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					res := p.call(t, tc.name, tc.tool, tc.args)
 					require.True(t, res.IsError, mcpE2EText(t, res))
-					want := "unauthenticated"
+					want, code := "unauthenticated", "UNAUTHENTICATED"
 					switch tc.tool {
-					// Duplicate is admin-only (TestService_Duplicate_NoIdentity_Forbidden):
-					// authorization runs before any identity lookup.
+					// Admin-only operations authorize before identity lookup.
 					case "workflow_delete", "workflow_rename", "workflow_unpublish", "workflow_archive", "workflow_unarchive", "workflow_transfer_ownership", "workflow_duplicate":
-						want = "not authorized"
-					case "workflow_group_upsert", "workflow_group_delete":
-						want = "not authenticated"
+						want, code = "not authorized", "FORBIDDEN"
 					}
-					require.Contains(t, mcpE2EText(t, res), want)
+					got := decodeToolErrorText(t, mcpE2EText(t, res))
+					require.Equal(t, code, got.Code)
+					require.Contains(t, got.Message, want)
 					for path, before := range files {
 						after, err := os.ReadFile(path)
 						require.NoError(t, err)
@@ -471,8 +470,10 @@ func TestLayoutStdioProtocol_BootErrorsNeverWriteStdout(t *testing.T) {
 
 // `serve --mcp-stdio` is the second stdio launch site. It must keep stdout
 // protocol-only while HTTP logs and boot output go to stderr, author as the
-// local default user, and leave the database usable by a second `arbitron mcp`
-// process that boots while the server is still running.
+// local default user, and own the database: while the server lives, a second
+// `arbitron mcp` process is refused before it opens anything, naming the owner
+// lock; once the server exits, the same peer checks run against that database
+// unchanged (DBLOCK-S1).
 func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	binary := buildLayoutStdioBinary(t)
 	e := newLayoutE2EEnv(t, layoutE2EOptions{})
@@ -487,16 +488,12 @@ func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	require.False(t, created.IsError, mcpE2EText(t, created))
 	require.FileExists(t, e.privatePath("from-serve"))
 
-	peer := startLayoutStdio(t, binary, e)
-	peer.initialize(t)
-	got := peer.call(t, "peer-get", "workflow_get", map[string]any{"name": "from-serve"})
-	require.False(t, got.IsError, mcpE2EText(t, got))
-	peerCreated := peer.call(t, "peer-create", "workflow_create", map[string]any{"manifest": manifest("from-peer")})
-	require.False(t, peerCreated.IsError, mcpE2EText(t, peerCreated))
-	peerErr := peer.finish(t, true)
-	require.NotContains(t, peerErr, "database is locked")
-	require.NotContains(t, peerErr, "SQLITE_BUSY")
-	require.FileExists(t, e.privatePath("from-peer"))
+	// While serve owns the database, a second arbitron process is refused
+	// before it opens anything, and the refusal names the owner lock.
+	refused := startLayoutStdio(t, binary, e)
+	refusedErr := refused.finish(t, false)
+	require.Contains(t, refusedErr, "database is in use")
+	require.Contains(t, refusedErr, "owner lock")
 
 	// EOF ends only the stdio transport; the server keeps running until signalled.
 	require.NoError(t, serve.input.Close())
@@ -512,4 +509,17 @@ func TestLayoutStdioProtocol_ServeStdioAndPeerMCPBootWithoutLock(t *testing.T) {
 	serveErr := serve.stderr.String()
 	require.NotContains(t, serveErr, "database is locked")
 	require.NotContains(t, serveErr, "DATA RACE")
+
+	// With the owner gone, the peer boots and runs its read and write checks
+	// against the same database.
+	peer := startLayoutStdio(t, binary, e)
+	peer.initialize(t)
+	got := peer.call(t, "peer-get", "workflow_get", map[string]any{"name": "from-serve"})
+	require.False(t, got.IsError, mcpE2EText(t, got))
+	peerCreated := peer.call(t, "peer-create", "workflow_create", map[string]any{"manifest": manifest("from-peer")})
+	require.False(t, peerCreated.IsError, mcpE2EText(t, peerCreated))
+	peerErr := peer.finish(t, true)
+	require.NotContains(t, peerErr, "database is locked")
+	require.NotContains(t, peerErr, "SQLITE_BUSY")
+	require.FileExists(t, e.privatePath("from-peer"))
 }

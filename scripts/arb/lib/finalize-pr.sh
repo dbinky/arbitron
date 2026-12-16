@@ -45,6 +45,8 @@
 #   - plan_sha256 naming an approved plan record of this run and base
 #     (trust.sh arb_load_plan);
 #   - when judge_required, a judge.json beside it (gates.sh --record-judge)
+#   - for a test_defect plan, a repeat.json beside it: 20 of 20 runs of the
+#     root test passed at this commit, run, base, plan and runner
 #     for that sha, verdict pass, ruled on exactly the tamper findings beside
 #     it (findings_sha256), with a legitimate ruling for every judgeable
 #     finding and no forced void, by a judge whose family differs from the
@@ -100,8 +102,8 @@ done
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 if [ "$DOCS" = true ]; then
   printf '%s' "$APPROVED" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || die "--docs needs --head <the approved commit's full id>"
-else
-  [ -z "$APPROVED" ] || die "--head is only for --docs"
+elif [ -n "$APPROVED" ]; then
+  printf '%s' "$APPROVED" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || die "--head needs the approved commit's full id"
 fi
 
 IN="$(cat)"
@@ -119,12 +121,14 @@ case "$BRANCH" in arb/?*) ;; *) die "branch must be arb/<slug>: $BRANCH" ;; esac
 command -v gh >/dev/null 2>&1 || fail "gh not found"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
 # --docs pushes only the commit the judge approved, whatever else passed.
-[ "$DOCS" = false ] || [ "$H" = "$APPROVED" ] || refuse "HEAD $H is not the approved commit $APPROVED"
+# --head pushes only the commit the judges approved, whatever else passed.
+[ -z "$APPROVED" ] || [ "$H" = "$APPROVED" ] || refuse "HEAD $H is not the approved commit $APPROVED"
 EV="$TR/evidence/$INIT_RUN/$H"
 # One generation of the evidence from the first check to the push.
 arb_evidence_lock || refuse "$ARB_ERR"
@@ -214,6 +218,33 @@ PROBLEMS="$(jq -r --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg 
 # The approved plan the gates judged against must still be a pass record.
 arb_load_plan "$(jq -c '{plan_sha256: (.plan_sha256 // "")}' "$EV/summary.json")" "$TMP" ||
   refuse "the evidence names no approved plan: $ARB_ERR"
+# A test-defect plan (decision 0066): its root test passed all 20 repeated
+# runs at THIS commit (gates.sh --repeat), not only at some earlier pass.
+if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
+  [ -n "$APPROVED" ] || refuse "a test-defect plan is finalized only with --head <the approved commit>"
+  # Its trusted red record at the base and kept record at this commit
+  # (repro-check.sh), and a change of exactly the bound test file.
+  RD="$TR/evidence/$INIT_RUN/repro"
+  jq -e --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" '
+    .verdict == "red" and .test_defect == true and .red_sha == $b and .base_sha == $b
+    and .run_id == $run and .plan_sha256 == $ps' "$RD/$INIT_BASE.json" >/dev/null 2>&1 ||
+    refuse "no trusted red record of this test-defect plan at the base $INIT_BASE"
+  jq -e --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" '
+    .verdict == "kept" and .test_defect == true and .head_sha == $h and .red_sha == $b and .base_sha == $b
+    and .run_id == $run and .plan_sha256 == $ps' "$RD/kept-$H.json" >/dev/null 2>&1 ||
+    refuse "no trusted kept record of this test-defect plan at $H"
+  arb_names "$TMP/defect.paths" --no-ext-diff --no-textconv --no-renames "$INIT_BASE" "$H" -- 2>/dev/null || refuse "$ARB_ERR"
+  [ "$(jq -Rn '[inputs]' < "$TMP/defect.paths" | jq -c .)" = "$(jq -c '[.test_file]' "$TMP/plan.json")" ] ||
+    refuse "a test-defect change must touch exactly its test file"
+  [ -f "$EV/repeat.json" ] || refuse "no repeat evidence for $H: run gates.sh --repeat on this commit"
+  jq -s -e --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" \
+    --slurpfile S "$EV/summary.json" --slurpfile P "$TMP/plan.json" '
+    length == 1 and (.[0] | type == "object" and .head_sha == $h and .base_sha == $b and .run_id == $run
+      and .plan_sha256 == $ps and .runner == $S[0].runner and .root == $P[0].root_tests[0]
+      and .count == 20 and .complete == 20 and .passed == 20 and .failed == 0 and .incomplete == 0)' \
+    "$EV/repeat.json" >/dev/null 2>&1 ||
+    refuse "the root test did not pass 20 of 20 repeated runs at $H"
+fi
 if [ "$(jq -r '.judge_required' "$EV/summary.json")" != false ]; then
   [ -f "$EV/judge.json" ] || refuse "the tamper judge has not ruled on $H (judge_required)"
   [ -f "$EV/tamper/findings.json" ] || refuse "no tamper findings beside the judge's ruling"

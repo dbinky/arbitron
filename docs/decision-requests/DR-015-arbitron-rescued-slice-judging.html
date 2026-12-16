@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-015: Judging a rescued slice when one family is left</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main data-dr="DR-015">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-015</span></div>
+<h1>Judging a rescued slice when one family is left</h1>
+<div class="chips"><span class="chip answered">Answered 2026-12-10: 1A, 2A, 3A → records <a href="../decisions/0057-a-rescued-r3-slice-is-judged-by-gpt-and-the-owner.md">0057</a>, <a href="../decisions/0058-later-rescued-r3-slices-are-judged-the-same-way.md">0058</a>, <a href="../decisions/0059-epic-branch-prs-merge-on-a-local-strict-check-and-known-failures.md">0059</a></span><span class="chip">Opened 2026-12-09</span><span class="chip">Source: the ARB-slice run for the epic branch&rsquo;s automatic-restart regression (PR #130)</span><span class="chip">Reversible</span><span class="chip">Blocks: PR #130, and any later rescued R3 slice on the epic branch</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>The decision:</strong> who judges an R3 slice whose DeepSeek doer was rescued by Claude, which leaves GPT as the only family that wrote none of it; and when a PR into the epic branch may merge while that branch&rsquo;s CI cannot be green.</p>
+<p><strong>Recommendation:</strong> 1A, 2A, 3A. GPT reviews, and the owner is the second judge. The same holds for later rescued R3 slices. Until main is merged into the epic branch, a PR into it merges on a strict local redaction check and on CI failures that are all baseline or shown flaky.</p>
+<p><strong>If no answer:</strong> PR #130 stays open and unmerged. The other branch regressions still run, and any of them that needs a rescue at R3 blocks the same way.</p>
+</div>
+<section class=prose><h2>Background</h2>
+<p>The run for the automatic-restart regression changed only test files in <code>domain/engine</code> (8 files, 426 lines added, 15 removed). Every script gate passed against the branch&rsquo;s recorded baseline, and the plan critic approved. Its DeepSeek doer was rescued by Claude after two failed turns at the model gateway.</p>
+<p>Design §8: an R3 pass is judged by two families other than its authors&rsquo;, from Claude, GPT and DeepSeek, and with no eligible panel the pass blocks; it is never judged by a weaker panel. With DeepSeek and Claude both authors, only GPT is left, so the run ended <code>blocked_no_panel</code>, as designed. Nothing has judged it yet.</p>
+<p>Separately, CI on the PR cannot be green. The <code>redaction</code> job calls a script the epic branch does not have until main is merged in (the same gap as #46). The <code>test</code> job fails 24 top-level tests: 22 fail in the branch&rsquo;s recorded baseline too; the other 2 are in <code>adapter/http</code>, which the PR does not touch, failed on a message-ordering assertion, and passed 10 runs, and 3 more under the race detector, at the PR&rsquo;s head.</p></section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">How is PR #130 judged?</h2><p class="why">The slice is test-only and its gates are green, but design §8 needs two independent families at R3 and only one is left.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>GPT, and the owner as the second judge<span class=rec>Recommended</span></span><span>GPT reviews the PR as R3&rsquo;s one eligible family. The owner reads the diff as the second judge and approves or voids it. A failing script is never waived either way.</span><span class="facts"><span class="k">Cost</span><span>Owner time on a test-only diff of about 430 lines.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Rerun so no rescue is needed</span><span>A fresh run of the slice. If DeepSeek finishes alone, Claude and GPT judge it as usual.</span><span class="facts"><span class="k">Cost</span><span>Another doer run; the first needed a rescue after gateway failures, so it may again.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>GPT alone, for test-only slices</span><span>Amend §8: a slice that changes only test files may be judged by one family when a rescue leaves only one.</span><span class="facts"><span class="k">Cost</span><span>A weaker panel exactly where §8 forbids one.</span><span class="k">Reversible</span><span>Yes, by a later decision.</span></span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">What happens to later rescued R3 slices?</h2><p class="why">The epic branch has more regressions to fix, and any of them may need a rescue. Each would block the same way.</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" autocomplete="off" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>The same as question 1, each time<span class=rec>Recommended</span></span><span>The run still stops <code>blocked_no_panel</code>. The orchestrator gets GPT&rsquo;s review and asks the owner to be the second judge, with the diff and the gate results.</span><span class="facts"><span class="k">Cost</span><span>Owner time per rescued R3 slice.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Rerun once before asking</span><span>A rescued R3 slice is first rerun fresh once. Only a second rescue goes to the owner.</span><span class="facts"><span class="k">Cost</span><span>One more doer run per rescue, before any judge.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Ask each time</span><span>No standing rule. Each rescued R3 slice becomes its own decision request.</span><span class="facts"><span class="k">Cost</span><span>A request per slice.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="q" data-q="3" style="--q:var(--mint)" aria-labelledby="q3-t"><span class="num">Question 3</span><h2 id="q3-t">When may a PR into the epic branch merge while its CI cannot be green?</h2><p class="why">The working rule is never to merge over a red check. On the epic branch, the redaction job cannot run and the recorded regressions fail, until main is merged in after the regressions are fixed.</p><div class="options" role="radiogroup" aria-labelledby="q3-t"><label class="option"><input type="radio" autocomplete="off" name="q3" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>On a local strict check and known failures<span class=rec>Recommended</span></span><span>Until main is merged into the epic branch, a PR into it may merge when two things hold. First, the strict redaction check, with the denylist required, passes locally on its diff and PR text. Second, every failing CI test either fails in the branch&rsquo;s recorded baseline, or is shown flaky: the PR does not touch its package, and it passes repeated runs at the PR&rsquo;s head. Both are recorded in the journal.</span><span class="facts"><span class="k">Cost</span><span>Merges rest on the journal&rsquo;s record rather than on green checks, for this branch only.</span><span class="k">Reversible</span><span>Yes.</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q3" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Merge main into the epic branch first</span><span>Reorder Phase 1: merge main in first and re-record the baseline. Then fix the regressions with CI able to run.</span><span class="facts"><span class="k">Cost</span><span>The regressions are fixed after the merge, against a moving base, rather than before it as the plan says.</span><span class="k">Reversible</span><span>Partly: a merge is not undone.</span></span></span></label></div><div class="qnote"><label for="q3-note">Note on question 3 (optional)</label><textarea id="q3-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-015: 1A, 2A, 3A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>

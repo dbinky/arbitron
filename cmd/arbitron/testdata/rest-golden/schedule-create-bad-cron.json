@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "POST",
+    "path": "/api/v1/schedules",
+    "body": "{\"workflowName\":\"arb-golden\",\"cronExpr\":\"nope\",\"enabled\":false}"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "body": {
+    "code": "BAD_REQUEST",
+    "error": "schedule: invalid cron expression: \"nope\": expected exactly 5 fields, found 1: [nope]"
+  }
+}

@@ -1,7 +1,7 @@
 {
   "id": "d45d6542-2377-4e3b-8feb-10ebc72e416e",
   "name": "ARB-fix",
-  "description": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -> fix (DeepSeek doer; rescue Sonnet after two strikes) -> tamper and all gates, test files frozen (repro-check kept) -> cross-family review (GPT; on R3 a second judge too, both before routing: Sonnet medium, since DeepSeek never judges DeepSeek; a Claude rescue or a resumed branch leaves no eligible second family, so R3 stops as blocked_no_panel) -> PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
+  "description": "Bug or regression (ARB design \u00a79): reproducing test first, which must fail on the branch (repro-check red) -> fix (DeepSeek doer; rescue Sonnet after two strikes) -> tamper and all gates, test files frozen (repro-check kept) -> cross-family review (GPT; on R3 a second judge too, both before routing: Sonnet medium, since DeepSeek never judges DeepSeek; a Claude rescue or a resumed branch leaves no eligible second family, so R3 stops as blocked_no_panel) -> PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
   "author": "arb-orchestrator",
   "defaultErrorBehavior": {},
   "inputs": [
@@ -550,7 +550,7 @@
           "--outcome",
           "gate_fail",
           "--failure",
-          "test_changed {{kept-check.touched}}"
+          "test_changed {{kept-check.reasons}} {{kept-check.touched}}"
         ],
         "timeoutSeconds": 60
       },
@@ -781,12 +781,14 @@
         "interpreter": "/bin/sh",
         "args": [
           "--init-key",
-          "init"
+          "init",
+          "--head",
+          "{{kept-check.head_sha}}"
         ],
         "timeoutSeconds": 600
       },
       "label": "Push and open the PR",
-      "description": "",
+      "description": "Pushes only the commit the judges reviewed (kept-check.head_sha, whose trusted diff they read).",
       "errorBehavior": {}
     },
     {
@@ -1280,7 +1282,7 @@
           {
             "variable": "feedback",
             "operation": "set",
-            "value": "The last pass changed test files after the reproducing commit, which is not allowed; revert them: {{kept-check.touched}}"
+            "value": "The last pass failed the reproducing-test check ({{kept-check.reasons}}): {{kept-check.touched}}. In a test-defect plan (test_defect true) change only the bound test file, {{slice.test_file}}, and its root test must then pass 20 runs in a row; otherwise revert every test-file change made after the reproducing commit."
           }
         ]
       },
@@ -1582,6 +1584,152 @@
       "label": "Earlier commits by unknown doers: treat as rescued (R3 blocks; GPT still judges R1/R2)",
       "description": "",
       "errorBehavior": {}
+    },
+    {
+      "id": "defect-red",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.test_defect",
+            "operator": "eq",
+            "value": true,
+            "output": "defect"
+          }
+        ],
+        "defaultOutput": "plain"
+      },
+      "label": "Test-defect plan? (decision 0066)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "repeat-base",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--repeat"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 7200,
+        "timeoutRetryScale": 1
+      },
+      "label": "Root test 20 times at the base (gates.sh --repeat)",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "not-red-why",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "red-check.reasons",
+            "operator": "contains",
+            "value": "not_at_base",
+            "output": "not_at_base"
+          },
+          {
+            "field": "red-check.reasons",
+            "operator": "contains",
+            "value": "not_reproduced",
+            "output": "not_reproduced"
+          }
+        ],
+        "defaultOutput": "plain"
+      },
+      "label": "Why not red?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-not-at-base",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "halt"
+          }
+        ]
+      },
+      "label": "Outcome: a test-defect run needs a fresh branch at the base",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "end-not-reproduced",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "not_reproduced"
+          }
+        ]
+      },
+      "label": "Outcome: the test never failed in 20 runs at the base",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "defect-kept",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "slice.test_defect",
+            "operator": "eq",
+            "value": true,
+            "output": "defect"
+          }
+        ],
+        "defaultOutput": "plain"
+      },
+      "label": "Test-defect plan?",
+      "description": "",
+      "errorBehavior": {}
+    },
+    {
+      "id": "repeat-head",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/gates.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--repeat"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GATE_NPM_CACHE": "{{npmcache}}",
+          "ARB_GO_TEST_TIMEOUT": "60m",
+          "ARB_TEST_SEM_LIMIT": "2"
+        },
+        "timeoutSeconds": 7200,
+        "timeoutRetryScale": 1
+      },
+      "label": "Root test 20 times at the head (gates.sh --repeat)",
+      "description": "",
+      "errorBehavior": {}
     }
   ],
   "edges": [
@@ -1599,7 +1747,7 @@
     },
     {
       "source": "plan-ok",
-      "target": "pre-repro",
+      "target": "defect-red",
       "output": "pass"
     },
     {
@@ -1632,7 +1780,7 @@
     },
     {
       "source": "is-red",
-      "target": "fb-repro",
+      "target": "not-red-why",
       "output": "not_red"
     },
     {
@@ -1666,7 +1814,7 @@
     },
     {
       "source": "gates",
-      "target": "kept-check"
+      "target": "defect-kept"
     },
     {
       "source": "kept-check",
@@ -2078,6 +2226,49 @@
     {
       "source": "hist-unknown",
       "target": "slice"
+    },
+    {
+      "source": "defect-red",
+      "target": "repeat-base",
+      "output": "defect"
+    },
+    {
+      "source": "defect-red",
+      "target": "pre-repro",
+      "output": "plain"
+    },
+    {
+      "source": "repeat-base",
+      "target": "red-check"
+    },
+    {
+      "source": "not-red-why",
+      "target": "end-not-at-base",
+      "output": "not_at_base"
+    },
+    {
+      "source": "not-red-why",
+      "target": "end-not-reproduced",
+      "output": "not_reproduced"
+    },
+    {
+      "source": "not-red-why",
+      "target": "fb-repro",
+      "output": "plain"
+    },
+    {
+      "source": "defect-kept",
+      "target": "repeat-head",
+      "output": "defect"
+    },
+    {
+      "source": "defect-kept",
+      "target": "kept-check",
+      "output": "plain"
+    },
+    {
+      "source": "repeat-head",
+      "target": "kept-check"
     }
   ],
   "presentation": {

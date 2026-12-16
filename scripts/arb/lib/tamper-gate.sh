@@ -131,7 +131,8 @@ SLICE="$(arb_getpath "$IN" "$SLICE_KEY")"
 printf '%s' "$SLICE" | jq -e 'type == "object"' >/dev/null 2>&1 || die "no slice output object at '$SLICE_KEY'"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'trap "" HUP INT TERM; rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 arb_shared_gate "$SHARED" "$TMP" || die "$ARB_ERR"
@@ -147,6 +148,14 @@ SCOPE="$(jq -c '
   | if length == 0 then error("scope_paths is empty") else . end
   | map(if . == "" or . == "." or startswith("/") or test("(^|/)\\.\\.(/|$)") or test("\\\\")
         then error("unsafe scope entry: " + .) else . end)' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
+# A test_defect plan (decision 0066) may change only the one test file
+# slice-check bound from the base: that file is the whole scope.
+DEFECT=false
+if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
+  DEFECT=true
+  SCOPE="$(jq -c 'if (.test_file | type) == "string" and .test_file != "" then [.test_file]
+                  else error("the test_defect record names no test_file") end' "$TMP/plan.json" 2>&1)" || die "$SCOPE"
+fi
 
 B="$(tg rev-parse --verify -q "${BASE_ARG:-$INIT_BASE}^{commit}")" || die "base is not a commit: ${BASE_ARG:-$INIT_BASE}"
 H="$(tg rev-parse --verify -q "${HEAD_ARG:-$ARB_HEAD}^{commit}")" || die "head is not a commit: ${HEAD_ARG:-$ARB_HEAD}"
@@ -305,12 +314,30 @@ tscan() {
 
 if [ "$(jq -r '.history_rewritten' "$TMP/shared.json")" != true ]; then
   arb_names "$TMP/paths" --no-ext-diff --no-textconv --no-renames "$B" "$H" -- || die "$ARB_ERR"
+  # A test-defect plan's scope covers every outgoing commit, not only the net
+  # diff: a production edit made and reverted is still pushed.
+  if [ "$DEFECT" = true ]; then
+    # Byte-oriented, as finalize-pr.sh --docs: git's status is checked, a
+    # name holding a control character is refused (a newline would split it
+    # into an allowed name), and no step drops a name that is not UTF-8.
+    tg log -z --format= --name-only --no-renames -m "$B..$H" -- > "$TMP/hist.z" 2>/dev/null ||
+      die "cannot list the outgoing commits' paths"
+    if [ "$(tr -d '\000' < "$TMP/hist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+      die "an outgoing commit touches a path holding a control character"
+    fi
+    { tr '\000' '\n' < "$TMP/hist.z"; cat "$TMP/paths"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u > "$TMP/paths.all"
+    mv "$TMP/paths.all" "$TMP/paths"
+  fi
 
   # Scope (forced).
-  jq -Rr --argjson S "$SCOPE" '
+  # A test-defect scope is one file, matched exactly: a path beneath its name
+  # (pkg/a_test.go/x.go) is out of scope.
+  jq -Rr --argjson S "$SCOPE" --argjson exact "$DEFECT" '
     . as $p
     | select(($S | any(.[]; . as $s
-        | if endswith("/") then ($p | startswith($s)) else ($p == $s or ($p | startswith($s + "/"))) end)) | not)' \
+        | if $exact then $p == $s
+          elif endswith("/") then ($p | startswith($s))
+          else ($p == $s or ($p | startswith($s + "/"))) end)) | not)' \
     "$TMP/paths" | while IFS= read -r p; do add out_of_scope "$p" 0 "outside scope_paths" false; done
 
   while IFS= read -r p; do

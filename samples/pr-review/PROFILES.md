@@ -2,10 +2,9 @@
 
 `workflow.json` references these per-stage profiles by alias. They are **admin
 profiles stored in the arbitron DB**, NOT seedable from `config.yaml`: the config
-`ProfileConfig` shape has no `effort`/`context_window` fields, so a config seed
+`ProfileConfig` shape has no `effort`/context-window fields, so a config seed
 would silently drop the effort levels below. If the profiles table is ever
-emptied/reseeded, recreate them with these exact axes (MCP `profile_create` /
-`arbitron` admin API).
+emptied/reseeded, recreate them with these exact axes (`arb profile create`).
 
 ## The rule the lineup encodes
 
@@ -59,7 +58,7 @@ profile, remember the opencode tool map (`adapter/opencode/toolmap.go`) does NOT
 parse scoped `Bash(...)` tokens and silently drops them — such profiles must use
 plain `Bash` or the agent gets no shell at all.
 
-NOTE: `coder-sonnet5-high` sets `context_window: 1m` and runs Sonnet 5.5, which
+NOTE: `coder-sonnet5-high` sets context window `1m` and runs Sonnet 5.5, which
 accepts the full claude-code effort range (no `xhigh → high` flooring that Sonnet
 4.6 had). The `*-sonnet5-*` aliases keep their names for compatibility (workflows reference
 them by alias); since 2026-09-28 they run Sonnet 5.5 (`claude-sonnet-5-5`).

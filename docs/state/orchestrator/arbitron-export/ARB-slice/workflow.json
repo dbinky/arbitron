@@ -1,7 +1,7 @@
 {
   "id": "fcee7a4b-7911-4c5c-9ad8-ea31970964e9",
   "name": "ARB-slice",
-  "description": "One vertical slice (ARB design §9): slice-check and a GPT plan critic on the plan ARB-epic committed -\u003e one task per pass (DeepSeek doer; plan-progress.sh picks the task; a pass is accepted only when its gates pass (all but wiring), GPT clears any tamper finding, and it newly ticked a step of its own task and changed no other box; strikes retry the same task from the last accepted commit, two move it to the Sonnet rescue, a repeat after rescue stops) -\u003e full gates on the complete plan -\u003e harden pass at R2/R3 -\u003e finalize the PR -\u003e ARB-review (awaited; tier floor and rounds by tier). A GAP:/DECISION: halts the slice only. Plan changes go back to ARB-epic, never rewritten here.",
+  "description": "One vertical slice (ARB design \u00a79): slice-check and a GPT plan critic on the plan ARB-epic committed -> one task per pass (GLM doer (DeepSeek until 2026-12-09); plan-progress.sh picks the task; a pass is accepted only when its gates pass (all but wiring), GPT clears any tamper finding, and it newly ticked a step of its own task and changed no other box; strikes retry the same task from the last accepted commit, two move it to the Sonnet rescue, a repeat after rescue stops) -> full gates on the complete plan -> harden pass at R2/R3 -> finalize the PR -> ARB-review (awaited; tier floor and rounds by tier). A GAP:/DECISION: halts the slice only. Plan changes go back to ARB-epic, never rewritten here.",
   "author": "",
   "defaultErrorBehavior": {},
   "inputs": [
@@ -22,7 +22,7 @@
     {
       "name": "slug",
       "type": "string",
-      "description": "slice label; the branch is arb/\u003cslug\u003e",
+      "description": "slice label; the branch is arb/<slug>",
       "required": true
     },
     {
@@ -41,7 +41,7 @@
     {
       "name": "branch_families",
       "type": "string",
-      "description": "families besides DeepSeek with commits already on arb/\u003cslug\u003e, from the books: none or claude (anything else stops the run)",
+      "description": "families besides DeepSeek with commits already on arb/<slug>, from the books: none or claude (anything else stops the run)",
       "required": true
     },
     {
@@ -75,6 +75,41 @@
       "description": "doer passes before the run stops",
       "default": 24,
       "required": false
+    },
+    {
+      "name": "arb_launch",
+      "type": "string",
+      "description": "the admission token this run was reserved under (ARB-epic sets it; empty for a hand-started run)",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "expect_plan_sha256",
+      "type": "string",
+      "description": "ARB-epic start binding: the approved plan SHA-256 (empty turns the check off)",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "expect_plan_path",
+      "type": "string",
+      "description": "ARB-epic start binding: the approved plan path (with expect_plan_sha256)",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "expect_ancestors",
+      "type": "string",
+      "description": "ARB-epic start binding: commits that must be ancestors of the base, comma-separated",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "expect_fresh",
+      "type": "string",
+      "description": "ARB-epic start binding: true when the attempt branch must not exist yet",
+      "default": "",
+      "required": false
     }
   ],
   "gitVariable": "init.branch",
@@ -87,7 +122,7 @@
         "interpreter": "/bin/sh",
         "timeoutSeconds": 600
       },
-      "label": "Create or resume the branch arb/\u003cslug\u003e",
+      "label": "Create or resume the branch arb/<slug>",
       "description": "",
       "errorBehavior": {},
       "entrypoint": true,
@@ -149,7 +184,7 @@
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "deepseek"
+            "value": "glm"
           },
           {
             "variable": "phase",
@@ -885,11 +920,11 @@
           {
             "variable": "doer_family",
             "operation": "set",
-            "value": "deepseek"
+            "value": "glm"
           }
         ]
       },
-      "label": "Doer: DeepSeek",
+      "label": "Doer: GLM",
       "description": "",
       "errorBehavior": {},
       "position": {
@@ -927,10 +962,10 @@
       "type": "agent_call",
       "config": {
         "templateFile": "pass.md",
-        "model_profile": "ARB-LR-doer",
-        "timeoutSeconds": 3600
+        "model_profile": "ARB-LR-doer-glm",
+        "timeoutSeconds": 7200
       },
-      "label": "Doer pass (DeepSeek)",
+      "label": "Doer pass (GLM)",
       "description": "",
       "errorBehavior": {},
       "position": {
@@ -3213,7 +3248,7 @@
         ],
         "defaultOutput": "none"
       },
-      "label": "Families on the branch besides DeepSeek",
+      "label": "Families on the branch besides the default doer",
       "description": "",
       "errorBehavior": {},
       "position": {
@@ -3368,6 +3403,7 @@
       "config": {
         "childWorkflow": "ARB-review",
         "inputs": {
+          "arb_launch": "{{arb_launch}}/review",
           "author_family": "deepseek",
           "branch_families": "{{review_families}}",
           "expected_head": "{{finalize.head_sha}}",
@@ -3535,6 +3571,86 @@
         "x": 11200,
         "y": 420
       }
+    },
+    {
+      "id": "start-check",
+      "type": "script",
+      "config": {
+        "scriptFile": "@lib/arb/arb-start-check.sh",
+        "interpreter": "/bin/sh",
+        "args": [
+          "--init-key",
+          "init",
+          "--slice-key",
+          "slice",
+          "--expect-plan-sha256",
+          "{{expect_plan_sha256}}",
+          "--expect-plan-path",
+          "{{expect_plan_path}}",
+          "--expect-ancestors",
+          "{{expect_ancestors}}",
+          "--expect-fresh",
+          "{{expect_fresh}}"
+        ],
+        "timeoutSeconds": 120
+      },
+      "label": "Start binding: the epic's approved plan, ancestors and a fresh branch (arb-start-check)",
+      "description": "",
+      "errorBehavior": {
+        "type": "route",
+        "errorNodeId": "end-contract"
+      },
+      "position": {
+        "x": 1280,
+        "y": 280
+      }
+    },
+    {
+      "id": "start-ok",
+      "type": "conditional",
+      "config": {
+        "conditions": [
+          {
+            "field": "start-check.verdict",
+            "operator": "eq",
+            "value": "ok",
+            "output": "ok"
+          }
+        ],
+        "defaultOutput": "mismatch"
+      },
+      "label": "Start binding holds?",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1280,
+        "y": 420
+      }
+    },
+    {
+      "id": "end-start-mismatch",
+      "type": "transform",
+      "config": {
+        "operations": [
+          {
+            "variable": "outcome",
+            "operation": "set",
+            "value": "start_mismatch"
+          },
+          {
+            "variable": "mismatches",
+            "operation": "set",
+            "value": "{{start-check.mismatches}}"
+          }
+        ]
+      },
+      "label": "Outcome: the child did not start from what the epic approved",
+      "description": "",
+      "errorBehavior": {},
+      "position": {
+        "x": 1600,
+        "y": 420
+      }
     }
   ],
   "edges": [
@@ -3572,7 +3688,7 @@
     },
     {
       "source": "plan-ok",
-      "target": "tier-ok",
+      "target": "start-check",
       "output": "pass"
     },
     {
@@ -4339,11 +4455,30 @@
       "source": "keep",
       "target": "plancheck-error",
       "output": "error_route"
+    },
+    {
+      "source": "start-check",
+      "target": "start-ok"
+    },
+    {
+      "source": "start-check",
+      "target": "end-contract",
+      "output": "error_route"
+    },
+    {
+      "source": "start-ok",
+      "target": "tier-ok",
+      "output": "ok"
+    },
+    {
+      "source": "start-ok",
+      "target": "end-start-mismatch",
+      "output": "mismatch"
     }
   ],
   "presentation": {
-    "revision": "01a23e03-c746-7794-96bd-d3ab3682839f",
-    "savedAt": "2026-12-03T22:26:04.742497013Z",
+    "revision": "01a25c53-3f90-76f6-82dc-c7193122af4a",
+    "savedAt": "2026-12-09T19:41:29.360456572Z",
     "reason": "update",
     "scope": "private",
     "ownerId": "00000000-0000-0000-0000-000000000001",

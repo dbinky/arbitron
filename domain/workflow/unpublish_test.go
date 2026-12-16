@@ -133,10 +133,8 @@ func TestService_Unpublish_PublicationLookupError_Propagates(t *testing.T) {
 // --- Error: publication delete (published.Delete) fails ---
 
 // TestService_Unpublish_PublicationDeleteError_Propagates verifies that when
-// published.Delete fails, Unpublish surfaces the error and leaves both the
-// publication record and the shared folder intact. The record is removed first
-// per the ordering invariant; if that step fails, the shared folder is never
-// touched.
+// published.Delete fails, Unpublish surfaces the error. The content is already
+// gone, while the publication remains for a safe cleanup retry.
 func TestService_Unpublish_PublicationDeleteError_Propagates(t *testing.T) {
 	repo := newFakeRepo()
 	pubs := newFakePublishers()
@@ -154,9 +152,9 @@ func TestService_Unpublish_PublicationDeleteError_Propagates(t *testing.T) {
 	require.ErrorIs(t, err, delErr,
 		"published.Delete error must propagate from Unpublish")
 
-	// Shared folder must remain — repo.Delete was never called.
+	// Content must be gone before removing its visibility gate.
 	_, sharedStill := repo.bucket(workflow.Shared())["alpha"]
-	assert.True(t, sharedStill, "shared folder must remain when publication delete fails")
+	assert.False(t, sharedStill, "content is removed before visibility metadata")
 
 	// Publication record must remain — Delete returned early.
 	pubs.deleteErr = nil // clear to allow the lookup to reach the map
@@ -164,17 +162,9 @@ func TestService_Unpublish_PublicationDeleteError_Propagates(t *testing.T) {
 	assert.True(t, pubStill, "publication record must remain after a failed delete")
 }
 
-// --- Edge: shared folder already absent — Unpublish still succeeds ---
-
-// TestService_Unpublish_SharedFolderMissing_StillSucceeds verifies that
-// Unpublish succeeds even when the shared folder was already removed (e.g. by a
-// prior partial delete). The publication record is the authoritative state;
-// ErrNotFound from the shared folder delete is swallowed as idempotent.
 // TestService_Unpublish_SharedFolderDeleteFails_ErrorSurfaced verifies the
 // cross-store ordering for Unpublish when the shared folder deletion fails:
-// the publication record is already removed (step 1 succeeded), but the
-// shared folder remains on disk. The error is surfaced so the operator can
-// reconcile the dangling folder.
+// the publication record must remain to restrict access to the remaining files.
 func TestService_Unpublish_SharedFolderDeleteFails_ErrorSurfaced(t *testing.T) {
 	pubs := newFakePublishers()
 	inner := newFakeRepo()
@@ -192,15 +182,16 @@ func TestService_Unpublish_SharedFolderDeleteFails_ErrorSurfaced(t *testing.T) {
 	err := svc.Unpublish(ctxWith(admin, true), "alpha")
 	require.Error(t, err, "shared folder delete failure must be surfaced from Unpublish")
 
-	// Publication record was removed before the folder delete.
+	// The publication remains authoritative for the surviving content.
 	_, isPub, _ := pubs.PublicationOf(context.Background(), "alpha")
-	assert.False(t, isPub, "publication record removed even though folder delete failed")
+	assert.True(t, isPub, "publication must survive a failed folder removal")
 
 	// Shared folder still present.
 	_, folderStill := inner.bucket(workflow.Shared())["alpha"]
 	assert.True(t, folderStill, "shared folder remains after failed delete")
 }
 
+// ErrNotFound from a prior successful folder removal permits metadata cleanup.
 func TestService_Unpublish_SharedFolderMissing_StillSucceeds(t *testing.T) {
 	repo := newFakeRepo()
 	pubs := newFakePublishers()

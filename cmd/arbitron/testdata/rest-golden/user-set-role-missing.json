@@ -1,0 +1,14 @@
+{
+  "request": {
+    "actor": "admin",
+    "method": "PUT",
+    "path": "/api/v1/users/{inst.missing}/role",
+    "body": "{\"role\":\"user\"}"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "user not found"
+  }
+}

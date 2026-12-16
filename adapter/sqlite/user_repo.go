@@ -14,6 +14,7 @@ import (
 )
 
 var _ instance.UserRepository = (*UserRepo)(nil)
+var _ instance.UserRoleRepository = (*UserRepo)(nil)
 
 // UserRepo implements instance.UserRepository backed by SQLite.
 type UserRepo struct {
@@ -32,17 +33,22 @@ func NewUserRepo(db *sql.DB) *UserRepo {
 // toDomainUser maps the (identically-shaped) generated user row columns to the
 // domain User. The sqlc queries return distinct per-query row structs, so the
 // caller passes the individual columns.
-func toDomainUser(id string, subject, email sql.NullString, username, role string) (*instance.User, error) {
+func toDomainUser(id string, subject, email sql.NullString, username, role, created string) (*instance.User, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return nil, err
 	}
+	createdAt, err := parseTime(created)
+	if err != nil {
+		return nil, err
+	}
 	return &instance.User{
-		ID:       uid,
-		Subject:  nullStringToPtr(subject),
-		Email:    nullStringToPtr(email),
-		Username: username,
-		Role:     identity.Role(role),
+		CreatedAt: createdAt,
+		ID:        uid,
+		Subject:   nullStringToPtr(subject),
+		Email:     nullStringToPtr(email),
+		Username:  username,
+		Role:      identity.Role(role),
 	}, nil
 }
 
@@ -66,7 +72,7 @@ func (r *UserRepo) GetByID(ctx context.Context, id uuid.UUID) (*instance.User, e
 	if err != nil {
 		return nil, fmt.Errorf("getting user %s: %w", id, err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 // UsersByID batch-resolves users by ID in a single query using a parameterized
@@ -85,7 +91,7 @@ func (r *UserRepo) UsersByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUI
 		placeholders[i] = "?"
 		args[i] = uuidToString(id)
 	}
-	query := `SELECT id, subject, email, username, role FROM users WHERE id IN (` +
+	query := `SELECT id, subject, email, username, role, created_at FROM users WHERE id IN (` +
 		strings.Join(placeholders, ",") + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -93,12 +99,12 @@ func (r *UserRepo) UsersByID(ctx context.Context, ids []uuid.UUID) (map[uuid.UUI
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, username, role string
+		var id, username, role, created string
 		var subject, email sql.NullString
-		if err := rows.Scan(&id, &subject, &email, &username, &role); err != nil {
+		if err := rows.Scan(&id, &subject, &email, &username, &role, &created); err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
 		}
-		u, err := toDomainUser(id, subject, email, username, role)
+		u, err := toDomainUser(id, subject, email, username, role, created)
 		if err != nil {
 			return nil, fmt.Errorf("converting user row: %w", err)
 		}
@@ -124,7 +130,7 @@ func (r *UserRepo) GetBySubject(ctx context.Context, subject string) (*instance.
 	if err != nil {
 		return nil, fmt.Errorf("getting user by subject: %w", err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*instance.User, error) {
@@ -144,7 +150,7 @@ func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*instance.User
 	if err != nil {
 		return nil, fmt.Errorf("getting user by email: %w", err)
 	}
-	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+	return toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 }
 
 func (r *UserRepo) Create(ctx context.Context, u *instance.User) error {
@@ -179,7 +185,7 @@ func (r *UserRepo) List(ctx context.Context) ([]instance.User, error) {
 	}
 	out := make([]instance.User, 0, len(rows))
 	for _, row := range rows {
-		u, err := toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role)
+		u, err := toDomainUser(row.ID, row.Subject, row.Email, row.Username, row.Role, row.CreatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("listing users: %w", err)
 		}
@@ -195,6 +201,30 @@ func (r *UserRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) er
 	})
 	if err != nil {
 		return fmt.Errorf("updating role for user %s: %w", id, err)
+	}
+	return nil
+}
+
+// UpdateRoleKeepingAdmin enforces the runtime API's demotion floor in the same
+// SQLite write as the role change, including across separate service processes.
+// The floor applies to every non-admin target role, not just 'user', so a future
+// role or a caller without the service allow-list cannot remove the last admin.
+func (r *UserRepo) UpdateRoleKeepingAdmin(ctx context.Context, id uuid.UUID, role string) error {
+	var savedRole string
+	err := r.db.QueryRowContext(ctx, `
+UPDATE users SET role = CASE
+ WHEN role = 'admin' AND ? <> 'admin'
+  AND (SELECT COUNT(*) FROM users WHERE role = 'admin') <= 1 THEN role
+ ELSE ? END
+WHERE id = ? RETURNING role`, role, role, uuidToString(id)).Scan(&savedRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return instance.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("updating guarded role for user %s: %w", id, err)
+	}
+	if savedRole != role {
+		return instance.ErrLastAdmin
 	}
 	return nil
 }

@@ -109,7 +109,7 @@ func newGroupConvoFixture(t *testing.T, wire, withSession bool) *groupConvoFixtu
 			StartedAt: time.Now(),
 		}))
 	}
-	f.handler = engine.NewConversationHandler(f.instances, f.nodeExecs,
+	f.handler = newGuardedConversationHandler(f.instances, f.nodeExecs,
 		&fakeStreamSelector{chatProv: f.chat, agentProv: f.agent}, groupResolverResolver(), f.bus, f.queue)
 	if wire {
 		f.handler.(groupResolutionSetter).SetGroupResolution(f.groups, f.completer)

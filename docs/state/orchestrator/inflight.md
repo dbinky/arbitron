@@ -2,4 +2,4 @@
 
 | Run | Workflow | Work | Since |
 |---|---|---|---|
-| 2f49f348 | ARB-slice | HOLD-S2-engine (plan #83) | 2026-12-05 |
+| `01179e7f` | ARB-fix | loader-refuses-ambiguous (decision 0062), on main | 2026-12-14 |

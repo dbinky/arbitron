@@ -124,7 +124,7 @@ func buildConversationHandler(
 	eventBus *mockEventBus,
 	queueMgr *mockQueueManager,
 ) engine.ConversationHandler {
-	return engine.NewConversationHandler(
+	return newGuardedConversationHandler(
 		instRepo,
 		nodeExecRepo,
 		streamSelector(llmProvider),
@@ -332,7 +332,7 @@ func TestConversationHandler_HandleMessage_AgentProfile_UsesAgentStreamAndBindin
 	})
 	sel := &fakeStreamSelector{chatProv: chatProv, agentProv: agentProv}
 
-	handler := engine.NewConversationHandler(instRepo, nodeExecRepo, sel, resolver, eventBus, queueMgr)
+	handler := newGuardedConversationHandler(instRepo, nodeExecRepo, sel, resolver, eventBus, queueMgr)
 
 	require.NoError(t, handler.HandleMessage(convoCtx(), instanceID, "Do the thing"))
 
@@ -1199,7 +1199,7 @@ func TestConversationHandler_HandleMessage_ResolvesWithInstanceContext(t *testin
 	instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr, instanceID := conversationTestSetup(t)
 	llmProvider.streamCallFn = cannedStream([]string{"ok"}, 1, 1)
 	spy := &ctxSpyResolver{inner: interactiveResolver()}
-	handler := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), spy, eventBus, queueMgr)
+	handler := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), spy, eventBus, queueMgr)
 
 	require.NoError(t, handler.HandleMessage(convoCtx(), instanceID, "hi"))
 	require.True(t, spy.gotIDFound, "resolver ctx must carry the instance ID so pins apply on follow-up turns")
@@ -1242,7 +1242,7 @@ func TestConversationHandler_HandleMessage_LostRunContextRefusesBeforeStream(t *
 			}
 			lookup := &conversationPinLookup{t: t, id: instanceID}
 			resolver := provider.NewPinningResolver(interactiveResolver(), lookup, extract).ForRun()
-			handler := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), resolver, eventBus, queueMgr)
+			handler := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), resolver, eventBus, queueMgr)
 
 			err = handler.HandleMessage(convoCtx(), instanceID, "refused")
 			require.ErrorIs(t, err, provider.ErrPinUnavailable)
@@ -1327,7 +1327,7 @@ func TestConversationHandler_HandleMessage_PinnedBindingRequiresExecutedModel(t 
 		t.Run(tc.name, func(t *testing.T) {
 			instRepo, nodeExecRepo, llmProvider, eventBus, queueMgr, instanceID := conversationTestSetup(t)
 			llmProvider.streamCallFn = cannedStream([]string{"ok"}, 1, 1)
-			handler := engine.NewConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), tc.resolver, eventBus, queueMgr)
+			handler := newGuardedConversationHandler(instRepo, nodeExecRepo, streamSelector(llmProvider), tc.resolver, eventBus, queueMgr)
 
 			require.NoError(t, handler.HandleMessage(convoCtx(), instanceID, "hi"))
 			require.Len(t, llmProvider.capturedReqs, 1)
