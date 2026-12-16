@@ -1340,6 +1340,75 @@ uses_entry() {
     }'
 }
 
+# bats_root_block <suite-at-H> <test name>: print the body of the one
+# @test "<name>" { block. Fails unless no other line holding "@test" names
+# <name> (whatever its spacing or form), the definition starts at column 0
+# and ends in "{", and the body ends at a "}" at column 0 (a trailing
+# "# comment" allowed) with no "}" word, function definition or @test line
+# inside it; no hand-written test_* function and no control byte anywhere. Plain titles only (slice-check refuses quotes, backslashes and
+# "$" in a bats root name). Strings come through ENVIRON: awk -v would
+# expand escapes.
+bats_root_block() {
+  # Control bytes (NUL, CR and the like) fail: bats strips some of them
+  # before parsing, so the suite it runs is not the text checked here.
+  tg show "$H:$1" > "$TMP/root.suite" 2>/dev/null || return 1
+  [ "$(wc -c < "$TMP/root.suite")" = "$(tr -d '\000' < "$TMP/root.suite" | wc -c)" ] || return 1
+  ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$TMP/root.suite" || return 1
+  ARB_N="$2" awk '
+    BEGIN { n = ENVIRON["ARB_N"]; d = "@test \"" n "\"" }
+    # A hand-written test_* function could replace the function bats
+    # generates for the root.
+    # Any form: after any non-name character, with any body or none on the
+    # line. A ":" after the parentheses is Python (def test_a():), not shell.
+    /(^|[^A-Za-z0-9_])function[ \t]+test_/ || /(^|[^A-Za-z0-9_])test_[A-Za-z0-9_-]*[ \t]*\([ \t]*\)([ \t]*[^ \t:]|[ \t]*$)/ { bad = 1 }
+    !inb && /@test/ && index($0, n) > 0 {
+      defs++
+      if (index($0, d) != 1 || substr($0, length(d) + 1) !~ /^[ \t]*\{[ \t]*$/) bad = 1
+      if (!closed) inb = 1
+      next
+    }
+    inb && /^\}[ \t]*(#.*)?$/ { inb = 0; closed = 1; next }
+    inb {
+      if ($0 ~ /(^|[ \t;&|])\}([ \t;&|<>]|$)/ || $0 ~ /@test/ || $0 ~ /(^|[ \t;&|(])function[ \t]/ ||
+          $0 ~ /[A-Za-z_][A-Za-z0-9_:.-]*[ \t]*\([ \t]*\)/) bad = 1
+      print; next
+    }
+    END { exit (defs == 1 && closed && !bad && !inb) ? 0 : 1 }' "$TMP/root.suite"
+}
+
+# bats_names_path <body file> <path>: a line of the body, without comments
+# (a "#" at the start of a word: after the line start, a blank or one of
+# ; & | ( ) ), names <path> as a whole word. One forward scan per line
+# tracks quoting roughly (no escapes or nesting). Unquoted, the path must
+# follow the line start, a blank, a shell metacharacter or a "/", and be
+# followed by the line end, a blank or a metacharacter. Inside a quote, it
+# must follow that opening quote or a "/", and be followed by the closing
+# quote and then a word end.
+bats_names_path() {
+  ARB_P="$2" awk '
+    function wend(c) { return c == "" || c ~ /[ \t;&|()<>]/ }
+    function hit(t,   p, L, P, k, c, q, qb, b, a, a2) {
+      p = ENVIRON["ARB_P"]; L = length(t); P = length(p); q = ""
+      for (k = 1; k <= L; k++) {
+        if (substr(t, k, P) == p) {
+          b = (k == 1) ? "" : substr(t, k - 1, 1); a = substr(t, k + P, 1); a2 = substr(t, k + P + 1, 1)
+          if (q == "" && (b == "" || b == "/" || b ~ /[ \t;&|()<>]/) && wend(a)) return 1
+          if (q != "" && (b == "/" || (b == q && (qb == "" || qb ~ /[ \t;&|()<>]/))) && a == q && wend(a2)) return 1
+        }
+        c = substr(t, k, 1)
+        if (q == "" && (c == "\"" || c == "\047")) { q = c; qb = (k == 1) ? "" : substr(t, k - 1, 1) }
+        else if (q != "" && c == q) q = ""
+      }
+      return 0
+    }
+    {
+      t = $0
+      if (match(t, /(^|[ \t;&|()])#/)) t = substr(t, 1, RSTART)
+      if (hit(t)) ok = 1
+    }
+    END { exit ok ? 0 : 1 }' "$1"
+}
+
 if want wiring; then
   if [ -z "$SLICE_KEY" ]; then
     skip_gate wiring not_a_slice "no --slice-key (not a slice run)"
@@ -1347,27 +1416,63 @@ if want wiring; then
     set_gate wiring fail "no approved plan: $PLAN_ERR"
   else
     jq -r '.root_tests // [] | .[]
-      | if type == "object" then "\(.dir // "")\t\(.name // "")"
-        elif type == "string" and test(":") then (split(":") | "\(.[0])\t\(.[1:] | join(":"))")
-        else "\t\(.)" end' "$TMP/plan.json" > "$TMP/roots"
+      | if type == "object" then "\(.dir // "")\t\(.kind // "go")\t\(.name // "")"
+        elif type == "string" and test(":") then (split(":") | "\(.[0])\tgo\t\(.[1:] | join(":"))")
+        else "\tgo\t\(.)" end' "$TMP/plan.json" > "$TMP/roots"
     ENTRY="$(jq -r '.entry_point // "" | tostring' "$TMP/plan.json")"
-    case "$ENTRY" in *.*) EQ="${ENTRY%.*}"; EP="${ENTRY##*.}" ;; *) EQ=""; EP="$ENTRY" ;; esac
+    # A path entry point (decisions 0116, 0120) names a repository file the
+    # root test runs or reads; any other is Name or pkg.Name.
+    EKIND=name; EQ=""; EP="$ENTRY"
+    case "$ENTRY" in
+      */*) EKIND=path ;;
+      *.*) EQ="${ENTRY%.*}"; EP="${ENTRY##*.}" ;;
+    esac
     werr=""
     if [ ! -s "$TMP/roots" ]; then
       werr="the approved plan names no root test"
     elif [ -z "$EP" ]; then
       werr="the approved plan names no entry_point"
-    elif ! printf '%s\n' "$EP" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' ||
-         { [ -n "$EQ" ] && ! printf '%s\n' "$EQ" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
+    elif [ "$EKIND" = path ] && { ! printf '%s\n' "$ENTRY" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$' ||
+         printf '%s\n' "$ENTRY" | grep -qE '(^|/)\.{1,2}(/|$)'; }; then
+      werr="the entry_point is not a clean relative path: $ENTRY"
+    elif [ "$EKIND" = path ] && ! tg ls-tree "$H" -- "$ENTRY" 2>/dev/null |
+         ARB_EP="$ENTRY" awk -F '\t' '$1 ~ /^100(644|755) blob / && $2 == ENVIRON["ARB_EP"] { ok = 1 } END { exit ok ? 0 : 1 }'; then
+      werr="the entry path $ENTRY is not a regular file in the commit $H"
+    elif [ "$EKIND" = name ] && { ! printf '%s\n' "$EP" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' ||
+         { [ -n "$EQ" ] && ! printf '%s\n' "$EQ" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; }; then
       werr="the entry_point is not Name or pkg.Name: $ENTRY"
-    elif [ "$HEAD_OK" != true ]; then
-      werr="no Go test results: $HEAD_ERR"
-    elif [ -z "$MOD" ]; then
-      werr="no module path in go.mod"
     else
-      while IFS="$(printf '\t')" read -r d n; do
+      while IFS="$(printf '\t')" read -r d k n; do
         d="${d#./}"; d="${d%/}"
         if [ -z "$d" ] || [ -z "$n" ]; then werr="$werr root test without its package: $n;"; continue; fi
+        if [ "$k" = bats ]; then
+          if [ "$EKIND" != path ]; then werr="$werr $d:$n: a bats root test needs a path entry point, not $ENTRY;"; continue; fi
+          if ! bats_root_block "$d" "$n" > "$TMP/root.body"; then
+            werr="$werr $d:$n is not one plain @test block in $d (defined once, at the start of a line, closed by a } at the start of a line);"; continue
+          fi
+          if ! bats_names_path "$TMP/root.body" "$ENTRY"; then
+            werr="$werr $d:$n does not name the entry path $ENTRY in its body (outside comments);"; continue
+          fi
+          # The root runs alone, on a fresh snapshot of the head, whatever
+          # else changed: its TAP must be exactly "1..1" and "ok 1 <name>".
+          re="^$(printf '%s' "$n" | sed 's/[][\.*^$+?(){}|/]/\\&/g')\$"
+          fresh "$H" "$SNAP"
+          set +e
+          run_in "$SNAP" "$SNAP" bats --tap --filter "$re" "$d" > "$TMP/root.tap" 2>> "$LOGS/wiring-bats.log"
+          rc=$?
+          set -e
+          cat "$TMP/root.tap" >> "$LOGS/wiring-bats.log"
+          if ! ARB_N="$n" awk 'NR == 1 { ok = ($0 == "1..1"); next } NR == 2 { ok = ok && ($0 == "ok 1 " ENVIRON["ARB_N"]); next } { ok = 0 }
+                END { exit (ok && NR == 2) ? 0 : 1 }' "$TMP/root.tap"; then
+            werr="$werr $d:$n did not run alone and pass (exit $rc; its TAP must be exactly 1..1 and ok 1 <name>; see logs/wiring-bats.log);"
+          elif [ "$rc" -ne 0 ]; then
+            werr="$werr $d:$n: bats exited $rc;"
+          fi
+          continue
+        fi
+        if [ "$EKIND" = path ]; then werr="$werr $d:$n: a path entry point needs a bats root test (decision 0120);"; continue; fi
+        if [ "$HEAD_OK" != true ]; then werr="$werr $d:$n: no Go test results: $HEAD_ERR;"; continue; fi
+        if [ -z "$MOD" ]; then werr="$werr no module path in go.mod;"; continue; fi
         if ! printf '%s\n' "$n" | grep -qE '^Test[A-Za-z0-9_]*$'; then werr="$werr $d:$n is not a Go test name;"; continue; fi
         if [ "$d" = . ]; then pkg="$MOD"; else pkg="$MOD/$d"; fi
         st="$(jq -r --arg p "$pkg" --arg n "$n" '(.tests[$p] // {})[$n] // "absent"' "$TMP/go-test.res")"

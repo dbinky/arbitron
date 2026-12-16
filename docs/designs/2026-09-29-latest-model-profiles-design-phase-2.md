@@ -148,6 +148,13 @@ Direct advancement publication failures are also recoverable when no RefreshRepo
 
 ## Current validation and seed ownership
 
+> **Historical for the bundled default aliases:** the seed guidance below
+> (resume the original pending snapshot) describes Phase 2 as built. For the
+> bundled defaults, METHOD-S1 (docs/slices/METHOD-S1-default-profiles.md)
+> offers each alias once per alias on every install, and decision 0129
+> converts a legacy pending row equal to the old stock default, for an alias
+> with no stored profile, to the current config entry or bundled default.
+
 P2T2 keeps the existing service-backed SeedProfiles(ctx,store,seeder,candidates,onSkip) entry point and ProfileSeedStore's migration-030 original pending snapshot. Prepare outside leases, then validate/write the pending seed batch under the shared gate without recursive public Create; resume interrupted originals without overwriting existing rows. P3T6 supplies durable prospective discovery before the first seed, P3T7 injects it before lifecycle start. A successful first boot must not silently postpone configured following aliases to another boot. Pinned D8 native configured IDs are route-aware exceptions, not SpecificVersion evidence; absent route ports reject new/admin writes even when both were omitted.
 
 P2T3 produces read-only ValidateAdvance(ctx,AdvanceRequest) error using the real configured capability rules and actual route-only version inputs. P3T6 calls it for automatic proposals, P3T7 injects the actual ProfileService, and a root refresh test rejects capability-incompatible Y while compatible Z reaches durable/new-run execution. Direct AdvanceModel validation alone does not cover automatic CommitCycle.

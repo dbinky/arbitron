@@ -344,8 +344,12 @@ These are what the scripts do not prove. The judge's prompt names each one:
 1. The owner answers open point 1.
 2. A new branch from `main`. Port the carried-over pieces with their tests.
    Two existing pieces need changing before any dashboard slice can run:
-   - **The plan format.** `slice-check.sh` accepts only a Go root
-     (`dir:TestName`), and `plan-strict.pl` has no `entry_module` key. Both
+   - **The plan format.** `slice-check.sh` accepts a Go root
+     (`dir:TestName`) or, for ordinary slices, a bats root paired with a
+     path entry point (decisions 0116 and 0120), but no dashboard root; and
+     ARB-fix's reproduction stage (`repro-check.sh`) accepts only a failing
+     Go test defined in a `_test.go` file. `plan-strict.pl` has no
+     `entry_module` key. Both
      learn a dashboard root (a `dashboard/...` path ending in `.test.ts`
      or `.test.tsx`) and `entry_module`, with bats cases for both suffixes.
    - **The reproduction and fix prompts.** `repro.md` allows only

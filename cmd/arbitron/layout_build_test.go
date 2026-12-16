@@ -27,8 +27,8 @@ func TestLayoutBuild_MakeAllRequiresFreshAssetsAndBrowser(t *testing.T) {
 	// npm ci is a stamp-file prerequisite, so a dry run only shows it when
 	// package-lock.json changed; the build itself always runs.
 	ui := strings.Index(text, "cd dashboard && npm run build")
-	goTests := strings.Index(text, "go test -timeout 30m ./...")
-	render := strings.Index(text, "ARBITRON_REQUIRE_BROWSER=1 go test ./adapter/renderreview/ ./cmd/arbitron/")
+	goTests := strings.Index(text, "scripts/ops/go-test-rerun.sh -timeout 30m ./...")
+	render := strings.Index(text, "ARBITRON_REQUIRE_BROWSER=1 scripts/ops/go-test-rerun.sh ./adapter/renderreview/ ./cmd/arbitron/")
 	require.GreaterOrEqual(t, ui, 0, "gate must rebuild embedded render.html")
 	require.Greater(t, goTests, ui, "Go tests must not see stale assets")
 	require.Greater(t, render, ui, "browser-required adapter/root gate must run")
@@ -184,11 +184,13 @@ func TestLayoutBuild_RenderGateRunsEveryBrowserTest(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	var gate string
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "ARBITRON_REQUIRE_BROWSER=1 go test") {
+		if strings.Contains(line, "ARBITRON_REQUIRE_BROWSER=1 scripts/ops/go-test-rerun.sh") {
 			gate = line
 		}
 	}
-	require.NotEmpty(t, gate, "test-render must run go test with the browser gate on")
+	// go-test-rerun.sh runs the whole suite first; it filters only the
+	// re-runs of tests that failed there (decision 0128).
+	require.NotEmpty(t, gate, "test-render must run the suite with the browser gate on")
 	assert.Contains(t, gate, "./adapter/renderreview/")
 	assert.Contains(t, gate, "./cmd/arbitron/")
 	assert.NotContains(t, gate, "-run", "a name filter drops browser tests from their only run")

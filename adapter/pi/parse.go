@@ -36,9 +36,10 @@ type parsed struct {
 	// even when the provider call fails, so this — NOT the process exit code —
 	// is the authoritative success signal for the whole adapter.
 	failed bool
-	// failureMsg is the provider's own explanation when it supplied one (pi puts
-	// it on the assistant message as errorMessage). Empty for a failure that
-	// states no message, e.g. an aborted turn.
+	// Keep the latest failure's reason and message together for classification.
+	lastFailureReason string
+	lastFailureMsg    string
+	// failureMsg is the last nonempty provider explanation for ordinary errors.
 	failureMsg string
 }
 
@@ -182,6 +183,8 @@ func foldMessage(out *parsed, m *piMessage) {
 	}
 	if m.StopReason == stopReasonError || m.StopReason == stopReasonAborted {
 		out.failed = true
+		out.lastFailureReason = m.StopReason
+		out.lastFailureMsg = m.ErrorMsg
 		if m.ErrorMsg != "" {
 			out.failureMsg = m.ErrorMsg
 		}

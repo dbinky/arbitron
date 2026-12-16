@@ -119,6 +119,16 @@ the next workflow run **without a restart**.
 
 ## 8. Migration / Seeding
 
+> **Superseded for the bundled default aliases:** the first-run-only rule
+> below no longer holds for them. Since METHOD-S1
+> (docs/slices/METHOD-S1-default-profiles.md, decisions 0124 and 0129), each bundled alias is offered once per alias at
+> startup, including on an upgraded install that lacks it; an alias defined
+> in `config.yaml` replaces a pending bundled candidate (a valid
+> config-owned pending original that follows a tier is kept as it is); a
+> legacy pending row equal to the old stock default, for an alias with no
+> stored profile, counts as stock; and a deleted default stays deleted. That slice is the current
+> contract.
+
 - On **first run** (empty providers table), the database is **seeded once** from
   the existing `config.yaml` profiles plus the built-in default profiles.
 - **Thereafter the database is the sole source of truth**; `config.yaml`
