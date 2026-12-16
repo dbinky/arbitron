@@ -12,7 +12,7 @@ depends_on: []
 # METHOD-S1-default-profiles
 
 Arbitron Method §9 step 3 (docs/ideas/arbitron-method.md §4.5), first of
-three slices. It carries out decisions 0073 (upgrades), 0068 (the bundled workflows name role
+three slices. It carries out decisions 0124 (the doer and rescue tiers), 0073 (upgrades), 0068 (the bundled workflows name role
 aliases), 0070 (defaults follow provider tiers) and 0071 (a deleted default
 stays deleted). Decision 0069 (two families) is completed by a later change:
 the second family's roles, `judge` among them, ship in a later slice that
@@ -59,19 +59,29 @@ in `samples/`.
   | Alias | Kind | Backend | Follows | Effort | Context | Allowed tools |
   |---|---|---|---|---|---|---|
   | default-chat | chat | | anthropic/sonnet | | | |
-  | default-agent | agent | claude-code | anthropic/sonnet | | | |
+  | default-agent | agent | | anthropic/sonnet | | | |
   | assessor | chat | | anthropic/sonnet | | | |
-  | interviewer | agent | claude-code | anthropic/opus | high | | Read, Write, Grep, Glob, Bash |
+  | interviewer | agent | | anthropic/opus | high | | Read, Write, Grep, Glob, Bash |
   | planner | agent | claude-code | anthropic/opus | high | | Read, Write, Grep, Glob, Bash |
-  | reviewer | agent | claude-code | anthropic/sonnet | | | Read, Grep, Glob, Bash(gh:\*), Bash(git:\*) |
-  | coder | agent | claude-code | anthropic/opus | | | Read, Write, Edit, Grep, Glob, Bash |
-  | rescue | agent | claude-code | anthropic/opus | high | | Read, Write, Edit, Grep, Glob, Bash |
+  | reviewer | agent | | anthropic/sonnet | | | Read, Grep, Glob, Bash(gh:\*), Bash(git:\*) |
+  | coder | agent | claude-code | anthropic/sonnet | | | Read, Write, Edit, Grep, Glob, Bash |
+  | rescue | agent | claude-code | anthropic/opus | medium | | Read, Write, Edit, Grep, Glob, Bash |
 
   An empty Effort or Context means the profile leaves that axis at its
-  default. The first seven keep today's aliases, kinds, tiers and tools except
+  default. An empty Backend on an agent means the profile inherits the
+  deployment's `llm.defaultagentbackend`, exactly as today's `default-agent`,
+  `interviewer` and `reviewer` do; only `coder` and `planner` pin
+  `claude-code` today, and the new `rescue` and `toil` pin it too because
+  they follow Anthropic models. A fresh install or an upgrade that offers one
+  of the inheriting aliases therefore never bypasses the deployment's chosen
+  backend. The first seven keep today's aliases, kinds, tiers and tools except
   where the table says otherwise (interviewer moves from the sonnet tier to
   opus; planner is already on opus; both gain high effort, as the samples'
-  interviewer and planner roles run today).
+  interviewer and planner roles run today; coder moves from the opus tier to
+  sonnet, decision 0124). `rescue` follows opus at medium effort, so two
+  strikes move a task from the sonnet doer to a stronger model (decision 0124,
+  DR-052). An upgraded install keeps the `coder` it has: existing profiles are
+  never overwritten.
   One more row, after `rescue`:
 
   | Alias | Kind | Backend | Follows | Effort | Context | Allowed tools |
@@ -165,8 +175,10 @@ in `samples/`.
   `source = 'config'`. The aliases replaced are returned with the enqueued
   ones. The next `SeedBatch` (the recovery tick, or startup for a pinned
   candidate) seeds the config's profile. A pending row with `source = ''`
-  (a legacy config snapshot) or `source = 'config'` is never rewritten.
-  `SeedBatch` is not changed. Config is read only at boot, so the override
+  (a legacy config snapshot) or `source = 'config'` is never rewritten by
+  `EnqueueDefaultSeeds`. `SeedBatch` is not changed: it still repairs an
+  invalid pending original through `ReplaceProfileSeed`, whatever its
+  source, as the legacy-`rescue` subtest requires. Config is read only at boot, so the override
   takes effect at the restart that loads the edited `config.yaml`.
 - **A deleted profile drops its pending seed.** Today deleting a profile
   leaves any `profile_seed_pending` row for its alias, and `SeedBatch`
@@ -228,10 +240,13 @@ in `samples/`.
   the old schema the way `TestAnnouncementMigrationPreservesExistingEvents`
   (`adapter/sqlite/model_announcement_repo_test.go`) does: create
   `schema_migrations`, apply every `migrationsFS` up file with version up to
-  41 and record it. Insert the marker and profiles for only some legacy
-  aliases, then call `RunMigrations`. It records exactly those aliases with
-  `source = ''` (not the missing legacy ones, not `rescue` or `toil`); a
-  database without the marker records none.
+  41 and record it. Insert the marker, profiles for only some legacy
+  aliases, and a profile with a non-legacy alias (`custom`), then call
+  `RunMigrations`. It records exactly those legacy aliases with
+  `source = ''` (not the missing legacy ones, not `custom`, not `rescue` or
+  `toil`). A second database without the marker but with a profile for a
+  legacy alias (`coder`) records none, so the test fails if either the alias
+  filter or the marker guard is missing.
 - [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042' -count=1`
   and confirm each fails (compile failure or missing table).
 - [ ] Add migration `042_profile_default_seed` (up creates the table and the
@@ -274,6 +289,9 @@ reachable within this task.
     and `UpdateExpected` for profiles, which touch no 042 object) and closes
     it.
   - `bootRootAt(t, configPath string, catalog *shippedCatalog) *domainStack`:
+    `t.Setenv("ARBITRON_SAMPLES_SEED", "false")`, `useFakeClaude(t)` (so a
+    prepared-database boot proves model usability without a host `claude`
+    binary or login, as `bootShippedDefaults` does), then
     `initDomainWithModelDependencies(ctx, configPath, catalog.deps())`,
     cleanup `Close`, `Start`. Used to boot a prepared root and to restart
     any root on the same config and database (close the previous stack
@@ -337,19 +355,23 @@ reachable within this task.
     cannot create it while the catalog is down, the test uses
     `storeProfileUnchecked` and says why in a comment) and deletes it
     through `ds.profileSvc.Delete`; `rescue` is no longer pending. The
-    catalog recovers, `rootTick`, `rootReports` for the tick, and the test
-    requires `coder` to be stored (so the tick really ran
-    `refresh.seedPending`) before it asserts `rescue` is absent and not
-    pending. After a restart with `bootRootAt`, `rescue` is still absent and
+    catalog recovers, `rootTick`, `rootReports` for the tick, and then the
+    test waits (`require.Eventually`, up to 10 seconds) until `coder` is
+    stored and its `profile_seed_pending` row is gone, because `rootReports`
+    can return after the refresh report commits and before
+    `refresh.seedPending` finishes. Only then does it assert that `rescue`
+    is absent and not pending. After a restart with `bootRootAt`, `rescue` is still absent and
     nothing is pending for it.
   - outage, then a config override (the ruling): first boot as above with
     the catalog down and ticks; the test requires the pending `rescue` to be
-    the bundled candidate (`anthropic`/`opus`, effort high) and closes the
+    the bundled candidate (`anthropic`/`opus`, effort medium) and closes the
     stack. It appends a `profiles:` block defining `rescue` (as in the
     config-`rescue` case) to the generated `config.yaml` and restarts with
     `bootRootAt`, the catalog still down: the pending `rescue` is now the
     config's and its `profile_default_seed.source` is `config`. The catalog
-    recovers, `rootTick`, `rootReports`: `rescue` is stored following
+    recovers, `rootTick`, `rootReports`, and the test waits
+    (`require.Eventually`, up to 10 seconds) until `rescue` is stored and its
+    pending row is gone before asserting: `rescue` is stored following
     `anthropic`/`sonnet` on `claude-sonnet-5-5` with the config's tools, and
     nothing is pending for it.
   Run `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
@@ -422,7 +444,10 @@ reachable within this task.
 
 - [ ] In `docs/install/README.md`, add or update a "Default profiles" section:
   the bundled aliases and what each is for, that they follow Anthropic tiers
-  on the Claude Code login, that each is created once by alias (an existing or
+  and, on the stock configuration (`llm.defaultagentbackend: claude-code`),
+  all run on the Claude Code login, while on a deployment that sets another
+  backend `default-agent`, `interviewer` and `reviewer` follow that setting
+  and `coder`, `planner`, `rescue` and `toil` stay on Claude Code, that each is created once by alias (an existing or
   config-defined alias wins, a deleted one stays deleted), and that the
   second model family's defaults, `judge` among them, come in a later release.
   Say what an upgrade does (decision 0073): a legacy default deleted before
