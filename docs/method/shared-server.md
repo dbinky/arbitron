@@ -49,9 +49,13 @@ wrote it and why. While it exists:
 - nobody triggers, retries, resumes or cancels a run — not an orchestrator, not
   a dispatcher, not a watch;
 - paused runs are expected, and a watch only observes and journals;
-- the server itself starts nothing from its queue, and schedules, webhooks and
-  direct triggers enqueue without starting. An explicit resume is the one
-  exception.
+- where the server is configured with `queue.holdflagpath` naming this flag,
+  it starts nothing from its queue, and schedules, webhooks and direct
+  triggers enqueue without starting; an explicit resume is the one exception.
+  Prod does not name it yet: the first promotion adds it
+  (docs/designs/2026-12-09-promote-prod.md, "The first promotion"). Until
+  then the hold binds only the callers that check the flag, and a run already
+  queued can still start.
 
 The flag is a file on disk, so the hold survives the restart in the middle of
 a promotion and lasts until the promotion removes it.
