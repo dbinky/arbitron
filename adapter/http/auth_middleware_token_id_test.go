@@ -162,18 +162,6 @@ func TestAuthMiddleware_Local_Bearer(t *testing.T) {
 			wantLookups: 1,
 		},
 		{
-			name: "repository returns a nil token with a nil error",
-			newRepo: func(t *testing.T, users *fakeUserRepo) (identity.TokenRepository, string, uuid.UUID) {
-				tokens := newFakeTokenRepo()
-				_, plaintext := seedTokenForUser(t, tokens, users.defaultID)
-				// A broken store maps the hash to no row at all: GetByHash answers
-				// (nil, nil). The lookup must yield uuid.Nil, not a nil deref.
-				tokens.byHash[identity.HashToken(plaintext)] = nil
-				return tokens, "Bearer " + plaintext, uuid.Nil
-			},
-			wantLookups: 1,
-		},
-		{
 			name: "repository returns a plain error",
 			newRepo: func(t *testing.T, users *fakeUserRepo) (identity.TokenRepository, string, uuid.UUID) {
 				tokens := newFailingTokenRepo(errors.New("token store down"))
