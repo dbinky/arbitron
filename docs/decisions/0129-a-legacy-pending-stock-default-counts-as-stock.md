@@ -10,5 +10,5 @@ On upgrade, a legacy pending default-seed row whose source is empty, whose value
 
 ## Consequences
 
-- 0124 holds on every upgrade: a pending stock coder becomes the bundled Sonnet coder.
+- 0124 holds on every upgrade: a pending stock `coder` becomes the current config.yaml `coder` if one is defined, otherwise the bundled Sonnet `coder`.
 - A stock Opus coder that was removed from config.yaml while still pending becomes Sonnet. An admin can re-point it at any time.
