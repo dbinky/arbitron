@@ -218,6 +218,10 @@ func TestGroupResolutionBridge_GatherAndConversationReachFileAndPersistenceSinks
 				rec := engine.NewGroupGatherReconciler(f.groups, instances, nodes, gatherer, bridge, bridge,
 					adaptsqlite.NewQueueRepo(db), qm, &fakeGatherLocker{}, f.bus, pruner)
 				require.NoError(t, rec.RecoverRun(ctx, f.runID))
+				// The production sweeper retries recovery on every tick before the
+				// queue picks the parent up, so a replayed RecoverRun must be a
+				// no-op: no duplicate session rows, notifications or attempts.
+				require.NoError(t, rec.RecoverRun(ctx, f.runID))
 				persisted, err := instances.Get(ctx, parent.ID)
 				require.NoError(t, err)
 				gatherer = engine.NewGroupGatherer(f.groups, area, bridge, f.bus)
