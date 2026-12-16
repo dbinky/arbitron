@@ -39,7 +39,7 @@ ship later; ARB-slice spawns ARB-review); anything under
 (the `judge` role is added by its own slice); the seeder; making the lib
 scripts runnable on a fresh install (the method's end-to-end check covers it).
 
-## How the bundled ARB-fix judges, and its one route rewrite
+## How the bundled ARB-fix judges, and its two route rewrites
 
 On a default install the doers are Claude (`coder`, `rescue`), so a Claude
 judge would judge its own family, which decisions 0069 and 0086 forbid.
@@ -47,26 +47,27 @@ Decision 0076 keeps the live second judge on Claude because the live doers are
 DeepSeek or GLM; it binds the live profiles, not the bundle. So every
 `ARB-judge-*` maps to `judge` (GPT).
 
-That leaves one eligible judge family on every R3 pass. Decision 0102 (DR-039,
-1A) applies the existing rule in docs/method/rules.md: GPT reviews, the run
-stops, and the owner reads the change as the second judge. In the live ARB-fix,
-`pick-judge2` sends an R3 pass to `review2-sonnet` by default and to
-`end-no-judge2` (outcome `blocked_no_panel`) after a rescue. The bundled ARB-fix
-takes `end-no-judge2` always: the generator sets `pick-judge2`'s
-`defaultOutput` from `sonnet` to `none`. This is the only route rewrite; the
-table lists it, and nothing else in the graph changes (`review2-sonnet` and
-`j2-sonnet` stay, unreachable). The bundled ARB-fix PROFILES.md says, under the
-table, that on a two-family install an R3 pass stops for the owner as second
-judge.
+That leaves one eligible judge family on every R3 pass. Decision 0102 (DR-039)
+sends such a pass to the live workflow's existing "none" route (`end-no-judge2`,
+outcome `blocked_no_panel`) after GPT reviews it. Under decisions 0108 and 0109 (DR-044)
+the owner holds no judge seat: the run stops there, and the orchestrator raises
+a decision request carrying GPT's verdict; the owner never reads the diff. Every
+R3 pass, rescued or not, gets GPT's review first. Two route rewrites do this,
+both listed in the table with their decisions:
 
-The rewrite leaves ARB-fix's earlier R3 stop as it is. In the live workflow an
-R3 pass that was rescued, or whose history is unknown (`hist-unknown` sets
-`rescued` to `yes`), is sent by `elig-rescue` straight to `end-no-judge2`
-(`blocked_no_panel`) before any review: the live one-family-left stop. Decision
-0102 says an R3 pass takes the live workflow's existing "none" route, and this
-is that route, reached earlier; 0102 authorizes no other route change. So in the
-bundle a rescued or unknown-history R3 pass stops for the owner without the GPT
-review, exactly as live. Changing that needs its own decision.
+1. `pick-judge2` `defaultOutput` `sonnet` → `none` (0102): an R3 pass that
+   reached the second-judge pick goes to the stop instead of `review2-sonnet`.
+2. `elig-rescue`, its condition `rescued` = `yes`, output `block` → `ok`
+   (0110): a rescued or unknown-history R3 pass (`hist-unknown` sets
+   `rescued` to `yes`) goes on to `judge-needed` and the review, instead of
+   stopping before any review as it does live. After the review, `pick-judge2`
+   (whose `rescued` = `yes` condition already outputs `none`) sends it to the
+   stop.
+
+Nothing else in the graph changes (`review2-sonnet` and `j2-sonnet` stay,
+unreachable). The bundled ARB-fix PROFILES.md says, under the table, that on a
+two-family install an R3 pass is reviewed by GPT and then stops for a decision
+request.
 
 ## Prerequisites, and what this slice does not prove
 
@@ -93,8 +94,10 @@ review, exactly as live. Changing that needs its own decision.
       `ARB-LR-doer-glm` → `coder`; `ARB-rescue-sonnet` → `rescue`;
       `ARB-design-opus` → `planner`; every `ARB-judge-*` → `judge`;
     - `role_families`: role → family token and a representative model for
-      PROFILES.md: `coder`, `rescue`, `reviewer`, `planner` → `claude`
-      (`claude-opus-5-5`); `judge` → `gpt` (`gpt-6.2-sol`);
+      PROFILES.md: `coder`, `rescue`, `reviewer`, `planner` → `claude`, with
+      representative models `claude-sonnet-5-5` for `coder` and `reviewer`
+      and `claude-opus-5-5` for `rescue` and `planner` (decision 0124);
+      `judge` → `gpt` (`gpt-6.2-sol`);
     - `literals`: per workflow, one entry per family-token string in the live
       workflow.json (a JSON string value exactly `gpt`, `claude`, `deepseek` or
       `glm`), addressed by node id and JSON pointer within that node, each with
@@ -102,13 +105,22 @@ review, exactly as live. Changing that needs its own decision.
       named in `role`) or `keep` (left as is, with a `reason`);
     - `routes`: per workflow, conditional outputs to rewrite, each by node id,
       field (`defaultOutput`), live value and bundled value, with the decision
-      that authorizes it. Exactly one: ARB-fix `pick-judge2` `defaultOutput`
-      `sonnet` → `none` (0102);
+      that authorizes it. Exactly two, both in ARB-fix: `pick-judge2`
+      `defaultOutput` `sonnet` → `none` (0102), and `elig-rescue`'s first
+      condition's `output` `block` → `ok` (0110); a route entry may
+      therefore name `defaultOutput` or one condition's `output` by index;
+    - `descriptions`: per workflow, the bundled top-level `description`. The
+      live export's descriptions name the live profiles and routing (a
+      DeepSeek or GLM doer, a Sonnet rescue, a Sonnet second judge), which
+      the bundle does not have, so each bundled description is written in the
+      table in terms of roles (`coder`, `rescue`, `judge`) and, for ARB-fix,
+      says that an R3 pass with one eligible judge family gets that family's
+      review and then stops with a decision request (0109, 0110);
   - `Generate(exportDir, libDir string, t Table) (map[string][]byte, error)`
     returns every generated file, keyed by its path relative to `samples/`:
     - `<wf>/workflow.json`: the export's manifest with each `model_profile`
       replaced by its role, each `map` literal rewritten, each listed route
-      rewritten; formatting stable (two-space indent, trailing newline);
+      rewritten, and its top-level `description` replaced by the table's; formatting stable (two-space indent, trailing newline);
     - every other file in `<exportDir>/<wf>/`, byte for byte;
     - `<wf>/PROFILES.md`: generated, a header saying it is generated by
       `make arb-samples` and must not be edited, and the alias table
@@ -116,8 +128,12 @@ review, exactly as live. Changing that needs its own decision.
       `samples/sample_harness_test.go`'s `profileTable` parses, one row per
       role the workflow uses, with the representative model;
     - `_lib/arb/<file>`: every `@lib/arb/<file>` the bundled workflows
-      reference, plus, transitively, every sibling those files run as
-      `$HERE/<file>`, byte for byte from `libDir`.
+      reference, in workflow.json and in their prompt files (each prompt
+      starts with `@lib/arb/preamble.md`), plus, transitively, every sibling a
+      lib script reaches: sourced (`. "$HERE/<file>"`, e.g. `trust.sh`), run
+      (`sh "$HERE/<file>"`, e.g. `risk.sh`, `tamper-gate.sh`), or named
+      through a variable (`RUNNER="$HERE/gate-container.sh"`), byte for byte
+      from `libDir`.
   - `Generate` returns an error (and nothing) when: a `model_profile` has no
     role; a family literal in the export has no `literals` entry; a `literals`
     entry names a node or pointer that does not hold that literal; a `routes`
@@ -141,11 +157,28 @@ review, exactly as live. Changing that needs its own decision.
      fails if `Generate` reports an unlisted literal;
   3. no bundled workflow names an `ARB-` profile; every `model_profile` is a
      role in the table;
-  4. the bundled ARB-fix's `pick-judge2` has `defaultOutput` `none`, every
-     other conditional in every bundled workflow equals the export's (named
-     explicitly: ARB-fix `elig-rescue` still sends `rescued` = `yes` to
-     `end-no-judge2`, and `hist-unknown` still sets `rescued` to `yes`), and the
-     live export is unchanged (its `pick-judge2` default is still `sonnet`);
+  4. routes: the bundled ARB-fix's `pick-judge2` has `defaultOutput` `none`
+     and its `elig-rescue` sends `rescued` = `yes` to `ok`; every other
+     conditional in every bundled workflow equals the export's; the export is
+     unchanged (`pick-judge2` default `sonnet`, `elig-rescue` → `block`);
+  4b. executed R3 route: walking the bundled ARB-fix graph from `elig-tier`,
+     evaluating each conditional with the engine's own condition evaluation
+     and following edges, for an R3 pass (`gates.tier` = `R3`, no judge
+     required, review verdict approve) that is fresh (`rescued` = `no`),
+     rescued (`rescued` = `yes`) and of unknown history (entered through
+     `hist-unknown`), visits `review` and ends at `end-no-judge2` in all
+     three cases, and never visits `review2-sonnet`;
+  4c. lib closure, independent of `Generate`: the test's own expected list of
+     `_lib/arb` files (`finalize-pr.sh`, `gates.sh`, `halt-check.sh`,
+     `init.sh`, `judge-verdict.sh`, `mark.sh`, `preamble.md`,
+     `repro-check.sh`, `slice-check.sh`, `docs-check.sh`, `review-export.sh`,
+     `trust.sh`, `risk.sh`, `tamper-gate.sh`, `gate-container.sh`, and any
+     further file the doer finds a bundled script reaching, added with the
+     line that reaches it) equals the files under `samples/_lib/arb/`;
+  4d. descriptions: every bundled workflow.json's top-level `description`
+     equals the table's entry for it, and none names `DeepSeek`, `GLM`,
+     `Sonnet` or an `ARB-` profile (case-insensitive); the export's
+     descriptions are unchanged;
   5. table errors: a copy of the table with one profile removed, one literal
      entry removed, one literal pointer pointing at the wrong value, and one route
      entry whose live value does not match each
@@ -162,11 +195,14 @@ review, exactly as live. Changing that needs its own decision.
 - [ ] Write `cmd/arbgen` (its logic in a function the test calls), add
   `arb-samples` to the Makefile, run `make arb-samples`, commit the generated
   files.
-- [ ] Add `cmd/arbitron/arb_samples_seed_test.go`, modeled on
-  `TestSampleSeedLib_RealFilesystem`: `seedSampleWorkflows` over the real
-  `samples/` directory, as boot wires it, seeds each of the four ARB-*
-  workflows into the shared scope, and every `_lib/arb` file they reference
-  lands in the shared library byte for byte.
+- [ ] Before generating any sample, add
+  `cmd/arbitron/arb_samples_seed_test.go` and see it fail: boot the in-process
+  `cmd/arbitron` composition root (as the other boot tests in that package do)
+  with `samples.seed` on and `samples.sourcedir` set to the real `samples/`
+  tree, so seeding runs exactly as `main` wires it (revision stamper, mutation
+  coordinator, registry, file checker and profile checker all live); assert
+  each of the four ARB-* workflows is published in the shared scope and every
+  `_lib/arb` file from 4c lands in the shared library byte for byte.
 - [ ] Add the bundled judge nodes to `judgePairings` in `samples/family_test.go`
   (each judge node with its doer nodes, as the live graph pairs them), so
   `TestJudgeFamilyDiffersFromDoer` checks them; do not change any other test.

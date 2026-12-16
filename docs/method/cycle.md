@@ -31,9 +31,14 @@ to change, that is a new goal and the owner's decision.
    recorded.
 3. **Act on what finished or stalled.** This is the judgement part of the
    cycle:
-   - **Merge-ready work goes to the owner.** The orchestrator checks the
-     evidence for the exact reviewed commit and presents the work for the
-     owner's merge. It does not approve its own work.
+   - **Merge-ready work is merged by the orchestrator.** The orchestrator
+     checks the evidence for the exact reviewed commit and merges once gates
+     pass, the judges approve and CI is green. It does not approve its own
+     work. For ARB-epic, until the doer token loses pull-request write, the
+     merge is attended (`--merges owner`, decision 0111): an orchestrator
+     session outside any doer workspace re-reads the pull request's base, head
+     and text immediately before merging and merges with the head pinned; the
+     dispatcher's unattended merges wait for the token split.
    - **Failures get retried or rescued.** A transient failure or a first strike
      goes back to the same doer. Two strikes on the same task, in any
      combination of tamper voids and gate failures, move it to the rescue doer.
@@ -105,9 +110,9 @@ The orchestrator stops when one of these is true:
 
 - **The goal's done-when conditions hold**, and the evidence pack for them is
   complete and recorded.
-- **The goal is blocked on the owner**: a decision request is open, a merge is
-  waiting, or an irreversible step needs approval. The orchestrator records
-  exactly what it is waiting for and stops cleanly rather than spinning.
+- **The goal is blocked on the owner**: a decision request is open, or an
+  irreversible step needs approval. The orchestrator records exactly what it
+  is waiting for and stops cleanly rather than spinning.
 - **A stop condition in the goal is met.** The orchestrator writes what
   happened, what is still in flight and what the owner needs to decide.
 
