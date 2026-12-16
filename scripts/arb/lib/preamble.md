@@ -121,6 +121,7 @@ use it only when no step of your task can move.
   `BLOCKED:` line.
 - Never start an Arbitron server, and never call the production server. Tests
   start what they need in-process.
-- If the file `~/.arbitron/maintenance` exists, the server is being promoted.
-  Do not trigger, resume, retry or cancel any workflow run while it exists.
-  Finish your current step and stop.
+- If the file `~/.arbitron/maintenance` exists, a maintenance hold is in
+  place (a promotion, or another session's maintenance). Do not trigger,
+  pause, resume, retry or cancel any workflow run while it exists. Finish your
+  current step and stop.
