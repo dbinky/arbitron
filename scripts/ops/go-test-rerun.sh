@@ -13,13 +13,16 @@
 #     test binary);
 #   - a package that fails with no failing test in it;
 #   - a `go test` that exits non-zero with no failing test reported;
+#   - a test binary killed by a signal;
 #   - more than ten failing top-level tests;
 #   - a failing test whose name is not a plain ASCII Go identifier.
-# A re-run counts as a pass only if go reports the test, and every subtest of
-# it that had failed, as passed.
+# A re-run counts as a pass only if it reports no failure and reports the
+# test, and every subtest of it that failed in any run, as passed. A run that
+# exits 0 but reports a failure is a failure.
 #
 # Flags are an allowlist: -count=1, -race, -v, -timeout <d> or -timeout=<d>.
-# Packages must start with ./. Anything else exits 2 before go runs.
+# Packages must start with ./. Anything else, or a test-selection flag in
+# GOFLAGS (-run, -skip, -count, -failfast, -shuffle, ...), exits 2 before go runs.
 # Output: the readable test output, streamed as go prints it, and one line per
 # verdict: `go-test-rerun: flaky: <pkg> <test> ...` or
 # `go-test-rerun: failed every time: <pkg> <test>`.
@@ -41,6 +44,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#PKGS[@]}" -gt 0 ] || usage "no packages"
+if [[ " ${GOFLAGS:-} " =~ [[:space:]]--?(test\.)?(run|skip|failfast|shuffle|count|list|bench|fuzz)[=[:space:]] ]]; then
+  usage "GOFLAGS sets a test-selection flag: $GOFLAGS"
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -68,7 +74,7 @@ fatal() {
     (map(select(.Action == "build-fail" or (.Action == "fail" and (.FailedBuild // "") != "")))
       | map(.Package // .ImportPath) | unique | .[] | "\(.) failed to build"),
     (map(select(.Action == "output" and ((.Output // "")
-          | test("^(panic: |fatal error: |WARNING: DATA RACE|.*race detected during execution of test)"))))
+          | test("^(panic: |fatal error: |signal: |WARNING: DATA RACE|.*race detected during execution of test)"))))
       | map(.Package) | unique | .[] | "\(.) panicked or raced"),
     (map(select((.Test // "") != "")) | group_by(key)
       | map(select(any(.[]; .Action == "run") and (any(.[]; .Action | IN("pass", "fail", "skip")) | not)))
@@ -85,21 +91,29 @@ failing() {
     | "\(.Package)\t\(.Test)"' | sort -u
 }
 
-# passed <json-file> <pkg> <test> <full-run-json>: the re-run passed the test
-# and every subtest of it that failed in the full run.
+# passed <json-file> <pkg> <test> <earlier-json-files...>: the re-run reported
+# no failure and passed the test and every subtest of it that failed in the
+# full run or any re-run. (A non-zero exit with no failure is fatal, below.)
 passed() {
-  local re="$1" pkg="$2" name="$3" full="$4" want
-  want="$(events "$full" | jq -sc --arg p "$pkg" --arg t "$name" \
+  local re="$1" pkg="$2" name="$3" want; shift 3
+  want="$(cat "$@" "$re" | jq -Rc 'fromjson? | objects' | jq -sc --arg p "$pkg" --arg t "$name" \
     '[.[] | select(.Action == "fail" and .Package == $p and (.Test // "" | startswith($t + "/"))) | .Test] | unique')"
   events "$re" | jq -se --arg p "$pkg" --arg t "$name" --argjson want "$want" '
     . as $all
-    | ([$t] + $want | all(. as $x | any($all[]; .Action == "pass" and .Package == $p and .Test == $x)))
+    | (any(.[]; .Action == "fail") | not)
+      and ([$t] + $want | all(. as $x | any($all[]; .Action == "pass" and .Package == $p and .Test == $x)))
   ' > /dev/null
 }
 
+# failed_any <json-file>: the run reported a failure event.
+failed_any() { events "$1" | jq -se 'any(.[]; .Action == "fail")' > /dev/null; }
+
 rc=0
 gotest "$TMP/run.json" "${FLAGS[@]}" "${PKGS[@]}" || rc=$?
-[ "$rc" -eq 0 ] && exit 0
+if [ "$rc" -eq 0 ]; then
+  failed_any "$TMP/run.json" || exit 0
+  say "go test exited 0 but reported a failure"
+fi
 
 why="$(fatal "$TMP/run.json")"
 if [ -n "$why" ]; then
@@ -119,14 +133,18 @@ while IFS=$'\t' read -r pkg name; do
   ok=""
   for i in 1 2 3; do
     say "re-run $i of $pkg $name"
-    gotest "$TMP/re$i.json" "${RERUN[@]}" -count=1 -run "^${name}\$" "$pkg" > "$TMP/re$i.out" || true
+    rerc=0
+    gotest "$TMP/re$i.json" "${RERUN[@]}" -count=1 -run "^${name}\$" "$pkg" > "$TMP/re$i.out" || rerc=$?
     why="$(fatal "$TMP/re$i.json")"
+    if [ -z "$why" ] && [ "$rerc" -ne 0 ] && ! failed_any "$TMP/re$i.json"; then
+      why="go test exited $rerc with no failing test"
+    fi
     if [ -n "$why" ]; then
       cat "$TMP/re$i.out"
       while IFS= read -r l; do say "$l (re-run $i of $name)"; done <<< "$why"
       exit 1
     fi
-    if passed "$TMP/re$i.json" "$pkg" "$name" "$TMP/run.json"; then ok="$i"; break; fi
+    if passed "$TMP/re$i.json" "$pkg" "$name" "$TMP"/run.json "$TMP"/re[0-9]*.json; then ok="$i"; break; fi
     say "re-run $i of $pkg $name failed:"
     cat "$TMP/re$i.out"
   done

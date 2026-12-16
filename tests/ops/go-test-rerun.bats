@@ -241,3 +241,72 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
   [ "$(runs a.A)" -eq 1 ]
   [[ "$output" == *"=== RUN   TestA"* ]]
 }
+
+@test "a re-run with a passing and a failing test of the same name is not a pass" {
+  pkg a 'func TestDup(t *testing.T) { bump(t, "in") }'
+  printf 'package a_test\n\nimport "testing"\n\nfunc TestDup(t *testing.T) { t.Fatal("external always fails") }\n' > "$M/a/ext_test.go"
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"failed every time: ex.com/m/a TestDup"* ]]
+}
+
+@test "a package killed after its tests finish fails at once" {
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }' \
+        'func TestMain(m *testing.M) { c := m.Run(); if c != 0 { syscall.Kill(os.Getpid(), syscall.SIGKILL) }; os.Exit(c) }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(runs a.F)" -eq 1 ]
+}
+
+@test "a subtest that first fails in a re-run must pass in a later one" {
+  pkg a 'func TestP(t *testing.T) { n := bump(t, "P"); t.Run("A", func(t *testing.T) { if n == 1 { t.Fatal("x") } }); if n == 2 { t.Run("B", func(t *testing.T) { t.Fatal("y") }) } }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"failed every time: ex.com/m/a TestP"* ]]
+}
+
+@test "test-selection flags inherited through GOFLAGS are refused" {
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  for g in '-run=^$' '-skip=TestA' '-test.run=x' '--failfast' '-count=3' '-shuffle=on'; do
+    GOFLAGS="$g" run "$SCRIPT" -count=1 ./...
+    [ "$status" -eq 2 ] || { echo "accepted GOFLAGS=$g"; return 1; }
+  done
+  [ "$(runs a.A)" -eq 0 ]
+  GOFLAGS=-mod=mod run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 0 ]
+}
+
+@test "a run that exits 0 with a failed test still fails" {
+  pkg a 'func TestB(t *testing.T) { t.Fatal("always") }' 'func TestMain(m *testing.M) { m.Run(); os.Exit(0) }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+}
+
+@test "a re-run that exits non-zero with no events stops the run at once" {
+  local real; real="$(command -v go)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\nn=$(( $(cat "$GTR_STATE/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$GTR_STATE/calls"\n[ $n -eq 2 ] && exit 1\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
+  chmod +x "$BATS_TEST_TMPDIR/bin/go"
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(cat "$GTR_STATE/calls")" -eq 2 ]
+}
+
+@test "a re-run that exits 0 but reports a failure is not a pass" {
+  pkg a 'func TestDup(t *testing.T) { bump(t, "in") }' 'func TestMain(m *testing.M) { m.Run(); os.Exit(0) }'
+  printf 'package a_test\n\nimport "testing"\n\nfunc TestDup(t *testing.T) { t.Fatal("external always fails") }\n' > "$M/a/ext_test.go"
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"failed every time: ex.com/m/a TestDup"* ]]
+  [ "$(runs a.in)" -eq 4 ]
+}
+
+@test "a test that exits mid-run without a panic or signal fails at once" {
+  pkg a 'func TestA(t *testing.T) { if bump(t, "A") == 1 { t.Fatal("x") } }' \
+        'func TestE(t *testing.T) { if bump(t, "E") == 1 { os.Exit(1) } }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"never finished"* ]]
+  [ "$(runs a.A)" -eq 1 ]
+}
