@@ -11,3 +11,7 @@ A plan field marks an ARB-fix run as a test defect and names the test. The repro
 ## Consequences
 
 The Go flakes on main (the layout retry test, the model-catalog selector test) get fixed through ARB, with evidence that each failed before and passes after. A flake rarer than about 1 in 20 may not reproduce, and the run stops rather than guessing. The mode is bootstrap library work, built by hand with bats tests and reviewed by another model family, before any flake goes through it.
+
+## Carried out by
+
+Plan `docs/plans/2026-12-14-arb-fix-test-defect-mode.md`; `slice-check.sh` (the `test_defect` field and its bound `test_file`), `gates.sh --repeat`, `repro-check.sh` and `tamper-gate.sh` in `scripts/arb/lib/`; the ARB-fix workflow and its fix and review prompts.

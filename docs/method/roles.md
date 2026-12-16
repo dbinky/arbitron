@@ -7,17 +7,21 @@ stuck.
 ## The owner
 
 The owner is the person accountable for the product. The owner sets the goal
-and is the only approver: merges, product decisions, contract changes, widening
-a fixed scope, and any irreversible step happen only with the owner's answer.
-The owner can answer a decision request with one line, and can delegate
-investigation, but not the decision itself. No agent approves its own work.
+and answers decision requests: product decisions, unresolved contract
+questions, widening a fixed scope, and any irreversible step go to the
+owner's answer. The owner does not approve merges: the orchestrator merges the
+reviewed implementation once its gates pass, its cross-family judges approve
+and CI is green. The owner can answer a decision request with one line, and can
+delegate investigation, but not the decision itself. No agent approves its own
+work.
 
 ## The orchestrator
 
 The orchestrator is one long-lived agent session working toward the stated
 goal. It reads the ledger, watches runs, dispatches ready work within capacity,
-keeps the books, and reports to the owner. It does not do the work and does not
-merge it.
+keeps the books, and reports to the owner. It does not do the work. It merges
+a pull request once its gates pass, its cross-family judges approve and CI is
+green.
 
 The orchestrator also answers interactive design steps on the owner's behalf,
 under a strict rule:
@@ -57,10 +61,13 @@ families review, and neither may be the author's family.
 
 A judge returns a verdict and, when needed, a must-fix list. It can clear only
 findings that are explicitly judgeable; it can void a pass, but it can never
-waive a failing script gate. A pass with no eligible panel blocks rather than
-being judged by a weaker one. When a rescue leaves only one eligible family for
-a high-risk pass, that family reviews and the owner reads the change as the
-second judge.
+waive a failing script gate. An R3 pass with no eligible judge family blocks
+before any review rather than being judged by a weaker panel. When exactly
+one family is eligible — on a fresh R3 pass and on a rescued one alike — that
+family reviews the pass, the pass then stops (`blocked_no_panel`) and the
+orchestrator raises one decision request for it: add a family for this change,
+accept the single judge for this change, or drop it. The owner never reviews
+the diff.
 
 ## Rescue
 

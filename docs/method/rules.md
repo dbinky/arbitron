@@ -129,17 +129,28 @@ Arbitron's tiers are:
   from another family, hardening and a race run, a short refine, and a canary
   when the change reaches the command, HTTP, MCP or sample surfaces.
 - **R3: contracts, security, data and live shared material.** Two judges from
-  two families other than the author's, stronger hardening, a full refine, a
-  canary, and the owner's approval for contract, migration and shared-library
-  changes.
+  two families other than the author's, stronger hardening, a full refine,
+  and a canary.
 
-If a rescue leaves only one eligible family to judge an R3 pass, the run stops
-instead of accepting a weaker panel. That family reviews, and the owner reads
-the change as the second judge.
+An R3 pass that cannot seat two judges from two families other than the
+doer's blocks rather than accepting a weaker panel. When exactly one family
+is eligible — on a fresh R3 pass and on a rescued one alike — that family
+reviews, then the pass stops (`blocked_no_panel`) and the orchestrator raises
+one decision request for that pass, naming what could not be judged and
+carrying that judge's verdict and the gate results: add a family for this
+change, accept the single judge for this change, or drop it. The change waits
+for the owner's recorded choice. A pass with no eligible family blocks
+without a review.
 
 **Enforced by:** the risk script maps paths to a tier and emits the dials; the
 workflow selects the gates and panel, and the orchestrator checks that the
-review depth matches the tier.
+review depth matches the tier. For the one-family stop: today the live
+ARB-fix's `elig-rescue` still sends a rescued or unknown-history R3 pass to
+`blocked_no_panel` before any review; the review-first route for those passes
+is the bundled ARB-fix's planned second route rewrite (decision 0110, planned
+in METHOD-S4), not live behaviour. The bundled ARB-fix is to send a rescued
+or unknown-history R3 pass to GPT's review before the stop, so every R3 pass
+gets its review before the decision request.
 
 ## Slices are vertical and small
 

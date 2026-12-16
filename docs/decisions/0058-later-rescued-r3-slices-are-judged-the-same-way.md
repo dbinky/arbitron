@@ -2,6 +2,7 @@
 
 - **Source:** DR-015, question 2 (answered 2A, 2026-12-10)
 - **Status:** Accepted
+- **Superseded by:** 0109 (DR-044 question 1, answered 1A, 2026-12-15). The owner holds no judge seat: a pass with exactly one eligible judge family — fresh or rescued — gets that family's review, then stops and the orchestrator raises one decision request; a pass with no eligible family blocks.
 - **Applies to:** design §8 (model routing), the orchestrator
 
 ## Decision
@@ -10,4 +11,4 @@ When a rescue leaves only one eligible family to judge an R3 pass, the run still
 
 ## Consequences
 
-Each rescued R3 slice costs the owner one read. No pass is judged by a weaker panel, and no slice is rerun only to avoid the rescue.
+Superseded by 0109: one decision request per pass with exactly one eligible judge family, fresh or rescued alike; a pass with no eligible family blocks, and a pass with a full panel follows ordinary review. The two-family requirement remains the standing rule, and a single judge can be accepted only through the owner's recorded choice for that change. No slice is rerun only to avoid the rescue.

@@ -45,8 +45,11 @@ What the epic shows:
   while it is open, and it leaves the ledger with the evidence that closed it —
   often an owner decision and the decision record that carries it. The open
   list is empty because each entry was closed, not because it was dropped.
-- **Owner-approved merge.** No agent approves its own work; the merge is the
-  owner's. The plan README records the owner's decisions taken during the epic
+- **Merge.** No agent approves its own work. In that epic the merge was the
+  owner's; that was this epic's practice, not the method's standing rule —
+  today the orchestrator merges reviewed work once gates, cross-family review
+  and CI pass, and the owner answers decision requests. The plan README
+  records the owner's decisions taken during the epic
   — the token policy, the three pre-split repairs, the exact-scope read scope —
   each closed with the rule a doer follows from then on, so the same question
   is never asked twice.
