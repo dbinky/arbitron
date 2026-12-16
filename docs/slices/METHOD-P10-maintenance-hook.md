@@ -37,14 +37,16 @@ JSON on stdin (`tool_name`, `tool_input`). With no flag file it allows
 everything. With the flag it blocks (exit 2, with a reason on stderr that
 names the flag file) any of the MCP run tools, and a Bash command that
 invokes a run action. An invocation is an `arb` word in command position:
-at the start of the command, after `;`, `&`, `|`, `(` or `$(`, after leading
+at the start of the command, after `;`, `&`, `|`, `(`, `$(` or an unquoted
+newline (which starts another command in the same Bash input), after leading
 `NAME=value` assignments, or at the start of a quoted string (so
 `bash -c "arb instance retry x"` counts). arb's global options (`--server`
 and `--ca-cert` with their value, as one word with `=` or as the next word,
-and `--table`) are Cobra persistent flags, valid before the command group,
-between the group and the action, or after the action; the hook skips them
-wherever they appear. The first two words after `arb` that are not a global
-option or its value are the group and the action: `instance` followed by
+and `--table`, plainly or with an explicit boolean value as one word,
+`--table=true` or `--table=false`) are Cobra persistent flags, valid before
+the command group, between the group and the action, or after the action;
+the hook skips them wherever they appear. The first two words after `arb`
+that are not a global option or its value are the group and the action: `instance` followed by
 `trigger`, `retry`, `rerun`, `resume` or `cancel`, or `schedule` followed by
 `run-now`, is a run action.
 The same words elsewhere in a quoted string, such as a commit message or an
@@ -85,10 +87,13 @@ live.
   `arb instance resume 11111111-1111-1111-1111-111111111111`,
   `arb --server http://127.0.0.1:9 instance resume x`,
   `arb --table instance cancel x`,
+  `arb --table=false instance cancel x`,
   `arb instance --server http://127.0.0.1:9 resume x`,
   `arb instance --server=http://127.0.0.1:9 trigger demo`,
-  `ARB_SERVER=x arb instance trigger demo`
-  and `bash -c "arb instance retry x"`; exit 2 for
+  `ARB_SERVER=x arb instance trigger demo`,
+  a command of two lines, `arb instance list` on the first and
+  `arb instance cancel x` on the second, and
+  `bash -c "arb instance retry x"`; exit 2 for
   `mcp__arbitron__instance_trigger`, `mcp__arbitron__instance_cancel`,
   `mcp__arbitron__instance_resume` with
   `{"id": "11111111-1111-1111-1111-111111111111"}`,
