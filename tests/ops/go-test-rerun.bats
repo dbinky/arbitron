@@ -163,8 +163,11 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
 }
 
 @test "go test failing with no test or package result fails the run" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\n[ "$1" = env ] && exit 0\necho "go: setup broke" >&2\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/go"
+  chmod +x "$BATS_TEST_TMPDIR/bin/go"
   pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
-  GOFLAGS=-not-a-go-flag run "$SCRIPT" -count=1 ./...
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
   [ "$status" -eq 1 ]
   [[ "$output" == *"no failing test"* ]]
 }
@@ -180,7 +183,7 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
 @test "a re-run keeps -timeout and -race, adds -count=1 and names the package" {
   local real; real="$(command -v go)"
   mkdir -p "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$GTR_STATE/argv"\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
+  printf '#!/bin/bash\n[ "$1" = env ] || printf "%%s\\n" "$*" >> "$GTR_STATE/argv"\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
   chmod +x "$BATS_TEST_TMPDIR/bin/go"
   pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
   PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -timeout 2m -race -count=1 ./a/
@@ -247,7 +250,7 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
   printf 'package a_test\n\nimport "testing"\n\nfunc TestDup(t *testing.T) { t.Fatal("external always fails") }\n' > "$M/a/ext_test.go"
   run "$SCRIPT" -count=1 ./...
   [ "$status" -eq 1 ]
-  [[ "$output" == *"failed every time: ex.com/m/a TestDup"* ]]
+  [[ "$output" == *"ran more than once"* ]]
 }
 
 @test "a package killed after its tests finish fails at once" {
@@ -265,7 +268,7 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
   [[ "$output" == *"failed every time: ex.com/m/a TestP"* ]]
 }
 
-@test "test-selection flags inherited through GOFLAGS are refused" {
+@test "test-selection flags in the GOFLAGS environment are refused" {
   pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
   for g in '-run=^$' '-skip=TestA' '-test.run=x' '--failfast' '-count=3' '-shuffle=on'; do
     GOFLAGS="$g" run "$SCRIPT" -count=1 ./...
@@ -285,21 +288,12 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
 @test "a re-run that exits non-zero with no events stops the run at once" {
   local real; real="$(command -v go)"
   mkdir -p "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/bash\nn=$(( $(cat "$GTR_STATE/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$GTR_STATE/calls"\n[ $n -eq 2 ] && exit 1\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
+  printf '#!/bin/bash\n[ "$1" = env ] && exec %q "$@"\nn=$(( $(cat "$GTR_STATE/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$GTR_STATE/calls"\n[ $n -eq 2 ] && exit 1\nexec %q "$@"\n' "$real" "$real" > "$BATS_TEST_TMPDIR/bin/go"
   chmod +x "$BATS_TEST_TMPDIR/bin/go"
   pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
   PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
   [ "$status" -eq 1 ]
   [ "$(cat "$GTR_STATE/calls")" -eq 2 ]
-}
-
-@test "a re-run that exits 0 but reports a failure is not a pass" {
-  pkg a 'func TestDup(t *testing.T) { bump(t, "in") }' 'func TestMain(m *testing.M) { m.Run(); os.Exit(0) }'
-  printf 'package a_test\n\nimport "testing"\n\nfunc TestDup(t *testing.T) { t.Fatal("external always fails") }\n' > "$M/a/ext_test.go"
-  run "$SCRIPT" -count=1 ./...
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"failed every time: ex.com/m/a TestDup"* ]]
-  [ "$(runs a.in)" -eq 4 ]
 }
 
 @test "a test that exits mid-run without a panic or signal fails at once" {
@@ -309,4 +303,114 @@ runs() { cat "$GTR_STATE/$1" 2>/dev/null || echo 0; }
   [ "$status" -eq 1 ]
   [[ "$output" == *"never finished"* ]]
   [ "$(runs a.A)" -eq 1 ]
+}
+
+@test "a failing test whose name ran twice in one package is ambiguous: never re-run" {
+  pkg a 'func TestDup(t *testing.T) { bump(t, "in") }'
+  cat > "$M/a/ext_test.go" <<'GO'
+package a_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDup(t *testing.T) {
+	f := filepath.Join(os.Getenv("GTR_STATE"), "ext")
+	if _, err := os.Stat(f); err != nil {
+		os.WriteFile(f, nil, 0o600)
+		t.Fatal("first run fails")
+	}
+	t.Skip("then skips")
+}
+GO
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ran more than once"* ]]
+  [ "$(runs a.in)" -eq 1 ]
+}
+
+@test "GOFLAGS outside its allowlist is refused, quoted or set with go env -w" {
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  for g in '"-run=^$"' '-short' '-c' '-n' "'-skip=TestA'"; do
+    GOFLAGS="$g" run "$SCRIPT" -count=1 ./...
+    [ "$status" -eq 2 ] || { echo "accepted GOFLAGS=$g"; return 1; }
+  done
+  export GOENV="$BATS_TEST_TMPDIR/goenv"
+  GOFLAGS= go env -w GOFLAGS=-run=x
+  run env -u GOFLAGS "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 2 ]
+  [ "$(runs a.A)" -eq 0 ]
+  GOFLAGS= go env -w GOFLAGS='-mod=mod -trimpath'
+  run env -u GOFLAGS "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 0 ]
+}
+
+@test "a crash dump after the tests fails at once, even with a flaky failure in the package" {
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }' \
+        'func TestMain(m *testing.M) { c := m.Run(); if c != 0 { syscall.Kill(os.Getpid(), syscall.SIGQUIT); select {} }; os.Exit(c) }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(runs a.F)" -eq 1 ]
+}
+
+@test "a kill after unterminated output fails at once" {
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }' \
+        'func TestMain(m *testing.M) { c := m.Run(); if c != 0 { os.Stdout.WriteString("cleanup..."); syscall.Kill(os.Getpid(), syscall.SIGKILL) }; os.Exit(c) }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(runs a.F)" -eq 1 ]
+}
+
+# fakego <body>: a go wrapper; $real is the real go, $n the call number.
+fakego() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  { printf '#!/bin/bash\nreal=%q\n[ "$1" = env ] && exec "$real" "$@"\nn=$(( $(cat "$GTR_STATE/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$GTR_STATE/calls"\n' "$(command -v go)"; echo "$1"; } > "$BATS_TEST_TMPDIR/bin/go"
+  chmod +x "$BATS_TEST_TMPDIR/bin/go"
+}
+
+@test "a go test cut off before its packages finish fails at once" {
+  fakego 'if [ $n -eq 1 ]; then "$real" "$@" | sed "/\"Action\":\"fail\",\"Package\":\"ex.com\/m\/a\",\"Test\":\"TestFlaky\"/q"; exit 1; fi; exec "$real" "$@"'
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }' 'func TestLater(t *testing.T) {}'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(cat "$GTR_STATE/calls")" -eq 1 ]
+}
+
+@test "a go test killed by a signal fails at once" {
+  fakego 'if [ $n -eq 1 ]; then "$real" "$@"; exit 137; fi; exec "$real" "$@"'
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(cat "$GTR_STATE/calls")" -eq 1 ]
+}
+
+@test "a jq failure while capturing events fails closed with exit 3" {
+  mkdir -p "$BATS_TEST_TMPDIR/jqbin"
+  printf '#!/bin/bash\nexit 5\n' > "$BATS_TEST_TMPDIR/jqbin/jq"
+  chmod +x "$BATS_TEST_TMPDIR/jqbin/jq"
+  pkg a 'func TestA(t *testing.T) {}'
+  PATH="$BATS_TEST_TMPDIR/jqbin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"capturing go test's events failed"* ]]
+}
+
+@test "a jq failure while reading a passing run's events fails closed with exit 3" {
+  mkdir -p "$BATS_TEST_TMPDIR/jqbin"
+  printf '#!/bin/bash\ncase " $* " in *" -se "*) exit 5 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$BATS_TEST_TMPDIR/jqbin/jq"
+  chmod +x "$BATS_TEST_TMPDIR/jqbin/jq"
+  pkg a 'func TestA(t *testing.T) {}'
+  PATH="$BATS_TEST_TMPDIR/jqbin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"jq failed"* ]]
+}
+
+@test "a re-run whose go test is killed fails at once" {
+  fakego 'if [ $n -eq 2 ]; then "$real" "$@"; exit 137; fi; exec "$real" "$@"'
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"go test exited 137"* ]]
+  [ "$(cat "$GTR_STATE/calls")" -eq 2 ]
 }
