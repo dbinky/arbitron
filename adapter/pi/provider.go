@@ -141,8 +141,8 @@ func (p *Provider) ensureCompatible(ctx context.Context) error {
 //
 // THE CRITICAL DIFFERENCE from the other CLI adapters: pi exits 0 even when the
 // turn failed, so a zero exit is NOT success. The stream's verdict decides, and
-// a failed turn becomes ErrTurnFailed. Pinned errors omit the untrusted
-// provider message, which may contain credentials.
+// a failed turn becomes ErrTurnFailed. Pinned and LunaRoute errors report a
+// fixed class and optional HTTP status because the message may contain credentials.
 func (p *Provider) RunAgent(ctx context.Context, mission engine.AgentMission) (*engine.AgentResult, error) {
 	if mission.WorkDir == "" {
 		return nil, p.localError("workspace", ErrWorkDirRequired)
@@ -258,11 +258,14 @@ func (p *Provider) RunAgent(ctx context.Context, mission engine.AgentMission) (*
 	}
 
 	// The exit code said success; the stream is the authority on whether the
-	// turn actually did. Preserve the refusal verdict, but never include an
-	// untrusted provider message in a pinned execution error.
+	// turn actually did.
 	if res.failed {
 		if p.safeProcessErrors() {
-			return nil, fmt.Errorf("%w (model %q)", ErrTurnFailed, model)
+			class, status := ErrorClass(res.lastFailureReason, res.lastFailureMsg)
+			if status != 0 {
+				return nil, fmt.Errorf("%w (model %q): class %s http %d", ErrTurnFailed, model, class, status)
+			}
+			return nil, fmt.Errorf("%w (model %q): class %s", ErrTurnFailed, model, class)
 		}
 		if res.failureMsg != "" {
 			return nil, fmt.Errorf("%w (model %q): %s", ErrTurnFailed, model, res.failureMsg)
