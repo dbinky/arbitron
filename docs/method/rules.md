@@ -132,13 +132,15 @@ Arbitron's tiers are:
   two families other than the author's, stronger hardening, a full refine,
   and a canary.
 
-A pass that cannot seat two judges from two families other than the doer's
-blocks rather than accepting a weaker panel. When exactly one family is
-eligible — on a fresh R3 pass and on a rescued one alike — that family
+An R3 pass that cannot seat two judges from two families other than the
+doer's blocks rather than accepting a weaker panel. When exactly one family
+is eligible — on a fresh R3 pass and on a rescued one alike — that family
 reviews, then the pass stops (`blocked_no_panel`) and the orchestrator raises
-one decision request for that pass: add a family for this change, accept the
-single judge for this change, or drop it. The change waits for the owner's
-recorded choice. A pass with no eligible family blocks without a review.
+one decision request for that pass, naming what could not be judged and
+carrying that judge's verdict and the gate results: add a family for this
+change, accept the single judge for this change, or drop it. The change waits
+for the owner's recorded choice. A pass with no eligible family blocks
+without a review.
 
 **Enforced by:** the risk script maps paths to a tier and emits the dials; the
 workflow selects the gates and panel, and the orchestrator checks that the

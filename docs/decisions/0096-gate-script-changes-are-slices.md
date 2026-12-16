@@ -2,7 +2,7 @@
 
 - **Source:** DR-036, question 2 (answered 2A, 2026-12-15)
 - **Status:** Accepted
-- **Amended by:** 0108 (DR-044, answered): the owner approves no merges, including shared-library changes; the orchestrator merges once gates pass, cross-family judges approve and CI is green.
+- **Amended by:** 0108: the owner approves no merges, including shared-library changes; the orchestrator merges once gates pass, cross-family judges approve and CI is green.
 - **Applies to:** scripts/arb/lib and @lib/arb
 
 ## Decision

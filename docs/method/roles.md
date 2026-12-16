@@ -61,11 +61,13 @@ families review, and neither may be the author's family.
 
 A judge returns a verdict and, when needed, a must-fix list. It can clear only
 findings that are explicitly judgeable; it can void a pass, but it can never
-waive a failing script gate. A pass with no eligible panel blocks rather than
-being judged by a weaker one. When exactly one family is eligible for a
-high-risk pass, that family reviews, the pass stops, and the orchestrator
-raises one decision request for it: add a family for this change, accept the
-single judge for this change, or drop it. The owner never reviews the diff.
+waive a failing script gate. An R3 pass with no eligible judge family blocks
+before any review rather than being judged by a weaker panel. When exactly
+one family is eligible — on a fresh R3 pass and on a rescued one alike — that
+family reviews the pass, the pass then stops (`blocked_no_panel`) and the
+orchestrator raises one decision request for it: add a family for this change,
+accept the single judge for this change, or drop it. The owner never reviews
+the diff.
 
 ## Rescue
 

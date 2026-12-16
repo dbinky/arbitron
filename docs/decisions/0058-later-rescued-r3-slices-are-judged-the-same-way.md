@@ -11,4 +11,4 @@ When a rescue leaves only one eligible family to judge an R3 pass, the run still
 
 ## Consequences
 
-Superseded by 0109: one decision request per pass with exactly one eligible judge family, fresh or rescued alike; a pass with no eligible family blocks, and a pass with a full panel follows ordinary review. No pass is judged by a weaker panel, and no slice is rerun only to avoid the rescue.
+Superseded by 0109: one decision request per pass with exactly one eligible judge family, fresh or rescued alike; a pass with no eligible family blocks, and a pass with a full panel follows ordinary review. The two-family requirement remains the standing rule, and a single judge can be accepted only through the owner's recorded choice for that change. No slice is rerun only to avoid the rescue.
