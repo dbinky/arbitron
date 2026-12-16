@@ -1,5 +1,7 @@
 # ARB workflows: dedicated pipelines for building Arbitron
 
+> **Note (2026-12-15).** Decisions 0108–0111 changed parts of this design: the owner answers decision requests only and approves no merges; an R3 pass with one eligible judge family is reviewed by it, then stops with a decision request; an orchestrator session performs attended ARB-epic merges until the token split. Where this design differs, those records and docs/method/rules.md govern. The bundled ARB-* samples are generated from the live export and scripts/arb/lib (decision 0087), not edited by hand in samples/.
+
 **Status:** approved by the owner (2026-11-30), with the answers in §15;
 amended 2026-12-01 after a cross-family review (§17). Nothing
 here is built yet except the queue caps (§11) and the dev/test server image

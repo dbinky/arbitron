@@ -2,6 +2,7 @@
 
 - **Source:** DR-047, question 1 (answered 1A, 2026-12-15, given in the method session as "take defaults on all open DRs" and relayed to the books)
 - **Status:** Accepted
+- **Amended by:** 0120 (DR-049 answer 1A): this record's gate change does not land through ARB-slice; it lands as one final hand-built bootstrap pull request. After that pull request merges and its changes are synced to the live shared library (@lib/arb), every gate-script change goes through ARB-slice (0096).
 - **Applies to:** scripts/arb/lib/slice-check.sh, the wiring gate; CI-S1, METHOD-P0, METHOD-P0a and the plugin-skill slices
 
 ## Decision
@@ -10,4 +11,4 @@ slice-check accepts an entry_point that is a repository path (a script, a CI wor
 
 ## Consequences
 
-The slices above wait for that gate slice. Loading and parsing a config file is a weaker proof than calling code; that is the nature of configuration.
+The slices above wait until the 0120 bootstrap pull request merges and its changes are synced to the live shared library (@lib/arb); only after both does every gate-script change go through ARB-slice. Loading and parsing a config file is a weaker proof than calling code; that is the nature of configuration.
