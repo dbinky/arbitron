@@ -36,8 +36,10 @@ file itself, `plugin/agents/orchestrator.md`, and its root test is a bats test
 that names that exact path and loads it (decisions 0116 and 0120), through
 Claude Code's own loader (`claude plugin validate --json`, which reports
 `.provides.agents`) and the helper METHOD-P1 adds,
-`tests/arb/plugin_skill.bash`. As in METHOD-P0, `claude` runs with an empty
-temporary `HOME` and a missing `claude` is a failure, not a skip. This slice
+`tests/arb/plugin_skill.bash`. As in METHOD-P0, `claude` runs as
+`env -i PATH="$PATH" HOME="$h" claude ...` with `h` a fresh empty directory,
+so no inherited configuration (such as `CLAUDE_CONFIG_DIR`) can affect it,
+and a missing `claude` is a failure, not a skip. This slice
 runs only after the 0120 gate change is merged and live.
 
 ## Task 1: The agent's contract, red
@@ -48,7 +50,8 @@ runs only after the 0120 gate change is merged and live.
   (`$BATS_TEST_DIRNAME/../..`). The root test is
   `@test "claude loads the orchestrator agent and it names the cycle the rules and the skills it drives" {`:
   it runs `[ -f plugin/agents/orchestrator.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/agents/orchestrator.md`; with
-  `HOME` set to a fresh temporary directory, `claude plugin validate --json plugin`
+  `env -i PATH="$PATH" HOME="$h"` (`h` a fresh empty temporary directory),
+  `claude plugin validate --json plugin`
   exits 0 with `success` true and `.provides.agents` contains
   `arbitron:orchestrator`; `skill_front_matter "$f" name` prints
   `orchestrator` and the description mentions the goal and the ledger;

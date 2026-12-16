@@ -162,9 +162,20 @@ each pass prove something real and keep the next one independent.
 **How it works.** A slice ends at a real entry point. It names at least one
 root test that builds the system the way the composition root does and drives
 the behaviour through a real surface: HTTP, MCP, an engine trigger, the runner
-protocol or the project's equivalent. The root test calls the named entry point
-directly in code; a mention in a comment or a string does not count, and a call
-from outside the entry point's package is written as `pkg.Name`.
+protocol or the project's equivalent. For a Go entry point, the root test calls
+it directly in code; a mention in a comment or a string does not count, and a
+call from outside the entry point's package is written as `pkg.Name`.
+
+In an ordinary slice plan, a slice whose behaviour is a file rather than Go
+code, such as a skill, a script or a CI step, names that file's repository
+path as its entry point, inside its own scope. Its root test is then a bats test, named as
+`tests/arb/<file>.bats:<title>` or as a `samples/**/*_test.bats` file and
+title: one plain `@test` block that names the path as a word outside comments
+(a command argument, not the right-hand side of an assignment) and exercises
+the file by running it or by loading and parsing it. A path entry point needs
+a bats root test, and a bats root test needs a path entry point (decisions
+0116 and 0120). Epic plans, test-defect plans and ARB-fix reproductions keep
+Go roots.
 
 A slice also:
 
@@ -179,7 +190,9 @@ A slice also:
 
 **Enforced by:** the slice checker rejects a plan that is not vertical, is too
 large, consumes a missing producer, or has a task without steps. The wiring
-gate runs the named root test and confirms it calls the entry point. The tamper
+gate runs the named root test and confirms it calls a Go entry point; for a
+bats root it confirms that the test's body names the entry path outside
+comments and that the test passes when run alone. The tamper
 wrapper voids a change outside the fixed scope. The plan that passed the check
 is frozen; the recorded copy is what authorizes edits.
 
