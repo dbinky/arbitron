@@ -110,11 +110,17 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
   [ "$(j .verdict)" = pass ]
 }
 
-@test "an executable index.json is a regular file" {
-  chmod +x "$D/index.json"
-  commit exec-index
-  ep
-  [ "$(j .verdict)" = pass ]
+@test "an executable index.json or plan is an index reject (publication needs mode 100644)" {
+  for f in index.json S01.md; do
+    git -C "$WORK" checkout -q . 2>/dev/null || :
+    chmod -x "$D"/*; chmod +x "$D/$f"
+    commit "exec-$f"
+    ep
+    [ "$(j .verdict)" = reject ]
+    [ "$(viol)" = index ]
+    [[ "$(j '.violations[0].detail')" == *"mode 100644"* ]]
+    [[ "$(j '.violations[0].detail')" == *"rewrite the local commits"* ]]
+  done
 }
 
 @test "a later correction round in the same run re-checks unchanged plans" {
@@ -361,6 +367,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 @test "path components compare byte-exactly, never numerically" {
   EPIC=1 D="$WORK/docs/slices/1"
   git -C "$WORK" rm -rq docs/slices/ep
+  commit drop-ep; BASE="$(git -C "$WORK" rev-parse HEAD)"
   mkdir -p "$WORK/docs/slices/01"
   D="$WORK/docs/slices/01"; plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit only-01
@@ -368,6 +375,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [[ "$(j '.violations[0].detail')" == *"no docs/slices/1/"* ]]
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
   mkdir -p "$WORK/docs/slices/1"
   D="$WORK/docs/slices/1"; plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit both
@@ -380,6 +388,7 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 @test "an epic slug with a leading hyphen is read" {
   EPIC=-ep
   git -C "$WORK" rm -rq docs/slices/ep
+  commit drop-ep; BASE="$(git -C "$WORK" rev-parse HEAD)"
   D="$WORK/docs/slices/-ep"; mkdir -p "$D"
   plan S01 '[]' 'adapter/runner/' Registry; plan S02 '[S01]' 'adapter/runner/' Dispatcher; index S01 S02
   commit hyphen
@@ -466,8 +475,12 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
 }
 
 @test "a checkout that converts line endings still checks the committed bytes" {
+  # The attributes land on the base; the plans are committed again after it.
+  git -C "$WORK" rm -rq docs/slices/ep
   printf '*.md text eol=crlf\n' > "$WORK/.gitattributes"
-  commit attrs
+  commit attrs; BASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout HEAD~1 -- docs/slices/ep
+  commit plans-again
   rm "$D/S01.md" "$D/S02.md"
   git -C "$WORK" checkout -- "$D"
   grep -q $'\r' "$D/S01.md"
@@ -1189,4 +1202,111 @@ hide() {
   run_lib epic-plans.sh '{}' --init-key init --epic "$EPIC" --epic-scope "$SCOPE" --final-target main
   [ "$status" -eq 1 ]
   [ -z "$output" ]
+}
+
+@test "plans that pass one by one but are over 512 KiB together as the critic's input: a size reject, slices kept" {
+  for f in S01 S02; do
+    { printf '\n'; for i in $(seq 4000); do printf 'This paragraph of ordinary prose explains the slice at length, number %s.\n' "$i"; done; } >> "$D/$f.md"
+  done
+  commit long-plans
+  [ "$(cat "$D/S01.md" "$D/S02.md" | wc -c)" -gt 524288 ]
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ] || { echo "$output" | head -c 600 >&3; false; }
+  [ "$(viol)" = size ]
+  [ "$(j '.slices | length')" = 2 ]
+}
+
+@test "plans whose critic input is just under 512 KiB pass" {
+  { printf '\n'; for i in $(seq 1500); do printf 'This paragraph of ordinary prose explains the slice at length, number %s.\n' "$i"; done; } >> "$D/S01.md"
+  commit long-plan
+  ep
+  [ "$(j .verdict)" = pass ]
+}
+
+
+@test "history: a commit since the base that touched a path outside the epic's directory, even reverted, is a history reject" {
+  printf 'x\n' > "$WORK/stray.md"; commit stray
+  git -C "$WORK" rm -q stray.md; commit unstray
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"rewrite the local commits"* ]]
+  [[ "$(j '.violations[0].detail')" != *"stray"* ]]
+}
+
+@test "history: an executable plan fixed by a later commit is still a history reject" {
+  chmod +x "$D/S01.md"; commit exec
+  chmod -x "$D/S01.md"; commit unexec
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+}
+
+@test "history: a merge commit since the base is a history reject" {
+  git -C "$WORK" checkout -qb side
+  printf 'y\n' >> "$D/S02.md"; commit side
+  git -C "$WORK" checkout -q -
+  printf 'z\n' >> "$D/S01.md"; commit main-side
+  git -C "$WORK" merge -q --no-edit side >/dev/null
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+}
+
+@test "history: plans that do not descend from the recorded base are a history reject" {
+  git -C "$WORK" checkout -qb other "$BASE"
+  printf 'z\n' > "$WORK/other.txt"; git -C "$WORK" add -A; git -C "$WORK" commit -qm other
+  NEWBASE="$(git -C "$WORK" rev-parse HEAD)"
+  git -C "$WORK" checkout -q -
+  BASE="$NEWBASE"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"does not descend from the recorded base"* ]]
+}
+
+
+@test "history: plans that change nothing against the base (an edit and its revert) are a history reject" {
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  printf 'more\n' >> "$D/S01.md"; commit edit
+  git -C "$WORK" revert --no-edit HEAD >/dev/null; HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = history ]
+  [[ "$(j '.violations[0].detail')" == *"change nothing"* ]]
+}
+
+@test "a slice already merged under another plan text keeps its plan, or the check rejects (merged_changed)" {
+  ER="$ARB_TRUSTED_ROOT/epics/ep"; mkdir -p "$ER"
+  jq -n '{generation: 2, approval: null, consumed: [], slices: {S01: {status: "merged", attempt: 1, file: "docs/slices/ep/S01.md",
+          plan_sha256: "0000000000000000000000000000000000000000000000000000000000000000"}}}' > "$ER/state.json"
+  ep
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = merged_changed ]
+  [[ "$(j '.violations[0].detail')" == *"new slice id"* ]]
+  jq --arg h "$(sha256_of "$D/S01.md")" '.slices.S01.plan_sha256 = $h' "$ER/state.json" > "$T/s" && mv "$T/s" "$ER/state.json"
+  ep
+  [ "$(j .verdict)" = pass ]
+}
+
+@test "a slice may not be named plans (in any case): the plans PR's own target; the same set under another name passes" {
+  for id in plans Plans PLANS; do
+    rm -f "$D"/*.md
+    plan "$id" '[]' 'adapter/runner/' Registry
+    plan S02 "[$id]" 'adapter/runner/' Dispatcher
+    index "$id" S02
+    commit "named $id"
+    ep
+    [ "$(j .verdict)" = reject ] || { echo "$id" >&3; false; }
+    [ "$(viol)" = index ]
+  done
+  rm -f "$D"/*.md
+  plan plan '[]' 'adapter/runner/' Registry
+  plan S02 '[plan]' 'adapter/runner/' Dispatcher
+  index plan S02
+  commit "named plan"
+  ep
+  [ "$(j .verdict)" = pass ]
 }

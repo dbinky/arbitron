@@ -1056,3 +1056,32 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   adm --sweep
   [ "$(j '.released[0] | [.token, .state] | join(" ")')" = "ep/s1/a1 completed" ]
 }
+
+@test "a replay after a rename whose directory sync failed makes the record durable before answering already" {
+  reserve_slice ep/s1/a1
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sync.log"\nexec "%s" "$@"\n' "$T" "$SYNC" > "$T/stubs/sync"
+  chmod +x "$T/stubs/sync"
+  reserve_slice ep/s1/a1
+  [ "$status" -eq 0 ]
+  [ "$(j .already)" = true ]
+  grep -q "$ARB_TRUSTED_ROOT" "$T/sync.log"
+  # A sync that still fails: never "already", an uncertain commit.
+  printf '#!/bin/sh\ncase "$*" in *"%s") exit 1 ;; esac\nexec "%s" "$@"\n' "$ARB_TRUSTED_ROOT" "$SYNC" > "$T/stubs/sync"
+  reserve_slice ep/s1/a1
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"uncertain commit"* ]]
+  [ "$output" = "" ]
+}
+
+@test "a replayed restore is acknowledged only once the record is durable" {
+  C=22222222-2222-4222-8222-222222222222
+  inst "$C" ARB-slice failed 2026-12-04T10:00:00Z; vars "$C" ep/s1/a1
+  adm --restore --workflow ARB-slice --token ep/s1/a1 --run "$C" --limit 6
+  [ "$(j .restored)" = true ]
+  inst "$C" ARB-slice running 2099-01-01T00:00:00Z
+  printf '#!/bin/sh\ncase "$*" in *"%s") exit 1 ;; esac\nexec "%s" "$@"\n' "$ARB_TRUSTED_ROOT" "$SYNC" > "$T/stubs/sync"
+  chmod +x "$T/stubs/sync"
+  adm --restore --workflow ARB-slice --token ep/s1/a1 --run "$C" --limit 6
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"uncertain commit"* ]]
+}
