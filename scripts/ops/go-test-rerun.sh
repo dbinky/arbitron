@@ -1,75 +1,137 @@
 #!/bin/bash
-# go-test-rerun.sh [go test flags] <packages>: run `go test -json` and, when
-# tests fail, re-run each failing top-level test alone, up to three times. A
-# test fails the run only if it fails every time: the rule the ARB gates use
-# (decision 0063), here for CI, whose shared self-hosted runners are loaded
-# enough that timing-sensitive tests fail at random (decision 0126).
+# go-test-rerun.sh [flags] <./packages...>: run `go test -json` and, when tests
+# fail, re-run each failing top-level test alone, up to three times. A test
+# fails the run only if it fails every time: the rule the ARB gates use (0063),
+# here for CI, whose loaded shared runners fail timing-sensitive tests at random
+# (decision 0128).
 #
-# Fails at once, with no re-runs:
-#   - a package that fails with no failing test in it (a build error, a panic
-#     outside a test, a package timeout);
-#   - more than ten distinct failing top-level tests (broad breakage, not
-#     flakes);
+# Only a plain test failure is re-run. These fail at once, in the full run or in
+# any re-run:
+#   - a build error (its compiler output is printed);
+#   - a panic, a fatal runtime error, or a data race (test-named or not);
+#   - a test that started and never finished (a package timeout, a killed
+#     test binary);
+#   - a package that fails with no failing test in it;
 #   - a `go test` that exits non-zero with no failing test reported;
-#   - a failing test whose name is not a plain Go identifier.
-# The full run keeps the caller's flags; a re-run keeps them with -count=1 in
-# place of any -count, and names the test's own package. The caller may not pass -run. The test output is printed as go test
-# prints it; each verdict is printed as `go-test-rerun: flaky: <pkg> <test>`
-# or `go-test-rerun: failed every time: <pkg> <test>`.
-# Exit 0 pass (flakes included), 1 a real failure, 2 bad arguments.
+#   - more than ten failing top-level tests;
+#   - a failing test whose name is not a plain ASCII Go identifier.
+# A re-run counts as a pass only if go reports the test, and every subtest of
+# it that had failed, as passed.
+#
+# Flags are an allowlist: -count=1, -race, -v, -timeout <d> or -timeout=<d>.
+# Packages must start with ./. Anything else exits 2 before go runs.
+# Output: the readable test output, streamed as go prints it, and one line per
+# verdict: `go-test-rerun: flaky: <pkg> <test> ...` or
+# `go-test-rerun: failed every time: <pkg> <test>`.
+# Exit 0 pass (flakes included), 1 a failure, 2 bad arguments.
 set -euo pipefail
+
+say() { echo "go-test-rerun: $*"; }
+usage() { say "$1"; exit 2; }
 
 FLAGS=() RERUN=() PKGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    -run|-run=*) echo "go-test-rerun: -run is not allowed" >&2; exit 2 ;;
-    -count=*) FLAGS+=("$1") ;;
-    -count) FLAGS+=("$1" "${2:?$1 needs a value}"); shift ;;
-    -timeout|-tags|-p|-parallel|-cpu) FLAGS+=("$1" "${2:?$1 needs a value}"); RERUN+=("$1" "$2"); shift ;;
-    -*) FLAGS+=("$1"); RERUN+=("$1") ;;
-    *) PKGS+=("$1") ;;
+    -count=1) FLAGS+=("$1") ;;
+    -race|-v|-timeout=?*) FLAGS+=("$1"); RERUN+=("$1") ;;
+    -timeout) [ $# -ge 2 ] || usage "-timeout needs a value"; FLAGS+=("$1" "$2"); RERUN+=("$1" "$2"); shift ;;
+    ./*) PKGS+=("$1") ;;
+    *) usage "not allowed: $1 (flags: -count=1 -race -v -timeout; packages: ./...)" ;;
   esac
   shift
 done
-[ "${#PKGS[@]}" -gt 0 ] || { echo "go-test-rerun: no packages" >&2; exit 2; }
+[ "${#PKGS[@]}" -gt 0 ] || usage "no packages"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-say() { echo "go-test-rerun: $*"; }
+
+# gotest <json-file> <args...>: run go test -json, keep the events in the file
+# and stream the readable output. Returns go test's exit status.
+gotest() {
+  local out="$1" rc; shift
+  set +e
+  go test -json "$@" < /dev/null | tee "$out" | jq --unbuffered -Rrj '
+    (fromjson? // {Action: "output", Output: (. + "\n")})
+    | select(.Action == "output" or .Action == "build-output") | .Output // ""'
+  rc="${PIPESTATUS[0]}"
+  set -e
+  return "$rc"
+}
+
+# events <json-file>: the parsed events.
+events() { jq -Rc 'fromjson? | objects' "$1"; }
+
+# fatal <json-file>: print why the run cannot be retried, if it cannot.
+fatal() {
+  events "$1" | jq -rs '
+    def key: "\(.Package) \(.Test)";
+    (map(select(.Action == "build-fail" or (.Action == "fail" and (.FailedBuild // "") != "")))
+      | map(.Package // .ImportPath) | unique | .[] | "\(.) failed to build"),
+    (map(select(.Action == "output" and ((.Output // "")
+          | test("^(panic: |fatal error: |WARNING: DATA RACE|.*race detected during execution of test)"))))
+      | map(.Package) | unique | .[] | "\(.) panicked or raced"),
+    (map(select((.Test // "") != "")) | group_by(key)
+      | map(select(any(.[]; .Action == "run") and (any(.[]; .Action | IN("pass", "fail", "skip")) | not)))
+      | map(.[0].Package) | unique | .[] | "\(.) has a test that never finished"),
+    (. as $all
+      | map(select(.Action == "fail" and (.Test // "") == "" and (.FailedBuild // "") == "") | .Package) | unique
+      | map(. as $p | select(any($all[]; .Package == $p and .Action == "fail" and (.Test // "") != "") | not))
+      | .[] | "\(.) failed outside any test")'
+}
+
+# failing <json-file>: failing top-level tests, "package<TAB>test".
+failing() {
+  events "$1" | jq -r 'select(.Action == "fail" and (.Test // "") != "" and (.Test | contains("/") | not))
+    | "\(.Package)\t\(.Test)"' | sort -u
+}
+
+# passed <json-file> <pkg> <test> <full-run-json>: the re-run passed the test
+# and every subtest of it that failed in the full run.
+passed() {
+  local re="$1" pkg="$2" name="$3" full="$4" want
+  want="$(events "$full" | jq -sc --arg p "$pkg" --arg t "$name" \
+    '[.[] | select(.Action == "fail" and .Package == $p and (.Test // "" | startswith($t + "/"))) | .Test] | unique')"
+  events "$re" | jq -se --arg p "$pkg" --arg t "$name" --argjson want "$want" '
+    . as $all
+    | ([$t] + $want | all(. as $x | any($all[]; .Action == "pass" and .Package == $p and .Test == $x)))
+  ' > /dev/null
+}
 
 rc=0
-go test -json "${FLAGS[@]}" "${PKGS[@]}" > "$TMP/run.json" || rc=$?
-jq -rj 'select(.Action == "output") | .Output // ""' "$TMP/run.json" 2>/dev/null || true
+gotest "$TMP/run.json" "${FLAGS[@]}" "${PKGS[@]}" || rc=$?
 [ "$rc" -eq 0 ] && exit 0
 
-# Failing top-level tests (package <TAB> test), and failing packages.
-jq -r 'select(.Action == "fail" and (.Test // "") != "" and ((.Test | contains("/")) | not))
-       | "\(.Package)\t\(.Test)"' "$TMP/run.json" | sort -u > "$TMP/tests"
-jq -r 'select(.Action == "fail" and (.Test // "") == "") | .Package' "$TMP/run.json" | sort -u > "$TMP/pkgs"
-
-n="$(wc -l < "$TMP/tests")"
-if [ "$n" -eq 0 ]; then say "go test exited $rc with no failing test"; exit 1; fi
-if [ "$n" -gt 10 ]; then say "$n failing tests: too many to treat as flakes"; exit 1; fi
-cut -f1 "$TMP/tests" | sort -u > "$TMP/testpkgs"
-bad="$(comm -23 "$TMP/pkgs" "$TMP/testpkgs")"
-if [ -n "$bad" ]; then
-  while IFS= read -r p; do say "$p failed outside any test"; done <<< "$bad"
+why="$(fatal "$TMP/run.json")"
+if [ -n "$why" ]; then
+  while IFS= read -r l; do say "$l: not re-run"; done <<< "$why"
   exit 1
 fi
-if cut -f2 "$TMP/tests" | grep -qv '^Test[A-Za-z0-9_]*$'; then
-  say "a failing test name is not a plain Go identifier"; exit 1
+failing "$TMP/run.json" > "$TMP/tests"
+n="$(wc -l < "$TMP/tests")"
+[ "$n" -gt 0 ] || { say "go test exited $rc with no failing test"; exit 1; }
+[ "$n" -le 10 ] || { say "$n failing tests: too many to treat as flakes"; exit 1; }
+if cut -f2 "$TMP/tests" | grep -qv '^[A-Za-z_][A-Za-z0-9_]*$'; then
+  say "a failing test name is not a plain ASCII Go identifier: not re-run"; exit 1
 fi
 
 real=0
 while IFS=$'\t' read -r pkg name; do
   ok=""
   for i in 1 2 3; do
-    if go test -json "${RERUN[@]}" -count=1 -run "^${name}\$" "$pkg" < /dev/null > "$TMP/re.json" 2>&1; then
-      ok="$i"; break
+    say "re-run $i of $pkg $name"
+    gotest "$TMP/re$i.json" "${RERUN[@]}" -count=1 -run "^${name}\$" "$pkg" > "$TMP/re$i.out" || true
+    why="$(fatal "$TMP/re$i.json")"
+    if [ -n "$why" ]; then
+      cat "$TMP/re$i.out"
+      while IFS= read -r l; do say "$l (re-run $i of $name)"; done <<< "$why"
+      exit 1
     fi
+    if passed "$TMP/re$i.json" "$pkg" "$name" "$TMP/run.json"; then ok="$i"; break; fi
+    say "re-run $i of $pkg $name failed:"
+    cat "$TMP/re$i.out"
   done
   if [ -n "$ok" ]; then say "flaky: $pkg $name (failed in the full run, passed alone on re-run $ok)"
-  else say "failed every time: $pkg $name"; jq -rj 'select(.Action == "output") | .Output // ""' "$TMP/re.json" 2>/dev/null || true; real=1
+  else say "failed every time: $pkg $name"; real=1
   fi
 done < "$TMP/tests"
 exit "$real"
