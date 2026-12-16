@@ -166,8 +166,11 @@ fm_json() {
     END { if (!done) print "X\tunterminated" }
   ' "$1" | jq -Rn '
     reduce (inputs | split("\t")) as $r ({_error: "none", _end: 0};
-      if $r[0] == "S" then .[$r[1]] = $r[2]
-      elif $r[0] == "E" then .[$r[1]] = []
+      # A key declared twice keeps only its last value: listed under "-dup"
+      # (no front-matter key can start with "-", so a plan cannot write it),
+      # so a check can refuse what it would otherwise silently drop.
+      if $r[0] == "S" then (if has($r[1]) then .["-dup"] += [$r[1]] else . end) | .[$r[1]] = $r[2]
+      elif $r[0] == "E" then (if has($r[1]) then .["-dup"] += [$r[1]] else . end) | .[$r[1]] = []
       elif $r[0] == "L" then .[$r[1]] = ((.[$r[1]] // []) + [$r[2]])
       elif $r[0] == "Z" then ._end = ($r[1] | tonumber)
       elif $r[0] == "X" then ._error = $r[1]
@@ -228,6 +231,11 @@ case "$ERR" in
 esac
 SLICE="$(jq -r '.slice // "" | if type == "array" then (.[0] // "") else . end' "$TMP/fm.json")"
 [ "$ERR" != none ] || [ -n "$SLICE" ] || viol format "front matter has no slice id"
+# A second root_test line would replace the first unseen (decision 0066: a
+# test-defect plan binds exactly one root test).
+if jq -e '(.["-dup"] // []) | index("root_test")' "$TMP/fm.json" >/dev/null 2>&1; then
+  viol format "root_test is declared more than once in the front matter"
+fi
 
 list() { jq -r --arg k "$1" '.[$k] // [] | if type == "array" then .[] else . end | select(. != "")' "$TMP/fm.json"; }
 
@@ -275,28 +283,99 @@ if [ ! -s "$TMP/roots" ]; then
   viol 1 "no root_test: a slice must name a root test that drives the behaviour through a real entry point"
 fi
 sed -n 's/^S	//p' "$TMP/tasks.tsv" > "$TMP/steps"
+BATS_ROOTS=0
 while IFS= read -r rt; do
-  if ! printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' ||
-     printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
-    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root): $rt"
+  # A bats root test (decision 0120) is <suite>.bats:<exact test name>, its
+  # suite one the scripts gate runs: tests/arb/<file>.bats or
+  # samples/**/<file>_test.bats. The name is split off at the first ".bats:".
+  rt_dir=""; rt_name=""; rt_kind=go
+  if printf '%s\n' "$rt" | grep -qE '^(tests/arb/[A-Za-z0-9_.-]+[.]bats|samples/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+_test[.]bats):.*[^[:space:]]'; then
+    rt_dir="${rt%%.bats:*}.bats"; rt_name="${rt#*.bats:}"
+    # A plain ASCII title: no quote, backslash, "$" or backtick (bats would
+    # show an escaped title differently from its source), no edge blanks,
+    # nothing outside printable ASCII (so the test_* function bats makes for
+    # it is a name the wiring gate's ASCII rule can see).
+    if printf '%s\n' "$rt_dir" | grep -qE '(^|/)\.{1,2}(/|$)' || printf '%s' "$rt_name" | LC_ALL=C grep -q '[[:cntrl:]"\\$`'"'"']' ||
+       printf '%s\n' "$rt_name" | grep -qE '^[[:blank:]]|[[:blank:]]$' ||
+       printf '%s' "$rt_name" | LC_ALL=C grep -q '[^ -~]'; then
+      rt_dir=""
+    else
+      BATS_ROOTS=$((BATS_ROOTS + 1)); rt_kind=bats
+    fi
+  elif printf '%s\n' "$rt" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*:Test[A-Za-z0-9_]*$' &&
+       ! printf '%s\n' "${rt%%:*}" | grep -qE '(^|/)\.{1,2}(/|$)'; then
+    rt_dir="${rt%%:*}"; rt_name="${rt#*:}"
+  fi
+  if [ -z "$rt_dir" ]; then
+    viol 1 "root_test must be <package dir>:<TestName> (for example adapter/runner:TestDispatch_Root) or tests/arb/<file>.bats:<test name>: $rt"
     continue
   fi
-  printf '%s\t%s\n' "${rt%%:*}" "${rt#*:}" >> "$TMP/roots.ok"
-  if [ -s "$TMP/scope" ] && ! in_scope "${rt%%:*}"; then
+  printf '%s\t%s\t%s\n' "$rt_dir" "$rt_name" "$rt_kind" >> "$TMP/roots.ok"
+  # A bats suite is a file: covered as the tamper gate covers a changed file.
+  if [ -s "$TMP/scope" ] && { { [ "$rt_kind" = bats ] && ! file_in_scope "$rt_dir"; } ||
+                               { [ "$rt_kind" = go ] && ! in_scope "$rt_dir"; }; }; then
     viol 1 "root_test package is outside scope_paths: $rt"
   fi
-  if ! awk -v n="$rt" '
+  # Strings reach awk through ENVIRON (-v would expand escapes). A bats name
+  # may hold spaces, so its mention must end the step or close a quote.
+  if ! ARB_RT="$rt" ARB_K="$rt_kind" awk '
       function idc(c) { return c ~ /[A-Za-z0-9_\/.:-]/ }
-      { s = $0
+      { s = $0; n = ENVIRON["ARB_RT"]
         while ((i = index(s, n)) > 0) {
           before = (i == 1) ? "" : substr(s, i - 1, 1); after = substr(s, i + length(n), 1)
-          if (!idc(before) && !idc(after)) { found = 1; exit }
+          if (ENVIRON["ARB_K"] == "bats") end = (after == "" || (after == "`" && before == "`"))
+          else end = !idc(after)
+          if (!idc(before) && end) { found = 1; exit }
           s = substr(s, i + 1)
         } }
       END { exit found ? 0 : 1 }' "$TMP/steps"; then
     viol 1 "root_test is not named in any task step: $rt"
   fi
 done < "$TMP/roots"
+
+# test_defect (decision 0066): the bare word true, read from the raw front
+# matter (fm_json strips quotes and flattens lists). Such a plan names one
+# top-level root test in a package of the base's module, defined in exactly
+# one _test.go file directly in that package: the only file the fix may
+# change, bound here once from the trusted base.
+TEST_DEFECT=false; TEST_FILE=""
+awk 'NR == 1 { next } $0 == "---" { exit } /^test_defect[ \t]*:/' "$TMP/plan.md" > "$TMP/td"
+if [ -s "$TMP/td" ]; then
+  if [ "$(wc -l < "$TMP/td")" -eq 1 ] && grep -qxE 'test_defect:[[:blank:]]+true[[:blank:]]*' "$TMP/td"; then
+    TEST_DEFECT=true
+  else
+    viol 1 "test_defect must be true (the bare word, once) when present"
+  fi
+fi
+if [ "$TEST_DEFECT" = true ] && [ "$BATS_ROOTS" -gt 0 ]; then
+  viol 1 "test_defect plans name a Go root test, not a bats test"
+elif [ "$TEST_DEFECT" = true ]; then
+  if [ "$(grep -c . "$TMP/roots")" -ne 1 ]; then
+    viol 1 "test_defect plans name exactly one root_test"
+  elif [ -s "$TMP/roots.ok" ]; then
+    td_dir="$(cut -f1 "$TMP/roots.ok")"; td_name="$(cut -f2 "$TMP/roots.ok")"
+    td_re="$(printf '%s' "$td_dir" | sed 's/[.]/[.]/g')"
+    td_mod=true
+    tg cat-file -e "$BASE_SHA:go.mod" 2>/dev/null || td_mod=false
+    tg ls-tree --name-only "$BASE_SHA" -- "$td_dir/" 2>/dev/null | grep -qE "^$td_re/[^/]+\.go\$" || td_mod=false
+    p="$td_dir"
+    while [ "$td_mod" = true ] && [ -n "$p" ] && [ "$p" != . ]; do
+      ! tg cat-file -e "$BASE_SHA:$p/go.mod" 2>/dev/null || td_mod=false
+      case "$p" in */*) p="${p%/*}" ;; *) p="" ;; esac
+    done
+    if [ "$td_mod" != true ]; then
+      viol 1 "test_defect root_test is not a package of the module at the base: $td_dir"
+    else
+      tg grep -l -E -e "^func $td_name\(" "$BASE_SHA" -- "$td_dir/*_test.go" 2>/dev/null |
+        sed "s|^$BASE_SHA:||" | grep -E "^$td_re/[^/]+_test\.go\$" > "$TMP/td.files" || true
+      if [ "$(grep -c . "$TMP/td.files")" -ne 1 ]; then
+        viol 1 "test_defect root_test must be defined in exactly one _test.go file directly in $td_dir"
+      else
+        TEST_FILE="$(cat "$TMP/td.files")"
+      fi
+    fi
+  fi
+fi
 
 # Rule 2: size and R3 areas.
 TASKS="$(grep -c '^T' "$TMP/tasks.tsv" || true)"
@@ -415,6 +494,24 @@ elif [ "$(wc -l < "$TMP/entry")" -gt 1 ]; then
   viol 1 "more than one entry_point: name exactly one"
 else
   ENTRY="$(cat "$TMP/entry")"
+fi
+# A path entry point (decision 0116): a clean relative repository path with a
+# slash, inside scope_paths; base need not hold it (the slice may create it).
+ENTRY_KIND=name
+case "$ENTRY" in */*) ENTRY_KIND=path ;; esac
+if [ -n "$ENTRY" ] && [ "$ENTRY_KIND" = path ]; then
+  if [ "$(grep -c . "$TMP/roots")" -gt "$BATS_ROOTS" ]; then
+    viol 1 "a path entry_point needs bats root tests only (decision 0120): a Go root test drives a Name or pkg.Name"
+  fi
+  if ! printf '%s\n' "$ENTRY" | grep -qE '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$' ||
+     printf '%s\n' "$ENTRY" | grep -qE '(^|/)\.{1,2}(/|$)'; then
+    viol 1 "entry_point is not a clean relative path (no . or .. component, no leading or trailing slash): $ENTRY"
+  elif [ -s "$TMP/scope" ] && ! file_in_scope "$ENTRY"; then
+    viol 1 "entry_point path is outside scope_paths: $ENTRY"
+  fi
+elif [ -n "$ENTRY" ] && [ "$BATS_ROOTS" -gt 0 ]; then
+  viol 1 "a bats root test needs a path entry_point (the script or file it runs): $ENTRY"
+elif [ -n "$ENTRY" ]; then
   case "$ENTRY" in *.*) q="${ENTRY%.*}"; n="${ENTRY##*.}" ;; *) q=""; n="$ENTRY" ;; esac
   if ! printf '%s\n' "$n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || { [ -n "$q" ] && ! printf '%s\n' "$q" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
     viol 1 "entry_point is not an identifier or pkg.Identifier: $ENTRY"
@@ -448,14 +545,17 @@ jq -Rn '[inputs | capture("^(?<line>[0-9]+):(?<text>.*)$") | {line: (.line | ton
 jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile r "$TMP/resolved.ndjson" \
   --slurpfile tasks "$TMP/tasks.json" --slurpfile h "$TMP/halts.json" \
   --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" \
-  --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$TMP/plan.md")" \
-  --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" '
+  --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg ek "$ENTRY_KIND" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$TMP/plan.md")" \
+  --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" \
+  --argjson td "$TEST_DEFECT" --arg tf "$TEST_FILE" '
   def l($k): $fm[0][$k] // [] | if type == "array" then . else [.] end;
   { verdict: (if ($h[0] | length) > 0 then "halt" elif ($v | length) > 0 then "reject" else "pass" end),
     slice: $slice,
     depends_on: l("depends_on"),
-    root_tests: ($roots | split("\n") | map(select(. != "") | split("\t") | {dir: .[0], name: .[1]})),
+    root_tests: ($roots | split("\n") | map(select(. != "") | split("\t")
+                  | {dir: .[0], name: .[1]} + (if .[2] == "bats" then {kind: "bats"} else {} end))),
     entry_point: (if $entry == "" then null else $entry end),
+    entry_kind: (if $entry == "" then null else $ek end),
     plan_file: $plan,
     plan_hash: $ph,
     plan_sha256: $psha,
@@ -467,7 +567,9 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     tasks: $tasks[0],
     consumes_resolved: $r,
     violations: $v,
-    halts: $h[0] }' > "$TMP/out.json"
+    halts: $h[0],
+    test_defect: $td }
+  + {test_file: (if $td then $tf else "" end)}' > "$TMP/out.json"
 
 # The record (trust.sh): the copy once, then this verdict beside it.
 PREC="$TR/evidence/$INIT_RUN/plan"

@@ -229,10 +229,9 @@ func (e *Engine) SetModelPinGate(g ModelPinGate) {
 }
 
 // SetPinCacheRelease registers the callback that drops a run's cached model
-// pins once it reaches a terminal state. It runs from OnChildTerminal, which
-// every terminal transition (and the queue manager's child-terminal hook)
-// already calls, so it composes with the spawn wake instead of replacing it.
-// Eviction is safe for paused or retryable runs: pins are immutable in the
+// pins. It runs before the walker stores completion or failure and again from
+// OnChildTerminal alongside the spawn wake, so it must allow repeated calls.
+// Eviction is safe if a terminal write fails because pins are immutable in the
 // repository and reload on the next read. A nil callback is rejected.
 func (e *Engine) SetPinCacheRelease(release func(uuid.UUID)) {
 	if release == nil {
@@ -1319,6 +1318,9 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 	if !e.finalizeGroupTask(ctx, inst, workflowName, lastNodeID) {
 		return
 	}
+	if e.pinRelease != nil {
+		e.pinRelease(instanceID)
+	}
 	if err := e.instances.SetCompleted(ctx, instanceID); err != nil {
 		slog.Error("failed to set instance completed", "instanceID", instanceID, "error", err)
 		// Persistence failed: keep the workspace for debugging/retry. Log
@@ -1354,6 +1356,9 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 // slog.Warn with size/file-count is emitted so the sensitive-data-retention
 // surface is visible to operators.
 func (e *Engine) failInstance(ctx context.Context, instanceID uuid.UUID, nodeID string) bool {
+	if e.pinRelease != nil {
+		e.pinRelease(instanceID)
+	}
 	if err := e.instances.SetFailed(ctx, instanceID, nodeID); err != nil {
 		slog.Error("failed to set instance failed", "instanceID", instanceID, "error", err)
 		return false

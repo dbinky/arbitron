@@ -34,7 +34,7 @@ Updated 2026-12-07. Overwritten on every bookkeeping pass.
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
 - DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans carry them (#47).
 - DR-003: answered 2026-12-04 (all recommendations); [records 0013–0014](../../decisions/). Both are engine changes, to be built through ARB runs.
-- DR-006: answered 2026-12-09 (1A, 2A, 3C as a copy); [records 0039–0040, 0047](../../decisions/). The copy leaves the original readable by doers, so every ARB-epic merge still waits for the owner (0047).
+- DR-006: answered 2026-12-09 (1A, 2A, 3C as a copy); [records 0039–0040, 0047](../../decisions/). The copy leaves the original readable by doers, so the dispatcher's unattended merges (`--merges auto`) still wait for the token split (0047). Until then, an attended orchestrator session merges ARB-epic's pull requests in `--merges owner` mode, re-reading each one and merging with its head pinned (0111).
 - DR-005: answered 7 × A (records 0015-0021).
 - DR-008: answered 2026-12-05 (all recommendations); [records 0029–0032](../../decisions/). The hold's report and write-fence slices and the Vitest reproduce check follow.
 - DR-007: answered 2026-12-05 (all recommendations); [records 0022–0028](../../decisions/). The dispatcher rework starts with the design note's model and invariants.

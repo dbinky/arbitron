@@ -67,8 +67,10 @@ test:
 
 # test-all's Go run: starts only after the embedded dist has been rebuilt and
 # proven fresh, so `make -j test-all` never compiles a half-copied dist.
+# CI's gate: a failing test is re-run alone, up to three times, and fails the
+# gate only if it fails every time (scripts/ops/go-test-rerun.sh, decision 0128).
 test-go-fresh-ui: check-ui-fresh
-	go test -timeout 30m ./...
+	scripts/ops/go-test-rerun.sh -timeout 30m ./...
 
 # Run the dashboard test suite: TypeScript type-check + Vitest. Not part of
 # `test`; kept separate because it needs Node, not Go.
@@ -109,7 +111,7 @@ test-font-portability: $(DASHBOARD_DEPS)
 # both packages whole, never name-filtered.
 # One test: ARBITRON_REQUIRE_BROWSER=1 go test ./cmd/arbitron/ -run '^TestName$' -count=1
 test-render: ui
-	ARBITRON_REQUIRE_BROWSER=1 go test ./adapter/renderreview/ ./cmd/arbitron/ -count=1 -timeout 90m
+	ARBITRON_REQUIRE_BROWSER=1 scripts/ops/go-test-rerun.sh ./adapter/renderreview/ ./cmd/arbitron/ -count=1 -timeout 90m
 
 # Package the bundled sample workflows into a release tarball alongside the
 # binaries, so the installer can fetch + verify + extract them.

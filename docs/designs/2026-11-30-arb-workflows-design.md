@@ -1,5 +1,7 @@
 # ARB workflows: dedicated pipelines for building Arbitron
 
+> **Note (2026-12-15).** Decisions 0108–0111 changed parts of this design: the owner answers decision requests only and approves no merges; an R3 pass with one eligible judge family is reviewed by it, then stops with a decision request; an orchestrator session performs attended ARB-epic merges until the token split. Where this design differs, those records and docs/method/rules.md govern. The bundled ARB-* samples are generated from the live export and scripts/arb/lib (decision 0087), not edited by hand in samples/.
+
 **Status:** approved by the owner (2026-11-30), with the answers in §15;
 amended 2026-12-01 after a cross-family review (§17). Nothing
 here is built yet except the queue caps (§11) and the dev/test server image
@@ -241,6 +243,16 @@ deterministic checker (`@lib/arb/slice-check.sh`) unless:
    through a real entry point (HTTP, MCP, engine trigger or runner protocol).
    A slice that only adds a domain type with no consumer is merged into the
    slice that consumes it.
+   When the behaviour is a script, a workflow file or a CI file (decisions
+   0116 and 0120), the entry point is that file's repository path, inside
+   the slice's `scope_paths`, and the root tests are bats tests,
+   `tests/arb/<file>.bats:<exact plain title>` or a sample's `*_test.bats`.
+   The wiring gate runs each such root alone (`bats --tap --filter`), needs
+   exactly its one passing result, and needs its single plain `@test` block
+   to name the path outside comments. This is how a gate change becomes an
+   ordinary slice. A Go root test keeps a Name or pkg.Name entry point. Epic
+   plans (`plan-strict.pl`), `test_defect` plans and ARB-fix reproductions
+   name Go root tests only.
 2. **It is small.** At most about 8 plan tasks and one area of R3. Bigger
    slices are split.
 3. **Producers come first.** Each type or function the slice consumes is either
@@ -300,7 +312,7 @@ Rules:
 | `ARB-research` | Research before design | Gather (LR) → synthesise (Opus) → critique (GPT) → `docs/research/YYYY-MM-DD-topic.md` |
 | `ARB-docfix` | Docs only | Edit (LR) → link and format check → judge → PR |
 | `ARB-contract` | Contract change: manifest schema, MCP or REST shape, runner protocol, migration, `@lib` script interface | Draft the change, its docs and its compatibility tests (Opus) → gates → two-family review → PR → decision request; merges only on the owner's answer |
-| `ARB-fix` | Bug or regression | Reproducing test first (must fail on the branch, pass after) → fix (LR) → tamper → gates → review → PR. Promotes itself to `ARB-slice` if review finds more than its budget |
+| `ARB-fix` | Bug or regression | Reproducing test first (must fail on the branch, pass after) → fix (LR) → tamper → gates → review → PR. Promotes itself to `ARB-slice` if review finds more than its budget. A plan with `test_defect: true` (a flaky Go test whose defect is in the test, decision 0066) skips the reproduce pass: the root test runs 20 times at the base and must fail at least once; the fix may change only the file that defines it, and must pass 20 runs of 20 |
 | `ARB-slice` | One vertical slice | Design (interactive Opus; orchestrator answers) → plan + critic + slice-check → implement one task per pass (LR, tamper-gated, two strikes to rescue) → harden (R2/R3) → refine (by tier) → `ARB-review` |
 | `ARB-epic` | A whole design or spec | Kickoff (interactive Opus) cuts slices with `depends_on` → slice-check + critic → contract slices first → dispatcher triggers `ARB-slice` per ready slice → evidence pack → final canary |
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |

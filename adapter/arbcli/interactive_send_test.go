@@ -435,12 +435,15 @@ func TestInteractiveSend_DropReconnectsAndRereadsTheSameTurnWithoutReposting(t *
 	p4WithPoll(t, time.Hour)
 	var upgrades atomic.Int32
 	ws := func(w http.ResponseWriter, r *http.Request) {
+		// Count before accepting: once the upgrade is answered the client can
+		// read the completed turn and exit before this handler runs again.
+		n := upgrades.Add(1)
 		c := p4Accept(t, w, r)
 		if c == nil {
 			return
 		}
 		defer c.CloseNow()
-		if upgrades.Add(1) == 1 {
+		if n == 1 {
 			return // the first live stream drops
 		}
 		p4Hold(r, c)

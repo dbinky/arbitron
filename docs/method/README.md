@@ -56,9 +56,15 @@ several slices, decisions and reviews have to survive across sessions.
 | [cycle.md](cycle.md) | The orchestrator's repeated cycle, its periodic watch, dispatch capacity and stop conditions. |
 | [roles.md](roles.md) | The owner, the orchestrator, doers, judges and the rescue doer. |
 | [rules.md](rules.md) | The rules, each with its reason, and which are enforced by scripts today. |
+| [decision-requests.md](decision-requests.md) | What a decision request is, when to raise one, its page and answer line, and how it closes. |
+| [ledger.md](ledger.md) | The books a project keeps, who writes each one, and the redaction check every page passes. |
+| [shared-server.md](shared-server.md) | Several projects on one server: run shares, admission, the maintenance hold and promotion. |
+| [extensions.md](extensions.md) | The pieces each project supplies with its own toolchain. |
+| [worked-example.md](worked-example.md) | Two worked examples from Arbitron's own development. |
 
-More pages will follow for decision requests and records, operating a shared
-server, the ledger and a project's own extension points.
+The pages after the rules cover decision requests and their records, the
+ledger and its redaction check, operating a shared server, a project's own
+extension points, and two worked examples from Arbitron's own development.
 
 ## Arbitron's own development is the worked example
 

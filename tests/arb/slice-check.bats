@@ -602,3 +602,323 @@ NOTE: a non-blocking observation'
   printf 'tampered\n' >> "$T/plan.md"
   [ "$(sha256 "$(PLANREC)/$h.md")" = "$h" ]
 }
+
+# --- test_defect plans (decision 0066)
+
+# defect_base: a base that is a Go module whose adapter/runner package
+# defines the root test in r_test.go.
+defect_base() {
+  printf 'module example.com/m\n\ngo 1.25\n' > "$W/go.mod"
+  mkdir -p "$W/adapter/runner"
+  printf 'package runner\n\nfunc Dispatch() {}\n' > "$W/adapter/runner/r.go"
+  printf 'package runner\n\nimport "testing"\n\nfunc TestDispatch_Root(t *testing.T) {}\n' > "$W/adapter/runner/r_test.go"
+  git -C "$W" add -A
+  git -C "$W" commit -q -m defect-base
+  BASE="$(git -C "$W" rev-parse HEAD)"
+}
+DEFECT_FM="$GOOD_FM
+test_defect: true"
+detail() { j '[.violations[].detail] | join(" | ")'; }
+
+@test "test_defect: true is recorded with its test file" {
+  defect_base
+  write_plan "$DEFECT_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .test_defect)" = true ]
+  [ "$(j .test_file)" = adapter/runner/r_test.go ]
+  rec="$(ls "$(PLANREC)"/*.json)"
+  [ "$(jq -r .test_defect "$rec")" = true ]
+  [ "$(jq -r .test_file "$rec")" = adapter/runner/r_test.go ]
+}
+
+@test "test_defect absent records false" {
+  defect_base
+  write_plan "$GOOD_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .test_defect)" = false ]
+  [ -z "$(j .test_file)" ]
+}
+
+@test "test_defect value must be the bare word true" {
+  defect_base
+  for v in 'test_defect: yes' 'test_defect: "true"' 'test_defect: [true]' 'test_defect:
+  - true' 'test_defect: true
+test_defect: true'; do
+    write_plan "$GOOD_FM
+$v"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"test_defect must be true"* ]]
+  done
+}
+
+@test "test_defect needs exactly one root_test" {
+  defect_base
+  write_plan "$(printf '%s\n' "$DEFECT_FM" | sed 's|^root_test: .*|root_test: [adapter/runner:TestDispatch_Root, adapter/runner:TestOther]|')"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"test_defect plans name exactly one root_test"* ]]
+}
+
+@test "test_defect root_test must be a top-level test" {
+  defect_base
+  write_plan "$(printf '%s\n' "$DEFECT_FM" | sed 's|^root_test: .*|root_test: adapter/runner:TestDispatch_Root/sub|')"
+  check
+  [ "$(j .verdict)" = reject ]
+  [ "$(rules)" = 1 ]
+}
+
+@test "test_defect root_test package must be in the module" {
+  defect_base
+  # absent at the base
+  write_plan "$(printf '%s\n' "$DEFECT_FM" | sed 's|adapter/runner:TestDispatch_Root|adapter/runner/none:TestDispatch_Root|')"
+  BODY='## Task 1: fix
+- [ ] run adapter/runner/none:TestDispatch_Root' write_plan "$(printf '%s\n' "$DEFECT_FM" | sed 's|^root_test: .*|root_test: adapter/runner/none:TestDispatch_Root|')"
+  check
+  [[ "$(detail)" == *"not a package of the module at the base"* ]]
+  # no .go files directly in it
+  mkdir -p "$W/adapter/runner/docs"; printf 'x\n' > "$W/adapter/runner/docs/README.md"
+  # a nested module
+  mkdir -p "$W/adapter/runner/sub"
+  printf 'module example.com/other\n' > "$W/adapter/runner/sub/go.mod"
+  printf 'package sub\n\nimport "testing"\n\nfunc TestDispatch_Root(t *testing.T) {}\n' > "$W/adapter/runner/sub/s_test.go"
+  git -C "$W" add -A; git -C "$W" commit -q -m more; BASE="$(git -C "$W" rev-parse HEAD)"
+  for d in adapter/runner/docs adapter/runner/sub; do
+    BODY="## Task 1: fix
+- [ ] run $d:TestDispatch_Root" write_plan "$(printf '%s\n' "$DEFECT_FM" | sed "s|^root_test: .*|root_test: $d:TestDispatch_Root|")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"not a package of the module at the base"* ]]
+  done
+}
+
+@test "test_defect root_test must be defined in exactly one _test.go file" {
+  defect_base
+  printf 'package runner\n\nimport "testing"\n\nfunc TestDispatch_Root(t *testing.T) {}\n' > "$W/adapter/runner/r2_test.go"
+  git -C "$W" add -A; git -C "$W" commit -q -m two; BASE="$(git -C "$W" rev-parse HEAD)"
+  write_plan "$DEFECT_FM"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"defined in exactly one _test.go file"* ]]
+  git -C "$W" rm -q adapter/runner/r_test.go adapter/runner/r2_test.go; git -C "$W" commit -q -m none; BASE="$(git -C "$W" rev-parse HEAD)"
+  write_plan "$DEFECT_FM"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"defined in exactly one _test.go file"* ]]
+}
+
+@test "test_defect needs a base that is a Go module" {
+  defect_base
+  git -C "$W" rm -q go.mod; git -C "$W" commit -q -m nomod; BASE="$(git -C "$W" rev-parse HEAD)"
+  write_plan "$DEFECT_FM"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"not a package of the module at the base"* ]]
+}
+
+@test "test_defect counts only files directly in the package" {
+  defect_base
+  mkdir -p "$W/adapter/runner/inner"
+  git -C "$W" mv adapter/runner/r_test.go adapter/runner/inner/r_test.go
+  git -C "$W" commit -q -m moved; BASE="$(git -C "$W" rev-parse HEAD)"
+  write_plan "$DEFECT_FM"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"defined in exactly one _test.go file"* ]]
+}
+
+@test "a plain plan's record carries an empty test_file, so templates resolve" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$status" -eq 0 ]
+  [ "$(j .test_defect)" = false ]
+  [ "$(j '.test_file | type')" = string ]
+  [ -z "$(j .test_file)" ]
+}
+
+@test "a root_test declared twice is a violation" {
+  defect_base
+  write_plan "$(printf '%s\nroot_test: adapter/runner:TestOther' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+  write_plan "$(printf '%s\nroot_test:\n  - adapter/runner:TestOther' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+}
+
+@test "a front-matter _dup key cannot clear the duplicate root_test violation" {
+  defect_base
+  write_plan "$(printf '%s\nroot_test: adapter/runner:TestOther\n_dup: []' "$DEFECT_FM")"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test is declared more than once"* ]]
+}
+
+@test "test_defect accepts a tab after the colon and refuses near-misses of true" {
+  defect_base
+  write_plan "$(printf '%s\ntest_defect:\ttrue' "$GOOD_FM")"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .test_defect)" = true ]
+  for v in truet ttrue 'true t' tru; do
+    write_plan "$(printf '%s\ntest_defect: %s' "$GOOD_FM" "$v")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [ "$(j .test_defect)" = false ]
+  done
+}
+
+# --- decision 0120 (DR-049; 0116, DR-047): a path entry point, bats root tests
+
+BATS_FM='slice: S03-gate
+depends_on: []
+root_test: tests/arb/gate.bats:the gate refuses: a missing file
+entry_point: scripts/arb/lib/gate.sh
+scope_paths: [scripts/arb/lib/gate.sh, tests/arb/gate.bats]
+produces: []
+consumes: []'
+BATS_BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file
+- [ ] make it pass'
+
+@test "0120: a bats root test with a path entry point passes and is bound" {
+  BODY="$BATS_BODY" write_plan "$BATS_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"tests/arb/gate.bats","name":"the gate refuses: a missing file","kind":"bats"}]' ]
+  [ "$(j .entry_point)" = scripts/arb/lib/gate.sh ]
+  [ "$(j .entry_kind)" = path ]
+}
+
+@test "0120: a Name entry point is still kind name" {
+  write_plan "$GOOD_FM"
+  check
+  [ "$(j .entry_kind)" = name ]
+}
+
+@test "0120: a path entry point outside scope_paths rejects" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^entry_point: .*|entry_point: scripts/arb/lib/other.sh|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"entry_point path is outside scope_paths"* ]]
+}
+
+@test "0120: a malformed path entry point rejects" {
+  for e in scripts/../x.sh /abs/x.sh scripts//x.sh scripts/lib/ './scripts/x.sh' 'scripts/a b.sh'; do
+    BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed "s|^entry_point: .*|entry_point: $e|;s|^scope_paths: .*|scope_paths: [scripts/, tests/arb/gate.bats]|")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"entry_point is not a clean relative path"* ]] || [[ "$(detail)" == *"more than one entry_point"* ]]
+  done
+}
+
+@test "0120: a bats root test needs a path entry point" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^entry_point: .*|entry_point: Existing|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"a bats root test needs a path entry_point"* ]]
+}
+
+@test "0120: a bats root test outside scope_paths rejects" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh]|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test package is outside scope_paths"* ]]
+}
+
+@test "0120: a bats root test the scripts gate does not run rejects" {
+  for f in tests/install/gate.bats tests/arb/sub/gate.bats samples/x/gate.bats scripts/gate.bats; do
+    BODY="$(printf '%s\n' "$BATS_BODY" | sed "s|tests/arb/gate.bats|$f|")" write_plan "$(printf '%s\n' "$BATS_FM" | sed "s|tests/arb/gate.bats|$f|g;s|^scope_paths: .*|scope_paths: [scripts/, tests/, samples/]|")"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"root_test must be"* ]]
+  done
+}
+
+@test "0120: a sample's _test.bats suite is a bats root test" {
+  BODY="$(printf '%s\n' "$BATS_BODY" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|')" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|g')"
+  check
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.root_tests[0].dir')" = samples/x/gate_test.bats ]
+}
+
+@test "0120: a bats root test with an empty name rejects" {
+  BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:
+- [ ] make it pass' write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^root_test: .*|root_test: "tests/arb/gate.bats:"|')"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"root_test must be"* ]]
+}
+
+@test "0120: a test_defect plan cannot name a bats root test" {
+  BODY="$BATS_BODY" write_plan "$BATS_FM
+test_defect: true"
+  check
+  [ "$(j .verdict)" = reject ]
+  [[ "$(detail)" == *"test_defect plans name a Go root test, not a bats test"* ]]
+}
+
+@test "0120: a Go root in a directory named *.bats records no kind (a Go root)" {
+  BODY='## Task 1: x
+- [ ] write domain/thing.bats:TestRoot
+- [ ] make it pass' write_plan "$(printf '%s\n' "$GOOD_FM" | sed 's|^root_test: .*|root_test: domain/thing.bats:TestRoot|;s|^scope_paths: .*|scope_paths: [domain/, adapter/runner/, cmd/arbitron/]|')"
+  check
+  [ "$(j '.root_tests | tojson')" = '[{"dir":"domain/thing.bats","name":"TestRoot"}]' ]
+}
+
+@test "0120: a directory-only scope does not cover a bats suite file" {
+  BODY="$BATS_BODY" write_plan "$(printf '%s\n' "$BATS_FM" | sed 's|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh, tests/arb/gate.bats/]|')"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test package is outside scope_paths"* ]]
+}
+
+@test "0120: a step naming a longer bats test title does not name the root" {
+  BODY='## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file incorrectly
+- [ ] make it pass' write_plan "$BATS_FM"
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"root_test is not named in any task step"* ]]
+  BODY='## Task 1: the gate
+- [ ] write `tests/arb/gate.bats:the gate refuses: a missing file` first
+- [ ] make it pass' write_plan "$BATS_FM"
+  check
+  [ "$(j .verdict)" = pass ]
+  BODY="## Task 1: the gate
+- [ ] write tests/arb/gate.bats:the gate refuses: a missing file's other case
+- [ ] make it pass" write_plan "$BATS_FM"
+  check
+  [ "$(rules)" = 1 ]
+}
+
+@test "0120: a bats root title must be plain: no quote, backslash, dollar, backtick or edge blank" {
+  for t in 'the \147ate' 'say \"hi\"' 'cost $x' 'it`s' "it's" 'trailing ' "$(printf 'caf\303\251')"; do
+    BODY="## Task 1: the gate
+- [ ] write \`tests/arb/gate.bats:$t\`
+- [ ] make it pass" write_plan "$(printf '%s\n' "$BATS_FM" | T="$t" awk '/^root_test:/ { print "root_test: \"tests/arb/gate.bats:" ENVIRON["T"] "\""; next } 1')"
+    check
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"root_test must be"* ]]
+  done
+}
+
+@test "0120: a Go root test with a path entry point rejects" {
+  BODY='## Task 1: the job
+- [ ] write cmd/arbitron:TestLayoutBuild_Hosted reading .github/workflows/layout.yml
+- [ ] change it' write_plan 'slice: S04-ci
+depends_on: []
+root_test: cmd/arbitron:TestLayoutBuild_Hosted
+entry_point: .github/workflows/layout.yml
+scope_paths: [.github/workflows/layout.yml, cmd/arbitron/]
+produces: []
+consumes: []'
+  check
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"a path entry_point needs bats root tests only"* ]]
+}

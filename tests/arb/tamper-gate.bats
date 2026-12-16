@@ -625,3 +625,71 @@ GO
   [ "$status" -eq 0 ]
   [[ "$(j .summary)" == from-target* ]]
 }
+
+# --- test-defect plans (decision 0066): the scope is the bound test file
+
+DEFECT_REC='. + {test_defect: true, test_file: "pkg/a_test.go"}'
+
+@test "test_defect: a production edit inside scope_paths is out of scope" {
+  replace pkg/a.go 'return 1' 'return 2'
+  REC="$DEFECT_REC" gate
+  [ "$(kinds)" = out_of_scope ]
+  [ "$(j .force_void)" = true ]
+}
+
+@test "test_defect: a sibling test file inside scope_paths is out of scope" {
+  printf 'package pkg\n' > "$WORK/pkg/b_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$(kinds)" = out_of_scope ]
+}
+
+@test "test_defect: an edit to the bound test file alone is in scope" {
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$status" -eq 0 ]
+  [[ "$(kinds)" != *out_of_scope* ]]
+}
+
+@test "test_defect: a record without its test file is refused" {
+  replace pkg/a.go 'return 1' 'return 2'
+  REC='. + {test_defect: true}' gate
+  [ "$status" -eq 2 ]
+}
+
+@test "test_defect: a production edit committed and reverted is still out of scope" {
+  replace pkg/a.go 'return 1' 'return 2'
+  replace pkg/a.go 'return 2' 'return 1'
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [[ "$(kinds)" == *out_of_scope* ]]
+}
+
+@test "test_defect: a reverted path with a control character in its name is refused" {
+  nl='pkg/a_test.go
+'
+  printf 'x\n' > "$WORK/$nl"; change
+  git -C "$WORK" rm -q "$nl"; git -C "$WORK" commit -q -m revert
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [ "$status" -ne 0 ] || [[ "$(kinds)" == *out_of_scope* ]]
+}
+
+@test "test_defect: a reverted path that is not UTF-8 is still out of scope" {
+  bad="$(printf 'pkg/\377.go')"
+  printf 'package a\n' > "$WORK/$bad"; change
+  git -C "$WORK" rm -q "$bad"; git -C "$WORK" commit -q -m revert
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  LC_ALL=C.UTF-8 REC="$DEFECT_REC" gate
+  [[ "$(kinds)" == *out_of_scope* ]]
+}
+
+@test "test_defect: a path beneath the bound file's name is out of scope" {
+  cp "$WORK/pkg/a_test.go" "$T/a_test.keep"
+  git -C "$WORK" rm -q pkg/a_test.go; mkdir -p "$WORK/pkg/a_test.go"
+  printf 'package pkg\n' > "$WORK/pkg/a_test.go/prod.go"; change
+  git -C "$WORK" rm -q -r pkg/a_test.go; cp "$T/a_test.keep" "$WORK/pkg/a_test.go"; change
+  printf '\n// steadier\n' >> "$WORK/pkg/a_test.go"; change
+  REC="$DEFECT_REC" gate
+  [[ "$(kinds)" == *out_of_scope* ]]
+  [[ "$output" == *'pkg/a_test.go/prod.go'* ]]
+}

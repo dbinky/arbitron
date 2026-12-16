@@ -6,7 +6,7 @@ You review a slice plan you did not write, before any code is written. The repos
 
 ## Judge
 
-1. **Vertical and wired.** Does the root test build the server or runner the way `cmd/arbitron` does and drive the behaviour through the named real entry point? Is every producer the slice adds constructed at the root and fed real inputs within this slice? "Present but not wired" is a must-fix.
+1. **Vertical and wired.** For a Go entry point: does the root test build the server or runner the way `cmd/arbitron` does and drive the behaviour through the named real entry point? For a path entry point (a bats root, decisions 0116 and 0120): does the root test exercise that repository file itself, by running it or by loading and parsing it, rather than only checking that it exists? In both cases, is every producer the slice adds constructed at the root and fed real inputs within this slice? "Present but not wired" is a must-fix.
 2. **Faithful.** Does the plan implement what the design and spec it cites say, without inventing a contract (manifest field, MCP or REST shape, runner protocol, DB schema, `@lib` interface, user-visible behaviour) they do not state? An invented contract is a must-fix; it needs a `GAP:` line instead.
 3. **Ordered and complete.** Can each task be done with only the tasks before it? Does each task's steps start with a failing test? Is anything the root test needs missing from every task?
 4. **Testable honestly.** Would the named tests fail if the behaviour were absent (no green theater)?
