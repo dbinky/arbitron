@@ -58,9 +58,13 @@ Arbitron's wrapper is
 
 What a real entry point is in that project, and how a root test is named and
 driven: the package and test name, the surface it goes through, and how a call
-from another package is written. A slice ends at a real entry point, and the
-root test calls it directly in code — a mention in a comment or a string does
-not count. See [rules.md](rules.md#slices-are-vertical-and-small).
+from another package is written. A slice ends at a real entry point. For a Go
+entry point the root test calls it directly in code — a mention in a comment
+or a string does not count. For a slice whose behaviour is a file (a skill, a
+script or a CI step) the entry point is that file's repository path, and a
+bats root test names the path outside comments and exercises the file by
+running it or by loading and parsing it. See
+[rules.md](rules.md#slices-are-vertical-and-small).
 
 Arbitron's slice checker is
 [`scripts/arb/lib/slice-check.sh`](../../scripts/arb/lib/slice-check.sh). It

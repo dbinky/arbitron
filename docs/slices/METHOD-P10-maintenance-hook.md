@@ -23,8 +23,15 @@ the flag's content: whoever wrote it, whatever it says, and whether or not it
 is valid JSON, the flag's existence blocks every run action, resumes
 included. A session's own hold resumes its runs only after it has removed its
 own flag (the pause skill, METHOD-P7, releases first and resumes second), and
-a promotion resumes through its own script, which Claude Code's hooks do not
-govern.
+a promotion is planned to resume through its own script (the sequence
+`docs/method/shared-server.md` describes; `scripts/ops/promote-prod.sh` does
+not run the full path yet), which Claude Code's hooks do not govern.
+
+The hook is a guard, not the rule. Its coverage is exactly the Bash forms and
+MCP tools listed below; an invocation it does not recognize (for example
+`arb` through an absolute executable path or an alias) is not blocked by it.
+The maintenance rule in `docs/method/shared-server.md` still binds every
+session for every form.
 
 The hook is a Claude Code `PreToolUse` command hook, registered in
 `plugin/hooks/hooks.json` for the `Bash` tool and for the Arbitron MCP run
@@ -107,7 +114,8 @@ live.
   `arb instance trigger demo` and allows `arb instance list`; with any flag,
   stdin `not json` exits 2) and
   `@test "claude loads the maintenance hold hook from the plugin" {`
-  (with `HOME` empty, `claude plugin validate --json plugin` exits 0 with
+  (run as `env -i PATH="$PATH" HOME="$h" claude plugin validate --json plugin`,
+  with `h` a fresh empty temporary directory, it exits 0 with
   `success` true, and `.provides.hooks` has a `PreToolUse` entry whose
   `command` names `maintenance-hold.sh` for the matcher `Bash` and one whose
   matcher, as a regular expression, matches both
