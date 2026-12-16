@@ -87,7 +87,11 @@ default follows a provider tier rather than pinning a fixed model version, so
 none goes stale between releases, and a provider whose models cannot be
 discovered without a model call is the stated exception, naming a fixed model
 ([decision 0072](../decisions/0072-the-codex-route-is-discovered-so-openai-defaults-follow-a-tier.md));
-and a default an adopter deletes stays deleted, recorded by a per-alias marker.
+and a default an adopter deletes stays deleted, recorded by a per-alias marker,
+with one exception: the first startup of the release that brings the bundled
+list offers an upgraded install every legacy default it lacks once, even one
+deleted before the upgrade, and deleting it again is permanent
+([decision 0073](../decisions/0073-an-upgrade-offers-only-the-legacy-defaults-it-lacks.md)).
 
 ## Its product record
 

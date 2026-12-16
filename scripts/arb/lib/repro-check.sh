@@ -48,6 +48,20 @@
 # stdout: {verdict: kept|not_kept, red_sha, head_sha, touched, reasons}.
 #   reasons: not_descended, test_changed.
 #
+# TEST-DEFECT PLANS (decision 0066): when the approved record has
+# test_defect: true, the defect is in the root test itself, and both modes
+# judge gates.sh --repeat evidence (<evidence>/repeat.json) instead.
+# Structural checks come first and need no evidence; then the evidence must
+# match this HEAD, base, run, runner, plan and root test, with count 20, its
+# counts consistent and all 20 runs complete, else refused (exit 3).
+#   red:  HEAD is the base (else not_at_base), and at least one run failed
+#         (else not_reproduced). stdout adds test_file.
+#   kept: red..HEAD changes exactly the record's test_file (nothing:
+#         test_file_unchanged; anything else: outside_test_file, listed in
+#         touched), the root test is still defined in it (else
+#         root_test_not_defined), and all 20 runs passed (else
+#         repeat_not_green).
+#
 # Exit 2: bad input (nothing printed). Exit 3: refused, nothing judged (no
 # evidence, record or approved plan, a dirty work tree, a moved base).
 # Exit 1: git failure.
@@ -94,6 +108,59 @@ RDIR="$TR/evidence/$INIT_RUN/repro"
 
 # lines_json <file>: a JSON array of its lines.
 lines_json() { jq -Rn '[inputs | select(. != "")]' < "$1"; }
+
+DEFECT=false
+jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1 && DEFECT=true
+if [ "$DEFECT" = true ]; then
+  TFILE="$(jq -r '.test_file // ""' "$TMP/plan.json")"
+  [ -n "$TFILE" ] && [ "$(jq '.root_tests | length' "$TMP/plan.json")" = 1 ] ||
+    refuse "the test_defect record names no test_file or not exactly one root test"
+  R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
+  R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
+fi
+
+# repeat_evidence <head>: $TMP/rep.json, gates.sh --repeat's evidence for
+# <head>, checked against everything trusted; refused when it does not match
+# or is not 20 complete runs.
+repeat_evidence() {
+  _rep="$TR/evidence/$INIT_RUN/$1/repeat.json"
+  [ -f "$_rep" ] || refuse "no repeat evidence for $1 (run gates.sh --repeat first)"
+  # Exactly one object, and the copy checked is the copy judged.
+  jq -s -e 'length == 1 and (.[0] | type) == "object"' "$_rep" >/dev/null 2>&1 ||
+    refuse "the repeat evidence for $1 is not one JSON object"
+  jq -s '.[0]' "$_rep" > "$TMP/rep.json" || refuse "cannot read the repeat evidence for $1"
+  jq -e --arg h "$1" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg t "${ARB_TEST_MODE:-}" --arg p "$PLAN_SHA" \
+    --arg d "$R_DIR" --arg n "$R_NAME" '
+    def n: type == "number" and . >= 0 and . == floor;
+    .head_sha == $h and .base_sha == $b and .run_id == $r and (.runner == "container" or $t == "1")
+    and .plan_sha256 == $p and .root == {dir: $d, name: $n} and .count == 20
+    and ([.complete, .passed, .failed, .incomplete] | all(n))
+    and .passed + .failed == .complete and .complete + .incomplete == .count' "$TMP/rep.json" >/dev/null 2>&1 ||
+    refuse "the repeat evidence is not for this commit, base, run, runner, plan and root test, or its counts do not add up"
+  jq -e '.complete == 20' "$TMP/rep.json" >/dev/null || refuse "insufficient evidence: not all 20 runs of the root test completed"
+}
+
+if [ "$DEFECT" = true ] && [ "$MODE" = red ]; then
+  if [ "$ARB_HEAD" != "$INIT_BASE" ]; then
+    jq -n --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg f "$TFILE" \
+      '{verdict: "not_red", red_sha: $h, base_sha: $b, test_file: $f, reasons: ["not_at_base"]}'
+    exit 0
+  fi
+  repeat_evidence "$ARB_HEAD"
+  jq -n --slurpfile e "$TMP/rep.json" --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg f "$TFILE" \
+    --arg d "$R_DIR" --arg n "$R_NAME" '
+    [ (if $e[0].failed >= 1 then empty else "not_reproduced" end) ] as $reasons
+    | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
+       red_sha: $h, base_sha: $b, root_tests: ["\($d) \($n)"], test_file: $f,
+       repeat: {passed: $e[0].passed, failed: $e[0].failed}, reasons: $reasons}' > "$TMP/out"
+  if jq -e '.verdict == "red"' "$TMP/out" >/dev/null; then
+    mkdir -p "$RDIR"
+    jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" '. + {run_id: $r, plan_sha256: $p, test_defect: true}' "$TMP/out" > "$RDIR/.$ARB_HEAD.tmp"
+    mv "$RDIR/.$ARB_HEAD.tmp" "$RDIR/$ARB_HEAD.json"
+  fi
+  cat "$TMP/out"
+  exit 0
+fi
 
 if [ "$MODE" = red ]; then
   SUM="$TR/evidence/$INIT_RUN/$ARB_HEAD/summary.json"
@@ -171,6 +238,56 @@ jq -e --arg h "$RED" --arg b "$INIT_BASE" --arg r "$INIT_RUN" --arg p "$PLAN_SHA
   .verdict == "red" and .red_sha == $h and .base_sha == $b and .run_id == $r and .plan_sha256 == $p' \
   "$REC" >/dev/null 2>&1 || refuse "the record for $RED is not a red verdict of this run, base and plan"
 tg cat-file -e "$RED^{commit}" 2>/dev/null || refuse "the red commit $RED is not in the fetched history"
+
+if [ "$DEFECT" = true ]; then
+  : > "$TMP/since"
+  if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
+    DESC=true
+    arb_names "$TMP/since" --no-renames "$RED" "$ARB_HEAD" || fail "${ARB_ERR:-git diff failed}"
+  else
+    DESC=false
+  fi
+  # Every path an outgoing commit touches, not only the net diff: a
+  # production edit made and then reverted is still pushed.
+  # Byte-oriented, as finalize-pr.sh --docs: git's status is checked, a name
+  # holding a control character is refused (a newline would split it into
+  # an allowed name), and no step drops a name that is not UTF-8.
+  : > "$TMP/hist.z"
+  if [ "$DESC" = true ]; then
+    tg log -z --format= --name-only --no-renames -m "$RED..$ARB_HEAD" -- > "$TMP/hist.z" 2>/dev/null ||
+      fail "cannot list the outgoing commits' paths"
+  fi
+  if [ "$(tr -d '\000' < "$TMP/hist.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+    refuse "an outgoing commit touches a path holding a control character"
+  fi
+  { tr '\000' '\n' < "$TMP/hist.z"; cat "$TMP/since"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u |
+    { LC_ALL=C grep -avxF -- "$TFILE" || true; } > "$TMP/touched"
+  DEFINED=false
+  tg show "$ARB_HEAD:$TFILE" 2>/dev/null | grep -qE "^func $R_NAME\\(" && DEFINED=true
+  jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson def "$DEFINED" \
+    --argjson since "$(lines_json "$TMP/since")" --argjson t "$(lines_json "$TMP/touched")" '
+    [ (if $d then empty else "not_descended" end),
+      (if $d and ($since | length) == 0 then "test_file_unchanged" else empty end),
+      (if ($t | length) > 0 then "outside_test_file" else empty end),
+      (if $def then empty else "root_test_not_defined" end) ] as $reasons
+    | {verdict: (if ($reasons | length) == 0 then "kept" else "not_kept" end),
+       red_sha: $r, head_sha: $h, touched: $t, reasons: $reasons}' > "$TMP/out"
+  if jq -e '.verdict == "kept"' "$TMP/out" >/dev/null; then
+    repeat_evidence "$ARB_HEAD"
+    if ! jq -e '.passed == 20' "$TMP/rep.json" >/dev/null; then
+      jq '.verdict = "not_kept" | .reasons = ["repeat_not_green"]' "$TMP/out" > "$TMP/out2" && mv "$TMP/out2" "$TMP/out"
+    fi
+  fi
+  # The trusted kept record finalize-pr.sh requires for a test-defect plan.
+  if jq -e '.verdict == "kept"' "$TMP/out" >/dev/null; then
+    mkdir -p "$RDIR"
+    jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" --arg b "$INIT_BASE" \
+      '. + {run_id: $r, plan_sha256: $p, base_sha: $b, test_defect: true}' "$TMP/out" > "$RDIR/.kept-$ARB_HEAD.tmp"
+    mv "$RDIR/.kept-$ARB_HEAD.tmp" "$RDIR/kept-$ARB_HEAD.json"
+  fi
+  cat "$TMP/out"
+  exit 0
+fi
 
 : > "$TMP/touched"
 if tg merge-base --is-ancestor "$RED" "$ARB_HEAD"; then
