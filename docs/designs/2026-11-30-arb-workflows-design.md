@@ -623,8 +623,11 @@ prod. They ask the ARB orchestrator when they need a fix deployed.
 instructions:
 
 - **While `~/.arbitron/maintenance` exists**, no orchestrator, dispatcher or
-  watch triggers, resumes, retries or cancels any run. Paused runs are
-  expected. Watches only observe and journal.
+  watch triggers, pauses, resumes, retries or cancels any run, except that
+  the session that wrote the flag pauses runs as its hold requires, and the
+  promotion (§9b) resumes exactly the runs it paused before it clears the
+  flag (`docs/method/shared-server.md`, "The maintenance hold"). Paused runs
+  are expected. Watches only observe and journal.
 - **The ARB orchestrator** writes the flag, pauses, drains, promotes, resumes
   exactly what it paused, clears the flag, and messages the other sessions with
   the result.

@@ -14,18 +14,25 @@ consumes: []
 The idea doc (§4.3) defines the plugin's maintenance hook: it blocks workflow
 triggers, resumes, retries and cancels while the maintenance flag exists. The
 rule is `docs/method/shared-server.md` ("The maintenance hold"): while
-`~/.arbitron/maintenance` exists nobody triggers, retries, resumes or cancels
-a run. Today that rule is kept by each session's discipline; the hook makes
+`~/.arbitron/maintenance` exists nobody triggers, retries, pauses, resumes or
+cancels a run, except that the session that wrote the flag pauses runs as
+its hold requires and a promotion resumes exactly the runs it paused before
+it removes its flag. Today that rule is kept by each session's discipline; the hook makes
 Claude Code refuse the tool call instead.
 
-The hook keeps the rule literally and grants no exception. It does not read
-the flag's content: whoever wrote it, whatever it says, and whether or not it
-is valid JSON, the flag's existence blocks every run action, resumes
-included. A session's own hold resumes its runs only after it has removed its
+The hook grants no exception for the actions it blocks: trigger, retry,
+rerun, resume, cancel and run-now. It does not read the flag's content:
+whoever wrote it, whatever it says, and whether or not it is valid JSON, the
+flag's existence blocks each of those actions, resumes included. A session's own hold resumes its runs only after it has removed its
 own flag (the pause skill, METHOD-P7, releases first and resumes second), and
 a promotion is planned to resume through its own script (the sequence
 `docs/method/shared-server.md` describes; `scripts/ops/promote-prod.sh` does
 not run the full path yet), which Claude Code's hooks do not govern.
+
+The hook does not block pauses. It cannot tell the flag's writer from any
+other session, and the writer must pause runs during its own hold, so
+`arb instance pause` and `instance_pause` pass the hook for every session,
+and only the operating rule limits pausing to the flag's writer.
 
 The hook is a guard, not the rule. Its coverage is exactly the Bash forms and
 MCP tools listed below; an invocation it does not recognize (for example
