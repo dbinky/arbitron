@@ -46,8 +46,10 @@ it reads no maintenance flag: its callers check the hold.
 The hold is one flag file, `~/.arbitron/maintenance`, written as JSON with who
 wrote it and why. While it exists:
 
-- nobody triggers, retries, resumes or cancels a run — not an orchestrator, not
-  a dispatcher, not a watch;
+- nobody triggers, retries, pauses, resumes or cancels a run — not an
+  orchestrator, not a dispatcher, not a watch — except that the session that
+  wrote the flag pauses runs as its hold requires, and a promotion resumes
+  exactly the runs it paused before it removes its flag (below);
 - paused runs are expected, and a watch only observes and journals;
 - where the server is configured with `queue.holdflagpath` naming this flag,
   it starts nothing from its queue, and schedules, webhooks and direct

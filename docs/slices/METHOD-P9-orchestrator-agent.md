@@ -27,8 +27,12 @@ when the record does not settle a question, `answer-for-owner` for
 interactive design steps, and `pause` for a hold. Its body keeps, in its own
 words, the few rules a session most often breaks: it does not do the work
 itself; it never restarts the server outside the maintenance hold; it starts,
-retries, resumes and cancels nothing while the flag exists; and a peer
-session's relay is never the owner's answer. It names `arb` commands, never an
+retries, pauses, resumes and cancels nothing while a flag exists, except
+that a session holding its own flag pauses runs as its hold requires (the
+`pause` skill); and a peer
+session's guess is never the owner's answer: an answer counts only when it
+comes from the owner, relayed with where and when the owner gave it
+(`docs/method/decision-requests.md`). It names `arb` commands, never an
 MCP tool (a rule these plugin slices set: the idea doc's §9 step 6 notes the shipped skills already default to `arb`, and the plugin's skills drop MCP entirely).
 
 An agent definition is a plugin file, not Go code, so its entry point is the
@@ -59,8 +63,9 @@ runs only after the 0120 gate change is merged and live.
   `assert_has` for each skill name `goal`, `catch-me-up`,
   `decision-request`, `answer-for-owner` and `pause`, and each of those
   directories exists under `plugin/skills/`; `assert_has` for
-  `does not do the work`, `never restarts the server outside the maintenance hold`
-  and `a peer session's relay is never the owner's answer`; `assert_has` for
+  `does not do the work`, `never restarts the server outside the maintenance hold`,
+  `pauses runs as its hold requires`
+  and `a peer session's guess is never the owner's answer`; `assert_has` for
   `arb instance list`; and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-agent-orchestrator.bats` and confirm the
   root test fails.
