@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	configadapter "github.com/arbitron/arbitron/adapter/config"
+	"github.com/arbitron/arbitron/adapter/renderreview"
 )
 
 // newConfigCmd is `arbitron config`, the config-inspection commands.
@@ -48,6 +49,13 @@ type resolvedConfig struct {
 	Auth struct {
 		Mode string `json:"mode"`
 	} `json:"auth"`
+	// Layout.Browser is the browser serve's layout renderer starts: the
+	// configured layout.browserpath, or the one it detects on its PATH; empty
+	// when there is none (serve still starts). promote-prod.sh matches the
+	// server's resident browser against it (decision 0074).
+	Layout struct {
+		Browser string `json:"browser"`
+	} `json:"layout"`
 }
 
 // newConfigResolveCmd is `arbitron config resolve`: the server's own loader,
@@ -66,7 +74,7 @@ type resolvedConfig struct {
 func newConfigResolveCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resolve",
-		Short: "Print, as JSON, the address, database, workspace, hold flag and auth mode serve would use",
+		Short: "Print, as JSON, the address, database, workspace, hold flag, auth mode and layout browser serve would use",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			path, err := configPathFromCmd(cmd)
@@ -122,10 +130,14 @@ func newConfigResolveCmd() *cobra.Command {
 			r.Workspace.Path = ws
 			r.Queue.HoldFlagPath = cfg.Queue.HoldFlagPath
 			r.Auth.Mode = cfg.Auth.Mode
+			if b, err := renderreview.DetectBrowser(cfg.Layout.BrowserPath); err == nil {
+				r.Layout.Browser = b
+			}
 			// JSON replaces bytes that are not UTF-8, which would name
 			// another file.
 			for name, v := range map[string]string{"config": r.Config, "server.host": r.Server.Host, "database.path": r.Database.Path,
-				"workspace.path": r.Workspace.Path, "queue.holdflagpath": r.Queue.HoldFlagPath, "auth.mode": r.Auth.Mode} {
+				"workspace.path": r.Workspace.Path, "queue.holdflagpath": r.Queue.HoldFlagPath, "auth.mode": r.Auth.Mode,
+				"layout.browser": r.Layout.Browser} {
 				if !utf8.ValidString(v) {
 					return fmt.Errorf("config %s: %s is not valid UTF-8, so JSON cannot carry it exactly", path, name)
 				}

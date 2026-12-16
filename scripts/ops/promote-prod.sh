@@ -17,6 +17,12 @@
 # The disposable target exists for the tests, which drive the full prod path
 # against a throwaway server.
 #
+# On a stop after pausing it resumes nothing, keeps the hold flag, and reports
+# every run it paused, and every paused or ended run beneath them, to the
+# owner (decision 0088). That report is best effort (0107): SIGKILL or power
+# loss can leave it missing or incomplete; the hold flag and the journal's
+# pause intents are the backstop, and the owner then lists paused runs by hand.
+#
 # Design: docs/designs/2026-12-09-promote-prod.md.
 
 PROMOTE_ROOT="${PROMOTE_ROOT:-$HOME/.arbitron/promotions}"
@@ -974,8 +980,8 @@ dev_flag() { echo "$ARB_DEV_ROOT/home/.arbitron/server-hold"; }
 # (server.go GetHold): held, configured and quiet booleans, walkers and
 # turns lists, quiet_seconds a number, last_instance_update a string or null.
 hold_report() {
-  local r c
-  r="$(dev_req GET /api/v1/system/hold)" || exit 1
+  local r c req="${1:-dev_req}"
+  r="$("$req" GET /api/v1/system/hold)" || exit 1
   [ "${r%% *}" = 200 ] || { echo "no hold report (${r%% *})"; return 1; }
   jq -ce '(.held | type) == "boolean" and (.configured | type) == "boolean" and (.quiet | type) == "boolean" and
           (.walkers | type) == "array" and (.turns | type) == "array" and (.quiet_seconds | type) == "number" and
@@ -1261,6 +1267,523 @@ dry_run() {
   dry_run_finish "$1"
 }
 
+# --- pause and drain (the prod path) ------------------------------------------------
+# The bound server: SRV_PORT (its API), SRV_PID (its main process, whose
+# children are the subprocess harnesses), SRV_DB (its database, read
+# read-only for the cascade marks the API does not show) and SRV_BROWSER
+# (its layout browser, from its config resolve's layout.browser).
+SRV_PORT="" SRV_PID="" SRV_DB="" SRV_BROWSER=""
+SWEEP_EVERY="${PROMOTE_SWEEP_EVERY:-5}"
+DRAIN_GAP=10
+# Set only by the --announced flag of this run, never inherited (decision
+# 0079): an acknowledgement must come from the owner rerunning the script.
+PROMOTE_ANNOUNCED=0
+DRAIN_FENCE="" # set by drain: the first promotion's unfenced-admission warning
+
+# srv_req <method> <path> [body]: the bound server's API, "<code> <body>".
+srv_req() { dev_api "$1" "http://127.0.0.1:$SRV_PORT$2" "${@:3}"; }
+
+# notify <line>: append <line> to the promotion's notify.md. Its delivery to
+# the orchestrators is decision request DR-026; until it is answered, the
+# file is the only output, recorded in the journal and printed on exit.
+notify() {
+  printf '%s\n' "$1" >> "$PROMOTE_DIR/notify.md" || die "cannot write $PROMOTE_DIR/notify.md"
+}
+
+# is_instance_id <id>: a lower-case UUID, the only form put into a query.
+is_instance_id() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
+
+# srv_instances: every instance as one JSON object per line ({id, state,
+# parent}), paged to the last page, dismissed ones included. Dies unless
+# every page is a list of instances.
+srv_instances() {
+  local off=0 r n
+  while :; do
+    r="$(srv_req GET "/api/v1/instances?includeDismissed=true&limit=100&offset=$off")"
+    [ "${r%% *}" = 200 ] || die "cannot list the server's instances (${r%% *})"
+    n="$(jq -e 'if type == "array" and all(.[]; (.id | type == "string") and (.state | type == "string")) then length else error("bad") end' <<< "${r#* }" 2>/dev/null)" ||
+      die "the server's instance list is not a list of instances"
+    jq -c '.[] | {id, state, parent: .parentInstanceId}' <<< "${r#* }"
+    [ "$n" -ge 100 ] || return 0
+    off=$((off + 100))
+  done
+}
+
+# pause_manifest: record every non-terminal instance (id, state, parent) as
+# the promotion's manifest. Instances already paused are the operator's:
+# recorded, listed in notify.md and never resumed by this promotion.
+pause_manifest() {
+  local all m ops i
+  all="$(srv_instances)" || exit 1
+  m="$(jq -cs '[.[] | select(.state | IN("completed", "failed", "cancelled") | not)]' <<< "$all")" || die "cannot build the manifest"
+  ops="$(jq -c '[.[] | select(.state == "paused") | .id]' <<< "$m")"
+  journal_set manifest "$(jq -cn --argjson m "$m" --argjson o "$ops" '{manifest: $m, operator_paused: $o, owned: []}')"
+  for i in $(jq -r '.[]' <<< "$ops"); do notify "- an operator's pause, left alone: $i"; done
+}
+
+# beneath <roots-json>: every instance spawned, at any depth, under the
+# listed roots (the spawn hierarchy), one JSON object per line
+# ({id, state, from, timer, webhook}), read from the database read-only.
+# Decision 0088: which pause put one there is never inferred (a cascade mark
+# can be old, someone else's, or cleared by a resume); only where it sits.
+beneath() {
+  local rids out
+  rids="$(sql_ids "$1")" || return 1
+  [ -n "$rids" ] || return 0
+  out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
+    "SELECT id, state, paused_from_state AS \"from\", waiting_until IS NOT NULL AS timer,
+            (webhook_token IS NOT NULL AND webhook_received_at IS NULL) AS webhook
+       FROM instances WHERE id IN $(descendants_sql "$rids")" 2>&1)" ||
+    die "cannot read the runs beneath $1: $out"
+  [ -z "$out" ] || jq -c '.[]' <<< "$out"
+}
+
+# row_of <id>: one instance's row ({id, state, stamp, by, timer, webhook}),
+# read from the database read-only; stamp is updated_at, which every state
+# change moves.
+row_of() {
+  local out
+  is_instance_id "$1" || die "not an instance id: $1"
+  out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
+    "SELECT id, state, updated_at AS stamp, paused_by_instance_id AS by, waiting_until IS NOT NULL AS timer,
+            (webhook_token IS NOT NULL AND webhook_received_at IS NULL) AS webhook
+       FROM instances WHERE id = '$1'" 2>&1)" || die "cannot read instance $1: $out"
+  [ -n "$out" ] || die "instance $1 is not in the database"
+  jq -c '.[0]' <<< "$out"
+}
+
+# registered_paused: the paused instances, anyone's, that were paused from
+# waiting or hold a timer or an open webhook registration (a restart
+# recovers only waiting ones), one id per line.
+registered_paused() {
+  local out
+  out="$(sqlite3 -readonly -json "$(sqlite_ro "$SRV_DB")" \
+    "SELECT id FROM instances WHERE state = 'paused'
+        AND (paused_from_state = 'waiting' OR waiting_until IS NOT NULL
+             OR (webhook_token IS NOT NULL AND webhook_received_at IS NULL))" 2>&1)" ||
+    die "cannot read the paused instances: $out"
+  [ -z "$out" ] || jq -r '.[].id' <<< "$out"
+}
+
+# owned_ids: the ids this promotion owns, one per line; dies unless the
+# journal holds a manifest and an ownership list (an absent journal fails
+# closed).
+owned_ids() {
+  journal_get 'if (.manifest | type) == "array" and (.owned | type) == "array" then .owned[].id else error("no ownership list") end' 2>/dev/null ||
+    die "the journal has no manifest and ownership list"
+}
+
+# sql_ids <json-array>: the array's UUIDs as a quoted SQL list ('' when none).
+sql_ids() {
+  jq -rn --argjson a "$1" '$a | unique | map(select(test("^[0-9a-f-]{36}$")) | "\u0027\(.)\u0027") | join(",")'
+}
+
+# descendants_sql <sql-id-list>: a subquery for every instance spawned, at
+# any depth, under the listed roots (the spawn hierarchy, which a cleared
+# cascade mark does not erase).
+descendants_sql() {
+  printf "(WITH RECURSIVE d(id) AS (SELECT id FROM instances WHERE parent_instance_id IN (%s)
+      UNION SELECT i.id FROM instances i JOIN d ON i.parent_instance_id = d.id) SELECT id FROM d)" "$1"
+}
+
+# pause_answer <op> <id> <code> <body-digest> <owned-filter> [jq args...]: the
+# answer and the ownership it implies, journalled in one write.
+pause_answer() {
+  local next
+  next="$(journal_next "$5 | .intents = ((.intents // []) + [{kind: \"answer\", op: \$op, instance: \$i, code: (\$code | tonumber? // \$code), body: \$body, at: \$at}])" \
+    --arg op "$1" --arg i "$2" --arg code "$3" --arg body "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${@:6}")" || exit 1
+  journal_write "$next"
+  # The answer is always recorded; a journal that lost its ownership list
+  # since the pause was checked cannot record whose it is: stop.
+  [ "$(journal_get '.ownership_lost // false')" != true ] ||
+    die "the journal lost its ownership list while $1 of $2 was answered; the answer is recorded"
+}
+
+# pause_one <id>: pause one instance that is running now (re-read first: a
+# listed instance may since have ended or been paused by someone else's
+# cascade, whose mark a pause would claim), the intent journalled first. The
+# answer and the ownership it implies are journalled together: a lost or
+# refused answer records the instance as possibly ours (never resumed) and
+# stops for the owner. Then the root's row and its cascades are recorded,
+# with the root's stamp; a root or cascade that was waiting, or holds a
+# timer or webhook registration, stops for the owner.
+pause_one() {
+  local id="$1" r code c row owned bad now
+  is_instance_id "$id" || die "not an instance id: $id"
+  now="$(srv_req GET "/api/v1/instances/$id")"
+  [ "${now%% *}" = 200 ] || die "cannot read instance $id before pausing it (${now%% *})"
+  case "$(jq -r .state <<< "${now#* }" 2>/dev/null)" in
+    running) ;;
+    completed|failed|cancelled)
+      journal_set pause "$(journal_next '{ended_before_pause: ((.ended_before_pause // []) + [$id])}' --arg id "$id")"
+      return 0 ;;
+    *) return 0 ;; # paused by someone else, or waiting: not ours to pause
+  esac
+  drain_expired && return 0 # the read took us past the drain's deadline
+  owned_ids > /dev/null || exit 1 # never pause what the journal could not record
+  [ "$OWNER_REPORT_ARMED" = 1 ] || die "the owner report is not armed; refusing to pause $id"
+  PAUSE_SENT=1
+  intent pause "$id"
+  if drain_expired; then # so did the intent's write: the pause is never sent
+    answer pause "$id" not_sent ""
+    return 0
+  fi
+  r="$(srv_req POST "/api/v1/instances/$id/pause")"; code="${r%% *}"
+  local digest; digest="$(printf '%s' "${r#* }" | sha256sum | cut -d' ' -f1)"
+  if [ "$code" = 409 ]; then
+    # Refused as not running: what it is now decides. Ended since it was
+    # listed: nothing to pause. Paused by someone else: an operator's pause,
+    # left alone. Anything else stops for the owner.
+    now="$(srv_req GET "/api/v1/instances/$id")"
+    case "$(jq -r .state <<< "${now#* }" 2>/dev/null)" in
+      completed|failed|cancelled)
+        pause_answer pause "$id" "$code" "$digest" '.ended_before_pause = ((.ended_before_pause // []) + [$id])' --arg id "$id"
+        return 0 ;;
+      paused)
+        pause_answer pause "$id" "$code" "$digest" '.operator_paused = ((.operator_paused // []) + [$id])' --arg id "$id"
+        notify "- an operator's pause, left alone: $id"
+        return 0 ;;
+    esac
+  fi
+  if [ "$code" != 200 ]; then
+    pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, unconfirmed: true}] else .ownership_lost = true end' --arg id "$id"
+    stop_for_owner "the answer to pausing $id was lost or refused ($code); it may be paused, and is left for the owner"
+  fi
+  # The pause landed. Its row is read at once, so the stamp is the pause's
+  # own (an operator's resume and pause in the moments between is not seen;
+  # the promotion-token fence, decision 0053, closes that before prod), and
+  # goes in one write with the answer and the root's ownership; then the
+  # cascades.
+  row="$(row_of "$id")" || { pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, unconfirmed: true}] else .ownership_lost = true end' --arg id "$id"; stop_for_owner "cannot read $id after pausing it; it is recorded as possibly paused"; }
+  pause_answer pause "$id" "$code" "$digest" 'if (.owned | type) == "array" then .owned += [{id: $id, root: true, stamp: $row.stamp}] else .ownership_lost = true end' --arg id "$id" --argjson row "$row"
+  # What the pause reached: the paused runs beneath it (decision 0088: by
+  # where they sit, never by a mark, so an ended run's old mark is not read).
+  c="$(beneath "$(jq -cn --arg i "$id" '[$i]')" | jq -cs '[.[] | select(.state == "paused")]')" || exit 1
+  bad="$(jq -r --argjson row "$row" '[$row] + . | .[] | select(.from == "waiting" or .timer == 1 or .webhook == 1) | .id' <<< "$c")"
+  [ -z "$bad" ] || stop_for_owner "pausing $id paused waiting or registered instances: $(tr '\n' ' ' <<< "$bad")"
+}
+
+# pause_running <first|later>: pause each running manifest instance whose
+# parent is not running (a running parent's pause reaches it). A later
+# promotion must see the server held before its first pause; the first
+# promotion instead announces its unheld window.
+pause_running() {
+  local r ids i
+  arm_owner_report
+  if [ "$1" = first ]; then
+    # Decision 0079: the owner announces the unheld window to every
+    # orchestrator; the script waits until it is rerun with --announced.
+    if [ "$(journal_get '.announced_written // false')" != true ]; then
+      notify "- first promotion: the server is unheld until the swap; a run admitted after the last sweep fails at the restart and is listed for a retry"
+      journal_set announce '{"announced_written": true}'
+      die "first promotion: tell every orchestrator about the unheld window in $PROMOTE_DIR/notify.md, then rerun with --announced; nothing has been paused"
+    fi
+    [ "$PROMOTE_ANNOUNCED" = 1 ] ||
+      die "first promotion: tell every orchestrator about the unheld window in $PROMOTE_DIR/notify.md, then rerun with --announced; nothing has been paused"
+  else
+    r="$(hold_report srv_req)" || die "no hold report before the first pause: $r"
+    jq -e '.held == true' <<< "$r" >/dev/null || die "the server is not held; refusing before any pause"
+  fi
+  ids="$(journal_get '.manifest as $m | $m[] | select(.state == "running")
+    | select(.parent as $p | $p == null or ([$m[] | select(.id == $p and .state == "running")] | length == 0)) | .id')" || exit 1
+  for i in $ids; do pause_one "$i"; done
+}
+
+# sweep_new_running: pause any instance now running whose parent is not
+# running (its parent's pause reaches it; the list is newest first, so a
+# child can come before its parent) and that this promotion does not
+# already own. pause_one re-reads each first, so one paused since is
+# skipped, never claimed. Nothing is paused once the drain's deadline has
+# passed.
+sweep_new_running() {
+  local all owned ids i
+  all="$(srv_instances)" || exit 1
+  owned="$(owned_ids)" || exit 1
+  owned="$(jq -Rsc 'split("\n") | map(select(length > 0))' <<< "$owned")" || exit 1
+  ids="$(jq -rs --argjson o "$owned" '. as $all | .[] | select(.state == "running")
+    | select(.parent as $p | $p == null or ([$all[] | select(.id == $p and .state == "running")] | length == 0))
+    | select(.id as $i | $o | index($i) | not) | .id' <<< "$all")" || die "cannot read the sweep's listing"
+  for i in $ids; do
+    drain_expired && return 0 # no pause once the deadline has passed
+    pause_one "$i"
+  done
+}
+# drain_expired: the drain's deadline (DRAIN_DEADLINE, epoch seconds) has
+# passed; false when no drain is running.
+drain_expired() { [ -n "${DRAIN_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DRAIN_DEADLINE" ]; }
+# owner_inventory: decision 0088's report for the owner, written to
+# notify.md: every root this promotion paused (confirmed or not), and every
+# run beneath one that is paused or ended, with no claim about whose pause put
+# it there. It never fails: a part it cannot read is reported as an
+# incomplete inventory instead.
+owner_inventory() {
+  local roots st rows i open
+  # A pause intent with no answer after it: the request may have reached the
+  # server. Listed whatever the ownership list says.
+  open="$(journal_get '[.intents[]? | select(.op == "pause")] as $p | [$p | to_entries[] | select(.value.kind == "intent") | .key as $k | .value.instance as $x | select([$p[$k + 1:][] | select(.kind == "answer" and .instance == $x)] | length == 0) | $x] | unique | .[]' 2>/dev/null)" || open=""
+  for i in $open; do
+    notify "- possibly paused by this promotion (its answer was never recorded); not resumed, for the owner: $i"
+  done
+  if ! roots="$(journal_get 'if (.owned | type) == "array" then [.owned[] | select(.root) | .id] else error("no ownership list") end' 2>/dev/null)" || [ -z "$roots" ]; then
+    notify "- inventory incomplete: the journal has no ownership list; check every paused run by hand"
+    roots='[]'
+  fi
+  for i in $(jq -r '.[]' <<< "$roots"); do
+    st="$(sqlite3 -readonly "$(sqlite_ro "$SRV_DB")" "SELECT state FROM instances WHERE id = '$i'" 2>/dev/null)" || st=""
+    notify "- paused by this promotion (${st:-state unknown}); not resumed, for the owner: $i"
+  done
+  # Runs beneath every root this promotion may have paused: the recorded
+  # ones and the possibly paused ones (decision 0107).
+  local all
+  all="$(jq -c --arg o "$open" '. + ($o | split("\n") | map(select(length > 0))) | unique' <<< "$roots")" || all="$roots"
+  [ "$all" != '[]' ] || return 0
+  if ! rows="$(beneath "$all" 2>/dev/null)"; then
+    notify "- inventory incomplete: cannot read the runs beneath this promotion's roots; check them by hand"
+    return 0
+  fi
+  while IFS= read -r i; do
+    [ -n "$i" ] || continue
+    jq -e --argjson r "$all" '.id as $x | $r | index($x)' <<< "$i" > /dev/null && continue # listed above, as ours
+    case "$(jq -r .state <<< "$i")" in
+      paused) notify "- paused under a root this promotion paused; not resumed, for the owner: $(jq -r .id <<< "$i")" ;;
+      completed|failed|cancelled) notify "- ended under a root this promotion paused ($(jq -r .state <<< "$i")): $(jq -r .id <<< "$i")" ;;
+    esac
+  done <<< "$rows"
+}
+
+# arm_owner_report: decision 0088's report on EVERY stop once a pause has
+# been sent. It traps EXIT in this shell (subshells do not inherit it; the
+# script sets no other trap) and turns TERM, INT and HUP into exits so the
+# hook runs for them too. pause_one refuses to pause unless it is armed. The
+# hook acts on a failing exit after PAUSE_SENT (set in this process before
+# the first pause intent, so it does not depend on a journal that may be
+# lost) unless needs_owner is already recorded: it records needs_owner first,
+# then writes the inventory; a notification it cannot write never stops the
+# record. A stop before any pause is left as it is. Both flags are set here,
+# at load, so an inherited environment cannot preset them.
+PAUSE_SENT=0
+OWNER_REPORT_ARMED=0
+arm_owner_report() {
+  [ "$OWNER_REPORT_ARMED" = 1 ] && return 0
+  trap 'owner_report_on_exit $?' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+  OWNER_REPORT_ARMED=1
+}
+owner_report_on_exit() {
+  # shellcheck disable=SC2034 # hook_pid: the hook's own pid, visible to callees
+  local rc="$1" hook_pid="$BASHPID"
+  # Decision 0107: nothing may cut the cleanup short. A second signal is
+  # ignored; a journal that cannot be written fails only in its own subshell.
+  trap '' TERM INT HUP
+  if [ "$rc" != 0 ] && [ "$PAUSE_SENT" = 1 ] &&
+     [ "$(journal_get '.phase // ""' 2>/dev/null)" != needs_owner ]; then
+    ( journal_set needs_owner '{"stopped": "the script failed after pausing"}' ) > /dev/null 2>&1 || true
+    ( owner_inventory ) 2> /dev/null || true
+    ( notify "- stopped for the owner: the script failed after pausing (its error is above)${DRAIN_FENCE:-}" ) 2> /dev/null || true
+  fi
+  return 0
+}
+
+# stop_for_owner <reason>: decision 0088, fail closed. Nothing is resumed:
+# the owner gets the inventory (owner_inventory), the hold flag stays,
+# needs_owner is recorded, and the script stops.
+stop_for_owner() {
+  owner_inventory
+  local why="$1"
+  if drain_expired; then why="past the drain deadline: $1"; fi
+  notify "- stopped for the owner: $why${DRAIN_FENCE:-}"
+  journal_set needs_owner "$(jq -cn --arg r "$why" '{stopped: $r}')"
+  die "stop for the owner: $why; nothing was resumed and the hold flag stays${DRAIN_FENCE:-} (see $PROMOTE_DIR/notify.md)"
+}
+
+# server_tmpdir <proc> <pid>: the temporary directory the server's Go
+# runtime uses: the first TMPDIR in its environment (Go keeps the first of
+# repeated names), or /tmp when that is unset or empty.
+server_tmpdir() {
+  local v
+  v="$(python3 -I -c '
+import sys
+with open(sys.argv[1], "rb") as f: env = f.read().split(b"\0")
+for e in env:
+    if e.startswith(b"TMPDIR="):
+        sys.stdout.buffer.write(e[7:]); break
+' "$1/$2/environ" 2>/dev/null)" || return 1
+  v="${v%/}"
+  printf '%s\n' "${v:-/tmp}"
+}
+
+# layout_browser_child <proc> <server-pid> <child-pid> <browser>: the child
+# is the server's own layout browser (decision 0074), and only when all
+# three hold: its executable is the same file as <browser> (the browser the
+# server's config resolve reports), it runs with --remote-debugging-pipe,
+# it has exactly one --user-data-dir, a chromedp-runner<digits> directory
+# directly in the server's temporary directory (flags after -- do not
+# count), and its automation pipes, fds 3 (read) and 4 (write), are two
+# pipes whose other ends the server holds the opposite way.
+layout_browser_child() {
+  local P="$1" srv="$2" kid="$3" b="$4" id args a tmp pipe=0 dirs=()
+  id="$(stat -L -c %d:%i -- "$b" 2>/dev/null)" || return 1
+  [ -n "$id" ] && [ "$(stat -L -c %d:%i -- "$P/$kid/exe" 2>/dev/null)" = "$id" ] || return 1
+  mapfile -d '' -t args < "$P/$kid/cmdline" 2>/dev/null || return 1
+  [ "${#args[@]}" -ge 1 ] || return 1
+  for a in "${args[@]:1}"; do
+    case "$a" in
+      --) break ;; # what follows the option terminator is not a flag
+      --remote-debugging-pipe) pipe=1 ;;
+      --user-data-dir=*) dirs+=("${a#--user-data-dir=}") ;;
+    esac
+  done
+  [ "$pipe" = 1 ] && [ "${#dirs[@]}" = 1 ] || return 1
+  tmp="$(server_tmpdir "$P" "$srv")" || return 1
+  [[ "${dirs[0]}" =~ ^(.*)/chromedp-runner[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" = "$tmp" ] || return 1
+  # Its automation pipes are the server's: it reads commands on fd 3 and
+  # writes answers on fd 4, two different pipes, and the server holds the
+  # other end of each the opposite way (writing to 3's, reading from 4's).
+  local in out
+  in="$(pipe_end "$P" "$kid" 3 0)" && out="$(pipe_end "$P" "$kid" 4 1)" && [ "$in" != "$out" ] || return 1
+  server_holds "$P" "$srv" "$in" 1 && server_holds "$P" "$srv" "$out" 0
+}
+
+# fd_mode <proc> <pid> <fd>: the descriptor's access mode (0 read, 1 write,
+# 2 both), from its fdinfo flags.
+fd_mode() {
+  local f
+  f="$(sed -n 's/^flags:[[:space:]]*\([0-7][0-7]*\)$/\1/p' "$1/$2/fdinfo/$3" 2>/dev/null)"
+  [ -n "$f" ] || return 1
+  echo $((8#$f & 3))
+}
+
+# pipe_end <proc> <pid> <fd> <mode>: the pipe <fd> is, when it is a pipe
+# open in <mode>.
+pipe_end() {
+  local e
+  e="$(readlink "$1/$2/fd/$3" 2>/dev/null)" && [[ "$e" =~ ^pipe:\[[0-9]+\]$ ]] && [ "$(fd_mode "$1" "$2" "$3")" = "$4" ] || return 1
+  printf '%s\n' "$e"
+}
+
+# server_holds <proc> <server-pid> <pipe> <mode>: the server has <pipe> open
+# in <mode>.
+server_holds() {
+  local d
+  for d in "$1/$2"/fd/*; do
+    [ "$(readlink "$d" 2>/dev/null)" = "$3" ] && [ "$(fd_mode "$1" "$2" "${d##*/}")" = "$4" ] && return 0
+  done
+  return 1
+}
+
+# drain_clean <first|later>: one clean look. The hold report shows no walker
+# and no turn and is quiet (and held, on every promotion but the first);
+# every pause this promotion owns is still paused; the server has no child
+# process but its one layout browser. Prints why not, otherwise; when clean,
+# DRAIN_ENDED holds the owned pauses this look saw ended.
+drain_clean() {
+  local r i st kids
+  r="$(hold_report srv_req)" || { echo "$r"; return 1; }
+  jq -e '.walkers == [] and .turns == [] and .quiet == true' <<< "$r" >/dev/null ||
+    { echo "the server reports walkers, turns or recent writes"; return 1; }
+  if [ "$1" != first ]; then
+    jq -e '.held == true' <<< "$r" >/dev/null || { echo "the server is not held"; return 1; }
+  fi
+  # Decision 0088: clean only when every root this promotion paused is
+  # paused or ended (an ended one counts, decision 0082) and so is every run
+  # beneath them; ended ones are reported, with no claim about whose pause
+  # it was.
+  DRAIN_ENDED=(); DRAIN_BENEATH=()
+  local ids roots rows
+  ids="$(owned_ids)" || { echo "cannot read the journal's owned pauses"; return 1; }
+  for i in $ids; do
+    st="$(srv_req GET "/api/v1/instances/$i")"
+    [ "${st%% *}" = 200 ] || { echo "cannot read $i (${st%% *})"; return 1; }
+    case "$(jq -r .state <<< "${st#* }" 2>/dev/null)" in
+      paused) ;;
+      completed|failed|cancelled) DRAIN_ENDED+=("$i") ;;
+      *) echo "$i is no longer paused"; return 1 ;;
+    esac
+  done
+  roots="$(journal_get '[.owned[]? | select(.root) | .id]')" || { echo "cannot read the journal's owned pauses"; return 1; }
+  rows="$(beneath "$roots")" || { echo "cannot read the runs beneath the paused roots"; return 1; }
+  while IFS= read -r i; do
+    [ -n "$i" ] || continue
+    case "$(jq -r .state <<< "$i")" in
+      paused) ;;
+      completed|failed|cancelled)
+        local u; u="$(jq -r .id <<< "$i")"
+        if grep -qx -- "$u" <<< "$ids"; then # one of ours: reported as ours, once
+          printf '%s\n' "${DRAIN_ENDED[@]}" | grep -qx -- "$u" || DRAIN_ENDED+=("$u")
+        else
+          DRAIN_BENEATH+=("$u")
+        fi ;;
+      *) echo "$(jq -r .id <<< "$i") under a root this promotion paused is $(jq -r .state <<< "$i")"; return 1 ;;
+    esac
+  done <<< "$rows"
+  local P="${PROMOTE_PROC:-/proc}" k others="" browsers=0
+  kids="$(cat "$P/$SRV_PID"/task/*/children 2>/dev/null)" || { echo "cannot read the server's child processes"; return 1; }
+  # The server's own layout browser is not work in flight (decision 0074).
+  # Only one: a second child that also passes is not the server's.
+  for k in $kids; do
+    if [ "$browsers" = 0 ] && layout_browser_child "$P" "$SRV_PID" "$k" "$SRV_BROWSER"; then browsers=1; else others="$others $k:$(tr -d '\n' < "$P/$k/comm" 2>/dev/null || echo '?')"; fi
+  done
+  [ -z "$others" ] || { echo "the server has child processes ($others )"; return 1; }
+}
+
+# drain <first|later>: sweep every SWEEP_EVERY seconds until two clean looks
+# at least DRAIN_GAP seconds apart by `date +%s` (a sleep cut short never
+# counts). After PROMOTE_DRAIN_TIMEOUT seconds (default 1800) it gives up:
+# everything stays paused and the hold flag stays, for the owner.
+drain() {
+  local start now t1="" why="" limit="${PROMOTE_DRAIN_TIMEOUT:-1800}" fence="" i
+  [ "$1" != first ] || fence="; admission was not fenced (the server reports configured: false), so a run admitted after the last sweep fails at the restart"
+  DRAIN_FENCE="$fence" # cleanup past the deadline reports it too
+  local reg out
+  start="$(date +%s)"
+  DRAIN_DEADLINE=$((start + limit))
+  # Past the deadline, the drain stops at once: everything stays paused
+  # (nothing is resumed), and the hold flag stays.
+  timed_out() {
+    owner_inventory
+    notify "- the drain timed out after ${limit}s: ${why:-no two clean looks ${DRAIN_GAP}s apart}$fence"
+    journal_set needs_owner "$(jq -cn --arg w "${why:-}" '{stopped: ("drain timeout: " + $w)}')"
+    die "did not drain in ${limit}s (${why:-no two clean looks ${DRAIN_GAP}s apart}); everything is left paused and the hold flag in place$fence: stop for the owner"
+  }
+  while :; do
+    drain_expired && timed_out
+    sweep_new_running
+    drain_expired && timed_out
+    reg="$(registered_paused)" || exit 1
+    [ -z "$reg" ] || stop_for_owner "paused instances hold timer or webhook registrations a restart would lose: $(tr '\n' ' ' <<< "$reg")"
+    now="$(date +%s)"
+    # drain_clean runs in this shell (not a subshell) so DRAIN_ENDED survives.
+    out="$(mktemp)"
+    # why keeps the last look's reason, for the timeout report.
+    if drain_clean "$1" > "$out"; then
+      # A pass that ended past the deadline does not count.
+      if [ -n "$t1" ] && [ $((now - t1)) -ge "$DRAIN_GAP" ] && ! drain_expired; then
+        rm -f "$out"
+        # Merged only into the journal this drain read: one that has lost its
+        # manifest or ownership list since is never recreated as drained.
+        local done_state
+        done_state="$(journal_next 'if (.manifest | type) == "array" and (.owned | type) == "array"
+            then . + {drain: {clean_at: [$a, $b]}, ended_owned: $e, ended_beneath: $u, phase: "drained"} else error("journal lost") end' \
+          --argjson a "$t1" --argjson b "$now" \
+          --argjson e "$(printf '%s\n' "${DRAIN_ENDED[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
+          --argjson u "$(printf '%s\n' "${DRAIN_BENEATH[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')")" ||
+          die "the journal lost its manifest or ownership list during the drain; stop for the owner"
+        journal_write "$done_state"
+        for i in $(journal_get '.ended_owned[]'); do notify "- paused by this promotion, then ended on its own (not resumed): $i"; done
+        for i in $(journal_get '.ended_beneath[]'); do notify "- ended under a root this promotion paused: $i"; done
+        return 0
+      fi
+      [ -n "$t1" ] || t1="$now"
+    else
+      why="$(cat "$out")"; t1=""
+    fi
+    rm -f "$out"
+    sleep "$SWEEP_EVERY"
+  done
+}
+
 main() {
   [ $# -ge 1 ] || usage
   local cmd="$1"; shift
@@ -1268,13 +1791,14 @@ main() {
   local target="" approve="" first="" rehearsal="" foreground=0 seen=" " opt
   while [ $# -gt 0 ]; do
     opt="$1"
-    case "$opt" in --target|--approve|--first-promotion|--change-set|--rehearsal|--foreground) ;; *) usage ;; esac
+    case "$opt" in --target|--approve|--first-promotion|--change-set|--rehearsal|--foreground|--announced) ;; *) usage ;; esac
     # Any prod target refuses at once, before anything else is looked at.
     if [ "$opt" = --target ] && [ "${2:-}" = prod ]; then refuse_prod; fi
     case "$seen" in *" $opt "*) die "$opt given more than once" ;; esac
     seen="$seen$opt "
     case "$opt" in
       --foreground) foreground=1; shift; continue ;;
+      --announced) PROMOTE_ANNOUNCED=1; shift; continue ;;
       --change-set) die "a change set was given; this version promotes builds only (change set steps are the next version)" ;;
     esac
     [ $# -ge 2 ] || die "$opt needs a value"

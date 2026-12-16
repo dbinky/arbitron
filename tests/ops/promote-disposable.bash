@@ -30,7 +30,8 @@
 # arbitron.service: `start`, `stop`, and `show -p MainPID,ExecStart,Environment`
 # (MainPID=0 when stopped). Every call is logged to <dir>/systemctl.log.
 # The server runs under env -i (PATH, HOME, TMPDIR only), so no caller
-# ARBITRON_* variable can point it at a real database.
+# ARBITRON_* variable can point it at a real database; its PATH starts with
+# stub model CLIs (claude, codex, opencode, pi) that fail at once.
 
 disposable_build() {
   [ -x "$BATS_FILE_TMPDIR/arbitron" ] && return 0
@@ -63,11 +64,15 @@ _disposable_free_port() {
 # _disposable_start <dir>: start the server detached (setsid, no inherited
 # descriptors) and wait for /health.
 _disposable_start() {
-  local d="$1" h="$1/home/.arbitron"
+  local d="$1" h="$1/home/.arbitron" t
   rm -f "$d/pid"
+  # The model CLIs fail at once: the server's model probes (at boot and on
+  # its catalog schedule) must not run real models, nor outlive a drain.
+  mkdir -p "$d/nomodels"
+  for t in claude codex opencode pi; do printf '#!/bin/sh\nexit 1\n' > "$d/nomodels/$t"; chmod +x "$d/nomodels/$t"; done
   # shellcheck disable=SC2016 # expanded by the inner bash, not here
   # shellcheck disable=SC2086 # DISPOSABLE_ENV: extra NAME=VALUE words, on purpose
-  ( cd "$d" && env -i PATH="$PATH" HOME="$d/home" TMPDIR="$d/tmp" ${DISPOSABLE_ENV:-} \
+  ( cd "$d" && env -i PATH="$d/nomodels:$PATH" HOME="$d/home" TMPDIR="$d/tmp" ${DISPOSABLE_ENV:-} \
       setsid bash -c 'echo $$ > "$1"; exec "$2" serve --config "$3"' _ \
       "$d/pid" "$BATS_FILE_TMPDIR/arbitron" "$d/config.yaml" >> "$d/server.out" 2>&1 < /dev/null 3>&- 9>&- & )
   for _ in $(seq 100); do [ -s "$d/pid" ] && break; /bin/sleep 0.1; done
