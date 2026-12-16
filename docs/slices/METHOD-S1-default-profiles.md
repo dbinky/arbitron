@@ -114,7 +114,8 @@ in `samples/`.
   configCandidates []Profile) ([]string, error)`, implemented only by the
   sqlite `ProfileRepo`. It uses a new table
   `profile_default_seed(alias TEXT PRIMARY KEY, offered_at TEXT NOT NULL,
-  source TEXT NOT NULL DEFAULT '' CHECK (source IN ('', 'bundled', 'config')))`.
+  source TEXT NOT NULL DEFAULT '' CHECK (source IN ('', 'bundled', 'config')),
+  config_json TEXT)`.
   `source` says what the enqueuer put in `profile_seed_pending` for that
   alias: `bundled`, `config`, or nothing (`''`). In one transaction, for each
   candidate alias that has no row in `profile_default_seed`: record the alias;
@@ -123,7 +124,11 @@ in `samples/`.
   row, in candidate order): the config's candidate when `configCandidates`
   has that alias (`source = 'config'`), otherwise the bundled one
   (`source = 'bundled'`). An alias recorded without an insert keeps
-  `source = ''`. It returns the aliases it enqueued. An alias already
+  `source = ''`. In the same transaction, for every recorded alias (new or
+  already recorded) it sets `config_json` to the profile JSON of the first
+  `configCandidates` entry for that alias, serialized exactly as
+  `profile_seed_pending.profile_json` is, or to NULL when this boot's config
+  does not define the alias. It returns the aliases it enqueued. An alias already
   recorded is never offered again, so a deleted default stays deleted (0071)
   and an existing profile is never overwritten. It does not touch
   `profile_seed_state`.
@@ -180,6 +185,32 @@ in `samples/`.
   invalid pending original through `ReplaceProfileSeed`, whatever its
   source, as the legacy-`rescue` subtest requires. Config is read only at boot, so the override
   takes effect at the restart that loads the edited `config.yaml`.
+- **A repair records its source in the same write.** `SeedBatch` calls
+  `ReplaceProfileSeed` under the mutation lease, which is not a database
+  transaction, and only then creates the profile, so a repair can commit
+  while the profile write fails. The sqlite `ReplaceProfileSeed`
+  (`adapter/sqlite/profile_seed.go`) therefore updates, in the same
+  transaction as the pending-row rewrite, the alias's
+  `profile_default_seed.source` when the alias has a row there: `config`
+  when the replacement's serialized JSON equals that row's `config_json`
+  (the first config candidate of this boot), otherwise `bundled`. This is
+  the replacement's actual source, not a guess from its values: `SeedBatch`
+  takes the first candidate for an alias from the config-first list, so a
+  replacement equal to the config's candidate came from the config, even
+  when the config's profile is identical to the bundled one. An alias with
+  no `profile_default_seed` row (a config-only alias) is rewritten as today
+  and gets no row. So a pending candidate repaired from the bundled list
+  always carries `source = 'bundled'`, and the next boot whose config
+  defines the alias replaces it (the ruling above), even if the profile
+  write after the repair failed; a candidate repaired from the config stays
+  `config` and frozen. The `ProfileSeedStore` port and `SeedBatch` are
+  unchanged.
+- **First match wins for a duplicate config alias.** `configCandidates` can
+  name an alias twice (`ProfilesFromConfig` keeps duplicates). Like
+  `PendingProfileSeed` and `SeedBatch` ("first duplicate alias wins, as in
+  the journal"), `EnqueueDefaultSeeds` uses the FIRST config candidate for
+  an alias, both when it first enqueues the alias and when it replaces a
+  pending `bundled` row, so every path seeds the same candidate.
 - **A deleted profile drops its pending seed.** Today deleting a profile
   leaves any `profile_seed_pending` row for its alias, and `SeedBatch`
   (startup and the refresh retry) then re-creates it: a default deleted during
@@ -227,6 +258,26 @@ in `samples/`.
   config candidate (the frozen-original rule); a pending row with
   `source = ''` (a legacy snapshot) is not rewritten; nothing is inserted
   when the `bundled` row is no longer pending.
+- [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
+  one subtest each, with two config candidates for alias `a` that differ
+  (first `x`, then `y`): on first offer the pending row is `x`; and a
+  pending `bundled` row for `a` is replaced by `x`, not `y`.
+- [ ] In the same file add `TestReplaceProfileSeedRecordsSource`, one subtest
+  each, each starting with an invalid pending `rescue` original and
+  `rescue` recorded through `EnqueueDefaultSeeds`: with no config
+  candidate for `rescue` (`config_json` NULL), `ReplaceProfileSeed` with
+  `rescue`'s `BundledDefaults()` entry rewrites the row and sets
+  `source = 'bundled'`, and a later `EnqueueDefaultSeeds` whose
+  `configCandidates` has `rescue` replaces the pending row with the config
+  candidate (`source = 'config'`); with a config candidate for `rescue`
+  that is IDENTICAL to the bundled entry, `ReplaceProfileSeed` with it sets
+  `source = 'config'`, and a later `EnqueueDefaultSeeds` with a different
+  config `rescue` does not rewrite the row; for an alias with no
+  `profile_default_seed` row the row is rewritten and no
+  `profile_default_seed` row is created. Also, in
+  `TestEnqueueDefaultSeeds`, a call sets `config_json` for an alias the
+  config defines and resets it to NULL on a later call whose config does
+  not define it.
 - [ ] In the same file add `TestPendingProfileSeedSkipsRecordedAliases`: on a
   store with no marker and no profiles, with alias `a` recorded in
   `profile_default_seed` and `b` not, `PendingProfileSeed(ctx, [a, b])`
@@ -247,7 +298,7 @@ in `samples/`.
   `toil`). A second database without the marker but with a profile for a
   legacy alias (`coder`) records none, so the test fails if either the alias
   filter or the marker guard is missing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042' -count=1`
+- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource' -count=1`
   and confirm each fails (compile failure or missing table).
 - [ ] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
@@ -256,7 +307,9 @@ in `samples/`.
   In `adapter/sqlite/profile_seed.go` implement `EnqueueDefaultSeeds`
   (including the config-replaces-pending-bundled step) and add the
   `profile_default_seed` filter to `PendingProfileSeed`'s one-time snapshot
-  insert. Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
+  insert, and in the same file make `ReplaceProfileSeed` set
+  `profile_default_seed.source` in its transaction as the contract says.
+  Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
 
 ## Task 3: Defaults come from the bundled list at startup (root test)
 
@@ -346,7 +399,29 @@ reachable within this task.
   - repair keeps config precedence: `prepareRootDB` with `legacy` true,
     `seed` writing the marker and an invalid pending `rescue` original
     (empty model, pinned), and a `config.yaml` with a valid `rescue`
-    distinct from the bundled one: the boot repairs it from the config's.
+    distinct from the bundled one and pinned to `claude-sonnet-5-5` (a
+    pinned candidate is prepared at startup, which seeds with
+    `WithoutSeedDiscovery`): the boot repairs it from the config's, stores
+    it, and its `profile_default_seed.source` is `config`.
+  - repair from the bundled list, profile write fails, then a config
+    override. Startup seeds with `WithoutSeedDiscovery`, so a following
+    candidate's repair happens in the scheduled refresh, not in `Start`.
+    `prepareRootDB` with `legacy` true and no config `rescue`; `seed` writes
+    the marker, an invalid pending `rescue` original (empty model, pinned),
+    and a test-only trigger
+    `CREATE TRIGGER fault_rescue BEFORE INSERT ON profiles WHEN NEW.alias = 'rescue' BEGIN SELECT RAISE(ABORT, 'injected fault'); END;`.
+    `bootRootAt` with a `shippedCatalog` that is up and has ticks;
+    `rootTicker`, `rootTick`, `rootReports` for the tick, then the test
+    waits (`require.Eventually`, up to 10 seconds) until the pending
+    `rescue` row is the bundled candidate (`anthropic`/`opus`, effort
+    medium) with `profile_default_seed.source = 'bundled'`, and requires
+    that `rescue` is not stored (the injected fault refused the insert). It
+    closes the stack, drops the trigger (raw SQL), appends the config
+    `rescue` block (as in the config-`rescue` case) to `config.yaml` and
+    restarts with `bootRootAt` (catalog up, ticks); after `rootTicker`,
+    `rootTick` and `rootReports` it waits (`require.Eventually`, up to 10
+    seconds) until `rescue` is stored and not pending, then asserts it is
+    the config's (following `anthropic`/`sonnet` with the config's tools).
   - outage, then admin create and delete: `bootShippedDefaults` with a
     `shippedCatalog` that is down and has ticks. `rootTicker`, then the test
     requires that `rescue` and `coder` are in `profile_seed_pending` (via
@@ -399,7 +474,16 @@ reachable within this task.
   - `cmd/arbitron/shipped_default_profiles_test.go`
     (`TestShippedDefaultProfilesSeedOnFirstBoot`,
     `TestShippedDefaultProfilesDeferWhenCatalogDown`): read the expected
-    aliases from `provider.BundledDefaults()`, not `ds.cfg.Profiles`;
+    aliases from `provider.BundledDefaults()`, not `ds.cfg.Profiles`, and
+    keep `shippedDefaultsWant` as an independent fixed expectation of the
+    model each alias resolves to on `shippedDefaultsCatalog`, updated for
+    all nine aliases: `default-chat`, `default-agent`, `assessor` and
+    `reviewer` on `claude-sonnet-5-5`; `interviewer`, `planner` and `rescue`
+    on `claude-opus-5-5`; `coder` on `claude-sonnet-5-5`; `toil` on
+    `claude-haiku-4-5`. The test still fails on an alias missing from either
+    side, so the gate keeps checking real model resolution against the
+    catalog fixture; the CLI argv assertions for the sonnet and opus picks
+    stay;
   - `adapter/config/profiles_test.go`: the following-default assertions move
     to a config fixture that defines those profiles explicitly, so the
     loader's handling of following profiles stays covered;

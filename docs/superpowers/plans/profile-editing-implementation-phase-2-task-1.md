@@ -1,5 +1,7 @@
 # Profile-Editing Phase 2 — Persistence, Resolver, Cache & Seeding — Implementation Plan
 
+> **Historical (superseded for default profiles):** this plan seeds profiles only into an empty store. Since METHOD-S1 (docs/slices/METHOD-S1-default-profiles.md, decisions 0071 and 0073), bundled defaults are offered once per alias, including on upgraded installs that lack an alias; a deleted default stays deleted.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Move profiles from the static config-loaded resolver to a SQLite-backed `ProfileStore` fronted by an in-memory cache, resolved at runtime via a `DynamicProfileResolver` that carries the new `ContextWindow`/`Effort` fields; seed the DB once from `config.yaml` when empty.
