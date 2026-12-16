@@ -16,7 +16,7 @@
 #   - a test binary killed by a signal or dumping a crash, or any go test exit
 #     status other than 0 or 1;
 #   - a package with no final result (go test cut off);
-#   - a failing test name that ran more than once in a package (ambiguous);
+#   - a failing test whose name ran more than once in a package (ambiguous);
 #   - more than ten failing top-level tests;
 #   - a failing test whose name is not a plain ASCII Go identifier.
 # A re-run counts as a pass only if it reports the test, and every subtest of
@@ -52,6 +52,7 @@ done
 # GOFLAGS as go sees it (the environment, else `go env -w`): every token must
 # be a flag that cannot change which tests run, or whether they run.
 goflags="$(go env GOFLAGS)" || usage "cannot read GOFLAGS from go env"
+case "$goflags" in *$'\n'*|*$'\r'*) usage "GOFLAGS holds a line break" ;; esac
 read -ra toks <<< "$goflags"
 for tok in "${toks[@]}"; do
   case "$tok" in
@@ -91,13 +92,16 @@ fatal() {
           | test("^(panic: |fatal error: |signal: |WARNING: DATA RACE|.*race detected during execution of test)"))))
       | map(.Package) | unique | .[] | "\(.) panicked or raced"),
     (map(select(.Action == "output" and (.Test // "") == "" and ((.Output // "")
-          | test("^SIG[A-Z0-9]+: |signal: "))))
+          | test("SIG[A-Z0-9]+: |signal: "))))
       | map(.Package) | unique | .[] | "\(.) crashed"),
     (group_by(.Package)
       | map(select(any(.[]; (.Test // "") == "" and (.Action | IN("pass", "fail", "skip"))) | not))
       | map(.[0].Package // .[0].ImportPath) | unique | .[] | "\(.) never finished"),
-    (map(select(.Action == "run" and (.Test // "") != "" and (.Test | contains("/") | not))) | group_by(key)
-      | map(select(length > 1)) | map(.[0]) | .[] | "\(.Package) \(.Test) ran more than once (ambiguous)"),
+    (. as $all
+      | map(select(.Action == "run" and (.Test // "") != "" and (.Test | contains("/") | not))) | group_by(key)
+      | map(select(length > 1)) | map(.[0])
+      | map(. as $r | select(any($all[]; .Action == "fail" and .Package == $r.Package and .Test == $r.Test)))
+      | .[] | "\(.Package) \(.Test) ran more than once (ambiguous)"),
     (map(select((.Test // "") != "")) | group_by(key)
       | map(select(any(.[]; .Action == "run") and (any(.[]; .Action | IN("pass", "fail", "skip")) | not)))
       | map(.[0].Package) | unique | .[] | "\(.) has a test that never finished"),
@@ -117,13 +121,16 @@ failing() {
 # the test and every subtest of it that failed in the full run or any re-run.
 # (Duplicate names are fatal above, so a pass event names this one test.)
 passed() {
-  local re="$1" pkg="$2" name="$3" want; shift 3
+  local re="$1" pkg="$2" name="$3" want r=0; shift 3
   want="$(cat "$@" "$re" | jq -Rc 'fromjson? | objects' | jq -sc --arg p "$pkg" --arg t "$name" \
-    '[.[] | select(.Action == "fail" and .Package == $p and (.Test // "" | startswith($t + "/"))) | .Test] | unique')"
-  events "$re" | jq -se --arg p "$pkg" --arg t "$name" --argjson want "$want" '
+    '[.[] | select(.Action == "fail" and .Package == $p and (.Test // "" | startswith($t + "/"))) | .Test] | unique')" \
+    || die "jq failed collecting the failed subtests of $name"
+  events "$re" > "$TMP/ev" || die "jq failed reading $re"
+  jq -se --arg p "$pkg" --arg t "$name" --argjson want "$want" '
     . as $all
     | ([$t] + $want | all(. as $x | any($all[]; .Action == "pass" and .Package == $p and .Test == $x)))
-  ' > /dev/null
+  ' "$TMP/ev" > /dev/null || r=$?
+  case "$r" in 0) return 0 ;; 1) return 1 ;; *) die "jq failed judging $re" ;; esac
 }
 
 # failed_any <json-file>: the run reported a failure event. Dies if jq fails.
@@ -163,7 +170,9 @@ while IFS=$'\t' read -r pkg name; do
     rerc=0
     gotest "$TMP/re$i.json" "${RERUN[@]}" -count=1 -run "^${name}\$" "$pkg" > "$TMP/re$i.out" || rerc=$?
     why="$(fatal "$TMP/re$i.json")"
-    if [ -z "$why" ] && [ "$rerc" -ne 0 ] && ! failed_any "$TMP/re$i.json"; then
+    if [ -z "$why" ] && [ "$rerc" -gt 1 ]; then
+      why="go test exited $rerc"
+    elif [ -z "$why" ] && [ "$rerc" -ne 0 ] && ! failed_any "$TMP/re$i.json"; then
       why="go test exited $rerc with no failing test"
     fi
     if [ -n "$why" ]; then

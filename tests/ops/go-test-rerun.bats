@@ -414,3 +414,56 @@ fakego() {
   [[ "$output" == *"go test exited 137"* ]]
   [ "$(cat "$GTR_STATE/calls")" -eq 2 ]
 }
+
+@test "a passing duplicate name does not stop an unrelated flaky test's re-run" {
+  pkg a 'func TestDup(t *testing.T) {}' 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  printf 'package a_test\n\nimport "testing"\n\nfunc TestDup(t *testing.T) {}\n' > "$M/a/ext_test.go"
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"flaky: ex.com/m/a TestFlaky"* ]]
+}
+
+@test "GOFLAGS with a line break is refused" {
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  GOFLAGS=$'-mod=mod\n-run=^$' run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 2 ]
+  GOFLAGS=$'-mod=mod\r-run=^$' run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 2 ]
+  [ "$(runs a.A)" -eq 0 ]
+}
+
+@test "a jq failure while collecting failed subtests fails closed with exit 3" {
+  mkdir -p "$BATS_TEST_TMPDIR/jqbin"
+  printf '#!/bin/bash\ncase " $* " in *" -sc "*) exit 5 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$BATS_TEST_TMPDIR/jqbin/jq"
+  chmod +x "$BATS_TEST_TMPDIR/jqbin/jq"
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/jqbin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"jq failed collecting the failed subtests of TestFlaky"* ]]
+}
+
+@test "a jq failure while judging a re-run fails closed with exit 3" {
+  mkdir -p "$BATS_TEST_TMPDIR/jqbin"
+  printf '#!/bin/bash\ncase " $* " in *" --argjson "*) exit 5 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$BATS_TEST_TMPDIR/jqbin/jq"
+  chmod +x "$BATS_TEST_TMPDIR/jqbin/jq"
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/jqbin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"jq failed judging"* ]]
+}
+
+@test "a re-run killed after reporting its failure stops the run at once" {
+  fakego 'if [ $n -eq 2 ]; then "$real" "$@"; exit 137; fi; exec "$real" "$@"'
+  pkg a 'func TestT(t *testing.T) { if bump(t, "T") < 3 { t.Fatal("x") } }'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(cat "$GTR_STATE/calls")" -eq 2 ]
+}
+
+@test "a crash dump after unterminated output fails at once" {
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }' \
+        'func TestMain(m *testing.M) { c := m.Run(); if c != 0 { os.Stdout.WriteString("cleanup..."); syscall.Kill(os.Getpid(), syscall.SIGQUIT); select {} }; os.Exit(c) }'
+  run "$SCRIPT" -count=1 ./...
+  [ "$status" -eq 1 ]
+  [ "$(runs a.F)" -eq 1 ]
+}
