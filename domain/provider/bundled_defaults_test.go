@@ -18,9 +18,9 @@ type bundledCatalogSource struct{}
 
 func bundledProof(model string) provider.EligibleCandidate {
 	return provider.EligibleCandidate{
-		Model:         model,
-		CanonicalID:    "anthropic/" + model,
-		PathRevision:   "bundled-default-path",
+		Model:        model,
+		CanonicalID:  "anthropic/" + model,
+		PathRevision: "bundled-default-path",
 		ExecutionRevision: provider.ExecutionRevision{
 			ID: "bundled-default-path", PolicyRevision: 1,
 		},

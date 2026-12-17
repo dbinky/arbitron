@@ -344,7 +344,7 @@ in `samples/`.
   asserted per alias against that fixed expectation, not against another
   call of `BundledDefaults()`. Confirm it
   fails to compile.
-- [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
+- [x] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
   `go test ./domain/provider/ -run BundledDefaults -count=1`.
 
