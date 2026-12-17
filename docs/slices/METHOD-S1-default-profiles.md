@@ -5,7 +5,7 @@ root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
 scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
 produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds]
-consumes: [SeedProfiles, SeedBatch, ValidateSelection, initDomainWithModelDependencies, ProfilesFromConfig]
+consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
 ---
 
