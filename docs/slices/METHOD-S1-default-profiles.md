@@ -350,7 +350,7 @@ in `samples/`.
 
 ## Task 2: The per-alias record
 
-- [ ] In `adapter/sqlite/profile_seed_test.go` add
+- [x] In `adapter/sqlite/profile_seed_test.go` add
   `TestEnqueueDefaultSeeds` (on `setupTestDB`), one subtest each: a new alias
   on an empty store is recorded with `source = 'bundled'` and enqueued; an
   alias already recorded is neither enqueued nor re-recorded (also after its
@@ -360,7 +360,7 @@ in `samples/`.
   candidate (not the bundled one) is enqueued; an alias already pending stays
   pending once, with `source = ''`; the call never creates the
   `profile_seed_state` marker.
-- [ ] In the same file add `TestEnqueueDefaultSeedsConfigReplacesPendingBundled`,
+- [x] In the same file add `TestEnqueueDefaultSeedsConfigReplacesPendingBundled`,
   one subtest each: a pending row enqueued as `bundled` is rewritten to the
   config candidate by a later call that has the alias in `configCandidates`,
   keeps its position, gets `source = 'config'`, and the alias is returned; a
@@ -370,7 +370,7 @@ in `samples/`.
   `source = ''` (a legacy snapshot whose profile explicitly differs from
   the `legacyStock` entry passed for its alias) is not rewritten; nothing is inserted
   when the `bundled` row is no longer pending.
-- [ ] In the same file add `TestEnqueueDefaultSeedsLegacyStockRow`, one
+- [x] In the same file add `TestEnqueueDefaultSeedsLegacyStockRow`, one
   subtest each, with alias `coder` recorded (`source = ''`) and a valid
   pending `coder` row: when the row equals `coder`'s `legacyStock` entry
   and `configCandidates` has a different `coder`, the call replaces the
@@ -381,7 +381,7 @@ in `samples/`.
   `source = 'bundled'`; when it differs from the `legacyStock` entry, a
   config `coder` does not replace it and `source` stays `''`; when a
   `coder` profile is stored, nothing changes.
-- [ ] In the same file add `TestDefaultSeedWritesAreAtomic`: five cases
+- [x] In the same file add `TestDefaultSeedWritesAreAtomic`: five cases
   (the four operations below, the legacy conversion counted once per
   destination), each making two writes, with one subtest per write: ten
   subtests. So a failure is injected after the other write of the pair has
@@ -415,7 +415,7 @@ in `samples/`.
     target, one subtest faults the pending-row update and one faults the
     `source` transition itself (`''` to `bundled`, or `''` to `config`);
     the legacy pending payload and `source = ''` survive.
-- [ ] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
+- [x] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
   pending following original with `source = 'config'` is returned; one
   with `source = ''` is returned; one with `source = 'bundled'` and one for
   an alias with no `profile_default_seed` row (a config-only alias) are not
@@ -425,11 +425,11 @@ in `samples/`.
   and neither is one that is pinned but has a `FollowTarget` or one that is
   following with no `FollowTarget`; an alias with no pending row is not
   returned, whether or not a profile is stored for it.
-- [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
+- [x] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
   pending `bundled` row for `a` is replaced by `x`, not `y`.
-- [ ] In the same file add `TestReplaceProfileSeedRecordsSource`, one subtest
+- [x] In the same file add `TestReplaceProfileSeedRecordsSource`, one subtest
   each, each starting with an invalid pending `rescue` original and
   `rescue` recorded through `EnqueueDefaultSeeds`: with no config
   candidate for `rescue` (`config_json` NULL), `ReplaceProfileSeed` with
@@ -445,7 +445,7 @@ in `samples/`.
   `TestEnqueueDefaultSeeds`, a call sets `config_json` for an alias the
   config defines and resets it to NULL on a later call whose config does
   not define it.
-- [ ] In the same file add `TestPendingProfileSeedSkipsRecordedAliases`: on a
+- [x] In the same file add `TestPendingProfileSeedSkipsRecordedAliases`: on a
   store with no marker and no profiles, with alias `a` recorded in
   `profile_default_seed` and `b` not, `PendingProfileSeed(ctx, [a, b])`
   returns only `b`, writes the marker, and leaves no row for `a`. A second
@@ -461,13 +461,13 @@ in `samples/`.
   `d` unrecorded) snapshots `c` and `d` at positions after `y`'s; after
   closing and reopening the database, `PendingProfileSeed(ctx, nil)`
   returns `x`, `y`, `c`, `d` in that order with distinct positions.
-- [ ] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
+- [x] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
   for an alias recorded in `profile_default_seed`, creating then deleting
   (`DeleteExpected`) that profile leaves `PendingProfileSeed` with no row
   for it; with a pending row for a config-only alias (no
   `profile_default_seed` row), creating then deleting that profile leaves
   the pending row in place.
-- [ ] In the same file add `TestMigration042BackfillsLegacyDefaults`. Build
+- [x] In the same file add `TestMigration042BackfillsLegacyDefaults`. Build
   the old schema the way `TestAnnouncementMigrationPreservesExistingEvents`
   (`adapter/sqlite/model_announcement_repo_test.go`) does: create
   `schema_migrations`, apply every `migrationsFS` up file with version up to
@@ -478,7 +478,7 @@ in `samples/`.
   `toil`). A second database without the marker but with a profile for a
   legacy alias (`coder`) records none, so the test fails if either the alias
   filter or the marker guard is missing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
+- [x] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
   and confirm each fails (compile failure or missing table).
 - [ ] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
