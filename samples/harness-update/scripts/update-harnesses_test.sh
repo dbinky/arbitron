@@ -22,6 +22,19 @@ SCRIPT="$SCRIPT_DIR/update-harnesses.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# SYS: the system tools, minus any real harness. A host or image with claude,
+# codex, pi or opencode installed (the dev tools image ships pi) must not leak
+# one into the "not installed" case; only the fakes in $BIN are harnesses.
+SYS="$TMP/sys"; mkdir -p "$SYS"
+for d in /usr/local/bin /usr/bin /bin; do
+  [ -d "$d" ] || continue
+  for f in "$d"/*; do
+    n="${f##*/}"
+    case "$n" in claude|codex|pi|opencode) continue ;; esac
+    [ -e "$SYS/$n" ] || [ -L "$SYS/$n" ] || ln -s "$f" "$SYS/$n"
+  done
+done
+
 fails=0
 check() { # desc actual expected
   if [ "$2" = "$3" ]; then
@@ -73,7 +86,7 @@ SH
 
 run() { # -> stdout JSON; exit code in $RC
   RC=0
-  OUT="$(printf '{"workspace":"/tmp/x"}' | PATH="$BIN:/usr/bin:/bin" sh "$SCRIPT" 2>/dev/null)" || RC=$?
+  OUT="$(printf '{"workspace":"/tmp/x"}' | PATH="$BIN:$SYS" sh "$SCRIPT" 2>/dev/null)" || RC=$?
 }
 status_of() { printf '%s' "$OUT" | jq -r --arg t "$1" '.results[] | select(.tool==$t) | .status'; }
 
