@@ -43,9 +43,11 @@ func NewSeeder(source SampleSource, repo workflow.Repository, published workflow
 	return &Seeder{source: source, repo: repo, published: published, ledger: ledger, owner: owner, logger: logger, validator: validator}
 }
 
-// Seed seeds every not-yet-seeded sample. A malformed sample is skipped + logged
-// and NOT recorded (so a fixed source retries later); it does not abort the
-// rest. The first infrastructure error aborts and is returned.
+// Seed seeds every not-yet-seeded sample. It logs and skips malformed or failed
+// samples without recording them, so they are retried on the next boot.
+// It returns per-sample failures joined together. Library seeding, sample
+// listing, and the initial ledger read still fail immediately. Cancellation
+// stops further attempts and adds the context error to any failures so far.
 func (s *Seeder) Seed(ctx context.Context) error {
 	if s.library != nil {
 		if err := s.seedLibrary(ctx); err != nil {
@@ -60,28 +62,35 @@ func (s *Seeder) Seed(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading seed ledger: %w", err)
 	}
+	var failures []error
 	for _, name := range names {
 		if seeded[name] {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		var err error
 		if s.stamper != nil {
-			if err := s.seedRevision(ctx, name); err != nil {
-				return err
+			err = s.seedRevision(ctx, name)
+		} else {
+			var ok bool
+			ok, err = s.seedOne(ctx, name)
+			if err == nil && ok {
+				if recordErr := s.ledger.Record(ctx, name); recordErr != nil {
+					err = fmt.Errorf("recording seeded %q: %w", name, recordErr)
+				}
 			}
-			continue
 		}
-		ok, err := s.seedOne(ctx, name)
 		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if err := s.ledger.Record(ctx, name); err != nil {
-			return fmt.Errorf("recording seeded %q: %w", name, err)
+			s.logger.Warn("failed to seed sample", "name", name, "err", err)
+			failures = append(failures, err)
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(failures, err)...)
+			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // seedOne returns (true, nil) on success, (false, nil) when the sample was
