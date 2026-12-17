@@ -755,7 +755,7 @@ reachable within this task.
 - [x] Add to `adapter/config/loader_test.go` a test that the shipped config
   defaults and the fresh-install config template define no profiles. Confirm
   it fails.
-- [ ] Remove the `profiles` entries from the config defaults and from the
+- [x] Remove the `profiles` entries from the config defaults and from the
   fresh-install config template in `adapter/config/loader.go`; replace the
   template's profile block with a short comment: defaults are bundled and
   created once by alias at startup, an alias defined here overrides the
