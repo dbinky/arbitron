@@ -254,8 +254,8 @@ only. Their output is then unchanged.
   that it does. Run `go test ./adapter/apimap/ ./adapter/sqlite/ -count=1`
   and confirm the new tests fail.
 - [ ] Make the rest of "The contract": `LinkedViewer` wired in
-  `cmd/arbitron/main.go` to `NewGraphStateReader` and `NewSubtreeEventBridge`
-  (after which
+  `cmd/arbitron/main.go` to `NewGraphStateReader` and
+  `NewSubtreeEventBridge` (after which
   `TestInstanceGetParent_GraphStateRouteKeepsBranchBody` passes again), the DTO field and its
   mapping, and the repository load if it is missing.
 - [ ] Run the root test alone and see it pass, then
