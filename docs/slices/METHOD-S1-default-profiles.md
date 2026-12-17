@@ -480,10 +480,10 @@ in `samples/`.
   filter or the marker guard is missing.
 - [x] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
   and confirm each fails (compile failure or missing table).
-- [ ] Add migration `042_profile_default_seed` (up creates the table and the
+- [x] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
   trigger and the table), following `adapter/sqlite/migrations/README.md`.
-- [ ] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`.
+- [x] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`.
   In `adapter/sqlite/profile_seed.go` implement `EnqueueDefaultSeeds`
   (including the config-replaces-pending-bundled step) and add the
   `profile_default_seed` filter to `PendingProfileSeed` before its marker
