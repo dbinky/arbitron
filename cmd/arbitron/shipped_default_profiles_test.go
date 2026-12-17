@@ -28,16 +28,21 @@ const shippedDefaultsCatalog = `{"anthropic":{"id":"anthropic","models":{
  "claude-opus-5-5-fast":{"id":"claude-opus-5-5-fast","release_date":"2026-08-02"},
  "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}}}`
 
-// shippedDefaultsWant is the model each shipped default follows to on
-// shippedDefaultsCatalog: the newest non-variant model of its tier.
+// shippedDefaultsWant is the model each bundled default follows to on
+// shippedDefaultsCatalog: the newest non-variant model of its tier. It is an
+// independent fixed expectation, so the gate keeps checking real model
+// resolution against the catalog fixture even though the aliases themselves
+// come from provider.BundledDefaults().
 var shippedDefaultsWant = map[string]string{
 	"default-chat":  "claude-sonnet-5-5",
 	"default-agent": "claude-sonnet-5-5",
 	"assessor":      "claude-sonnet-5-5",
-	"interviewer":   "claude-sonnet-5-5",
-	"reviewer":      "claude-sonnet-5-5",
-	"coder":         "claude-opus-5-5",
+	"interviewer":   "claude-opus-5-5",
 	"planner":       "claude-opus-5-5",
+	"reviewer":      "claude-sonnet-5-5",
+	"coder":         "claude-sonnet-5-5",
+	"rescue":        "claude-opus-5-5",
+	"toil":          "claude-haiku-4-5",
 }
 
 // shippedCatalog serves shippedDefaultsCatalog as the catalog source, or fails
@@ -160,8 +165,8 @@ func bootShippedDefaults(t *testing.T, catalog *shippedCatalog) (*domainStack, s
 	return ds, argvLog
 }
 
-// The shipped defaults are what a fresh install runs the bundled samples on.
-// Pinned profiles must name a fixed version, so every shipped default follows
+// The bundled defaults are what a fresh install runs the bundled samples on.
+// Pinned profiles must name a fixed version, so every bundled default follows
 // an Anthropic tier and the first boot selects the newest usable model.
 func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	catalog := &shippedCatalog{}
@@ -169,18 +174,19 @@ func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	ctx := context.Background()
 	repo := adaptsqlite.NewProfileRepo(ds.db)
 
-	shipped := map[string]bool{}
-	for _, p := range ds.cfg.Profiles {
-		shipped[p.Alias] = true
+	bundled := map[string]bool{}
+	for _, p := range provider.BundledDefaults() {
+		bundled[p.Alias] = true
 	}
 	for alias := range shippedDefaultsWant {
-		assert.True(t, shipped[alias], "the fresh-install config must ship %q", alias)
+		assert.True(t, bundled[alias], "the bundled list must ship %q", alias)
 	}
-	for alias := range shipped {
+	for _, p := range provider.BundledDefaults() {
+		alias := p.Alias
 		model, ok := shippedDefaultsWant[alias]
-		require.True(t, ok, "unexpected shipped default %q: add it to this test", alias)
+		require.True(t, ok, "unexpected bundled default %q: add it to this test", alias)
 		stored, err := repo.Get(ctx, alias)
-		require.NoError(t, err, "shipped default %q must seed on the first boot", alias)
+		require.NoError(t, err, "bundled default %q must seed on the first boot", alias)
 		assert.Equal(t, provider.SelectionFollowing, stored.SelectionMode, alias)
 		assert.Equal(t, model, stored.Model, "%q follows the newest usable model of its tier", alias)
 		binding, err := ds.profileResolver.Resolve(ctx, alias)
@@ -189,8 +195,8 @@ func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	}
 	pending, err := repo.PendingProfileSeed(ctx, nil)
 	require.NoError(t, err)
-	assert.Empty(t, pending, "no shipped default is left pending after a healthy first boot")
-	assert.Empty(t, preflightNotifications(t, ds), "no shipped default refuses triggers")
+	assert.Empty(t, pending, "no bundled default is left pending after a healthy first boot")
+	assert.Empty(t, preflightNotifications(t, ds), "no bundled default refuses triggers")
 
 	assert.Positive(t, catalog.fetched(), "selection must come from the catalog, not a hard-coded id")
 	argv := strings.Join(readArgvLog(t, argvLog), "\n")
@@ -198,7 +204,7 @@ func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	assert.Contains(t, argv, "--model claude-opus-5-5", "the opus pick is proven usable through the CLI")
 }
 
-// With the catalog down on the first boot, the shipped defaults are deferred
+// With the catalog down on the first boot, the bundled defaults are deferred
 // for retry, never refused: refusal would leave a fresh install with no
 // profiles at all.
 func TestShippedDefaultProfilesDeferWhenCatalogDown(t *testing.T) {
@@ -214,7 +220,11 @@ func TestShippedDefaultProfilesDeferWhenCatalogDown(t *testing.T) {
 		_, err := repo.Get(ctx, p.Alias)
 		assert.ErrorIs(t, err, provider.ErrProfileNotFound)
 	}
-	assert.ElementsMatch(t, []string{"default-chat", "default-agent", "assessor", "interviewer", "reviewer", "coder", "planner"}, aliases,
-		"every shipped default stays pending for the next refresh")
+	var want []string
+	for _, p := range provider.BundledDefaults() {
+		want = append(want, p.Alias)
+	}
+	assert.ElementsMatch(t, want, aliases,
+		"every bundled default stays pending for the next refresh")
 	assert.Positive(t, catalog.fetched(), "the deferral follows a real failed fetch")
 }

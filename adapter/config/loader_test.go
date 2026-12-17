@@ -9,6 +9,7 @@ import (
 
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	domainconfig "github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -725,57 +726,41 @@ func TestLegacyStockProfiles(t *testing.T) {
 	assert.Equal(t, "default-chat", adapterconfig.LegacyStockProfiles()[0].Alias)
 }
 
-// TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases verifies the
-// in-repo default profile registry satisfies the contracts of the workflows
-// shipped in this repo (PR #18 Must Fix item 4, comment 4614860006). A fresh
-// install with no deployment config.yaml must validate samples/pr-review and
-// samples/legacy-feature-pipeline honestly — those reference reviewer/coder/planner
-// (agent), interviewer (agent), and assessor (chat). Without these defaults a
-// clean clone passes workflow_validate and then dies mid-run with "unknown
-// profile alias".
+// TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases verifies
+// the bundled default profile registry satisfies the contracts of the
+// workflows shipped in this repo (PR #18 Must Fix item 4, comment 4614860006).
+// A fresh install with no deployment config.yaml must validate
+// samples/pr-review and samples/legacy-feature-pipeline honestly — those
+// reference reviewer/coder/planner (agent), interviewer (agent), and assessor
+// (chat) — so the bundled list must include them with those kinds.
 func TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-
-	byAlias := make(map[string]string, len(cfg.Profiles))
-	for _, p := range cfg.Profiles {
+	byAlias := make(map[string]provider.ProfileKind)
+	for _, p := range provider.BundledDefaults() {
 		byAlias[p.Alias] = p.Kind
 	}
 
-	wantKinds := map[string]string{
-		"assessor":    "chat",
-		"interviewer": "agent",
-		"reviewer":    "agent",
-		"coder":       "agent",
-		"planner":     "agent",
+	wantKinds := map[string]provider.ProfileKind{
+		"assessor":    provider.ProfileKindChat,
+		"interviewer": provider.ProfileKindAgent,
+		"reviewer":    provider.ProfileKindAgent,
+		"coder":       provider.ProfileKindAgent,
+		"planner":     provider.ProfileKindAgent,
 	}
 	for alias, kind := range wantKinds {
 		got, ok := byAlias[alias]
-		require.True(t, ok, "default profile registry must include alias %q", alias)
+		require.True(t, ok, "bundled default registry must include alias %q", alias)
 		assert.Equal(t, kind, got, "alias %q must be kind %q", alias, kind)
 	}
 }
 
-// TestLoad_DefaultProfileRegistry_AgentToolScopes verifies the in-repo default
+// TestLoad_DefaultProfileRegistry_AgentToolScopes verifies the bundled default
 // registry ships an explicit minimal AllowedTools per agent profile (PR #18
 // item 1b). Reviewers are read + comment only (no Write/Edit); coder gets full
 // dev; interviewer/planner get write-capable scopes for artifact authoring.
 // Chat profiles (assessor) stay tool-suppressed (no AllowedTools).
 func TestLoad_DefaultProfileRegistry_AgentToolScopes(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-
 	byAlias := map[string][]string{}
-	for _, p := range cfg.Profiles {
+	for _, p := range provider.BundledDefaults() {
 		byAlias[p.Alias] = p.AllowedTools
 	}
 
@@ -791,57 +776,52 @@ func TestLoad_DefaultProfileRegistry_AgentToolScopes(t *testing.T) {
 
 // TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults verifies the
 // feature-pipeline sample's DEFAULT profile registry: the interviewer follows
-// the Anthropic sonnet tier on the inherited (claude-code) backend so a fresh
-// install runs the bundled sample out of the box, while planner/coder follow
-// the opus tier on claude-code. No default names a fixed model, so none goes
-// stale. The codex mixed-model split ships as a COMMENTED example in
-// the sample config, not the active default (PR #32 Must Fix #4 — do not ship a
+// an Anthropic tier on the inherited (claude-code) backend so a fresh install
+// runs the bundled sample out of the box, while planner/coder follow their
+// tiers on claude-code. No bundled default names a fixed model, so none goes
+// stale. The codex mixed-model split ships as a COMMENTED example in the
+// sample config, not the active default (PR #32 Must Fix #4 — do not ship a
 // default the authoring host could not run).
 func TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-
-	byAlias := make(map[string]domainconfig.ProfileConfig, len(cfg.Profiles))
-	for _, p := range cfg.Profiles {
+	bundled := provider.BundledDefaults()
+	byAlias := make(map[string]provider.Profile, len(bundled))
+	for _, p := range bundled {
 		byAlias[p.Alias] = p
 	}
 
-	// interviewer → inherited claude-code backend, following sonnet, so it runs
-	// out of the box on the claude subscription; it must NOT pin codex.
+	// interviewer -> inherited claude-code backend, following a tier, so it
+	// runs out of the box on the claude subscription; it must NOT pin codex.
 	interviewer := byAlias["interviewer"]
-	assert.Equal(t, "agent", interviewer.Kind)
+	assert.Equal(t, provider.ProfileKindAgent, interviewer.Kind)
 	assert.NotEqual(t, "codex", interviewer.Backend, "default interviewer must NOT pin codex (would need codex installed+logged-in)")
 	assert.Empty(t, interviewer.Backend, "default interviewer must inherit the backend (empty)")
-	assert.Equal(t, "following", interviewer.SelectionMode)
-	assert.Equal(t, &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "sonnet"}, interviewer.FollowTarget)
+	assert.Equal(t, provider.SelectionFollowing, interviewer.SelectionMode)
+	require.NotNil(t, interviewer.FollowTarget)
+	assert.Equal(t, "anthropic", interviewer.FollowTarget.Provider)
 
-	// planner + coder → claude-code / following opus / agent.
+	// planner + coder -> claude-code / following their tiers / agent.
 	for _, alias := range []string{"planner", "coder"} {
 		p := byAlias[alias]
-		assert.Equal(t, "agent", p.Kind, "%s must be agent kind", alias)
+		assert.Equal(t, provider.ProfileKindAgent, p.Kind, "%s must be agent kind", alias)
 		assert.Equal(t, "claude-code", p.Backend, "%s must run on claude-code", alias)
-		assert.Equal(t, "following", p.SelectionMode, "%s must follow its tier", alias)
-		assert.Equal(t, &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "opus"}, p.FollowTarget, "%s must follow opus", alias)
+		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "%s must follow its tier", alias)
+		require.NotNil(t, p.FollowTarget, "%s must name a follow target", alias)
+		assert.Equal(t, "anthropic", p.FollowTarget.Provider, alias)
 		assert.Empty(t, p.Model, "%s must not name a fixed model that goes stale", alias)
 	}
 
-	// No shipped default is pinned: a pinned profile needs a fixed model
+	// No bundled default is pinned: a pinned profile needs a fixed model
 	// version, and an empty one is refused at seed time.
-	for _, p := range cfg.Profiles {
-		assert.Equal(t, "following", p.SelectionMode, "shipped default %q must follow a tier", p.Alias)
-		require.NotNil(t, p.FollowTarget, "shipped default %q must name a follow target", p.Alias)
+	for _, p := range bundled {
+		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "bundled default %q must follow a tier", p.Alias)
+		require.NotNil(t, p.FollowTarget, "bundled default %q must name a follow target", p.Alias)
 		assert.Equal(t, "anthropic", p.FollowTarget.Provider, p.Alias)
 	}
 
 	// assessor stays chat-kind (it backs the feature-pipeline llm_call node, so
 	// it MUST remain a chat profile or the sample workflow fails kind-matching
 	// validation). Backend is ignored on chat profiles.
-	assert.Equal(t, "chat", byAlias["assessor"].Kind)
+	assert.Equal(t, provider.ProfileKindChat, byAlias["assessor"].Kind)
 }
 
 // ---- Phase 6 Task 1: AuthConfig loading & validation ----

@@ -780,7 +780,7 @@ reachable within this task.
   info. A failure returns `seeding profiles: ...` as today. Run
   `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it passes.
-- [ ] Move the existing coverage of the shipped defaults to the bundled list,
+- [x] Move the existing coverage of the shipped defaults to the bundled list,
   keeping each assertion's intent (no test is deleted or skipped):
   - `cmd/arbitron/shipped_default_profiles_test.go`
     (`TestShippedDefaultProfilesSeedOnFirstBoot`,

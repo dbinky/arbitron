@@ -116,15 +116,27 @@ profiles:
 	assert.Equal(t, "azure-prod", got[0].ConnectionRef)
 }
 
-// Edge: with no profiles block in YAML, defaults supply the base default-chat
-// and default-agent pair, both following the Anthropic sonnet tier. The default registry also
-// ships the in-repo workflow aliases (covered by
-// TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases), so this
-// test asserts the base pair is present rather than an exact count.
+// A config.yaml that defines the base pair explicitly loads it as following
+// profiles: the shipped config defaults define none from this release on
+// (defaults are bundled in code), so this fixture keeps the loader's handling
+// of following profiles covered.
 func TestLoad_ProfilesDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	yamlContent := `
+profiles:
+  - alias: "default-chat"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "default-agent"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0o600))
 
 	cfg, err := adapterconfig.Load(configPath)
 	require.NoError(t, err)
@@ -138,23 +150,57 @@ func TestLoad_ProfilesDefaults(t *testing.T) {
 	assert.Equal(t, domainconfig.ProfileConfig{Alias: "default-agent", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet}, byAlias["default-agent"])
 }
 
-// A deployment config.yaml with no profiles block takes the profiles from the
-// built-in defaults map, not the generated template: that copy must follow the
-// same tiers, or such an install seeds nothing.
+// A deployment config.yaml that defines the in-repo workflow aliases as
+// following profiles loads them with their tiers intact: that is what such an
+// install seeds now that the built-in defaults map carries no profiles.
 func TestLoad_NoProfilesBlockUsesFollowingDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	require.NoError(t, os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0o600))
+
+	yamlContent := `
+profiles:
+  - alias: "default-chat"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "default-agent"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "assessor"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "interviewer"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "reviewer"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "coder"
+    kind: "agent"
+    backend: "claude-code"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "opus" }
+  - alias: "planner"
+    kind: "agent"
+    backend: "claude-code"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "opus" }
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0o600))
 
 	cfg, err := adapterconfig.Load(configPath)
 	require.NoError(t, err)
 
 	tiers := map[string]string{}
 	for _, p := range cfg.Profiles {
-		assert.Equal(t, "following", p.SelectionMode, "default %q must follow a tier", p.Alias)
-		assert.Empty(t, p.Model, "default %q must not name a model that goes stale", p.Alias)
-		require.NotNil(t, p.FollowTarget, "default %q must name a follow target", p.Alias)
+		assert.Equal(t, "following", p.SelectionMode, "profile %q must follow a tier", p.Alias)
+		assert.Empty(t, p.Model, "profile %q must not name a model that goes stale", p.Alias)
+		require.NotNil(t, p.FollowTarget, "profile %q must name a follow target", p.Alias)
 		assert.Equal(t, "anthropic", p.FollowTarget.Provider, p.Alias)
 		tiers[p.Alias] = p.FollowTarget.Tier
 	}
