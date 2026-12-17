@@ -3,7 +3,7 @@ slice: engine-webhook-expiry-waiting-only
 title: A webhook-wait expiry fails a run only if it is still waiting
 root_test: domain/queue:TestOnTimerFired_WebhookTimeout_RunRestartedMeanwhileIsUntouched
 entry_point: OnTimerFired
-scope_paths: [domain/queue/, adapter/sqlite/]
+scope_paths: [domain/queue/, adapter/sqlite/, docs/slices/ENGINE-webhook-expiry-waiting-only.md]
 depends_on: []
 produces: [WaitingFailer, FailIfWaiting]
 consumes: [OnTimerFired, SetFailed]
