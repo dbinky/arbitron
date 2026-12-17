@@ -515,18 +515,31 @@ reachable within this task.
     a profile following `anthropic`/`sonnet` cannot be prepared while one
     following `anthropic`/`opus` can. Existing callers leave all three unset
     and are unchanged.
+  - `keyFreeConfigRoot(t) (configPath string)`: the same as
+    `generatedConfigRoot` (`cmd/arbitron/generated_config_boot_test.go`),
+    except that it sets `ARBITRON_MASTER_KEY` to the empty string, so no
+    key is written into the test and none comes from the environment. A
+    boot with no connections needs no key
+    (`adaptcrypto.RequireMasterKeyIfConnections`). `generatedConfigRoot` and
+    its existing callers are unchanged. No boot in this slice uses
+    `generatedConfigRoot` or `bootShippedDefaults`, whose hard-coded key is
+    in the real key format.
+  - `ephemeralMasterKey(t)`: sets `ARBITRON_MASTER_KEY` to the base64
+    encoding of 32 bytes read from `crypto/rand` at test run time, for the
+    one boot that stores a connection, which the startup check requires a
+    key for. The key is never written into the source.
   - `prepareRootDB(t, configYAML string, legacy bool, seed func(*testing.T, *sql.DB)) (configPath string)`:
-    calls `generatedConfigRoot`; writes `configYAML` to the config path, or,
+    calls `keyFreeConfigRoot`; writes `configYAML` to the config path, or,
     when it is empty, lets `adapterconfig.Load` generate the fresh-install
     file; opens the file-backed database at `arbitron.db` beside the config
-    (the path `generatedConfigRoot` sets) with `adaptsqlite.Open` and runs
+    (the path `keyFreeConfigRoot` sets) with `adaptsqlite.Open` and runs
     `adaptsqlite.RunMigrations`. When `legacy` is set it then returns the
     database to migration 041: it requires that 42 is the highest version in
     `schema_migrations` (so a later migration forces a review of this
     fixture), executes
     `adapter/sqlite/migrations/042_profile_default_seed.down.sql` read from
     disk, and deletes version 42 from `schema_migrations`. It then runs
-    `seed` on that database (raw SQL for the marker and
+    `seed` (when it is not nil) on that database (raw SQL for the marker and
     `profile_seed_pending` rows, `adaptsqlite.NewProfileRepo(db).Create`
     and `UpdateExpected` for profiles, which touch no 042 object) and closes
     it.
@@ -544,7 +557,7 @@ reachable within this task.
   model it already has), with subtests:
   - fresh: the subtest body itself, not a helper (the wiring gate reads only
     the root test's body and does not follow helper calls), does what
-    `bootShippedDefaults` does: `configPath := generatedConfigRoot(t)`,
+    `bootShippedDefaults` does, but key-free: `configPath := keyFreeConfigRoot(t)`,
     `adapterconfig.Load(configPath)` (the fresh-install file),
     `t.Setenv("ARBITRON_SAMPLES_SEED", "false")`, `useFakeClaude(t)`, and
     then calls
@@ -554,10 +567,15 @@ reachable within this task.
     following profile resolved to the newest eligible base model of its tier
     (for opus, `claude-opus-5-5`, not the later-released
     `claude-opus-5-5-fast` variant the fixture also lists), with the
-    effort the list gives and the default context window (each stored
-    profile's context is the repository's normalized default,
-    `provider.ContextDefault`, asserted as that literal, not read back from
-    `BundledDefaults()`); nothing is left pending; every alias is in
+    stored effort and context fixed in the test as literals, not read back
+    from `BundledDefaults()`: SQLite stores an empty effort as
+    `provider.EffortDefault` and an empty context as
+    `provider.ContextDefault`, so the expected stored effort is
+    `provider.EffortHigh` for `interviewer` and `planner`,
+    `provider.EffortMedium` for `rescue`, and `provider.EffortDefault` for
+    the other six aliases, and every stored context is
+    `provider.ContextDefault` (the bundled-list test keeps its own
+    expectation of an empty effort for those six); nothing is left pending; every alias is in
     `profile_default_seed`.
   - marker-free, already recorded: `prepareRootDB` with `legacy` false,
     `seed` recording every `BundledDefaults()` alias in
@@ -675,7 +693,9 @@ reachable within this task.
   - a corrected config entry repairs a following seed that can never be
     stored, during an outage: the test sets LunaRoute capabilities listing
     `glm-5.3` (`lunaroute_models: glm-5.3: {}`, as
-    `lunaroute_chat_wiring_test.go` does) and stores the route metadata of
+    `lunaroute_chat_wiring_test.go` does), calls `ephemeralMasterKey(t)`
+    after `prepareRootDB` and before `bootRootAt`, and stores the route
+    metadata of
     a LunaRoute connection `lr` with no credential (the connection row
     only, through the connection store's metadata path or raw SQL; no key,
     nothing credential-shaped), with every outbound provider call stubbed;
@@ -701,8 +721,10 @@ reachable within this task.
     (`require.Eventually`, up to 10 seconds) until `rescue` is stored and
     not pending, then asserts it follows `anthropic`/`opus` with the config's
     tools: the newest config entry wins while the alias is pending.
-  - outage, then admin create and delete: `bootShippedDefaults` with a
-    `shippedCatalog` that is down and has ticks. `rootTicker`, then the test
+  - outage, then admin create and delete: `prepareRootDB` with an empty
+    config (the fresh-install file), `legacy` false and no `seed`, then
+    `bootRootAt` with a `shippedCatalog` that is down and has ticks (the
+    key-free equivalent of `bootShippedDefaults`). `rootTicker`, then the test
     requires that `rescue` and `coder` are in `profile_seed_pending` (via
     `pendingSeedOriginals`) and not stored. An admin then creates `rescue`
     through `ds.profileSvc.Create` as a pinned profile (if the service
