@@ -135,8 +135,11 @@ the next workflow run **without a restart**.
 - On **first run** (empty providers table), the database is **seeded once** from
   the existing `config.yaml` profiles plus the built-in default profiles.
 - **Thereafter the database is the sole source of truth**; `config.yaml`
-  profile entries are ignored. (Non-profile settings in `config.yaml` are
-  unaffected.)
+  profile entries are ignored. (Historical for the bundled default aliases:
+  since METHOD-S1, a `config.yaml` entry for a bundled alias is used when
+  that alias is first offered or while it is still pending; see the note
+  above and docs/slices/METHOD-S1-default-profiles.md. Non-profile settings
+  in `config.yaml` are unaffected.)
 - The result: an existing deployment upgrades with its current profiles intact,
   then manages them live via MCP.
 

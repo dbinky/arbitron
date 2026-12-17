@@ -147,7 +147,12 @@ in `samples/`.
   and the catalog down) leaves the marker unset, and a config-only alias
   added before a later boot is still snapshotted then. The existing
   stored-profile guard (the marker is written whenever a profile exists)
-  runs first, unchanged. Because
+  runs first, unchanged. The snapshot appends after the journal: its rows
+  take positions after the highest `position` already in
+  `profile_seed_pending` (from 0 when it is empty), in candidate order, as
+  `EnqueueDefaultSeeds` already does, so bundled rows enqueued earlier at
+  this boot and config-only rows never share a position, and the journal's
+  order (bundled first, then the snapshot) survives a reopen. Because
   `startWork` calls `EnqueueDefaultSeeds` with every bundled alias before
   `SeedProfiles`, every bundled alias is recorded by then: bundled aliases
   enter the journal only through `EnqueueDefaultSeeds`, and the snapshot
@@ -333,7 +338,11 @@ in `samples/`.
   `TestBundledDefaults_Shape`: aliases are unique; every entry is following
   with a non-empty provider and tier, no model and no connection; every entry
   passes `ValidateSelection`; the aliases are exactly the contract's rows (the table plus `toil`), in
-  their order, with its kinds, backends, tiers, efforts and tools. Confirm it
+  their order, with its kinds, backends, tiers, efforts and tools; and
+  every entry's `ContextWindow` is empty (the contract's Context column is
+  empty for all nine aliases, so each leaves the axis at its default),
+  asserted per alias against that fixed expectation, not against another
+  call of `BundledDefaults()`. Confirm it
   fails to compile.
 - [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
@@ -446,7 +455,12 @@ in `samples/`.
   and leaves `profile_seed_state` empty; a later call with `[a, c]` (`c`
   unrecorded) then snapshots `c` and writes the marker. A fourth: with no
   marker, a stored profile and only recorded candidates, the marker is
-  written (the stored-profile guard, unchanged).
+  written (the stored-profile guard, unchanged). A fifth, a mixed queue:
+  on a store with no marker and no profiles, `EnqueueDefaultSeeds` enqueues
+  bundled `x` and `y`; `PendingProfileSeed(ctx, [x, y, c, d])` (`c` and
+  `d` unrecorded) snapshots `c` and `d` at positions after `y`'s; after
+  closing and reopening the database, `PendingProfileSeed(ctx, nil)`
+  returns `x`, `y`, `c`, `d` in that order with distinct positions.
 - [ ] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
   for an alias recorded in `profile_default_seed`, creating then deleting
   (`DeleteExpected`) that profile leaves `PendingProfileSeed` with no row
@@ -540,8 +554,11 @@ reachable within this task.
     following profile resolved to the newest eligible base model of its tier
     (for opus, `claude-opus-5-5`, not the later-released
     `claude-opus-5-5-fast` variant the fixture also lists), with the
-    effort and context window the list gives; nothing is left pending; every
-    alias is in `profile_default_seed`.
+    effort the list gives and the default context window (each stored
+    profile's context is the repository's normalized default,
+    `provider.ContextDefault`, asserted as that literal, not read back from
+    `BundledDefaults()`); nothing is left pending; every alias is in
+    `profile_default_seed`.
   - marker-free, already recorded: `prepareRootDB` with `legacy` false,
     `seed` recording every `BundledDefaults()` alias in
     `profile_default_seed` (no marker, no profiles), and a config defining
@@ -830,18 +847,26 @@ reachable within this task.
   over the bundled default while that alias is still pending, and a deleted
   default stays deleted (link `docs/install/README.md`'s "Default profiles").
   State decision 0129's upgrade exception in plain words: a pending default
-  left by an earlier release that exactly matches that release's stock
-  default, for an alias with no stored profile, counts as stock, so it is
-  replaced by the current `config.yaml` entry for that alias or, if there is
-  none, by the bundled default. Any other pending default left by an
-  earlier release counts as your own `config.yaml` choice. At boot, before
+  left by an earlier release that exactly matches one of the seven stock
+  defaults the release just before this one shipped (`default-chat`,
+  `default-agent`, `assessor`, `interviewer`, `planner`, `reviewer`,
+  `coder`, as they were in that release's built-in defaults), for an alias
+  with no stored profile, counts as stock, so it is replaced by the current
+  `config.yaml` entry for that alias or, if there is none, by the bundled
+  default. The comparison is only against that one release's defaults: a
+  pending default left by an even older release whose values differ from
+  them, like any other pending default left by an earlier release, counts
+  as your own `config.yaml` choice. At boot, before
   anything is prepared, a pending bundled default is replaced by the
   `config.yaml` entry for its alias, if there is one, straight away. A
   pending default that is your own choice and follows a tier is never
-  replaced by the bundled default, even during an outage. At a boot or a
-  retry, any pending default, including one of your own that follows a
-  tier, is replaced by a different current `config.yaml` entry for its alias
-  only when it cannot itself be prepared (for example during an outage, or
+  replaced by the bundled default, even during an outage. Those two
+  boot-time steps (the stock conversion and the override of a pending
+  bundled default) happen whether or not anything can be prepared. Apart
+  from them, when the server prepares pending defaults (at a boot or a
+  retry), any pending default, including one of your own that follows a
+  tier, is replaced by a different current `config.yaml` entry for its
+  alias only when it cannot itself be prepared (for example during an outage, or
   because it can never be stored) and that entry can. A pending bundled
   default, or one of your own that is pinned or malformed, is replaced by
   the bundled default under the same condition only when there is no
