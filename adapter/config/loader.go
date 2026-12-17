@@ -317,6 +317,33 @@ layout:
 `
 }
 
+// LegacyStockProfiles returns the shipped stock default profiles of the
+// release before the bundled default profiles: the seven legacy aliases with
+// the values they had then, coder still following the pre-0124 opus tier.
+// They are ONLY used to classify pending seed rows journaled before that
+// release (decision 0129): a pending row that equals its alias's stock entry
+// counts as stock, not as the user's own config choice. Never offer them as
+// seed candidates; the live defaults are provider.BundledDefaults.
+//
+// The returned slice is fresh on every call: callers may modify it.
+func LegacyStockProfiles() []domainconfig.ProfileConfig {
+	sonnet := func() *domainconfig.FollowTargetConfig {
+		return &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "sonnet"}
+	}
+	opus := func() *domainconfig.FollowTargetConfig {
+		return &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "opus"}
+	}
+	return []domainconfig.ProfileConfig{
+		{Alias: "default-chat", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "default-agent", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "assessor", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "interviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet(), AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+		{Alias: "reviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash(gh:*)", "Bash(git:*)"}},
+		{Alias: "coder", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus(), AllowedTools: []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}},
+		{Alias: "planner", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus(), AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+	}
+}
+
 // Load reads configuration from defaults, an optional YAML file at configPath,
 // and environment variables. The precedence order (highest to lowest) is:
 //

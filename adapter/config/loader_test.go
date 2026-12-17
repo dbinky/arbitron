@@ -698,6 +698,33 @@ func TestLoad_NoShippedDefaultProfiles(t *testing.T) {
 	}
 }
 
+// TestLegacyStockProfiles verifies the shipped stock defaults of the release
+// before the bundled default profiles: exactly the seven legacy aliases, with
+// coder still following the pre-0124 opus tier. They are only used to
+// classify pending rows journaled before that release (decision 0129).
+func TestLegacyStockProfiles(t *testing.T) {
+	stock := adapterconfig.LegacyStockProfiles()
+	sonnet := &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "sonnet"}
+	opus := &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "opus"}
+	require.Equal(t, []domainconfig.ProfileConfig{
+		{Alias: "default-chat", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet},
+		{Alias: "default-agent", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet},
+		{Alias: "assessor", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet},
+		{Alias: "interviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet, AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+		{Alias: "reviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet, AllowedTools: []string{"Read", "Grep", "Glob", "Bash(gh:*)", "Bash(git:*)"}},
+		{Alias: "coder", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus, AllowedTools: []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}},
+		{Alias: "planner", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus, AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+	}, stock)
+	for _, p := range stock {
+		if p.Alias == "coder" {
+			assert.Equal(t, "opus", p.FollowTarget.Tier, "the pre-0124 stock coder followed opus")
+		}
+	}
+	// A fresh slice each call: callers may modify it.
+	stock[0].Alias = "mutated"
+	assert.Equal(t, "default-chat", adapterconfig.LegacyStockProfiles()[0].Alias)
+}
+
 // TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases verifies the
 // in-repo default profile registry satisfies the contracts of the workflows
 // shipped in this repo (PR #18 Must Fix item 4, comment 4614860006). A fresh

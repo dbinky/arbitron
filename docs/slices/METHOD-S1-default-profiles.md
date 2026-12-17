@@ -761,7 +761,7 @@ reachable within this task.
   created once by alias at startup, an alias defined here overrides the
   bundled one, and a deleted default stays deleted. Keep the security comment
   about agent tool allowlists, now pointing at the bundled list.
-- [ ] Keep the removed loader default profiles as
+- [x] Keep the removed loader default profiles as
   `LegacyStockProfiles()` in `adapter/config/loader.go` (a fresh slice each
   call; the seven legacy aliases with the values they had before this
   slice, `coder` following `anthropic`/`opus`) with a comment that they are
