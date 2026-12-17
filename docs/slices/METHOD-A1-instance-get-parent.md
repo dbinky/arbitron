@@ -87,12 +87,26 @@ unchanged.
   `lunaroute_connection_wiring_test.go`'s caller does. It asserts that
   `instance_get` for `c` returns `parentInstanceId` equal to `p`, and that
   `instance_get` for `p` has no `parentInstanceId` key. In the same test
-  it creates, owned by another user, a private root run `q` and a child `d`
-  of `q` that the local non-admin principal can view (owned by that
-  principal, as `cmd/arbitron/mcp_rest_shape_helpers_test.go`'s
-  `shapeUserID` is used there), and calls `instance_get` for `d` under that
-  principal's context: the run is returned and has no `parentInstanceId`
-  key.
+  it first seeds two non-admin users through `ds.userRepo.Create` (as
+  `cmd/arbitron/mcp_shapes_admin_test.go` seeds `shapeUserID`), `u1` and
+  `u2`, since `instances.owner_id` must name a user. It creates a private
+  root run `q` owned by `u2` and a child `d` of `q` owned by `u1`. Under the
+  local admin, `instance_get` for `d` returns `parentInstanceId` equal to
+  `q`; under `u1`'s identity, `instance_get` for `d` returns the run with
+  no `parentInstanceId` key.
+- [ ] In the same file add
+  `TestInstanceGetParent_GraphStateRouteKeepsBranchBody`, through the
+  production REST router as a non-admin: with the same two seeded users, it
+  runs the `gs-fanout` workflow of `graph_state_e2e_test.go` (a
+  `parallel_group` with branches) owned by `u2` and private, so its branch
+  runs are created, and gives `u1` a branch run of its own to read (a
+  branch child owned by `u1`, created through `ds.instanceRepo` with the
+  group fields the running group writes). It then calls
+  `GET /api/v1/instances/{branch}/graph-state` through
+  `apiRouterAs(t, ds, u1Identity)` (`rest_parity_helpers_test.go`) and
+  asserts the branch body's nodes are rendered and the response has no
+  parent id, group run id or task key. Run it and confirm it passes on
+  today's code (the baseline).
 - [ ] Run `go test ./cmd/arbitron/ -run TestInstanceGetParent_Root -count=1`
   and confirm it fails.
 - [ ] Add `domain/engine/instance_get_parent_test.go` with
@@ -114,6 +128,9 @@ unchanged.
   for and forwards to the real `Engine.GetInstance` (`inner: eng`).
 - [ ] Make the parent check in `GetInstance` and the `getAuthorized` split
   from "The contract". Run
+  `go test ./cmd/arbitron/ -run TestInstanceGetParent_GraphStateRouteKeepsBranchBody -count=1`
+  and confirm it now fails (the branch body is lost, because `main.go`
+  still passes the redacting `eng`). Then run
   `go test ./domain/engine/ -run 'GetInstance_HidesUnviewableParentLink|TestGraphState_SelectedBranchRunShowsItsBodyAndHidesUnviewableParentLink' -count=1`:
   the parent test passes and the graph-state test now fails, because the
   redacting `Engine` viewer has cleared `ParentNodeID` and the branch
@@ -138,7 +155,8 @@ unchanged.
   that it does. Run `go test ./adapter/apimap/ ./adapter/sqlite/ -count=1`
   and confirm the new tests fail.
 - [ ] Make the rest of "The contract": `LinkedViewer` wired in
-  `cmd/arbitron/main.go` to `NewGraphStateReader`, the DTO field and its
+  `cmd/arbitron/main.go` to `NewGraphStateReader` (after which
+  `TestInstanceGetParent_GraphStateRouteKeepsBranchBody` passes again), the DTO field and its
   mapping, and the repository load if it is missing.
 - [ ] Run the root test alone and see it pass, then
   `go test ./domain/engine/ ./adapter/apimap/ ./adapter/sqlite/ ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./cmd/arbitron/ -count=1`;
