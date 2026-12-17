@@ -3,7 +3,7 @@ slice: lib-manifest-append-git-2-53
 title: manifest-append retries a push that lost a race under git 2.53
 root_test: samples/_lib/manifest-append_test.bats:a push lost to a concurrent clone under git 2.53 is retried once
 entry_point: samples/_lib/manifest-append.sh
-scope_paths: [samples/_lib/]
+scope_paths: [samples/_lib/, docs/slices/LIB-manifest-append-git-2-53.md]
 depends_on: []
 produces: []
 consumes: []
