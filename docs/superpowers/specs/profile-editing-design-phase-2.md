@@ -101,8 +101,10 @@ port over to the cache-backed resolver).
 > below, gated on an empty profile table, and its test expectations describe
 > the design as first built. For the bundled defaults, startup now offers
 > each alias once, per alias, on every install, with an alias defined in
-> `config.yaml` replacing a pending bundled candidate (not a valid
-> config-owned pending original); see
+> `config.yaml` replacing a pending bundled candidate; for a pending
+> config-owned or legacy original that follows a tier the bundled candidate
+> is suppressed, and the current config candidate stays eligible when the
+> original fails preparation; see
 > docs/slices/METHOD-S1-default-profiles.md for the current contract.
 
 Replace the `NewStaticProfileResolver(domainProfiles, connStore)` wiring with:
