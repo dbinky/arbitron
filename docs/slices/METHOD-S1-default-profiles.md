@@ -3,7 +3,7 @@ slice: METHOD-S1-default-profiles
 title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
-scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
+scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/provider/interactive_stream_selector_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
 produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds]
 consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
@@ -138,13 +138,21 @@ in `samples/`.
   With the bundled list in that candidate list, the snapshot would re-insert
   a bundled alias the record has already settled (offered and deleted, or
   recorded without an insert). So `PendingProfileSeed`
-  (`adapter/sqlite/profile_seed.go`) skips, in its one-time snapshot only,
-  every candidate whose alias has a row in `profile_default_seed`. Because
+  (`adapter/sqlite/profile_seed.go`) drops, before it decides whether to
+  take its one-time snapshot, every candidate whose alias has a row in
+  `profile_default_seed`. The marker guard then sees only the remaining
+  (unrecorded) candidates: it writes `profile_seed_state` and snapshots
+  them only when at least one remains, so a boot whose candidates are all
+  recorded bundled aliases (for example a fresh install with `profiles: []`
+  and the catalog down) leaves the marker unset, and a config-only alias
+  added before a later boot is still snapshotted then. The existing
+  stored-profile guard (the marker is written whenever a profile exists)
+  runs first, unchanged. Because
   `startWork` calls `EnqueueDefaultSeeds` with every bundled alias before
   `SeedProfiles`, every bundled alias is recorded by then: bundled aliases
   enter the journal only through `EnqueueDefaultSeeds`, and the snapshot
   still takes config-only aliases on a marker-free database, as today. The
-  marker logic, the pending read and `SeedBatch` are unchanged, so
+  pending read and `SeedBatch` are unchanged, so
   config-first repair (below) sees every candidate except the bundled one
   of a protected pending alias.
 - **Upgrades** (decision 0073, DR-025). Migration 042 creates the table and,
@@ -433,7 +441,12 @@ in `samples/`.
   `profile_default_seed` and `b` not, `PendingProfileSeed(ctx, [a, b])`
   returns only `b`, writes the marker, and leaves no row for `a`. A second
   case: with the marker already set, the call adds nothing (today's
-  behaviour, unchanged).
+  behaviour, unchanged). A third: on a store with no marker and no
+  profiles, with only `a` (recorded) as a candidate, the call adds no row
+  and leaves `profile_seed_state` empty; a later call with `[a, c]` (`c`
+  unrecorded) then snapshots `c` and writes the marker. A fourth: with no
+  marker, a stored profile and only recorded candidates, the marker is
+  written (the stored-profile guard, unchanged).
 - [ ] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
   for an alias recorded in `profile_default_seed`, creating then deleting
   (`DeleteExpected`) that profile leaves `PendingProfileSeed` with no row
@@ -459,8 +472,9 @@ in `samples/`.
 - [ ] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`.
   In `adapter/sqlite/profile_seed.go` implement `EnqueueDefaultSeeds`
   (including the config-replaces-pending-bundled step) and add the
-  `profile_default_seed` filter to `PendingProfileSeed`'s one-time snapshot
-  insert, implement `FrozenPendingSeeds` as the contract says (a read of
+  `profile_default_seed` filter to `PendingProfileSeed` before its marker
+  decision (the stored-profile guard first, then the filter, then the
+  marker and snapshot only if a candidate remains), implement `FrozenPendingSeeds` as the contract says (a read of
   `profile_seed_pending` joined to `profile_default_seed`, decoding each
   original and keeping the well-formed following ones whose `source` is
   `config` or `''`), and in the same file make `ReplaceProfileSeed` set
@@ -633,6 +647,14 @@ reachable within this task.
     until `rescue` is stored and not pending, then asserts it is pinned to
     `claude-sonnet-4-5-20250929`: the invalid original was repaired from the
     config candidate.
+  - a fresh boot whose candidates are all recorded leaves the snapshot open:
+    first boot with `config.yaml` `profiles: []` and a `shippedCatalog`
+    that is down; after `bootRootAt` and `rootTicker`, no profile is stored
+    and `profile_seed_state` has no row. The test closes the stack, adds a
+    config-only chat profile `extra` pinned to `claude-sonnet-4-5-20250929`
+    to `config.yaml`, and restarts with `bootRootAt` and the catalog up; it
+    waits (`require.Eventually`, up to 10 seconds) until `extra` is stored
+    and asserts it matches the config entry.
   - a corrected config entry repairs a following seed that can never be
     stored, during an outage: the test sets LunaRoute capabilities listing
     `glm-5.3` (`lunaroute_models: glm-5.3: {}`, as
@@ -734,6 +756,18 @@ reachable within this task.
     side, so the gate keeps checking real model resolution against the
     catalog fixture; the CLI argv assertions for the sonnet and opus picks
     stay;
+  - `adapter/provider/interactive_stream_selector_test.go`
+    (`TestFA18_SampleProfileDispatchThroughBothArms`): it builds its
+    resolver from the loader's shipped profiles
+    (`adapterconfig.ProfilesFromConfig(cfg.Profiles)` after `Load` with no
+    `config.yaml`), which this slice removes, so `planner` and `coder` would
+    no longer resolve. Build the resolver's profiles from
+    `provider.BundledDefaults()` instead, keeping its codex-backed binding,
+    its agent factory and every interactive stream assertion (`planner` and
+    `coder` resolve to `*claudecli.AgentAdapter` and the claude stream
+    sentinel, both arms route codex). Run
+    `go test ./adapter/provider/ -run TestFA18_SampleProfileDispatchThroughBothArms -count=1`;
+    it passes;
   - `adapter/config/profiles_test.go`: the following-default assertions move
     to a config fixture that defines those profiles explicitly, so the
     loader's handling of following profiles stays covered;
@@ -772,7 +806,7 @@ reachable within this task.
     two pending rows while discovery is down, then none), the discovery,
     announcement and startup seam tests built on that helper, and their fetch
     counts.
-- [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
+- [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
 
 ## Task 4: Docs
 
