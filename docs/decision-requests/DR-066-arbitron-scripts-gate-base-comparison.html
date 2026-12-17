@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-066 · The scripts gate's base comparison keeps failing review: narrow it, drop it, or keep going?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main data-dr="DR-066">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-066</span></div>
+<h1>The scripts gate's base comparison keeps failing review: narrow it, drop it, or keep going?</h1>
+<div class="chips"><span class="chip">Bootstrap</span><span class="chip">Gates (record 0133)</span><span class="chip">Opened 2026-12-17</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>Situation:</strong> Record 0133 has the scripts gate excuse a test that already fails at the base, by matching failing test names between base and head. Four review rounds have each found new ways to make a new failure look like an old one, or to excuse a test that never ran: 8, 6, 5 and now 5 findings, all in name matching. The race limit (0132) and the gate container's seccomp profile, built on the same branch, passed review and are what the epic is waiting for.</p><p><strong>Recommendation:</strong> 1A, 2A: excuse a failure only when the whole suite file is unchanged between base and head, and land the race limit and seccomp profile now, separately.</p>
+</div>
+<section class=prose><h2>Background</h2>
+<p>The scripts gate runs every bats suite and *_test.sh the branch could affect. Before record 0133, any failure failed the gate, so a test already broken on main blocked every slice that touched scripts. In the gate container, 218 tests failed on main, mostly because bubblewrap could not start under the default seccomp profile. The profile part of 0133 fixes those. The only failures still known on main are tests 34 and 35 of manifest-append, which also fail on the host and are queued for their own ARB-fix.</p><p>The comparison part of 0133 runs a failing suite again at the base and excuses a test that fails at both, matched by name. Astra (GPT) has reviewed it four times. Each round's findings were fixed test-first, and each next round found new ones of the same kind. Round 4 found five, all reproduced on real Bats 1.13. (1) A renamed test ending in Bats' timeout suffix is matched to a different test. (2) Invalid UTF-8 that the system's iconv accepts decodes to the same name as a real one. (3) A test whose base failure was really in setup() is matched to a head failure in its body. (4) A test named like a Bats setup failure is wrongly refused. (5) A non-ASCII byte next to a tag makes the focus scan refuse a valid suite. The first three let a new failure pass. The last two refuse valid suites, which fails closed.</p><p>Every finding needs a branch whose author crafts the test file. ARB doers write those files, and the gates exist to hold a doer to its tests whatever it writes.</p><p>The race limit (0132), the seccomp profile, and the strict duration and output checks on the same branch passed review. The epic's three queued fixes (retry-after-restart, the wiring fixture, startup) wait on the race limit.</p>
+</section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">How does the scripts gate treat a failure that already happens at the base?</h2><p class="why">Matching failing tests by name has failed four review rounds, each time in a new way.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Excuse only an unchanged suite<span class=rec>Recommended</span></span><span>A failing suite is compared with the base only if its file is byte-identical at base and head. Then its failures at both are excused, by name, as now. If the branch changed the suite file, every failure in it fails the gate: a branch that edits a suite owns its failures. A *_test.sh is excused only if its file is unchanged and it also fails at base. The name parsing stays, but a crafted name can no longer help, since the file is the base's own.</span><span class="facts"><span class="k">Cost</span><span>A slice that edits a suite that already has a failing test must fix that test too. Helper files a suite sources can still change, but the change can then only make a test fail at the head, which is never excused.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>No base comparison</span><span>Drop the comparison part of 0133. Any failure fails the gate, as before 0133. The seccomp profile stays, so the sandbox suites run. The manifest-append failures are fixed first by their own ARB-fix.</span><span class="facts"><span class="k">Cost</span><span>Any script test that breaks on main blocks every slice touching scripts until it is fixed.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Keep reviewing until approval</span><span>Fix this round's five findings and run more review rounds until Astra approves.</span><span class="facts"><span class="k">Cost</span><span>More rounds of about two hours each, with no sign yet of an end.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="D"><span class="opt-body"><span class="opt-name"><span class="letter">D</span>Ship it with residuals</span><span>Merge as built and record the five findings as known residuals, since each needs a crafted test file.</span><span class="facts"><span class="k">Cost</span><span>A doer can, by accident or design, get a new script-test failure excused.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option other"><input type="radio" autocomplete="off" name="q1" value="E" data-other><span class="opt-body"><span class="opt-name"><span class="letter">E</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 1.</span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section><section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">Do the race limit and the seccomp profile land now, separately?</h2><p class="why">They passed review, and the epic's queued fixes wait on the race limit.</p><div class="options" role="radiogroup" aria-labelledby="q2-t"><label class="option"><input type="radio" autocomplete="off" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Yes, land them now<span class=rec>Recommended</span></span><span>Split the branch: the race limit, the seccomp profile and the duration checks go in one PR now, after a final cross-family review of that split. The comparison follows in its own PR once question 1 is answered.</span><span class="facts"><span class="k">Cost</span><span>One extra review of the split PR.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>No, land everything together</span><span>Keep one branch and land it once question 1 is settled.</span><span class="facts"><span class="k">Cost</span><span>The epic's three fixes and the method session's script slices wait on question 1.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option other"><input type="radio" autocomplete="off" name="q2" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 2.</span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2 (optional)</label><textarea id="q2-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-066: 1A, 2A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>
