@@ -11,6 +11,7 @@ import (
 	domainconfig "github.com/arbitron/arbitron/domain/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // expectedDefaults returns a Config with all the expected default values.
@@ -673,6 +674,28 @@ func TestLoad_Teams_DefaultsDisabledEmpty(t *testing.T) {
 	assert.Equal(t, "", cfg.Notifications.Teams.WebhookURL)
 	assert.False(t, cfg.Notifications.Teams.Enabled)
 	assert.Equal(t, "", cfg.Server.PublicBaseURL)
+}
+
+// TestLoad_NoShippedDefaultProfiles verifies that the shipped config defaults
+// and the fresh-install config template define no profiles: the bundled default
+// profiles (provider.BundledDefaults) are offered once by alias at startup, and
+// config.yaml stays a pure override layer over them.
+func TestLoad_NoShippedDefaultProfiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	cfg, err := adapterconfig.Load(configPath)
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Profiles, "the shipped config defaults define no profiles")
+
+	raw, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(raw, &doc))
+	for key := range doc {
+		assert.False(t, strings.EqualFold(key, "profiles"), "the fresh-install config template defines no profiles")
+	}
 }
 
 // TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases verifies the

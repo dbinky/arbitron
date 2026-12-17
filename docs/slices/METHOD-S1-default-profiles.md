@@ -752,7 +752,7 @@ reachable within this task.
     nothing is pending for it.
   Run `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it fails.
-- [ ] Add to `adapter/config/loader_test.go` a test that the shipped config
+- [x] Add to `adapter/config/loader_test.go` a test that the shipped config
   defaults and the fresh-install config template define no profiles. Confirm
   it fails.
 - [ ] Remove the `profiles` entries from the config defaults and from the
