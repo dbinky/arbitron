@@ -768,7 +768,7 @@ reachable within this task.
   only used to classify pending rows journaled before this release, and add
   `TestLegacyStockProfiles` to `adapter/config/loader_test.go` asserting
   the seven aliases and `coder`'s pre-0124 tier.
-- [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
+- [x] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
   `FrozenPendingSeeds(ctx)`, and

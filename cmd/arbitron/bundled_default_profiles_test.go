@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,7 +122,11 @@ func recordDefaultSeeds(t *testing.T, db *sql.DB, source string, aliases ...stri
 func pendingSeedRow(t *testing.T, db *sql.DB, alias string) string {
 	t.Helper()
 	var body sql.NullString
-	require.NoError(t, db.QueryRow(`SELECT profile_json FROM profile_seed_pending WHERE alias = ?`, alias).Scan(&body))
+	err := db.QueryRow(`SELECT profile_json FROM profile_seed_pending WHERE alias = ?`, alias).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ""
+	}
+	require.NoError(t, err)
 	if !body.Valid {
 		return ""
 	}
@@ -133,7 +138,11 @@ func pendingSeedRow(t *testing.T, db *sql.DB, alias string) string {
 func defaultSeedSource(t *testing.T, db *sql.DB, alias string) string {
 	t.Helper()
 	var source sql.NullString
-	require.NoError(t, db.QueryRow(`SELECT source FROM profile_default_seed WHERE alias = ?`, alias).Scan(&source))
+	err := db.QueryRow(`SELECT source FROM profile_default_seed WHERE alias = ?`, alias).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ""
+	}
+	require.NoError(t, err)
 	if !source.Valid {
 		return ""
 	}
@@ -564,6 +573,8 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 				want := tc.want
 				want.Model = "claude-sonnet-5-5"
 				want.Revision = coder.Revision
+				want.ContextWindow = provider.ContextDefault
+				want.Effort = provider.EffortDefault
 				assert.Equal(t, want, coder)
 			})
 		}
