@@ -180,8 +180,8 @@ in `samples/`.
   first config candidate for the alias with `source = 'config'` when
   `configCandidates` has one, and otherwise to the alias's current
   `candidates` (bundled) entry with `source = 'bundled'`. A pending stock
-  row was never stored, so the install lacks that profile, and decision
-  0124 seeds the current bundled candidate wherever an install lacks the
+  row was never stored, so the install lacks that profile, and decision 0124
+  seeds the current bundled candidate wherever an install lacks the
   alias: a stock pending `coder` becomes the Sonnet `coder`, not the old
   Opus one. Only stored profiles are never re-pointed. Consequence: an
   explicit config profile identical to the old stock default is
