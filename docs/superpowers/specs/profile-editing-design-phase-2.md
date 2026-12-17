@@ -120,7 +120,11 @@ Replace the `NewStaticProfileResolver(domainProfiles, connStore)` wiring with:
 4. Wire resolver into engine + checkers exactly as before.
 
 After seeding, `config.yaml` profile entries are ignored on every subsequent
-boot (the table is non-empty). Non-profile config is untouched.
+boot (the table is non-empty). Non-profile config is untouched. (Historical
+for the bundled default aliases: since METHOD-S1, startup offers each
+missing bundled alias once on an initialized database too, and a
+`config.yaml` entry for that alias is used when it is first offered or
+while it is still pending; see docs/slices/METHOD-S1-default-profiles.md.)
 
 ## Testing (TDD — all 5 categories)
 - **Store (integration, real SQLite):** CRUD happy paths; dup alias →
