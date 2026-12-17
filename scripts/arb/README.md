@@ -20,7 +20,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `plan-strict.pl` | the strict plan reader `epic-plans.sh` runs before slice-check: lossless front matter, bounded work, fences and checkboxes held exactly |
 | `epic-dispatch.sh` | ARB-epic's dispatcher, the only writer of an epic's `state.json`; `--approve` pins a checked, critic-approved commit as the next plans generation; `--cycle` (in `epic-cycle.sh`) runs one cycle: requests, reconciliation against the engine and GitHub, at most one merge or start, and the result. `--merges owner` (required: `owner` or `auto`) sends no merge and reports eligible PRs; an attended orchestrator session merges them (decisions 0009, 0111) |
 | `epic-publish.sh` | ARB-epic's Stage 4: `--plans` publishes the approved plans commit from the epic's trusted repo to `arb/<epic>-plans-g<n>` and opens or adopts the PR into the epic branch |
-| `arb-admission.sh` | the shared admission record for every `ARB-*` run: `--reserve` (capacity `min(6, limit)`, a slice start also reserves its review), `--sweep` (the one automatic release rule, and the hourly watch's report), `--restore` and `--release` for the orchestrator |
+| `arb-admission.sh` | the shared admission record for every `ARB-*` run: `--reserve` (capacity `min(8, limit)`, a slice start also reserves its review), `--sweep` (the one automatic release rule, and the hourly watch's report), `--restore` and `--release` for the orchestrator |
 | `trust.sh` | the trust boundary, sourced by the others |
 
 ## Trust model

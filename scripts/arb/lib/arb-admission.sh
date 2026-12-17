@@ -52,7 +52,7 @@
 # reservations and the ARB-* runs the server lists as queued, running,
 # waiting or paused (best effort: a read error counts that list as 0, so the
 # record's count always binds). It admits only when count + new <=
-# min(6, --limit), then writes the reservations: the run's, and with
+# min(8, --limit) (decision 0137), then writes the reservations: the run's, and with
 # --with-review one for its future ARB-review, token "<token>/review" (the
 # base token is then at most 193 characters). Prints {admitted, already,
 # count, limit, tokens}.
@@ -86,7 +86,7 @@
 # review held and not yet bound is renewed (new generation, written_at now), so
 # a manual release checked before the restore is stale.
 # The count after the sweep (which never binds or releases the token being
-# restored) plus the new entries must fit min(6, --limit), even when nothing
+# restored) plus the new entries must fit min(8, --limit), even when nothing
 # is added. A token held unbound must be found, by its own scoped lookup, as
 # exactly this run; bound or spent on another run is bad input; already
 # pending for this run is a replay. Prints
@@ -446,7 +446,7 @@ count_server() {
   done
 }
 
-LIM=6; [ -n "$LIMIT" ] && [ "$LIMIT" -lt 6 ] && LIM="$LIMIT"
+LIM=8; [ -n "$LIMIT" ] && [ "$LIMIT" -lt 8 ] && LIM="$LIMIT"
 
 case "$MODE" in
   release)

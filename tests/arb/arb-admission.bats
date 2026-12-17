@@ -107,14 +107,25 @@ reserve_slice() { adm --reserve --workflow ARB-slice --token "$1" --parent "$P" 
   [ "$(toks)" = "epic-1,ep/s1/a1,ep/s1/a1/review,ep/s2/a1,ep/s2/a1/review,hand-1" ]
 }
 
-@test "the limit is min(6, --limit)" {
+@test "the limit is min(8, --limit)" {
   reserve_slice ep/s1/a1 3
   [ "$(j .admitted)" = true ]
   [ "$(j .limit)" = 3 ]
   reserve_slice ep/s2/a1 3
   [ "$(j .admitted)" = false ]
   reserve_slice ep/s2/a1 9
-  [ "$(j .limit)" = 6 ]
+  [ "$(j .limit)" = 8 ]
+}
+
+@test "eight ARB runs fit and a ninth is refused (decision 0137)" {
+  for t in a b c d e f g h; do
+    adm --reserve --workflow ARB-fix --token "h-$t" --limit 8
+    [ "$(j .admitted)" = true ]
+  done
+  adm --reserve --workflow ARB-fix --token h-i --limit 8
+  [ "$(j .admitted)" = false ]
+  [ "$(j .count)" = 8 ]
+  [ "$(j .limit)" = 8 ]
 }
 
 @test "active ARB runs on the server count when they outnumber the record (never fewer)" {
