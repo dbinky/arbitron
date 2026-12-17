@@ -500,7 +500,7 @@ in `samples/`.
 Config removal and startup wiring land together, so the root test's gate is
 reachable within this task.
 
-- [ ] Add the fixtures the root test needs, in
+- [x] Add the fixtures the root test needs, in
   `cmd/arbitron/bundled_default_profiles_test.go` unless noted. They change
   no production code.
   - `shippedCatalog` (`cmd/arbitron/shipped_default_profiles_test.go`) gains

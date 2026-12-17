@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
@@ -39,11 +41,45 @@ var shippedDefaultsWant = map[string]string{
 }
 
 // shippedCatalog serves shippedDefaultsCatalog as the catalog source, or fails
-// every fetch while down, and counts fetches.
+// every fetch while down, and counts fetches. A test that needs to drive the
+// scheduled refresh loop sets ticks (with intervals for rootTicker); deps then
+// wires ModelDependencies.NewTicker the way buildLifecycleRootWithDependencies
+// does. While withoutSonnet is set and the catalog is up, the fetch serves
+// shippedDefaultsCatalog with every Sonnet-tier model removed, so a profile
+// following anthropic/sonnet cannot be prepared while one following
+// anthropic/opus can.
 type shippedCatalog struct {
-	mu      sync.Mutex
-	down    bool
-	fetches int
+	mu            sync.Mutex
+	down          bool
+	withoutSonnet bool
+	fetches       int
+	ticks         chan time.Time
+	intervals     chan time.Duration
+}
+
+// shippedCatalogWithoutSonnet returns shippedDefaultsCatalog with every
+// Sonnet-tier model removed.
+func shippedCatalogWithoutSonnet() string {
+	var doc map[string]struct {
+		ID     string                     `json:"id"`
+		Models map[string]json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(shippedDefaultsCatalog), &doc); err != nil {
+		panic(err)
+	}
+	for provider, slice := range doc {
+		for native := range slice.Models {
+			if strings.Contains(native, "sonnet") {
+				delete(slice.Models, native)
+			}
+		}
+		doc[provider] = slice
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
 }
 
 func (c *shippedCatalog) deps() ModelDependencies {
@@ -54,11 +90,23 @@ func (c *shippedCatalog) deps() ModelDependencies {
 		if c.down {
 			return nil, errors.New("catalog unreachable")
 		}
+		body := shippedDefaultsCatalog
+		if c.withoutSonnet {
+			body = shippedCatalogWithoutSonnet()
+		}
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(shippedDefaultsCatalog)), Request: r}, nil
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
 	offline := catalogHTTPLeaf(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
-	return ModelDependencies{FetchTransport: fetch, ProviderTransport: offline}
+	deps := ModelDependencies{FetchTransport: fetch, ProviderTransport: offline}
+	if c.ticks != nil {
+		ticks, intervals := c.ticks, c.intervals
+		deps.NewTicker = func(d time.Duration) (<-chan time.Time, func()) {
+			intervals <- d
+			return ticks, func() {}
+		}
+	}
+	return deps
 }
 
 func (c *shippedCatalog) fetched() int {
