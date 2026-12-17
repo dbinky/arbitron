@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-062 · How should promote-prod bound its bind attempt, now that the shell version fails the bar again?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main data-dr="DR-062">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-062</span></div>
+<h1>How should promote-prod bound its bind attempt, now that the shell version fails the bar again?</h1>
+<div class="chips"><span class="chip">Bootstrap</span><span class="chip">promote-prod Task 15</span><span class="chip">Opened 2026-12-17</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>Situation:</strong> Record 0135 set the bar for promote-prod's bind deadline and allowed one more review round to confirm it. Round 8 (one process group per attempt, ended by one kill) did not pass. Four of its seven findings break the bar itself: the promotion lock can be held indefinitely, and setup and cleanup can run past the deadline plus its grace. This is the same class of failure as rounds 3 to 7, so the goal says to stop and ask.</p><p><strong>Recommendation:</strong> 1A: move the bound into a small Go helper, which can do what a shell script cannot: block signals while it starts the attempt, have the kernel kill the attempt if the helper dies, measure time on a monotonic clock, and keep the lock out of the attempt.</p>
+</div>
+<section class=prose><h2>Background</h2>
+<p>After promote-prod swaps the build, it waits for the new server to bind and answer its health check within a deadline, while holding the promotion lock. Record 0135's bar: a late binding is refused; no process of the attempt survives the deadline or keeps holding the lock; the overrun is at most the remaining budget plus a stated grace, with a test.</p><p>Round 8 runs each attempt in its own process group and ends it with one group kill. It fixed the round-7 findings about leaked descendants. Astra (GPT) found seven more. Four break the bar. (1) A signal that arrives while the group is being created, before its id is recorded, leaves the attempt's leader running and holding the lock. Astra reproduced it with a held lock after budget plus grace. (2) If the promotion itself is killed, the leader sleeps forever and holds the lock. (3) A slow file removal during setup ran 2.39 seconds against a 2-second ceiling. (4) Cleanup ran 2.14 seconds against the same ceiling. The other three are a reused group id hit by a second kill, a wall-clock jump stretching the deadline, and test gaps.</p><p>Every round so far has closed its own findings and opened new ones in the same place: the windows between shell commands where a signal, a slow call or a clock change lands. The findings by round were 11, 9, 8, 6, 4, 2, 4 and now 7. In bash these windows can be narrowed but not closed: it cannot block signals across starting a child and recording its id, cannot ask the kernel to kill a child when its parent dies, and has no monotonic clock.</p><p>Every version so far fails closed on the main path: a late binding is refused, the unit is stopped and the run goes to the owner. The open findings are about the lock and the grace, not about accepting a bad build.</p>
+</section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">How is the bind attempt bounded?</h2><p class="why">The shell version has failed the bar from record 0135 in eight review rounds, each time in a new window of the same kind.</p><div class="options" role="radiogroup" aria-labelledby="q1-t"><label class="option"><input type="radio" autocomplete="off" name="q1" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>A small Go helper runs and bounds the attempt<span class=rec>Recommended</span></span><span>A small Go program in this repo, with go tests, replaces wait_bound. It starts the attempt in its own process group with signals held until the group id is known, and has the kernel kill the attempt if the helper itself dies (parent-death signal). It times the deadline on the monotonic clock, does not pass the lock descriptor to the attempt, and ends the group with one kill. promote-prod.sh builds it from the same reviewed tree, or takes it from the build being promoted, and keeps everything else. The rest of Task 15 stays in shell.</span><span class="facts"><span class="k">Cost</span><span>About a day to build and review, on the critical path. promote-prod gains a compiled helper, so its bats tests drive the helper rather than shell functions.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>systemd bounds the attempt</span><span>Run each attempt as a transient systemd scope or unit with RuntimeMaxSec and KillMode=control-group, so systemd enforces the deadline and reaps the whole attempt.</span><span class="facts"><span class="k">Cost</span><span>A new dependency on running transient units as the promotion user, so the script only runs where systemd and that permission exist, and dev in docker would need its own path. The lock descriptor and clock questions still need answers in shell.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="C"><span class="opt-body"><span class="opt-name"><span class="letter">C</span>One more shell round, then ship with residuals</span><span>Fix the four findings that break the bar in shell: signals masked by deferring traps, a finite lifetime for the leader, and bounded setup and cleanup with the grace reserved. Record the clock jump and group-id reuse as residuals, and ship after one confirming round, whatever it finds about timing.</span><span class="facts"><span class="k">Cost</span><span>The same kind of window may remain, now recorded rather than closed. Each round is about two to three hours.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option"><input type="radio" autocomplete="off" name="q1" value="D"><span class="opt-body"><span class="opt-name"><span class="letter">D</span>Relax the bar</span><span>Accept round 8 as it is. The lock and grace findings become residuals, because the promotion runs by hand, under the pause protocol, with the owner watching.</span><span class="facts"><span class="k">Cost</span><span>An attempt can outlive a killed promotion and hold the lock until someone kills it by hand, which blocks the next promotion.</span><span class="k">Reversible</span><span>Yes</span></span></span></label><label class="option other"><input type="radio" autocomplete="off" name="q1" value="E" data-other><span class="opt-body"><span class="opt-name"><span class="letter">E</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 1.</span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1 (optional)</label><textarea id="q1-note" autocomplete="off" rows="1" placeholder="Anything the options miss"></textarea></div></section>
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-062: 1A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea");if(t&&clean(t.value))notes.push("Note "+n+": "+clean(t.value));
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent="";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>
