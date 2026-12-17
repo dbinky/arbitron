@@ -103,7 +103,7 @@ Shipped from this repo so it is versioned with the server (skills never name MCP
 | `catch-me-up` skill | Reads the ledger, memory and open PRs, then reports where a project stands and the next actions |
 | `decision-request` skill | Writes a DR page in the standard format and closes an answered one (record + downstream doc updates) |
 | `answer-for-owner` skill | The protocol for answering an interactive workflow step on the owner's behalf: cite the record, mark provisional answers, escalate what the record doesn't settle |
-| `pause` skill | The maintenance flag and pause protocol: pause, drain, act, resume exactly what was paused, reconcile |
+| `pause` skill | The maintenance flag and pause protocol: pause with a hold key, drain, act, resume each run whose current pause still carries the key (decision 0134), report the runs it leaves untouched, reconcile |
 | `adopt` skill | Sets the method up in a repo: methodology doc from a template, ledger folders, a project `@lib`, starter workflows from `samples/`, the redaction check |
 | Orchestrator agent | The cycle and its rules, as an agent definition |
 | Maintenance hook | Blocks workflow triggers, resumes, retries and cancels while the maintenance flag exists |
