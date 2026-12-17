@@ -72,6 +72,16 @@ server; apply the workflow and library change set; resume exactly the
 instances it paused, children before their waiting parents; then remove the
 flag and tell the other sessions.
 
+A session's own hold, through the plugin's `pause` skill, ends differently
+from a promotion: it removes its flag and tells the other sessions first,
+then resumes. It pauses each run with its hold's key
+(`arb instance pause <id> --hold <key>`) and resumes each run it paused
+with the same key (`arb instance resume <id> --hold <key>`). The server
+restores a run only while its pause still carries that key, checked in the
+same write, so a run someone else has paused or resumed since is left as it
+is and the skill reports it instead of resuming it (decision 0134; the
+`--hold` flags ship with METHOD-A6).
+
 A rollback before real work resumes restores the old binary only when the new
 build ran no migration, with the flag still in place. A promotion that ran a
 migration and then failed does not restore the database: it stops in
