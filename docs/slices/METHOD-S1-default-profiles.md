@@ -3,8 +3,8 @@ slice: METHOD-S1-default-profiles
 title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
-scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
-produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds]
+scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/pinned_only_route.go, domain/provider/pinned_only_route_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
+produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds, FollowingOnPinnedOnlyRoute]
 consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
 depends_on: []
 ---
@@ -275,9 +275,10 @@ in `samples/`.
   or an edited `config.yaml` entry (for example one moved from Sonnet to
   Opus while only Opus can be prepared). The frozen-original rule says a
   valid pending original stays as it is until it can be stored. So a new
-  port method `FrozenPendingSeeds(ctx) ([]string, error)` on
+  port method `FrozenPendingSeeds(ctx) ([]Profile, error)` on
   `DefaultSeedEnqueuer`, implemented by the sqlite `ProfileRepo` and called
-  by `startWork` right after `EnqueueDefaultSeeds`, returns every alias that
+  by `startWork` right after `EnqueueDefaultSeeds`, returns the pending
+  original (decoded, with its `Alias`) of every alias that
   has a `profile_seed_pending` row whose original is a well-formed following
   selection (`provider.NormalizeSelection` accepts it and its
   `SelectionMode` is `following`) and whose `profile_default_seed.source` is
@@ -304,9 +305,28 @@ in `samples/`.
   bundled, for a frozen alias out of the list, so a frozen original (a
   config-owned one, or a legacy `source = ''` one) stays pending through an
   outage and is stored as it is on the first boot at which it validates.
-  One that never validates for a reason other than the catalog (for example
-  a following original on a route that allows only pinned profiles) stays
-  pending and is not repaired by a candidate; it is left to an admin. A
+  The freeze has one exception, known from local route metadata alone: a
+  following original
+  on a LunaRoute connection, which allows only pinned profiles
+  (`checkLunaRouteProfile` refuses it from the connection's stored provider,
+  before any catalog read). A new domain function
+  `provider.FollowingOnPinnedOnlyRoute(ctx, source, p) (bool, error)`
+  answers that from the profile's connection provider only (the
+  `ProfileConnectionSource` read `profileUsesLunaRoute` already uses; no
+  catalog read, no probe), true only for a following profile whose
+  connection's provider is LunaRoute. Before it leaves an alias's
+  candidates out, `startWork` asks it about the alias's returned original:
+  true unfreezes the alias, so its candidates stay in the list and
+  `SeedBatch` repairs it as today, replacing it with the current candidate
+  only if that candidate prepares (a corrected pinned `config.yaml` entry
+  does, even while the catalog is down); false or an error keeps the alias
+  frozen. Other originals that can never be stored but pass
+  `NormalizeSelection`, such as a following original on a native Azure or
+  Bedrock connection (`ValidatePinRoutes` allows only pinned profiles
+  there), stay frozen and pending: this slice does not repair them, and
+  they are left to an admin. Startup makes no other selection check, so it still
+  reads no catalog and probes nothing; full selection stays in `SeedBatch`
+  and the background retry. A
   pending row
   with `source = 'bundled'` has no config candidate (`EnqueueDefaultSeeds`
   has already given a config candidate precedence), so only its own bundled
@@ -326,6 +346,20 @@ in `samples/`.
 - [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
   `go test ./domain/provider/ -run BundledDefaults -count=1`.
+- [ ] Add `domain/provider/pinned_only_route_test.go` with
+  `TestFollowingOnPinnedOnlyRoute`, using a fake source that implements
+  `EligibleCandidateSource` and `ProfileConnectionSource` and fails the
+  test if any `EligibleCandidateSource` method is called: a following
+  profile whose connection provider is `lunaroute` is true; a pinned one on
+  the same connection is false; a following profile on an `anthropic`
+  connection is false; a source that does not implement
+  `ProfileConnectionSource` gives false with no error; a provider read error
+  is returned. Confirm it fails to compile.
+- [ ] Add `domain/provider/pinned_only_route.go` with
+  `FollowingOnPinnedOnlyRoute(ctx, source EligibleCandidateSource, p Profile) (bool, error)`:
+  false for a profile that is not following, otherwise
+  `profileUsesLunaRoute(ctx, source, p)`. Run
+  `go test ./domain/provider/ -run 'BundledDefaults|FollowingOnPinnedOnlyRoute' -count=1`.
 
 ## Task 2: The per-alias record
 
@@ -404,7 +438,8 @@ in `samples/`.
   `FollowTarget`) is not returned, for each of the models `""`, `sonnet` and
   `claude-sonnet-4-5-20250929` and each of the sources `config`, `''` and
   `bundled`; an alias with no pending row is not returned, whether or not a
-  profile is stored for it.
+  profile is stored for it. Each returned profile is the alias's pending
+  original as stored, decoded, with its `Alias` set.
 - [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
@@ -454,7 +489,10 @@ in `samples/`.
   In `adapter/sqlite/profile_seed.go` implement `EnqueueDefaultSeeds`
   (including the config-replaces-pending-bundled step) and add the
   `profile_default_seed` filter to `PendingProfileSeed`'s one-time snapshot
-  insert, and in the same file make `ReplaceProfileSeed` set
+  insert, implement `FrozenPendingSeeds` as the contract says (a read of
+  `profile_seed_pending` joined to `profile_default_seed`, decoding each
+  original and keeping the well-formed following ones whose `source` is not
+  `bundled`), and in the same file make `ReplaceProfileSeed` set
   `profile_default_seed.source` in its transaction as the contract says.
   Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
 
@@ -623,6 +661,20 @@ reachable within this task.
     catalog up, the test waits (`require.Eventually`, up to 10 seconds)
     until `rescue` is stored and not pending, then asserts it is pinned to
     `claude-sonnet-4-5-20250929`: the invalid original was not frozen.
+  - a following seed on a pinned-only route is still repaired: the test
+    sets LunaRoute capabilities listing `glm-5.3` (`lunaroute_models:
+    glm-5.3: {}`, as `lunaroute_chat_wiring_test.go` does) and stores a
+    LunaRoute connection `lr` the way `lunaroute_connection_wiring_test.go`
+    does; `prepareRootDB` with `legacy` false and `seed` writing the marker
+    records `rescue` with `source = 'config'` and a pending `rescue` original
+    of kind chat, following `anthropic`/`sonnet` on connection `lr`; the
+    `config.yaml` defines `rescue` as a chat profile on `lr` pinned to
+    `glm-5.3`. The `shippedCatalog` is down. After `bootRootAt`, the test
+    waits (`require.Eventually`, up to 10 seconds) until `rescue` is stored
+    and not pending, then asserts it is pinned to `glm-5.3` on `lr`: the
+    original was refused for a reason the catalog cannot change, so it was
+    not frozen, and the corrected config entry repaired it while the catalog
+    was down.
   - a later config edit does not replace a frozen seed: first boot with a
     `config.yaml` that defines `rescue` (as in the config-`rescue` case,
     following `anthropic`/`sonnet`) and a `shippedCatalog` that is down and
@@ -686,7 +738,10 @@ reachable within this task.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
-  `FrozenPendingSeeds(ctx)`, and pass the one config-first candidate list
+  `FrozenPendingSeeds(ctx)`, ask `provider.FollowingOnPinnedOnlyRoute`
+  about each returned original as the contract says (true unfreezes its
+  alias; no catalog read), and
+  pass the one config-first candidate list
   from the contract (config profiles, then the bundled entries, without any
   candidate for a frozen alias) to `SeedProfiles` at startup
   and in `refresh.seedPending`, so a pending bundled seed is prepared and
@@ -775,7 +830,11 @@ reachable within this task.
   default, for an alias with no stored profile, counts as stock, so it is
   replaced by the current `config.yaml` entry for that alias or, if there is
   none, by the bundled default; any other pending original that follows a
-  tier is kept as it is through a catalog outage, and one that can never be
-  stored (pinned to an empty or mutable model, or malformed) is repaired from
-  the current entry.
+  tier is kept as it is through a catalog outage. Some originals that can
+  never be stored are replaced by the current entry, if that entry
+  validates: one pinned to an empty or mutable model, one that is
+  malformed, and one that follows a tier on a LunaRoute connection (which
+  allows only pinned models), even during an outage. Others, such as one
+  that follows a tier on a native Azure or Bedrock connection, stay pending
+  until an admin replaces them.
 - [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
