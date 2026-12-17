@@ -3,9 +3,9 @@ slice: METHOD-S1-default-profiles
 title: A bundled list of default profiles, each created once by alias at startup
 root_test: cmd/arbitron:TestBundledDefaultProfiles_Root
 entry_point: initDomainWithModelDependencies
-scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/pinned_only_route.go, domain/provider/pinned_only_route_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
-produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds, FollowingOnPinnedOnlyRoute]
-consumes: [SeedProfiles, SeedBatch, PendingProfileSeed, ProfilesFromConfig, ValidateSelection, initDomainWithModelDependencies]
+scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, domain/provider/profile_store.go, adapter/sqlite/profile_seed.go, adapter/sqlite/profile_seed_test.go, adapter/sqlite/migrations/042_profile_default_seed.up.sql, adapter/sqlite/migrations/042_profile_default_seed.down.sql, adapter/config/, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S1-default-profiles.md]
+produces: [BundledDefaults, EnqueueDefaultSeeds, DefaultSeedEnqueuer, LegacyStockProfiles, FrozenPendingSeeds]
+consumes: [SeedProfiles, SeedBatch, ValidateSelection, initDomainWithModelDependencies, ProfilesFromConfig]
 depends_on: []
 ---
 
@@ -145,8 +145,8 @@ in `samples/`.
   enter the journal only through `EnqueueDefaultSeeds`, and the snapshot
   still takes config-only aliases on a marker-free database, as today. The
   marker logic, the pending read and `SeedBatch` are unchanged, so
-  config-first repair (below) sees every candidate except those for a
-  frozen pending alias.
+  config-first repair (below) sees every candidate except the bundled one
+  of a protected pending alias.
 - **Upgrades** (decision 0073, DR-025). Migration 042 creates the table and,
   when the `profile_seed_state` marker exists (an upgraded database), records
   as offered (`source = ''`) only those of the seven legacy aliases
@@ -167,8 +167,9 @@ in `samples/`.
   later one: a legacy pending row whose profile equals, field for field
   (`reflect.DeepEqual`), the shipped default of the release before this one
   for that alias is treated as a bundled candidate; any other legacy row is
-  a config snapshot, kept under the frozen-seed rule below (frozen if it is
-  a well-formed following selection, otherwise repairable as today). The shipped defaults of the release
+  a config snapshot, protected like a `config` one by the rule below (its
+  bundled candidate is left out if it is a well-formed following
+  selection; otherwise it is repairable as today). The shipped defaults of the release
   before this one are the profile entries this slice removes from the
   loader's defaults; they stay in `adapter/config/loader.go` as
   `LegacyStockProfiles() []domainconfig.ProfileConfig`, used only for this
@@ -243,7 +244,7 @@ in `samples/`.
   always carries `source = 'bundled'`, and the next boot whose config
   defines the alias replaces it (the ruling above), even if the profile
   write after the repair failed; a candidate repaired from the config stays
-  `config` and frozen. The `ProfileSeedStore` port and `SeedBatch` are
+  `config`, and so protected from its bundled candidate. The `ProfileSeedStore` port and `SeedBatch` are
   unchanged.
 - **First match wins for a duplicate config alias.** `configCandidates` can
   name an alias twice (`ProfilesFromConfig` keeps duplicates). Like
@@ -256,81 +257,64 @@ in `samples/`.
   (startup and the refresh retry) then re-creates it: a default deleted during
   a catalog outage comes back. Migration 042 also adds
   `CREATE TRIGGER profiles_clear_seed_on_delete AFTER DELETE ON profiles
-  BEGIN DELETE FROM profile_seed_pending WHERE alias = OLD.alias; END;`
-  (down drops it), like `profiles_revision_floor_on_delete` (migration 031):
+  BEGIN DELETE FROM profile_seed_pending WHERE alias = OLD.alias AND
+  EXISTS (SELECT 1 FROM profile_default_seed WHERE alias = OLD.alias); END;`
+  (down drops it). It is scoped to recorded default aliases (decision 0071:
+  a deleted default stays deleted): deleting an admin-created profile that
+  shares a config-only alias, which has no `profile_default_seed` row,
+  leaves that alias's pending seed alone, as today. The trigger is like `profiles_revision_floor_on_delete` (migration 031):
   atomic with every delete path, with no Go change.
 - **Config first, everywhere.** `SeedBatch` takes the first candidate for each
   alias both when it journals and when it repairs an invalid pending original,
   so `startWork` builds the candidate list once as the mapped config profiles
   (`ProfilesFromConfig`) followed by the `BundledDefaults()` entries, leaves
-  out every candidate whose alias has a frozen pending seed (below), and
+  out the bundled candidate of every alias with a protected pending seed
+  (below), and
   passes that same list to
   `SeedProfiles` at startup and in `refresh.seedPending`. It passes the
   mapped config profiles (not `cfg.Profiles`) to `EnqueueDefaultSeeds`.
-- **A frozen seed survives an outage.** `SeedBatch` repairs a pending
-  original from the current candidate after ANY preparation error, including
-  a temporary one (the catalog cannot prove the model yet). So any candidate
-  for an alias with a valid pending original could replace it during an
-  outage: the bundled entry, once the alias's `config.yaml` entry is removed,
-  or an edited `config.yaml` entry (for example one moved from Sonnet to
-  Opus while only Opus can be prepared). The frozen-original rule says a
-  valid pending original stays as it is until it can be stored. So a new
-  port method `FrozenPendingSeeds(ctx) ([]Profile, error)` on
+- **A config seed is not replaced by the bundled default.** `SeedBatch`
+  repairs a pending original from the first current candidate for its
+  alias after ANY preparation error, including a temporary one (the catalog
+  cannot prove the model yet). Once a config-owned default's `config.yaml`
+  entry is removed, that first candidate is the bundled entry, so during a
+  partial catalog outage (the bundled tier can be prepared, the config one
+  cannot) the bundled default would replace the user's own pending choice.
+  So a new port method `FrozenPendingSeeds(ctx) ([]string, error)` on
   `DefaultSeedEnqueuer`, implemented by the sqlite `ProfileRepo` and called
-  by `startWork` right after `EnqueueDefaultSeeds`, returns the pending
-  original (decoded, with its `Alias`) of every alias that
-  has a `profile_seed_pending` row whose original is a well-formed following
+  by `startWork` right after `EnqueueDefaultSeeds`, returns every alias
+  whose `profile_seed_pending` original is a well-formed following
   selection (`provider.NormalizeSelection` accepts it and its
-  `SelectionMode` is `following`) and whose `profile_default_seed.source` is
-  not `bundled`. The freeze is protection against catalog outages: only a
-  well-formed following original's preparation reads the catalog
-  (`ValidateSelection`, `domain/provider/selection.go`), so only such an
-  original can be refused because the catalog is down. A bundled-sourced
-  one reads the catalog too but is not frozen, because only its own bundled
-  entry can replace it (below). Every other original is not frozen,
-  whatever its `source`. That includes the ones that can never be stored: a
-  pinned original with an empty `Model` or a mutable alias such as `sonnet`
-  (`TestSeedBatchPinnedRequiresExplicitVersion`), or a shape
-  `NormalizeSelection` rejects, such as a pinned original with a
-  `FollowTarget` or a following one without. (A pinned original can also be
-  refused for a recoverable reason that is not the catalog, for example
-  while `VersionRequests` reads connections, workflows or active runs; the
-  freeze does not cover that case, which behaves as today.) For an
-  original that is not frozen, `SeedBatch` behaves as today: it keeps only
-  the first candidate for each alias, the config one where there is one
-  (the candidate list is config first), and repairs a refused
-  original from that candidate only if it differs from the original and
-  prepares; if it does not, the original stays pending, even when a later
-  bundled candidate would have prepared. `startWork` leaves every candidate, config or
-  bundled, for a frozen alias out of the list, so a frozen original (a
-  config-owned one, or a legacy `source = ''` one) stays pending through an
-  outage and is stored as it is on the first boot at which it validates.
-  The freeze has one exception, known from local route metadata alone: a
-  following original
-  on a LunaRoute connection, which allows only pinned profiles
-  (`checkLunaRouteProfile` refuses it from the connection's stored provider,
-  before any catalog read). A new domain function
-  `provider.FollowingOnPinnedOnlyRoute(ctx, source, p) (bool, error)`
-  answers that from the profile's connection provider only (the
-  `ProfileConnectionSource` read `profileUsesLunaRoute` already uses; no
-  catalog read, no probe), true only for a following profile whose
-  connection's provider is LunaRoute. Before it leaves an alias's
-  candidates out, `startWork` asks it about the alias's returned original:
-  true unfreezes the alias, so its candidates stay in the list and
-  `SeedBatch` repairs it as today, replacing it with the current candidate
-  only if that candidate prepares (a corrected pinned `config.yaml` entry
-  does, even while the catalog is down); false or an error keeps the alias
-  frozen. Other originals that can never be stored but pass
-  `NormalizeSelection`, such as a following original on a native Azure or
-  Bedrock connection (`ValidatePinRoutes` allows only pinned profiles
-  there), stay frozen and pending: this slice does not repair them, and
-  they are left to an admin. Startup makes no other selection check, so it still
-  reads no catalog and probes nothing; full selection stays in `SeedBatch`
-  and the background retry. A
-  pending row
-  with `source = 'bundled'` has no config candidate (`EnqueueDefaultSeeds`
-  has already given a config candidate precedence), so only its own bundled
-  entry can repair it. An alias with no pending row keeps all its candidates,
+  `SelectionMode` is `following`: the only shape whose preparation reads
+  the catalog, so the only one an outage can block) and whose
+  `profile_default_seed.source` is `config` or `''`. A `''` row still
+  pending at that point is a legacy config snapshot, or a stock-equal
+  legacy row whose alias already has a stored profile: `EnqueueDefaultSeeds`
+  has already converted every legacy row equal to its stock default for an
+  alias with no stored profile (decision 0129), and leaves the stock-equal
+  row of an alias with a stored profile in place, which `SeedBatch` then
+  clears (it completes the pending row of an alias whose profile exists,
+  without preparing it), so leaving its bundled candidate out changes
+  nothing for it. `startWork` leaves the bundled candidate for those
+  aliases out of the list, and only that one. Everything else is today's
+  behaviour. A `config.yaml` candidate is never left out: `SeedBatch` keeps
+  the first candidate for each alias (config first), and only when the
+  pending original fails preparation does it consider that candidate,
+  replacing the original with it if it differs and itself prepares. So a
+  current config entry replaces a pending original only when both hold:
+  the original cannot be prepared (for any reason, including an outage)
+  and the entry can. A later revalidation or write failure after the
+  original has prepared does not select the replacement. This holds for
+  every pending original, protected or not. The bundled candidate repairs
+  an original only when the original is not protected (it is recorded as
+  `bundled`, or is pinned or malformed, which no outage blocks), it fails
+  preparation, the bundled candidate prepares, and there is no current
+  config candidate for its alias (a config candidate comes first and is the
+  only one `SeedBatch` considers). One case is left to an admin: a
+  config-owned (or legacy) following original that can never be stored (for example
+  on a connection that allows only pinned profiles) whose `config.yaml`
+  entry has been removed stays pending, since its only candidate would be
+  the bundled one. An alias with no pending row keeps all its candidates,
   so the one-time snapshot and its recorded-alias filter still see them.
   `SeedBatch` is unchanged. The list is computed once per boot; config is
   read only at boot too.
@@ -346,20 +330,6 @@ in `samples/`.
 - [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
   `go test ./domain/provider/ -run BundledDefaults -count=1`.
-- [ ] Add `domain/provider/pinned_only_route_test.go` with
-  `TestFollowingOnPinnedOnlyRoute`, using a fake source that implements
-  `EligibleCandidateSource` and `ProfileConnectionSource` and fails the
-  test if any `EligibleCandidateSource` method is called: a following
-  profile whose connection provider is `lunaroute` is true; a pinned one on
-  the same connection is false; a following profile on an `anthropic`
-  connection is false; a source that does not implement
-  `ProfileConnectionSource` gives false with no error; a provider read error
-  is returned. Confirm it fails to compile.
-- [ ] Add `domain/provider/pinned_only_route.go` with
-  `FollowingOnPinnedOnlyRoute(ctx, source EligibleCandidateSource, p Profile) (bool, error)`:
-  false for a profile that is not following, otherwise
-  `profileUsesLunaRoute(ctx, source, p)`. Run
-  `go test ./domain/provider/ -run 'BundledDefaults|FollowingOnPinnedOnlyRoute' -count=1`.
 
 ## Task 2: The per-alias record
 
@@ -378,7 +348,8 @@ in `samples/`.
   config candidate by a later call that has the alias in `configCandidates`,
   keeps its position, gets `source = 'config'`, and the alias is returned; a
   pending row with `source = 'config'` is not rewritten by a different
-  config candidate (the frozen-original rule); a pending row with
+  config candidate by this step (`SeedBatch` alone may replace it, only
+  when it fails preparation); a pending row with
   `source = ''` (a legacy snapshot whose profile explicitly differs from
   the `legacyStock` entry passed for its alias) is not rewritten; nothing is inserted
   when the `bundled` row is no longer pending.
@@ -428,18 +399,15 @@ in `samples/`.
     `source` transition itself (`''` to `bundled`, or `''` to `config`);
     the legacy pending payload and `source = ''` survive.
 - [ ] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
-  pending following original with `source = 'config'` is returned; a
-  pending following original with `source = ''` is returned; a pending
-  following original for an alias with no `profile_default_seed` row (a
-  config-only alias) is returned; a pending original that is pinned but has
-  a `FollowTarget` is not returned, and neither is a following one with no
-  `FollowTarget`, each for `source = 'config'`; a pending following row with
-  `source = 'bundled'` is not returned; a pending pinned original (no
-  `FollowTarget`) is not returned, for each of the models `""`, `sonnet` and
-  `claude-sonnet-4-5-20250929` and each of the sources `config`, `''` and
-  `bundled`; an alias with no pending row is not returned, whether or not a
-  profile is stored for it. Each returned profile is the alias's pending
-  original as stored, decoded, with its `Alias` set.
+  pending following original with `source = 'config'` is returned; one
+  with `source = ''` is returned; one with `source = 'bundled'` and one for
+  an alias with no `profile_default_seed` row (a config-only alias) are not
+  returned; a pending original with
+  `source = 'config'` that is pinned (no `FollowTarget`), for each of the
+  models `""`, `sonnet` and `claude-sonnet-4-5-20250929`, is not returned,
+  and neither is one that is pinned but has a `FollowTarget` or one that is
+  following with no `FollowTarget`; an alias with no pending row is not
+  returned, whether or not a profile is stored for it.
 - [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
@@ -467,8 +435,11 @@ in `samples/`.
   case: with the marker already set, the call adds nothing (today's
   behaviour, unchanged).
 - [ ] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
-  for an alias, creating then deleting (`DeleteExpected`) that profile leaves
-  `PendingProfileSeed` with no row for it.
+  for an alias recorded in `profile_default_seed`, creating then deleting
+  (`DeleteExpected`) that profile leaves `PendingProfileSeed` with no row
+  for it; with a pending row for a config-only alias (no
+  `profile_default_seed` row), creating then deleting that profile leaves
+  the pending row in place.
 - [ ] In the same file add `TestMigration042BackfillsLegacyDefaults`. Build
   the old schema the way `TestAnnouncementMigrationPreservesExistingEvents`
   (`adapter/sqlite/model_announcement_repo_test.go`) does: create
@@ -491,8 +462,8 @@ in `samples/`.
   `profile_default_seed` filter to `PendingProfileSeed`'s one-time snapshot
   insert, implement `FrozenPendingSeeds` as the contract says (a read of
   `profile_seed_pending` joined to `profile_default_seed`, decoding each
-  original and keeping the well-formed following ones whose `source` is not
-  `bundled`), and in the same file make `ReplaceProfileSeed` set
+  original and keeping the well-formed following ones whose `source` is
+  `config` or `''`), and in the same file make `ReplaceProfileSeed` set
   `profile_default_seed.source` in its transaction as the contract says.
   Run `go test ./adapter/sqlite/ ./domain/provider/ -count=1`.
 
@@ -567,7 +538,7 @@ reachable within this task.
     `extra` is stored the same way the fresh case stores its defaults:
     through startup, the one-time snapshot takes `extra` and skips every
     recorded alias, though the config and bundled candidates for those
-    aliases reach it (none of them has a pending row, so none is frozen).
+    aliases reach it (none of them has a pending row, so none is protected).
   - upgrade (decision 0073): `prepareRootDB` with `legacy` true, `seed`
     writing the marker and profiles for every legacy alias except
     `assessor` (deleted before this release). Before booting, the test
@@ -660,36 +631,37 @@ reachable within this task.
     with the config-`rescue` case's tools. After `bootRootAt` with the
     catalog up, the test waits (`require.Eventually`, up to 10 seconds)
     until `rescue` is stored and not pending, then asserts it is pinned to
-    `claude-sonnet-4-5-20250929`: the invalid original was not frozen.
-  - a following seed on a pinned-only route is still repaired: the test
-    sets LunaRoute capabilities listing `glm-5.3` (`lunaroute_models:
-    glm-5.3: {}`, as `lunaroute_chat_wiring_test.go` does) and stores a
-    LunaRoute connection `lr` the way `lunaroute_connection_wiring_test.go`
-    does; `prepareRootDB` with `legacy` false and `seed` writing the marker
-    records `rescue` with `source = 'config'` and a pending `rescue` original
-    of kind chat, following `anthropic`/`sonnet` on connection `lr`; the
-    `config.yaml` defines `rescue` as a chat profile on `lr` pinned to
-    `glm-5.3`. The `shippedCatalog` is down. After `bootRootAt`, the test
-    waits (`require.Eventually`, up to 10 seconds) until `rescue` is stored
-    and not pending, then asserts it is pinned to `glm-5.3` on `lr`: the
-    original was refused for a reason the catalog cannot change, so it was
-    not frozen, and the corrected config entry repaired it while the catalog
-    was down.
-  - a later config edit does not replace a frozen seed: first boot with a
-    `config.yaml` that defines `rescue` (as in the config-`rescue` case,
-    following `anthropic`/`sonnet`) and a `shippedCatalog` that is down and
-    has ticks; the pending `rescue` is the config's. The test closes the
-    stack, changes that `rescue` block to follow `anthropic`/`opus`, and
-    restarts with `bootRootAt` and the catalog back without its Sonnet tier
-    (`down` false, `withoutSonnet` true): the edited config `rescue` could be
-    prepared and the original cannot. `rootTicker`, `rootTick`,
-    `rootReports`, and the test waits (`require.Eventually`, up to 10
-    seconds) until the bundled `planner` is stored and not pending; it then
-    asserts that `rescue` is still pending, its original is the Sonnet one
-    from the first boot, and nothing is stored for it. The catalog recovers
-    fully, `rootTick`, `rootReports`, and the test waits (`require.Eventually`,
-    up to 10 seconds) until `rescue` is stored and not pending, then asserts
-    it follows `anthropic`/`sonnet` (the frozen original, not the edit).
+    `claude-sonnet-4-5-20250929`: the invalid original was repaired from the
+    config candidate.
+  - a corrected config entry repairs a following seed that can never be
+    stored, during an outage: the test sets LunaRoute capabilities listing
+    `glm-5.3` (`lunaroute_models: glm-5.3: {}`, as
+    `lunaroute_chat_wiring_test.go` does) and stores the route metadata of
+    a LunaRoute connection `lr` with no credential (the connection row
+    only, through the connection store's metadata path or raw SQL; no key,
+    nothing credential-shaped), with every outbound provider call stubbed;
+    `prepareRootDB` with `legacy` false and `seed` writing the marker
+    records `rescue` with `source = 'config'` and a pending `rescue`
+    original of kind chat, following `anthropic`/`sonnet` on connection
+    `lr`; the `config.yaml` defines `rescue` as a chat profile on `lr`
+    pinned to `glm-5.3`. The `shippedCatalog` is down and has ticks. After
+    `bootRootAt`, `rootTicker`, `rootTick` and `rootReports`, the test waits
+    (`require.Eventually`, up to 10 seconds) until `rescue` is stored and
+    not pending, then asserts it is pinned to `glm-5.3` on `lr`: the config
+    candidate was not left out, so it repaired the original while the
+    catalog was down.
+  - a later config edit replaces a pending config seed once it prepares:
+    first boot with a `config.yaml` that defines `rescue` (as in the
+    config-`rescue` case, following `anthropic`/`sonnet`) and a
+    `shippedCatalog` that is down and has ticks; the pending `rescue` is the
+    config's. The test closes the stack, changes that `rescue` block to
+    follow `anthropic`/`opus`, and restarts with `bootRootAt` and the
+    catalog back without its Sonnet tier (`down` false, `withoutSonnet`
+    true): the edited config `rescue` can be prepared and the original
+    cannot. `rootTicker`, `rootTick`, `rootReports`, and the test waits
+    (`require.Eventually`, up to 10 seconds) until `rescue` is stored and
+    not pending, then asserts it follows `anthropic`/`opus` with the config's
+    tools: the newest config entry wins while the alias is pending.
   - outage, then admin create and delete: `bootShippedDefaults` with a
     `shippedCatalog` that is down and has ticks. `rootTicker`, then the test
     requires that `rescue` and `coder` are in `profile_seed_pending` (via
@@ -738,12 +710,10 @@ reachable within this task.
 - [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
-  `FrozenPendingSeeds(ctx)`, ask `provider.FollowingOnPinnedOnlyRoute`
-  about each returned original as the contract says (true unfreezes its
-  alias; no catalog read), and
+  `FrozenPendingSeeds(ctx)`, and
   pass the one config-first candidate list
-  from the contract (config profiles, then the bundled entries, without any
-  candidate for a frozen alias) to `SeedProfiles` at startup
+  from the contract (config profiles, then the bundled entries, without the
+  bundled entry of a protected alias) to `SeedProfiles` at startup
   and in `refresh.seedPending`, so a pending bundled seed is prepared and
   repaired like a config one. Log the enqueued (and replaced) aliases at
   info. A failure returns `seeding profiles: ...` as today. Run
@@ -829,12 +799,19 @@ reachable within this task.
   left by an earlier release that exactly matches that release's stock
   default, for an alias with no stored profile, counts as stock, so it is
   replaced by the current `config.yaml` entry for that alias or, if there is
-  none, by the bundled default; any other pending original that follows a
-  tier is kept as it is through a catalog outage. Some originals that can
-  never be stored are replaced by the current entry, if that entry
-  validates: one pinned to an empty or mutable model, one that is
-  malformed, and one that follows a tier on a LunaRoute connection (which
-  allows only pinned models), even during an outage. Others, such as one
-  that follows a tier on a native Azure or Bedrock connection, stay pending
-  until an admin replaces them.
+  none, by the bundled default. Any other pending default left by an
+  earlier release counts as your own `config.yaml` choice. At boot, before
+  anything is prepared, a pending bundled default is replaced by the
+  `config.yaml` entry for its alias, if there is one, straight away. A
+  pending default that is your own choice and follows a tier is never
+  replaced by the bundled default, even during an outage. At a boot or a
+  retry, any pending default, including one of your own that follows a
+  tier, is replaced by a different current `config.yaml` entry for its alias
+  only when it cannot itself be prepared (for example during an outage, or
+  because it can never be stored) and that entry can. A pending bundled
+  default, or one of your own that is pinned or malformed, is replaced by
+  the bundled default under the same condition only when there is no
+  `config.yaml` entry for its alias. One that is your own
+  choice, follows a tier, can never be stored and has no `config.yaml`
+  entry any more stays pending until an admin replaces it.
 - [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
