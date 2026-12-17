@@ -551,7 +551,7 @@ reachable within this task.
     cleanup `Close`, `Start`. Used to boot a prepared root and to restart
     any root on the same config and database (close the previous stack
     first).
-- [ ] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
+- [x] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
   `cmd/arbitron/bundled_default_profiles_test.go` (add catalog models to
   `shippedDefaultsCatalog` only if a tier needs one; `toil` needs the haiku
   model it already has), with subtests:

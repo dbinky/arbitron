@@ -115,6 +115,14 @@ func (c *shippedCatalog) fetched() int {
 	return c.fetches
 }
 
+// setUp flips the catalog's availability under its mutex: down fails every
+// fetch; withoutSonnet serves the catalog with the Sonnet tier removed.
+func (c *shippedCatalog) setUp(down, withoutSonnet bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.down, c.withoutSonnet = down, withoutSonnet
+}
+
 // useFakeClaude points llm.binarypath at a claude stand-in that reports the
 // --model it was given as the executed model, and returns its argv log.
 func useFakeClaude(t *testing.T) string {
