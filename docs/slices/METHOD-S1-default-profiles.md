@@ -845,7 +845,7 @@ reachable within this task.
     two pending rows while discovery is down, then none), the discovery,
     announcement and startup seam tests built on that helper, and their fetch
     counts.
-- [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
+- [x] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
 
 ## Task 4: Docs
 
