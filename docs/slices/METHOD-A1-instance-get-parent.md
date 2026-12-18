@@ -67,8 +67,10 @@ and `get` must do the same, using the service layer's own authorization.
   answers with `WriteError(w, 500, "INTERNAL_ERROR", "failed to resolve
   parent instance")` (which, like every 5xx, sends the body
   `{"error":"internal server error","code":"INTERNAL_ERROR"}` and logs only
-  the status and code, discarding the message), the MCP tool returns an `INTERNAL_ERROR` tool error with the
-  same message, and `arb instance get` therefore exits non-zero and writes
+  the status and code, discarding the message), the MCP tool returns through the existing
+  `instanceInternalError` path, a tool error with code `INTERNAL_ERROR` and
+  message `internal server error` (the shipped sanitized message, as for
+  every other internal error in that file), and `arb instance get` therefore exits non-zero and writes
   its own error envelope to stderr (`adapter/arbcli/errors.go`: a nested
   error object with the REST code `INTERNAL_ERROR`, a message and the HTTP
   status). A successful response without
@@ -166,8 +168,9 @@ and `get` must do the same, using the service layer's own authorization.
   `parentInstanceId`; a parent lookup error answers 500 with code
   `INTERNAL_ERROR`. In
   `adapter/mcp/tools_instance_test.go` add `TestInstanceGetTool_Parent`
-  with `stubEngine`: the same three cases, the third as an
-  `INTERNAL_ERROR` tool error. Run `go test ./adapter/http/ ./adapter/mcp/
+  with `stubEngine`: the same three cases, the third as a tool error whose
+  code is `INTERNAL_ERROR` and whose message is `internal server error`,
+  both asserted. Run `go test ./adapter/http/ ./adapter/mcp/
   -run 'InstanceHandlerGet_Parent|InstanceGetTool_Parent' -count=1` and
   confirm both fail.
 - [ ] Add `apidto.Instance.ParentInstanceID`, `apimap.VisibleParentID` and
