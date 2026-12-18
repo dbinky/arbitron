@@ -34,7 +34,7 @@ func VisibleParentID(ctx context.Context, svc InstanceGetter, inst *instance.Ins
 		if errors.Is(err, instance.ErrNotFound) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("%w: %v", ErrParentLookup, err)
+		return nil, fmt.Errorf("%w: %w", ErrParentLookup, err)
 	}
 	if parent == nil {
 		return nil, nil

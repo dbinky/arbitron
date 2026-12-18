@@ -61,12 +61,14 @@ func TestVisibleParentID(t *testing.T) {
 
 	t.Run("other lookup error is ErrParentLookup", func(t *testing.T) {
 		parent := uuid.New()
+		cause := errors.New("storage unavailable")
 		getter := &fakeInstanceGetter{get: func(context.Context, uuid.UUID) (*instance.Instance, error) {
-			return nil, errors.New("storage unavailable")
+			return nil, cause
 		}}
 		got, err := VisibleParentID(context.Background(), getter, &instance.Instance{ParentInstanceID: &parent})
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrParentLookup)
+		assert.ErrorIs(t, err, cause)
 		assert.Nil(t, got)
 	})
 
