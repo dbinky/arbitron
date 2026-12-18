@@ -966,3 +966,60 @@ func TestInstanceGetTool_Parent(t *testing.T) {
 		assert.Equal(t, "internal server error", msg)
 	})
 }
+
+func TestInstanceGetTool_ParentEdges(t *testing.T) {
+	t.Run("root run does not look up a parent", func(t *testing.T) {
+		id := uuid.New()
+		calls := 0
+		eng := &stubEngine{getFn: func(_ context.Context, gotID uuid.UUID) (*instance.Instance, error) {
+			calls++
+			require.Equal(t, id, gotID)
+			return &instance.Instance{ID: gotID, WorkflowName: "root-wf"}, nil
+		}}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_get", map[string]any{"id": id.String()})
+		require.False(t, result.IsError, extractText(t, result))
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &body))
+		assert.NotContains(t, body, "parentInstanceId")
+		assert.Equal(t, 1, calls, "a root run must not perform a second read")
+	})
+
+	t.Run("lookup returning no instance leaves the field out", func(t *testing.T) {
+		parent, child := uuid.New(), uuid.New()
+		childInst := &instance.Instance{ID: child, WorkflowName: "child-wf", ParentInstanceID: &parent}
+		eng := &stubEngine{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			if id == child {
+				return childInst, nil
+			}
+			return nil, nil
+		}}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_get", map[string]any{"id": child.String()})
+		require.False(t, result.IsError, extractText(t, result))
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &body))
+		assert.NotContains(t, body, "parentInstanceId")
+	})
+
+	t.Run("lookup failure leaks neither the run nor the cause", func(t *testing.T) {
+		parent, child := uuid.New(), uuid.New()
+		childInst := &instance.Instance{ID: child, WorkflowName: "child-wf", ParentInstanceID: &parent}
+		secret := "storage unavailable: credential=do-not-leak"
+		eng := &stubEngine{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			if id == child {
+				return childInst, nil
+			}
+			return nil, fmt.Errorf("%s", secret)
+		}}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_get", map[string]any{"id": child.String()})
+		msg := requireToolErrorCode(t, result, "INTERNAL_ERROR")
+		assert.Equal(t, "internal server error", msg)
+		text := extractText(t, result)
+		assert.NotContains(t, text, secret)
+		assert.NotContains(t, text, child.String())
+	})
+}

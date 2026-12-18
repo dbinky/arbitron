@@ -85,3 +85,36 @@ func TestVisibleParentID(t *testing.T) {
 		assert.Equal(t, "request", getter.gotCtx.Value(ctxKey{}))
 	})
 }
+
+func TestVisibleParentID_Edges(t *testing.T) {
+	t.Run("no parent instance without an error is hidden as a root", func(t *testing.T) {
+		parent := uuid.New()
+		getter := &fakeInstanceGetter{get: func(context.Context, uuid.UUID) (*instance.Instance, error) {
+			return nil, nil
+		}}
+		got, err := VisibleParentID(context.Background(), getter, &instance.Instance{ParentInstanceID: &parent})
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+
+	t.Run("not-found wrapping another cause is still hidden", func(t *testing.T) {
+		parent := uuid.New()
+		cause := errors.New("authorization scope refreshed")
+		getter := &fakeInstanceGetter{get: func(context.Context, uuid.UUID) (*instance.Instance, error) {
+			return nil, fmt.Errorf("%w: %w", instance.ErrNotFound, cause)
+		}}
+		got, err := VisibleParentID(context.Background(), getter, &instance.Instance{ParentInstanceID: &parent})
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+}
+
+// TestInstanceProjectionNeverCarriesStoredParent keeps the authorization step
+// impossible to bypass: the general projection must not copy the stored parent
+// link. Only the detail handlers may set it, after VisibleParentID has checked
+// that the caller may view that parent.
+func TestInstanceProjectionNeverCarriesStoredParent(t *testing.T) {
+	parent := uuid.New()
+	inst := &instance.Instance{ID: uuid.New(), ParentInstanceID: &parent}
+	assert.Nil(t, Instance(inst).ParentInstanceID)
+}

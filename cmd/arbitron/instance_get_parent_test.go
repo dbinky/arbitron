@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/adapter/arbcli"
@@ -165,5 +166,116 @@ func TestInstanceGetParent_Root(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		require.Contains(t, paths, "/api/v1/instances/"+id.String())
+	})
+}
+
+func TestInstanceGetParent_MissingAndFailingParent(t *testing.T) {
+	run := func(t *testing.T, baseURL, id string) (string, string, int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var stdout, stderr bytes.Buffer
+		code := arbcli.Run(ctx, arbcli.Env{
+			Args: []string{"instance", "get", id},
+			Getenv: func(k string) string {
+				switch k {
+				case "ARB_SERVER":
+					return baseURL
+				case "HOME", "XDG_CONFIG_HOME":
+					return t.TempDir()
+				}
+				return ""
+			},
+			Stdin:   strings.NewReader(""),
+			Stdout:  &stdout,
+			Stderr:  &stderr,
+			Version: "test-cli",
+			Commit:  "test-commit",
+			Date:    "2026-12-04T00:00:00Z",
+			Now:     time.Now,
+			Sleep: func(ctx context.Context, d time.Duration) error {
+				timer := time.NewTimer(d)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-timer.C:
+					return nil
+				}
+			},
+			Interrupt: make(chan struct{}),
+		})
+		return stdout.String(), stderr.String(), code
+	}
+	seedRun := func(t *testing.T, ds *domainStack, owner uuid.UUID, parent *uuid.UUID) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		inst := &instance.Instance{
+			ID: id, OwnerID: owner, WorkflowName: "parent-wf",
+			WorkflowSnapshot: map[string]any{}, Variables: map[string]any{},
+			State: instance.StateCompleted, Priority: instance.PriorityNormal,
+			Visibility: instance.VisibilityPrivate, TriggerSource: instance.OriginManual,
+			ModelPins: map[string]string{}, ModelPinsVersion: instance.ModelPinsVersionSnapshot,
+		}
+		if parent != nil {
+			node := "spawn-1"
+			inst.ParentInstanceID = parent
+			inst.ParentNodeID = &node
+			inst.SpawnMode = instance.SpawnModeFireAndForget
+			inst.SpawnDepth = 1
+		}
+		require.NoError(t, ds.instanceRepo.Create(context.Background(), inst))
+		return id
+	}
+	mcpGet := func(t *testing.T, ds *domainStack, ctx context.Context, id uuid.UUID) *gomcp.CallToolResult {
+		t.Helper()
+		return callMCPTool(t, newMCPServer(ds), ctx, "instance_get", map[string]any{"id": id.String()})
+	}
+
+	t.Run("deleted parent is omitted as a root", func(t *testing.T) {
+		srv := startArbServer(t)
+		missingParent := uuid.New()
+		child := seedRun(t, srv.DS, localDefaultUser, &missingParent)
+
+		stdout, stderr, code := run(t, srv.URL, child.String())
+		require.Zero(t, code, stderr)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &got))
+		require.NotContains(t, got, "parentInstanceId")
+
+		result := mcpGet(t, srv.DS, adminCtxForLocalUser(t, srv.DS), child)
+		require.False(t, result.IsError, mcpText(t, result))
+		got = nil
+		require.NoError(t, json.Unmarshal([]byte(mcpText(t, result)), &got))
+		require.NotContains(t, got, "parentInstanceId")
+	})
+
+	t.Run("storage failure on the parent read fails the detail read", func(t *testing.T) {
+		srv := startArbServer(t)
+		parent := seedRun(t, srv.DS, localDefaultUser, nil)
+		child := seedRun(t, srv.DS, localDefaultUser, &parent)
+		_, err := srv.DS.db.ExecContext(context.Background(),
+			`UPDATE instances SET model_pins = '{corrupt' WHERE id = ?`, parent.String())
+		require.NoError(t, err)
+
+		stdout, stderr, code := run(t, srv.URL, child.String())
+		require.NotZero(t, code)
+		require.Empty(t, stdout)
+		env := decodeArbError(t, stderr)
+		require.Equal(t, "INTERNAL_ERROR", env.Code)
+		require.Equal(t, http.StatusInternalServerError, env.Status)
+
+		result := mcpGet(t, srv.DS, adminCtxForLocalUser(t, srv.DS), child)
+		require.True(t, result.IsError)
+		text := mcpText(t, result)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(text), &body), text)
+		require.Equal(t, "INTERNAL_ERROR", body.Error.Code)
+		require.Equal(t, "internal server error", body.Error.Message)
 	})
 }
