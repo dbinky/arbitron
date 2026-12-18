@@ -1044,3 +1044,228 @@ func TestMigration042BackfillsLegacyDefaults(t *testing.T) {
 		assert.Zero(t, n)
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Hardening: edges, bad input and failing dependencies
+// ---------------------------------------------------------------------------
+
+// TestEnqueueDefaultSeedsEdges pins the enqueuer's edges and limits that the
+// contract implies but the happy-path tests do not reach.
+func TestEnqueueDefaultSeedsEdges(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("duplicate bundled alias is offered once with the first payload", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		x := provider.Profile{Alias: "a", Kind: provider.ProfileKindChat, SelectionMode: provider.SelectionPinned, Model: "model-x"}
+		y := x
+		y.Model = "model-y"
+		enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{x, y}, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, enqueued)
+		assert.Equal(t, 1, seedCount(t, db.DB, "a"), "the alias is recorded once")
+		_, pending, ok := pendingRow(t, db.DB, "a")
+		require.True(t, ok)
+		assert.Equal(t, "model-x", pending.Model, "the first bundled entry wins, as in the journal")
+	})
+
+	t.Run("config-only alias absent from the candidates is untouched", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		original := configRescue()
+		original.FollowTarget.Tier = "haiku" // a config snapshot of an earlier release
+		insertPendingSeed(t, db.DB, "rescue", 2, original)
+		enqueued, err := repo.EnqueueDefaultSeeds(ctx, nil, []provider.Profile{configRescue()}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, enqueued)
+		assert.Zero(t, seedCount(t, db.DB, "rescue"), "an alias absent from the bundled list gets no record row")
+		position, pending, ok := pendingRow(t, db.DB, "rescue")
+		require.True(t, ok)
+		assert.Equal(t, 2, position)
+		assert.Equal(t, original, pending)
+	})
+
+	t.Run("new offers continue after the highest existing position", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		// Positions with a gap, as a completed middle row leaves behind.
+		insertPendingSeed(t, db.DB, "p", 0, followingChat("p"))
+		insertPendingSeed(t, db.DB, "q", 5, followingChat("q"))
+		enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{followingChat("a"), followingChat("b")}, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a", "b"}, enqueued)
+		positionA, _, ok := pendingRow(t, db.DB, "a")
+		require.True(t, ok)
+		positionB, _, ok := pendingRow(t, db.DB, "b")
+		require.True(t, ok)
+		assert.Equal(t, 6, positionA, "offers append after the highest position, not after the row count")
+		assert.Equal(t, 7, positionB)
+	})
+
+	t.Run("empty inputs are a no-op", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		enqueued, err := repo.EnqueueDefaultSeeds(ctx, nil, nil, nil)
+		require.NoError(t, err)
+		assert.Empty(t, enqueued)
+		var pending, recorded int
+		require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
+		require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_default_seed`).Scan(&recorded))
+		assert.Zero(t, pending)
+		assert.Zero(t, recorded)
+	})
+
+	t.Run("stock row of an alias absent from the candidates is left alone", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		old := followingChat("old") // a legacy alias the bundled list no longer names
+		insertPendingSeed(t, db.DB, "old", 3, old)
+		recordSeed(t, db.DB, "old", "")
+		enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{followingChat("a")}, nil, []provider.Profile{old})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, enqueued)
+		position, pending, ok := pendingRow(t, db.DB, "old")
+		require.True(t, ok)
+		assert.Equal(t, 3, position)
+		assert.Equal(t, old, pending)
+		source, _, _, ok := seedRow(t, db.DB, "old")
+		require.True(t, ok)
+		assert.Equal(t, "", source)
+	})
+
+	t.Run("enqueued aliases are returned before the replaced ones", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		rescue := bundledDefault(t, "rescue")
+		insertPendingSeed(t, db.DB, "rescue", 0, rescue)
+		recordSeed(t, db.DB, "rescue", "bundled")
+		offered, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{followingChat("a"), rescue}, []provider.Profile{configRescue()}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a", "rescue"}, offered,
+			"the enqueued aliases come first, then the ones whose pending bundled candidate was replaced")
+	})
+}
+
+// TestFrozenPendingSeedsBadInput pins that a damaged journal never freezes an
+// alias and never fails the read: a row that cannot decode, or a selection
+// that cannot normalize, is skipped and the well-formed rows are still
+// returned.
+func TestFrozenPendingSeedsBadInput(t *testing.T) {
+	ctx := context.Background()
+
+	// badAndGood journals one damaged rescue row with the given source and one
+	// well-formed config-owned toil row, then reads the frozen aliases.
+	badAndGood := func(t *testing.T, badBody, badSource string) []string {
+		t.Helper()
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		_, err := db.DB.Exec(`INSERT INTO profile_seed_pending (alias, position, profile_json) VALUES ('rescue', 0, ?)`, badBody)
+		require.NoError(t, err)
+		recordSeed(t, db.DB, "rescue", badSource)
+		toil := bundledDefault(t, "toil")
+		insertPendingSeed(t, db.DB, "toil", 1, toil)
+		recordSeed(t, db.DB, "toil", "config")
+		frozen, err := repo.FrozenPendingSeeds(ctx)
+		require.NoError(t, err)
+		return frozen
+	}
+
+	t.Run("empty store returns nothing without an error", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		frozen, err := repo.FrozenPendingSeeds(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, frozen)
+	})
+
+	t.Run("malformed pending JSON is skipped without an error", func(t *testing.T) {
+		assert.Equal(t, []string{"toil"}, badAndGood(t, `{"alias":`, "config"))
+	})
+
+	t.Run("old-shape row without a selection mode is skipped", func(t *testing.T) {
+		// A pending row journaled by a release before selection modes existed.
+		assert.Equal(t, []string{"toil"}, badAndGood(t, `{"alias":"rescue","kind":"chat"}`, ""))
+	})
+
+	t.Run("following row whose target is not a slug pair is skipped", func(t *testing.T) {
+		body, err := json.Marshal(provider.Profile{
+			Alias:         "rescue",
+			Kind:          provider.ProfileKindChat,
+			SelectionMode: provider.SelectionFollowing,
+			FollowTarget:  &provider.FollowTarget{Tier: "sonnet"}, // no provider
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"toil"}, badAndGood(t, string(body), "config"))
+	})
+}
+
+// TestProfileSeedStoreFailingDependencies pins that a dead handle or a
+// cancelled context surfaces as an error from every seed-store entry point
+// this slice touched, never as a panic or a partial write.
+func TestProfileSeedStoreFailingDependencies(t *testing.T) {
+	t.Run("closed database returns errors", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "seeds.db")
+		db, err := Open(path)
+		require.NoError(t, err)
+		require.NoError(t, RunMigrations(db))
+		repo := NewProfileRepo(db)
+		require.NoError(t, db.Close())
+		ctx := context.Background()
+		_, err = repo.EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), nil, nil)
+		assert.Error(t, err)
+		_, err = repo.FrozenPendingSeeds(ctx)
+		assert.Error(t, err)
+		_, err = repo.PendingProfileSeed(ctx, provider.BundledDefaults())
+		assert.Error(t, err)
+		assert.Error(t, repo.ReplaceProfileSeed(ctx, bundledDefault(t, "rescue")))
+	})
+
+	t.Run("cancelled context writes nothing", func(t *testing.T) {
+		db := setupTestDB(t)
+		repo := NewProfileRepo(db.DB)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := repo.EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), nil, nil)
+		assert.ErrorIs(t, err, context.Canceled)
+		_, err = repo.FrozenPendingSeeds(ctx)
+		assert.ErrorIs(t, err, context.Canceled)
+		_, err = repo.PendingProfileSeed(ctx, provider.BundledDefaults())
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.ErrorIs(t, repo.ReplaceProfileSeed(ctx, bundledDefault(t, "rescue")), context.Canceled)
+		var pending, recorded, markers int
+		require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
+		require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_default_seed`).Scan(&recorded))
+		require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_seed_state`).Scan(&markers))
+		assert.Zero(t, pending, "the cancelled offer committed nothing")
+		assert.Zero(t, recorded)
+		assert.Zero(t, markers)
+	})
+}
+
+// TestReplaceProfileSeedMissingPendingKeepsRecordSource: a completed alias is
+// left alone by a repair, including its record row. Nothing was put into
+// profile_seed_pending, so the record's source — what the enqueuer put there —
+// must not change.
+func TestReplaceProfileSeedMissingPendingKeepsRecordSource(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	cfg := configRescue()
+	body, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	insertPendingSeed(t, db.DB, "rescue", 0, cfg)
+	_, err = db.DB.Exec(`INSERT INTO profile_default_seed (alias, offered_at, source, config_json) VALUES ('rescue', ?, 'bundled', ?)`,
+		time.Now().UTC().Format(time.RFC3339), string(body))
+	require.NoError(t, err)
+	// The seed completes: its pending row is gone.
+	require.NoError(t, repo.CompleteProfileSeed(ctx, "rescue"))
+
+	// A later repair call for the completed alias must not touch the record.
+	require.NoError(t, repo.ReplaceProfileSeed(ctx, cfg))
+	_, _, ok := pendingRow(t, db.DB, "rescue")
+	assert.False(t, ok, "no pending row is revived")
+	source, configJSON, _, ok := seedRow(t, db.DB, "rescue")
+	require.True(t, ok)
+	assert.Equal(t, "bundled", source, "the record of a completed alias is left alone")
+	assert.Equal(t, string(body), configJSON)
+}

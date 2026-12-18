@@ -861,3 +861,45 @@ profiles:
 		assert.False(t, pending, "nothing is pending for rescue")
 	})
 }
+
+// TestBundledDefaultProfiles_EnqueueFailureAbortsBoot: a failing bundled-offer
+// write is a failing dependency of the boot itself. The offer is one
+// transaction, so a fault on the last alias leaves no record row and no
+// pending row, startWork fails, and the same database seeds cleanly once the
+// fault is gone.
+func TestBundledDefaultProfiles_EnqueueFailureAbortsBoot(t *testing.T) {
+	configPath := prepareRootDB(t, "", false, func(t *testing.T, db *sql.DB) {
+		_, err := db.Exec(`CREATE TRIGGER fault_seed BEFORE INSERT ON profile_default_seed WHEN NEW.alias = 'toil' BEGIN SELECT RAISE(ABORT, 'injected fault'); END`)
+		require.NoError(t, err)
+	})
+
+	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
+	useFakeClaude(t)
+	ctx := context.Background()
+	ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(ctx) })
+	err = ds.Start(ctx)
+	require.Error(t, err, "a faulted bundled offer aborts the boot")
+	assert.Contains(t, err.Error(), "seeding profiles")
+
+	var recorded, pending int
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_default_seed`).Scan(&recorded))
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
+	assert.Zero(t, recorded, "the faulted offer rolled back every record row")
+	assert.Zero(t, pending, "the faulted offer journaled nothing")
+
+	// The fault is a database object, not a boot condition: once it is gone
+	// the same install boots and seeds every bundled default.
+	ds.Close(ctx)
+	db, err := adaptsqlite.Open(os.Getenv("ARBITRON_DATABASE_PATH"))
+	require.NoError(t, err)
+	_, err = db.Exec(`DROP TRIGGER fault_seed`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	ds = bootRootAt(t, configPath, &shippedCatalog{})
+	for _, alias := range bundledAliases() {
+		stored := storedProfile(t, ds, alias)
+		assert.Equal(t, bundledWantModel[alias], stored.Model, alias)
+	}
+}

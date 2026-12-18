@@ -137,8 +137,18 @@ func (r *ProfileRepo) ReplaceProfileSeed(ctx context.Context, p provider.Profile
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE profile_seed_pending SET profile_json = ? WHERE alias = ?`, string(body), p.Alias); err != nil {
+	rewritten, err := tx.ExecContext(ctx, `UPDATE profile_seed_pending SET profile_json = ? WHERE alias = ?`, string(body), p.Alias)
+	if err != nil {
 		return err
+	}
+	n, err := rewritten.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// A missing (completed or never-seeded) alias is left alone: no
+		// pending row was rewritten, so its record keeps its source.
+		return tx.Commit()
 	}
 	var configJSON sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT config_json FROM profile_default_seed WHERE alias = ?`, p.Alias).Scan(&configJSON)
