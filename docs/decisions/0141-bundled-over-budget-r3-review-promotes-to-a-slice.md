@@ -6,7 +6,7 @@
 
 ## Decision
 
-When GPT's review of a bundled ARB-fix R3 pass returns more must-fix findings than fix_budget, the run takes the `promote` route to `end-promote`, which records the outcome `promote_to_slice`, as in the live graph. The owner then re-plans the fix as a larger ARB-slice. That slice gets its own review and, being R3 with one family, its own stop and decision request.
+When GPT's review of a bundled ARB-fix R3 pass returns more must-fix findings than fix_budget, the run ends promote and the fix is re-planned as a larger slice, as in the live graph. That slice gets its own review and, being R3 with one family, its own stop and decision request.
 
 ## Consequences
 
