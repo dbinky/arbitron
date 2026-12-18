@@ -1,58 +1,90 @@
 ---
 slice: engine-webhook-expiry-waiting-only
-title: A webhook-wait expiry fails a run only if it is still waiting
-root_test: domain/queue:TestOnTimerFired_WebhookTimeout_RunRestartedMeanwhileIsUntouched
+title: A webhook-wait expiry fails and unbinds a run in one guarded write
+root_test: adapter/sqlite:TestWebhookExpiry_RunRestartedMeanwhileIsUntouched
 entry_point: OnTimerFired
 scope_paths: [domain/queue/, adapter/sqlite/, docs/slices/ENGINE-webhook-expiry-waiting-only.md]
 depends_on: []
-produces: [WaitingFailer, FailIfWaiting]
-consumes: [OnTimerFired, SetFailed]
+produces: [FailExpiredWebhookWait, ExpiredWebhookFailer]
+consumes: [OnTimerFired, SetFailed, SetWebhookFields, NewManager]
 ---
 
-# A webhook expiry must not fail a run that a delivery already restarted
+# A webhook-wait expiry must fail and unbind a run in one guarded write
 
 `Manager.OnTimerFired` (`domain/queue/manager.go`) handles a webhook-wait
-timeout by reading the instance, returning if it is not `waiting`, then
-deactivating the webhook token, clearing the webhook fields and calling
-`instances.SetFailed`. `SetFailed`'s SQL (`SetInstanceFailed` in
-`adapter/sqlite/queries/instances.sql`) has no state predicate. A webhook
-delivery that arrives between the read and the write requeues the run and
-starts it (`adapter/http/webhook_handler.go`); the expiry then overwrites the
-running run with `failed` while its walker keeps going, and notifies an
-awaiting parent that the child ended. A cross-family review found it.
+timeout by reading the instance and returning unless it is `waiting`; then
+it deactivates the token it read, clears the webhook fields
+(`SetWebhookFields(ctx, id, nil, nil)`) and calls `SetFailed`, whose SQL has
+no state predicate. Two interleavings go wrong:
+
+1. A webhook delivery restarts the run after the read: the clearing write
+   strips the running run's binding, and `SetFailed` overwrites `running`
+   with `failed` while its walker keeps going; an awaiting parent is told
+   the child ended.
+2. The run is retried and re-arms a webhook (new token) after the read and
+   after the clearing write but before `SetFailed`: the expiry fails the
+   newer wait.
+
+The startup recovery path (`RecoverWebhooks`, `domain/queue/recovery.go`)
+has the same clear-then-fail pair for a wait that expired during downtime
+(it already skips rows with a nil token).
+
+Group-task terminal receipts are written by the SQLite triggers of
+migration 019 on the state change, not by `SetFailed`'s Go code.
+
+Out of scope, and the next slice (ENGINE-webhook-timer-binding): binding a
+timer to the wait that scheduled it. An old callback that first reads the
+instance after a NEWER wait is armed still sees that wait's token; only the
+engine knows the token when it schedules the timer, so carrying it there is
+an engine change.
 
 ## The contract
 
 - `domain/queue` declares
-  `type WaitingFailer interface { FailIfWaiting(ctx context.Context, id uuid.UUID, failedNodeID string) (bool, error) }`:
-  one conditional write that sets the run failed exactly as `SetFailed`
-  does (`failed_node_id`, `completed_at`, `updated_at` and, for a group
-  task, its terminal receipt) ONLY IF its state is still `waiting`,
-  returning true when it wrote and false when the row was not waiting.
+  `type ExpiredWebhookFailer interface { FailExpiredWebhookWait(ctx context.Context, id uuid.UUID, token string, failedNodeID string) (bool, error) }`:
+  ONE guarded write that, only while the row is `waiting` AND its
+  `webhook_token` equals `token`, sets it failed exactly as `SetFailed` does
+  (`failed_node_id`, `completed_at`, `updated_at`) AND clears
+  `webhook_token`, `webhook_secret_hash` and `webhook_received_at` in the
+  same statement. True when it wrote; false (no error) when no row matched.
   `instance.InstanceRepository` is NOT changed.
-- The SQLite instance repository implements `WaitingFailer`, with a
-  compile-time assertion in `adapter/sqlite`.
-- `OnTimerFired` for `TimerTypeWebhook`: when the repository implements
-  `WaitingFailer`, it calls `FailIfWaiting` FIRST. On false it returns nil
-  and does nothing else: no token deactivation, no clearing of webhook
-  fields, no child-terminal notification. Only after true does it
-  deactivate the token, clear the fields and notify. A repository that does
-  not implement it keeps today's behaviour.
-- The timer-delay path and every other `SetFailed` caller are unchanged.
+- The SQLite instance repository implements it (query
+  `FailExpiredWebhookWait :execrows`), with a compile-time assertion in
+  `adapter/sqlite`.
+- `OnTimerFired` for `TimerTypeWebhook`, when the instances repository
+  implements `ExpiredWebhookFailer` and the instance it read has a webhook
+  token: it calls `FailExpiredWebhookWait` with that token FIRST and makes
+  no other write before it (no `SetWebhookFields`). On false it returns nil
+  and does nothing else (no registry deactivation, no child-terminal
+  notification). Only after true does it deactivate that token in the
+  registry and notify.
+- When the repository does not implement it, or the instance it read has no
+  webhook token (the direct calls in `manager_test.go` and
+  `TestGroupDispatch_WebhookTimeoutFromQueueReachesHandler`), the behaviour
+  is exactly today's. `OnTimerFired`'s signature and the timer-delay path
+  are unchanged.
+- `RecoverWebhooks` fails an expired wait through the same guarded write
+  when available (token from the row it listed) and, on false, skips that
+  instance (no registry call, no notification).
 
-## Task 1: The SQLite repository fails a run only while it is waiting
+## Task 1: The guarded SQLite write
 
-- [ ] Add `TestInstanceRepo_FailIfWaiting` in `adapter/sqlite/instance_repo_test.go` (or the file holding the `SetFailed` repo tests): a waiting row becomes failed with its node and `completed_at` set (true, no error); a running row is untouched (false, no error); a waiting group-task child gets its terminal receipt exactly as `SetFailed` gives it (mirror the existing `SetFailed` receipt test).
-- [ ] Run `go test ./adapter/sqlite/ -run TestInstanceRepo_FailIfWaiting -count=1` and confirm it fails to build (no `FailIfWaiting`).
-- [ ] Declare `WaitingFailer` in `domain/queue` (a new file `waiting_failer.go`) with the doc comment from the contract.
-- [ ] Add the query `FailInstanceIfWaiting :execrows` to `adapter/sqlite/queries/instances.sql` (`SetInstanceFailed`'s UPDATE plus `AND state = 'waiting'`) and its function in `adapter/sqlite/generated/instances.sql.go`, written by hand in the same form as its neighbours. Do NOT run a blanket `sqlc generate`: it rewrites the hand-curated generated tree.
-- [ ] Implement `FailIfWaiting` on the SQLite instance repository (true when one row changed) and add `var _ queue.WaitingFailer = (*<repo type>)(nil)` in `adapter/sqlite`.
+- [ ] Add `TestInstanceRepo_FailExpiredWebhookWait` in `adapter/sqlite` (next to the existing `SetFailed` repo tests): a waiting row with token T becomes failed with its node and `completed_at` set and all three webhook columns NULL (true, no error); a running row with token T is untouched, webhook columns intact (false, no error); a waiting row whose token is T2 is untouched when called with T (false); a waiting group-task child gets its terminal receipt exactly as `SetFailed` gives it (mirror the existing `SetFailed` receipt test).
+- [ ] Run `go test ./adapter/sqlite/ -run TestInstanceRepo_FailExpiredWebhookWait -count=1` and confirm it fails to build (no `FailExpiredWebhookWait`).
+- [ ] Declare `ExpiredWebhookFailer` in `domain/queue` (a new file `webhook_expiry.go`) with the doc comment from the contract.
+- [ ] Add the query `FailExpiredWebhookWait :execrows` to `adapter/sqlite/queries/instances.sql` (`SetInstanceFailed`'s SET list plus the three webhook columns set to NULL, `WHERE id = ? AND state = 'waiting' AND webhook_token = ?`) and its function in `adapter/sqlite/generated/instances.sql.go`, written by hand in the same form as its neighbours. Do NOT run a blanket `sqlc generate`: it rewrites the hand-curated generated tree.
+- [ ] Implement `FailExpiredWebhookWait` on the SQLite instance repository (true when one row changed) and add the compile-time assertion `var _ queue.ExpiredWebhookFailer = ...` in `adapter/sqlite`.
+- [ ] Run `gofmt -l domain/queue/ adapter/sqlite/`; it prints nothing.
 - [ ] Run `go test ./adapter/sqlite/ -count=1`; all pass.
 
-## Task 2: The expiry uses the conditional write first (root test)
+## Task 2: The expiry uses the guarded write (root test)
 
-- [ ] Add the root test `domain/queue:TestOnTimerFired_WebhookTimeout_RunRestartedMeanwhileIsUntouched` in `domain/queue/manager_test.go`.
-- [ ] Give the queue tests' mock instance repository (`newMockInstanceRepo`) a `FailIfWaiting` that applies the write only when its stored state is waiting. In the root test the stored instance is `running` but the mock's `Get` returns a copy whose state is `waiting` (the snapshot the expiry read before a delivery restarted the run); set it up like `TestOnTimerFired_WebhookTimeout_InvokesChildTerminalHook`, with a token, a current node and a child-terminal hook. The test body calls `m.OnTimerFired(ctx, id, queue.TimerTypeWebhook)` directly. Assert: no error; the stored state is still `running`; the token was not deactivated; the webhook fields were not cleared; the child-terminal hook was not called.
-- [ ] Run `go test ./domain/queue/ -run TestOnTimerFired_WebhookTimeout -count=1` and confirm the root test fails and the existing webhook-timeout tests pass.
-- [ ] In `OnTimerFired`, reorder the webhook branch per the contract.
-- [ ] Run `go test ./domain/queue/... ./adapter/sqlite/... -count=1`; all pass.
+- [ ] Add the root test adapter/sqlite:TestWebhookExpiry_RunRestartedMeanwhileIsUntouched in `adapter/sqlite/webhook_expiry_test.go`.
+- [ ] Build it on a real migrated SQLite database and the real SQLite queue and instance repositories, wired into `queue.NewManager` as `cmd/arbitron` wires them, with a recording webhook registry and a recording child-terminal hook. Put the run in a webhook wait (token T) through the repositories. Wrap the instance repository in a test type that embeds it and overrides `Get` so that, after the real read and before returning the waiting snapshot, it commits the delivery's restart through the real repositories (`SetWebhookReceived`, then the run back to `running` as the webhook handler's requeue-and-start does). The test body calls `m.OnTimerFired(ctx, id, queue.TimerTypeWebhook)` directly. Assert, reading back from SQLite: the run is `running`; its webhook token is still T; the registry saw no deactivation; the child-terminal hook was not called.
+- [ ] Add `TestWebhookExpiry_RetryArmedNewWaitDuringExpiryIsUntouched` in the same file: the `Get` wrapper, after the real read and before returning the snapshot for token T, commits a retry that re-arms a new wait on the same node with token T2 (`SetWebhookFields` with T2 and its secret hash, then `SetWaiting`). Call `OnTimerFired`. Assert: waiting with token T2 and its secret hash intact; no deactivation; no hook call.
+- [ ] Add `TestWebhookExpiry_ExpiredWaitFails` in the same file: no interleaving; `OnTimerFired` fails the run on its node, clears all three webhook columns, deactivates T once and calls the hook once.
+- [ ] Add `TestRecoverWebhooks_ExpiredWaitRestartedMeanwhileIsUntouched` in the same file: the run's wait expired during downtime; the `Get`/list wrapper commits a restart after `RecoverWebhooks` listed it; assert the run is running with its binding intact and no hook call.
+- [ ] Run `gofmt -l domain/queue/ adapter/sqlite/`; it prints nothing.
+- [ ] Run `go test ./adapter/sqlite/ -run 'TestWebhookExpiry|TestRecoverWebhooks' -count=1` and confirm the root test and the two interleaving tests fail and `TestWebhookExpiry_ExpiredWaitFails` passes.
+- [ ] Change `OnTimerFired`'s webhook branch and `RecoverWebhooks` per the contract.
+- [ ] Run `go test ./domain/queue/... ./adapter/sqlite/... ./domain/engine/ -count=1`; all pass.
