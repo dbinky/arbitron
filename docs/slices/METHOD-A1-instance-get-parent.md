@@ -103,7 +103,7 @@ and `get` must do the same, using the service layer's own authorization.
 
 ## Task 1: The parent on get (root test)
 
-- [ ] Add the root test `cmd/arbitron:TestInstanceGetParent_Root` in
+- [x] Add the root test `cmd/arbitron:TestInstanceGetParent_Root` in
   `cmd/arbitron/instance_get_parent_test.go`. It calls the shipped CLI's
   entry point, `arbcli.Run` (`adapter/arbcli/runner.go`), directly in the
   root test's own body (not through `runArb`, since the wiring gate reads
@@ -151,9 +151,9 @@ and `get` must do the same, using the service layer's own authorization.
     carries code `INTERNAL_ERROR` and status 500, and the fake recorded a
     request to the instance path (so the failure is the get, not the
     handshake).
-- [ ] Run `go test ./cmd/arbitron/ -run TestInstanceGetParent_Root -count=1`
+- [x] Run `go test ./cmd/arbitron/ -run TestInstanceGetParent_Root -count=1`
   and confirm it fails (no `parentInstanceId` on any get).
-- [ ] Add `adapter/apimap/instance_parent_test.go` with
+- [x] Add `adapter/apimap/instance_parent_test.go` with
   `TestVisibleParentID`, using a fake `InstanceGetter`: a root run gives
   nil and no error without calling the fake; a parent the fake returns
   gives its id; a fake `instance.ErrNotFound` (wrapped) gives nil and no
@@ -161,7 +161,7 @@ and `get` must do the same, using the service layer's own authorization.
   `apimap.ErrParentLookup` and no id; and the fake receives the caller's
   context unchanged. Run `go test ./adapter/apimap/ -run
   TestVisibleParentID -count=1` and confirm it fails to compile.
-- [ ] In `adapter/http/instance_handler_test.go` add
+- [x] In `adapter/http/instance_handler_test.go` add
   `TestInstanceHandlerGet_Parent`, with the package's fake service: a
   child whose parent the fake returns answers 200 with `parentInstanceId`;
   a parent the fake reports as `instance.ErrNotFound` answers 200 with no
@@ -173,13 +173,13 @@ and `get` must do the same, using the service layer's own authorization.
   both asserted. Run `go test ./adapter/http/ ./adapter/mcp/
   -run 'InstanceHandlerGet_Parent|InstanceGetTool_Parent' -count=1` and
   confirm both fail.
-- [ ] Add `apidto.Instance.ParentInstanceID`, `apimap.VisibleParentID` and
+- [x] Add `apidto.Instance.ParentInstanceID`, `apimap.VisibleParentID` and
   `apimap.ErrParentLookup`, and call `VisibleParentID` from
   `InstanceHandler.Get` and `instanceGetHandler` as "The contract" says.
   Run the three tests above and see them pass.
-- [ ] Run the root test alone and see it pass, then
+- [x] Run the root test alone and see it pass, then
   `go test ./adapter/apimap/ ./adapter/apidto/ ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./domain/engine/ ./cmd/arbitron/ -count=1`;
   all pass, including every existing graph-state, stream and cancel test
   (none of them changes).
-- [ ] Run `gofmt -l adapter cmd` and `go vet ./adapter/apimap/
+- [x] Run `gofmt -l adapter cmd` and `go vet ./adapter/apimap/
   ./adapter/http/ ./adapter/mcp/ ./cmd/arbitron/`; both are clean.

@@ -214,6 +214,11 @@ func instanceGetHandler(srv *Server) server.ToolHandlerFunc {
 		// apimap.Instance never carries the webhook secret hash; the token is
 		// exposed only as webhookUrl, as in REST.
 		out := apimap.Instance(inst)
+		parentID, err := apimap.VisibleParentID(ctx, srv.deps.Engine, inst)
+		if err != nil {
+			return instanceInternalError("get instance parent", err), nil
+		}
+		out.ParentInstanceID = parentID
 		var layouts apimap.InstanceLayoutSource
 		if srv.deps.Layouts != nil {
 			layouts = srv.deps.Layouts // avoid a typed-nil interface

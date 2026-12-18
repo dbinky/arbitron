@@ -2457,3 +2457,133 @@ func (r *mockInstanceRepo) RestorePaused(_ context.Context, id uuid.UUID, restor
 	inst.State = restore.State
 	return nil
 }
+
+func TestInstanceHandlerGet_Parent(t *testing.T) {
+	parent, child := uuid.New(), uuid.New()
+	childInst := testInstance(instance.StateCompleted)
+	childInst.ID = child
+	childInst.ParentInstanceID = &parent
+	withParent := func(parentErr error) *adapthttp.InstanceHandler {
+		svc := &mockInstanceService{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			switch id {
+			case child:
+				return childInst, nil
+			case parent:
+				if parentErr != nil {
+					return nil, parentErr
+				}
+				return &instance.Instance{ID: parent}, nil
+			}
+			return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
+		}}
+		return adapthttp.NewInstanceHandler(newMockInstanceRepo(), newMockNodeExecRepo(), newMockSnapshotRepo(), svc)
+	}
+	get := func(t *testing.T, h *adapthttp.InstanceHandler) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/instances/"+child.String(), nil)
+		req = withChiURLParam(req, "id", child.String())
+		w := httptest.NewRecorder()
+		h.Get(w, req)
+		return w
+	}
+
+	t.Run("visible parent is included", func(t *testing.T) {
+		w := get(t, withParent(nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, parent.String(), resp["parentInstanceId"])
+	})
+
+	t.Run("missing parent is omitted", func(t *testing.T) {
+		w := get(t, withParent(fmt.Errorf("instance %s: %w", parent, instance.ErrNotFound)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.NotContains(t, resp, "parentInstanceId")
+	})
+
+	t.Run("other lookup failure is a 500", func(t *testing.T) {
+		w := get(t, withParent(fmt.Errorf("parent store unavailable")))
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
+	})
+}
+
+func TestInstanceHandlerGet_ParentEdges(t *testing.T) {
+	handlerFor := func(getFn func(context.Context, uuid.UUID) (*instance.Instance, error)) *adapthttp.InstanceHandler {
+		return adapthttp.NewInstanceHandler(newMockInstanceRepo(), newMockNodeExecRepo(), newMockSnapshotRepo(), &mockInstanceService{getFn: getFn})
+	}
+	get := func(t *testing.T, h *adapthttp.InstanceHandler, id uuid.UUID) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/instances/"+id.String(), nil)
+		req = withChiURLParam(req, "id", id.String())
+		w := httptest.NewRecorder()
+		h.Get(w, req)
+		return w
+	}
+
+	t.Run("root run does not look up a parent", func(t *testing.T) {
+		root := testInstance(instance.StateCompleted)
+		calls := 0
+		h := handlerFor(func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			calls++
+			require.Equal(t, root.ID, id)
+			return root, nil
+		})
+
+		w := get(t, h, root.ID)
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.NotContains(t, resp, "parentInstanceId")
+		assert.Equal(t, 1, calls, "a root run must not perform a second read")
+	})
+
+	t.Run("lookup returning no instance is a 500", func(t *testing.T) {
+		parent, child := uuid.New(), uuid.New()
+		childInst := testInstance(instance.StateCompleted)
+		childInst.ID = child
+		childInst.ParentInstanceID = &parent
+		h := handlerFor(func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			if id == child {
+				return childInst, nil
+			}
+			return nil, nil
+		})
+
+		w := get(t, h, child)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
+		assert.Equal(t, "internal server error", resp.Error)
+	})
+
+	t.Run("lookup failure is sanitized and leaks neither the run nor the cause", func(t *testing.T) {
+		parent, child := uuid.New(), uuid.New()
+		childInst := testInstance(instance.StateCompleted)
+		childInst.ID = child
+		childInst.ParentInstanceID = &parent
+		secret := "storage unavailable: credential=do-not-leak"
+		h := handlerFor(func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			if id == child {
+				return childInst, nil
+			}
+			return nil, fmt.Errorf("%s", secret)
+		})
+
+		w := get(t, h, child)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		body := w.Body.String()
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(strings.NewReader(body)).Decode(&resp))
+		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
+		assert.Equal(t, "internal server error", resp.Error)
+		assert.JSONEq(t, `{"error":"internal server error","code":"INTERNAL_ERROR"}`, body)
+		assert.NotContains(t, body, secret)
+		assert.NotContains(t, body, child.String())
+	})
+}
