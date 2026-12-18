@@ -923,3 +923,46 @@ func TestInstanceCancel_ErrForbidden_IsError(t *testing.T) {
 func (s *stubInstanceRepo) RestorePaused(context.Context, uuid.UUID, instance.PauseRestore) error {
 	return nil
 }
+
+func TestInstanceGetTool_Parent(t *testing.T) {
+	parent, child := uuid.New(), uuid.New()
+	childInst := &instance.Instance{ID: child, WorkflowName: "child-wf", ParentInstanceID: &parent}
+	withParent := func(parentErr error) *adaptmcp.Server {
+		eng := &stubEngine{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			switch id {
+			case child:
+				return childInst, nil
+			case parent:
+				if parentErr != nil {
+					return nil, parentErr
+				}
+				return &instance.Instance{ID: parent, WorkflowName: "parent-wf"}, nil
+			}
+			return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
+		}}
+		return newInstanceServer(&stubInstanceRepo{}, eng)
+	}
+	call := func(t *testing.T, srv *adaptmcp.Server) map[string]any {
+		t.Helper()
+		result := callTool(t, srv, "instance_get", map[string]any{"id": child.String()})
+		text := extractText(t, result)
+		require.False(t, result.IsError, text)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &body))
+		return body
+	}
+
+	t.Run("visible parent is included", func(t *testing.T) {
+		assert.Equal(t, parent.String(), call(t, withParent(nil))["parentInstanceId"])
+	})
+
+	t.Run("missing parent is omitted", func(t *testing.T) {
+		assert.NotContains(t, call(t, withParent(fmt.Errorf("instance %s: %w", parent, instance.ErrNotFound))), "parentInstanceId")
+	})
+
+	t.Run("other lookup failure is an internal tool error", func(t *testing.T) {
+		result := callTool(t, withParent(fmt.Errorf("parent store unavailable")), "instance_get", map[string]any{"id": child.String()})
+		msg := requireToolErrorCode(t, result, "INTERNAL_ERROR")
+		assert.Equal(t, "internal server error", msg)
+	})
+}

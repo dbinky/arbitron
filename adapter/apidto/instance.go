@@ -13,6 +13,8 @@ type Instance struct {
 	OriginalVariables map[string]any `json:"originalVariables"`
 	CurrentNodeID     *string        `json:"currentNodeId,omitempty"`
 	FailedNodeID      *string        `json:"failedNodeId,omitempty"`
+	// ParentInstanceID is omitted for a root run or a parent the caller may not view.
+	ParentInstanceID  *string        `json:"parentInstanceId,omitempty"`
 	CreatedAt         string         `json:"createdAt"`
 	UpdatedAt         string         `json:"updatedAt"`
 	CompletedAt       *string        `json:"completedAt,omitempty"`

@@ -2457,3 +2457,57 @@ func (r *mockInstanceRepo) RestorePaused(_ context.Context, id uuid.UUID, restor
 	inst.State = restore.State
 	return nil
 }
+
+func TestInstanceHandlerGet_Parent(t *testing.T) {
+	parent, child := uuid.New(), uuid.New()
+	childInst := testInstance(instance.StateCompleted)
+	childInst.ID = child
+	childInst.ParentInstanceID = &parent
+	withParent := func(parentErr error) *adapthttp.InstanceHandler {
+		svc := &mockInstanceService{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
+			switch id {
+			case child:
+				return childInst, nil
+			case parent:
+				if parentErr != nil {
+					return nil, parentErr
+				}
+				return &instance.Instance{ID: parent}, nil
+			}
+			return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
+		}}
+		return adapthttp.NewInstanceHandler(newMockInstanceRepo(), newMockNodeExecRepo(), newMockSnapshotRepo(), svc)
+	}
+	get := func(t *testing.T, h *adapthttp.InstanceHandler) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/instances/"+child.String(), nil)
+		req = withChiURLParam(req, "id", child.String())
+		w := httptest.NewRecorder()
+		h.Get(w, req)
+		return w
+	}
+
+	t.Run("visible parent is included", func(t *testing.T) {
+		w := get(t, withParent(nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, parent.String(), resp["parentInstanceId"])
+	})
+
+	t.Run("missing parent is omitted", func(t *testing.T) {
+		w := get(t, withParent(fmt.Errorf("instance %s: %w", parent, instance.ErrNotFound)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.NotContains(t, resp, "parentInstanceId")
+	})
+
+	t.Run("other lookup failure is a 500", func(t *testing.T) {
+		w := get(t, withParent(fmt.Errorf("parent store unavailable")))
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
+	})
+}

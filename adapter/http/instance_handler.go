@@ -277,6 +277,12 @@ func (h *InstanceHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := apimap.Instance(inst)
+	parentID, err := apimap.VisibleParentID(r.Context(), h.service, inst)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve parent instance")
+		return
+	}
+	resp.ParentInstanceID = parentID
 	resp.Layout = apimap.LayoutView(apimap.InstanceLayout(r.Context(), h.layouts, inst))
 	WriteJSON(w, http.StatusOK, resp)
 }
