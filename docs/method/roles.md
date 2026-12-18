@@ -66,7 +66,9 @@ before any review rather than being judged by a weaker panel. When exactly
 one family is eligible — on a fresh R3 pass and on a rescued one alike — that
 family reviews the pass, the pass then stops (`blocked_no_panel`) and the
 orchestrator raises one decision request for it: add a family for this change,
-accept the single judge for this change, or drop it. The owner never reviews
+accept the single judge for this change, or drop it. In ARB-fix, a review
+over the run's fix budget promotes the fix to ARB-slice before that stop
+instead (decision 0141). The owner never reviews
 the diff.
 
 ## Rescue

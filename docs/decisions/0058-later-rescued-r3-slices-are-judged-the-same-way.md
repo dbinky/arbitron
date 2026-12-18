@@ -3,6 +3,7 @@
 - **Source:** DR-015, question 2 (answered 2A, 2026-12-10)
 - **Status:** Accepted
 - **Superseded by:** 0109 (DR-044 question 1, answered 1A, 2026-12-15). The owner holds no judge seat: a pass with exactly one eligible judge family — fresh or rescued — gets that family's review, then stops and the orchestrator raises one decision request; a pass with no eligible family blocks.
+- **Amended by:** 0141 (DR-065 question 1, answered 1A): under the current rule (0109), an ARB-fix review over fix_budget promotes the fix to ARB-slice before the one-family stop and raises no decision request for that pass.
 - **Applies to:** design §8 (model routing), the orchestrator
 
 ## Decision
