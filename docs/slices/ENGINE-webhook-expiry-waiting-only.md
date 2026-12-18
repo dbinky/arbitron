@@ -58,11 +58,15 @@ an engine change.
   and does nothing else (no registry deactivation, no child-terminal
   notification). Only after true does it deactivate that token in the
   registry and notify.
-- When the repository does not implement it, or the instance it read has no
-  webhook token (the direct calls in `manager_test.go` and
-  `TestGroupDispatch_WebhookTimeoutFromQueueReachesHandler`), the behaviour
-  is exactly today's. `OnTimerFired`'s signature and the timer-delay path
-  are unchanged.
+- When the repository implements it but the instance it read has no
+  webhook token, `OnTimerFired` returns nil and writes nothing, deactivates
+  nothing and notifies no one: the wait the timer was armed for is gone
+  (delivery consumed it, and the walker may already be in an unrelated
+  `timer_delay`). When the repository does not implement it (the fakes in
+  `manager_test.go`), the behaviour is exactly today's.
+  `TestGroupDispatch_WebhookTimeoutFromQueueReachesHandler` already supplies
+  a token and is unaffected. `OnTimerFired`'s signature and the timer-delay
+  path are unchanged.
 - `RecoverWebhooks` fails an expired wait through the same guarded write
   when available (token from the row it listed) and, on false, skips that
   instance (no registry call, no notification).
@@ -80,12 +84,14 @@ an engine change.
 ## Task 2: The expiry uses the guarded write (root test)
 
 - [ ] Add the root test adapter/sqlite:TestWebhookExpiry_RunRestartedMeanwhileIsUntouched in `adapter/sqlite/webhook_expiry_test.go`.
-- [ ] Build it on a real migrated SQLite database and the real SQLite queue and instance repositories, wired into `queue.NewManager` as `cmd/arbitron` wires them, with a recording webhook registry and a recording child-terminal hook. Put the run in a webhook wait (token T) through the repositories. Wrap the instance repository in a test type that embeds it and overrides `Get` so that, after the real read and before returning the waiting snapshot, it commits the delivery's restart through the real repositories (`SetWebhookReceived`, then the run back to `running` as the webhook handler's requeue-and-start does). The test body calls `m.OnTimerFired(ctx, id, queue.TimerTypeWebhook)` directly. Assert, reading back from SQLite: the run is `running`; its webhook token is still T; the registry saw no deactivation; the child-terminal hook was not called.
+- [ ] Build it on a real migrated SQLite database and the real SQLite queue and instance repositories, wired into `queue.NewManager` as `cmd/arbitron` wires them, with a recording webhook registry and a recording child-terminal hook. Put the run in a webhook wait (token T) through the repositories. Wrap the instance repository in a test type that embeds it and overrides `Get` so that, after the real read and before returning the waiting snapshot, it commits the delivery's restart through the real repositories (`SetWebhookReceived`, then the run back to `running` as the webhook handler's requeue-and-start does). The test body calls `m.OnTimerFired(ctx, id, queue.TimerTypeWebhook)` directly. Assert, reading back from SQLite: the run is `running`; its webhook token is still T; the registry saw no deactivation; the child-terminal hook was not called. Also wrap the repository's `FailExpiredWebhookWait` (embedding the real one) to record that it was called exactly once, with token T, and that no other instance write reached the repository before it.
 - [ ] Add `TestWebhookExpiry_RetryArmedNewWaitDuringExpiryIsUntouched` in the same file: the `Get` wrapper, after the real read and before returning the snapshot for token T, commits a retry that re-arms a new wait on the same node with token T2 (`SetWebhookFields` with T2 and its secret hash, then `SetWaiting`). Call `OnTimerFired`. Assert: waiting with token T2 and its secret hash intact; no deactivation; no hook call.
-- [ ] Add `TestWebhookExpiry_ExpiredWaitFails` in the same file: no interleaving; `OnTimerFired` fails the run on its node, clears all three webhook columns, deactivates T once and calls the hook once.
+- [ ] Add `TestWebhookExpiry_CompetingCommitJustBeforeGuardedWrite` in the same file: the `Get` wrapper returns the real snapshot unchanged, and the `FailExpiredWebhookWait` wrapper commits the delivery's restart (as in the root test) immediately BEFORE delegating to the real method with the token it was given. Assert: the real method returned false; the run is `running` with token T; no deactivation; no hook call. This pins that the guard is the write itself, not a second read.
+- [ ] Add `TestWebhookExpiry_TokenlessWaitIsNoOp` in the same file: a run that is `waiting` in a `timer_delay` with all three webhook columns NULL (delivery consumed the earlier wait). Call `OnTimerFired(ctx, id, queue.TimerTypeWebhook)`. Assert, from SQLite: the whole instance row is unchanged (read every column of the row before and after, including `state`, `current_node_id`, `failed_node_id`, `completed_at`, `updated_at` and the three webhook columns); no deactivation; no hook call.
+- [ ] Add `TestWebhookExpiry_ExpiredWaitFails` in the same file: no interleaving; `OnTimerFired` fails the run on its node, clears all three webhook columns, deactivates T once and calls the hook once; when the registry and the hook are invoked, each reads the row back from SQLite and records that it is already failed with all three webhook columns NULL.
 - [ ] Add `TestRecoverWebhooks_ExpiredWaitRestartedMeanwhileIsUntouched` in the same file, on the same real SQLite wiring with a recording registry and hook: the run's wait expired during downtime; a wrapper around the repository's waiting-webhook listing commits a restart after `RecoverWebhooks` listed it; assert the run is running with its three webhook columns intact, the registry saw ZERO calls of any kind for that token (no deactivation, no registration), and the hook was not called.
 - [ ] Add `TestRecoverWebhooks_ExpiredWaitFailsAndUnbinds` in the same file: an expired wait with no interleaving; assert the run is failed on its node with all three webhook columns NULL, the registry deactivated its token once, the hook was called once, and both happened only after the guarded write (the recording registry and hook read the row when called and see it already failed).
 - [ ] Run `gofmt -l domain/queue/ adapter/sqlite/`; it prints nothing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'TestWebhookExpiry|TestRecoverWebhooks' -count=1` and confirm both live interleaving tests (the root test and the retry-armed test) and both recovery tests fail, and only `TestWebhookExpiry_ExpiredWaitFails` passes (today recovery deactivates and clears before it fails the run, so the ordering assertion of the expired-recovery test fails too).
+- [ ] Run `go test ./adapter/sqlite/ -run 'TestWebhookExpiry|TestRecoverWebhooks' -count=1` and confirm every one of these tests fails: the two live interleaving tests, the competing-commit and tokenless tests, both recovery tests, and `TestWebhookExpiry_ExpiredWaitFails` (today expiry deactivates the token before it clears the webhook fields and fails the run, so the registry's read-back of a failed, unbound row fails; the hook's read-back already passes and is kept as a guard against reordering).
 - [ ] Change `OnTimerFired`'s webhook branch and `RecoverWebhooks` per the contract.
 - [ ] Run `go test ./domain/queue/... ./adapter/sqlite/... ./domain/engine/ -count=1`; all pass.
