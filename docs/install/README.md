@@ -368,6 +368,62 @@ unusable backend is caught **before** a run rather than failing mid-mission.
 > **Scope.** codex is **subscription-only and agent-tier only**. API-key OpenAI
 > access (and chat-tier use) remains available via the **opencode** backend.
 
+## Default profiles
+
+Arbitron ships a **bundled list of default profiles** and offers each one **once
+per alias** at startup. They follow **Anthropic tiers** (`sonnet`, `opus`,
+`haiku`): a profile resolves to the newest eligible base model of its tier on
+your routes when it is created, and never pins a model or names a connection.
+On the stock configuration (`llm.defaultagentbackend: claude-code`) they all
+run on the **Claude Code login**. On a deployment that sets another agent
+backend, `default-agent`, `interviewer` and `reviewer` follow that setting,
+while `coder`, `planner`, `rescue` and `toil` stay on Claude Code because they
+follow Anthropic models from a CLI harness.
+
+| Alias | Kind | Follows | Effort | What it is for |
+|---|---|---|---|---|
+| `default-chat` | chat | `anthropic/sonnet` | default | Generic default for chat nodes that name no profile |
+| `default-agent` | agent | `anthropic/sonnet` | default | Generic default for agent nodes that name no profile |
+| `assessor` | chat | `anthropic/sonnet` | default | Chat-tier assessments |
+| `interviewer` | agent | `anthropic/opus` | high | Interviews and requirements work |
+| `planner` | agent | `anthropic/opus` | high | Plans the work before it is done |
+| `reviewer` | agent | `anthropic/sonnet` | default | Reviews changes; read-only tools plus `gh` and `git` |
+| `coder` | agent | `anthropic/sonnet` | default | The doer that writes the code |
+| `rescue` | agent | `anthropic/opus` | medium | A stronger model that takes over when a task strikes out |
+| `toil` | agent | `anthropic/haiku` | default | Cheap, mechanical work |
+
+Each alias is **created once**: an alias that already has a profile, or that
+`config.yaml` defines, wins over the bundled default, and a bundled default
+you delete is **never re-created** (a deleted default stays deleted, decision
+0071). The bundled list is the seed for new installs; the second model
+family's defaults, `judge` among them, come in a later release (decisions
+0068, 0069 and 0072).
+
+The bundled aliases are the role aliases of decision 0068 (the bundled
+workflows name roles):
+
+| 0068 role | Alias | Family |
+|---|---|---|
+| planner | `planner` | doer family (Anthropic) |
+| doer | `coder` | doer family |
+| rescue | `rescue` | doer family |
+| interviewer | `interviewer` | doer family |
+| toil | `toil` | doer family |
+| judge | later release (0072) | judge family (OpenAI) |
+| second-judge | later release (0072) | judge family |
+
+`reviewer`, `assessor`, `default-chat` and `default-agent` are today's generic
+aliases, kept for compatibility with existing installs and with workflows
+that name them; `reviewer` is a doer-family reviewer, never a judge (decision
+0070 keeps every default on its provider's tiers).
+
+**Upgrades** (decision 0073): an install keeps the defaults it already has,
+and every bundled alias it lacks is offered once at the first boot of the
+release that bundles it. A **legacy default deleted before this release** is
+offered once at the first boot of this release, and deleting it again is
+permanent. See [upgrading.md](upgrading.md) for what an upgrade does with
+pending and frozen defaults.
+
 ## Pick your scenario
 
 | | Scenario | OS / class | Script | Privilege |

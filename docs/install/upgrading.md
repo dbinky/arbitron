@@ -56,6 +56,63 @@ the server is reachable, the server's.
 > Stop the service before copying the DB and key files. Always review the release notes
 > for the version you are upgrading to.
 
+### Default profiles are bundled (bundled default profiles release)
+
+The generic default profiles no longer come from `config.yaml`; the server
+ships a **bundled list** and offers each alias **once** at the first boot of
+this release (decision 0073). An install keeps the profiles it already has;
+existing profiles are never overwritten. The bundled aliases, their tiers and
+their roles are listed in [the "Default profiles" section of
+README.md](README.md#default-profiles). Three rules govern them:
+
+- **A deleted default stays deleted** (decision 0071). A bundled alias is
+  offered once per install; if you delete it, it is never re-created, not
+  even by a restart during a catalog outage.
+- **`config.yaml` wins while an alias is still pending.** An alias defined in
+  `config.yaml` wins over the bundled default for that alias, including while
+  the bundled candidate is still waiting to be created.
+- **An existing profile always wins.** An alias that already has a stored
+  profile is never re-pointed by the bundled list.
+
+**Upgrade exception, in plain words** (decision 0129). A pending default left
+by an earlier release is treated as **stock** — that is, replaced by the
+current `config.yaml` entry for its alias or, if there is none, by the bundled
+default — when **all** of these hold: it exactly matches one of the seven
+stock defaults the release just before this one shipped (`default-chat`,
+`default-agent`, `assessor`, `interviewer`, `planner`, `reviewer`, `coder`,
+with the values that release's built-in defaults had), and its alias has no
+stored profile. The comparison is only against that one release's defaults: a
+pending default left by an even older release whose values differ from them,
+like any other pending default left by an earlier release, counts as **your
+own `config.yaml` choice** and is not touched by this exception. (A stock
+pending `coder` becomes the bundled Sonnet one, not the older Opus one;
+only stored profiles keep their model.)
+
+**At boot, before anything is prepared**, two replacement steps run, whether
+or not anything can be prepared:
+
+1. The stock conversion above: a pending default that exactly matches the old
+   stock default for its alias, with no stored profile, is replaced by the
+   current `config.yaml` entry for that alias or, if there is none, by the
+   bundled default.
+2. The override: a pending **bundled** default is replaced straight away by
+   the `config.yaml` entry for its alias, if there is one.
+
+Apart from those two boot-time steps, when the server prepares pending
+defaults (at a boot or at a retry):
+
+- **Any pending default — including one of your own that follows a tier — is
+  replaced by a different current `config.yaml` entry for its alias only
+  when it cannot itself be prepared** (for example during an outage, or
+  because it can never be stored on its route) **and that entry can.** A
+  pending default that is your own choice and follows a tier is therefore
+  never replaced by the bundled default, not even during an outage.
+- **A pending bundled default — or one of your own that is pinned or
+  malformed — is replaced by the bundled default under the same condition
+  only when there is no `config.yaml` entry for its alias.**
+- One that is your own choice, follows a tier, can never be stored, and has no
+  `config.yaml` entry any more **stays pending** until an admin replaces it.
+
 ### Profiles must name a fixed model version (latest-model profiles release)
 
 From this release every run pins each profile's model at trigger time. A

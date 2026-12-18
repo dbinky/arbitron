@@ -849,7 +849,7 @@ reachable within this task.
 
 ## Task 4: Docs
 
-- [ ] In `docs/install/README.md`, add or update a "Default profiles" section:
+- [x] In `docs/install/README.md`, add or update a "Default profiles" section:
   the bundled aliases and what each is for, that they follow Anthropic tiers
   and, on the stock configuration (`llm.defaultagentbackend: claude-code`),
   all run on the Claude Code login, while on a deployment that sets another
@@ -861,7 +861,7 @@ reachable within this task.
   this release is offered once at the first boot of this release, and deleting
   it again is permanent. Include the 0068 role-to-alias table. Cite decisions
   0068-0071 and 0073 by number.
-- [ ] In `docs/install/upgrading.md`, add a section
+- [x] In `docs/install/upgrading.md`, add a section
   `### Default profiles are bundled (bundled default profiles release)`
   directly before the latest-model profiles release section, and leave that
   section's text unchanged: the bundled defaults are offered once per alias
@@ -895,4 +895,4 @@ reachable within this task.
   `config.yaml` entry for its alias. One that is your own
   choice, follows a tier, can never be stored and has no `config.yaml`
   entry any more stays pending until an admin replaces it.
-- [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
+- [x] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
