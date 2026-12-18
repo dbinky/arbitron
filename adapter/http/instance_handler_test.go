@@ -2577,11 +2577,13 @@ func TestInstanceHandlerGet_ParentEdges(t *testing.T) {
 
 		w := get(t, h, child)
 		require.Equal(t, http.StatusInternalServerError, w.Code)
+		body := w.Body.String()
 		var resp adapthttp.ErrorResponse
-		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		require.NoError(t, json.NewDecoder(strings.NewReader(body)).Decode(&resp))
 		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
 		assert.Equal(t, "internal server error", resp.Error)
-		assert.NotContains(t, w.Body.String(), secret)
-		assert.NotContains(t, w.Body.String(), child.String())
+		assert.JSONEq(t, `{"error":"internal server error","code":"INTERNAL_ERROR"}`, body)
+		assert.NotContains(t, body, secret)
+		assert.NotContains(t, body, child.String())
 	})
 }
