@@ -95,6 +95,18 @@ func prepareRootDB(t *testing.T, configYAML string, legacy bool, seed func(*test
 // transport replaced, and starts it. It is used to boot a prepared root and
 // to restart any root on the same config and database (close the previous
 // stack first).
+// bundledRootTick delivers one scheduled-cycle tick. The root loop runs its
+// start-up cycle before it reads the ticker, and under the race detector that
+// cycle outlasts the shared rootTick helper's two-second wait.
+func bundledRootTick(t *testing.T, ticks chan time.Time) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case <-time.After(30 * time.Second):
+		t.Fatal("root ticker not consumed")
+	}
+}
+
 func bootRootAt(t *testing.T, configPath string, catalog *shippedCatalog) *domainStack {
 	t.Helper()
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
@@ -474,7 +486,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		catalog := &shippedCatalog{ticks: make(chan time.Time), intervals: make(chan time.Duration, 4)}
 		ds := bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err == nil {
@@ -499,7 +511,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		catalog = &shippedCatalog{ticks: make(chan time.Time), intervals: make(chan time.Duration, 4)}
 		ds = bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err != nil {
@@ -560,7 +572,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 				catalog := &shippedCatalog{ticks: make(chan time.Time), intervals: make(chan time.Duration, 4)}
 				ds := bootRootAt(t, configPath, catalog)
 				rootTicker(t, catalog.intervals)
-				rootTick(t, catalog.ticks)
+				bundledRootTick(t, catalog.ticks)
 				rootReports(t, ds, 1)
 				require.Eventually(t, func() bool {
 					if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "coder"); err != nil {
@@ -595,7 +607,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		require.NoError(t, os.WriteFile(configPath, []byte("samples:\n  seed: false\n"), 0600))
 		ds = bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		p, ok = pendingProfile(t, ds, "rescue")
 		require.True(t, ok, "the config-owned seed stays pending through the outage")
@@ -608,7 +620,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		// The catalog returns without its Sonnet tier: only the Opus-tier
 		// bundled aliases can be prepared.
 		catalog.setUp(false, true)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 2)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "planner"); err != nil {
@@ -626,7 +638,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 
 		// The catalog fully recovers and the config seed stores.
 		catalog.setUp(false, false)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 3)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err != nil {
@@ -711,7 +723,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		catalog := &shippedCatalog{down: true, ticks: make(chan time.Time), intervals: make(chan time.Duration, 4)}
 		ds := bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err != nil {
@@ -752,7 +764,7 @@ profiles:
 		catalog.setUp(false, true)
 		ds = bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err != nil {
@@ -792,7 +804,7 @@ profiles:
 		assert.False(t, pending, "deleting the profile drops its pending seed")
 
 		catalog.setUp(false, false)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "coder"); err != nil {
@@ -823,7 +835,7 @@ profiles:
 		appendConfigBlock(t, configPath, "\n"+configRescueProfiles)
 		ds = bootRootAt(t, configPath, catalog)
 		rootTicker(t, catalog.intervals)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 1)
 		p, ok = pendingProfile(t, ds, "rescue")
 		require.True(t, ok, "the bundled rescue stays pending through the outage")
@@ -832,7 +844,7 @@ profiles:
 		require.Equal(t, "config", defaultSeedSource(t, ds.db, "rescue"))
 
 		catalog.setUp(false, false)
-		rootTick(t, catalog.ticks)
+		bundledRootTick(t, catalog.ticks)
 		rootReports(t, ds, 2)
 		require.Eventually(t, func() bool {
 			if _, err := adaptsqlite.NewProfileRepo(ds.db).Get(context.Background(), "rescue"); err != nil {
