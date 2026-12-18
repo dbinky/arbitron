@@ -58,7 +58,8 @@ and `get` must do the same, using the service layer's own authorization.
     an error matching `instance.ErrNotFound` returns nil, nil (the parent
     is gone or not the caller's to see; nothing is disclosed); any other
     error is returned, wrapped as `apimap.ErrParentLookup`.
-- **An inconclusive lookup fails the read, never looks like a root run.**
+- **An inconclusive lookup fails the read, never looks like a root run**
+  (decision 0140, the owner's answer to DR-064).
   `InstanceHandler.Get` and `instanceGetHandler` call `VisibleParentID`
   after their existing `GetInstance` and set `ParentInstanceID` on the
   response (`apidto.Instance` gains `ParentInstanceID *string`,
