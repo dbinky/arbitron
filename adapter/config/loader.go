@@ -108,41 +108,11 @@ func defaults() map[string]interface{} {
 		// auth.rbac.mapping is a map[string]string (raw-claim -> friendly dept); like
 		// leads it has no flat default and is supplied via YAML or the
 		// ARBITRON_AUTH_RBAC_MAPPING_<RAWVALUE> env overlay below.
-		// Profile registry: alias -> capability kind + model-id. A fresh
-		// install ships a chat/agent pair so a basic workflow validates. Every
-		// shipped default FOLLOWS an Anthropic tier, so none goes stale: a
-		// pinned profile must name a fixed model version, and an empty model or
-		// a mutable alias ("sonnet") is refused.
 		//
-		// The reviewer/coder/planner/interviewer/assessor aliases are the
-		// in-repo default registry for the workflows shipped in this repo
-		// (samples/pr-review). samples/legacy-feature-pipeline instead needs the
-		// DB-only admin profiles in its PROFILES.md. Shipping them as
-		// defaults (overridable by the deployment config.yaml) lets a fresh
-		// clone validate those workflows honestly instead of passing
-		// workflow_validate and then dying mid-run with "unknown profile alias"
-		// (PR #18 Must Fix item 4, comment 4614860006).
-		// DEFENSE-IN-DEPTH (PR #18 item 1b): each AGENT profile carries an
-		// explicit minimal AllowedTools allowlist documenting what it is meant to
-		// touch (reviewers read + scoped gh/git, NO Write/Edit/bare Bash since
-		// they process attacker-authored PR content; coder gets full dev tools;
-		// interviewer/planner get write scopes for artifact authoring).
-		// IMPORTANT (VERIFIED, PR #18): this allowlist is NOT a security boundary
-		// for these profiles — agents run with --dangerously-skip-permissions,
-		// which the claude CLI confirmed BYPASSES --allowedTools entirely. The
-		// scopes only take effect if skip-permissions is disabled, and document
-		// intent. The real isolation boundary is the OS/container the agent runs
-		// in (no host secrets, controlled egress). Deployment config.yaml SHOULD
-		// mirror these scopes when overriding.
-		"profiles": []map[string]interface{}{
-			{"alias": "default-chat", "kind": "chat", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "sonnet"}},
-			{"alias": "default-agent", "kind": "agent", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "sonnet"}},
-			{"alias": "assessor", "kind": "chat", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "sonnet"}},
-			{"alias": "interviewer", "kind": "agent", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "sonnet"}, "allowedtools": []string{"Read", "Write", "Grep", "Glob", "Bash"}},
-			{"alias": "reviewer", "kind": "agent", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "sonnet"}, "allowedtools": []string{"Read", "Grep", "Glob", "Bash(gh:*)", "Bash(git:*)"}},
-			{"alias": "coder", "kind": "agent", "backend": "claude-code", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "opus"}, "allowedtools": []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}},
-			{"alias": "planner", "kind": "agent", "backend": "claude-code", "selection_mode": "following", "follow_target": map[string]interface{}{"provider": "anthropic", "tier": "opus"}, "allowedtools": []string{"Read", "Write", "Grep", "Glob", "Bash"}},
-		},
+		// Profiles: the shipped config defaults define none. Default profiles
+		// are bundled in code (provider.BundledDefaults) and created once by
+		// alias at startup: an alias defined in config.yaml overrides the
+		// bundled one, and a deleted default stays deleted.
 	}
 }
 
@@ -215,92 +185,54 @@ script:
   #   key or router URL to a script WITHOUT leaking every engine secret. The
   #   secret VALUES live in the deploy environment; only names go here.
   #   Override via ARBITRON_SCRIPT_ENVPASSTHROUGH=NAME1,NAME2.
-profiles:
-  # The profile registry maps a node's model_profile alias to a capability
-  # kind (chat | agent) and a model. Nodes reference a backend by alias, so a
-  # config swap repoints aliases without touching workflow.json. Chat selects
-  # the no-tool ChatAdapter, agent selects the tool-using AgentAdapter.
-  #
-  # A profile is pinned (the default) or following. A pinned profile names one
-  # fixed model version (e.g. "claude-sonnet-5-5"); runs pin it at trigger
-  # time, so an empty model or a mutable alias such as "sonnet" refuses
-  # triggers. A following profile tracks the newest eligible model for a
-  # provider and tier; with no model it starts from the newest candidate, and a
-  # starting model it names must be confirmed usable on its own route. It needs
-  # catalog evidence, so while the catalog is unreachable it stays pending and
-  # is seeded by a later refresh. Completed entries are managed in the DB, not
-  # by later config edits. A pinned example:
-  #   - alias: "fast"
-  #     kind: "chat"
-  #     model: "claude-haiku-4-5"
-  #
-  # Every shipped default FOLLOWS an Anthropic tier on the Claude Code
-  # subscription, so a fresh install runs the bundled samples out of the box
-  # and moves to newer models with no config edits.
-  - alias: "default-chat"
-    kind: "chat"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "sonnet" }
-  - alias: "default-agent"
-    kind: "agent"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "sonnet" }
-  # In-repo default registry for the workflows shipped in this repo
-  # (samples/pr-review, samples/legacy-feature-pipeline). Repoint a persona at another
-  # tier or backend by editing its entry; remove an alias only if you are not
-  # running its workflow.
-  #
-  # SECURITY (PR #18 item 1b): each AGENT profile sets an explicit minimal
-  # allowedtools allowlist so a tool-enabled agent runs bounded instead of
-  # against the YOLO all-tools default. Reviewers are read + comment only
-  # (no Write/Edit, no bare Bash) because they read attacker-authored PR
-  # content; the coder gets full dev tools; interviewer/planner write artifacts.
-  # Mirror these scopes if you override this block.
-  - alias: "assessor"
-    kind: "chat"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "sonnet" }
-  - alias: "interviewer"
-    kind: "agent"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "sonnet" }
-    allowedtools: ["Read", "Write", "Grep", "Glob", "Bash"]
-  #
-  # MIXED-MODEL EXAMPLE (commented — NOT the default): to run the interviewer on
-  # the codex backend (ChatGPT subscription, codex exec) instead of claude-code,
-  # replace the interviewer block above with the one below. The backend axis is
-  # INDEPENDENT of the provider/connection; repoint a persona by editing its
-  # backend/tier without touching workflow.json. NOTE: codex requires the codex
-  # CLI installed AND logged in, and the chosen model must be available on your
-  # ChatGPT plan (access is account-dependent) — see
-  # docs/agent-security-model.md for the bypass-approvals-and-sandbox posture and
-  # docs/install/README.md for the codex prerequisites. It is shipped commented so
-  # the bundled default always runs out of the box.
-  #
-  #   - alias: "interviewer"
-  #     kind: "agent"
-  #     backend: "codex"
-  #     selection_mode: "following"
-  #     follow_target: { provider: "openai", tier: "sol" }
-  #     allowedtools: ["Read", "Write", "Grep", "Glob", "Bash"]
-  #
-  - alias: "reviewer"
-    kind: "agent"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "sonnet" }
-    allowedtools: ["Read", "Grep", "Glob", "Bash(gh:*)", "Bash(git:*)"]
-  - alias: "coder"
-    kind: "agent"
-    backend: "claude-code"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "opus" }
-    allowedtools: ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
-  - alias: "planner"
-    kind: "agent"
-    backend: "claude-code"
-    selection_mode: "following"
-    follow_target: { provider: "anthropic", tier: "opus" }
-    allowedtools: ["Read", "Write", "Grep", "Glob", "Bash"]
+# profiles:
+#   Default profiles are bundled (provider.BundledDefaults) and created once
+#   by alias at startup, so a fresh install runs the bundled samples out of
+#   the box and moves to newer models with no config edits. An alias defined
+#   here overrides the bundled one, and a deleted default stays deleted.
+#
+#   The profile registry maps a node's model_profile alias to a capability
+#   kind (chat | agent) and a model. Nodes reference a backend by alias, so a
+#   config swap repoints aliases without touching workflow.json. Chat selects
+#   the no-tool ChatAdapter, agent selects the tool-using AgentAdapter.
+#
+#   A profile is pinned (the default) or following. A pinned profile names one
+#   fixed model version (e.g. "claude-sonnet-5-5"); runs pin it at trigger
+#   time, so an empty model or a mutable alias such as "sonnet" refuses
+#   triggers. A following profile tracks the newest eligible model for a
+#   provider and tier; with no model it starts from the newest candidate, and a
+#   starting model it names must be confirmed usable on its own route. It needs
+#   catalog evidence, so while the catalog is unreachable it stays pending and
+#   is seeded by a later refresh. Completed entries are managed in the DB, not
+#   by later config edits. A pinned example:
+#     - alias: "fast"
+#       kind: "chat"
+#       model: "claude-haiku-4-5"
+#
+#   SECURITY (PR #18 item 1b): the bundled AGENT profiles each set an explicit
+#   minimal allowedtools allowlist (see the bundled list) so a tool-enabled
+#   agent runs bounded instead of against the YOLO all-tools default; mirror
+#   those scopes when you define an agent profile here. NOTE: the allowlist is
+#   NOT a security boundary while agents run with --dangerously-skip-permissions
+#   (see llm.skippermissions above); the real isolation boundary is the
+#   OS/container the agent runs in.
+#
+#   MIXED-MODEL EXAMPLE: to run a persona on the codex backend (ChatGPT
+#   subscription, codex exec) instead of claude-code, set backend: "codex" on
+#   its entry. The backend axis is INDEPENDENT of the provider/connection;
+#   repoint a persona by editing its backend/tier without touching
+#   workflow.json. NOTE: codex requires the codex CLI installed AND logged in,
+#   and the chosen model must be available on your ChatGPT plan (access is
+#   account-dependent) — see docs/agent-security-model.md for the
+#   bypass-approvals-and-sandbox posture and docs/install/README.md for the
+#   codex prerequisites.
+#
+#   - alias: "interviewer"
+#     kind: "agent"
+#     backend: "codex"
+#     selection_mode: "following"
+#     follow_target: { provider: "openai", tier: "sol" }
+#     allowedtools: ["Read", "Write", "Grep", "Glob", "Bash"]
 logging:
   level: "info"
   file: "arbitron.log"
@@ -383,6 +315,33 @@ layout:
 #       engineering: ["alice@corp.example", "bob-subject-id"]
 #                              #   Per-dept env overlay: ARBITRON_AUTH_RBAC_LEADS_ENGINEERING=alice@corp.example,bob-subject-id
 `
+}
+
+// LegacyStockProfiles returns the shipped stock default profiles of the
+// release before the bundled default profiles: the seven legacy aliases with
+// the values they had then, coder still following the pre-0124 opus tier.
+// They are ONLY used to classify pending seed rows journaled before that
+// release (decision 0129): a pending row that equals its alias's stock entry
+// counts as stock, not as the user's own config choice. Never offer them as
+// seed candidates; the live defaults are provider.BundledDefaults.
+//
+// The returned slice is fresh on every call: callers may modify it.
+func LegacyStockProfiles() []domainconfig.ProfileConfig {
+	sonnet := func() *domainconfig.FollowTargetConfig {
+		return &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "sonnet"}
+	}
+	opus := func() *domainconfig.FollowTargetConfig {
+		return &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "opus"}
+	}
+	return []domainconfig.ProfileConfig{
+		{Alias: "default-chat", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "default-agent", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "assessor", Kind: "chat", SelectionMode: "following", FollowTarget: sonnet()},
+		{Alias: "interviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet(), AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+		{Alias: "reviewer", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash(gh:*)", "Bash(git:*)"}},
+		{Alias: "coder", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus(), AllowedTools: []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}},
+		{Alias: "planner", Kind: "agent", Backend: "claude-code", SelectionMode: "following", FollowTarget: opus(), AllowedTools: []string{"Read", "Write", "Grep", "Glob", "Bash"}},
+	}
 }
 
 // Load reads configuration from defaults, an optional YAML file at configPath,

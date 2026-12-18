@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	adapterconfig "github.com/arbitron/arbitron/adapter/config"
+	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -75,39 +79,52 @@ profiles:
   - {alias: "planner", kind: "agent", backend: "claude-code", model: "opus-4.8", allowedtools: ["Read", "Write", "Grep", "Glob", "Bash"]}
 `
 
-// An upgraded install whose seed journal froze an empty default-chat boots
-// from the generated default config: the corrected loader repairs the pending
-// original with the following default, every shipped default alias persists
-// on a concrete model with its kind visible to workflow validation, and the
-// preflight reports nothing. Aliases the old boot completed (coder, planner)
-// stay as the database has them.
+// An upgraded install whose seed journal froze the five empty-model
+// originals of the previous generated defaults boots from the generated
+// default config: the bundled list repairs each pending original with a
+// following default, every default alias persists on a concrete model with
+// its kind visible to workflow validation, and the preflight reports
+// nothing. Aliases the old boot completed (coder, planner) stay as the
+// database has them.
 func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
-	configPath := generatedConfigRoot(t)
+	configPath := prepareRootDB(t, "", true, func(t *testing.T, db *sql.DB) {
+		writeMarker(t, db)
+		repo := adaptsqlite.NewProfileRepo(db)
+		for _, alias := range []string{"coder", "planner"} {
+			require.NoError(t, repo.Create(context.Background(), provider.Profile{
+				Alias: alias, Kind: provider.ProfileKindAgent, Backend: "claude-code",
+				SelectionMode: provider.SelectionFollowing,
+				FollowTarget:  &provider.FollowTarget{Provider: "anthropic", Tier: "opus"},
+				Model:         "claude-opus-5-5",
+			}))
+		}
+		previousPath := filepath.Join(t.TempDir(), "previous.yaml")
+		require.NoError(t, os.WriteFile(previousPath, []byte(previousGeneratedProfiles), 0600))
+		previous, err := adapterconfig.Load(previousPath)
+		require.NoError(t, err)
+		position := 0
+		for _, p := range adapterconfig.ProfilesFromConfig(previous.Profiles) {
+			if p.Alias == "coder" || p.Alias == "planner" {
+				continue
+			}
+			insertPendingSeed(t, db, p, position)
+			position++
+		}
+		var pending int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
+		require.Equal(t, 5, pending, "the five empty-model originals are frozen before the new enqueuer runs")
+		var tables int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='profile_default_seed'`).Scan(&tables))
+		require.Zero(t, tables, "the pre-release schema has no per-alias record")
+	})
+	ds := bootRootAt(t, configPath, &shippedCatalog{})
+	ctx := adminCtxForLocalUser(t, ds)
 
-	// Old boot on the previous generated defaults: the journal freezes the
-	// empty-model aliases, each refused.
-	require.NoError(t, os.WriteFile(configPath, []byte(previousGeneratedProfiles), 0600))
-	old := bootRoot(t, configPath)
-	ctx := adminCtxForLocalUser(t, old)
-	_, err := old.profileSvc.Get(ctx, "default-chat")
-	require.ErrorIs(t, err, provider.ErrProfileNotFound)
-	var frozen int
-	require.NoError(t, old.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&frozen))
-	require.Equal(t, 5, frozen, "the five empty-model originals stay pending")
-	old.Close(context.Background())
-
-	// Upgrade: the config file is the generated default, and the catalog is
-	// reachable so the repaired following defaults can select a model.
-	require.NoError(t, os.Remove(configPath))
-	useFakeClaude(t)
-	ds, err := initDomainWithModelDependencies(context.Background(), configPath, (&shippedCatalog{}).deps())
-	require.NoError(t, err)
-	t.Cleanup(func() { ds.Close(context.Background()) })
-	require.NoError(t, ds.Start(context.Background()))
 	generated, err := os.ReadFile(configPath)
 	require.NoError(t, err)
-	require.Contains(t, string(generated), `alias: "default-chat"`, "the boot used the generated config")
-	ctx = adminCtxForLocalUser(t, ds)
+	for _, line := range strings.Split(string(generated), "\n") {
+		assert.False(t, strings.HasPrefix(line, "profiles:"), "the generated config has no profile block")
+	}
 
 	want := map[string]provider.ProfileKind{
 		"default-chat": provider.ProfileKindChat, "assessor": provider.ProfileKindChat,
@@ -116,7 +133,7 @@ func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
 	}
 	for alias, kind := range want {
 		p, err := ds.profileSvc.Get(ctx, alias)
-		require.NoError(t, err, "%s persists from the generated config", alias)
+		require.NoError(t, err, "%s persists through the boot", alias)
 		assert.NotEmpty(t, p.Model, "%s names a fixed model", alias)
 		got, ok := ds.profileChecker.ProfileKind(alias)
 		require.True(t, ok, "%s is known to workflow validation", alias)
@@ -124,10 +141,16 @@ func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
 	}
 	repaired, err := ds.profileSvc.Get(ctx, "default-chat")
 	require.NoError(t, err)
-	assert.Equal(t, "claude-sonnet-5-5", repaired.Model, "the pending empty original was repaired")
-	assert.Equal(t, provider.SelectionFollowing, repaired.SelectionMode, "the repair adopts the following default")
+	assert.Equal(t, "claude-sonnet-5-5", repaired.Model, "the pending empty original was repaired from the bundled list")
+	assert.Equal(t, provider.SelectionFollowing, repaired.SelectionMode, "the repair adopts the following bundled default")
+	for _, alias := range []string{"coder", "planner"} {
+		p, err := ds.profileSvc.Get(ctx, alias)
+		require.NoError(t, err)
+		assert.Equal(t, "claude-opus-5-5", p.Model, "%s stays as the database has it", alias)
+		assert.Equal(t, int64(1), p.Revision)
+	}
 
-	// A workflow on the shipped defaults validates against the live checker.
+	// A workflow on the default aliases validates against the live checker.
 	var wf workflow.Workflow
 	require.NoError(t, json.Unmarshal([]byte(`{"name":"defaults","nodes":[
 		{"id":"chat","type":"llm_call","entrypoint":true,"config":{"model_profile":"default-chat","templateFile":"t.md"}},
@@ -138,7 +161,7 @@ func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
 	var left int
 	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&left))
 	assert.Zero(t, left, "no seed stays pending")
-	assert.Empty(t, preflightNotifications(t, ds), "every shipped default pins")
+	assert.Empty(t, preflightNotifications(t, ds), "every default pins")
 }
 
 // A persisted fixed-mode profile that cannot pin is named at boot with a

@@ -3,13 +3,10 @@ package provider_test
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/arbitron/arbitron/adapter/claudecli"
 	"github.com/arbitron/arbitron/adapter/codex"
-	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	"github.com/arbitron/arbitron/adapter/opencode"
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
 	"github.com/arbitron/arbitron/domain/engine"
@@ -502,14 +499,10 @@ func TestInteractiveStreamSelector_UnknownKind(t *testing.T) {
 //     sentinel (interactive_agent), proving both arms route codex.
 //  3. Resolve "planner"/"coder" → *claudecli.AgentAdapter / claude stream sentinel.
 func TestFA18_SampleProfileDispatchThroughBothArms(t *testing.T) {
-	// Load the default profile registry (no deployment config.yaml).
-	tmpDir := t.TempDir()
-	require.NoError(t, os.MkdirAll(tmpDir, 0o755))
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	cfg, err := adapterconfig.Load(filepath.Join(tmpDir, "config.yaml"))
-	require.NoError(t, err)
-
-	profiles := adapterconfig.ProfilesFromConfig(cfg.Profiles)
+	// Build the resolver's profiles from the bundled defaults: the shipped
+	// config defaults define no profiles from this release on, and planner and
+	// coder must keep resolving to claude-code.
+	profiles := provider.BundledDefaults()
 	resolver := newDynamicResolver(t, profiles, nil)
 
 	// Build factory + stream selector with sentinels.

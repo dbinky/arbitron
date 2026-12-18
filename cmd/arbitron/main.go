@@ -1762,13 +1762,19 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	skipSeed := func(alias string, cause error) {
 		logger.Warn("skipped config profile", "alias", alias, "error", cause)
 	}
+	// The one config-first candidate list, computed once per boot in
+	// startWork (after the bundled offers): the mapped config profiles, then
+	// the bundled entries, without the bundled entry of a protected alias
+	// (a config-owned or legacy following pending original an outage could
+	// otherwise push the bundled default over).
+	var seedCandidates []provider.Profile
 	// A seed left pending at boot (discovery down, proof not yet confirmed) is
 	// retried from the persisted pending journal after each completed tick. The
-	// current config candidates go along so an original that can never be
-	// prepared (an empty model frozen by an older release) is repaired by a
-	// following default here: startup cannot, since it never discovers.
+	// current candidates go along so an original that can never be prepared
+	// (an empty model frozen by an older release) is repaired by a following
+	// default here: startup cannot, since it never discovers.
 	refresh.seedPending = func(ctx context.Context) {
-		seeded, skipped, err := SeedProfiles(ctx, profileRepo, profileSvc, domainProfiles, skipSeed)
+		seeded, skipped, err := SeedProfiles(ctx, profileRepo, profileSvc, seedCandidates, skipSeed)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("retrying pending config profile seeds", "error", err)
@@ -1780,10 +1786,38 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		}
 	}
 	ds.startWork = func(ctx context.Context) error {
+		// Offer the bundled defaults once per alias (decisions 0068-0071,
+		// 0073): a profile that exists, an alias the config defines and a
+		// deleted default all win, and the per-alias record never offers an
+		// alias twice. The legacy stock list classifies pending rows left by
+		// an earlier release (decision 0129).
+		offered, err := profileRepo.EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles,
+			configadapter.ProfilesFromConfig(configadapter.LegacyStockProfiles()))
+		if err != nil {
+			return fmt.Errorf("seeding profiles: %w", err)
+		}
+		if len(offered) > 0 {
+			logger.Info("offered bundled default profiles", "aliases", offered)
+		}
+		frozen, err := profileRepo.FrozenPendingSeeds(ctx)
+		if err != nil {
+			return fmt.Errorf("seeding profiles: %w", err)
+		}
+		protected := make(map[string]bool, len(frozen))
+		for _, alias := range frozen {
+			protected[alias] = true
+		}
+		seedCandidates = append(seedCandidates, domainProfiles...)
+		for _, bundled := range provider.BundledDefaults() {
+			if protected[bundled.Alias] {
+				continue
+			}
+			seedCandidates = append(seedCandidates, bundled)
+		}
 		// Startup seeding never discovers: a following seed's prospective
 		// discovery would hold readiness behind catalog fetches and probes. It
 		// stays pending for the background loop's seedPending retry (serve).
-		seeded, skipped, err := SeedProfiles(provider.WithoutSeedDiscovery(ctx), profileRepo, profileSvc, domainProfiles, skipSeed)
+		seeded, skipped, err := SeedProfiles(provider.WithoutSeedDiscovery(ctx), profileRepo, profileSvc, seedCandidates, skipSeed)
 		if err != nil {
 			return fmt.Errorf("seeding profiles: %w", err)
 		}

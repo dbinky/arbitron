@@ -334,7 +334,7 @@ in `samples/`.
 
 ## Task 1: The bundled list
 
-- [ ] Add `domain/provider/bundled_defaults_test.go` with
+- [x] Add `domain/provider/bundled_defaults_test.go` with
   `TestBundledDefaults_Shape`: aliases are unique; every entry is following
   with a non-empty provider and tier, no model and no connection; every entry
   passes `ValidateSelection`; the aliases are exactly the contract's rows (the table plus `toil`), in
@@ -344,13 +344,13 @@ in `samples/`.
   asserted per alias against that fixed expectation, not against another
   call of `BundledDefaults()`. Confirm it
   fails to compile.
-- [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
+- [x] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
   `go test ./domain/provider/ -run BundledDefaults -count=1`.
 
 ## Task 2: The per-alias record
 
-- [ ] In `adapter/sqlite/profile_seed_test.go` add
+- [x] In `adapter/sqlite/profile_seed_test.go` add
   `TestEnqueueDefaultSeeds` (on `setupTestDB`), one subtest each: a new alias
   on an empty store is recorded with `source = 'bundled'` and enqueued; an
   alias already recorded is neither enqueued nor re-recorded (also after its
@@ -360,7 +360,7 @@ in `samples/`.
   candidate (not the bundled one) is enqueued; an alias already pending stays
   pending once, with `source = ''`; the call never creates the
   `profile_seed_state` marker.
-- [ ] In the same file add `TestEnqueueDefaultSeedsConfigReplacesPendingBundled`,
+- [x] In the same file add `TestEnqueueDefaultSeedsConfigReplacesPendingBundled`,
   one subtest each: a pending row enqueued as `bundled` is rewritten to the
   config candidate by a later call that has the alias in `configCandidates`,
   keeps its position, gets `source = 'config'`, and the alias is returned; a
@@ -370,7 +370,7 @@ in `samples/`.
   `source = ''` (a legacy snapshot whose profile explicitly differs from
   the `legacyStock` entry passed for its alias) is not rewritten; nothing is inserted
   when the `bundled` row is no longer pending.
-- [ ] In the same file add `TestEnqueueDefaultSeedsLegacyStockRow`, one
+- [x] In the same file add `TestEnqueueDefaultSeedsLegacyStockRow`, one
   subtest each, with alias `coder` recorded (`source = ''`) and a valid
   pending `coder` row: when the row equals `coder`'s `legacyStock` entry
   and `configCandidates` has a different `coder`, the call replaces the
@@ -381,7 +381,7 @@ in `samples/`.
   `source = 'bundled'`; when it differs from the `legacyStock` entry, a
   config `coder` does not replace it and `source` stays `''`; when a
   `coder` profile is stored, nothing changes.
-- [ ] In the same file add `TestDefaultSeedWritesAreAtomic`: five cases
+- [x] In the same file add `TestDefaultSeedWritesAreAtomic`: five cases
   (the four operations below, the legacy conversion counted once per
   destination), each making two writes, with one subtest per write: ten
   subtests. So a failure is injected after the other write of the pair has
@@ -415,7 +415,7 @@ in `samples/`.
     target, one subtest faults the pending-row update and one faults the
     `source` transition itself (`''` to `bundled`, or `''` to `config`);
     the legacy pending payload and `source = ''` survive.
-- [ ] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
+- [x] In the same file add `TestFrozenPendingSeeds`, one subtest each: a
   pending following original with `source = 'config'` is returned; one
   with `source = ''` is returned; one with `source = 'bundled'` and one for
   an alias with no `profile_default_seed` row (a config-only alias) are not
@@ -425,11 +425,11 @@ in `samples/`.
   and neither is one that is pinned but has a `FollowTarget` or one that is
   following with no `FollowTarget`; an alias with no pending row is not
   returned, whether or not a profile is stored for it.
-- [ ] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
+- [x] In the same file add `TestEnqueueDefaultSeedsFirstConfigCandidateWins`,
   one subtest each, with two config candidates for alias `a` that differ
   (first `x`, then `y`): on first offer the pending row is `x`; and a
   pending `bundled` row for `a` is replaced by `x`, not `y`.
-- [ ] In the same file add `TestReplaceProfileSeedRecordsSource`, one subtest
+- [x] In the same file add `TestReplaceProfileSeedRecordsSource`, one subtest
   each, each starting with an invalid pending `rescue` original and
   `rescue` recorded through `EnqueueDefaultSeeds`: with no config
   candidate for `rescue` (`config_json` NULL), `ReplaceProfileSeed` with
@@ -445,7 +445,7 @@ in `samples/`.
   `TestEnqueueDefaultSeeds`, a call sets `config_json` for an alias the
   config defines and resets it to NULL on a later call whose config does
   not define it.
-- [ ] In the same file add `TestPendingProfileSeedSkipsRecordedAliases`: on a
+- [x] In the same file add `TestPendingProfileSeedSkipsRecordedAliases`: on a
   store with no marker and no profiles, with alias `a` recorded in
   `profile_default_seed` and `b` not, `PendingProfileSeed(ctx, [a, b])`
   returns only `b`, writes the marker, and leaves no row for `a`. A second
@@ -461,13 +461,13 @@ in `samples/`.
   `d` unrecorded) snapshots `c` and `d` at positions after `y`'s; after
   closing and reopening the database, `PendingProfileSeed(ctx, nil)`
   returns `x`, `y`, `c`, `d` in that order with distinct positions.
-- [ ] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
+- [x] In the same file add `TestDeleteClearsPendingSeed`: with a pending row
   for an alias recorded in `profile_default_seed`, creating then deleting
   (`DeleteExpected`) that profile leaves `PendingProfileSeed` with no row
   for it; with a pending row for a config-only alias (no
   `profile_default_seed` row), creating then deleting that profile leaves
   the pending row in place.
-- [ ] In the same file add `TestMigration042BackfillsLegacyDefaults`. Build
+- [x] In the same file add `TestMigration042BackfillsLegacyDefaults`. Build
   the old schema the way `TestAnnouncementMigrationPreservesExistingEvents`
   (`adapter/sqlite/model_announcement_repo_test.go`) does: create
   `schema_migrations`, apply every `migrationsFS` up file with version up to
@@ -478,12 +478,12 @@ in `samples/`.
   `toil`). A second database without the marker but with a profile for a
   legacy alias (`coder`) records none, so the test fails if either the alias
   filter or the marker guard is missing.
-- [ ] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
+- [x] Run `go test ./adapter/sqlite/ -run 'EnqueueDefaultSeeds|PendingProfileSeedSkips|DeleteClearsPendingSeed|Migration042|ReplaceProfileSeedRecordsSource|DefaultSeedWritesAreAtomic|FrozenPendingSeeds' -count=1`
   and confirm each fails (compile failure or missing table).
-- [ ] Add migration `042_profile_default_seed` (up creates the table and the
+- [x] Add migration `042_profile_default_seed` (up creates the table and the
   trigger and does the marker-gated backfill in the contract, down drops the
   trigger and the table), following `adapter/sqlite/migrations/README.md`.
-- [ ] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`.
+- [x] Add the `DefaultSeedEnqueuer` port to `domain/provider/profile_store.go`.
   In `adapter/sqlite/profile_seed.go` implement `EnqueueDefaultSeeds`
   (including the config-replaces-pending-bundled step) and add the
   `profile_default_seed` filter to `PendingProfileSeed` before its marker
@@ -500,7 +500,7 @@ in `samples/`.
 Config removal and startup wiring land together, so the root test's gate is
 reachable within this task.
 
-- [ ] Add the fixtures the root test needs, in
+- [x] Add the fixtures the root test needs, in
   `cmd/arbitron/bundled_default_profiles_test.go` unless noted. They change
   no production code.
   - `shippedCatalog` (`cmd/arbitron/shipped_default_profiles_test.go`) gains
@@ -551,7 +551,7 @@ reachable within this task.
     cleanup `Close`, `Start`. Used to boot a prepared root and to restart
     any root on the same config and database (close the previous stack
     first).
-- [ ] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
+- [x] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
   `cmd/arbitron/bundled_default_profiles_test.go` (add catalog models to
   `shippedDefaultsCatalog` only if a tier needs one; `toil` needs the haiku
   model it already has), with subtests:
@@ -752,23 +752,23 @@ reachable within this task.
     nothing is pending for it.
   Run `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it fails.
-- [ ] Add to `adapter/config/loader_test.go` a test that the shipped config
+- [x] Add to `adapter/config/loader_test.go` a test that the shipped config
   defaults and the fresh-install config template define no profiles. Confirm
   it fails.
-- [ ] Remove the `profiles` entries from the config defaults and from the
+- [x] Remove the `profiles` entries from the config defaults and from the
   fresh-install config template in `adapter/config/loader.go`; replace the
   template's profile block with a short comment: defaults are bundled and
   created once by alias at startup, an alias defined here overrides the
   bundled one, and a deleted default stays deleted. Keep the security comment
   about agent tool allowlists, now pointing at the bundled list.
-- [ ] Keep the removed loader default profiles as
+- [x] Keep the removed loader default profiles as
   `LegacyStockProfiles()` in `adapter/config/loader.go` (a fresh slice each
   call; the seven legacy aliases with the values they had before this
   slice, `coder` following `anthropic`/`opus`) with a comment that they are
   only used to classify pending rows journaled before this release, and add
   `TestLegacyStockProfiles` to `adapter/config/loader_test.go` asserting
   the seven aliases and `coder`'s pre-0124 tier.
-- [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
+- [x] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
   `FrozenPendingSeeds(ctx)`, and
@@ -780,7 +780,7 @@ reachable within this task.
   info. A failure returns `seeding profiles: ...` as today. Run
   `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it passes.
-- [ ] Move the existing coverage of the shipped defaults to the bundled list,
+- [x] Move the existing coverage of the shipped defaults to the bundled list,
   keeping each assertion's intent (no test is deleted or skipped):
   - `cmd/arbitron/shipped_default_profiles_test.go`
     (`TestShippedDefaultProfilesSeedOnFirstBoot`,
@@ -845,11 +845,11 @@ reachable within this task.
     two pending rows while discovery is down, then none), the discovery,
     announcement and startup seam tests built on that helper, and their fetch
     counts.
-- [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
+- [x] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
 
 ## Task 4: Docs
 
-- [ ] In `docs/install/README.md`, add or update a "Default profiles" section:
+- [x] In `docs/install/README.md`, add or update a "Default profiles" section:
   the bundled aliases and what each is for, that they follow Anthropic tiers
   and, on the stock configuration (`llm.defaultagentbackend: claude-code`),
   all run on the Claude Code login, while on a deployment that sets another
@@ -861,7 +861,7 @@ reachable within this task.
   this release is offered once at the first boot of this release, and deleting
   it again is permanent. Include the 0068 role-to-alias table. Cite decisions
   0068-0071 and 0073 by number.
-- [ ] In `docs/install/upgrading.md`, add a section
+- [x] In `docs/install/upgrading.md`, add a section
   `### Default profiles are bundled (bundled default profiles release)`
   directly before the latest-model profiles release section, and leave that
   section's text unchanged: the bundled defaults are offered once per alias
@@ -895,4 +895,4 @@ reachable within this task.
   `config.yaml` entry for its alias. One that is your own
   choice, follows a tier, can never be stored and has no `config.yaml`
   entry any more stays pending until an admin replaces it.
-- [ ] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.
+- [x] Run `gofmt -l domain adapter cmd` and `go vet ./domain/provider/ ./adapter/sqlite/ ./adapter/config/ ./cmd/arbitron/`.

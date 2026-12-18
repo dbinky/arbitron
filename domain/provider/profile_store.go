@@ -61,6 +61,36 @@ type ProfileSeedStore interface {
 	ReplaceProfileSeed(context.Context, Profile) error
 }
 
+// DefaultSeedEnqueuer offers the bundled default profiles (BundledDefaults)
+// once per alias at boot, through the pending-seed journal. Implemented by
+// the sqlite ProfileRepo only; it is separate from ProfileSeedStore so no
+// existing fake changes. An alias already recorded in the per-alias record is
+// never offered again: a deleted default stays deleted (0071) and an
+// existing profile is never overwritten.
+type DefaultSeedEnqueuer interface {
+	// EnqueueDefaultSeeds records every bundled candidate alias that has
+	// never been offered to this database and, for a newly recorded alias
+	// with neither a stored profile nor a pending seed, enqueues this boot's
+	// first config candidate for the alias when the config defines it
+	// (source 'config'), otherwise the bundled candidate (source 'bundled').
+	// The same transaction refreshes each recorded alias's config_json from
+	// this boot's config, converts a pending row left by an earlier release
+	// whose profile equals the legacy stock default for its alias
+	// (decision 0129), and replaces a still-pending bundled candidate whose
+	// alias the config defines. It returns the aliases it enqueued and then
+	// the ones whose pending bundled candidate it replaced, and never
+	// touches profile_seed_state.
+	EnqueueDefaultSeeds(ctx context.Context, candidates []Profile, configCandidates []Profile, legacyStock []Profile) ([]string, error)
+	// FrozenPendingSeeds returns every alias whose pending original is a
+	// well-formed following selection (the only shape whose preparation
+	// reads the catalog, so the only one an outage can block) recorded with
+	// source 'config', or source '' as a legacy config snapshot this boot's
+	// conversions did not claim. The caller leaves the bundled candidate of
+	// these aliases out of the seed list, so an outage can never push the
+	// bundled default over the user's own pending choice.
+	FrozenPendingSeeds(ctx context.Context) ([]string, error)
+}
+
 // ProfileStore is the driven port for profile persistence. It is a DUMB
 // persistence port: capability validation (against the CapabilityRules) lives in
 // the Phase-4 ProfileService and the startup seed path, NOT here. The store

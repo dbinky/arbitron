@@ -175,6 +175,16 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	ds, err := initDomainWithModelDependencies(context.Background(), path, deps)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	// This root's catalog serves no Anthropic models, so the bundled default
+	// profiles could never be prepared here; a real boot has already offered
+	// them. Record every bundled alias in profile_default_seed (raw SQL) so
+	// the fixtures take the real "already offered" path and their own config
+	// candidates stay the only seedable ones.
+	for _, p := range provider.BundledDefaults() {
+		_, err := ds.db.Exec(`INSERT INTO profile_default_seed (alias, offered_at, source) VALUES (?, ?, '')`,
+			p.Alias, time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC).Format(time.RFC3339))
+		require.NoError(t, err)
+	}
 	return ds, ticks, intervals
 }
 
