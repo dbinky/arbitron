@@ -4,6 +4,7 @@
 - **Status:** Accepted
 - **Superseded by:** 0109 (DR-044 question 1, answered 1A): the owner holds no judge seat; after GPT's review the run stops `blocked_no_panel` and the orchestrator raises one decision request, which the owner answers without reading the diff.
 - **Amended by:** 0110 (DR-044 question 2, answered 2A): the bundled ARB-fix is to carry a second listed route rewrite, `elig-rescue` sending a rescued or unknown-history R3 pass to GPT's review instead of the early stop, so every R3 pass gets its review before the stop.
+- **Amended by:** 0141 (DR-065 question 1, answered 1A): both route rewrites still apply, but a review over fix_budget takes the existing promotion branch to ARB-slice before either can reach the one-family stop, so it raises no decision request.
 - **Applies to:** METHOD-S4; decisions 0076, 0093, 0094
 
 ## Decision

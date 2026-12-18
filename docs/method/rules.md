@@ -139,7 +139,10 @@ reviews, then the pass stops (`blocked_no_panel`) and the orchestrator raises
 one decision request for that pass, naming what could not be judged and
 carrying that judge's verdict and the gate results: add a family for this
 change, accept the single judge for this change, or drop it. The change waits
-for the owner's recorded choice. A pass with no eligible family blocks
+for the owner's recorded choice. In ARB-fix, live and bundled, a review that
+returns more must-fix findings than the run's fix budget promotes the fix to
+ARB-slice before this stop and raises no decision request; the larger slice
+gets its own review (decision 0141). A pass with no eligible family blocks
 without a review.
 
 **Enforced by:** the risk script maps paths to a tier and emits the dials; the
@@ -150,7 +153,9 @@ ARB-fix's `elig-rescue` still sends a rescued or unknown-history R3 pass to
 is the bundled ARB-fix's planned second route rewrite (decision 0110, planned
 in METHOD-S4), not live behaviour. The bundled ARB-fix is to send a rescued
 or unknown-history R3 pass to GPT's review before the stop, so every R3 pass
-gets its review before the decision request.
+gets its review; a review within the fix budget is then followed by the
+decision request, and one over it promotes the fix to ARB-slice and raises
+none (decision 0141).
 
 ## Slices are vertical and small
 

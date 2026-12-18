@@ -1,6 +1,6 @@
 # ARB workflows: dedicated pipelines for building Arbitron
 
-> **Note (2026-12-15).** Decisions 0108–0111 changed parts of this design: the owner answers decision requests only and approves no merges; an R3 pass with one eligible judge family is reviewed by it, then stops with a decision request; an orchestrator session performs attended ARB-epic merges until the token split. Where this design differs, those records and docs/method/rules.md govern. The bundled ARB-* samples are generated from the live export and scripts/arb/lib (decision 0087), not edited by hand in samples/.
+> **Note (2026-12-15).** Decisions 0108–0111 changed parts of this design: the owner answers decision requests only and approves no merges; an R3 pass with one eligible judge family is reviewed by it, then stops with a decision request (an ARB-fix review over the fix budget promotes the fix to ARB-slice instead and raises no request, 0141); an orchestrator session performs attended ARB-epic merges until the token split. Where this design differs, those records and docs/method/rules.md govern. The bundled ARB-* samples are generated from the live export and scripts/arb/lib (decision 0087), not edited by hand in samples/.
 
 **Status:** approved by the owner (2026-11-30), with the answers in §15;
 amended 2026-12-01 after a cross-family review (§17). Nothing
@@ -289,9 +289,15 @@ Rules:
   them the author's, drawn from Claude, GPT and DeepSeek. So a GLM doer is
   judged by Claude and GPT; a Claude author (designer, contract drafter,
   rescue doer) by GPT and DeepSeek. If no eligible panel can be formed, the
-  pass blocks; it is never judged by a weaker panel. When a rescue leaves one
-  eligible family at R3, the run stops `blocked_no_panel`, that family
-  reviews, and the owner is the second judge (0057, 0058).
+  pass blocks; it is never judged by a weaker panel. When one eligible family
+  is left at R3, that family reviews; the run then stops `blocked_no_panel`
+  and the orchestrator raises a decision request, which the owner answers
+  without reviewing the diff (0109, replacing 0057 and 0058). In the live
+  ARB-fix a rescued or unknown-history R3 pass still stops before any review;
+  the bundled ARB-fix reviews it first (0110). Wherever a review runs and
+  returns more must-fix findings than the fix budget, ARB-fix, live and
+  bundled, promotes the fix to ARB-slice before that stop and raises no
+  request (0141).
 - **Agent tools are never pattern-scoped on codex.** Once remote-runners lands,
   codex refuses `Bash(gh:*)`-style scopes with `ErrToolScopeUnsupported`. ARB
   codex profiles use plain `Read/Grep/Glob/Bash`, and pushes happen in script
@@ -318,7 +324,7 @@ Rules:
 | `ARB-review` | PR review panel | Gates → judge panel by tier through the lenses below → must-fix list → fixer (LR) → tamper → verify → comment |
 | `ARB-sync` | Keep a reviewed branch current with its PR's actual target (`main`, or the epic branch for a slice) | Merge commit, DeepSeek resolver (doers moved to DeepSeek 2026-12-02; see the [ARB-sync note](2026-12-04-arb-sync.md)), path check, gates, push, `ARB-review` of the merge. If the target advances again before merge, the new merge candidate gets fresh gates and review |
 | `ARB-canary` | Test a built binary | Build → start a scratch server (temp port, temp DB, temp workspace root, its own master key, samples seeded) → run the canary set → stop → report. Never touches prod |
-| `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Reaches dev on merge, prod only on promotion (§9b) |
+| `ARB-workflow` | Change a bundled workflow or shared lib file | Edit in `samples/` (LR; the generated `samples/ARB-*` and `samples/_lib/arb` change only through their source, the live export or `scripts/arb/lib`, and `make arb-samples`, decision 0087) → `workflow_validate` on the scratch server → scripts gate → canary on the scratch server → PR. Reaches dev on merge, prod only on promotion (§9b) |
 
 Deploys are not workflows (§9a, §9b).
 

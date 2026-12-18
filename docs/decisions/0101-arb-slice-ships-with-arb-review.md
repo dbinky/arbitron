@@ -3,6 +3,7 @@
 - **Source:** DR-038, question 1 (answered 1A, 2026-12-15)
 - **Status:** Accepted
 - **Applies to:** decision 0094; the bundled ARB samples; the live ARB-review and ARB-slice
+- **Amended by:** 0142 (DR-065 question 2, answered 2A): "only profile and family-literal rewrites" now also allows the listed description and label rewrites, each with its live text; any route rewrite still needs its own decision.
 
 ## Decision
 

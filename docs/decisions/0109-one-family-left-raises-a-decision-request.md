@@ -3,6 +3,7 @@
 - **Source:** DR-044, question 1 (answered 1A, 2026-12-15, given in the method session and relayed to the books)
 - **Status:** Accepted
 - **Replaces:** the owner's second-judge seat in rules.md's one-family-left clause, 0058 and 0102 (record 0108)
+- **Amended by:** 0141 (DR-065 question 1, answered 1A): in ARB-fix, live and bundled, a review over fix_budget promotes the fix to ARB-slice before this stop and raises no decision request; the larger slice gets its own review and, if it is R3 with one family, its own stop and decision request.
 
 ## Decision
 
