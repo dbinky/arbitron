@@ -11,3 +11,7 @@ The gate container stays as it is: no network, every capability dropped, `no-new
 ## Consequences
 
 A slice that breaks a browser test fails its gates, as 0061 intended. The few sandboxed-launch subtests never run in the gates; a break there is caught by CI at the PR. The gate library change (setting the two variables) goes through its own reviewed PR with bats tests, after the test-helper run lands on main.
+
+## Note (2026-12-18)
+
+The container's seccomp provision is superseded by 0133: the gate container runs under the dev server's profile (`deploy/dev/seccomp-dev.json`), landed separately under 0144 (how it reaches the trusted gate is DR-068). The Chromium settings above are unchanged.

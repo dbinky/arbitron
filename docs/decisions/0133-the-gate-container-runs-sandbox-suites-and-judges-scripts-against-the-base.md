@@ -13,3 +13,7 @@
 
 - Script changes can pass while a test is red on main; the red test stays visible in every gate detail until it is fixed.
 - Branch code in the throwaway, offline gate container can create user namespaces.
+
+## Note (2026-12-18)
+
+The base comparison is narrowed by 0143: a failing suite is compared with the base only if its file is byte-identical at base and head. Per 0144 the seccomp profile and the race limit land in their own PR first, and the comparison follows separately. How the profile reaches the trusted gate that judges its own slice is DR-068.
