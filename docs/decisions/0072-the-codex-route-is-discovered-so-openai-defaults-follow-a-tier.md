@@ -11,3 +11,7 @@ Model catalog discovery covers the codex backend: when codex is installed and lo
 ## Consequences
 
 The second family's entries in the default list wait for this slice; everything else in the list proceeds without it. With it, both families follow a tier and none goes stale between releases. The fallback, if it is needed, is a stated exception to decision 0070, not a silent one.
+
+## Note (2026-12-18)
+
+DR-024 said the second family could follow its tier "because the Claude route is discovered". The model catalog in fact comes only from models.dev; a provider's account model list (for codex, read from its local models cache without a model call) only gates which listed models can be probed. The outcome of this record is unchanged and needs no new code. Prod's catalog currently shows no openai entries because prod runs a build from before #171, which fixed a same-lab alias row hiding its whole provider; the openai entries, including the Sol models, arrive with the next promotion.
