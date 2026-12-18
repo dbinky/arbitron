@@ -87,13 +87,14 @@ func TestVisibleParentID(t *testing.T) {
 }
 
 func TestVisibleParentID_Edges(t *testing.T) {
-	t.Run("no parent instance without an error is hidden as a root", func(t *testing.T) {
+	t.Run("no parent instance without an error is ErrParentLookup", func(t *testing.T) {
 		parent := uuid.New()
 		getter := &fakeInstanceGetter{get: func(context.Context, uuid.UUID) (*instance.Instance, error) {
 			return nil, nil
 		}}
 		got, err := VisibleParentID(context.Background(), getter, &instance.Instance{ParentInstanceID: &parent})
-		require.NoError(t, err)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrParentLookup)
 		assert.Nil(t, got)
 	})
 

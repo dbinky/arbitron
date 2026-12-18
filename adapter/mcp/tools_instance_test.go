@@ -986,7 +986,7 @@ func TestInstanceGetTool_ParentEdges(t *testing.T) {
 		assert.Equal(t, 1, calls, "a root run must not perform a second read")
 	})
 
-	t.Run("lookup returning no instance leaves the field out", func(t *testing.T) {
+	t.Run("lookup returning no instance is an internal tool error", func(t *testing.T) {
 		parent, child := uuid.New(), uuid.New()
 		childInst := &instance.Instance{ID: child, WorkflowName: "child-wf", ParentInstanceID: &parent}
 		eng := &stubEngine{getFn: func(_ context.Context, id uuid.UUID) (*instance.Instance, error) {
@@ -997,11 +997,8 @@ func TestInstanceGetTool_ParentEdges(t *testing.T) {
 		}}
 		srv := newInstanceServer(&stubInstanceRepo{}, eng)
 		result := callTool(t, srv, "instance_get", map[string]any{"id": child.String()})
-		require.False(t, result.IsError, extractText(t, result))
-
-		var body map[string]any
-		require.NoError(t, json.Unmarshal([]byte(extractText(t, result)), &body))
-		assert.NotContains(t, body, "parentInstanceId")
+		msg := requireToolErrorCode(t, result, "INTERNAL_ERROR")
+		assert.Equal(t, "internal server error", msg)
 	})
 
 	t.Run("lookup failure leaks neither the run nor the cause", func(t *testing.T) {

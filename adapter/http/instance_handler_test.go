@@ -2542,7 +2542,7 @@ func TestInstanceHandlerGet_ParentEdges(t *testing.T) {
 		assert.Equal(t, 1, calls, "a root run must not perform a second read")
 	})
 
-	t.Run("lookup returning no instance leaves the field out", func(t *testing.T) {
+	t.Run("lookup returning no instance is a 500", func(t *testing.T) {
 		parent, child := uuid.New(), uuid.New()
 		childInst := testInstance(instance.StateCompleted)
 		childInst.ID = child
@@ -2555,10 +2555,11 @@ func TestInstanceHandlerGet_ParentEdges(t *testing.T) {
 		})
 
 		w := get(t, h, child)
-		require.Equal(t, http.StatusOK, w.Code)
-		var resp map[string]any
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		var resp adapthttp.ErrorResponse
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-		assert.NotContains(t, resp, "parentInstanceId")
+		assert.Equal(t, "INTERNAL_ERROR", resp.Code)
+		assert.Equal(t, "internal server error", resp.Error)
 	})
 
 	t.Run("lookup failure is sanitized and leaks neither the run nor the cause", func(t *testing.T) {

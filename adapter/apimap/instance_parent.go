@@ -23,7 +23,8 @@ type InstanceGetter interface {
 
 // VisibleParentID returns the parent's id when inst has a parent the caller may
 // view. A root run, a missing parent and a parent hidden from the caller all
-// return nil, nil: none of them discloses ancestry. Any other lookup failure is
+// return nil, nil: none of them discloses ancestry. Any other lookup failure,
+// including a lookup that returns neither a parent nor an error, is
 // ErrParentLookup so the caller fails the read instead of guessing.
 func VisibleParentID(ctx context.Context, svc InstanceGetter, inst *instance.Instance) (*string, error) {
 	if inst.ParentInstanceID == nil {
@@ -37,7 +38,7 @@ func VisibleParentID(ctx context.Context, svc InstanceGetter, inst *instance.Ins
 		return nil, fmt.Errorf("%w: %w", ErrParentLookup, err)
 	}
 	if parent == nil {
-		return nil, nil
+		return nil, ErrParentLookup
 	}
 	id := parent.ID.String()
 	return &id, nil
