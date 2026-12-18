@@ -372,6 +372,69 @@ func TestInstanceRepo_FailExpiredWebhookWait(t *testing.T) {
 		require.NoError(t, rows.Err())
 		assert.Equal(t, 1, updates, "the expiry must be exactly one update of the row")
 	})
+
+	t.Run("an unknown instance matches no row", func(t *testing.T) {
+		ok, err := repo.FailExpiredWebhookWait(ctx, uuid.New(), "tok-unknown", "node-unknown")
+		require.NoError(t, err)
+		assert.False(t, ok, "an expiry for a missing row reports that it wrote nothing")
+	})
+
+	t.Run("a tokenless wait is not failed by a token", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		require.NoError(t, repo.UpdateState(ctx, inst.ID, instance.StateWaiting))
+		before, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-any", "node-wait")
+		require.NoError(t, err)
+		assert.False(t, ok, "a wait with no token must not match a non-empty token")
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, before, got)
+		assert.Nil(t, got.WebhookToken)
+	})
+
+	t.Run("an empty token does not match a bound wait", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		armWebhook(t, repo, inst.ID, "tok-empty-guard", "hash-empty-guard")
+		before, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "", "node-wait")
+		require.NoError(t, err)
+		assert.False(t, ok, "an empty token must not match a wait bound to a real token")
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, before, got)
+		require.NotNil(t, got.WebhookToken)
+		assert.Equal(t, "tok-empty-guard", *got.WebhookToken)
+	})
+
+	t.Run("a second expiry does not rewrite a failed row", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		armWebhook(t, repo, inst.ID, "tok-repeat", "hash-repeat")
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-repeat", "node-first")
+		require.NoError(t, err)
+		require.True(t, ok)
+		afterFirst, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+
+		ok, err = repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-repeat", "node-second")
+		require.NoError(t, err)
+		assert.False(t, ok, "a row that is already failed no longer matches the waiting guard")
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, afterFirst, got, "a duplicate expiry must not rewrite completed_at or failed_node_id")
+		require.NotNil(t, got.FailedNodeID)
+		assert.Equal(t, "node-first", *got.FailedNodeID)
+	})
 }
 
 func TestInstanceRepo_SetCompleted(t *testing.T) {

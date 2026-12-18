@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -169,6 +170,20 @@ func (r *expiryQueueRepo) ListWaitingWithWebhook(ctx context.Context) ([]instanc
 		r.afterListWebhook(ctx)
 	}
 	return list, err
+}
+
+// failingExpiryInstanceRepo makes the guarded write itself fail. The live and
+// recovery entry points must then leave the wait untouched and must not fall
+// back to the old clear-then-SetFailed pair.
+type failingExpiryInstanceRepo struct {
+	*InstanceRepo
+	err          error
+	guardedCalls int
+}
+
+func (r *failingExpiryInstanceRepo) FailExpiredWebhookWait(context.Context, uuid.UUID, string, string) (bool, error) {
+	r.guardedCalls++
+	return false, r.err
 }
 
 func newExpiryManager(t *testing.T, instances instance.InstanceRepository, queues instance.QueueRepository) (*queue.Manager, *recordingWebhookRegistry, *recordingChildTerminalHook) {
@@ -490,4 +505,60 @@ func TestRecoverWebhooks_ExpiredWaitFailsAndUnbinds(t *testing.T) {
 	require.NotNil(t, hookRow)
 	assert.Equal(t, "failed", hookRow["state"])
 	assert.Nil(t, hookRow["webhook_token"])
+}
+
+func TestWebhookExpiry_GuardedWriteErrorLeavesWaitIntact(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	instances := NewInstanceRepo(db.DB)
+	queues := NewQueueRepo(db.DB)
+
+	guardedErr := errors.New("guarded webhook write unavailable")
+	wrapped := &failingExpiryInstanceRepo{InstanceRepo: instances, err: guardedErr}
+	m, registry, hook := newExpiryManager(t, wrapped, queues)
+
+	inst := createExpiryInstance(t, instances, instance.StateRunning, "webhook-node")
+	token := "tok-guard-error"
+	armExpiryWait(t, instances, inst.ID, token, "hash-guard-error", time.Now().Add(time.Hour))
+	before := readWholeInstanceRow(t, db, inst.ID)
+
+	err := m.OnTimerFired(ctx, inst.ID, queue.TimerTypeWebhook)
+	require.ErrorIs(t, err, guardedErr, "a failing guarded write must reach the caller")
+
+	after := readWholeInstanceRow(t, db, inst.ID)
+	assert.Equal(t, before, after, "a failing guarded write must leave the whole row untouched")
+	assert.Equal(t, 1, wrapped.guardedCalls)
+
+	deactivations, registrations := registry.calls()
+	assert.Empty(t, deactivations, "a failing guarded write must not deactivate the token")
+	assert.Empty(t, registrations)
+	assert.Empty(t, hook.called())
+}
+
+func TestRecoverWebhooks_GuardedWriteErrorLeavesWaitIntact(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	instances := NewInstanceRepo(db.DB)
+	queues := NewQueueRepo(db.DB)
+
+	inst := createExpiryInstance(t, instances, instance.StateRunning, "webhook-node")
+	token := "tok-recover-guard-error"
+	armExpiryWait(t, instances, inst.ID, token, "hash-recover-guard-error", time.Now().Add(-time.Hour))
+
+	guardedErr := errors.New("guarded webhook write unavailable")
+	wrapped := &failingExpiryInstanceRepo{InstanceRepo: instances, err: guardedErr}
+	m, registry, hook := newExpiryManager(t, wrapped, queues)
+	before := readWholeInstanceRow(t, db, inst.ID)
+
+	require.NoError(t, m.RecoverWebhooks(ctx),
+		"recovery logs a guarded-write failure for one wait and keeps going")
+
+	after := readWholeInstanceRow(t, db, inst.ID)
+	assert.Equal(t, before, after, "a failing guarded write must leave the whole row untouched")
+	assert.Equal(t, 1, wrapped.guardedCalls)
+
+	deactivations, registrations := registry.calls()
+	assert.Empty(t, deactivations, "a failing guarded write must not deactivate the token")
+	assert.Empty(t, registrations)
+	assert.Empty(t, hook.called())
 }
