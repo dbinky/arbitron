@@ -364,19 +364,51 @@ func (m *Manager) OnTimerFired(ctx context.Context, instanceID uuid.UUID, timerT
 		return m.Evaluate(ctx)
 
 	case TimerTypeWebhook:
-		// Webhook timeout: deactivate endpoint, fail the instance.
-		if m.webhookRegistry != nil && inst.WebhookToken != nil {
-			m.webhookRegistry.Deactivate(*inst.WebhookToken)
+		// Webhook timeout: fail the run and unbind the wait in ONE guarded write.
+		// The guard is the write itself: a delivery that restarted the run, or a
+		// retry that re-armed a newer token, makes this match no row and there is
+		// nothing left to deactivate or announce.
+		failer, canGuard := m.instances.(ExpiredWebhookFailer)
+		if !canGuard {
+			// Repositories that do not implement the guarded write keep today's
+			// behaviour (the fakes in manager_test.go).
+			if m.webhookRegistry != nil && inst.WebhookToken != nil {
+				m.webhookRegistry.Deactivate(*inst.WebhookToken)
+			}
+			if err := m.instances.SetWebhookFields(ctx, instanceID, nil, nil); err != nil {
+				slog.Error("queue: failed to clear webhook fields on timeout", "instanceID", instanceID, "error", err)
+			}
+			failedNodeID := ""
+			if inst.CurrentNodeID != nil {
+				failedNodeID = *inst.CurrentNodeID
+			}
+			if err := m.instances.SetFailed(ctx, instanceID, failedNodeID); err != nil {
+				return err
+			}
+			// This instance may be somebody's awaited child; this is the one terminal
+			// transition that happens outside domain/engine.
+			m.notifyChildTerminal(ctx, instanceID)
+			return nil
 		}
-		if err := m.instances.SetWebhookFields(ctx, instanceID, nil, nil); err != nil {
-			slog.Error("queue: failed to clear webhook fields on timeout", "instanceID", instanceID, "error", err)
+		if inst.WebhookToken == nil {
+			// The wait this timer was armed for is gone: delivery consumed it and
+			// the walker may already be in an unrelated timer_delay. Write nothing,
+			// deactivate nothing, notify no one.
+			return nil
 		}
 		failedNodeID := ""
 		if inst.CurrentNodeID != nil {
 			failedNodeID = *inst.CurrentNodeID
 		}
-		if err := m.instances.SetFailed(ctx, instanceID, failedNodeID); err != nil {
+		wrote, err := failer.FailExpiredWebhookWait(ctx, instanceID, *inst.WebhookToken, failedNodeID)
+		if err != nil {
 			return err
+		}
+		if !wrote {
+			return nil
+		}
+		if m.webhookRegistry != nil {
+			m.webhookRegistry.Deactivate(*inst.WebhookToken)
 		}
 		// This instance may be somebody's awaited child; this is the one terminal
 		// transition that happens outside domain/engine.

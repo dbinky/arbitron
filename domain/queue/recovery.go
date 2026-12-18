@@ -73,6 +73,28 @@ func (m *Manager) RecoverWebhooks(ctx context.Context) error {
 		// If the timeout expired during downtime, fail the instance without
 		// re-registering the token.
 		if inst.WaitingUntil != nil && !inst.WaitingUntil.After(now) {
+			if failer, canGuard := m.instances.(ExpiredWebhookFailer); canGuard {
+				wrote, err := failer.FailExpiredWebhookWait(ctx, inst.ID, *inst.WebhookToken, nodeID)
+				if err != nil {
+					slog.Error("queue recovery: failed to fail timed-out webhook instance", "instanceID", inst.ID, "error", err)
+					continue
+				}
+				if !wrote {
+					// A delivery restarted the run, or a retry re-armed a newer
+					// wait, after this scan listed it. Nothing to deactivate or
+					// announce.
+					continue
+				}
+				if m.webhookRegistry != nil {
+					m.webhookRegistry.Deactivate(*inst.WebhookToken)
+				}
+				// This instance may be somebody's awaited child; mirror the live
+				// OnTimerFired(TimerTypeWebhook) path so a wait_for_child parent
+				// resumes in this same startup pass instead of hanging until the
+				// next restart.
+				m.notifyChildTerminal(ctx, inst.ID)
+				continue
+			}
 			if m.webhookRegistry != nil {
 				m.webhookRegistry.Deactivate(*inst.WebhookToken)
 			}
