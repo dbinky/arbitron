@@ -60,6 +60,13 @@ UPDATE instances SET current_node_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:
 -- name: SetInstanceFailed :exec
 UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?;
 
+-- name: FailExpiredWebhookWait :execrows
+-- SetInstanceFailed's SET list plus the unbind, guarded by the wait the timer
+-- was armed for: only a row that is still 'waiting' AND still carries this
+-- token is failed and unbound. A delivery that restarted the run, or a retry
+-- that re-armed a newer token, matches no row and the caller writes nothing.
+UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ'), webhook_token = NULL, webhook_secret_hash = NULL, webhook_received_at = NULL WHERE id = ? AND state = 'waiting' AND webhook_token = ?;
+
 -- name: SetInstanceCompleted :exec
 UPDATE instances SET state = 'completed', completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?;
 

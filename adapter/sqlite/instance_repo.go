@@ -471,6 +471,24 @@ func (r *InstanceRepo) SetFailed(ctx context.Context, id uuid.UUID, failedNodeID
 	return nil
 }
 
+// FailExpiredWebhookWait implements queue.ExpiredWebhookFailer: it fails an
+// expired webhook wait and clears its binding in ONE statement whose predicate
+// is the wait itself (state waiting AND the token the timer was armed for). A
+// delivery that restarted the run, or a retry that re-armed a newer token,
+// commits first and this write then matches no row. It reports true only when
+// it wrote.
+func (r *InstanceRepo) FailExpiredWebhookWait(ctx context.Context, id uuid.UUID, token string, failedNodeID string) (bool, error) {
+	n, err := r.queries.FailExpiredWebhookWait(ctx, generated.FailExpiredWebhookWaitParams{
+		FailedNodeID: stringToNullString(failedNodeID),
+		ID:           uuidToString(id),
+		WebhookToken: stringToNullString(token),
+	})
+	if err != nil {
+		return false, fmt.Errorf("failing expired webhook wait: %w", err)
+	}
+	return n == 1, nil
+}
+
 func (r *InstanceRepo) SetCompleted(ctx context.Context, id uuid.UUID) error {
 	err := r.queries.SetInstanceCompleted(ctx, uuidToString(id))
 	if err != nil {

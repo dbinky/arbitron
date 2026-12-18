@@ -226,6 +226,154 @@ func TestInstanceRepo_SetFailed(t *testing.T) {
 	assert.NotNil(t, got.CompletedAt)
 }
 
+// FailExpiredWebhookWait is the ONE guarded write the webhook expiry path uses.
+// Its predicate — the row is still `waiting` AND its webhook_token is still the
+// one the timer was armed for — is what protects a delivery or a retry that
+// committed after the caller read the instance, so the write itself must carry
+// the guard and the unbind, not a second read and a follow-up UPDATE.
+func TestInstanceRepo_FailExpiredWebhookWait(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewInstanceRepo(db.DB)
+
+	ownerID, err := NewUserRepo(db.DB).GetDefaultUser(ctx)
+	require.NoError(t, err)
+
+	// armWebhook puts an instance into a webhook wait bound to token/hash and
+	// seeds all three webhook columns, including the receipt. Tokens are unique
+	// per row (idx_instances_webhook_token), so each subtest uses its own.
+	armWebhook := func(t *testing.T, instances *InstanceRepo, id uuid.UUID, token, hash string) {
+		t.Helper()
+		require.NoError(t, instances.UpdateState(ctx, id, instance.StateWaiting))
+		require.NoError(t, instances.SetWebhookFields(ctx, id, &token, &hash))
+		require.NoError(t, instances.SetWebhookReceived(ctx, id, time.Now()))
+	}
+
+	t.Run("a waiting wait fails and unbinds", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		armWebhook(t, repo, inst.ID, "tok-wait", "hash-wait")
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-wait", "node-wait")
+		require.NoError(t, err)
+		assert.True(t, ok)
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, instance.StateFailed, got.State)
+		require.NotNil(t, got.FailedNodeID)
+		assert.Equal(t, "node-wait", *got.FailedNodeID)
+		assert.NotNil(t, got.CompletedAt)
+		assert.Nil(t, got.WebhookToken)
+		assert.Nil(t, got.WebhookSecretHash)
+		assert.Nil(t, got.WebhookReceivedAt)
+	})
+
+	t.Run("a running row keeps its binding", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID) // created running
+		require.NoError(t, repo.Create(ctx, inst))
+		require.NoError(t, repo.SetWebhookFields(ctx, inst.ID, ptr("tok-run"), ptr("hash-run")))
+		require.NoError(t, repo.SetWebhookReceived(ctx, inst.ID, time.Now()))
+		before, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-run", "node-wait")
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, before, got, "a delivery that already restarted the run must not be overwritten")
+		require.NotNil(t, got.WebhookToken)
+		assert.Equal(t, "tok-run", *got.WebhookToken)
+		require.NotNil(t, got.WebhookSecretHash)
+		assert.Equal(t, "hash-run", *got.WebhookSecretHash)
+		assert.NotNil(t, got.WebhookReceivedAt)
+	})
+
+	t.Run("a newer wait keeps its token", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		armWebhook(t, repo, inst.ID, "tok-new2", "hash-new2")
+		before, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-stale", "node-wait")
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		got, err := repo.Get(ctx, inst.ID)
+		require.NoError(t, err)
+		assert.Equal(t, before, got, "an expiry armed for T must not fail a wait re-armed with T2")
+		require.NotNil(t, got.WebhookToken)
+		assert.Equal(t, "tok-new2", *got.WebhookToken)
+	})
+
+	t.Run("a group-task child gets the SetFailed receipt", func(t *testing.T) {
+		groups, instances, run := terminalRun(t, db.DB, "a", "b")
+		viaSetFailed, viaGuarded := run.Tasks[0].ChildInstanceID, run.Tasks[1].ChildInstanceID
+		vars := map[string]any{"value": "same"}
+		require.NoError(t, instances.UpdateVariables(ctx, viaSetFailed, vars))
+		require.NoError(t, instances.UpdateVariables(ctx, viaGuarded, vars))
+		require.NoError(t, instances.SetFailed(ctx, viaSetFailed, "g"))
+		armWebhook(t, instances, viaGuarded, "tok-child", "hash-child")
+
+		ok, err := instances.FailExpiredWebhookWait(ctx, viaGuarded, "tok-child", "g")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		roster := terminalRoster(t, groups, run.ID)
+		require.NotNil(t, roster.Tasks[0].TerminalSeq)
+		require.NotNil(t, roster.Tasks[1].TerminalSeq, "the guarded write must ride the same 019 receipt trigger as SetFailed")
+		assert.Equal(t, roster.Tasks[0].Failure, roster.Tasks[1].Failure)
+		assert.Equal(t, roster.Tasks[0].Result, roster.Tasks[1].Result)
+		assert.Equal(t, "failed", roster.Tasks[1].Failure["state"])
+		assert.Equal(t, "g", roster.Tasks[1].Failure["failedNodeId"])
+	})
+
+	t.Run("one statement: the fail and the unbind land together", func(t *testing.T) {
+		inst := newTestInstance(t, ownerID)
+		require.NoError(t, repo.Create(ctx, inst))
+		armWebhook(t, repo, inst.ID, "tok-atomic", "hash-atomic")
+
+		// A test-local AFTER UPDATE trigger records what each update of the row
+		// left behind. Two statements (a clear, then a fail) would log two rows,
+		// and the first would still carry the binding.
+		_, err := db.DB.Exec(`CREATE TABLE expiry_update_log (
+			instance_id TEXT, state TEXT,
+			webhook_token TEXT, webhook_secret_hash TEXT, webhook_received_at TEXT)`)
+		require.NoError(t, err)
+		_, err = db.DB.Exec(`CREATE TRIGGER expiry_update_logger AFTER UPDATE ON instances
+		BEGIN
+			INSERT INTO expiry_update_log (instance_id, state, webhook_token, webhook_secret_hash, webhook_received_at)
+			VALUES (NEW.id, NEW.state, NEW.webhook_token, NEW.webhook_secret_hash, NEW.webhook_received_at);
+		END`)
+		require.NoError(t, err)
+
+		ok, err := repo.FailExpiredWebhookWait(ctx, inst.ID, "tok-atomic", "node-wait")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		rows, err := db.DB.Query(`SELECT state, webhook_token, webhook_secret_hash, webhook_received_at
+			FROM expiry_update_log WHERE instance_id = ?`, inst.ID.String())
+		require.NoError(t, err)
+		defer rows.Close()
+		updates := 0
+		for rows.Next() {
+			updates++
+			var state string
+			var token, hash, received sql.NullString
+			require.NoError(t, rows.Scan(&state, &token, &hash, &received))
+			assert.Equal(t, "failed", state, "the state must already be failed in the same statement")
+			assert.False(t, token.Valid, "the token must already be NULL in the same statement")
+			assert.False(t, hash.Valid, "the secret hash must already be NULL in the same statement")
+			assert.False(t, received.Valid, "the receipt must already be NULL in the same statement")
+		}
+		require.NoError(t, rows.Err())
+		assert.Equal(t, 1, updates, "the expiry must be exactly one update of the row")
+	})
+}
+
 func TestInstanceRepo_SetCompleted(t *testing.T) {
 	db := setupTestDB(t)
 	userRepo := NewUserRepo(db.DB)

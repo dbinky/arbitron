@@ -170,6 +170,28 @@ func (q *Queries) CreateInstance(ctx context.Context, arg CreateInstanceParams) 
 	return i, err
 }
 
+const failExpiredWebhookWait = `-- name: FailExpiredWebhookWait :execrows
+UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ'), webhook_token = NULL, webhook_secret_hash = NULL, webhook_received_at = NULL WHERE id = ? AND state = 'waiting' AND webhook_token = ?
+`
+
+type FailExpiredWebhookWaitParams struct {
+	FailedNodeID sql.NullString
+	ID           string
+	WebhookToken sql.NullString
+}
+
+func (q *Queries) FailExpiredWebhookWait(ctx context.Context, arg FailExpiredWebhookWaitParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failExpiredWebhookWait,
+		arg.FailedNodeID,
+		arg.ID,
+		arg.WebhookToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const findChildBySpawnNode = `-- name: FindChildBySpawnNode :one
 SELECT id, state FROM instances
 WHERE parent_instance_id = ? AND parent_node_id = ? AND spawn_mode = ?
