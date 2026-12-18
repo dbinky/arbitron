@@ -227,10 +227,11 @@ func TestInstanceRepo_SetFailed(t *testing.T) {
 }
 
 // FailExpiredWebhookWait is the ONE guarded write the webhook expiry path uses.
-// Its predicate — the row is still `waiting` AND its webhook_token is still the
-// one the timer was armed for — is what protects a delivery or a retry that
-// committed after the caller read the instance, so the write itself must carry
-// the guard and the unbind, not a second read and a follow-up UPDATE.
+// Its predicate — the row is still `waiting` AND its webhook_token still equals
+// the token the caller read from its instance snapshot (a live callback's read,
+// or a recovery listing) — is what protects a delivery or a retry that committed
+// after that read, so the write itself must carry the guard and the unbind, not
+// a second read and a follow-up UPDATE.
 func TestInstanceRepo_FailExpiredWebhookWait(t *testing.T) {
 	ctx := context.Background()
 	db := setupTestDB(t)

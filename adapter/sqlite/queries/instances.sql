@@ -61,10 +61,16 @@ UPDATE instances SET current_node_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:
 UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?;
 
 -- name: FailExpiredWebhookWait :execrows
--- SetInstanceFailed's SET list plus the unbind, guarded by the wait the timer
--- was armed for: only a row that is still 'waiting' AND still carries this
--- token is failed and unbound. A delivery that restarted the run, or a retry
--- that re-armed a newer token, matches no row and the caller writes nothing.
+-- SetInstanceFailed's SET list plus the unbind. The guard is the wait the
+-- CALLER observed: the token comes from the instance snapshot the caller read
+-- (OnTimerFired's read for a live callback, or RecoverWebhooks' listing), not
+-- from the timer that scheduled the callback. Only a row that is still
+-- 'waiting' AND still carries that token is failed and unbound. A delivery that
+-- restarted the run, or a retry that re-armed a newer token, matches no row and
+-- the caller writes nothing. Remaining race: a callback for an old wait that
+-- first reads the instance after a NEWER wait is armed sees that newer token,
+-- and this guard does not reject it; binding a timer to the wait that scheduled
+-- it is a separate engine change.
 UPDATE instances SET state = 'failed', failed_node_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%SZ'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ'), webhook_token = NULL, webhook_secret_hash = NULL, webhook_received_at = NULL WHERE id = ? AND state = 'waiting' AND webhook_token = ?;
 
 -- name: SetInstanceCompleted :exec

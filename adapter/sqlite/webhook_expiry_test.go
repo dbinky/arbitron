@@ -83,7 +83,9 @@ func (h *recordingChildTerminalHook) called() []uuid.UUID {
 // expiryInstanceRepo instruments the real instance repository. Writes made by
 // the Manager pass through here; the competing writes committed by the Get and
 // FailExpiredWebhookWait wrappers use the embedded real repository directly so
-// they are not mistaken for writes by the expiry path itself.
+// they are not mistaken for writes by the expiry path itself. Every write in
+// the instance repository port is recorded here, so an unexpected pre-guard
+// write cannot slip through the embedded implementation unnoticed.
 type expiryInstanceRepo struct {
 	*InstanceRepo
 
@@ -100,6 +102,11 @@ func (r *expiryInstanceRepo) noteWrite(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.writes = append(r.writes, name)
+}
+
+func (r *expiryInstanceRepo) Create(ctx context.Context, inst *instance.Instance) error {
+	r.noteWrite("Create")
+	return r.InstanceRepo.Create(ctx, inst)
 }
 
 func (r *expiryInstanceRepo) Get(ctx context.Context, id uuid.UUID) (*instance.Instance, error) {
@@ -137,9 +144,34 @@ func (r *expiryInstanceRepo) UpdateState(ctx context.Context, id uuid.UUID, stat
 	return r.InstanceRepo.UpdateState(ctx, id, state)
 }
 
+func (r *expiryInstanceRepo) UpdateVariables(ctx context.Context, id uuid.UUID, variables map[string]any) error {
+	r.noteWrite("UpdateVariables")
+	return r.InstanceRepo.UpdateVariables(ctx, id, variables)
+}
+
+func (r *expiryInstanceRepo) UpdateCurrentNode(ctx context.Context, id uuid.UUID, nodeID string) error {
+	r.noteWrite("UpdateCurrentNode")
+	return r.InstanceRepo.UpdateCurrentNode(ctx, id, nodeID)
+}
+
 func (r *expiryInstanceRepo) SetFailed(ctx context.Context, id uuid.UUID, failedNodeID string) error {
 	r.noteWrite("SetFailed")
 	return r.InstanceRepo.SetFailed(ctx, id, failedNodeID)
+}
+
+func (r *expiryInstanceRepo) SetCompleted(ctx context.Context, id uuid.UUID) error {
+	r.noteWrite("SetCompleted")
+	return r.InstanceRepo.SetCompleted(ctx, id)
+}
+
+func (r *expiryInstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore instance.PauseRestore) error {
+	r.noteWrite("RestorePaused")
+	return r.InstanceRepo.RestorePaused(ctx, id, restore)
+}
+
+func (r *expiryInstanceRepo) UpdatePriority(ctx context.Context, id uuid.UUID, priority instance.Priority) error {
+	r.noteWrite("UpdatePriority")
+	return r.InstanceRepo.UpdatePriority(ctx, id, priority)
 }
 
 func (r *expiryInstanceRepo) SetWaiting(ctx context.Context, id uuid.UUID, waitingUntil *time.Time) error {
@@ -391,6 +423,8 @@ func TestWebhookExpiry_ExpiredWaitFails(t *testing.T) {
 	inst := createExpiryInstance(t, instances, instance.StateRunning, nodeID)
 	token := "tok-expired"
 	armExpiryWait(t, instances, inst.ID, token, "hash-expired", time.Now().Add(time.Hour))
+	require.NoError(t, instances.SetWebhookReceived(ctx, inst.ID, time.Now()),
+		"the fixture must start with a receipt, so the unbind has one to clear")
 
 	var deactivateRow, hookRow map[string]any
 	registry.onDeactivate = func(string) {
@@ -425,6 +459,8 @@ func TestWebhookExpiry_ExpiredWaitFails(t *testing.T) {
 	require.NotNil(t, hookRow)
 	assert.Equal(t, "failed", hookRow["state"])
 	assert.Nil(t, hookRow["webhook_token"])
+	assert.Nil(t, hookRow["webhook_secret_hash"])
+	assert.Nil(t, hookRow["webhook_received_at"])
 }
 
 func TestRecoverWebhooks_ExpiredWaitRestartedMeanwhileIsUntouched(t *testing.T) {
@@ -470,6 +506,8 @@ func TestRecoverWebhooks_ExpiredWaitFailsAndUnbinds(t *testing.T) {
 	inst := createExpiryInstance(t, instances, instance.StateRunning, nodeID)
 	token := "tok-recover-expired"
 	armExpiryWait(t, instances, inst.ID, token, "hash-recover-expired", time.Now().Add(-time.Hour))
+	require.NoError(t, instances.SetWebhookReceived(ctx, inst.ID, time.Now()),
+		"the fixture must start with a receipt, so the unbind has one to clear")
 
 	m, registry, hook := newExpiryManager(t, instances, queues)
 
@@ -505,6 +543,8 @@ func TestRecoverWebhooks_ExpiredWaitFailsAndUnbinds(t *testing.T) {
 	require.NotNil(t, hookRow)
 	assert.Equal(t, "failed", hookRow["state"])
 	assert.Nil(t, hookRow["webhook_token"])
+	assert.Nil(t, hookRow["webhook_secret_hash"])
+	assert.Nil(t, hookRow["webhook_received_at"])
 }
 
 func TestWebhookExpiry_GuardedWriteErrorLeavesWaitIntact(t *testing.T) {
