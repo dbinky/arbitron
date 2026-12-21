@@ -24,11 +24,15 @@ failures apart. Found by a cross-family review of the admission sweep
 
 ## The contract
 
-- The engine keeps an in-memory retry generation per instance id, guarded
-  by `e.walkersMu` (like the walker registrations; it does not survive a
+- The engine keeps an in-memory retry generation per instance id: a
+  `sync.Map` from instance id to `*atomic.Uint64` (it does not survive a
   restart, and neither do walkers). A missing entry is generation 0.
-- `Retry` reads the generation (under `e.walkersMu`) BEFORE its first read
-  of the instance, and passes it to `retryTransitionLocked`.
+  Reading it never takes `e.walkersMu` and never blocks; it is only ever
+  advanced inside `retryTransitionLocked`, under `e.walkersMu`.
+- `Retry` reads the generation with one atomic load as its FIRST action,
+  before any lock or instance read, and passes it to
+  `retryTransitionLocked`. That load is the snapshot that decides
+  eligibility.
 - Under `e.walkersMu`, before any write (variable edits, current node,
   dismissals, the running state), `retryTransitionLocked` re-reads the
   instance from `e.instances` and requires BOTH that it is still
@@ -41,13 +45,15 @@ failures apart. Found by a cross-family review of the admission sweep
 - A rejected caller writes nothing (no variable edits, cursor, dismissal
   clear or state), records no intervention and publishes no
   `instance.retrying` event.
-- Eligibility is tied to the generation sampled at the START of the call
-  (before its first instance read), never to that read: a `Retry` that
-  overlaps another successful retry is refused with `ErrNotFailed`, even
-  when the only failure it read is the newer one (it began before that
-  retry and cannot tell the failures apart). The caller simply retries
-  again: a fresh `Retry` issued after the newer failure samples the new
-  generation and succeeds.
+- Eligibility (record 0148): the boundary is the winning retry's increment
+  of the generation. A snapshot taken before that increment is stale once
+  that retry's transition succeeds: the caller is refused with
+  `ErrNotFailed`, even when the only failure it then reads is the newer one.
+  A snapshot taken after the increment sees the new generation and is judged
+  by the instance it reads: still running, refused as not failed; the newer
+  failure, eligible. Because the snapshot never blocks, a caller can take it
+  at any moment, including while another retry holds `e.walkersMu`; which
+  side of the increment it falls on is the only thing that decides.
 - A single `Retry` behaves exactly as today (the existing Retry tests in
   `engine_test.go` pass unchanged).
 
@@ -65,6 +71,7 @@ failures apart. Found by a cross-family review of the admission sweep
 - [ ] Add `TestEngine_RetryAfterRefailRejectsStaleRetry` in `domain/engine/retry_concurrency_test.go`. Seed a failed instance whose failed node's executor fails on the first retry and succeeds afterwards; pin the store's clock (or the timestamps it writes) so both failures carry the SAME stored timestamp at one-second precision, so a timestamp-based check cannot pass. Reuse Task 1's barrier store with an asymmetric release: both callers A and B read the failed instance; A is released first and its retry succeeds; the real walker then runs the node, fails it at the same node, and the test waits until that failure is persisted and A's walker has exited (no registration for the id) before releasing B. B calls `eng.Retry` with distinct variable edits and as an authorized non-owner identity. Before B is released, install recorders for the instance store's state, variable, cursor and dismissal writes (Task 1's state-write recorder reused), the intervention recorder and the event publisher. Assert after B returns: B's error wraps `instance.ErrNotFailed`; across B's call there was no state, variable or cursor write, no dismissal clear, no intervention and no `instance.retrying` event; no walker is registered; the stored instance is still the newer failure (state failed on the same node). Then a third, fresh `eng.Retry(ctx, id, nil)` succeeds and its walker executes the node (exactly one new node execution).
 - [ ] Add `TestEngine_RetryOverlappingAnotherRetryIsRefused` in the same file: caller B samples the generation and then stalls before its first instance read (a hook in the wrapped store's `Get` for B only, released by the test); meanwhile caller A's retry succeeds and its walker fails again at the same node and exits; then B is released, reads the newer failure, and is refused with `ErrNotFailed`, with no writes (same recorders as above). A fresh `Retry` afterwards succeeds.
 - [ ] Run `gofmt -l domain/engine/`; it prints nothing.
-- [ ] Run `go test ./domain/engine/ -run 'TestEngine_RetryAfterRefailRejectsStaleRetry|TestEngine_RetryOverlappingAnotherRetryIsRefused' -count=1 -race` and confirm both fail (B's retry succeeds).
-- [ ] Add the per-instance retry generation to `Engine` (a map keyed by instance id, guarded by `walkersMu`), read it in `Retry` before the first instance read, pass it to `retryTransitionLocked`, require it unchanged there and increment it on success, per the contract.
+- [ ] Run `go test ./domain/engine/ -run 'TestEngine_RetryAfterRefailRejectsStaleRetry|TestEngine_RetryOverlappingAnotherRetryIsRefused|TestEngine_RetryEnteringDuringTransitionIsRefused' -count=1 -race` and confirm both fail (B's retry succeeds).
+- [ ] Add `TestEngine_RetryEnteringDuringTransitionIsRefused` in the same file: hold caller A inside `retryTransitionLocked` after its re-read and BEFORE it increments the generation (a test hook that blocks A there while it holds `e.walkersMu`); start caller B and assert, before releasing A, that B's snapshot has been taken (a test hook fired right after B's atomic load signals within 1 s while A still holds the lock, proving the load does not block); release A; assert B is refused with `ErrNotFailed` and wrote nothing, and exactly one walker ran. Run it and confirm it fails before the change.
+- [ ] Add the per-instance retry generation to `Engine` (a `sync.Map` of `*atomic.Uint64`, read with one atomic load as `Retry`'s first action, advanced only under `walkersMu`), pass it to `retryTransitionLocked`, require it unchanged there and increment it on success, per the contract.
 - [ ] Run `go test ./domain/engine/ -count=1 -race`; all pass.
