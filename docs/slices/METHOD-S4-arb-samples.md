@@ -210,6 +210,12 @@ fix to ARB-slice (0141).
   2. every literal accounted for: the test lists, per workflow, each literal
      the table maps and each it keeps (with its reason) in the test log, and
      fails if `Generate` reports an unlisted literal;
+  2b. generated family values, read from the generated files, not from the
+     table or PROFILES.md: in every bundled workflow, every transform
+     operation that sets `doer_family` sets `claude` (in ARB-fix: `setup`,
+     `pre-repro`, `pre-fix`, `pre-repro-rescue` and `pre-fix-rescue`), and
+     ARB-fix's `record-judge` args still carry `--judge-family` followed by
+     `gpt`;
   3. no bundled workflow names an `ARB-` profile; every `model_profile` is a
      role in the table;
   4. routes: the bundled ARB-fix's `pick-judge2` has `defaultOutput` `none`
@@ -218,14 +224,21 @@ fix to ARB-slice (0141).
      unchanged (`pick-judge2` default `sonnet`, `elig-rescue` → `block`);
   4b. executed R3 route: walking the bundled ARB-fix graph from `elig-tier`,
      evaluating each conditional with the engine's own condition evaluation
-     and following edges, for an R3 pass (`gates.tier` = `R3`, no judge
-     required) that is fresh (`rescued` = `no`), rescued (`rescued` =
-     `yes`) and of unknown history (entered through `hist-unknown`), each
-     with three review results: approve, `changes` with must-fix count
-     within `fix_budget` (its default, 3), and `changes` over it (4). The
-     first two visit `review` and end at `end-no-judge2`; the over-budget
-     one visits `review` and ends at `end-promote`, never reaching
-     `is-r3`. None visits `review2-sonnet`;
+     and following edges, for an R3 pass (`gates.tier` = `R3`) that is
+     fresh (`rescued` = `no`), rescued (`rescued` = `yes`) and of unknown
+     history (entered through `hist-unknown`), each with three review
+     results: approve, `changes` with must-fix count within `fix_budget`
+     (its default, 3), and `changes` over it (4). Each of those nine runs
+     once with `gates.judge_required` = `false` and once with it `true` and
+     a tamper ruling that passes (`record-judge.verdict` = `pass`); with it
+     `true` the walk visits `tamper-judge`, `read-tamper`, `record-judge`
+     and `judge-ok` and reaches `review-start` before `review`. The first
+     two review results visit `review` and end at `end-no-judge2`; the
+     over-budget one visits `review` and ends at `end-promote`, never
+     reaching `is-r3`. None visits `review2-sonnet`. The walk executes each
+     terminal transform it reaches with the engine's transform evaluation
+     and asserts the resulting `outcome`: `blocked_no_panel` at
+     `end-no-judge2`, `promote_to_slice` at `end-promote`;
   4c. lib closure, independent of `Generate`: the test's own expected list of
      `_lib/arb` files (`finalize-pr.sh`, `gates.sh`, `halt-check.sh`,
      `init.sh`, `judge-verdict.sh`, `mark.sh`, `preamble.md`,
@@ -269,6 +282,17 @@ fix to ARB-slice (0141).
   `arb-samples` to the Makefile, run `make arb-samples`, commit the generated
   files, and run `cmd/arbitron/arb_samples_seed_test.go` again: it now
   passes against the generated tree.
+- [ ] Add `TestMakeArbSamples` in `cmd/arbgen` and see it fail against a
+  Makefile without the target (or with the target pointed elsewhere), then
+  pass: it copies `Makefile`, `go.mod`, `go.sum`, `cmd/arbgen/`,
+  `internal/arbgen/`, `docs/state/orchestrator/arbitron-export/`,
+  `scripts/arb/lib/` and `samples/` into `t.TempDir()`, adds a stale extra
+  file under `samples/ARB-fix/` and `samples/_lib/arb/` and changes one file
+  in another sample, runs the shipped `make arb-samples` there (an exec of
+  `make`, using the module cache, no network), and asserts that the generated
+  files equal `Generate`'s output for that copy, both stale files are gone
+  and the other sample's changed file is untouched. The direct `Generate`
+  drift subtest (1) stays.
 - [ ] Add the bundled judge nodes to `judgePairings` in `samples/family_test.go`
   (each judge node with its doer nodes, as the live graph pairs them), so
   `TestJudgeFamilyDiffersFromDoer` checks them; do not change any other test.
