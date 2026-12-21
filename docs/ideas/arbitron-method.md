@@ -57,9 +57,9 @@ Arbitron's own development is the worked example, in the open: its charter-level
 `docs/method/` (name open), written for someone adopting the method, not for one project:
 
 - **The cycle:** read state → check runs → act → dispatch → write the books → sleep, plus the hourly watch.
-- **Roles:** the owner (answers decision requests; a reversible one takes its recommendation after 24 hours unanswered), the orchestrator (dispatches, answers from the record, merges reviewed work, never invents a rule), doers, judges.
+- **Roles:** the owner (answers decision requests; a reversible one that touches no money, prod outside promotion or another person takes its recommendation after 24 hours unanswered), the orchestrator (dispatches, answers from the record, merges reviewed work, never invents a rule), doers, judges.
 - **The rules:** doer ≠ judge by model family; gates are scripts; tamper gates on tests and contracts; baseline-relative test gates; risk tiers decide review depth; two strikes to a rescue model; evidence packs prove "done".
-- **Decision requests and records:** the page format, the one-line answer form, the 24-hour default for reversible requests, and the three-part close (a record, every downstream doc updated, and the page marked answered).
+- **Decision requests and records:** the page format, the one-line answer form, the 24-hour default for reversible requests that touch no money, prod outside promotion or another person, and the three-part close (a record, every downstream doc updated, and the page marked answered).
 - **Operating a shared server:** per-project run shares by prefix, the maintenance flag and pause protocol, promotion only through a script.
 - **The ledger:** what lives where (§4.6), and the redaction rule.
 - **Project extension points:** each project adds its own pieces (toolchain, gate commands, asset pipeline, review lenses) in its own methodology doc that defers to the shared one.
