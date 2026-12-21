@@ -49,8 +49,9 @@ to change, that is a new goal and the owner's decision.
    - **Gaps become decision requests.** A question the written record does not
      settle is recorded and sent to the owner. It is never filled with a guess
      and never blocks independent work.
-     A reversible request unanswered after 24 hours takes its recommended
-     options (see [decision requests](decision-requests.md)).
+     A reversible request that touches no money, prod outside promotion or another person,
+     unanswered after 24 hours, takes its recommended options (see
+     [decision requests](decision-requests.md)).
    - **Regressions get an owner.** A new failure that the baseline does not
      explain gets its own fix run, instead of becoming a standing note.
    - **Interactive design steps are answered from the record.** The orchestrator
@@ -117,7 +118,7 @@ The orchestrator stops when one of these is true:
   owner is open (irreversible, or about money, prod outside promotion or
   another person), or an irreversible step needs approval. The orchestrator
   records exactly what it is waiting for and stops cleanly rather than
-  spinning. A reversible request does not stop the cycle: its work waits at
+  spinning. A reversible request that touches no money, prod outside promotion or another person does not stop the cycle: its work waits at
   most 24 hours, then the request closes on its recommendation (see
   [decision requests](decision-requests.md)), and independent work goes on
   meanwhile.
