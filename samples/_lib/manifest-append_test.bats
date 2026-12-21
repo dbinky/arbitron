@@ -426,7 +426,7 @@ HOOK
   export REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   git -C "$WORK" checkout -q --detach
   install_racing_hook 1
-  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$REPO_ROOT/samples/_lib/manifest-append.sh" --workflow spec spec done "{}"' _ "$(snap)"
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" "$REPO_ROOT/samples/_lib/manifest-append.sh" --workflow spec spec done '{}'
   [ "$status" -eq 0 ]
   [[ "$stderr" == *"retrying once"* ]]
   [ "$(cat "$T/race-count")" = 1 ]
