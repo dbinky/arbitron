@@ -201,6 +201,33 @@ comments and that the test passes when run alone. The tamper
 wrapper voids a change outside the fixed scope. The plan that passed the check
 is frozen; the recorded copy is what authorizes edits.
 
+## Plans get one review and two rounds
+
+**Why:** a plan is a forecast, and reviewing it like code costs more than it
+saves. Measured on Arbitron in December 2026, a 100-line fix spent about two
+days in nine plan versions and two plan reviews before its build, and most of
+those findings would have surfaced more cheaply as review comments on the code.
+
+**How it works.**
+
+- **One review.** A plan is judged once, by the judge that lands it. A second
+  plan critic runs only on R3 work, and only once.
+- **Two rounds, then build.** The plan's judge gets at most two rounds. Findings
+  still open after the second round do not hold the work: they travel with the
+  plan as review focus, the doer treats them as constraints, and the code
+  review checks each one. A finding that needs a decision still halts the work,
+  and a failing script still blocks. The same finding hit again in the build
+  becomes a decision request.
+- **No plan for small fixes.** An R1 or R2 bug fix gets no written plan: a
+  reproducing test, the fix, the gates and a review. Only R3 work and work with
+  more than one task gets a plan. A fix that outgrows its budget is promoted to
+  a slice, and from then on it gets a plan.
+
+**Enforced by:** the docs workflow's round cap, which appends the open findings
+to the plan when the rounds run out; the slice workflow's critic, which runs
+only on R3 plans that have not yet had a critic revision; and the slice checker,
+which still runs on every plan.
+
 ## Two strikes go to the rescue model
 
 **Why:** a doer that has failed the same task twice is not converging. Another

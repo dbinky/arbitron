@@ -72,6 +72,16 @@ Answers to DR-040: 1C, 2A
 Note 1: neither; keep the current behaviour and log it
 ```
 
+## When no answer comes
+
+A reversible request that has no answer 24 hours after it is published takes
+its recommended options. The writer records them like any other answer, says
+"default after 24 hours; the owner may reverse it", and marks the page answered
+(default). An irreversible request, or one that touches money, prod outside
+promotion or another person, waits for the owner however long that takes. A
+later answer from the owner replaces the default through a new record. Every
+page's summary says when its default takes effect, or that it has none.
+
 ## Closing a request
 
 An answer closes a request in three parts, and all three are required:
