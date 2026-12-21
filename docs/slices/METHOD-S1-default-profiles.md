@@ -759,8 +759,17 @@ reachable within this task.
   fresh-install config template in `adapter/config/loader.go`; replace the
   template's profile block with a short comment: defaults are bundled and
   created once by alias at startup, an alias defined here overrides the
-  bundled one, and a deleted default stays deleted. Keep the security comment
-  about agent tool allowlists, now pointing at the bundled list.
+  bundled one, and a deleted default stays deleted. Replace the template's
+  comment about agent tool allowlists with exactly these lines and no other
+  wording: `# allowedtools: each bundled profile lists the tools it is meant`,
+  `# to use. How tool permissions are enforced, and what`,
+  `# llm.skippermissions controls, is described in docs/install/security.md.`
+  Decision 0151 (DR-072 2A): this slice makes no claim about tool approvals, the
+  permission bypass or enforcement anywhere, and does not change the
+  `llm.skippermissions` comment, `docs/install/security.md`, the permission
+  text in `docs/install/README.md`, or `install.sh`; the slice that carries
+  DR-072 owns them (decision 0151). A review note asking for permission wording is
+  answered by citing this item, not by editing those texts.
 - [ ] Keep the removed loader default profiles as
   `LegacyStockProfiles()` in `adapter/config/loader.go` (a fresh slice each
   call; the seven legacy aliases with the values they had before this
@@ -857,6 +866,8 @@ reachable within this task.
   and `coder`, `planner`, `rescue` and `toil` stay on Claude Code, that each is created once by alias (an existing or
   config-defined alias wins, a deleted one stays deleted), and that the
   second model family's defaults, `judge` among them, come in a later release.
+  Describe each profile's tool list as the tools it is meant to use, and make
+  no claim about tool approvals or enforcement (decision 0151).
   Say what an upgrade does (decision 0073): a legacy default deleted before
   this release is offered once at the first boot of this release, and deleting
   it again is permanent. Include the 0068 role-to-alias table. Cite decisions
