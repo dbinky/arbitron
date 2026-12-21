@@ -81,27 +81,27 @@ functions of gates.sh, not cross-slice contracts.
 
 ## Task 1: Every -race run uses the race limit (root test)
 
-- [ ] Add the root test tests/arb/gates.bats:race: every -race run uses ARB_RACE_TEST_TIMEOUT, every other go test run ARB_GO_TEST_TIMEOUT
-- [ ] Write it with the file's existing stub-`go` fixtures (the ones the `go-tests:` and race tests use to record each go invocation), on an R2 change that reaches a package, with no race baseline recorded yet so the race baseline recording runs too. Its body runs the script by its repository path, `sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh"`, with the same input and flags the file's `gates()` helper passes. Set `ARB_GO_TEST_TIMEOUT=11m` and `ARB_RACE_TEST_TIMEOUT=7m`. Assert from the recorded invocations: every `go test` whose arguments contain `-race` has `-timeout 7m` (there is at least one at the base and one at the head); every other `go test` has `-timeout 11m`; no invocation has another `-timeout`.
-- [ ] Add `@test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m"`: the same run with both variables unset; every `-race` invocation has `-timeout 300m` and every other one `-timeout 30m`.
-- [ ] Run `bats tests/arb/gates.bats -f 'race: '` and confirm both new tests fail.
-- [ ] In gates.sh, read `RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"` and give every `go test` invocation the race limit exactly when its arguments contain `-race` (one helper that picks the limit from the arguments, used by every `go test` call site, so no call site picks its own).
-- [ ] Run `bats tests/arb/gates.bats`; all pass.
+- [x] Add the root test tests/arb/gates.bats:race: every -race run uses ARB_RACE_TEST_TIMEOUT, every other go test run ARB_GO_TEST_TIMEOUT
+- [x] Write it with the file's existing stub-`go` fixtures (the ones the `go-tests:` and race tests use to record each go invocation), on an R2 change that reaches a package, with no race baseline recorded yet so the race baseline recording runs too. Its body runs the script by its repository path, `sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh"`, with the same input and flags the file's `gates()` helper passes. Set `ARB_GO_TEST_TIMEOUT=11m` and `ARB_RACE_TEST_TIMEOUT=7m`. Assert from the recorded invocations: every `go test` whose arguments contain `-race` has `-timeout 7m` (there is at least one at the base and one at the head); every other `go test` has `-timeout 11m`; no invocation has another `-timeout`.
+- [x] Add `@test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m"`: the same run with both variables unset; every `-race` invocation has `-timeout 300m` and every other one `-timeout 30m`.
+- [x] Run `bats tests/arb/gates.bats -f 'race: '` and confirm both new tests fail.
+- [x] In gates.sh, read `RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"` and give every `go test` invocation the race limit exactly when its arguments contain `-race` (one helper that picks the limit from the arguments, used by every `go test` call site, so no call site picks its own).
+- [x] Run `bats tests/arb/gates.bats`; all pass.
 
 ## Task 2: Both limits are validated as bounded Go durations
 
-- [ ] Add `@test "limits: a valid duration is accepted"` looping over `0`, `30m`, `1h30m`, `1.5h`, `.5s`, `1.s`, `100µs`, `100us`, `1000h`, `999h59m60s`, `1.123456789s` for each of the two variables (the other left unset): gates.sh does not exit 2.
-- [ ] Add `@test "limits: anything else exits 2 before any gate runs"` looping over `''` (set but empty), `30`, `-1m`, `+1m`, `1.1234567890s`, `1000h1ns`, `1001h`, `1d`, `m`, `1m `, ` 1m`, `1e3s` for each variable: exit 2, stderr names the variable and the value as `<VAR> is not a Go duration: <value>`, and the stub `go` was never invoked.
-- [ ] Run `bats tests/arb/gates.bats -f 'limits: '` and confirm the second test fails (today only a character check applies, to one variable).
-- [ ] Add `duration_ok <value>` to gates.sh implementing the contract with exact integer arithmetic (nanoseconds; reject before overflow), validate both variables with it right after they are read, and drop the old character check.
-- [ ] Run `bats tests/arb/gates.bats`; all pass.
+- [x] Add `@test "limits: a valid duration is accepted"` looping over `0`, `30m`, `1h30m`, `1.5h`, `.5s`, `1.s`, `100µs`, `100us`, `1000h`, `999h59m60s`, `1.123456789s` for each of the two variables (the other left unset): gates.sh does not exit 2.
+- [x] Add `@test "limits: anything else exits 2 before any gate runs"` looping over `''` (set but empty), `30`, `-1m`, `+1m`, `1.1234567890s`, `1000h1ns`, `1001h`, `1d`, `m`, `1m `, ` 1m`, `1e3s` for each variable: exit 2, stderr names the variable and the value as `<VAR> is not a Go duration: <value>`, and the stub `go` was never invoked.
+- [x] Run `bats tests/arb/gates.bats -f 'limits: '` and confirm the second test fails (today only a character check applies, to one variable).
+- [x] Add `duration_ok <value>` to gates.sh implementing the contract with exact integer arithmetic (nanoseconds; reject before overflow), validate both variables with it right after they are read, and drop the old character check.
+- [x] Run `bats tests/arb/gates.bats`; all pass.
 
 ## Task 3: The gate container runs under the dev seccomp profile
 
-- [ ] Add `@test "the container runs under the repository's gate seccomp profile"` in `tests/arb/gate-container.bats`: with the file's engine stub, the recorded `run` arguments contain the pair `--security-opt seccomp=<lib dir>/gate-seccomp.json` (the absolute path of the file beside the script) and still contain `--security-opt no-new-privileges`; and `cmp "$LIB/gate-seccomp.json" "$BATS_TEST_DIRNAME/../../deploy/dev/seccomp-dev.json"` succeeds.
-- [ ] Add `@test "a missing seccomp profile fails without starting a container"`: run a copy of gate-container.sh from a temp directory that has no `gate-seccomp.json`; exit 125, stderr names the profile, and the engine stub recorded no `run`.
-- [ ] Run `bats tests/arb/gate-container.bats` and confirm both new tests fail.
-- [ ] Copy `deploy/dev/seccomp-dev.json` to `scripts/arb/lib/gate-seccomp.json` byte for byte (`cp`, never retyped), and make gate-container.sh pass the profile per the contract, checking it is a readable regular file first.
-- [ ] Update the header comments of gates.sh and gate-container.sh and `scripts/arb/README.md` for the two limits and the profile.
-- [ ] Run `shellcheck -x scripts/arb/lib/gates.sh scripts/arb/lib/gate-container.sh`; it is clean.
-- [ ] Run `make test-arb`; all pass.
+- [x] Add `@test "the container runs under the repository's gate seccomp profile"` in `tests/arb/gate-container.bats`: with the file's engine stub, the recorded `run` arguments contain the pair `--security-opt seccomp=<lib dir>/gate-seccomp.json` (the absolute path of the file beside the script) and still contain `--security-opt no-new-privileges`; and `cmp "$LIB/gate-seccomp.json" "$BATS_TEST_DIRNAME/../../deploy/dev/seccomp-dev.json"` succeeds.
+- [x] Add `@test "a missing seccomp profile fails without starting a container"`: run a copy of gate-container.sh from a temp directory that has no `gate-seccomp.json`; exit 125, stderr names the profile, and the engine stub recorded no `run`.
+- [x] Run `bats tests/arb/gate-container.bats` and confirm both new tests fail.
+- [x] Copy `deploy/dev/seccomp-dev.json` to `scripts/arb/lib/gate-seccomp.json` byte for byte (`cp`, never retyped), and make gate-container.sh pass the profile per the contract, checking it is a readable regular file first.
+- [x] Update the header comments of gates.sh and gate-container.sh and `scripts/arb/README.md` for the two limits and the profile.
+- [x] Run `shellcheck -x scripts/arb/lib/gates.sh scripts/arb/lib/gate-container.sh`; it is clean.
+- [x] Run `make test-arb`; all pass.

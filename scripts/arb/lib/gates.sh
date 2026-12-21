@@ -143,7 +143,17 @@
 # lock files taken with flock. ARB_TEST_SEM_LIMIT (else stdin test_sem_limit;
 # 0 or unset = unlimited, no lock taken), ARB_TEST_SEM_TIMEOUT seconds (0 =
 # wait forever; a timeout fails that gate), ARB_TEST_SEM_POLL seconds between
-# tries. ARB_GO_TEST_TIMEOUT (default 30m) is go test's -timeout.
+# tries.
+#
+# TIME LIMITS. Every go test runs with exactly one -timeout, chosen from its
+# arguments by one helper (go_test): ARB_RACE_TEST_TIMEOUT (default 300m)
+# when they hold -race (the race baseline recording at the base, the head's
+# race suite, the race gate's re-runs), ARB_GO_TEST_TIMEOUT (default 30m)
+# for every other run. No package is left out of the race gate to fit a
+# limit. Each must be 0 or one or more <number><unit> (ns, us, µs, ms, s, m,
+# h; digits with an optional fraction of at most 9 digits), at most 1000h in
+# total; anything else, including a set but empty value, exits 2 before any
+# gate runs. An unset variable takes its default.
 # ARB_BASELINE_OS (default linux) is the only OS a baseline is accepted from.
 #
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
@@ -261,8 +271,47 @@ int_or_die "semaphore limit" "$SEM_LIMIT"
 SEM_TIMEOUT="${ARB_TEST_SEM_TIMEOUT:-0}"
 int_or_die ARB_TEST_SEM_TIMEOUT "$SEM_TIMEOUT"
 SEM_POLL="${ARB_TEST_SEM_POLL:-1}"
-GO_TIMEOUT="${ARB_GO_TEST_TIMEOUT:-30m}"
-case "$GO_TIMEOUT" in ''|*[!0-9hms]*) die "ARB_GO_TEST_TIMEOUT is not a Go duration: $GO_TIMEOUT" ;; esac
+# duration_ok <value>: a Go duration of at most 1000h: "0", or one or more
+# <number><unit> (number: digits with an optional fraction of at most 9
+# digits, ".5" and "1." included; unit ns, us, µs, ms, s, m or h). No sign.
+# Exact integer nanoseconds; every product is bounded before it is formed.
+DUR_MAX=3600000000000000
+duration_ok() {
+  [ "$1" != 0 ] || return 0
+  _d_s="$1"; _d_tot=0
+  [ -n "$_d_s" ] || return 1
+  while [ -n "$_d_s" ]; do
+    _d_i="${_d_s%%[!0-9]*}"; _d_s="${_d_s#"$_d_i"}"
+    _d_f=""; _d_dot=""
+    case "$_d_s" in .*) _d_dot=1; _d_s="${_d_s#.}"; _d_f="${_d_s%%[!0-9]*}"; _d_s="${_d_s#"$_d_f"}" ;; esac
+    [ -n "$_d_i$_d_f" ] || return 1
+    [ "${#_d_f}" -le 9 ] || return 1
+    _d_unit="${_d_s%%[0-9.]*}"; _d_s="${_d_s#"$_d_unit"}"
+    case "$_d_unit" in
+      ns) _d_u=1 ;; us|µs) _d_u=1000 ;; ms) _d_u=1000000 ;; s) _d_u=1000000000 ;;
+      m) _d_u=60000000000 ;; h) _d_u=3600000000000 ;; *) return 1 ;;
+    esac
+    while :; do case "$_d_i" in 0?*) _d_i="${_d_i#0}" ;; *) break ;; esac; done
+    [ -n "$_d_i" ] || _d_i=0
+    [ "${#_d_i}" -le 16 ] || return 1
+    [ "$_d_i" -le $((DUR_MAX / _d_u)) ] || return 1
+    _d_tot=$((_d_tot + _d_i * _d_u))
+    if [ -n "$_d_dot" ] && [ -n "$_d_f" ]; then
+      _d_p=1; _d_k=0
+      while [ "$_d_k" -lt "${#_d_f}" ]; do _d_p=$((_d_p * 10)); _d_k=$((_d_k + 1)); done
+      while :; do case "$_d_f" in 0?*) _d_f="${_d_f#0}" ;; *) break ;; esac; done
+      # f / 10^k of a unit, truncated: f*q + f*r/10^k with u = q*10^k + r,
+      # each term below u or 10^18.
+      _d_tot=$((_d_tot + _d_f * (_d_u / _d_p) + _d_f * (_d_u % _d_p) / _d_p))
+    fi
+    [ "$_d_tot" -le "$DUR_MAX" ] || return 1
+  done
+}
+# An unset limit takes its default; a set but empty one is bad input.
+GO_TIMEOUT="${ARB_GO_TEST_TIMEOUT-30m}"
+RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"
+duration_ok "$GO_TIMEOUT" || die "ARB_GO_TEST_TIMEOUT is not a Go duration: $GO_TIMEOUT"
+duration_ok "$RACE_TIMEOUT" || die "ARB_RACE_TEST_TIMEOUT is not a Go duration: $RACE_TIMEOUT"
 BASELINE_OS="${ARB_BASELINE_OS:-linux}"
 
 TMP="$(mktemp -d)"
@@ -345,6 +394,17 @@ run_in() {
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
     ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&-
   fi
+}
+
+# go_test <root> <cwd> [args...]: go test -json [args...] through the runner,
+# with the one -timeout its arguments call for: RACE_TIMEOUT when they hold
+# -race, GO_TIMEOUT otherwise. Every go test of check, repeat and record mode
+# goes through here, so no call site picks its own limit.
+go_test() {
+  _gt_r="$1"; _gt_c="$2"; shift 2
+  _gt_lim="$GO_TIMEOUT"
+  for _gt_a in "$@"; do [ "$_gt_a" != -race ] || _gt_lim="$RACE_TIMEOUT"; done
+  run_in "$_gt_r" "$_gt_c" go test -json -timeout "$_gt_lim" "$@"
 }
 
 # why <rc> <errfile>: a one-line reason for a failed command.
@@ -491,7 +551,7 @@ go_suite() {
   fi
   SUITE_WAIT="$SEM_WAIT"
   _rc=0
-  run_in "$_r" "$_c" go test -json -timeout "$GO_TIMEOUT" "$@" > "$LOGS/$_n.json" 2> "$LOGS/$_n.stderr" || _rc=$?
+  go_test "$_r" "$_c" "$@" > "$LOGS/$_n.json" 2> "$LOGS/$_n.stderr" || _rc=$?
   sem_release
   go_results "$LOGS/$_n.json" > "$TMP/$_n.res"
   if [ "$(jq '(.packages | length) + (.tests | length)' "$TMP/$_n.res")" -eq 0 ]; then
@@ -621,7 +681,7 @@ if [ "$MODE" = repeat ]; then
     if sem_acquire; then
       R_WAIT=$((R_WAIT + SEM_WAIT))
       R_RC=0
-      run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" -run "^($R_NAME)\$" "$R_PKG" \
+      go_test "$SNAP" "$SNAP" -count=1 -run "^($R_NAME)\$" "$R_PKG" \
         > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
       sem_release
       case "$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
@@ -844,7 +904,7 @@ isolate() {
       if sem_acquire; then :; else ISO_WAIT=$((ISO_WAIT + SEM_WAIT)); return 0; fi
       ISO_WAIT=$((ISO_WAIT + SEM_WAIT))
       _iso_rc=0
-      run_in "$SNAP" "$SNAP" go test -json -count=1 -timeout "$GO_TIMEOUT" "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
+      go_test "$SNAP" "$SNAP" -count=1 "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
         > "$_iso_log.json" 2> "$_iso_log.stderr" || _iso_rc=$?
       sem_release
       rerun_evidence "$_iso_log.json" "$_iso_pkg" "$_iso_top" "$_iso_rc" > "$TMP/$_iso_lab.rr"

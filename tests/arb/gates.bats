@@ -853,6 +853,91 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
   [[ "$(calls go | grep '^test' | head -1)" == *"-timeout 7m"* ]]
 }
 
+# timeouts_ok <race-limit> <other-limit>: every recorded go test with -race
+# has exactly "-timeout <race-limit>", every other exactly "-timeout
+# <other-limit>"; at least two -race runs (base and head) and one other.
+timeouts_ok() {
+  local line nrace=0 nother=0 want
+  while IFS= read -r line; do
+    case " $line " in *" -race "*) want="$1"; nrace=$((nrace + 1)) ;; *) want="$2"; nother=$((nother + 1)) ;; esac
+    [ "$(printf '%s\n' "$line" | grep -o -- '-timeout [^ ]*' | tr '\n' '|')" = "-timeout $want|" ] ||
+      { echo "bad timeout: $line" >&2; return 1; }
+  done < <(calls go | grep '^test')
+  [ "$nrace" -ge 2 ] && [ "$nother" -ge 1 ]
+}
+
+@test "race: every -race run uses ARB_RACE_TEST_TIMEOUT, every other go test run ARB_GO_TEST_TIMEOUT" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  [ ! -e "$T/trusted/baselines/$BASE.json" ]
+  export ARB_GO_TEST_TIMEOUT=11m ARB_RACE_TEST_TIMEOUT=7m
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" \
+    "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.race.covered | join(",")' "$T/trusted/baselines/$BASE.json")" = ./domain/thing ]
+  [ "$(reruns | grep -c -- ' -race ')" -ge 1 ]
+  timeouts_ok 7m 11m
+}
+
+@test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+  gates
+  [ "$status" -eq 0 ]
+  timeouts_ok 300m 30m
+}
+
+@test "limits: a valid duration is accepted" {
+  touch_go
+  local var v
+  for var in ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT; do
+    for v in 0 30m 1h30m 1.5h .5s 1.s 100µs 100us 1000h 999h59m60s 1.123456789s; do
+      unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+      export "$var=$v"
+      gates . --only format
+      [ "$status" -ne 2 ] || { echo "$var=$v rejected: $stderr" >&2; return 1; }
+    done
+  done
+}
+
+@test "limits: a fraction counts toward the 1000h bound, exactly" {
+  touch_go
+  local var
+  for var in ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT; do
+    unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+    export "$var=999h59m59.5s500ms"
+    gates . --only format
+    [ "$status" -ne 2 ]
+    export "$var=999h59m59.5s501ms"
+    gates . --only format
+    [ "$status" -eq 2 ]
+    export "$var=999.9999999999h"
+    gates . --only format
+    [ "$status" -eq 2 ]
+  done
+}
+
+@test "limits: anything else exits 2 before any gate runs" {
+  touch_go
+  local var v
+  for var in ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT; do
+    for v in '' 30 -1m +1m 1.1234567890s 1000h1ns 1001h 1d m '1m ' ' 1m' 1e3s; do
+      unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+      export "$var=$v"
+      : > "$T/stub.log"
+      # stderr straight to a file: $stderr would lose a trailing space.
+      run bash -c 'printf "%s" "$1" | sh "$2" "${@:3}" 2> "$0"' "$T/err" "$(snap)" "$LIB/gates.sh" \
+        --init-key init --slice-key slice --shared-gate "$SHARED"
+      [ "$status" -eq 2 ] || { echo "$var='$v' accepted (exit $status)" >&2; return 1; }
+      grep -qxF "gates: $var is not a Go duration: $v" "$T/err" || { echo "$var='$v': $(cat "$T/err")" >&2; return 1; }
+      [ -z "$(calls go)" ] || { echo "$var='$v': go ran" >&2; return 1; }
+    done
+  done
+}
+
 # --- Race
 
 @test "race: skipped at R1" {

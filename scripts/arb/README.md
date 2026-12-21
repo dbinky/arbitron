@@ -11,7 +11,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `slice-check.sh` | checks a slice plan and records the approved copy |
 | `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |
 | `gates.sh` | every deterministic gate on one commit; writes the evidence |
-| `gate-container.sh` | the throwaway container `gates.sh` runs branch code in |
+| `gate-container.sh` | the throwaway container `gates.sh` runs branch code in, under the seccomp profile `gate-seccomp.json` beside it (a byte copy of `deploy/dev/seccomp-dev.json`; missing means no container) |
 | `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
 | `mark.sh` | the pass marker |
 | `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
@@ -48,6 +48,15 @@ The header of `lib/trust.sh` has the full statement. In short:
   The server runs in local auth mode, so no token is involved.
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
+
+## Go test time limits
+
+`gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`
+(default `300m`) for each run with `-race` (the race baseline at the base,
+the head's race suite and its re-runs), `ARB_GO_TEST_TIMEOUT` (default `30m`)
+for every other run. Both must be `0` or a Go duration of at most `1000h`
+(no sign, a fraction of at most 9 digits); a set but empty value, or anything
+else, exits 2 before any gate runs.
 
 ## The tamper judge
 
