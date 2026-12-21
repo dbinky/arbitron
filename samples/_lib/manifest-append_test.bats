@@ -453,6 +453,48 @@ HOOK
   [ "$(wc -l < "$T/reject-count")" -eq 1 ]
 }
 
+@test "a remote rejection with altered whitespace is not a race" {
+  git -C "$WORK" checkout -q --detach
+  for line in '! [remote rejected] HEAD -> dev-x  (incorrect old value provided)' \
+              '! [remote rejected] HEAD -> dev-x (incorrect old value provided) ' \
+              ' ! [remote rejected]  HEAD -> dev-x (incorrect old value provided)'; do
+    rm -f "$T/near-count"
+    mkdir -p "$WORK/.git/hooks"
+    cat > "$WORK/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+echo x >> "$T/near-count"
+printf '%s\\n' '$line' >&2
+exit 1
+HOOK
+    chmod +x "$WORK/.git/hooks/pre-push"
+    run_it "$(snap)" --workflow spec spec done '{}'
+    fails_clean
+    [[ "$stderr" == *"push of dev-x failed"* ]]
+    [[ "$stderr" != *"retrying once"* ]]
+    [ "$(wc -l < "$T/near-count")" -eq 1 ]
+  done
+}
+
+@test "a numeric branch name does not match another branch's rejection" {
+  git -C "$WORK" checkout -q -b 1 origin/dev-x
+  git -C "$WORK" push -q origin 1
+  git -C "$WORK" checkout -q --detach
+  rm -f "$T/near-count"
+  mkdir -p "$WORK/.git/hooks"
+  cat > "$WORK/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+echo x >> "$T/near-count"
+printf '%s\\n' '! [remote rejected] HEAD -> 01 (incorrect old value provided)' >&2
+exit 1
+HOOK
+  chmod +x "$WORK/.git/hooks/pre-push"
+  BRANCH=1 run_it "$(BRANCH=1 snap)" --workflow spec spec done '{}'
+  fails_clean
+  [[ "$stderr" == *"push of 1 failed"* ]]
+  [[ "$stderr" != *"retrying once"* ]]
+  [ "$(wc -l < "$T/near-count")" -eq 1 ]
+}
+
 @test "a local branch push that loses a race under git 2.53 is reported as divergence" {
   echo l > "$WORK/l.txt"
   git -C "$WORK" add l.txt
