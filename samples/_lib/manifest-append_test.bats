@@ -422,6 +422,35 @@ HOOK
   [ "$status" -ne 0 ]
 }
 
+@test "a push lost to a concurrent clone under git 2.53 is retried once" {
+  export REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  git -C "$WORK" checkout -q --detach
+  install_racing_hook 1
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$REPO_ROOT/samples/_lib/manifest-append.sh" --workflow spec spec done "{}"' _ "$(snap)"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"retrying once"* ]]
+  [ "$(cat "$T/race-count")" = 1 ]
+  [ "$(git -C "$ORIGIN" show dev-x:race-0.txt)" = 0 ]
+  [ "$(manifest dev-x | jq '.stages | length')" = 1 ]
+}
+
+@test "a remote rejection for another reason is not retried" {
+  git -C "$WORK" checkout -q --detach
+  mkdir -p "$ORIGIN/hooks"
+  cat > "$ORIGIN/hooks/pre-receive" <<HOOK
+#!/bin/sh
+echo '! [remote rejected] HEAD -> dev-x (incorrect old value provided)' >&2
+echo x >> "$T/reject-count"
+exit 1
+HOOK
+  chmod +x "$ORIGIN/hooks/pre-receive"
+  run_it "$(snap)" --workflow spec spec done '{}'
+  fails_clean
+  [[ "$stderr" == *"push of dev-x failed"* ]]
+  [[ "$stderr" != *"retrying once"* ]]
+  [ "$(wc -l < "$T/reject-count")" -eq 1 ]
+}
+
 # --- Integration
 
 @test "never commits on a detached HEAD" {

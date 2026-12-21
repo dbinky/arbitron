@@ -104,8 +104,15 @@ fetch_branch() {
 }
 
 # rejected: the last push lost a race or diverged (a non-fast-forward, or the
-# remote ref moved under it), not some other failure.
-rejected() { grep -qE '\[rejected\]|cannot lock ref|failed to update ref' "$ERR"; }
+# remote ref moved under it), not some other failure. Git 2.53 reports a lost
+# race as `! [remote rejected] HEAD -> <branch> (incorrect old value provided)`,
+# so that whole status line is matched with the branch as a fixed string. A
+# diagnostic relayed from a remote hook is prefixed with `remote: ` and never
+# matches the anchored status line.
+rejected() {
+  grep -qE '\[rejected\]|cannot lock ref|failed to update ref' "$ERR" && return 0
+  LC_ALL=C awk -v branch="$BRANCH" 'NF == 10 && $1 == "!" && $2 == "[remote" && $3 == "rejected]" && $5 == "->" && $6 == branch && $7 == "(incorrect" && $8 == "old" && $9 == "value" && $10 == "provided)" { found = 1 } END { exit !found }' "$ERR"
+}
 
 # 2. Push the stage's own commits when work_dir is on the branch. A branch that
 # is only behind origin has nothing to push, but still gets its upstream; a
