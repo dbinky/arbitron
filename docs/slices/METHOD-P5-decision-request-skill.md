@@ -34,8 +34,14 @@ An answer must originate with the owner. Other sessions send answer lines to
 the writer, as the decision-requests page allows, and keep their provenance:
 the line is relayed with where and when the owner gave it, and the record
 says so. A session's own suggestion, or a peer's guess at the answer, is never
-an answer (`docs/method/rules.md`). When a request blocks a run, the skill
-names it with `arb instance get`.
+an answer (`docs/method/rules.md`). The one exception is time, not a
+session: a reversible request with no answer 24 hours after it is published
+is answered with its recommended options (decision 0157). The writer closes
+it as default after 24 hours, the owner may reverse it, and the page says
+from publication when that default takes effect. An irreversible request,
+or one about money, prod outside promotion or another person, still waits
+for the owner. When a request blocks a run, the skill names it with
+`arb instance get`.
 
 The skill is a plugin file, not Go code, so its entry point is the file
 itself, `plugin/skills/decision-request/SKILL.md`, and its root test is a bats test that
@@ -60,7 +66,8 @@ This slice runs only after the 0120 gate change is merged and live.
   `DR-<nnn>-<project>-<decision-name>.html`, `Answers to DR-`,
   `scripts/ops/redaction-check.sh` and `arb instance get`; `assert_has` for
   `only the project's writer numbers, publishes and closes` and for
-  `originate with the owner`;
+  `originate with the owner`; `assert_has` for `default after 24 hours` and
+  `still waits for the owner`;
   and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-skill-decision-request.bats` and confirm the root test fails.
 
@@ -72,12 +79,20 @@ This slice runs only after the 0120 gate change is merged and live.
   leaves open, widening a fixed scope, or an irreversible step, as
   `docs/method/roles.md` lists them) and when it
   does not; Draft (the questions, options with cost and reversibility, the
-  recommendation, the Other option, sent to the writer as a draft file);
-  Publish (writer only: next number, the template, the file name, the index,
-  the redaction check, the link given to the owner); Close (writer only: an
-  answer line that originates with the owner, relayed with where and when it
-  was given; one record per question citing that provenance; the page
-  marked answered; downstream docs updated; other sessions told); each step
+  recommendation, whether the request as a whole is reversible and whether
+  it is about money, prod outside promotion or another person, the Other
+  option, sent to the writer as a draft file); Publish (writer only: next
+  number, the template, the file name, the index, the redaction check, the
+  page saying when its default takes effect if it can default, that is, it
+  is reversible and about none of money, prod outside promotion or another
+  person, and otherwise that it waits for the owner, the link given to the
+  owner); Close (writer only: an answer line that originates with the owner,
+  relayed with where and when it was given, or, for a request that can
+  default and is unanswered 24 hours after publishing, its recommended
+  options, recorded as default after 24 hours that the owner may reverse
+  (decision 0157), while any other request still waits for the owner; one
+  record per question citing that provenance; the page marked answered;
+  downstream docs updated; other sessions told); each step
   linking `docs/method/decision-requests.md` for the detail, and the blocked
   run named with `arb instance get`.
 - [ ] Run `bats tests/arb/plugin-skill-decision-request.bats` and `go test ./samples/ -count=1`; both pass.
