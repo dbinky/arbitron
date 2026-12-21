@@ -113,9 +113,14 @@ The orchestrator stops when one of these is true:
 
 - **The goal's done-when conditions hold**, and the evidence pack for them is
   complete and recorded.
-- **The goal is blocked on the owner**: a decision request is open, or an
-  irreversible step needs approval. The orchestrator records exactly what it
-  is waiting for and stops cleanly rather than spinning.
+- **The goal is blocked on the owner**: a decision request that needs the
+  owner is open (irreversible, or about money, prod outside promotion or
+  another person), or an irreversible step needs approval. The orchestrator
+  records exactly what it is waiting for and stops cleanly rather than
+  spinning. A reversible request does not stop the cycle: its work waits at
+  most 24 hours, then the request closes on its recommendation (see
+  [decision requests](decision-requests.md)), and independent work goes on
+  meanwhile.
 - **A stop condition in the goal is met.** The orchestrator writes what
   happened, what is still in flight and what the owner needs to decide.
 

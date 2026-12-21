@@ -19,7 +19,10 @@ Start from [`_template.html`](_template.html). Every page has:
   was opened, where the gap was found, whether it is reversible, and what it
   blocks.
 - **A summary**: the decision, the recommendation, and what happens if no
-  answer comes.
+  answer comes. For a reversible request, that is the time its default takes
+  effect (24 hours after publication) and the options it takes; an
+  irreversible request, or one about money, prod or another person, says it
+  waits for the owner.
 - **Background**, only as much as the choice needs, linking the evidence.
 - **One card per question**: the question, why it matters, and its options as
   selectable cards (letter, name, what happens, cost, reversibility). The
