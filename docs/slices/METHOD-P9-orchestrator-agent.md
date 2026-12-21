@@ -32,8 +32,10 @@ that a session holding its own flag pauses runs as its hold requires and
 resumes, with its hold key, exactly the runs it paused before it removes
 the flag (the `pause` skill; decisions 0149 and 0153); and a peer
 session's guess is never the owner's answer: an answer counts only when it
-comes from the owner, relayed with where and when the owner gave it
-(`docs/method/decision-requests.md`). It names `arb` commands, never an
+comes from the owner, relayed with where and when the owner gave it, or,
+for a reversible request unanswered 24 hours after it is published that is
+not about money, prod outside promotion or another person, from its
+recommendation (decision 0157; `docs/method/decision-requests.md`). It names `arb` commands, never an
 MCP tool (a rule these plugin slices set: the idea doc's §9 step 6 notes the shipped skills already default to `arb`, and the plugin's skills drop MCP entirely).
 
 An agent definition is a plugin file, not Go code, so its entry point is the
