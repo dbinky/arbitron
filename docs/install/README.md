@@ -368,6 +368,66 @@ unusable backend is caught **before** a run rather than failing mid-mission.
 > **Scope.** codex is **subscription-only and agent-tier only**. API-key OpenAI
 > access (and chat-tier use) remains available via the **opencode** backend.
 
+## Default profiles
+
+The default model profiles are bundled in the binary instead of being written
+into `config.yaml`. Each bundled alias is created once, by alias: a profile
+that already has the alias is never overwritten, an alias you define in
+`config.yaml` wins over the bundled one, and a default you delete stays deleted
+(decisions 0068, 0070 and 0071).
+
+Every bundled profile follows an Anthropic tier rather than naming a fixed
+model, so it resolves to the newest eligible model of that tier when the server
+prepares it. On the stock configuration
+(`llm.defaultagentbackend: claude-code`) all of them run on the Claude Code
+login. On a deployment that sets another default agent backend, `default-agent`,
+`interviewer` and `reviewer` follow that setting, while `coder`, `planner`,
+`rescue` and `toil` stay on Claude Code, because they follow Anthropic models.
+
+| Alias | Kind | Follows | What it is for | Tools it is meant to use |
+|---|---|---|---|---|
+| `default-chat` | chat | `anthropic`/`sonnet` | chat work that names no profile | — |
+| `default-agent` | agent | `anthropic`/`sonnet` | agent work that names no profile | — |
+| `assessor` | chat | `anthropic`/`sonnet` | assessing a work item | — |
+| `interviewer` | agent | `anthropic`/`opus` | gathering requirements from a person | Read, Write, Grep, Glob, Bash |
+| `planner` | agent | `anthropic`/`opus` | writing the plan for a piece of work | Read, Write, Grep, Glob, Bash |
+| `reviewer` | agent | `anthropic`/`sonnet` | reviewing a change | Read, Grep, Glob, `Bash(gh:*)`, `Bash(git:*)` |
+| `coder` | agent | `anthropic`/`sonnet` | implementing a task (the doer) | Read, Write, Edit, Grep, Glob, Bash |
+| `rescue` | agent | `anthropic`/`opus` | a stronger doer for a task that struck out twice | Read, Write, Edit, Grep, Glob, Bash |
+| `toil` | agent | `anthropic`/`haiku` | small mechanical jobs | Read, Edit, Grep, Glob, Bash |
+
+The tools column lists the tools each profile is meant to use.
+
+The [decision 0068](../decisions/0068-bundled-workflows-name-role-aliases.md)
+roles map to the aliases as follows:
+
+| 0068 role | Alias | Family |
+|---|---|---|
+| planner | `planner` | doer family (Anthropic) |
+| doer | `coder` | doer family |
+| rescue | `rescue` | doer family |
+| interviewer | `interviewer` | doer family |
+| toil | `toil` | doer family (0069: doers and toil on one) |
+| judge | `judge`, in a later release | judge family (OpenAI) |
+| second-judge | in a later release | judge family |
+
+`reviewer`, `assessor`, `default-chat` and `default-agent` are the generic
+aliases kept for existing installs and for workflows that name them (decision
+0073). `reviewer` is a doer-family reviewer, never a judge.
+
+This release ships only the doer family
+([decision 0069](../decisions/0069-default-profiles-name-two-families.md)). The
+second model family's defaults, `judge` among them, come in a later release
+([decision 0072](../decisions/0072-the-codex-route-is-discovered-so-openai-defaults-follow-a-tier.md)).
+
+**Upgrading.** At the first boot of this release an upgraded install is offered
+every legacy default alias it lacks, including one deleted before this release
+([decision 0073](../decisions/0073-an-upgrade-offers-only-the-legacy-defaults-it-lacks.md)).
+A legacy default that still has its profile is recorded as offered and is never
+overwritten. From that boot on, a deleted default stays deleted (decision
+0071). The full upgrade rules, including what happens to a default an earlier
+release left pending, are in [upgrading.md](upgrading.md).
+
 ## Pick your scenario
 
 | | Scenario | OS / class | Script | Privilege |
