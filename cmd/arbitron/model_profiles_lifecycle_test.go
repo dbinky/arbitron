@@ -174,6 +174,13 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	}
 	ds, err := initDomainWithModelDependencies(context.Background(), path, deps)
 	require.NoError(t, err)
+	// This catalog serves no Anthropic models, so take the real "already
+	// offered" path for every bundled alias: the one-time snapshot then takes
+	// only this fixture's own config aliases.
+	for _, p := range provider.BundledDefaults() {
+		_, err := ds.db.Exec(`INSERT INTO profile_default_seed (alias, offered_at, source) VALUES (?, '2026-01-01T00:00:00Z', '')`, p.Alias)
+		require.NoError(t, err)
+	}
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	return ds, ticks, intervals
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -49,13 +48,7 @@ func (allFilesExist) FileExists(string, string) bool { return true }
 // the sample config (PR #32 Must Fix #4: do not ship a default the authoring host
 // could not run). The subscription path (empty ConnectionRef) reveals no key.
 func TestInterviewerProfile_ResolvesToClaudeCodeBinding(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(filepath.Join(tmpDir, "config.yaml"))
-	require.NoError(t, err)
-
-	profiles := adapterconfig.ProfilesFromConfig(cfg.Profiles)
+	profiles := provider.BundledDefaults()
 	resolver := adapterprovider.NewDynamicProfileResolver(
 		adapterprovider.NewProfileCacheFromProfiles(profiles...), nil)
 
@@ -72,8 +65,9 @@ func TestInterviewerProfile_ResolvesToClaudeCodeBinding(t *testing.T) {
 	assert.NotEqual(t, "codex", binding.Backend, "default interviewer must NOT pin the codex backend")
 	for _, p := range profiles {
 		if p.Alias == "interviewer" {
-			assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "default interviewer must follow its tier")
-			assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "sonnet"}, p.FollowTarget)
+			assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "bundled interviewer must follow its tier")
+			assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}, p.FollowTarget)
+			assert.Equal(t, provider.EffortHigh, p.Effort)
 		}
 	}
 	// The subscription path (empty ConnectionRef) never reveals a key: RevealKey
@@ -91,29 +85,23 @@ func TestInterviewerProfile_ResolvesToClaudeCodeBinding(t *testing.T) {
 // an incorrect backend value here would silently route planner/coder to the wrong
 // stream adapter.
 func TestPlannerCoderProfiles_ResolveToClaudeCodeBindings(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(filepath.Join(tmpDir, "config.yaml"))
-	require.NoError(t, err)
-
-	profiles := adapterconfig.ProfilesFromConfig(cfg.Profiles)
+	profiles := provider.BundledDefaults()
 	resolver := adapterprovider.NewDynamicProfileResolver(
 		adapterprovider.NewProfileCacheFromProfiles(profiles...), nil)
 
-	for _, alias := range []string{"planner", "coder"} {
-		alias := alias
+	for alias, tier := range map[string]string{"planner": "opus", "coder": "sonnet"} {
+		alias, tier := alias, tier
 		t.Run(alias, func(t *testing.T) {
 			binding, err := resolver.Resolve(context.Background(), alias)
 			require.NoError(t, err, "%s alias must resolve", alias)
 			assert.Equal(t, provider.ProfileKindAgent, binding.Kind, "%s must be agent-kind", alias)
 			assert.Equal(t, "claude-code", binding.Backend, "%s must resolve to claude-code backend", alias)
-			// Following opus: the concrete model is chosen at seed time from the
-			// catalog (TestShippedDefaultProfilesSeedOnFirstBoot), not in config.
+			// Following a tier: the concrete model is chosen at seed time from
+			// the catalog (TestShippedDefaultProfilesSeedOnFirstBoot), not in code.
 			for _, p := range profiles {
 				if p.Alias == alias {
 					assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "%s must follow its tier", alias)
-					assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}, p.FollowTarget, "%s must follow opus", alias)
+					assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: tier}, p.FollowTarget, "%s must follow %s", alias, tier)
 				}
 			}
 			key, keyErr := binding.RevealKey(context.Background())
@@ -180,12 +168,9 @@ func bundledSamples(t *testing.T) []string {
 
 func defaultProfileKinds(t *testing.T) profileKindChecker {
 	t.Helper()
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	cfg, err := adapterconfig.Load(filepath.Join(t.TempDir(), "config.yaml"))
-	require.NoError(t, err)
 	kinds := profileKindChecker{}
-	for _, p := range cfg.Profiles {
-		kinds[p.Alias] = p.Kind
+	for _, p := range provider.BundledDefaults() {
+		kinds[p.Alias] = string(p.Kind)
 	}
 	return kinds
 }

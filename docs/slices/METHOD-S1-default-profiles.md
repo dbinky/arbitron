@@ -500,7 +500,7 @@ in `samples/`.
 Config removal and startup wiring land together, so the root test's gate is
 reachable within this task.
 
-- [ ] Add the fixtures the root test needs, in
+- [x] Add the fixtures the root test needs, in
   `cmd/arbitron/bundled_default_profiles_test.go` unless noted. They change
   no production code.
   - `shippedCatalog` (`cmd/arbitron/shipped_default_profiles_test.go`) gains
@@ -551,7 +551,7 @@ reachable within this task.
     cleanup `Close`, `Start`. Used to boot a prepared root and to restart
     any root on the same config and database (close the previous stack
     first).
-- [ ] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
+- [x] Add the root test `cmd/arbitron:TestBundledDefaultProfiles_Root` in
   `cmd/arbitron/bundled_default_profiles_test.go` (add catalog models to
   `shippedDefaultsCatalog` only if a tier needs one; `toil` needs the haiku
   model it already has), with subtests:
@@ -752,10 +752,10 @@ reachable within this task.
     nothing is pending for it.
   Run `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it fails.
-- [ ] Add to `adapter/config/loader_test.go` a test that the shipped config
+- [x] Add to `adapter/config/loader_test.go` a test that the shipped config
   defaults and the fresh-install config template define no profiles. Confirm
   it fails.
-- [ ] Remove the `profiles` entries from the config defaults and from the
+- [x] Remove the `profiles` entries from the config defaults and from the
   fresh-install config template in `adapter/config/loader.go`; replace the
   template's profile block with a short comment: defaults are bundled and
   created once by alias at startup, an alias defined here overrides the
@@ -770,14 +770,14 @@ reachable within this task.
   text in `docs/install/README.md`, or `install.sh`; the slice that carries
   DR-072 owns them (decision 0151). A review note asking for permission wording is
   answered by citing this item, not by editing those texts.
-- [ ] Keep the removed loader default profiles as
+- [x] Keep the removed loader default profiles as
   `LegacyStockProfiles()` in `adapter/config/loader.go` (a fresh slice each
   call; the seven legacy aliases with the values they had before this
   slice, `coder` following `anthropic`/`opus`) with a comment that they are
   only used to classify pending rows journaled before this release, and add
   `TestLegacyStockProfiles` to `adapter/config/loader_test.go` asserting
   the seven aliases and `coder`'s pre-0124 tier.
-- [ ] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
+- [x] In `ds.startWork` (`cmd/arbitron/main.go`), before `SeedProfiles`, call
   `EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles, ProfilesFromConfig(adapterconfig.LegacyStockProfiles()))`
   (`domainProfiles` = `ProfilesFromConfig(cfg.Profiles)`), then
   `FrozenPendingSeeds(ctx)`, and
@@ -789,7 +789,7 @@ reachable within this task.
   info. A failure returns `seeding profiles: ...` as today. Run
   `go test ./cmd/arbitron/ -run TestBundledDefaultProfiles_Root -count=1`
   and confirm it passes.
-- [ ] Move the existing coverage of the shipped defaults to the bundled list,
+- [x] Move the existing coverage of the shipped defaults to the bundled list,
   keeping each assertion's intent (no test is deleted or skipped):
   - `cmd/arbitron/shipped_default_profiles_test.go`
     (`TestShippedDefaultProfilesSeedOnFirstBoot`,
@@ -854,7 +854,7 @@ reachable within this task.
     two pending rows while discovery is down, then none), the discovery,
     announcement and startup seam tests built on that helper, and their fetch
     counts.
-- [ ] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
+- [x] Run `go test ./adapter/config/ ./adapter/sqlite/ ./adapter/provider/ ./domain/provider/ ./cmd/arbitron/ -count=1`.
 
 ## Task 4: Docs
 
