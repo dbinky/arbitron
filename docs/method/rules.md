@@ -139,7 +139,9 @@ reviews, then the pass stops (`blocked_no_panel`) and the orchestrator raises
 one decision request for that pass, naming what could not be judged and
 carrying that judge's verdict and the gate results: add a family for this
 change, accept the single judge for this change, or drop it. The change waits
-for the owner's recorded choice. In ARB-fix, live and bundled, a review that
+for the owner's recorded choice, or, like any reversible request that touches
+no money, prod outside promotion or another person, for 24 hours, after which
+the request's recommendation is taken as a default the owner may reverse. In ARB-fix, live and bundled, a review that
 returns more must-fix findings than the run's fix budget promotes the fix to
 ARB-slice before this stop and raises no decision request; the larger slice
 gets its own review (decision 0141). A pass with no eligible family blocks
