@@ -334,7 +334,7 @@ in `samples/`.
 
 ## Task 1: The bundled list
 
-- [ ] Add `domain/provider/bundled_defaults_test.go` with
+- [x] Add `domain/provider/bundled_defaults_test.go` with
   `TestBundledDefaults_Shape`: aliases are unique; every entry is following
   with a non-empty provider and tier, no model and no connection; every entry
   passes `ValidateSelection`; the aliases are exactly the contract's rows (the table plus `toil`), in
@@ -344,7 +344,7 @@ in `samples/`.
   asserted per alias against that fixed expectation, not against another
   call of `BundledDefaults()`. Confirm it
   fails to compile.
-- [ ] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
+- [x] Add `domain/provider/bundled_defaults.go` with `BundledDefaults()`
   returning a fresh slice each call (callers may modify it). Run
   `go test ./domain/provider/ -run BundledDefaults -count=1`.
 
