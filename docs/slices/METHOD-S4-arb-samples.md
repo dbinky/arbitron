@@ -3,10 +3,10 @@ slice: METHOD-S4-arb-samples
 title: The four standalone ARB-* workflows ship as samples, generated from the export
 root_test: samples:TestARBSamples_Root
 entry_point: Generate
-scope_paths: [internal/arbgen/, cmd/arbgen/, samples/, cmd/arbitron/arb_samples_seed_test.go, Makefile, docs/slices/METHOD-S4-arb-samples.md]
+scope_paths: [internal/arbgen/, cmd/arbgen/, samples/, cmd/arbitron/arb_samples_seed_test.go, Makefile, scripts/ops/docs-paths.sh, tests/ops/docs-paths.bats, docs/slices/METHOD-S4-arb-samples.md]
 produces: [Generate, Table, LoadTable, TestARBSamples_Root]
 consumes: []
-depends_on: []
+depends_on: [METHOD-S1-default-profiles]
 ---
 
 # METHOD-S4-arb-samples
@@ -93,6 +93,12 @@ fix to ARB-slice (0141).
   ARB-baseline and ARB-gate-smoke name no model profile, so a missing role
   cannot stop them starting, and only that refusal keeps a one-family
   install from running them.
+- **Build gate.** This slice is built only after METHOD-S1 and the
+  second-family judge defaults slice are merged on main, so that the boot
+  test below can prove, through the booted service, that every role the
+  bundled workflows name resolves and that each judge's family differs from
+  its doers' (decision 0085, Method §9). Building it earlier is a failed run,
+  not a skipped test.
 - **Runnable on a fresh install.** Two of the four name models: ARB-fix
   names `coder`, `rescue` and `judge`, and ARB-docfix names `coder` and
   `judge`; none names `planner`. `rescue` arrives with METHOD-S1 and `judge`
@@ -239,6 +245,17 @@ fix to ARB-slice (0141).
      terminal transform it reaches with the engine's transform evaluation
      and asserts the resulting `outcome`: `blocked_no_panel` at
      `end-no-judge2`, `promote_to_slice` at `end-promote`;
+  4e. the rest of the export is preserved, independent of `Generate`: for
+     each bundled workflow, the test diffs the export's workflow.json and the
+     bundled one as JSON trees and allows a difference only at a pointer the
+     table names (a node's `model_profile` whose alias is in `roles`, a
+     `literals` pointer, a `routes` entry, the top-level `description`, a
+     `labels` entry); every other value is equal, every edge included (for
+     example ARB-baseline's `--record-baseline` argument); every other file
+     in the export's workflow dir is present in the bundled dir with
+     identical bytes (the generated PROFILES.md is covered by the drift
+     test, not here); and every file under `samples/_lib/arb/` equals its
+     source file's bytes;
   4c. lib closure, independent of `Generate`: the test's own expected list of
      `_lib/arb` files (`finalize-pr.sh`, `gates.sh`, `halt-check.sh`,
      `init.sh`, `judge-verdict.sh`, `mark.sh`, `preamble.md`,
@@ -269,33 +286,49 @@ fix to ARB-slice (0141).
   tree, so seeding runs exactly as `main` wires it (revision stamper, mutation
   coordinator, registry, file checker and profile checker all live); assert
   each of the four ARB-* workflows is published in the shared scope and every
-  `_lib/arb` file from 4c lands in the shared library byte for byte.
+  `_lib/arb` file from 4c lands in the shared library byte for byte; then,
+  through the booted service with its bundled default profiles seeded, that
+  `workflow_validate` reports no `UNKNOWN_PROFILE` for any of the four, and
+  that for ARB-fix and ARB-docfix the family each `judge` node's profile
+  resolves to differs from the family of every doer node it judges (the
+  `judgePairings` rows), read from the resolved profiles, not PROFILES.md.
 - [ ] Write `internal/arbgen` (with unit tests in that package for the literal
   rewrite and the lib closure) and `internal/arbgen/table.json`, built from the
   export as merged on main.
 - [ ] Add a test in `cmd/arbgen` and see it fail first: the command, pointed at
   a temporary copy of `samples/` that holds a stale extra file under
-  `ARB-fix/` and `_lib/arb/` and a changed file in another sample, writes
-  every generated file, removes both stale files, and leaves the other sample
-  untouched.
+  `ARB-fix/` and `_lib/arb/`, a changed file in another sample, no
+  `ARB-fix/workflow.json`, and a `_lib/arb/gates.sh` cut to its first line,
+  writes every generated file (`ARB-fix/workflow.json` and `gates.sh`
+  restored byte for byte), removes both stale files, and leaves the other
+  sample untouched.
+- [ ] Add `TestMakeArbSamples` in `cmd/arbgen` and see it fail, before the
+  Makefile has an `arb-samples` target: it copies `Makefile`, `go.mod`,
+  `go.sum`, `cmd/arbgen/`, `internal/arbgen/`,
+  `docs/state/orchestrator/arbitron-export/`, `scripts/arb/lib/` and
+  `samples/` into `t.TempDir()`, then removes `samples/ARB-fix/workflow.json`,
+  cuts `samples/_lib/arb/gates.sh` to its first line, adds a stale extra file
+  under `samples/ARB-fix/` and `samples/_lib/arb/` and changes one file in
+  another sample, runs the shipped `make arb-samples` there (an exec of
+  `make`, using the module cache, no network), and asserts that the generated
+  files equal `Generate`'s output for that copy (the removed and cut files
+  restored), both stale files are gone and the other sample's changed file is
+  untouched. The direct `Generate` drift subtest (1) stays.
 - [ ] Write `cmd/arbgen` (its logic in a function the test calls), add
   `arb-samples` to the Makefile, run `make arb-samples`, commit the generated
   files, and run `cmd/arbitron/arb_samples_seed_test.go` again: it now
   passes against the generated tree.
-- [ ] Add `TestMakeArbSamples` in `cmd/arbgen` and see it fail against a
-  Makefile without the target (or with the target pointed elsewhere), then
-  pass: it copies `Makefile`, `go.mod`, `go.sum`, `cmd/arbgen/`,
-  `internal/arbgen/`, `docs/state/orchestrator/arbitron-export/`,
-  `scripts/arb/lib/` and `samples/` into `t.TempDir()`, adds a stale extra
-  file under `samples/ARB-fix/` and `samples/_lib/arb/` and changes one file
-  in another sample, runs the shipped `make arb-samples` there (an exec of
-  `make`, using the module cache, no network), and asserts that the generated
-  files equal `Generate`'s output for that copy, both stale files are gone
-  and the other sample's changed file is untouched. The direct `Generate`
-  drift subtest (1) stays.
 - [ ] Add the bundled judge nodes to `judgePairings` in `samples/family_test.go`
   (each judge node with its doer nodes, as the live graph pairs them), so
   `TestJudgeFamilyDiffersFromDoer` checks them; do not change any other test.
+- [ ] In `tests/ops/docs-paths.bats`, add a case and see it fail: a change
+  touching only `docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json`
+  classifies as `none`, and one touching that file and `docs/README.md` as
+  `mixed`. Then make `scripts/ops/docs-paths.sh` count every path under
+  `docs/state/orchestrator/arbitron-export/` as code, before its `docs/*`
+  rule, and say in its header comment that the export is code because the
+  samples are generated from it and the drift test reads it. Run
+  `bats tests/ops/docs-paths.bats`; it passes.
 - [ ] Add one paragraph to `samples/_lib/README.md`: `_lib/arb` is generated by
   `make arb-samples` from `scripts/arb/lib`, never edited here.
 - [ ] `go test ./internal/arbgen/ ./cmd/arbgen/ ./samples/ ./cmd/arbitron/` passes.
