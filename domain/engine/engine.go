@@ -2301,6 +2301,22 @@ func (e *Engine) retryTransitionLocked(
 		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
 	}
 
+	// Re-read under the lock: the caller's eligibility check ran before this
+	// section, so another transition may already have retried, resumed or
+	// cancelled the run. Only a row that is still failed may be retried, and
+	// the re-read instance is the one the writes below act on.
+	current, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get instance: %w", err)
+	}
+	if current == nil {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, instance.ErrNotFound)
+	}
+	if current.State != instance.StateFailed {
+		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
+	}
+	inst = current
+
 	// Apply variable edits.
 	if variableEdits != nil {
 		for k, v := range variableEdits {
