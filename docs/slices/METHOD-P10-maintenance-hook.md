@@ -1,7 +1,7 @@
 ---
 slice: METHOD-P10-maintenance-hook
-title: The plugin's maintenance hook blocks run actions while the hold flag exists
-root_test: tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists and passes reads
+title: The plugin's maintenance hook blocks run actions while the hold flag exists, except the hold's own keyed resume
+root_test: tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads
 entry_point: plugin/hooks/maintenance-hold.sh
 depends_on: [METHOD-P0-plugin-layout]
 scope_paths: [plugin/hooks/, tests/arb/plugin-maintenance-hold.bats, docs/slices/METHOD-P10-maintenance-hook.md]
@@ -16,18 +16,27 @@ triggers, resumes, retries and cancels while the maintenance flag exists. The
 rule is `docs/method/shared-server.md` ("The maintenance hold"): while
 `~/.arbitron/maintenance` exists nobody triggers, retries, pauses, resumes or
 cancels a run, except that the session that wrote the flag pauses runs as
-its hold requires and a promotion resumes exactly the runs it paused before
-it removes its flag. Today that rule is kept by each session's discipline; the hook makes
+its hold requires and resumes exactly the runs it paused before it removes
+its flag, whether the hold is a promotion's or a session's own (decision
+0149). Today that rule is kept by each session's discipline; the hook makes
 Claude Code refuse the tool call instead.
 
-The hook grants no exception for the actions it blocks: trigger, retry,
-rerun, resume, cancel and run-now. It does not read the flag's content:
-whoever wrote it, whatever it says, and whether or not it is valid JSON, the
-flag's existence blocks each of those actions, resumes included. A session's own hold resumes its runs only after it has removed its
-own flag (the pause skill, METHOD-P7, releases first and resumes second), and
-a promotion is planned to resume through its own script (the sequence
-`docs/method/shared-server.md` describes; `scripts/ops/promote-prod.sh` does
-not run the full path yet), which Claude Code's hooks do not govern.
+The hook grants one exception, the hold's own keyed resume (decision
+0153). It reads the flag as JSON, and a resume passes only when it
+carries a hold key equal to the flag's `"hold"` string: a Bash invocation of
+`arb instance resume <id> --hold <key>` (or `--hold=<key>`), or
+`instance_resume` with its `hold` argument equal to it (METHOD-A6). A resume
+with no key or another key, and any resume while the flag is not valid JSON
+or has no string `"hold"`, is blocked: it fails closed. Trigger, retry,
+rerun, cancel and run-now are blocked whoever wrote the flag and whatever it
+says. The pause skill (METHOD-P7) resumes its own pauses this way while its
+flag still stands, then removes the flag (decision 0149); the server's key
+check (decision 0134) keeps such a resume to the hold's own pauses. The key
+is readable by any session on the machine, so the exception guards against
+mistakes, not against misuse. A promotion is planned to resume through its
+own script (the sequence `docs/method/shared-server.md` describes;
+`scripts/ops/promote-prod.sh` does not run the full path yet), which Claude
+Code's hooks do not govern.
 
 The hook does not block pauses. It cannot tell the flag's writer from any
 other session, and the writer must pause runs during its own hold, so
@@ -50,7 +59,8 @@ plugin bundles (`plugin/.mcp.json`, METHOD-P0). The script reads the hook's
 JSON on stdin (`tool_name`, `tool_input`). With no flag file it allows
 everything. With the flag it blocks (exit 2, with a reason on stderr that
 names the flag file) any of the MCP run tools, and a Bash command that
-invokes a run action. An invocation is an `arb` word in command position:
+invokes a run action, except the hold's own keyed resume above. A Bash
+command passes only if every run action it invokes is that resume. An invocation is an `arb` word in command position:
 at the start of the command, after `;`, `&`, `|`, `(` or `$(`, after leading
 `NAME=value` assignments, or at the start of a quoted string (so
 `bash -c "arb instance retry x"` counts). arb's global options (`--server`
@@ -77,26 +87,28 @@ live.
 
 ## Task 1: The hook's contract, red
 
-- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists and passes reads`
+- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads`
   in a new file `tests/arb/plugin-maintenance-hold.bats`. Its `setup` `cd`s to
   the repository root (`$BATS_TEST_DIRNAME/../..`) and sets `HOME` to a fresh
   `mktemp -d` directory with an `.arbitron` folder; a local function
   `hold_call <hook> <tool_name> <tool_input_json>` pipes
   `{"tool_name": ..., "tool_input": ...}` into `bash <hook>` and records its
   exit code and stderr. The root test is
-  `@test "the maintenance hold hook blocks every run action while the flag exists and passes reads" {`;
+  `@test "the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads" {`;
   every call in its body passes the literal path
   `plugin/hooks/maintenance-hold.sh` as the helper's first argument, so the
   body itself runs the entry path. With no flag, `Bash` with
   `{"command": "arb instance trigger demo"}` and
   `mcp__arbitron__instance_resume` with `{"id": "x"}` exit 0; then it writes
   `$HOME/.arbitron/maintenance` as
-  `{"who": "test", "why": "test", "paused": ["11111111-1111-1111-1111-111111111111"]}`
+  `{"who": "test", "why": "test", "hold": "k1", "paused": ["11111111-1111-1111-1111-111111111111"]}`
   and requires exit 2 with stderr naming `.arbitron/maintenance` for `Bash`
   with each of `arb instance trigger demo`, `arb instance retry x`,
   `arb instance rerun x`, `arb instance cancel x`, `arb schedule run-now x`,
   `echo ok && arb instance retry x`,
   `arb instance resume 11111111-1111-1111-1111-111111111111`,
+  `arb instance resume x --hold k2`,
+  `arb instance resume x --hold k1 && arb instance retry x`,
   `arb --server http://127.0.0.1:9 instance resume x`,
   `arb --table instance cancel x`,
   `arb instance --server http://127.0.0.1:9 resume x`,
@@ -107,9 +119,17 @@ live.
   `mcp__arbitron__instance_resume` with
   `{"id": "11111111-1111-1111-1111-111111111111"}`,
   `mcp__plugin_arbitron_arbitron__instance_resume` with that `id`,
+  `mcp__arbitron__instance_resume` with
+  `{"id": "x", "hold": "k2"}`,
   `mcp__plugin_arbitron_arbitron__instance_trigger` and
   `mcp__plugin_arbitron_arbitron__schedule_run_now`; exit 0 for
-  `mcp__plugin_arbitron_arbitron__instance_list`; and exit 0 for `Bash`
+  `mcp__plugin_arbitron_arbitron__instance_list`; exit 0 for the hold's own
+  keyed resume: `Bash` with `arb instance resume x --hold k1`,
+  `arb instance resume x --hold=k1` and
+  `arb --server http://127.0.0.1:9 instance resume x --hold k1`, and
+  `mcp__arbitron__instance_resume` and
+  `mcp__plugin_arbitron_arbitron__instance_resume` with
+  `{"id": "x", "hold": "k1"}`; and exit 0 for `Bash`
   with `arb instance list`, `arb instance get x`, `git status`,
   `arb --server http://127.0.0.1:9 instance list`,
   `arb instance --table get x` and
@@ -117,9 +137,11 @@ live.
 - [ ] In the same file, add
   `@test "the maintenance hold hook blocks on a flag that is not JSON and on input it cannot parse" {`
   (with every call passing `plugin/hooks/maintenance-hold.sh` to the helper,
-  a flag containing `held` blocks `arb instance resume x` and
-  `arb instance trigger demo` and allows `arb instance list`; with any flag,
-  stdin `not json` exits 2) and
+  a flag containing `held` blocks `arb instance resume x`,
+  `arb instance resume x --hold k1` and `arb instance trigger demo` and
+  allows `arb instance list`; a flag `{"who": "test", "why": "test"}` with no
+  `"hold"` blocks `arb instance resume x --hold k1`; with any flag, stdin
+  `not json` exits 2) and
   `@test "claude loads the maintenance hold hook from the plugin" {`
   (run as `env -i PATH="$PATH" HOME="$h" claude plugin validate --json plugin`,
   with `h` a fresh empty temporary directory, it exits 0 with
@@ -135,11 +157,12 @@ live.
 
 - [ ] Write `plugin/hooks/maintenance-hold.sh` (bash, `set -u`, `jq`): read
   stdin once; exit 0 when `$HOME/.arbitron/maintenance` does not exist; exit 2
-  when the input does not parse; classify the call as described above; for a
+  when the input does not parse; classify the call as described above,
+  reading the flag's `"hold"` with `jq` only to decide a keyed resume; for a
   blocked call print
   `maintenance hold: $HOME/.arbitron/maintenance exists; <action> waits until the hold is released`
-  to stderr and exit 2; exit 0 otherwise. It never reads the flag's content.
-  Make it executable.
+  to stderr and exit 2; exit 0 otherwise. It reads nothing from the flag but
+  `"hold"`. Make it executable.
 - [ ] Write `plugin/hooks/hooks.json`: one `PreToolUse` entry with matcher
   `Bash` and one with matcher
   `mcp__(arbitron|plugin_arbitron_arbitron)__(instance_(trigger|retry|rerun|resume|cancel)|schedule_run_now)`,
