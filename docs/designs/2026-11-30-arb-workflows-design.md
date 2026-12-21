@@ -59,7 +59,7 @@ requests, a regression gate against a Linux baseline, and a fix lane.
 | Doing is cheap (GLM via LunaRoute); judging is premium and from another model family | Model routing (§8) |
 | Gates are scripts; a model can void a pass but never waive a failing script | Gates (§6) |
 | Escalation: two strikes moves to a rescue doer; the same failure twice after a fix stops | Escalation (§10) |
-| Decision requests are one-line-answerable pages; reversible decisions proceed on the recommendation | Decision requests (§12) |
+| Decision requests are one-line-answerable pages; a reversible request unanswered 24 hours after publication takes its recommendation, while irreversible, money, prod and other-person requests wait for the owner | Decision requests (§12) |
 | State lives on disk (`STATUS.md`, `inflight.md`, journal), with an hourly watch | Orchestration (§11) |
 | Reviewed branches are kept current by merging their PR's target in (`main` or the epic branch), then re-reviewing the merge | `ARB-sync` |
 | A tamper gate with project-specific forced voids | `@lib/arb/tamper-gate.sh` wrapping the shared gate (§6) |
@@ -711,7 +711,10 @@ One self-contained HTML page per request in `docs/decision-requests/`, in the
 format its `README.md` describes (option cards, notes and a live answer line). The
 page is public once merged. For answering, the same page (after the redaction
 check) is also published as a private artifact, answered with one line
-(`Answers to DR-NNN: 1A, 2B`), and closed in two ways, both required:
+(`Answers to DR-NNN: 1A, 2B`), or, if it is reversible and unanswered 24 hours
+after publication, by its recommended options, recorded as a default the owner
+may reverse; irreversible, money, prod and other-person requests wait for the
+owner. It is closed in three parts, all required:
 
 1. **A decision record** per answered question in `docs/decisions/NNNN-slug.md`
    (context, decision, consequences, source DR).
@@ -720,6 +723,8 @@ check) is also published as a private artifact, answered with one line
    down the chain that depends on it (a spec change reaches its designs, plans
    and open slice plans). Product docs state the rule plainly and don't cite
    the record number.
+3. **The page marked answered**, with the answer (or "default after 24 hours")
+   and links to its records.
 
 An `ARB-docfix` run does both in one PR, and its judge checks that no
 downstream document still contradicts the decision.
