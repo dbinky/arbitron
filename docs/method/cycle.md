@@ -49,13 +49,16 @@ to change, that is a new goal and the owner's decision.
    - **Gaps become decision requests.** A question the written record does not
      settle is recorded and sent to the owner. It is never filled with a guess
      and never blocks independent work.
+     A reversible request unanswered after 24 hours takes its recommended
+     options (see [decision requests](decision-requests.md)).
    - **Regressions get an owner.** A new failure that the baseline does not
      explain gets its own fix run, instead of becoming a standing note.
    - **Interactive design steps are answered from the record.** The orchestrator
      answers on the owner's behalf only from the product record and cites it.
      An answer that goes beyond the record is marked provisional and journaled.
 4. **Dispatch within capacity.** Start only work whose dependencies are met,
-   whose plan has passed its checks, and whose inputs are fixed. Admission is
+   whose plan has passed its checks (an R1 or R2 bug fix needs no plan: it goes
+   straight to the fix workflow), and whose inputs are fixed. Admission is
    against the shared run cap and the capacity rules below. Nothing is
    dispatched while the server is under a maintenance hold; a watch may observe
    and journal, but it does not trigger, resume, retry or cancel.
