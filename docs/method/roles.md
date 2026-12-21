@@ -11,8 +11,8 @@ and answers decision requests: product decisions, unresolved contract
 questions, widening a fixed scope, and any irreversible step go to the
 owner's answer. A reversible request the owner leaves unanswered for 24
 hours takes its recommendation, which the owner may reverse later;
-irreversible, money, prod and other-person requests always wait for the
-owner. The owner does not approve merges: the orchestrator merges the
+irreversible requests, and requests about money, prod outside promotion or
+another person, always wait for the owner. The owner does not approve merges: the orchestrator merges the
 reviewed implementation once its gates pass, its cross-family judges approve
 and CI is green. The owner can answer a decision request with one line, and can
 delegate investigation, but not the decision itself. No agent approves its own
