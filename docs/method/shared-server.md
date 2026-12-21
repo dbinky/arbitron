@@ -48,8 +48,9 @@ wrote it and why. While it exists:
 
 - nobody triggers, retries, pauses, resumes or cancels a run — not an
   orchestrator, not a dispatcher, not a watch — except that the session that
-  wrote the flag pauses runs as its hold requires, and a promotion resumes
-  exactly the runs it paused before it removes its flag (below);
+  wrote the flag pauses runs as its hold requires and resumes exactly the
+  runs it paused before it removes its flag, whether the hold is a
+  promotion's or a session's own (below; decision 0149);
 - paused runs are expected, and a watch only observes and journals;
 - where the server is configured with `queue.holdflagpath` naming this flag,
   it starts nothing from its queue, and schedules, webhooks and direct
@@ -72,9 +73,10 @@ server; apply the workflow and library change set; resume exactly the
 instances it paused, children before their waiting parents; then remove the
 flag and tell the other sessions.
 
-A session's own hold, through the plugin's `pause` skill, ends differently
-from a promotion: it removes its flag and tells the other sessions first,
-then resumes. It pauses each run with its hold's key
+A session's own hold, through the plugin's `pause` skill, ends in the same
+order as a promotion: it resumes the runs it paused while its flag still
+stands, then removes the flag and tells the other sessions (decision
+0149). It pauses each run with its hold's key
 (`arb instance pause <id> --hold <key>`) and resumes each run it paused
 with the same key (`arb instance resume <id> --hold <key>`). The server
 restores a run only while its pause still carries that key, checked in the

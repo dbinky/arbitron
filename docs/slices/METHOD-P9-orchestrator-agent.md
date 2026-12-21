@@ -28,8 +28,9 @@ interactive design steps, and `pause` for a hold. Its body keeps, in its own
 words, the few rules a session most often breaks: it does not do the work
 itself; it never restarts the server outside the maintenance hold; it starts,
 retries, pauses, resumes and cancels nothing while a flag exists, except
-that a session holding its own flag pauses runs as its hold requires (the
-`pause` skill); and a peer
+that a session holding its own flag pauses runs as its hold requires and
+resumes, with its hold key, exactly the runs it paused before it removes
+the flag (the `pause` skill; decisions 0149 and 0153); and a peer
 session's guess is never the owner's answer: an answer counts only when it
 comes from the owner, relayed with where and when the owner gave it
 (`docs/method/decision-requests.md`). It names `arb` commands, never an
