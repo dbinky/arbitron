@@ -104,11 +104,26 @@ func TestStreamHandler_RouterErrorCarriesExactAcceptedIdentity(t *testing.T) {
 	typ, _ := readSessionEvent(t, readCtx, ws)
 	require.Equal(t, engine.EventTypeInteractiveHistory, typ)
 	require.NoError(t, ws.Write(readCtx, websocket.MessageText, []byte(`{"type":"interactive.send","content":"please retry this exact message"}`)))
+	// The send produces two frames on two independent paths: the user-message
+	// echo is published on the bus and forwarded by the subscription, while the
+	// error is written directly by the handler. Their order is not fixed, so
+	// read until both arrived; otherwise a late echo would be taken for the
+	// reply to the abandon below.
 	var raw json.RawMessage
-	for {
-		typ, raw = readSessionEvent(t, readCtx, ws)
-		if typ == engine.EventTypeInteractiveError {
-			break
+	var sawError, sawEcho bool
+	for !sawError || !sawEcho {
+		var frame json.RawMessage
+		typ, frame = readSessionEvent(t, readCtx, ws)
+		switch typ {
+		case engine.EventTypeInteractiveError:
+			require.False(t, sawError, "one send yields one error frame")
+			sawError, raw = true, frame
+		case engine.EventTypeInteractiveMessage:
+			var echo struct{ Role, Content string }
+			require.NoError(t, json.Unmarshal(frame, &echo))
+			if echo.Role == "user" && echo.Content == "please retry this exact message" {
+				sawEcho = true
+			}
 		}
 	}
 	in, err := intents.PendingFor(ctx, engine.RunLeaseKey(inst.ID))
