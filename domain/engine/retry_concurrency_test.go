@@ -332,18 +332,23 @@ func TestEngine_ConcurrentRetriesStartOneWalker(t *testing.T) {
 	require.Equal(t, 2, store.barrier.arrivals(), "both retries read the failed row before either transition")
 
 	var nilErrs, notFailedErrs int
+	var notFailedErr error
 	for _, err := range results {
 		switch {
 		case err == nil:
 			nilErrs++
 		case errors.Is(err, instance.ErrNotFailed):
 			notFailedErrs++
+			notFailedErr = err
 		default:
 			t.Errorf("unexpected retry error: %v", err)
 		}
 	}
 	assert.Equal(t, 1, nilErrs, "exactly one retry is admitted")
 	assert.Equal(t, 1, notFailedErrs, "the other retry is refused as not failed")
+	require.Error(t, notFailedErr)
+	assert.ErrorContains(t, notFailedErr, "the failure was already retried",
+		"the losing caller's changed generation is the diagnostic, got %v", notFailedErr)
 
 	require.Len(t, walkersFor(eng.Walkers(), id), 1, "exactly one walker is registered for the id")
 	assert.Equal(t, int32(1), starts.Load(), "exactly one node execution starts")

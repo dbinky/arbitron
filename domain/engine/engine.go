@@ -2342,11 +2342,14 @@ func (e *Engine) retryTransitionLocked(
 	if current == nil {
 		return nil, fmt.Errorf("instance %s: %w", instanceID, instance.ErrNotFound)
 	}
-	if current.State != instance.StateFailed {
-		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
-	}
+	// Give a changed generation precedence over the state: a losing caller
+	// whose snapshot predates the winning increment is refused as a stale retry
+	// even when the winner has already left the row running or failed it again.
 	if e.retryGenerationLoad(instanceID) != generation {
 		return nil, fmt.Errorf("instance %s: the failure was already retried: %w", instanceID, instance.ErrNotFailed)
+	}
+	if current.State != instance.StateFailed {
+		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
 	}
 	inst = current
 
