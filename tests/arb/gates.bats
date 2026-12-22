@@ -1605,6 +1605,20 @@ name_events() {
   [ "$(gs secrets)" = pass ]
 }
 
+@test "secrets: a fresh run takes test names only from the baseline it recorded, never the stored one" {
+  target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
+  git -C "$WORK" merge -q --no-edit tgt
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/base.json"
+  name_events "TestX/https://h/#token=$(fx 0001)/user" > "$T/head.json"
+  gates
+  [ "$(gs secrets)" = pass ]
+  # The stored baseline still names it; a fresh recording of the base does not.
+  pass_all > "$T/base.json"
+  ARB_GATE_FRESH=1 gates
+  [ "$(gs secrets)" = fail ]
+  jq -e '.tests | tostring | contains("token=")' "$T/trusted/baselines/$BASE.json"
+}
+
 @test "secrets: a test name the baseline lacks is charged, even with a trusted prefix" {
   target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
   git -C "$WORK" merge -q --no-edit tgt
@@ -3106,7 +3120,9 @@ root_body() {
 
 # cache_on: the cache in a test directory (setup turns it off for the rest of
 # the file, whose tests re-run gates on one commit with changed stubs).
-cache_on() { export ARB_GATE_CACHE="$T/gcache"; }
+# (umask 022: what a test writes into the cache is not group-writable, which
+# the root checks would refuse.)
+cache_on() { export ARB_GATE_CACHE="$T/gcache"; umask 022; }
 gotests() { calls go | grep '^test' || true; }
 reused() { j ".gates[\"$1\"].reused"; }
 golog() { cat "$T/golog" 2>/dev/null || true; }
@@ -3264,7 +3280,7 @@ golog() { cat "$T/golog" 2>/dev/null || true; }
   gates_pass_entry() { pass_all > "$T/head.json"; gates . --only go-tests; head_fail "$T/head.json"; }
   gates_pass_entry
   e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
-  echo '{}' >> "$e/res.json"
+  echo '{}' >> "$e/L.go-test.json"
   gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
   # An entry recorded under another key.
@@ -3276,7 +3292,7 @@ golog() { cat "$T/golog" 2>/dev/null || true; }
   # A result file replaced by a symlink: a link anywhere in the root is bad input.
   gates_pass_entry
   e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
-  mv "$e/res.json" "$T/res.json"; ln -s "$T/res.json" "$e/res.json"
+  mv "$e/L.go-test.json" "$T/log.json"; ln -s "$T/log.json" "$e/L.go-test.json"
   gates . --only go-tests
   [ "$status" -eq 2 ]
   [ "$(j .verdict 2>/dev/null || true)" != pass ]
@@ -3328,19 +3344,19 @@ golog() { cat "$T/golog" 2>/dev/null || true; }
   [ "$(j '.new_failures | length')" = 0 ]
 }
 
-@test "cache: flaky tests recorded with a reused pass are reported again" {
+@test "cache: a pass with a flaky test is not kept: the next run runs the suite again" {
   cache_on
   touch_go
-  head_fail "$T/head.json"
-  rerun_pass 1
+  head_fail "$T/head.json"; rerun_pass 1
   gates . --only go-tests
   [ "$(gs go-tests)" = pass ]
   [ "$(nflaky)" = 1 ]
+  [ -z "$(find "$T/gcache" -name entry.json)" ]
+  rm -f "$T/rerun.n"
   : > "$T/stub.log"
   gates . --only go-tests
-  [ "$(reused go-tests)" = true ]
-  [ "$(nflaky)" = 1 ]
-  [ -z "$(gotests)" ]
+  [ "$(reused go-tests)" = false ]
+  [ -n "$(gotests)" ]
 }
 
 @test "cache: commit directories unused for ARB_GATE_CACHE_DAYS are pruned; nothing else is" {
@@ -3519,48 +3535,6 @@ exec "'"$real"'" < "$t"'
   [ -n "$(gotests)" ]
 }
 
-# --- Race baseline from the base commit's cached race run (item 3)
-
-@test "race: the race baseline takes a package's result from a cached race run of the base commit" {
-  cache_on
-  touch_go
-  { ev domain/thing TestOnlyHead pass; ev domain/thing - pass; } > "$T/race.json"
-  gates
-  [ "$(gs race)" = pass ]
-  set_base
-  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
-  : > "$T/stub.log"
-  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" gates
-  [ "$(gs race)" = pass ]
-  [ ! -e "$T/racebase.log" ]
-  [ "$(jq -r '.race.covered | join(",")' "$T/trusted/baselines/$BASE.json")" = ./domain/thing ]
-  [ "$(jq -r '.race.tests["example.com/m/domain/thing"].TestOnlyHead' "$T/trusted/baselines/$BASE.json")" = pass ]
-  [[ "$(gd race)" == *"cached"* ]]
-}
-
-@test "race: a base result cached under another race limit is recorded afresh" {
-  cache_on
-  touch_go
-  gates
-  set_base
-  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
-  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" ARB_RACE_TEST_TIMEOUT=301m gates
-  [ "$(gs race)" = pass ]
-  [ "$(wc -l < "$T/racebase.log")" = 1 ]
-}
-
-@test "race: a race failure is never excused by a cached base result of a passing race run" {
-  cache_on
-  touch_go
-  gates
-  set_base
-  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
-  head_fail "$T/race.json"
-  rerun_fail 1; rerun_fail 2; rerun_fail 3
-  gates
-  [ "$(gs race)" = fail ]
-}
-
 @test "cache: a file the entry does not list makes it a miss" {
   cache_on
   touch_go
@@ -3665,23 +3639,6 @@ bl_fail_hook() {
   [ "$(jq -r '.race.provenance["./domain/thing"].race_timeout' "$T/trusted/baselines/$BASE.json")" = 301m ]
 }
 
-@test "race: a cached base race result with a flaky (failed, then passed) test is never imported" {
-  cache_on
-  touch_go
-  head_fail "$T/race.json"
-  rerun_pass 1
-  gates
-  [ "$(gs race)" = pass ]
-  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA (race)" ]
-  set_base
-  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
-  rm -f "$T/rerun.n" "$T/rerun1.json"
-  rerun_fail 1; rerun_fail 2; rerun_fail 3
-  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" gates
-  [ "$(wc -l < "$T/racebase.log")" = 1 ]
-  [ "$(gs race)" = fail ]
-}
-
 @test "image: the gate image is resolved once to its id, and every container runs that id" {
   unset ARB_GATE_RUNNER
   id="sha256:$(printf '%064d' 7)"
@@ -3737,32 +3694,38 @@ exit 1'
   [ "$(gs go-tests)" = fail ]
 }
 
-@test "cache: an entry without a file its gate needs, or with malformed results, is a miss" {
+@test "cache: an entry without its go test log, or whose log is not a passing run, is a miss" {
   cache_on
   touch_go
   gates . --only go-tests
   e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  [ -f "$e/entry.json" ] && [ "$e" != . ]
   cp -R "$e" "$T/good"
   head_fail "$T/head.json"
   rerun_fail 1; rerun_fail 2; rerun_fail 3
-  # res.json gone, and dropped from the listing (a consistent but incomplete entry).
-  rm "$e/res.json"; jq 'del(.files["res.json"])' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  # The log gone, and dropped from the listing (a consistent but incomplete entry).
+  rm "$e/L.go-test.json"; jq 'del(.files["L.go-test.json"])' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
   gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
-  # Results that are not go test results, with a matching hash.
-  rm -rf "$e"; cp -R "$T/good" "$e"
-  echo '{"packages":{"example.com/m/domain/thing":"maybe"},"tests":{}}' > "$e/res.json"
-  jq --arg s "$(sha256sum < "$e/res.json" | cut -d' ' -f1)" '.files["res.json"] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
-  gates . --only go-tests
-  [ "$(gs go-tests)" = fail ]
+  # A log, with a matching hash, that is not a passing run of the head:
+  # nothing; another package; a test failing that the baseline passes; an
+  # unfinished package.
+  for bad in "" "$(ev domain/zzz - pass)" "$(head_fail /dev/stdout)" \
+             "$(ev domain/thing TestA run)"; do
+    rm -rf "$e"; cp -R "$T/good" "$e"
+    printf '%s\n' "$bad" > "$e/L.go-test.json"
+    jq --arg s "$(sha256sum < "$e/L.go-test.json" | cut -d' ' -f1)" '.files["L.go-test.json"] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+    gates . --only go-tests
+    [ "$(gs go-tests)" = fail ] || { echo "passed with log: $bad" >&2; return 1; }
+  done
 }
 
-@test "cache: an entry lock that cannot be opened means no entry, not an exit" {
+@test "cache: a head lock that cannot be opened means no cache this run, not an exit" {
   cache_on
   touch_go
   gates . --only format
   [ "$(cat "$T/gcache/.arb-cache")" = gate-cache ]
-  mkdir -p "$T/gcache/$(head_sha)/.lock"
+  rm -rf "$T/gcache/$(head_sha)"; mkdir -p "$T/gcache/$(head_sha)/.lock"
   gates . --only build
   [ "$status" -eq 0 ]
   [ "$(gs build)" = pass ]
@@ -3834,7 +3797,7 @@ exit 1'
     [ -d "$e" ]
   done
   # go-tests without its stderr log; race without its stderr log.
-  for pair in go-tests:L.go-test.stderr go-tests:L.go-list.head.log race:L.race.stderr race:exp; do
+  for pair in go-tests:L.go-test.json go-tests:L.go-test.stderr race:L.race.json race:L.race.stderr; do
     g="${pair%%:*}"; f="${pair#*:}"
     e="$(dirname "$(find "$T/gcache/$(head_sha)" -path "*$g.*" -name entry.json)")"
     [ -f "$e/entry.json" ] && [ "$e" != . ]
@@ -3866,32 +3829,143 @@ exit 1'
   done
 }
 
-@test "cache: a go result for other packages, or for none, is a miss" {
+@test "cache: a cached go test log in which a named test did not pass is a miss" {
+  cache_on
+  touch_go
+  gates '.named_tests = ["TestA"]' --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  [ -f "$e/entry.json" ] && [ "$e" != . ]
+  # The log, with a matching hash, now without TestA: everything else passes.
+  { ev domain/thing TestRoot pass; ev domain/thing - pass; } > "$e/L.go-test.json"
+  jq --arg s "$(sha256sum < "$e/L.go-test.json" | cut -d' ' -f1)" '.files["L.go-test.json"] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  : > "$T/stub.log"
+  gates '.named_tests = ["TestA"]' --only go-tests
+  [ "$(reused go-tests)" = false ]
+  [ -n "$(gotests)" ]
+}
+
+@test "cache: a cached go test log is judged against this run's packages, not the entry's" {
   cache_on
   touch_go
   gates . --only go-tests,race
   for g in go-tests race; do
-    for bad in '{"packages":{},"tests":{}}' \
-               '{"packages":{"example.com/m/domain/thing":"pass","example.com/m/domain/zzz":"pass"},"tests":{}}' \
-               '{"packages":{"example.com/m/domain/zzz":"pass"},"tests":{}}'; do
+    # A log missing a package the head has now; one reporting another one too.
+    for pk in 'example.com/m/domain/thing example.com/m/domain/other' ''; do
       e="$(dirname "$(find "$T/gcache/$(head_sha)" -path "*$g.*" -name entry.json)")"
       [ -f "$e/entry.json" ] && [ "$e" != . ]
       cp -R "$e" "$T/keep"
-      printf '%s\n' "$bad" > "$e/res.json"
-      s="$(sha256sum < "$e/res.json" | cut -d' ' -f1)"
-      jq --arg s "$s" '.files["res.json"] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
-      # The entry's own package lists made to agree with its results: still checked
-      # against the packages this run expects.
-      for lf in exp; do
-        [ -f "$e/$lf" ] || continue
-        printf '%s' "$bad" | jq -r '.packages | keys[]' > "$e/$lf"
-        s="$(sha256sum < "$e/$lf" | cut -d' ' -f1)"
-        jq --arg f "$lf" --arg s "$s" '.files[$f] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
-      done
+      if [ -n "$pk" ]; then
+        printf '%s\n' $pk > "$T/pkgs.head.txt"
+        [ "$g" = go-tests ] || { rm -f "$T/pkgs.head.txt"; rm -rf "$T/keep"; continue; }
+      else
+        f="L.go-test.json"; [ "$g" = go-tests ] || f="L.race.json"
+        { cat "$e/$f"; ev domain/zzz - pass; } > "$T/x" && mv "$T/x" "$e/$f"
+        jq --arg f "$f" --arg s "$(sha256sum < "$e/$f" | cut -d' ' -f1)" '.files[$f] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+      fi
       : > "$T/stub.log"
       gates . --only "$g"
-      [ "$(reused "$g")" = false ] || { echo "$g reused with $bad" >&2; return 1; }
+      [ "$(reused "$g")" = false ] || { echo "$g reused (${pk:-extra package})" >&2; return 1; }
+      rm -f "$T/pkgs.head.txt"
       rm -rf "$e"; mv "$T/keep" "$e"
     done
   done
+}
+
+
+@test "race: a cached race pass of the base commit never stands in for racing the base" {
+  cache_on
+  touch_go
+  # The next base, raced as a head: its race pass is cached.
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -n "$(find "$T/gcache/$(head_sha)" -path '*race.*' -name entry.json)" ]
+  # It becomes the base of the next commit, whose race baseline at it is
+  # recorded by racing it, not taken from that cached pass.
+  set_base
+  printf 'package thing\n\nfunc A() int { return 4 }\n' > "$WORK/domain/thing/thing.go"; change
+  GO_RACE_BASE_HOOK="touch '$T/raced-base'" gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -e "$T/raced-base" ]
+}
+
+@test "cache: a run that began before a fresh failure never publishes its pass afterwards" {
+  cache_on
+  touch_go
+  snap | jq -c '.init.run_id = "run-0002"' > "$T/snap.b.json"
+  mkdir -p "$T/trusted/evidence/run-0002"
+  cp -R "$T/trusted/evidence/run-0001/plan" "$T/trusted/evidence/run-0002/"
+  pass_all > "$T/head.ok"; head_fail "$T/head.bad"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  # Run A's head suite starts a fresh run B (another run, same head) that
+  # fails go-tests, then A's own suite passes.
+  GO_HEAD_HOOK="[ -e '$T/b.done' ] || { : > '$T/b.done'; cp '$T/head.bad' '$T/head.json';
+    ARB_GATE_FRESH=1 sh -c 'cat \"\$1\" | sh \"\$2\" --init-key init --slice-key slice --shared-gate \"\$3\" --only go-tests' _ \
+      '$T/snap.b.json' '$LIB/gates.sh' '$SHARED' > '$T/b.out' 2> '$T/b.err'; cp '$T/head.ok' '$T/head.json'; }" \
+    gates . --only go-tests
+  [ "$(jq -r '.gates["go-tests"].status' "$T/b.out")" = fail ]
+  [ "$(gs go-tests)" = pass ]
+  [ "$(cat "$T/gcache/$(head_sha)/.gen")" = 1 ]
+  [ -z "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)" ]
+  # A run begun after the fresh failure publishes again.
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ -n "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)" ]
+}
+
+@test "cache: a scripts entry without its sample shell tests' log is a miss" {
+  cache_on
+  mkdir -p "$WORK/samples/x"; printf 'exit 0\n' > "$WORK/samples/x/a_test.sh"
+  change
+  gates . --only scripts
+  [ "$(gs scripts)" = pass ]
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*/scripts.*' -name entry.json)")"
+  [ -f "$e/entry.json" ] && [ "$e" != . ]
+  [ -f "$e/L.sh-tests.log" ]
+  rm "$e/L.sh-tests.log"; jq 'del(.files["L.sh-tests.log"])' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  : > "$T/stub.log"
+  gates . --only scripts
+  [ "$(reused scripts)" = false ]
+}
+
+@test "roots: anything in the cache another user could write is bad input; what gates.sh makes is private" {
+  cache_on
+  umask 002
+  touch_go
+  gates . --only go-tests
+  [ "$status" -eq 0 ]
+  [ -z "$(find "$T/gcache" \( -perm -020 -o -perm -002 \) -print)" ]
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  [ -f "$e/entry.json" ] && [ "$e" != . ]
+  chmod g+w "$e"
+  gates . --only go-tests
+  [ "$status" -eq 2 ]
+  chmod g-w "$e"; chmod o+w "$e/L.go-test.json"
+  gates . --only go-tests
+  [ "$status" -eq 2 ]
+  chmod o-w "$e/L.go-test.json"
+  gates . --only go-tests
+  [ "$status" -eq 0 ]
+  [ "$(reused go-tests)" = true ]
+}
+
+@test "cache: a hash command that fails is a failure, whatever it printed" {
+  cache_on
+  touch_go
+  real="$(readlink -f "$T/bin/sha256sum")"
+  stub sha256sum '[ "$#" -eq 0 ] || exec "'"$real"'" "$@"; "'"$real"'"; exit 1'
+  gates
+  [ "$status" -eq 2 ]
+  [ ! -e "$T/gcache" ]
+}
+
+@test "fresh: the summary names the baseline recorded this run, not the stored one" {
+  touch_go
+  ARB_GATE_FRESH=1 gates . --only go-tests
+  [ "$(j .fresh)" = true ]
+  [ "$(j .baseline.source)" = recorded_this_run ]
+  [ "$(j .baseline.path)" = null ]
+  gates . --only go-tests
+  [ "$(j .fresh)" = false ]
+  [ "$(j .baseline.source)" = trusted_root ]
 }

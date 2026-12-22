@@ -160,10 +160,15 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     reuses a gate's pass on the same commit and inputs instead of running it
     again, so a flaky pass is not re-rolled, and a dependency cache repaired
     in place (the module and npm caches are keyed by path, not content) is
-    not re-checked. Failures are never cached. `ARB_GATE_FRESH=1` runs
-    everything afresh with no cache and private baselines, and its failures
-    remove the passes they contradict; `ARB_GATE_CACHE=off` turns the result
-    cache off for good.
+    not re-checked. Failures are never cached, nor flaky passes, and a
+    cached go-tests or race pass is judged again from its log. Build,
+    dashboard, embedded-dist and scripts passes stand on their exit status
+    and logs, as recorded. `ARB_GATE_FRESH=1` runs everything afresh with no
+    cache and private baselines, and its failures remove the passes they
+    contradict (and stop any run already under way from publishing one);
+    `ARB_GATE_CACHE=off` turns the result cache off for good. The cache is
+    trusted as this user's own: anyone who can write as this user can forge
+    an entry whole (entry 1's access).
 22. **A stored race baseline is shared across runs.** A run that records a
     package's race baseline merges it into the stored file under its lock,
     and judges against its own snapshot plus only what it recorded; a
