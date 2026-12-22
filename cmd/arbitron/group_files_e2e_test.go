@@ -1076,7 +1076,6 @@ func TestGroupFilesE2E_SweepWakesAParentWhoseSessionEndWasLost(t *testing.T) {
 }
 
 func TestGroupFilesE2E_InvalidRepoPathFailsBeforeAnyTaskStarts(t *testing.T) {
-	t.Parallel()
 	ds, _ := bootFilesStack(t, map[string]string{"grp-files-badrepo": filesBadRepoManifest})
 	ctx := context.Background()
 
