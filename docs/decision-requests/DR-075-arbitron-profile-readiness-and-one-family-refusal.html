@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR-075: What S2&#x27;s profile readiness reports, and how the one-family refusal works</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;family=Space+Grotesk:wght@500;600&amp;display=swap">
+<style>
+/* Arbitron decision request. Polyglot Intelligence: bright pastels on black,
+   one logo colour per question (violet, sky, mint, amber, repeating). */
+:root{color-scheme:dark;
+  --bg:#000;--panel:#0c0c11;--raised:#14141b;--inset:#07070a;--line:#24242e;--ctl:#6c6a82;
+  --text:#f4f2fb;--mute:#a7a4b8;--dim:#8e8ca3;
+  --violet:#c7a6ff;--sky:#8fd6ff;--mint:#8cf0c3;--amber:#ffd685;--rose:#ffadc6;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -220px,#1a1230 0%,transparent 70%) no-repeat,var(--bg);
+  color:var(--text);font:400 16px/1.6 var(--body);overflow-x:clip;
+  padding:clamp(24px,5vw,56px) max(4vw,16px) 72px}
+main{max-width:780px;margin:0 auto;display:grid;gap:34px}
+a{color:var(--sky);text-underline-offset:3px}a:hover{color:var(--text)}
+code{font:500 .88em var(--mono);background:var(--inset);border:1px solid var(--line);padding:.05em .35em;border-radius:5px}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,5.4vw,46px);line-height:1.06}
+h2{font-size:22px;line-height:1.25}
+.q h2{font-size:20px;line-height:1.3}
+p{margin:0}
+.spectrum{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+header{display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font:500 15px/1.2 var(--display);color:var(--mute)}
+.mark{width:34px;height:auto;flex:none}
+.brand b{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
+.chip{border:1px solid var(--ctl);border-radius:999px;padding:3px 11px;color:var(--mute)}
+.chip.open{border-color:var(--amber);color:var(--amber)}
+.chip.answered{border-color:var(--mint);color:var(--mint)}
+.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;gap:8px}
+.summary strong{color:var(--text)}
+.prose{display:grid;gap:12px;color:var(--mute)}
+.q{--q:var(--violet);display:grid;gap:14px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.q .num{justify-self:start;font:600 13px/1 var(--display);color:var(--q);border:1px solid color-mix(in oklab,var(--q) 55%,transparent);background:color-mix(in oklab,var(--q) 10%,transparent);border-radius:999px;padding:6px 12px}
+.q .why{color:var(--mute)}
+.options{display:grid;gap:10px}
+.option{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+  background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
+.option:hover{border-color:var(--mute)}
+.option:has(input:checked){border-color:var(--q);background:color-mix(in oklab,var(--q) 9%,var(--raised));
+  box-shadow:0 0 0 1px var(--q),0 0 28px -10px var(--q)}
+.option input{appearance:none;width:20px;height:20px;margin:3px 0 0;border:2px solid var(--ctl);border-radius:50%;display:grid;place-items:center;cursor:pointer}
+.option input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--q);transform:scale(0);transition:transform .12s}
+.option input:checked{border-color:var(--q)}.option input:checked::before{transform:scale(1)}
+.option input:focus-visible{outline:2px solid var(--q);outline-offset:3px}
+.opt-body{display:grid;gap:6px}
+.opt-name{font-weight:600;color:var(--text)}
+.letter{font:600 15px var(--mono);color:var(--q);margin-right:8px}
+.rec{display:inline-block;font:600 12px/1.7 var(--body);color:#000;background:var(--q);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:.12em}
+.opt-body>span{display:block}
+.opt-body .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14.5px;color:var(--mute)}
+.opt-body .k{color:var(--dim);font-weight:600}
+.qnote{display:grid;gap:6px}
+.option.other .opt-name{font-style:italic}
+.qnote.need textarea{outline:2px solid var(--q)}
+.qnote.need label::after{content:" (required: Other is picked)";color:var(--q)}
+.qnote label{font-size:13px;color:var(--dim)}
+textarea{width:100%;min-height:3.2em;resize:vertical;background:var(--inset);color:var(--text);border:1px solid var(--ctl);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px}
+textarea:focus-visible{outline:2px solid var(--q,var(--violet));outline-offset:1px;border-color:var(--q,var(--violet))}
+.small{font-size:14px;color:var(--dim)}
+ul.list{margin:0;padding-left:1.2em;display:grid;gap:6px;color:var(--mute)}
+.answer{position:relative;display:grid;gap:14px;padding:22px;border-radius:18px;background:var(--panel);border:1px solid transparent;
+  background-clip:padding-box}
+.answer::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:19px;background:linear-gradient(120deg,var(--violet),var(--sky),var(--mint),var(--amber))}
+.answer output{display:block;white-space:pre-wrap;font:600 15.5px/1.55 var(--mono);color:var(--text);background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+.answer label{font-weight:600;font-size:14px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.copy{min-height:44px;padding:0 20px;border:0;border-radius:999px;cursor:pointer;font:600 15px var(--display);color:#000;
+  background:linear-gradient(90deg,var(--violet),var(--sky),var(--mint));transition:filter .12s,transform .12s}
+.copy:hover{filter:brightness(1.08)}.copy:active{transform:translateY(1px)}
+.copy:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.status{font-size:14px;color:var(--mint)}
+footer{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dim);border-top:1px solid var(--line);padding-top:16px}
+footer .mark{width:20px}
+@media (forced-colors:active){.option input{appearance:auto;border:0}.option input::before{display:none}
+  .option:has(input:checked){outline:3px solid Highlight}textarea:focus-visible{outline:2px solid Highlight}}
+@media (max-width:560px){.q,.answer{padding:16px}.opt-body .facts{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main data-dr="DR-075">
+<header>
+<div class="brand"><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span><b>Arbitron</b> · Decision request · DR-075</span></div>
+<h1>What S2&#x27;s profile readiness reports, and how the one-family refusal works</h1>
+<div class="chips"><span class="chip open">Open</span><span class="chip">Opened 2026-12-22</span><span class="chip">Source: the METHOD-S2 plan, ARB-plan run for method-s2-plan-1</span><span class="chip">Reversible · default 2026-12-23 12:58 UTC</span><span class="chip">Blocks: the METHOD-S2 plan, and with it the METHOD-S4 merge</span></div>
+<div class="spectrum"></div>
+</header>
+<div class="summary">
+<p><strong>The decision:</strong> three gaps the records leave in method step 3's reporting: what validation says about a default profile that cannot run, which runs the one-family refusal covers, and what that refusal returns.</p>
+<p><strong>Recommendation:</strong> 1B, 2A, 3A. Report an unresolved default honestly without guessing its cause; refuse every run of a workflow named <code>ARB-…</code>; answer with the existing conflict code.</p>
+<p><strong>If no answer:</strong> the recommendation applies at 2026-12-23 12:58 UTC (24 hours after publication). Until then the METHOD-S2 plan waits, and so does the METHOD-S4 merge, which needs S2's refusal.</p>
+</div>
+<section class=prose><h2>Background</h2>
+<p>Method step 3 asks that a fresh install report any profile that cannot run. Decision 0069 calls such a profile "defined, not runnable" and says validation names exactly what to add; decision 0086 refuses an ARB-* sample on an install with one model family, with the message "needs a judge from a second family; add a connection for one".</p>
+<p>ARB-plan's first run drafted the METHOD-S2 plan from those records and halted, rightly, on three points they do not settle. It wrote the plan on the recommended options below.</p>
+<ul class="list">
+<li>Every bundled default (METHOD-S1) follows a provider tier and names no connection; it runs on a vendor login. A default whose model cannot be resolved is never stored: it waits in the seed journal, and validation today calls it <code>UNKNOWN_PROFILE</code>, although it is defined. The code does not record why it failed: a missing login, a missing CLI and an unreachable model catalog look the same, so a message like "sign in to Claude" could be wrong.</li>
+<li>No record says how a run is recognised as "an ARB-* sample".</li>
+<li>No record names the refusal's status. Unmapped, both REST and MCP answer a sanitized 500, so 0086's message would never reach the caller.</li>
+</ul></section>
+<section class="q" data-q="1" style="--q:var(--violet)" aria-labelledby="q1-t"><span class="num">Question 1</span><h2 id="q1-t">What does validation say about a default profile that cannot run?</h2><p class="why">Whatever is chosen, a profile whose named connection is missing is reported with that connection's name, as 0069 says.</p><div class="options" role="radiogroup" aria-labelledby="q1-t">
+<label class="option"><input type="radio" autocomplete="off" name="q1" value="A"><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Leave it to a later slice</span><span>S2 ships the one-family refusal and the missing-connection message only. A default that cannot resolve still reads <code>UNKNOWN_PROFILE</code> until a follow-up slice designs how a missing login is proved and worded.</span></span></label>
+<label class="option"><input type="radio" autocomplete="off" name="q1" value="B" checked><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Say it is defined but not runnable, without guessing why<span class=rec>Recommended</span></span><span>Validation reports a pending default as defined, not runnable: no model of its family could be resolved, so sign in to that vendor or add a connection for it. It names the family, never a cause the code cannot prove. A finer, per-cause message can follow later.</span></span></label>
+<label class="option other"><input type="radio" autocomplete="off" name="q1" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 1.</span></span></label></div><div class="qnote"><label for="q1-note">Note on question 1</label><textarea id="q1-note" autocomplete="off" placeholder="Optional unless Other is picked"></textarea></div></section>
+<section class="q" data-q="2" style="--q:var(--sky)" aria-labelledby="q2-t"><span class="num">Question 2</span><h2 id="q2-t">Which runs does the one-family refusal cover?</h2><p class="why">The refusal depends on the install's families, not on the profiles the workflow names, so ARB-baseline and ARB-gate-smoke, which name none, are covered too.</p><div class="options" role="radiogroup" aria-labelledby="q2-t">
+<label class="option"><input type="radio" autocomplete="off" name="q2" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>Every workflow whose name starts with <code>ARB-</code><span class=rec>Recommended</span></span><span>No new record of where a workflow came from is needed, and a private copy that keeps its name is still refused. A one-family install's own <code>ARB-…</code> workflow is refused too; a copy renamed to something else is not.</span></span></label>
+<label class="option"><input type="radio" autocomplete="off" name="q2" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>Only an <code>ARB-…</code> workflow from the shared scope</span><span>A private copy may run on one family, judging with its own family.</span></span></label>
+<label class="option other"><input type="radio" autocomplete="off" name="q2" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 2.</span></span></label></div><div class="qnote"><label for="q2-note">Note on question 2</label><textarea id="q2-note" autocomplete="off" placeholder="Optional unless Other is picked"></textarea></div></section>
+<section class="q" data-q="3" style="--q:var(--mint)" aria-labelledby="q3-t"><span class="num">Question 3</span><h2 id="q3-t">What does the refusal return?</h2><p class="why">The message is 0086's either way; <code>arb</code> exits 5 for both.</p><div class="options" role="radiogroup" aria-labelledby="q3-t">
+<label class="option"><input type="radio" autocomplete="off" name="q3" value="A" checked><span class="opt-body"><span class="opt-name"><span class="letter">A</span>The existing conflict: 409 <code>CONFLICT</code> on REST and <code>CONFLICT</code> on MCP<span class=rec>Recommended</span></span><span>Adds nothing to the API's error vocabulary.</span></span></label>
+<label class="option"><input type="radio" autocomplete="off" name="q3" value="B"><span class="opt-body"><span class="opt-name"><span class="letter">B</span>A new code: 422 <code>SECOND_FAMILY_REQUIRED</code></span><span>A script can tell this refusal from other conflicts; it is a new public error code.</span></span></label>
+<label class="option other"><input type="radio" autocomplete="off" name="q3" value="C" data-other><span class="opt-body"><span class="opt-name"><span class="letter">C</span>Other: see note</span><span>None of the above. Say what to do instead in the note on question 3.</span></span></label></div><div class="qnote"><label for="q3-note">Note on question 3</label><textarea id="q3-note" autocomplete="off" placeholder="Optional unless Other is picked"></textarea></div></section>
+
+<section class="answer" aria-labelledby="answer-t">
+<h2 id="answer-t">Your answer</h2>
+<p class="small">Pick options above; the line follows. Copy it into the orchestrator thread.</p>
+<output id="answer-line" aria-live="polite">Answers to DR-075: 1B, 2A, 3A</output>
+<label for="answer-note">Note on the whole request (optional)</label>
+<textarea id="answer-note" autocomplete="off" placeholder="Anything that applies across questions"></textarea>
+<div class="row"><button type="button" class="copy" id="copy-answer">Copy answer</button><span class="status" id="copy-status" role="status"></span></div>
+</section>
+<footer><svg class="mark" viewBox="0 0 1080 855" aria-hidden="true"><polygon fill="#9452F6" points="494,18 591,18 810,397 722,545 542,232 462,373 287,373"/><polygon fill="#08B0F8" points="265,414 440,414 290,673 447,673 540,837 16,837"/><polygon fill="#22E08E" points="832,436 1063,837 595,837 500,673 796,673 747,585"/><polygon fill="#FCBC00" points="542,375 676,610 406,610"/></svg><span>When answered, each choice gets a decision record in <code>docs/decisions/</code>, and the documents it changes, and every document downstream of them, are updated to state the outcome.</span></footer>
+</main>
+<script>
+(function(){
+  var main=document.querySelector("main[data-dr]"),id=main.getAttribute("data-dr");
+  var out=document.getElementById("answer-line"),note=document.getElementById("answer-note");
+  var btn=document.getElementById("copy-answer"),status=document.getElementById("copy-status");
+  var missing=[];
+  function clean(s){return s.replace(/\s+/g," ").trim();}
+  function line(){
+    var qs=[].slice.call(document.querySelectorAll("section.q[data-q]"));
+    var parts=[],notes=[];missing=[];
+    qs.forEach(function(q){
+      var n=q.getAttribute("data-q"),c=q.querySelector("input[type=radio]:checked");
+      parts.push(n+(c?c.value:"?"));
+      var t=q.querySelector("textarea"),has=t&&clean(t.value);if(has)notes.push("Note "+n+": "+clean(t.value));
+      var need=!!(c&&c.hasAttribute("data-other")&&!has);q.querySelector(".qnote").classList.toggle("need",need);if(need)missing.push(n);
+    });
+    var text="Answers to "+id+": "+parts.join(", ");
+    if(notes.length)text+="\n"+notes.join("\n");
+    if(clean(note.value))text+="\nNote: "+clean(note.value);
+    return text;
+  }
+  function render(){out.textContent=line();status.textContent=missing.length?"Other is picked on question "+missing.join(", ")+": add its note.":"";}
+  document.addEventListener("change",render);document.addEventListener("input",render);
+  btn.addEventListener("click",function(){
+    var text=line();
+    if(missing.length){status.textContent="Other is picked on question "+missing.join(", ")+": add its note before copying.";return;}
+    function fallback(){var r=document.createRange();r.selectNodeContents(out);var s=getSelection();s.removeAllRanges();s.addRange(r);
+      status.textContent="Selected: press Ctrl+C or Cmd+C to copy.";}
+    try{navigator.clipboard.writeText(text).then(function(){status.textContent="Copied.";},fallback);}catch(e){fallback();}
+  });
+  render();
+})();
+</script>
+</body>
+</html>
