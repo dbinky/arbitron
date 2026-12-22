@@ -67,6 +67,9 @@ func rnrBootStack(t *testing.T) *domainStack {
 		// The env override outranks PATH, so an inherited value would run the
 		// host's binary in place of the stub.
 		t.Setenv("ARBITRON_LLM_BINARYPATH", filepath.Join(bin, "claude"))
+		// An inherited short probe interval would refresh LastProbeAt and
+		// LastContact between the REST and MCP reads; pin the default.
+		t.Setenv("ARBITRON_RUNNERS_PROBEINTERVALSECONDS", "60")
 	}
 	ds, _ := bootShapeStackWith(t, func(ds *domainStack) {
 		// The production sampler records the server machine at once and then
