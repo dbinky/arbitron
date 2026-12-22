@@ -715,3 +715,33 @@ func TestEngine_StaleRetryDuringMaintenanceHoldGetsHoldError(t *testing.T) {
 	requireNoWalkersEventually(t, eng)
 	assert.Len(t, f.executor.getCalls(), callsBefore+1, "the fresh retry runs the node exactly once")
 }
+
+// TestEngine_RetrySamplingCreatesNoGeneration pins that Retry's eligibility
+// snapshot is a pure read. Retry is reachable with any id, including an unknown
+// or unauthorized one, so sampling must not grow the process-local generation
+// map; only a successful transition, which advances the counter, creates an
+// entry.
+func TestEngine_RetrySamplingCreatesNoGeneration(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	unknown := uuid.New()
+	eng := newEngineOnBarrierStore(f, &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               unknown,
+	})
+
+	require.Error(t, eng.Retry(adminCtx(uuid.New()), unknown, nil), "an unknown id is refused")
+	assert.Equal(t, 0, engine.RetryGenerationEntries(eng),
+		"a refused call's snapshot leaves no generation entry")
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+	require.NoError(t, eng.Retry(adminCtx(owner), id, nil))
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Equal(t, 1, engine.RetryGenerationEntries(eng),
+		"exactly one successful retry owns a generation entry")
+}

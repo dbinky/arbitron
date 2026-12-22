@@ -2291,15 +2291,24 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
-// retryGeneration returns the atomic generation counter for id, creating a
-// zero-valued entry when absent. It never takes e.walkersMu and never blocks on
-// a storage read, so a caller can sample it at any moment.
-func (e *Engine) retryGeneration(id uuid.UUID) *atomic.Uint64 {
+// retryGenerationLoad returns the current retry generation for id, or 0 when
+// none has been advanced yet. It never takes e.walkersMu and never blocks, so a
+// caller can sample it at any moment; it also never creates an entry, so an
+// unknown or unauthorized id cannot grow the map.
+func (e *Engine) retryGenerationLoad(id uuid.UUID) uint64 {
 	if v, ok := e.retryGenerations.Load(id); ok {
-		return v.(*atomic.Uint64)
+		return v.(*atomic.Uint64).Load()
 	}
+	return 0
+}
+
+// advanceRetryGeneration increments the generation for id, creating the entry
+// at 0 first. The caller holds e.walkersMu and retryTransitionLocked is its
+// only caller, so the increment is the eligibility boundary for a concurrent
+// retry's snapshot.
+func (e *Engine) advanceRetryGeneration(id uuid.UUID) {
 	v, _ := e.retryGenerations.LoadOrStore(id, new(atomic.Uint64))
-	return v.(*atomic.Uint64)
+	v.(*atomic.Uint64).Add(1)
 }
 
 // retryTransitionLocked performs Retry's hold check and every write the retry
@@ -2336,7 +2345,7 @@ func (e *Engine) retryTransitionLocked(
 	if current.State != instance.StateFailed {
 		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
 	}
-	if e.retryGeneration(instanceID).Load() != generation {
+	if e.retryGenerationLoad(instanceID) != generation {
 		return nil, fmt.Errorf("instance %s: the failure was already retried: %w", instanceID, instance.ErrNotFailed)
 	}
 	inst = current
@@ -2379,7 +2388,7 @@ func (e *Engine) retryTransitionLocked(
 	// Advancing the generation is the eligibility boundary for concurrent
 	// callers: a snapshot taken before this increment is stale once this retry
 	// succeeds, while one taken after it sees the new generation.
-	e.retryGeneration(instanceID).Add(1)
+	e.advanceRetryGeneration(instanceID)
 	return runCtx, nil
 }
 
@@ -2390,7 +2399,7 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 	// instance read. It never blocks, so a concurrent transition holding
 	// walkersMu cannot delay it; the transition re-checks this value under the
 	// lock.
-	generation := e.retryGeneration(instanceID).Load()
+	generation := e.retryGenerationLoad(instanceID)
 
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
