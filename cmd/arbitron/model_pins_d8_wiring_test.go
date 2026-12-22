@@ -485,7 +485,7 @@ func TestD8Pre031RouteRemainsStrictAtRoot(t *testing.T) {
 					require.ErrorContains(t, ds.conversationHandler.HandleMessage(ctx, id, "strict historical pin"), tc.refusal)
 					now, err := ds.nodeExecRepo.ListByInstance(ctx, id)
 					require.NoError(t, err)
-					require.Equal(t, prior, now, "refused turn must not overwrite the conversation")
+					requireRefusedTurnUnchanged(t, prior, now)
 				} else {
 					require.NoError(t, ds.eng.Retry(ctx, id, nil))
 					require.Equal(t, instance.StateFailed, waitTerminal(t, ds, id).State)
@@ -587,5 +587,25 @@ func TestD8ChildInputPreparationUsesPinnedConfiguredID(t *testing.T) {
 			assert.Equal(t, 3, attempts)
 			require.Len(t, childrenOf(t, ds, id), 1, "the preparer's reply must have produced the spawned child")
 		})
+	}
+}
+
+// requireRefusedTurnUnchanged: a refused interactive turn leaves every node
+// record exactly as it was, except that a turn which reached dispatch before
+// its refusal appends its placement attempt (remote runners persist turn
+// placement even when the turn fails). Earlier placements are preserved and
+// no appended placement is a completion.
+func requireRefusedTurnUnchanged(t *testing.T, prior, now []instance.NodeExecution) {
+	t.Helper()
+	require.Len(t, now, len(prior), "refused turn must not add an execution")
+	for i := range prior {
+		before, after := prior[i], now[i]
+		require.GreaterOrEqual(t, len(after.PlacementHistory), len(before.PlacementHistory))
+		assert.Equal(t, before.PlacementHistory, after.PlacementHistory[:len(before.PlacementHistory)], "earlier placements are preserved")
+		for _, p := range after.PlacementHistory[len(before.PlacementHistory):] {
+			assert.NotEqual(t, "completed", p.Outcome, "a refused turn's placement is not a completion")
+		}
+		before.PlacementHistory, after.PlacementHistory = nil, nil
+		require.Equal(t, before, after, "refused turn must not overwrite the conversation")
 	}
 }
