@@ -28,7 +28,10 @@ type ssResolver struct {
 
 func (s ssResolver) Resolve(_ context.Context, alias string) (provider.ResolvedBinding, error) {
 	require.Equal(s.t, "resolver", alias)
-	return provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Model: "fixture"}, nil
+	// Every production binding names its provider (a connectionless profile
+	// resolves to the claude-cli subscription), and an accepted turn binding
+	// requires one (engine.CaptureAcceptedTurnBinding).
+	return provider.ResolvedBinding{Kind: provider.ProfileKindAgent, Provider: "claude-cli", Model: "fixture"}, nil
 }
 
 func (s ssResolver) StreamProviderFor(b provider.ResolvedBinding) (engine.ChatProvider, error) {
