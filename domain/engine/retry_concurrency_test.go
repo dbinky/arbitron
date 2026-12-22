@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/arbitron/arbitron/domain/engine"
+	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -65,9 +66,10 @@ type barrierInstanceStore struct {
 	id      uuid.UUID
 	barrier *twoPartyBarrier
 
-	// beforeRead, when set, is consulted with the 1-based Get number for id
-	// before the row is read. A non-nil result is waited on, bounded.
-	beforeRead func(n int) <-chan struct{}
+	// beforeRead, when set, is consulted with the caller's context and the
+	// 1-based Get number for id before the row is read. A non-nil result is
+	// waited on, bounded.
+	beforeRead func(ctx context.Context, n int) <-chan struct{}
 	// afterRead, when set, is consulted with the 1-based Get number for id
 	// after the row is read and before it is returned. A non-nil result is
 	// waited on, bounded. It replaces the symmetric barrier when set.
@@ -110,7 +112,7 @@ func (s *barrierInstanceStore) Get(ctx context.Context, id uuid.UUID) (*instance
 	s.mu.Unlock()
 
 	if id == s.id && before != nil {
-		if gate := before(n); gate != nil {
+		if gate := before(ctx, n); gate != nil {
 			if err := waitBarrierGate(gate, 5*time.Second); err != nil {
 				return nil, err
 			}
@@ -138,6 +140,30 @@ func (s *barrierInstanceStore) Get(ctx context.Context, id uuid.UUID) (*instance
 		}
 	}
 	return inst, err
+}
+
+// awaitSignal fails the test instead of hanging when a signal it needs never
+// arrives, so a missed barrier reports a failure promptly.
+func awaitSignal(t *testing.T, signal <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// awaitRetry collects one retry result, bounded, so a retry stuck on a missed
+// barrier fails the test instead of waiting for the suite timeout.
+func awaitRetry(t *testing.T, results <-chan error, what string) error {
+	t.Helper()
+	select {
+	case err := <-results:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		return nil
+	}
 }
 
 func waitBarrierGate(gate <-chan struct{}, timeout time.Duration) error {
@@ -519,7 +545,7 @@ func TestEngine_RetryOverlappingAnotherRetryIsRefused(t *testing.T) {
 		mockInstanceRepo: f.instanceRepo,
 		id:               id,
 	}
-	store.beforeRead = func(n int) <-chan struct{} {
+	store.beforeRead = func(_ context.Context, n int) <-chan struct{} {
 		if n == 1 {
 			close(atGet)
 			return releaseGet
@@ -541,7 +567,7 @@ func TestEngine_RetryOverlappingAnotherRetryIsRefused(t *testing.T) {
 	go func() {
 		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
 	}()
-	<-atGet // B has sampled the generation and is before its first read
+	awaitSignal(t, atGet, "B to reach its first read") // B has sampled the generation and is before its first read
 
 	errA := make(chan error, 1)
 	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
@@ -585,6 +611,7 @@ func TestEngine_RetryEnteringDuringTransitionIsRefused(t *testing.T) {
 	f.workflowRepo.add(wf)
 
 	owner := uuid.New()
+	nonOwnerID := uuid.New()
 	id := uuid.New()
 	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
 
@@ -601,8 +628,15 @@ func TestEngine_RetryEnteringDuringTransitionIsRefused(t *testing.T) {
 		blockOnce.Do(func() { close(aBlocked) })
 		return releaseA
 	}
-	store.beforeRead = func(n int) <-chan struct{} {
-		if n == 3 {
+	// Gate B's first Get by caller identity rather than by Get number: the
+	// number depends on how many reads A's retry makes first, so a change to
+	// that path would silently stop gating B and hang the test.
+	var bGets atomic.Int32
+	store.beforeRead = func(ctx context.Context, _ int) <-chan struct{} {
+		if who, ok := identity.FromContext(ctx); !ok || who.UserID != nonOwnerID {
+			return nil
+		}
+		if bGets.Add(1) == 1 {
 			close(atGet)
 			return releaseGet
 		}
@@ -620,17 +654,17 @@ func TestEngine_RetryEnteringDuringTransitionIsRefused(t *testing.T) {
 
 	errA := make(chan error, 1)
 	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
-	<-aBlocked // A holds walkersMu and has not written running or started its walker
+	awaitSignal(t, aBlocked, "A to block in the running-state write") // A holds walkersMu and has not written running or started its walker
 
-	nonOwner := adminCtx(uuid.New())
+	nonOwner := adminCtx(nonOwnerID)
 	errB := make(chan error, 1)
 	go func() {
 		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
 	}()
-	<-atGet // B reached its first Get while A is still blocked, before reading
+	awaitSignal(t, atGet, "B to reach its first instance read") // B reached its first Get while A is still blocked, before reading
 
 	close(releaseA)
-	require.NoError(t, <-errA)
+	require.NoError(t, awaitRetry(t, errA, "A's retry to return"))
 	waitForRefailedAndExited(t, f, eng, id)
 
 	dis := newDismissalRecorder()
@@ -640,7 +674,7 @@ func TestEngine_RetryEnteringDuringTransitionIsRefused(t *testing.T) {
 	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
 
 	close(releaseGet) // B now reads the newer failure
-	errBErr := <-errB
+	errBErr := awaitRetry(t, errB, "B's retry to return")
 	require.Error(t, errBErr)
 	assert.True(t, errors.Is(errBErr, instance.ErrNotFailed), "the retry entering during the transition is refused, got %v", errBErr)
 	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
@@ -953,7 +987,7 @@ func TestEngine_RetryGenerationIsPerInstance(t *testing.T) {
 		mockInstanceRepo: f.instanceRepo,
 		id:               secondID,
 	}
-	store.beforeRead = func(n int) <-chan struct{} {
+	store.beforeRead = func(_ context.Context, n int) <-chan struct{} {
 		if n == 1 {
 			close(atGet)
 			return releaseGet
@@ -1015,7 +1049,7 @@ func TestEngine_FailedTransitionConsumesNoGeneration(t *testing.T) {
 		}
 		return nil
 	}
-	store.beforeRead = func(n int) <-chan struct{} {
+	store.beforeRead = func(_ context.Context, n int) <-chan struct{} {
 		if n == 2 {
 			close(atGetB)
 			return releaseB
