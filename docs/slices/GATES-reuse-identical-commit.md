@@ -4,7 +4,7 @@ title: Reuse passing gates for an identical commit
 depends_on: [gates-race-limit-and-seccomp]
 root_test: tests/arb/gates.bats:reuse returns the passing gate evidence across runs
 entry_point: scripts/arb/lib/gates.sh
-scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, scripts/arb/lib/finalize-pr.sh, scripts/arb/README.md, tests/arb/gates.bats, tests/arb/finalize-pr.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
+scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, scripts/arb/lib/finalize-pr.sh, scripts/arb/lib/epic-cycle.sh, scripts/arb/README.md, tests/arb/gates.bats, tests/arb/finalize-pr.bats, tests/arb/epic-cycle.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
 produces: []
 consumes: []
 ---
@@ -87,10 +87,11 @@ for a complete pass, so these checks still apply on every fresh run.
   findings under `evidence/<run_id>/<head>/` for the receiving run, under
   the existing evidence lock. Bind the summary's run, evidence directory
   and plan SHA to that run and retain the producing run and generation in
-  private evidence there. Publish the summary last, after staging the
-  provenance and findings, so an interrupted hit cannot appear to be a
-  fresh pass. Keep the stdout JSON and ordinary evidence shape
-  that ARB-review, `--record-judge` and `finalize-pr.sh` read. Keep raw suite
+  private evidence there. Make a reused summary identifiable even if its
+  provenance becomes unreadable or goes missing. Publish the summary last,
+  after staging the provenance and findings. Keep the stdout JSON and
+  ordinary evidence shape that ARB-review, `--record-judge` and
+  `finalize-pr.sh` read. Keep raw suite
   logs at their source as diagnostics. A hit never supplies judge rulings,
   repeat evidence, baseline exemptions or any authority to skip workflow
   review or finalization checks.
@@ -102,11 +103,20 @@ for a complete pass, so these checks still apply on every fresh run.
   and publication failures unrelated to the commit continue on their
   existing paths. Use a per-head generation and lock shared by readers,
   writers and revokers. A fresh run may publish only in the generation in
-  which it started. Revalidate the marker and generation under lock at
-  consumption, including before authorizing a push on reused evidence.
-  Loss of trustworthy storage or synchronization disables reuse. Preserve
-  the existing order of taking the run's evidence lock before the shared
-  lock, and never pass a shared lock descriptor to branch code.
+  which it started. Revalidate the marker and generation under lock when
+  gates.sh returns a hit, when finalize-pr.sh authorizes a push on reused
+  evidence, and when epic-cycle.sh's `receipt()` reads the ARB-review summary
+  under the trusted root. Both receipt calls use the review run ID and the
+  authorized head to validate the materialized pass through the same
+  trust.sh check. A revoked pass or unavailable generation follows the
+  existing `blocked no_receipt` path. Recheck after the last PR preflight,
+  before emitting `owner_merge` or recording a slice merge as sent. Hold the
+  shared lock through the push or merge request so a completed revocation
+  cannot race ahead of the authorized action. Decisions 0010, 0012 and
+  0111 govern merge intents, sent-merge reconciliation and the attended
+  merge mode. Loss of trustworthy storage or synchronization disables
+  reuse. Take the evidence run's lock before the shared lock, and keep both
+  lock descriptors out of branch code.
 - **Run fresh on a miss.** Use `-count=1` for every result-bearing Go test
   invocation, including base, head, race, shards, isolation and repeat.
   Keep the existing isolated container and read-only dependency cache
@@ -135,12 +145,45 @@ for a complete pass, so these checks still apply on every fresh run.
 
 - [ ] Add `reuse revokes a pass after a later downstream failure` in `tests/arb/gates.bats`. Seed a real full pass and use it from another run. In independent cases, force a later scoped secrets, wiring or tamper failure for the same head via a different gate list or approved plan. Use the existing scanner failure stub for secrets. Also exercise a rejected ruling on judgeable findings. Restore the first invocation's inputs in a third run and assert fresh work occurs. Assert a fresh success after revocation becomes reusable again.
 - [ ] Add `reuse rejects a writer or reader from before revocation`. Use barriers and bounded waits so one candidate producer with a missing key begins fresh work in the old generation, a second run records a downstream failure, and the first completes its passing work last. Assert it cannot restore the old pass. Queue a reader for an existing pass behind the shared lock, revoke that generation before allowing the reader through, and assert fresh work. A reader that captured a pass before the lock and returned it afterwards must fail this case. Use separate run IDs and check commands and evidence at each step so run-local locking or a failed setup cannot satisfy the test.
-- [ ] Add `reused evidence must still be valid when finalizing` in `tests/arb/finalize-pr.bats`. Create the pass and the receiving run's evidence through `gates.sh` with the same container stub. With the existing local target and `gh` stubs, test successful finalization of valid evidence, refusal after revocation with no push, and revocation when the installed scanner refuses the outgoing commit scan. Check the last case by re-running gates with the same inputs and observing fresh work. Run the three tests before wiring revocation and see them fail on stale evidence.
-- [ ] Wire the shared generation and lock through the trusted script helpers. Apply revocation before returning a downstream failure and revalidate the generation when authorizing reuse or finalizing reused evidence. Keep normal finalization's current validation and scan. Refuse publication from a fresh run whose start generation differs. A read or lock error cannot authorize cached evidence, and a revocation error must never leave the older pass eligible. Keep ordinary gate and judge output behavior. Run the focused tests and the root.
+- [ ] Add `reused evidence must still be valid when finalizing` in `tests/arb/finalize-pr.bats`. Create the pass and the receiving run's evidence through `gates.sh` with the same container stub. With the existing local target and `gh` stubs, test successful finalization of valid evidence, refusal after revocation with no push, and revocation when the installed scanner refuses the outgoing commit scan. Check the last case by re-running gates with the same inputs and observing fresh work.
+- [ ] Add `a reused receipt must still be valid when dispatching a slice merge` in `tests/arb/epic-cycle.bats`.
+  Run the real `epic-dispatch.sh --cycle` using the existing completed-child,
+  green-CI and merge stubs. Use a fresh pass and a second run's materialized
+  hit from `gates.sh` with the shared container fixture. Bind the stubbed
+  ARB-review's init, finalize, gates and plan-keep to the receiving run and
+  actual head. Prove a current generation authorizes that head and PR and
+  sends the merge. In separate cases revoke the head or make its generation
+  unreadable before initial authorization and again after the authorized
+  head and PR are persisted in a cycle with pending checks. Keep the same
+  passing summary, child outputs and PR, with green checks for the merge
+  attempt. Require `blocked no_receipt` and zero merge PUTs in each failure
+  case. Use the existing `gh` hook on the last PR preflight to change the
+  generation after the last `receipt()` call but before the send. Assert
+  zero merge PUTs and no `sent: true` intent. With `--merges owner`, a stale
+  receipt must give no `owner_merge` hint.
+- [ ] Run the focused tests in gates.bats, finalize-pr.bats and epic-cycle.bats
+  before wiring revocation. For the dispatcher red cases, make the generation
+  unavailable or replace it in the trusted fixture while leaving the
+  materialized summary intact. See the stale evidence authorize a merge on
+  the unmodified dispatcher. After wiring, exercise revocation through a
+  later failing gate as well.
+- [ ] Implement the shared generation validation and lock in trust.sh. Wire
+  both `receipt()` calls in epic-cycle.sh to it through the real dispatcher,
+  using the review run's evidence lock and the shared lock in that order. Use
+  the same validation after the last PR preflight before sending the merge
+  or emitting the attended-merge hint. On failure use the existing no-receipt
+  transition before marking a send. Preserve PR identity and text checks,
+  maintenance checks and sent-merge reconciliation. In gates.sh and
+  finalize-pr.sh apply revocation before returning a downstream failure and
+  revalidate when authorizing reuse or a push. Keep finalization's current
+  validation and scan. Refuse publication from a fresh run whose start
+  generation differs. A read or lock error cannot authorize reuse, and a
+  revocation error must never leave the older pass eligible. Run the focused
+  tests and the root.
 
 ## Task 4. Keep fresh evidence independent of prior gate results
 
 - [ ] Add `fresh gates disable Go test result caching on every result run` in `tests/arb/gates.bats`. Force misses and cover baseline recording, head Go and race tests and their isolation reruns, with enough listed tests to take the #316 shard path. Assert each observed result-bearing `go test` includes `-count=1` and each requested suite or rerun actually ran. Exercise `--record-baseline` and `--repeat` through their normal invocations. First observe the missing flag on the fresh suite path.
 - [ ] Add `fresh gates use only this run validated baseline for exemptions`. First create a real pass with an ordinary or race baseline exemption, then require fresh execution for that head. In independent cases remove, replace or invalidate the applicable baseline and present an exemption in prior evidence, branch output or an unvalidated baseline. Use the existing secrets test harness with harmless scanner stubs for log findings, with no credential-shaped literals. Assert fresh runs reject exemptions absent from the run's validated data, and reject stale reuse after the validated baseline changes. Include a positive control with a currently valid exemption. Run the focused cases and observe the failures before changing the baseline reads.
 - [ ] Add `-count=1` at the shared Go result invocation on the #316 base and make the baseline command description reflect the actual invocation. Keep the current completeness checks and 0063 rerun policy. Validate and hold a private baseline view for current-run exemptions. Use the applicable base and race sections for the comparisons and the secrets check instead of reading them afresh from a mutable file. Run the focused tests, including the existing isolation, scripts and baseline tests.
-- [ ] Describe full passes, exact matching, provenance, misses and revocation in the gate header and `scripts/arb/README.md`. Run the root alone, then `make test-arb`. Confirm both pass on the #316 base with the slice applied. Record any failure also present on the baseline with a `NOTE:` line and keep the suite and its timeouts intact.
+- [ ] Describe full passes, exact matching, provenance, misses, revocation and the dispatcher receipt check in the gate header and `scripts/arb/README.md`. Run the root alone, then `make test-arb`. Confirm both pass on the #316 base with the slice applied. Record any failure also present on the baseline with a `NOTE:` line and keep the suite and its timeouts intact.
