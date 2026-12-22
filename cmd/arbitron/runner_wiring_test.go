@@ -129,6 +129,10 @@ func rwBoot(t *testing.T, stepLimit int) (*domainStack, string) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	// Cleanups run last-in first-out, so this releases every harness call
+	// still parked on `token` before Close waits for them. Without it, a test
+	// that fails before its own release-all hangs until the package timeout.
+	t.Cleanup(func() { rwTouch(t, fake, "release-all") })
 	require.NotNil(t, ds.runners, "the root must assemble the runner pool")
 	return ds, fake
 }
