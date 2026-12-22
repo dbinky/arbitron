@@ -24,7 +24,11 @@ func TestExecRunnerBoundsDescendantTeardown(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			detached := strings.HasPrefix(mode, "detached_")
 			ctx, cancel := context.WithCancel(context.Background())
-			if mode == "deadline" || mode == "parent_exit" || detached {
+			// A detached helper is a re-exec of this test binary, which can take
+			// longer than 200 ms to print its pid on a loaded host. Its teardown
+			// is triggered by cancelling once the pid is known (as for "cancel"):
+			// the runner treats a deadline and a cancel alike (cmd.Cancel).
+			if mode == "deadline" || mode == "parent_exit" {
 				cancel()
 				ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
 			}
@@ -59,7 +63,7 @@ func TestExecRunnerBoundsDescendantTeardown(t *testing.T) {
 				p, _ := os.FindProcess(pid)
 				_ = p.Kill()
 			})
-			if mode == "cancel" {
+			if mode == "cancel" || detached {
 				cancel()
 			}
 			done := make(chan error, 1)
