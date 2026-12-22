@@ -172,13 +172,21 @@
 # ARB_RACE_SHARD_MIN_TESTS (default 200) top-level tests, as go test -race
 # -list '.*' lists them (through the runner, under the semaphore), runs as up
 # to ARB_RACE_SHARDS (default 5; 1 = never) go test -race -run '^(A|B|...)$'
-# runs, a test's shard fixed by a hash of its name, each on a fresh snapshot,
+# runs, a test's shard fixed by a hash of its name modulo ARB_RACE_SHARDS
+# (empty shards are skipped), each on a fresh snapshot,
 # with its own semaphore slot and its own race -timeout, all at once (and
 # beside the run of the other packages). Their results merge into the shape
 # one run gives: a package passes only if every shard of it passed, a listed
 # test no shard reports is incomplete, a failed listing is incomplete, and
-# each run's exit status must agree with its results. A list holding
-# anything but test names, or too few, runs the package unsharded. The base's
+# each run's exit status must agree with its results. A shard run that
+# exited other than 0 or 1, failed to build, panicked, crashed, ran a name
+# twice with a failure, or failed outside any test fails the race gate
+# outright, before any baseline or re-run could excuse it. Every step of the
+# split and the collection is checked: the shards' names must be exactly the
+# list, and every run must give one result. A list that is ambiguous (a line
+# not JSON; a line other than go test's own ok line and the names of
+# functions the package's _test.go files declare) or too short runs the
+# package unsharded. The base's
 # race baseline and the head's race suite are sharded alike; re-runs
 # (isolate) already run one test. Both values are integers (1-99 and
 # 1-99999); anything else exits 2.
@@ -656,7 +664,8 @@ suite_check() {
 # one go_results shape: a package passes only if every run of it passed (a
 # fail anywhere is a fail), every test listed must have a result from its
 # shard, else it is incomplete, and each run's exit status must agree with
-# its own results. TestMain runs once per shard; its output stays in the
+# its own results, and nothing in a shard's run may be fatal (shard_fatal).
+# TestMain runs once per shard; its output stays in the
 # merged log. Sets SUITE_WAIT (listing waits plus the longest run wait),
 # SUITE_ERR and RACE_SHARDED (a note on the sharded packages). Returns as
 # go_suite does.
@@ -679,7 +688,7 @@ race_suite() {
       SUITE_WAIT=$((SUITE_WAIT + SL_WAIT))
     fi
     case "$_rs_st" in
-      0) shard_jobs "$_rs_sha" "$_rs_root" "$_rs_n" "$_rs_dir" "$_rs_d" ;;
+      0) shard_jobs "$_rs_sha" "$_rs_root" "$_rs_n" "$_rs_dir" "$_rs_d" || { IFS="$_rs_ifs"; set +f; return 1; } ;;
       3) printf '%s\n' "$_rs_dir" >> "$_rs_d/plain" ;;
       *) IFS="$_rs_ifs"; set +f; return "$_rs_st" ;;
     esac
@@ -703,7 +712,7 @@ race_suite() {
   done < "$_rs_d/jobs"
   # Collect: the merged log, each run's results, the worst exit status.
   : > "$LOGS/$_rs_n.json"; : > "$_rs_d/all.ndjson"
-  _rs_worst=0; _rs_jw=0
+  _rs_worst=0; _rs_jw=0; _rs_jn=0
   while IFS="$(printf '\t')" read -r _rs_j _rs_r _rs_e _rs_p; do
     _rs_jd="$_rs_d/$_rs_j"
     if [ -f "$_rs_jd/semerr" ]; then SUITE_ERR="$(cat "$_rs_jd/semerr")"; SUITE_WAIT=$((SUITE_WAIT + $(cat "$_rs_jd/semwait"))); return 2; fi
@@ -711,15 +720,31 @@ race_suite() {
     read -r _rs_rc _rs_w < "$_rs_jd/done"
     [ "$_rs_w" -le "$_rs_jw" ] || _rs_jw="$_rs_w"
     [ "$_rs_rc" -le "$_rs_worst" ] || _rs_worst="$_rs_rc"
-    cat "$_rs_jd/log" >> "$LOGS/$_rs_n.json"
-    go_results "$_rs_jd/log" > "$_rs_jd/res"
-    printf '%s\n' "$_rs_rc" > "$_rs_jd/rc"
+    SUITE_ERR="incomplete: cannot read the results of a go test -race run ($_rs_j)"
+    cat "$_rs_jd/log" >> "$LOGS/$_rs_n.json" || return 1
+    go_results "$_rs_jd/log" > "$_rs_jd/res" || return 1
+    jq -e '(.packages | type) == "object" and (.tests | type) == "object"
+           and (.incomplete | type) == "array" and (.unfinished | type) == "array"' "$_rs_jd/res" >/dev/null || return 1
+    printf '%s\n' "$_rs_rc" > "$_rs_jd/rc" || return 1
     jq -c --arg p "$_rs_p" --rawfile names "$_rs_jd/names" '
       {res: ., pkg: (if $p == "" then null else $p end),
-       names: ($names | split("\n") | map(select(. != "")))}' "$_rs_jd/res" >> "$_rs_d/all.ndjson"
+       names: ($names | split("\n") | map(select(. != "")))}' "$_rs_jd/res" >> "$_rs_d/all.ndjson" || return 1
+    _rs_jn=$((_rs_jn + 1))
+    # A shard's run is judged whole first: anything fatal in it fails closed,
+    # before any baseline comparison or re-run could excuse a failure.
+    if [ -n "$_rs_p" ]; then
+      _rs_why="$(shard_fatal "$_rs_jd/log" "$_rs_rc")" || return 1
+      if [ -n "$_rs_why" ]; then
+        SUITE_ERR="go test -race ($_rs_j, $_rs_p): $_rs_why ($(why "$_rs_rc" "$_rs_e"))"; return 1
+      fi
+    fi
   done < "$_rs_d/jobs"
+  SUITE_ERR=""
+  if [ "$_rs_jn" -ne "$(wc -l < "$_rs_d/jobs")" ] || [ "$(wc -l < "$_rs_d/all.ndjson")" -ne "$_rs_jn" ]; then
+    SUITE_ERR="incomplete: not every go test -race run gave one result"; return 1
+  fi
   SUITE_WAIT=$((SUITE_WAIT + _rs_jw))
-  jq -s '
+  jq -es '
     def comb(a; b): if a == null then b elif a == "fail" or b == "fail" then "fail"
                     elif a == "pass" or b == "pass" then "pass" else b end;
     . as $J
@@ -730,7 +755,7 @@ race_suite() {
                      + [$J[] | select(.pkg != null) | .pkg as $p | .res as $r | .names[]
                         | select((($r.tests[$p] // {})[.]) == null) | "\($p) \(.)"]) | unique),
        unfinished: ([$J[] | .res.unfinished[]] | unique)}' \
-    "$_rs_d/all.ndjson" > "$TMP/$_rs_n.res"
+    "$_rs_d/all.ndjson" > "$TMP/$_rs_n.res" || { SUITE_ERR="incomplete: cannot merge the go test -race results"; return 1; }
   _rs_e1="$(head -n 1 "$_rs_d/jobs" | cut -f3)"
   suite_check "$TMP/$_rs_n.res" "$_rs_exp" "$_rs_worst" "$_rs_e1" || return 1
   # Each run's exit status agrees with its own results.
@@ -745,6 +770,33 @@ race_suite() {
     fi
   done < "$_rs_d/jobs"
   return 0
+}
+
+# shard_fatal <log> <rc>: why a shard's run cannot be judged by its results
+# (checks of scripts/ops/go-test-rerun.sh), or nothing: an exit status other
+# than 0 or 1; a build failure; a panic or fatal error; a crash (a signal);
+# a top-level test run more than once with a failure (an internal and an
+# external test of one name); a failure of the package outside any test
+# (TestMain, its teardown included), which no test's re-run could clear.
+# A data race is not fatal: it fails its test, as unsharded.
+shard_fatal() {
+  case "$2" in 0|1) ;; *) printf 'exited %s\n' "$2"; return 0 ;; esac
+  jq -Rn -r '[inputs | fromjson? | objects] as $ev
+    | ([$ev[] | select(.Action == "build-fail" or (.Action == "fail" and (.FailedBuild // "") != ""))] | length > 0) as $build
+    | ([$ev[] | select(.Action == "output" and ((.Output // "") | test("^(panic: |fatal error: )")))] | length > 0) as $panic
+    | ([$ev[] | select(.Action == "output" and (.Test // "") == "" and ((.Output // "") | test("SIG[A-Z0-9]+: |signal: ")))] | length > 0) as $crash
+    | ([$ev[] | select(.Action == "run" and (.Test // "") != "" and (.Test | contains("/") | not)) | .Test]
+       | group_by(.) | map(select(length > 1) | .[0])) as $twice
+    | ([$ev[] | select(.Action == "fail" and (.Test // "") != "" and (.Test | contains("/") | not)) | .Test] | unique) as $failed
+    | ([$twice[] | select(. as $t | $failed | index($t))]) as $dup
+    | ([$ev[] | select(.Action == "fail" and (.Test // "") == "")] | length > 0) as $pfail
+    | ([$ev[] | select(.Action == "fail" and (.Test // "") != "")] | length > 0) as $tfail
+    | if $build then "failed to build"
+      elif $panic then "panicked (panic: or fatal error:)"
+      elif $crash then "crashed (a signal)"
+      elif ($dup | length) > 0 then "\($dup | join(", ")) ran more than once with a failure (ambiguous)"
+      elif $pfail and ($tfail | not) then "the package failed outside any test (TestMain)"
+      else empty end' "$1"
 }
 
 # job_run <job-dir> <root> <stderr>: one go test -race run of race_suite,
@@ -784,12 +836,14 @@ src_tests() {
 
 # shard_list <sha> <root> <dir> <out> <name>: the top-level tests of <dir> (go test
 # -race -list '.*', on a fresh snapshot of <sha>, through the runner, under
-# the semaphore), one per line, sorted, into <out>. Returns 0; 1 when the
+# the semaphore), one per line, sorted, without duplicates (an internal and an
+# external test of one name run together), into <out>. Returns 0; 1 when the
 # listing failed (SUITE_ERR: the package is incomplete); 2 on a semaphore
-# problem; 3 when the list holds anything but test names (Test, Example or
-# Fuzz, then no blank, control character or "/"; Benchmark lines and go
-# test's ok line aside) or fewer than RACE_SHARD_MIN of them: the package
-# then runs unsharded. Sets SL_WAIT.
+# problem; 3 when the listing is ambiguous or short: a line that is not a JSON
+# object, or an output line other than go test's own "ok  <TAB><package><TAB>"
+# line and the names of Test, Example, Fuzz or Benchmark functions its
+# _test.go files declare at <sha> (a TestMain print can run into a name), or
+# fewer than RACE_SHARD_MIN names. The package then runs unsharded. Sets SL_WAIT.
 shard_list() {
   SL_WAIT=0
   _sl_r="$2.list"; _sl_lg="$LOGS/$5.list.$(printf '%s' "$3" | tr -c 'A-Za-z0-9._-' '_')"
@@ -802,6 +856,10 @@ shard_list() {
   sem_release
   chmod -R u+w "$_sl_r" 2>/dev/null; rm -rf "$_sl_r"
   if [ "$_sl_rc" -ne 0 ]; then SUITE_ERR="incomplete: cannot list the tests of $3 (go test -list: $(why "$_sl_rc" "$_sl_lg.stderr"))"; return 1; fi
+  SUITE_ERR="incomplete: cannot read the test list of $3"
+  # Every line a JSON object, else the listing is ambiguous.
+  _sl_ok="$(jq -Rn '[inputs | select(. != "") | (fromjson? // null) | type == "object"] | all' "$4.json")" || return 1
+  [ "$_sl_ok" = true ] || return 3
   # The list's events: all of the package, none of a test, and one result: a pass.
   if ! jq -Rne --arg p "$_sl_p" '[inputs | fromjson? ] as $ev
        | all($ev[]; type == "object" and .Package == $p and (has("Test") | not))
@@ -809,17 +867,29 @@ shard_list() {
        "$4.json" >/dev/null; then
     SUITE_ERR="incomplete: the test list of $3 is not one clean pass of its package"; return 1
   fi
-  jq -Rnr '[inputs | fromjson? | select(.Action == "output") | .Output] | join("") | split("\n")[]' "$4.json" > "$4.raw"
-  LC_ALL=C awk '
+  jq -Rnr '[inputs | fromjson? | select(.Action == "output") | .Output] | join("") | split("\n")[]' "$4.json" > "$4.raw" || return 1
+  src_funcs "$1" "$3" > "$4.decl" || return 1
+  LC_ALL=C awk -v p="$_sl_p" '
+    FNR == NR { d[$0] = 1; next }
     $0 == "" { next }
-    /^Benchmark[^[:space:]]*$/ { next }
-    /^ok[ \t]/ { next }
-    /^(Test|Example|Fuzz)[^[:space:][:cntrl:]\/]*$/ { print; next }
+    index($0, "ok  \t" p "\t") == 1 { next }
+    ($0 in d) && /^Benchmark/ { next }
+    ($0 in d) && /^(Test|Example|Fuzz)/ { print; next }
     { bad = 1 }
-    END { exit bad }' "$4.raw" > "$4.names" || return 3
-  LC_ALL=C sort -u "$4.names" > "$4"
+    END { exit bad }' "$4.decl" "$4.raw" > "$4.names"
+  case $? in 0) ;; 1) return 3 ;; *) return 1 ;; esac
+  LC_ALL=C sort -u "$4.names" > "$4" || return 1
+  SUITE_ERR=""
   [ "$(wc -l < "$4" | tr -d ' ')" -ge "$RACE_SHARD_MIN" ] || return 3
   return 0
+}
+
+# src_funcs <sha> <dir>: the names of the Test, Example, Fuzz and Benchmark
+# functions the _test.go files of <dir> declare at <sha>, one per line.
+src_funcs() {
+  if [ "$2" = . ]; then _sf_spec=':(glob)*_test.go'; else _sf_spec=":(glob)${2#./}/*_test.go"; fi
+  tg grep -h -E '^func (Test|Example|Fuzz|Benchmark)[^ (]*\(' "$1" -- "$_sf_spec" > "$TMP/src_funcs" || return 1
+  sed 's/^func \([^ (]*\)(.*/\1/' "$TMP/src_funcs"
 }
 
 # shard_of <shards>: each name on stdin as "<shard>\t<name>", <shard> in
@@ -832,31 +902,40 @@ shard_of() {
 }
 
 # shard_jobs <sha> <root> <name> <dir> <jobs-dir>: one job per non-empty
-# shard of the names in <jobs-dir>/names, each on its own fresh snapshot of
-# <sha>: <jobs-dir>/j<k>/{re,dir,names}, and a line in <jobs-dir>/jobs.
+# shard of the names in <jobs-dir>/names (the modulus is always
+# RACE_SHARDS, so a test's shard depends on its name alone), each on its own
+# fresh snapshot of <sha>: <jobs-dir>/j<k>/{re,dir,names}, and a line in
+# <jobs-dir>/jobs. Every step is checked, and the shards' names together must
+# be exactly the list's. Returns 1 (SUITE_ERR) when not.
 shard_jobs() {
-  _sj_p="$(printf '%s\n' "$4" | pkg_paths /dev/stdin)"
-  _sj_n="$(wc -l < "$5/names" | tr -d ' ')"
-  _sj_s="$RACE_SHARDS"; [ "$_sj_n" -ge "$_sj_s" ] || _sj_s="$_sj_n"
-  shard_of "$_sj_s" < "$5/names" > "$5/assigned"
+  SUITE_ERR="incomplete: cannot split the tests of $4 into shards"
+  _sj_p="$(printf '%s\n' "$4" | pkg_paths /dev/stdin)" || return 1
+  shard_of "$RACE_SHARDS" < "$5/names" > "$5/assigned" || return 1
+  : > "$5/given" || return 1
   _sj_k=1; _sj_used=0
-  while [ "$_sj_k" -le "$_sj_s" ]; do
+  while [ "$_sj_k" -le "$RACE_SHARDS" ]; do
     _sj_id="j$(( $(wc -l < "$5/jobs") + 1 ))"
     _sj_d="$5/$_sj_id"
-    mkdir -p "$_sj_d"
-    awk -F '\t' -v k="$_sj_k" '$1 == k { print $2 }' "$5/assigned" > "$_sj_d/names"
+    mkdir -p "$_sj_d" || return 1
+    awk -F '\t' -v k="$_sj_k" '$1 == k { print $2 }' "$5/assigned" > "$_sj_d/names" || return 1
     if [ -s "$_sj_d/names" ]; then
+      cat "$_sj_d/names" >> "$5/given" || return 1
       # Each name, its regular-expression metacharacters escaped, anchored whole.
-      printf '^(%s)$' "$(sed 's/[][\.*^$+?(){}|/]/\\&/g' "$_sj_d/names" | tr '\n' '|' | sed 's/|$//')" > "$_sj_d/re"
-      printf '%s' "$4" > "$_sj_d/dir"
+      sed 's/[][\.*^$+?(){}|/]/\\&/g' "$_sj_d/names" > "$_sj_d/esc" || return 1
+      _sj_re="$(awk 'NR > 1 { printf "|" } { printf "%s", $0 }' "$_sj_d/esc")" || return 1
+      printf '^(%s)$' "$_sj_re" > "$_sj_d/re" || return 1
+      printf '%s' "$4" > "$_sj_d/dir" || return 1
       fresh "$1" "$2.$_sj_id"
-      printf '%s\t%s\t%s\t%s\n' "$_sj_id" "$2.$_sj_id" "$LOGS/$3.$_sj_id.stderr" "$_sj_p" >> "$5/jobs"
+      printf '%s\t%s\t%s\t%s\n' "$_sj_id" "$2.$_sj_id" "$LOGS/$3.$_sj_id.stderr" "$_sj_p" >> "$5/jobs" || return 1
       _sj_used=$((_sj_used + 1))
     else
       rm -rf "$_sj_d"
     fi
     _sj_k=$((_sj_k + 1))
   done
+  LC_ALL=C sort "$5/given" > "$5/given.sorted" || return 1
+  cmp -s "$5/given.sorted" "$5/names" || return 1
+  SUITE_ERR=""
   RACE_SHARDED="$RACE_SHARDED; $4 in $_sj_used shards"
 }
 
@@ -889,13 +968,17 @@ bl_unlock() { exec 8>&-; }
 # rec_lock <baseline-path> / rec_unlock: the base's recording lock (fd 5 on
 # <path>.record.lock), held around "see what the baseline lacks, then record
 # it", so two gates on one base never record the same thing at once: the
-# second waits, then sees what the first recorded. Waits without a limit
-# (it would otherwise be recording the same thing). Branch code never
-# inherits fd 5 (run_in closes it).
+# second waits, then sees what the first recorded. --record-baseline takes it
+# too. Waits without a limit (it would otherwise be recording the same
+# thing), polling once a second, so a signal ends the wait at once. Branch
+# code never inherits fd 5 (run_in closes it).
 rec_lock() {
   command -v flock >/dev/null 2>&1 || { BL_LOCK_ERR="flock not found (needed to record a baseline)"; return 1; }
   exec 5>>"$1.record.lock" || { BL_LOCK_ERR="cannot open $1.record.lock"; return 1; }
-  flock 5 || { exec 5>&-; BL_LOCK_ERR="cannot take the recording lock of $1"; return 1; }
+  until flock -n 5; do
+    [ "$?" -eq 1 ] || { exec 5>&-; BL_LOCK_ERR="cannot take the recording lock of $1"; return 1; }
+    sleep 1
+  done
 }
 rec_unlock() { exec 5>&-; }
 
@@ -915,6 +998,11 @@ if [ "$MODE" = record ]; then
   fi
   OUT="$BL_DIR/$S.json"
   [ "$REPLACE" = true ] || [ ! -e "$OUT" ] || refuse "a baseline of $S already exists (--replace to overwrite it)"
+  # Under the base's recording lock (held to the end): a gate or recorder
+  # recording this base meanwhile finishes first, and nothing records into
+  # it while this one runs (so --replace overwrites no coverage being added).
+  rec_lock "$OUT" || fail "$BL_LOCK_ERR"
+  [ "$REPLACE" = true ] || [ ! -e "$OUT" ] || refuse "a baseline of $S appeared meanwhile (--replace to overwrite it)"
   MOD="$(tg show "$S:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
   fresh "$S" "$TMP/snap-base"
   go_list "$TMP/snap-base" "$TMP/baseline.pkgs" baseline || fail "$SUITE_ERR"

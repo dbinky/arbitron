@@ -246,7 +246,7 @@ wait_for() { local n=0; until [ -e "$1" ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$
   [ -z "$(calls docker | grep '^kill')" ]
 }
 
-@test "TERM or HUP to the runner kills its container before the runner exits" {
+@test "TERM or HUP to the runner kills its container, once" {
   slow_stub
   for sig in TERM HUP; do
     rm -f "$T/argv" "$T/killed"; : > "$T/stub.log"
@@ -256,16 +256,83 @@ wait_for() { local n=0; until [ -e "$1" ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$
     kill -"$sig" "$pid"
     rc=0; wait "$pid" || rc=$?
     [ "$rc" -ne 0 ]
+    wait_for "$T/killed"
+    sleep 1
     [ "$(calls docker | grep '^kill')" = "kill $(cname)" ]
   done
 }
 
 @test "SIGKILL to the runner's whole process group still kills its container" {
-  ln -sf "$(PATH=/usr/bin:/bin command -v setsid)" "$T/bin/setsid"
   slow_stub
   setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
   wait_for "$T/argv"
   kill -KILL -- "-$(cat "$T/pg")"
   wait_for "$T/killed"
   grep -qx "docker kill $(cname)" "$T/stub.log"
+}
+
+# creating_stub: docker whose run hands the container to a "daemon" (its own
+# session, so it outlives the run) that creates it for 1s, then starts it
+# and lets it run (at most 10s) until a kill; kill fails until it started.
+# The run waits for the container's end.
+creating_stub() {
+  stub docker 'case "$1" in
+  run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
+       setsid sh -c '"'"'sleep 1; : > "$1/started"; n=0
+         while [ ! -e "$1/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+         [ -e "$1/killed" ] || : > "$1/finished"'"'"' _ "'"$T"'" < /dev/null > /dev/null 2>&1 &
+       n=0; while [ ! -e "'"$T"'/killed" ] && [ ! -e "'"$T"'/finished" ] && [ "$n" -lt 120 ]; do sleep 0.1; n=$((n + 1)); done
+       exit 137 ;;
+  kill) [ -e "'"$T"'/started" ] || exit 1; : > "'"$T"'/killed"; exit 0 ;;
+esac'
+}
+
+@test "TERM while the container is still being created: the kill is retried until it lands" {
+  creating_stub
+  sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
+  pid=$!
+  wait_for "$T/argv"
+  kill -TERM "$pid"
+  rc=0; wait "$pid" || rc=$?
+  [ "$rc" -ne 0 ]
+  wait_for "$T/killed"
+  [ ! -e "$T/finished" ]
+}
+
+@test "SIGKILL of the runner alone still kills its container" {
+  slow_stub
+  sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
+  pid=$!
+  wait_for "$T/argv"
+  kill -KILL "$pid"
+  wait_for "$T/killed"
+  grep -qx "docker kill $(cname)" "$T/stub.log"
+}
+
+@test "SIGKILL of the whole group while the container is being created: the watcher retries the kill" {
+  creating_stub
+  setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
+  wait_for "$T/argv"
+  kill -KILL -- "-$(cat "$T/pg")"
+  wait_for "$T/killed"
+  sleep 0.3
+  [ ! -e "$T/finished" ]
+}
+
+@test "without setsid the runner refuses (exit 125) before starting anything" {
+  rm -f "$T/bin/setsid"
+  gc "$ROOT" "$ROOT/work" true
+  [ "$status" -eq 125 ]
+  [[ "$stderr" == *setsid* ]]
+  [ ! -e "$T/argv" ]
+}
+
+@test "a watcher that never starts fails the runner (exit 125) before the container starts" {
+  slow_stub
+  stub setsid 'exit 0'
+  ln -sf "$(PATH=/usr/bin:/bin command -v timeout)" "$T/bin/timeout"
+  run --separate-stderr timeout 30 sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" true
+  [ "$status" -eq 125 ]
+  [[ "$stderr" == *"watcher did not start"* ]]
+  [ ! -e "$T/argv" ]
 }

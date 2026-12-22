@@ -40,12 +40,19 @@
 # the network.
 #
 # The container dies with the runner. Each gets a unique --name
-# (arb-gate-<pid>-<time>-<random>). A TERM, INT or HUP ends the runner, and
-# its EXIT trap kills the container by name before it exits. A SIGKILL (an
-# Arbitron cancel kills the node's whole process group) cannot be trapped:
-# the engine's run reports its exit status down a pipe to a watcher in its
-# own session (setsid, when the host has it), and when the pipe closes
-# without one (everything here was killed), the watcher kills the container.
+# (arb-gate-<pid>-<time>-<random>). Before the engine starts, a watcher runs
+# in its own session (setsid; without setsid the runner refuses, exit 125)
+# and is ready: it reads a FIFO the runner holds open, on which the engine's
+# own process first writes its pid and the runner, when the run ends by
+# itself, writes its exit status. When the FIFO closes without a status
+# (the runner died, by any signal: a TERM or HUP, or a SIGKILL, as an
+# Arbitron cancel kills the node's whole process group), the watcher kills
+# the container by name, retrying while the container may still be in
+# creation: until a kill succeeds, for as long as the engine's run lives
+# and for 30 seconds after. The runner traps nothing: the watcher is the
+# one way its container dies. A runner started in the background by a
+# non-interactive shell (gates.sh starts it so) ignores INT: gates.sh
+# sends it TERM.
 #
 # Exit 125 when the container cannot be started (bad arguments, no image, no
 # engine); otherwise the command's own exit status.
@@ -79,6 +86,7 @@ case "$IMAGE" in -*) fail "ARB_GATE_IMAGE must not begin with '-'" ;; esac
 ENGINE="${ARB_GATE_ENGINE:-docker}"
 case "$ENGINE" in docker|podman) ;; *) fail "ARB_GATE_ENGINE must be docker or podman: $ENGINE" ;; esac
 command -v "$ENGINE" >/dev/null 2>&1 || fail "$ENGINE not found"
+command -v setsid >/dev/null 2>&1 || fail "setsid not found (the container's watcher needs its own session)"
 
 # cache_mount <var> <dir> <target>: validate an optional read-only cache.
 check_cache() {
@@ -137,20 +145,34 @@ while [ "$i" -lt "$N" ]; do
   i=$((i + 1))
 done
 
-# watch: the watcher (stdin: the pipe from the run). "done <status>" ends it
-# with that status; anything else, the pipe's end included, kills the container.
+# The watcher: $1 engine, $2 name, $3 a private directory holding the FIFO
+# w. It marks itself ready, opens w (the runner then holds the write end),
+# removes the directory, and reads "pid <n>" (the engine's run) and "done
+# <status>" (ends it with that status). At the FIFO's end without a status,
+# it kills the container, retrying every
+# half second until a kill succeeds, as long as the run lives, then 30
+# seconds more (the engine may still be creating it).
 # shellcheck disable=SC2016 # the watcher's own script
-WATCH='IFS= read -r l; case "$l" in "done "*) exit "${l#done }" ;; esac; "$1" kill "$2" >/dev/null 2>&1; exit 125'
-watch() {
-  if command -v setsid >/dev/null 2>&1; then setsid sh -c "$WATCH" _ "$ENGINE" "$NAME"
-  else sh -c "$WATCH" _ "$ENGINE" "$NAME"; fi
-}
-DONE=""
-trap 'trap "" HUP INT TERM; [ -n "$DONE" ] || "$ENGINE" kill "$NAME" >/dev/null 2>&1' EXIT
-trap 'exit 1' HUP INT TERM
-exec 4>&1
-{ rc=0; "$ENGINE" "$@" >&4 4>&- || rc=$?; printf 'done %s\n' "$rc"; } | watch 4>&- >/dev/null 2>&1 &
+WATCH=': > "$3/ready"; exec < "$3/w"; rm -rf "$3"; p=""
+while IFS= read -r l; do case "$l" in "pid "*) p="${l#pid }" ;; "done "*) exit "${l#done }" ;; esac; done
+g=0
+until "$1" kill "$2" >/dev/null 2>&1; do
+  if ! kill -0 "$p" 2>/dev/null; then g=$((g + 1)); [ "$g" -le 60 ] || exit 125; fi
+  sleep 0.5
+done
+exit 125'
+W="$(mktemp -d)" || fail "cannot make the watcher's directory"
+mkfifo "$W/w" || { rm -rf "$W"; fail "cannot make the watcher's FIFO"; }
+setsid sh -c "$WATCH" _ "$ENGINE" "$NAME" "$W" < /dev/null > /dev/null 2>&1 &
+i=0
+until [ -e "$W/ready" ]; do
+  [ "$i" -lt 100 ] || { rm -rf "$W"; fail "the container's watcher did not start"; }
+  sleep 0.1; i=$((i + 1))
+done
+exec 7> "$W/w"
+# shellcheck disable=SC2016 # the engine's own pid, then the engine
+sh -c 'printf "pid %s\n" "$$" >&7 || exit 125; exec "$@" 7>&-' _ "$ENGINE" "$@" &
 rc=0
 wait "$!" || rc=$?
-DONE=1
+printf 'done %s\n' "$rc" >&7 || true
 exit "$rc"
