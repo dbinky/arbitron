@@ -11,7 +11,7 @@ setup() {
   ROOT="$T/ws"
   mkdir -p "$ROOT/work/sub" "$T/gomod" "$T/npm"
   export ARB_GATE_IMAGE=arb-gate:test DOCKER_RC=0
-  unset ARB_GATE_ENGINE ARB_GATE_GOMODCACHE ARB_GATE_NPM_CACHE ARB_GATE_MEMORY ARB_GATE_CPUS
+  unset ARB_GATE_ENGINE ARB_GATE_GOCACHE ARB_GATE_GOMODCACHE ARB_GATE_NPM_CACHE ARB_GATE_MEMORY ARB_GATE_CPUS
   argv_stub docker
 }
 
@@ -33,8 +33,8 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   has_pair --network none
   has_pair --cap-drop ALL
   has_pair --security-opt no-new-privileges
-  has_pair -v "$ROOT:$ROOT"
-  has_pair -w "$ROOT/work"
+  has_pair -v "$ROOT:/arb/src"
+  has_pair -w /arb/src/work
 }
 
 @test "the image's own entrypoint is cleared: the gate runs only its command" {
@@ -211,5 +211,49 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   chmod 600 "$T/copy/gate-seccomp.json"
   [ "$status" -eq 125 ]
   [[ "$stderr" == *gate-seccomp.json* ]]
+  [ ! -e "$T/argv" ]
+}
+
+# --- Go's caches see one path (item 2)
+
+@test "a go command sees the snapshot at one fixed path, so Go's caches match across snapshots" {
+  gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 0 ]
+  has_pair -v "$ROOT:/arb/src"
+  has_pair -w /arb/src/work
+  ! grep -qx -- "$ROOT:$ROOT" "$T/argv" || false
+  gc "$ROOT/" "$ROOT" go build ./...
+  has_pair -v "$ROOT:/arb/src"
+  has_pair -w /arb/src
+}
+
+@test "any other command keeps the snapshot at its own path" {
+  gc "$ROOT" "$ROOT/work" npx tsc --noEmit
+  [ "$status" -eq 0 ]
+  has_pair -v "$ROOT:$ROOT"
+  has_pair -w "$ROOT/work"
+}
+
+@test "ARB_GATE_GOCACHE mounts the commit's Go cache read-write as GOCACHE" {
+  mkdir -p "$T/goc"
+  ARB_GATE_GOCACHE="$T/goc" gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 0 ]
+  has_pair -v "$T/goc:/arb/gocache"
+  has_pair -e GOCACHE=/arb/gocache
+  ! has_pair -e GOCACHE=/tmp/gocache || false
+}
+
+@test "without ARB_GATE_GOCACHE the Go cache is the container's own" {
+  gc "$ROOT" "$ROOT/work" go test ./...
+  has_pair -e GOCACHE=/tmp/gocache
+  ! grep -q ':/arb/gocache$' "$T/argv" || false
+}
+
+@test "a bad ARB_GATE_GOCACHE exits 125" {
+  mkdir -p "$T/a:b"
+  for g in rel/dir "$T/none" "$T/a:b" "$ROOT" "$ROOT/work" "$T"; do
+    ARB_GATE_GOCACHE="$g" gc "$ROOT" "$ROOT/work" go test ./...
+    [ "$status" -eq 125 ] || { echo "accepted: $g" >&2; return 1; }
+  done
   [ ! -e "$T/argv" ]
 }

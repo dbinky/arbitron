@@ -183,6 +183,22 @@
 # logs and the outgoing commits), tamper (its findings are this run's
 # evidence for --record-judge) and wiring (it reads the approved plan).
 #
+# GO CACHE. Go's own build and test cache works across the fresh snapshots:
+# every go command of a commit gets that commit's cache,
+# ARB_GATE_GOCACHE_ROOT/<sha> (default <trusted root>/gocache; "off" gives
+# each container its own throwaway cache). A base's cache is used only by
+# runs of the base; a head's starts as a COPY of its base's, so a package the
+# change does not reach reports "(cached)" instead of building and running
+# again, and a head can never change what another commit's runs read (its
+# code runs with write access to its own cache only). gate-container.sh
+# mounts a go command's snapshot at /arb/src, since a package's directory is
+# part of Go's cache keys, and each snapshot gets paths unchanged since the
+# base stamped with an mtime fixed by their content (stamp), since Go knows a
+# file a test reads only by path, size and mtime. Suites never pass
+# -count=1; the isolation re-runs and repeat mode do (they exist to run the
+# test again). Caches unused for ARB_GATE_GOCACHE_DAYS (default 3) are
+# removed.
+#
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
 # fetched from repo_url, and writes <trusted root>/baselines/<sha>.json. It
@@ -349,6 +365,15 @@ case "$GCACHE" in
 esac
 GCACHE_DAYS="${ARB_GATE_CACHE_DAYS:-14}"
 int_or_die ARB_GATE_CACHE_DAYS "$GCACHE_DAYS"
+# Go's own cache, one per commit (GO CACHE): an absolute directory, or off.
+GOC_ROOT="${ARB_GATE_GOCACHE_ROOT-$TR/gocache}"
+case "$GOC_ROOT" in
+  off) GOC_ROOT="" ;;
+  /*) ;;
+  *) die "ARB_GATE_GOCACHE_ROOT must be an absolute directory or off: $GOC_ROOT" ;;
+esac
+GOC_DAYS="${ARB_GATE_GOCACHE_DAYS:-3}"
+int_or_die ARB_GATE_GOCACHE_DAYS "$GOC_DAYS"
 
 TMP="$(mktemp -d)"
 # The prepared dashboard dependencies are made read-only; restore write
@@ -360,6 +385,10 @@ arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
 EV="$TR/evidence/$INIT_RUN/$H"
 arb_evidence_lock || fail "$ARB_ERR"
+# Commit Go caches nobody used for ARB_GATE_GOCACHE_DAYS go away.
+if [ -n "$GOC_ROOT" ] && [ -d "$GOC_ROOT" ]; then
+  find "$GOC_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +"$GOC_DAYS" -exec rm -rf {} + 2>/dev/null || true
+fi
 
 # =========================================================================
 # Record-judge mode
@@ -419,16 +448,53 @@ run_files() {
   )
 }
 
+# goc_dir <sha> [<seed-sha>]: GOC, the Go cache of commit <sha>, made on first
+# use: a copy of <seed-sha>'s when that exists, else empty. A commit's cache is
+# written only by runs of that commit's own code; a head starts from a COPY
+# of its base's, so it can never change what another commit's runs read.
+# GOC is empty (no persistent cache) when it is off or cannot be made.
+goc_dir() {
+  GOC=""
+  [ -n "$GOC_ROOT" ] || return 0
+  _goc_d="$GOC_ROOT/$1"
+  if [ ! -d "$_goc_d" ]; then
+    mkdir -p "$GOC_ROOT" 2>/dev/null && command -v flock >/dev/null 2>&1 || return 0
+    exec 7>>"$GOC_ROOT/.lock" || return 0
+    if flock 7 && [ ! -d "$_goc_d" ]; then
+      if _goc_t="$(mktemp -d "$GOC_ROOT/.seed.XXXXXX")"; then
+        if [ -n "${2:-}" ] && [ -d "$GOC_ROOT/$2" ] && [ ! -L "$GOC_ROOT/$2" ] &&
+           ! cp -R "$GOC_ROOT/$2/." "$_goc_t/" 2>/dev/null; then
+          # A partial copy is still a valid Go cache (Go re-checks each
+          # entry), but start empty rather than half seeded.
+          rm -rf "$_goc_t" && mkdir "$_goc_t" || true
+        fi
+        [ -d "$_goc_t" ] && mv "$_goc_t" "$_goc_d" || rm -rf "$_goc_t"
+      fi
+    fi
+    exec 7>&-
+    [ -d "$_goc_d" ] || return 0
+  fi
+  touch "$_goc_d" 2>/dev/null || true
+  GOC="$_goc_d"
+}
+
 # run_in <root> <cwd> <cmd> [args...]: run branch code through the runner.
+# A go command gets the Go cache of the snapshot's commit (GO CACHE): the
+# base's for $TMP/snap-base, the head's (seeded from the base's) otherwise.
 # Exit 127: tool missing (host). Exit 126: runner missing.
 run_in() {
   _root="$1"; _cwd="$2"; shift 2
+  GOC=""
+  if [ "$1" = go ]; then
+    if [ "$_root" = "$TMP/snap-base" ]; then goc_dir "$BASE_SNAP_SHA"; else goc_dir "$H" "${B:-}"; fi
+  fi
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&- 7>&- 6>&-
+    if [ -n "$GOC" ]; then (cd "$_cwd" && GOCACHE="$GOC" "$@") 9>&- 7>&- 6>&-
+    else (cd "$_cwd" && "$@") 9>&- 7>&- 6>&-; fi
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 7>&- 6>&-
+    ARB_GATE_GOCACHE="$GOC" ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 7>&- 6>&-
   fi
 }
 
@@ -455,7 +521,59 @@ why() {
 }
 
 # fresh <sha> <dir>: a new snapshot of <sha> (see WHERE BRANCH CODE RUNS).
-fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; }
+fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; stamp "$1" "$2"; }
+
+# stamp <sha> <dir>: with the Go cache on, give each path of a fresh
+# snapshot that is the SAME git object as at the base (every path, and the
+# root, in a snapshot of the base itself) an mtime fixed by its object id.
+# Go's test cache knows a file or directory a test read only by its path,
+# size and mtime, never its content; checkout writes every file "now", so no
+# test that reads a file could reuse a result. A path the head changed keeps
+# the time it was written: head content never takes the stamp of other
+# content. Symbolic links and submodules are left alone (utime would follow
+# a link out of the snapshot). Best effort: a failure leaves the times as
+# written, which only costs cache hits.
+# shellcheck disable=SC2016 # a perl program, not shell
+STAMP_PL='
+use strict; use warnings; use Time::HiRes ();
+my ($dir, $head, $base, $root) = @ARGV;
+sub rd {
+  my %t; local $/ = "\0";
+  open(my $fh, "<", $_[0]) or die "$_[0]: $!";
+  while (my $l = <$fh>) {
+    chomp $l; my ($m, $p) = split /\t/, $l, 2; next unless defined $p;
+    my ($mode, $type, $oid) = split / /, $m;
+    next unless defined $oid && ($type eq "blob" || $type eq "tree") && $mode ne "120000";
+    $t{$p} = $oid;
+  }
+  close $fh; return \%t;
+}
+sub at { my $o = shift; return 1000000000 + (hex(substr($o, 0, 7)) % (1 << 28)) + (hex(substr($o, 7, 8)) % 1000000000) / 1e9 }
+my $h = rd($head); my $b = $base eq "-" ? undef : rd($base);
+for my $p (keys %$h) {
+  next if $b && !(defined $b->{$p} && $b->{$p} eq $h->{$p});
+  my $f = "$dir/$p";
+  next if -l $f || ! -e $f;
+  my $t = at($h->{$p}); Time::HiRes::utime($t, $t, $f) or die "utime $p: $!";
+}
+if ($root ne "-") { my $t = at($root); Time::HiRes::utime($t, $t, $dir) or die "utime root: $!"; }
+'
+# ls_tree <sha>: $TMP/ls.<sha>, the commit's paths with their objects, once.
+ls_tree() {
+  [ -f "$TMP/ls.$1" ] && return 0
+  tg ls-tree -r -t -z "$1" > "$TMP/ls.$1.tmp" 2>/dev/null && mv "$TMP/ls.$1.tmp" "$TMP/ls.$1"
+}
+stamp() {
+  [ -n "$GOC_ROOT" ] || return 0
+  ls_tree "$1" || return 0
+  if [ "$1" = "${BASE_SNAP_SHA:-}" ]; then
+    _st_b=-; _st_r="$(tg rev-parse --verify -q "$1^{tree}" 2>/dev/null)" || _st_r=-
+  else
+    [ -n "${B:-}" ] && ls_tree "$B" || return 0
+    _st_b="$TMP/ls.$B"; _st_r=-
+  fi
+  perl -e "$STAMP_PL" "$2" "$TMP/ls.$1" "$_st_b" "$_st_r" 2>/dev/null || true
+}
 
 # rerun_evidence <log> <pkg> <top> <rc>: the evidence of one re-run, or
 # null when the run is not a complete, well-formed run of <top> alone in
@@ -670,6 +788,7 @@ if [ "$MODE" = record ]; then
     S="$(tg rev-parse --verify -q "$INIT_BASE^{commit}")" || refuse "the init base $INIT_BASE is not a commit"
   fi
   OUT="$BL_DIR/$S.json"
+  BASE_SNAP_SHA="$S"
   [ "$REPLACE" = true ] || [ ! -e "$OUT" ] || refuse "a baseline of $S already exists (--replace to overwrite it)"
   MOD="$(tg show "$S:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
   fresh "$S" "$TMP/snap-base"
@@ -711,6 +830,7 @@ fi
 arb_fetch_target || fail "$ARB_ERR"
 arb_check_base "$H" || refuse "$ARB_ERR"
 B="$INIT_BASE"
+BASE_SNAP_SHA="$B"
 
 if [ "$MODE" = repeat ]; then
   [ "$PLAN_OK" = true ] || refuse "no approved plan for this run: ${PLAN_ERR:-no --slice-key given}"

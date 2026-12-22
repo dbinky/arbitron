@@ -64,7 +64,10 @@ setup() {
   : > "$T/gofmt.out"
   printf 'example.com/m/domain/thing example.com/m/domain/other\n' > "$T/list.txt"
   printf 'example.com/m/domain/thing\n' > "$T/pkgs.txt"
+  unset GOCACHE ARB_GATE_GOCACHE_ROOT ARB_GATE_GOCACHE_DAYS
   stub go '
+case "$PWD" in *snap-base*) w=base ;; *) w=head ;; esac
+echo "$w $1 ${GOCACHE:-none}" >> "'"$T"'/gocache.log"
 case "$1" in
   build) [ -z "${GO_BUILD_HOOK:-}" ] || sh -c "$GO_BUILD_HOOK"; exit "$GO_BUILD_RC" ;;
   vet) exit "$GO_VET_RC" ;;
@@ -3344,4 +3347,133 @@ reused() { j ".gates[\"$1\"].reused"; }
   [ -d "$T/gcache/1111new" ]
   ARB_GATE_CACHE_DAYS=x gates
   [ "$status" -eq 2 ]
+}
+
+# --- Go's own build and test cache, per commit (item 2)
+
+# gocache_log: "<base|head> <go subcommand> <GOCACHE or none>" per go call.
+gocache_log() { cat "$T/gocache.log" 2>/dev/null || true; }
+
+@test "gocache: head runs use the head commit's Go cache, base runs the base commit's" {
+  touch_go
+  gates
+  [ "$status" -eq 0 ]
+  h="$(head_sha)"
+  root="$T/trusted/gocache"
+  [ -n "$(gocache_log | grep "^base test $root/$BASE\$")" ]
+  [ -n "$(gocache_log | grep "^head test $root/$h\$")" ]
+  [ -n "$(gocache_log | grep "^head build $root/$h\$")" ]
+  [ -z "$(gocache_log | grep -v -e "^base [a-z]* $root/$BASE\$" -e "^head [a-z]* $root/$h\$")" ]
+}
+
+@test "gocache: a head's Go cache starts as a copy of its base's, and never writes the base's" {
+  export ARB_GATE_GOCACHE_ROOT="$T/goc"
+  mkdir -p "$T/goc/$BASE"; echo seed > "$T/goc/$BASE/seed"
+  touch_go
+  GO_HEAD_HOOK='echo head > "$GOCACHE/headwrote"' gates
+  [ "$status" -eq 0 ]
+  h="$(head_sha)"
+  [ "$(cat "$T/goc/$h/seed")" = seed ]
+  [ -f "$T/goc/$h/headwrote" ]
+  [ ! -e "$T/goc/$BASE/headwrote" ]
+  # An existing head cache is used as it is, never seeded again.
+  rm "$T/goc/$h/seed"
+  gates
+  [ ! -e "$T/goc/$h/seed" ]
+  [ -f "$T/goc/$h/headwrote" ]
+  [ -z "$(find "$T/goc" -maxdepth 1 -name '.seed*')" ]
+}
+
+@test "gocache: off passes no Go cache; a relative root is bad input" {
+  touch_go
+  ARB_GATE_GOCACHE_ROOT=off gates
+  [ "$status" -eq 0 ]
+  [ -z "$(gocache_log | grep -v ' none$')" ]
+  ARB_GATE_GOCACHE_ROOT=rel/dir gates
+  [ "$status" -eq 2 ]
+}
+
+@test "gocache: commit caches unused for ARB_GATE_GOCACHE_DAYS are pruned" {
+  export ARB_GATE_GOCACHE_ROOT="$T/goc"
+  mkdir -p "$T/goc/0000old" "$T/goc/1111new"
+  touch -d '10 days ago' "$T/goc/0000old"
+  touch_go
+  gates
+  [ ! -e "$T/goc/0000old" ]
+  [ -d "$T/goc/1111new" ]
+  ARB_GATE_GOCACHE_DAYS=x gates
+  [ "$status" -eq 2 ]
+}
+
+@test "gocache: a custom runner is given the commit's Go cache in ARB_GATE_GOCACHE" {
+  export ARB_GATE_GOCACHE_ROOT="$T/goc"
+  stub runner 'echo "runner-gocache ${ARB_GATE_GOCACHE:-none} $3" >> "'"$T"'/runner.log"; cd "$2" && shift 2 && exec "$@"'
+  touch_go
+  ARB_GATE_RUNNER="$T/stubs/runner" gates
+  [ "$status" -eq 0 ]
+  grep -qx "runner-gocache $T/goc/$(head_sha) go" "$T/runner.log"
+  grep -qx "runner-gocache $T/goc/$BASE go" "$T/runner.log"
+}
+
+@test "gocache: only re-runs and repeat runs pass -count=1; the suites may use Go's test cache" {
+  touch_go
+  head_fail "$T/head.json"
+  rerun_pass 1
+  gates
+  [ -n "$(reruns)" ]
+  [ -z "$(reruns | grep -v -- ' -count=1 ')" ]
+  [ -z "$(calls go | grep '^test' | grep -v -- ' -run ' | grep -- '-count')" ]
+}
+
+# stamp_of <rev:path>: the whole seconds of the mtime gates.sh gives an
+# unchanged path (fixed by its git object id).
+stamp_of() { local o; o="$(git -C "$WORK" rev-parse "$1")"; echo $((1000000000 + (0x${o:0:7} % (1 << 28)))); }
+# mt <file> <path>: the whole-second mtime the hook recorded for <path>.
+mt() { awk -v p="$2" '$1 == p { print $2 }' "$1" | cut -d. -f1; }
+
+@test "gocache: in a head snapshot a path unchanged since the base gets an mtime fixed by its content; a changed one keeps its own" {
+  touch_go
+  hook="stat -c '%n %.9Y' adapter/x/x.go adapter/x domain/thing/thing.go domain/thing go.mod"
+  GO_HEAD_HOOK="$hook > $T/mt1.log" gates
+  [ "$status" -eq 0 ]
+  GO_HEAD_HOOK="$hook > $T/mt2.log" gates
+  [ "$status" -eq 0 ]
+  h="$(head_sha)"
+  [ "$(mt "$T/mt1.log" adapter/x/x.go)" = "$(stamp_of "$h:adapter/x/x.go")" ]
+  [ "$(mt "$T/mt1.log" adapter/x)" = "$(stamp_of "$h:adapter/x")" ]
+  [ "$(mt "$T/mt1.log" go.mod)" = "$(stamp_of "$h:go.mod")" ]
+  # Two snapshots: the same mtime, to the nanosecond.
+  [ "$(grep '^adapter/x/x.go ' "$T/mt1.log")" = "$(grep '^adapter/x/x.go ' "$T/mt2.log")" ]
+  # The changed file and its directory keep the time they were written.
+  now="$(date +%s)"
+  [ "$(mt "$T/mt1.log" domain/thing/thing.go)" -gt $((now - 3600)) ]
+  [ "$(mt "$T/mt1.log" domain/thing)" -gt $((now - 3600)) ]
+}
+
+@test "gocache: in a snapshot of the base every path's mtime is fixed by its content" {
+  touch_go
+  GO_RACE_BASE_HOOK="stat -c '%n %.9Y' domain/thing/thing.go domain/thing . > $T/mtb.log" gates
+  [ "$status" -eq 0 ]
+  [ "$(mt "$T/mtb.log" domain/thing/thing.go)" = "$(stamp_of "$BASE:domain/thing/thing.go")" ]
+  [ "$(mt "$T/mtb.log" domain/thing)" = "$(stamp_of "$BASE:domain/thing")" ]
+  [ "$(mt "$T/mtb.log" .)" = "$(stamp_of "$BASE^{tree}")" ]
+}
+
+@test "gocache: with the Go cache off, snapshots keep the time they were written" {
+  touch_go
+  ARB_GATE_GOCACHE_ROOT=off GO_HEAD_HOOK="stat -c '%n %.9Y' adapter/x/x.go > $T/mt.log" gates
+  [ "$status" -eq 0 ]
+  [ "$(mt "$T/mt.log" adapter/x/x.go)" -gt $(( $(date +%s) - 3600 )) ]
+}
+
+@test "gocache: a symbolic link in a snapshot is never followed when stamping" {
+  echo keep > "$T/outside"
+  touch -d '2015-01-01 00:00:00' "$T/outside"
+  before="$(stat -c %.9Y "$T/outside")"
+  ln -s "$T/outside" "$WORK/adapter/x/link"; change
+  set_base
+  touch_go
+  gates
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %.9Y "$T/outside")" = "$before" ]
 }

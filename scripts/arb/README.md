@@ -61,6 +61,17 @@ inputs (limits, baseline, named tests, raced packages). A reused gate says so
 cached; a damaged entry is a miss. The header of `lib/gates.sh` has the
 details.
 
+## Go's own cache
+
+Each commit gets its own Go build and test cache,
+`ARB_GATE_GOCACHE_ROOT/<sha>` (default `<trusted root>/gocache`, `off` to
+disable), mounted read-write into the gate container at `/arb/gocache`. A head
+starts from a copy of its base's cache, so packages the change does not reach
+are reported `(cached)`; no commit's code can write another commit's cache.
+For Go's keys to match across snapshots, a go command sees its snapshot at
+`/arb/src`, and paths unchanged since the base get an mtime fixed by their
+content. Unused caches go after `ARB_GATE_GOCACHE_DAYS` (default 3).
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`
