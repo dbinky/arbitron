@@ -58,8 +58,9 @@ embedded-dist and scripts in `ARB_GATE_CACHE` (default
 commits, the tier, the gate scripts, runner and image, and each gate's own
 inputs (limits, baseline, named tests, raced packages). A reused gate says so
 (`reused: true`, and a `reused` list in the summary). Failures are never
-cached; a damaged entry is a miss. The header of `lib/gates.sh` has the
-details.
+cached; a damaged entry is a miss. A package's race baseline at a base that
+was itself raced, as a head, in a cached pass is taken from that result
+rather than raced again. The header of `lib/gates.sh` has the details.
 
 ## Go's own cache
 

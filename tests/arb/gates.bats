@@ -3477,3 +3477,57 @@ mt() { awk -v p="$2" '$1 == p { print $2 }' "$1" | cut -d. -f1; }
   [ "$status" -eq 0 ]
   [ "$(stat -c %.9Y "$T/outside")" = "$before" ]
 }
+
+# --- Race baseline from the base commit's cached race run (item 3)
+
+@test "race: the race baseline takes a package's result from a cached race run of the base commit" {
+  cache_on
+  touch_go
+  { ev domain/thing TestOnlyHead pass; ev domain/thing - pass; } > "$T/race.json"
+  gates
+  [ "$(gs race)" = pass ]
+  set_base
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  : > "$T/stub.log"
+  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" gates
+  [ "$(gs race)" = pass ]
+  [ ! -e "$T/racebase.log" ]
+  [ "$(jq -r '.race.covered | join(",")' "$T/trusted/baselines/$BASE.json")" = ./domain/thing ]
+  [ "$(jq -r '.race.tests["example.com/m/domain/thing"].TestOnlyHead' "$T/trusted/baselines/$BASE.json")" = pass ]
+  [[ "$(gd race)" == *"cached"* ]]
+}
+
+@test "race: a base result cached under another race limit is recorded afresh" {
+  cache_on
+  touch_go
+  gates
+  set_base
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" ARB_RACE_TEST_TIMEOUT=301m gates
+  [ "$(gs race)" = pass ]
+  [ "$(wc -l < "$T/racebase.log")" = 1 ]
+}
+
+@test "race: a race failure is never excused by a cached base result of a passing race run" {
+  cache_on
+  touch_go
+  gates
+  set_base
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  head_fail "$T/race.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates
+  [ "$(gs race)" = fail ]
+}
+
+@test "cache: a file the entry does not list makes it a miss" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  echo extra > "$e/extra"
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+}

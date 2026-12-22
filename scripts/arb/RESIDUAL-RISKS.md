@@ -156,3 +156,17 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     limit can still excuse a head failure after the limit changes; stored
     race baselines are cleared once when this change is installed, and
     recording each baseline's limit and environment ships separately.
+21. **A cached pass stands for its commit until it is pruned.** `gates.sh`
+    reuses a gate's pass on the same commit and inputs instead of running it
+    again, so a flaky pass is not re-rolled, and an environment fault fixed
+    after a pass (the module cache, the image under the same id) is not
+    re-checked. Failures are never cached. `ARB_GATE_CACHE=off` restores the
+    old behaviour.
+22. **A head reuses Go test results its base's own code recorded.** A head's
+    Go cache starts as a copy of its base's, and Go trusts its cache: a
+    package the change does not reach reports the base's result. The base is
+    on the target branch (merged code), and its own runs already decide the
+    baseline, so this gives merged code no power it did not have. No head can
+    write a cache another commit reads, and a file the head changed never
+    takes the mtime of other content. `ARB_GATE_GOCACHE_ROOT=off` gives
+    every container its own throwaway cache again.

@@ -178,7 +178,11 @@
 # built aside and renamed into place under a lock, read from a private copy,
 # and trusted only whole: entry.json for this key exactly, every listed file
 # a regular file with its recorded SHA-256; anything else is a miss. Commit
-# directories unused for ARB_GATE_CACHE_DAYS (default 14) are removed. Never
+# directories unused for ARB_GATE_CACHE_DAYS (default 14) are removed. The
+# race baseline of a package at the base is the base's own race result: one
+# a cached race pass of the base commit itself (same suite and race limit)
+# already holds is taken from it instead of racing the base again; the head
+# is still raced, and judged against it. Never
 # cached: format, layering and sqlc (cheap), secrets (it scans this run's
 # logs and the outgoing commits), tamper (its findings are this run's
 # evidence for --record-judge) and wiring (it reads the approved plan).
@@ -980,6 +984,12 @@ gc_check() {
                                    and (.value | type) == "string" and (.value | test("^[0-9a-f]{64}$")))' \
     "$1/entry.json" >/dev/null 2>&1 || return 1
   jq -r '.files | to_entries[] | "\(.value) \(.key)"' "$1/entry.json" > "$TMP/gc.sums" 2>/dev/null || return 1
+  # Nothing in the entry that it does not list.
+  for _gc_f in "$1"/* "$1"/.[!.]*; do
+    [ -e "$_gc_f" ] || [ -L "$_gc_f" ] || continue
+    [ "${_gc_f##*/}" = entry.json ] && continue
+    awk -v n="${_gc_f##*/}" '$2 == n { f = 1 } END { exit !f }' "$TMP/gc.sums" || return 1
+  done
   while read -r _gc_s _gc_f; do
     [ -f "$1/$_gc_f" ] && [ ! -L "$1/$_gc_f" ] || return 1
     [ "$(arb_sha256 < "$1/$_gc_f")" = "$_gc_s" ] || return 1
@@ -1313,6 +1323,40 @@ if want go-tests; then
 fi
 
 # --- race (its own baseline section) ---------------------------------------------
+# race_base_cached: the race baseline of a package at the base is the base
+# commit's own race result. When a cached race pass whose HEAD was the base
+# (same suite: scripts, runner, image; same race limit) holds a complete
+# result for a package of $TMP/race.atbase, that result is taken into
+# $TMP/race-cached.res and the package leaves race.atbase, so it is not
+# raced at the base again. Only the base's own results are taken, never a
+# verdict: the head is still raced and judged against them. RACE_NOTE says
+# how many.
+race_base_cached() {
+  echo '{"packages":{},"tests":{}}' > "$TMP/race-cached.res"
+  RACE_NOTE=""
+  [ -s "$TMP/race.atbase" ] && gc_init && [ -d "$GCACHE/$B" ] || return 0
+  pkg_paths "$TMP/race.atbase" > "$TMP/race.atbase.exp"
+  for _rb_e in "$GCACHE/$B"/race.*; do
+    gc_fetch "$_rb_e" race || continue
+    [ -f "$GC_ENTRY/res.json" ] || continue
+    jq -e --arg s "$GC_SUITE" --arg t "$RACE_TIMEOUT" --arg b "$B" \
+      '.key.suite == $s and .key.race_timeout == $t and .key.head == $b' "$GC_ENTRY/entry.json" >/dev/null 2>&1 || continue
+    jq -s --rawfile e "$TMP/race.atbase.exp" '
+      .[0] as $have | .[1] as $r
+      | reduce ($e | split("\n") | map(select(. != "")) | .[]
+                | select(($have.packages[.] // null) == null and ($r.packages[.] // null) != null)) as $p
+          ($have; .packages[$p] = $r.packages[$p] | .tests[$p] = ($r.tests[$p] // {}))' \
+      "$TMP/race-cached.res" "$GC_ENTRY/res.json" > "$TMP/race-cached.res2" 2>/dev/null || continue
+    mv "$TMP/race-cached.res2" "$TMP/race-cached.res"
+  done
+  jq -rn --slurpfile c "$TMP/race-cached.res" --rawfile d "$TMP/race.atbase" --rawfile e "$TMP/race.atbase.exp" '
+    [($d | split("\n") | map(select(. != ""))), ($e | split("\n") | map(select(. != "")))] | transpose[]
+    | select(($c[0].packages[.[1]] // null) == null) | .[0]' > "$TMP/race.atbase.left" 2>/dev/null || {
+    echo '{"packages":{},"tests":{}}' > "$TMP/race-cached.res"; return 0; }
+  mv "$TMP/race.atbase.left" "$TMP/race.atbase"
+  _rb_n="$(jq '.packages | length' "$TMP/race-cached.res")"
+  [ "$_rb_n" -eq 0 ] || RACE_NOTE="; the race baseline of $_rb_n package(s) at $B is the base's own cached race result"
+}
 # race_key: RACE_X, the race gate's key beyond the commit: its packages, its
 # limit, and the race baseline's entries for exactly those packages (other
 # runs may add coverage for other packages without making this a miss).
@@ -1327,7 +1371,7 @@ race_key() {
     '{race_timeout: $t, dirs: ($d | split("\n") | map(select(. != ""))), race_baseline: $bl}')"
 }
 if want race; then
-  RACE_ERR=""
+  RACE_ERR=""; RACE_NOTE=""
   if [ "$TIER" = R1 ]; then
     skip_gate race tier_r1 "tier R1"
   elif [ ! -s "$TMP/race.dirs" ] && [ "$RACE_ALL" != true ]; then
@@ -1360,6 +1404,7 @@ if want race; then
         if [ "$d" = . ] || [ "$(tg cat-file -t "$B:${d#./}" 2>/dev/null || true)" = tree ]; then printf '%s\n' "$d" >> "$TMP/race.atbase"; fi
       done < "$TMP/race.missing"
       echo '{"packages":{},"tests":{}}' > "$TMP/race-base.res"
+      race_base_cached
       if [ -s "$TMP/race.atbase" ]; then
         fresh "$B" "$TMP/snap-base"
         pkg_paths "$TMP/race.atbase" > "$TMP/race-base.exp"
@@ -1370,6 +1415,9 @@ if want race; then
         WAIT_BASE=$((WAIT_BASE + SUITE_WAIT))
         [ "$rc" -eq 0 ] || RACE_ERR="could not record the race baseline at $B: $SUITE_ERR"
       fi
+      # What was raced now, over what the cache gave.
+      jq -s '{packages: (.[1].packages + .[0].packages), tests: (.[1].tests * .[0].tests)}' \
+        "$TMP/race-base.res" "$TMP/race-cached.res" > "$TMP/race-base.res2" && mv "$TMP/race-base.res2" "$TMP/race-base.res"
       if [ -z "$RACE_ERR" ]; then
         # Read-merge-write under the lock: a concurrent run's coverage stays.
         if bl_lock "$BL_PATH"; then
@@ -1410,8 +1458,8 @@ if want race; then
           WAIT_RACE=$((WAIT_RACE + ISO_WAIT))
         fi
         n="$(jq length "$TMP/race.new")"
-        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")$(flaky_note " (race)")"
-        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)$(flaky_note " (race)")"; fi
+        if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")$(flaky_note " (race)")$RACE_NOTE"
+        else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)$(flaky_note " (race)")$RACE_NOTE"; fi
         jq -s 'add | unique' "$TMP/new.json" "$TMP/race.new" > "$TMP/new2.json" && mv "$TMP/new2.json" "$TMP/new.json"
         race_key && gc_store race "$RACE_X" "res.json=$TMP/race.res" 'race.*' 'race-base.*'
       fi
