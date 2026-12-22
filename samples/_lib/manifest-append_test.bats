@@ -379,7 +379,8 @@ install_skip_ci_hook() {
 # --- Boundary
 
 install_racing_hook() {
-  # $1 = max number of foreign pushes
+  # $1 = max number of foreign pushes; $2 = branch (default dev-x)
+  local branch="${2:-dev-x}"
   mkdir -p "$WORK/.git/hooks"
   cat > "$WORK/.git/hooks/pre-push" <<HOOK
 #!/bin/sh
@@ -390,11 +391,11 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 c="$T/racer"
 [ -d "\$c" ] || git clone -q "$ORIGIN" "\$c" 2>/dev/null
 git -C "\$c" fetch -q origin
-git -C "\$c" checkout -q -B dev-x origin/dev-x
+git -C "\$c" checkout -q -B "$branch" "origin/$branch"
 echo \$n > "\$c/race-\$n.txt"
 git -C "\$c" add .
 git -C "\$c" commit -q -m "race \$n"
-git -C "\$c" push -q origin dev-x
+git -C "\$c" push -q origin "$branch"
 HOOK
   chmod +x "$WORK/.git/hooks/pre-push"
 }
@@ -417,9 +418,131 @@ HOOK
   install_racing_hook 5
   run_it "$(snap)" --workflow spec spec done '{}'
   fails_clean
+  [[ "$stderr" == *"push of dev-x failed twice"* ]]
   [ "$(cat "$T/race-count")" = 2 ]
   run git -C "$ORIGIN" cat-file -e "dev-x:$MP"
   [ "$status" -ne 0 ]
+}
+
+@test "a push lost to a concurrent clone under git 2.53 is retried once" {
+  export REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  git -C "$WORK" checkout -q --detach
+  install_racing_hook 1
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" "$REPO_ROOT/samples/_lib/manifest-append.sh" --workflow spec spec done '{}'
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"retrying once"* ]]
+  [ "$(cat "$T/race-count")" = 1 ]
+  [ "$(git -C "$ORIGIN" show dev-x:race-0.txt)" = 0 ]
+  [ "$(manifest dev-x | jq '.stages | length')" = 1 ]
+}
+
+@test "a remote rejection for another reason is not retried" {
+  git -C "$WORK" checkout -q --detach
+  mkdir -p "$ORIGIN/hooks"
+  cat > "$ORIGIN/hooks/pre-receive" <<HOOK
+#!/bin/sh
+echo '! [remote rejected] HEAD -> dev-x (incorrect old value provided)' >&2
+echo x >> "$T/reject-count"
+exit 1
+HOOK
+  chmod +x "$ORIGIN/hooks/pre-receive"
+  run_it "$(snap)" --workflow spec spec done '{}'
+  fails_clean
+  [[ "$stderr" == *"push of dev-x failed"* ]]
+  [[ "$stderr" != *"retrying once"* ]]
+  [ "$(wc -l < "$T/reject-count")" -eq 1 ]
+}
+
+@test "a remote rejection with altered whitespace is not a race" {
+  git -C "$WORK" checkout -q --detach
+  for line in '! [remote rejected] HEAD -> dev-x  (incorrect old value provided)' \
+              '! [remote rejected] HEAD -> dev-x (incorrect old value provided) ' \
+              ' ! [remote rejected]  HEAD -> dev-x (incorrect old value provided)'; do
+    rm -f "$T/near-count"
+    mkdir -p "$WORK/.git/hooks"
+    cat > "$WORK/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+echo x >> "$T/near-count"
+printf '%s\\n' '$line' >&2
+exit 1
+HOOK
+    chmod +x "$WORK/.git/hooks/pre-push"
+    run_it "$(snap)" --workflow spec spec done '{}'
+    fails_clean
+    [[ "$stderr" == *"push of dev-x failed"* ]]
+    [[ "$stderr" != *"retrying once"* ]]
+    [ "$(wc -l < "$T/near-count")" -eq 1 ]
+  done
+}
+
+@test "a numeric branch name does not match another branch's rejection" {
+  git -C "$WORK" checkout -q -b 1 origin/dev-x
+  git -C "$WORK" push -q origin 1
+  git -C "$WORK" checkout -q --detach
+  rm -f "$T/near-count"
+  mkdir -p "$WORK/.git/hooks"
+  cat > "$WORK/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+echo x >> "$T/near-count"
+printf '%s\\n' '! [remote rejected] HEAD -> 01 (incorrect old value provided)' >&2
+exit 1
+HOOK
+  chmod +x "$WORK/.git/hooks/pre-push"
+  BRANCH=1 run_it "$(BRANCH=1 snap)" --workflow spec spec done '{}'
+  fails_clean
+  [[ "$stderr" == *"push of 1 failed"* ]]
+  [[ "$stderr" != *"retrying once"* ]]
+  [ "$(wc -l < "$T/near-count")" -eq 1 ]
+}
+
+@test "a local branch push that loses a race under git 2.53 is reported as divergence" {
+  echo l > "$WORK/l.txt"
+  git -C "$WORK" add l.txt
+  git -C "$WORK" commit -q -m local
+  install_racing_hook 1
+  run_it "$(snap)" --workflow spec spec done '{}'
+  fails_clean
+  [[ "$stderr" == *"local dev-x diverged from origin (push rejected)"* ]]
+  [[ "$stderr" != *"retrying once"* ]]
+  [ "$(cat "$T/race-count")" = 1 ]
+  [ "$(git -C "$ORIGIN" show dev-x:race-0.txt)" = 0 ]
+}
+
+@test "a lost race on a branch whose name has regex characters is retried once" {
+  git -C "$WORK" checkout -q -b 'feat/x.y+' origin/dev-x
+  git -C "$WORK" push -q origin 'feat/x.y+'
+  git -C "$WORK" checkout -q --detach
+  install_racing_hook 1 'feat/x.y+'
+  BRANCH='feat/x.y+' run_it "$(BRANCH='feat/x.y+' snap)" --workflow spec spec done '{}'
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"retrying once"* ]]
+  [ "$(cat "$T/race-count")" = 1 ]
+  [ "$(git -C "$ORIGIN" show 'feat/x.y+:race-0.txt')" = 0 ]
+  [ "$(manifest 'feat/x.y+' | jq '.stages | length')" = 1 ]
+}
+
+@test "older git rejection forms still retry" {
+  git -C "$WORK" checkout -q --detach
+  for line in '! [rejected] HEAD -> dev-x (non-fast-forward)' \
+              "error: cannot lock ref 'refs/heads/dev-x'" \
+              'error: failed to update ref refs/heads/dev-x'; do
+    rm -f "$T/old-count"
+    mkdir -p "$WORK/.git/hooks"
+    cat > "$WORK/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+n=\$(cat "$T/old-count" 2>/dev/null || echo 0)
+[ "\$n" -lt 1 ] || exit 0
+echo \$((n + 1)) > "$T/old-count"
+printf '%s\\n' '$line' >&2
+exit 1
+HOOK
+    chmod +x "$WORK/.git/hooks/pre-push"
+    run_it "$(snap)" --workflow spec spec done '{}'
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"retrying once"* ]]
+    [ "$(cat "$T/old-count")" = 1 ]
+  done
+  [ "$(manifest dev-x | jq '.stages | length')" = 3 ]
 }
 
 # --- Integration
