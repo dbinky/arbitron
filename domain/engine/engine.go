@@ -95,6 +95,14 @@ type Engine struct {
 	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
 	// reverse.
 	walkersMu sync.Mutex
+	// retryGenerations is the per-instance retry generation, a sync.Map from
+	// instance id to *atomic.Uint64. A missing entry is generation 0. Retry
+	// samples it with one atomic load as its first action, before any lock or
+	// instance read; only retryTransitionLocked advances it, under walkersMu.
+	// Like walker ownership it is process-local and not persisted: a restart
+	// starts every instance at generation 0 and also loses the walker whose
+	// failure the old generation identified.
+	retryGenerations sync.Map // map[uuid.UUID]*atomic.Uint64
 	// contexts maps each instance id to its current registration.
 	contexts map[uuid.UUID]*walkerReg
 	// registrations holds every live walker registration by identity, so two
@@ -2283,16 +2291,29 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
+// retryGeneration returns the atomic generation counter for id, creating a
+// zero-valued entry when absent. It never takes e.walkersMu and never blocks on
+// a storage read, so a caller can sample it at any moment.
+func (e *Engine) retryGeneration(id uuid.UUID) *atomic.Uint64 {
+	if v, ok := e.retryGenerations.Load(id); ok {
+		return v.(*atomic.Uint64)
+	}
+	v, _ := e.retryGenerations.LoadOrStore(id, new(atomic.Uint64))
+	return v.(*atomic.Uint64)
+}
+
 // retryTransitionLocked performs Retry's hold check and every write the retry
 // makes, ending with the running transition and walker registration. The whole
 // section is atomic with respect to e.walkersMu: no admission that passed the
 // hold read can be observed without its walker, and a hold raised before the
-// read refuses the retry with nothing written.
+// read refuses the retry with nothing written. It also refuses a caller whose
+// generation snapshot predates the failure it would retry.
 func (e *Engine) retryTransitionLocked(
 	ctx context.Context,
 	instanceID uuid.UUID,
 	inst *instance.Instance,
 	variableEdits map[string]any,
+	generation uint64,
 ) (context.Context, error) {
 	e.walkersMu.Lock()
 	defer e.walkersMu.Unlock()
@@ -2314,6 +2335,9 @@ func (e *Engine) retryTransitionLocked(
 	}
 	if current.State != instance.StateFailed {
 		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
+	}
+	if e.retryGeneration(instanceID).Load() != generation {
+		return nil, fmt.Errorf("instance %s: the failure was already retried: %w", instanceID, instance.ErrNotFailed)
 	}
 	inst = current
 
@@ -2352,12 +2376,22 @@ func (e *Engine) retryTransitionLocked(
 	if err != nil {
 		return nil, fmt.Errorf("failed to update state: %w", err)
 	}
+	// Advancing the generation is the eligibility boundary for concurrent
+	// callers: a snapshot taken before this increment is stale once this retry
+	// succeeds, while one taken after it sees the new generation.
+	e.retryGeneration(instanceID).Add(1)
 	return runCtx, nil
 }
 
 // Retry resumes a failed instance from the failed node, optionally
 // applying variable edits.
 func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error {
+	// The eligibility snapshot is Retry's first action, before any lock or
+	// instance read. It never blocks, so a concurrent transition holding
+	// walkersMu cannot delay it; the transition re-checks this value under the
+	// lock.
+	generation := e.retryGeneration(instanceID).Load()
+
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
 		return err
@@ -2376,7 +2410,7 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 	// registration, one walkersMu section: a hold raised before the read refuses
 	// with nothing written, and one raised after it cannot stop a retry whose
 	// walker the report can already see.
-	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits, generation)
 	if err != nil {
 		return err
 	}

@@ -54,50 +54,161 @@ func (b *twoPartyBarrier) arrivals() int {
 	return b.arrived
 }
 
-// barrierInstanceStore wraps the fixture store: the first two Get calls for one
-// id read the row and then wait at a two-party barrier, so both retry callers
-// can pass the failed-state check before either transition starts. It also
-// counts the running-state writes for that id.
+// barrierInstanceStore wraps the fixture store for the concurrency tests. The
+// first two Get calls for one id can wait at a two-party barrier (Task 1) or at
+// per-call before/after-read gates (Task 2), so a test controls which retry
+// reads the failed row and when. It also records the writes a refused retry
+// must not make: state, variable and current-node writes, plus the running
+// state write itself.
 type barrierInstanceStore struct {
 	*mockInstanceRepo
 	id      uuid.UUID
 	barrier *twoPartyBarrier
 
+	// beforeRead, when set, is consulted with the 1-based Get number for id
+	// before the row is read. A non-nil result is waited on, bounded.
+	beforeRead func(n int) <-chan struct{}
+	// afterRead, when set, is consulted with the 1-based Get number for id
+	// after the row is read and before it is returned. A non-nil result is
+	// waited on, bounded. It replaces the symmetric barrier when set.
+	afterRead func(n int) <-chan struct{}
+	// beforeRunningWrite, when set, runs before an id running-state write and a
+	// non-nil result is waited on. It lets a test hold a retry inside its
+	// walkersMu section, after the transition's re-read and before the state
+	// write.
+	beforeRunningWrite func() <-chan struct{}
+	// failureTime, when set, is stamped on every failed write for id so two
+	// failures cannot be told apart by their stored timestamps.
+	failureTime *time.Time
+
 	mu            sync.Mutex
 	gets          int
 	runningWrites int
+	stateWrites   int
+	varWrites     int
+	cursorWrites  int
 }
 
 func (s *barrierInstanceStore) Get(ctx context.Context, id uuid.UUID) (*instance.Instance, error) {
 	s.mu.Lock()
-	gate := id == s.id && s.gets < 2
-	if gate {
+	n := 0
+	if id == s.id {
 		s.gets++
+		n = s.gets
 	}
+	before, after, barrier := s.beforeRead, s.afterRead, s.barrier
 	s.mu.Unlock()
 
+	if id == s.id && before != nil {
+		if gate := before(n); gate != nil {
+			if err := waitBarrierGate(gate, 5*time.Second); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	inst, err := s.mockInstanceRepo.Get(ctx, id)
-	if gate {
-		if berr := s.barrier.wait(5 * time.Second); berr != nil {
-			return nil, berr
+
+	if id == s.id {
+		switch {
+		case after != nil:
+			if gate := after(n); gate != nil {
+				if werr := waitBarrierGate(gate, 5*time.Second); werr != nil {
+					return nil, werr
+				}
+			}
+		case barrier != nil && n <= 2:
+			if berr := barrier.wait(5 * time.Second); berr != nil {
+				return nil, berr
+			}
 		}
 	}
 	return inst, err
 }
 
+func waitBarrierGate(gate <-chan struct{}, timeout time.Duration) error {
+	select {
+	case <-gate:
+		return nil
+	case <-time.After(timeout):
+		return errors.New("timed out waiting at a retry concurrency barrier")
+	}
+}
+
 func (s *barrierInstanceStore) UpdateState(ctx context.Context, id uuid.UUID, state instance.State) error {
-	if id == s.id && state == instance.StateRunning {
+	if id == s.id {
 		s.mu.Lock()
-		s.runningWrites++
+		s.stateWrites++
+		if state == instance.StateRunning {
+			s.runningWrites++
+		}
+		block := s.beforeRunningWrite
 		s.mu.Unlock()
+		if state == instance.StateRunning && block != nil {
+			if gate := block(); gate != nil {
+				if err := waitBarrierGate(gate, 5*time.Second); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return s.mockInstanceRepo.UpdateState(ctx, id, state)
 }
 
-func (s *barrierInstanceStore) runningWriteCount() int {
+func (s *barrierInstanceStore) UpdateVariables(ctx context.Context, id uuid.UUID, variables map[string]any) error {
+	if id == s.id {
+		s.mu.Lock()
+		s.varWrites++
+		s.mu.Unlock()
+	}
+	return s.mockInstanceRepo.UpdateVariables(ctx, id, variables)
+}
+
+func (s *barrierInstanceStore) UpdateCurrentNode(ctx context.Context, id uuid.UUID, nodeID string) error {
+	if id == s.id {
+		s.mu.Lock()
+		s.cursorWrites++
+		s.mu.Unlock()
+	}
+	return s.mockInstanceRepo.UpdateCurrentNode(ctx, id, nodeID)
+}
+
+func (s *barrierInstanceStore) SetFailed(ctx context.Context, id uuid.UUID, failedNodeID string) error {
+	if err := s.mockInstanceRepo.SetFailed(ctx, id, failedNodeID); err != nil {
+		return err
+	}
+	if id == s.id && s.failureTime != nil {
+		s.mockInstanceRepo.mu.Lock()
+		if inst, ok := s.mockInstanceRepo.instances[id]; ok {
+			at := *s.failureTime
+			inst.UpdatedAt = at
+			inst.CompletedAt = &at
+		}
+		s.mockInstanceRepo.mu.Unlock()
+	}
+	return nil
+}
+
+type instanceWriteCounts struct {
+	state     int
+	running   int
+	variables int
+	cursor    int
+}
+
+func (s *barrierInstanceStore) writeCounts() instanceWriteCounts {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.runningWrites
+	return instanceWriteCounts{
+		state:     s.stateWrites,
+		running:   s.runningWrites,
+		variables: s.varWrites,
+		cursor:    s.cursorWrites,
+	}
+}
+
+func (s *barrierInstanceStore) runningWriteCount() int {
+	return s.writeCounts().running
 }
 
 // TestEngine_ConcurrentRetriesStartOneWalker starts two retries whose initial
@@ -195,4 +306,412 @@ func TestEngine_ConcurrentRetriesStartOneWalker(t *testing.T) {
 	close(releaseExec)
 	requireNoWalkersEventually(t, eng)
 	assert.Len(t, f.executor.getCalls(), 1, "exactly one node execution happens in total")
+}
+
+func newEngineOnBarrierStore(f *testFixtures, store *barrierInstanceStore) *engine.Engine {
+	return wireModelPins(engine.NewEngine(
+		f.workflowRepo,
+		store,
+		f.nodeExecRepo,
+		f.snapshotRepo,
+		f.userRepo,
+		map[workflow.NodeType]engine.NodeExecutor{
+			workflow.NodeTypeLLMCall:          f.executor,
+			workflow.NodeTypeScript:           f.executor,
+			workflow.NodeTypeToolCall:         f.executor,
+			workflow.NodeTypeConditional:      f.executor,
+			workflow.NodeTypeTransform:        f.executor,
+			workflow.NodeTypeInteractiveLLM:   f.executor,
+			workflow.NodeTypeInteractiveAgent: f.executor,
+		},
+		f.eventBus,
+		f.queueManager,
+		&mockQueueRepo{instRepo: f.instanceRepo},
+		"",
+	))
+}
+
+func pinStoredFailureTime(t *testing.T, f *testFixtures, id uuid.UUID, at time.Time) {
+	t.Helper()
+	f.instanceRepo.mu.Lock()
+	defer f.instanceRepo.mu.Unlock()
+	inst, ok := f.instanceRepo.instances[id]
+	require.True(t, ok)
+	inst.UpdatedAt = at
+	inst.CompletedAt = &at
+}
+
+func waitForRefailedAndExited(t *testing.T, f *testFixtures, eng *engine.Engine, id uuid.UUID) {
+	t.Helper()
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateFailed)
+	requireNoWalkersEventually(t, eng)
+	stored, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, instance.StateFailed, stored.State)
+	require.NotNil(t, stored.FailedNodeID)
+	assert.Equal(t, "A", *stored.FailedNodeID, "the retry failed again at the same node")
+}
+
+type retrySinkSnapshot struct {
+	writes        instanceWriteCounts
+	dismissals    int
+	interventions int
+	events        int
+}
+
+func snapshotRetrySinks(store *barrierInstanceStore, dis *dismissalRecorder, ivs *mockInterventionRepo, bus *mockEventBus, id uuid.UUID) retrySinkSnapshot {
+	return retrySinkSnapshot{
+		writes:        store.writeCounts(),
+		dismissals:    dis.clearedCount(id),
+		interventions: ivs.count(),
+		events:        bus.eventCount(id),
+	}
+}
+
+func requireRetryWroteNothing(
+	t *testing.T,
+	store *barrierInstanceStore,
+	dis *dismissalRecorder,
+	ivs *mockInterventionRepo,
+	bus *mockEventBus,
+	id uuid.UUID,
+	before retrySinkSnapshot,
+) {
+	t.Helper()
+	assert.Equal(t, before.writes, store.writeCounts(), "a refused retry writes no state, variable or cursor")
+	assert.Equal(t, before.dismissals, dis.clearedCount(id), "a refused retry clears no dismissal")
+	assert.Equal(t, before.interventions, ivs.count(), "a refused retry records no intervention")
+	assert.Equal(t, before.events, bus.eventCount(id), "a refused retry publishes no event")
+}
+
+// TestEngine_RetryAfterRefailRejectsStaleRetry covers the failure the state
+// re-check alone cannot catch: B read the old failure, A retried it, and A's
+// walker failed again before B took the lock. The newer failure is at the same
+// node and carries the same stored timestamp, so only the retry generation can
+// tell it apart.
+func TestEngine_RetryAfterRefailRejectsStaleRetry(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	fixed := time.Unix(1700000000, 0).UTC()
+	pinStoredFailureTime(t, f, id, fixed)
+
+	arrivedA := make(chan struct{})
+	arrivedB := make(chan struct{})
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+		failureTime:      &fixed,
+	}
+	store.afterRead = func(n int) <-chan struct{} {
+		switch n {
+		case 1:
+			close(arrivedA)
+			return releaseA
+		case 2:
+			close(arrivedB)
+			return releaseB
+		default:
+			return nil
+		}
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	var executions atomic.Int32
+	f.executor.onNode("A", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		if executions.Add(1) == 1 {
+			return nil, errors.New("node A failed again")
+		}
+		return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
+	})
+
+	errA := make(chan error, 1)
+	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
+	<-arrivedA
+
+	// B is an authorized non-owner with distinct edits, so a wrongly admitted
+	// retry would leave visible writes and an intervention row.
+	nonOwner := adminCtx(uuid.New())
+	errB := make(chan error, 1)
+	go func() {
+		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
+	}()
+	<-arrivedB
+
+	close(releaseA)
+	require.NoError(t, <-errA)
+	waitForRefailedAndExited(t, f, eng, id)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	suspect, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, fixed, suspect.UpdatedAt, "both failures carry the same stored timestamp")
+
+	close(releaseB)
+	errBErr := <-errB
+	require.Error(t, errBErr)
+	assert.True(t, errors.Is(errBErr, instance.ErrNotFailed), "the stale retry is refused as not failed, got %v", errBErr)
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the refused retry starts no walker")
+	stored, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StateFailed, stored.State, "the newer failure is still the stored state")
+	require.NotNil(t, stored.FailedNodeID)
+	assert.Equal(t, "A", *stored.FailedNodeID, "still failed on the same node")
+	assert.Equal(t, "old", stored.Variables["name"], "B's variable edits were not written")
+
+	callsBefore := len(f.executor.getCalls())
+	require.NoError(t, eng.Retry(adminCtx(owner), id, nil), "a fresh retry is eligible")
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), callsBefore+1, "the fresh retry runs the node exactly once")
+}
+
+// TestEngine_RetryOverlappingAnotherRetryIsRefused pins the other side of the
+// same boundary: B samples the generation, then stalls before its first read.
+// A retries and fails again meanwhile. B's later read sees a failed instance,
+// but its snapshot predates the winning increment, so it must be refused.
+func TestEngine_RetryOverlappingAnotherRetryIsRefused(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	atGet := make(chan struct{})
+	releaseGet := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+	}
+	store.beforeRead = func(n int) <-chan struct{} {
+		if n == 1 {
+			close(atGet)
+			return releaseGet
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	var executions atomic.Int32
+	f.executor.onNode("A", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		if executions.Add(1) == 1 {
+			return nil, errors.New("node A failed again")
+		}
+		return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
+	})
+
+	nonOwner := adminCtx(uuid.New())
+	errB := make(chan error, 1)
+	go func() {
+		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
+	}()
+	<-atGet // B has sampled the generation and is before its first read
+
+	errA := make(chan error, 1)
+	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
+	require.NoError(t, <-errA)
+	waitForRefailedAndExited(t, f, eng, id)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	close(releaseGet)
+	errBErr := <-errB
+	require.Error(t, errBErr)
+	assert.True(t, errors.Is(errBErr, instance.ErrNotFailed), "the pre-increment snapshot is refused as not failed, got %v", errBErr)
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the refused retry starts no walker")
+	stored, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StateFailed, stored.State)
+	require.NotNil(t, stored.FailedNodeID)
+	assert.Equal(t, "A", *stored.FailedNodeID)
+
+	callsBefore := len(f.executor.getCalls())
+	require.NoError(t, eng.Retry(adminCtx(owner), id, nil), "a fresh retry is eligible")
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), callsBefore+1, "the fresh retry runs the node exactly once")
+}
+
+// TestEngine_RetryEnteringDuringTransitionIsRefused holds A inside its
+// walkersMu section at the running-state write. B reaches its first Get while A
+// is blocked, then reads the newer failure after A's walker has refailed. The
+// Task 1 state check alone cannot refuse B (it reads failed); only the
+// generation snapshot taken before A's increment can.
+func TestEngine_RetryEnteringDuringTransitionIsRefused(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	aBlocked := make(chan struct{})
+	releaseA := make(chan struct{})
+	atGet := make(chan struct{})
+	releaseGet := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+	}
+	var blockOnce sync.Once
+	store.beforeRunningWrite = func() <-chan struct{} {
+		blockOnce.Do(func() { close(aBlocked) })
+		return releaseA
+	}
+	store.beforeRead = func(n int) <-chan struct{} {
+		if n == 3 {
+			close(atGet)
+			return releaseGet
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	var executions atomic.Int32
+	f.executor.onNode("A", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		if executions.Add(1) == 1 {
+			return nil, errors.New("node A failed again")
+		}
+		return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
+	})
+
+	errA := make(chan error, 1)
+	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
+	<-aBlocked // A holds walkersMu and has not written running or started its walker
+
+	nonOwner := adminCtx(uuid.New())
+	errB := make(chan error, 1)
+	go func() {
+		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
+	}()
+	<-atGet // B reached its first Get while A is still blocked, before reading
+
+	close(releaseA)
+	require.NoError(t, <-errA)
+	waitForRefailedAndExited(t, f, eng, id)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	close(releaseGet) // B now reads the newer failure
+	errBErr := <-errB
+	require.Error(t, errBErr)
+	assert.True(t, errors.Is(errBErr, instance.ErrNotFailed), "the retry entering during the transition is refused, got %v", errBErr)
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the refused retry starts no walker")
+	assert.Len(t, f.executor.getCalls(), 1, "exactly one walker ran")
+	stored, err := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StateFailed, stored.State)
+	require.NotNil(t, stored.FailedNodeID)
+	assert.Equal(t, "A", *stored.FailedNodeID)
+}
+
+// TestEngine_StaleRetryDuringMaintenanceHoldGetsHoldError pins precedence: the
+// hold is checked before the state and generation checks, so a stale caller
+// gets the hold error and writes nothing. Clearing the hold lets a fresh retry
+// (which samples the current generation) succeed.
+func TestEngine_StaleRetryDuringMaintenanceHoldGetsHoldError(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	arrivedA := make(chan struct{})
+	arrivedB := make(chan struct{})
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+	}
+	store.afterRead = func(n int) <-chan struct{} {
+		switch n {
+		case 1:
+			close(arrivedA)
+			return releaseA
+		case 2:
+			close(arrivedB)
+			return releaseB
+		default:
+			return nil
+		}
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	var executions atomic.Int32
+	f.executor.onNode("A", func(context.Context, workflow.Node, *variable.VariableStore) (*engine.NodeResult, error) {
+		if executions.Add(1) == 1 {
+			return nil, errors.New("node A failed again")
+		}
+		return &engine.NodeResult{Output: map[string]any{"result": "ok"}}, nil
+	})
+
+	errA := make(chan error, 1)
+	go func() { errA <- eng.Retry(adminCtx(owner), id, nil) }()
+	<-arrivedA
+
+	nonOwner := adminCtx(uuid.New())
+	errB := make(chan error, 1)
+	go func() {
+		errB <- eng.Retry(nonOwner, id, map[string]any{"name": "from-b"})
+	}()
+	<-arrivedB
+
+	close(releaseA)
+	require.NoError(t, <-errA)
+	waitForRefailedAndExited(t, f, eng, id)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	hold := &scriptedHold{fallback: true}
+	eng.SetMaintenanceHold(hold)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	close(releaseB)
+	errBErr := <-errB
+	require.Error(t, errBErr)
+	assert.True(t, errors.Is(errBErr, engine.ErrMaintenanceHold), "the hold takes precedence, got %v", errBErr)
+	assert.False(t, errors.Is(errBErr, instance.ErrNotFailed), "the stale caller gets the hold error, not ErrNotFailed")
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the refused retry starts no walker")
+
+	hold.setHeld(false)
+	callsBefore := len(f.executor.getCalls())
+	require.NoError(t, eng.Retry(adminCtx(owner), id, nil), "a fresh retry after the hold is eligible")
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), callsBefore+1, "the fresh retry runs the node exactly once")
 }
