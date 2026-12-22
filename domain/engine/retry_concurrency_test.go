@@ -45,6 +45,15 @@ func (b *twoPartyBarrier) wait(timeout time.Duration) error {
 	}
 }
 
+// arrivals reports how many callers reached the barrier. The test asserts it is
+// exactly two, so the refused caller really read the stale failed row instead of
+// being stopped earlier (for example by the transition's re-read).
+func (b *twoPartyBarrier) arrivals() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.arrived
+}
+
 // barrierInstanceStore wraps the fixture store: the first two Get calls for one
 // id read the row and then wait at a two-party barrier, so both retry callers
 // can pass the failed-state check before either transition starts. It also
@@ -162,6 +171,8 @@ func TestEngine_ConcurrentRetriesStartOneWalker(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for the admitted walker to enter its node")
 	}
+
+	require.Equal(t, 2, store.barrier.arrivals(), "both retries read the failed row before either transition")
 
 	var nilErrs, notFailedErrs int
 	for _, err := range results {
