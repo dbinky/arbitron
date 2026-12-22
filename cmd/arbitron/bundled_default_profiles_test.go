@@ -141,6 +141,18 @@ func bootRootAt(t *testing.T, configPath string, catalog *shippedCatalog) *domai
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(ctx) })
 	require.NoError(t, ds.Start(ctx))
+	// Start returns once the loop is running, not once its immediate cycle has
+	// finished: the loop builds its ticker first and then refreshes. Wait for
+	// that cycle (the refresh and the pending-seed retry behind it) so the
+	// subtests below observe a settled root and their first tick reaches a loop
+	// that is already waiting for one, whatever the machine's load.
+	if settled := ds.modelRefresh.initialPass(); settled != nil {
+		select {
+		case <-settled:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the immediate scheduled cycle did not finish")
+		}
+	}
 	return ds
 }
 
@@ -220,10 +232,24 @@ func rootReportCount(t *testing.T, ds *domainStack) int {
 	return len(view.Reports)
 }
 
+// rootTickAndReports drives one scheduled cycle and waits for the report it
+// commits. The tick lands only once the loop is waiting for one again, so the
+// report waited for belongs to this tick and cannot be the previous cycle's.
+// Under -race a cycle that retries the pending seeds can outlast the shared
+// rootTick helper's two-second send guard, so the tick is retried until the
+// loop is ready: a slow cycle must not read as a loop that stopped consuming
+// ticks, which is what rootTicker and rootReports still check.
 func rootTickAndReports(t *testing.T, ds *domainStack, ticks chan time.Time) {
 	t.Helper()
 	before := rootReportCount(t, ds)
-	rootTick(t, ticks)
+	require.Eventually(t, func() bool {
+		select {
+		case ticks <- time.Now():
+			return true
+		default:
+			return false
+		}
+	}, 30*time.Second, 5*time.Millisecond, "root ticker not consumed")
 	rootReports(t, ds, before+1)
 }
 
