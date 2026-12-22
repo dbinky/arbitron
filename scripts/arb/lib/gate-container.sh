@@ -2,13 +2,11 @@
 # gate-container.sh: gates.sh's default runner. Runs one command of branch code
 # in a throwaway container (ARB design §9, "Where untrusted code runs"):
 # no network, no credentials, no real user's home, the tree mounted
-# read-write (at the same path, or at /arb/src for a go command), and
-# read-only Go module and npm caches.
+# read-write at the same path, and read-only Go module and npm caches.
 #
 #   gate-container.sh <root> <cwd> <cmd> [args...]
 #
-# root   absolute directory mounted read-write (a go command sees it at the
-#        fixed path /arb/src, every other command at its own path): a snapshot
+# root   absolute directory mounted read-write at the same path: a snapshot
 #        of one commit that gates.sh made outside the workspace. A root that
 #        holds git metadata (.git) is refused: the container gets the
 #        snapshot and nothing else.
@@ -22,12 +20,6 @@
 #   ARB_GATE_NPM_CACHE    absolute host npm cache, mounted read-only
 #   ARB_GATE_MEMORY       --memory limit (for example 8g)
 #   ARB_GATE_CPUS         --cpus limit
-#   ARB_GATE_GOCACHE      set by gates.sh, not the node: an absolute host Go
-#                         cache for this one command (a disposable copy of a
-#                         compile-only seed, or the seed a compile-only step
-#                         is filling), mounted read-write at /arb/gocache as
-#                         GOCACHE (outside root, never containing it); unset:
-#                         GOCACHE=/tmp/gocache, thrown away with the container
 #   ARB_GATE_RO           set by gates.sh, not the node: an absolute directory
 #                         outside root (the prepared dashboard dependencies),
 #                         mounted read-only at the same path
@@ -41,13 +33,7 @@
 # The go test time limits (-timeout) are chosen by gates.sh (TIME LIMITS in
 # its header), not here.
 #
-# Why /arb/src: a Go package's directory is part of its compile cache keys
-# (it is written into debug information), and each snapshot lives at a new
-# host path; at one fixed path Go reuses what it compiled in another
-# snapshot of the same code. (Test results are never reused: gates.sh runs
-# every go test with -count=1.)
-#
-# Inside: HOME=/tmp/home, GOCACHE as above, GOFLAGS="-mod=readonly
+# Inside: HOME=/tmp/home, GOCACHE=/tmp/gocache, GOFLAGS="-mod=readonly
 # -buildvcs=false", GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local, npm offline
 # from the cache, CI=1. No host environment variable is forwarded. A module
 # or package missing from the caches fails the command rather than opening
@@ -98,25 +84,6 @@ check_cache() {
   return 0
 }
 
-# Go sees the snapshot at one fixed path, so Go's compile cache matches across
-# snapshots (a package's directory is part of its cache key); every other
-# command sees it at its own path.
-case "$1" in
-  go) IN_ROOT=/arb/src ;;
-  *) IN_ROOT="$ROOT" ;;
-esac
-IN_CWD="$IN_ROOT${CWD#"$ROOT"}"
-
-# ARB_GATE_GOCACHE: gates.sh's Go cache for this command, read-write; never
-# the root or anything inside or above it.
-GOC=""
-if [ -n "${ARB_GATE_GOCACHE:-}" ]; then
-  check_cache ARB_GATE_GOCACHE "$ARB_GATE_GOCACHE" || true
-  GOC="${ARB_GATE_GOCACHE%/}"
-  case "$GOC/" in "$ROOT"/*) fail "ARB_GATE_GOCACHE must lie outside root: $GOC" ;; esac
-  case "$ROOT/" in "$GOC"/*) fail "ARB_GATE_GOCACHE must not contain root: $GOC" ;; esac
-fi
-
 # The command is in "$@". Append the engine options after it, then rotate the
 # command to the end, so no argument is ever re-split.
 N=$#
@@ -125,16 +92,11 @@ N=$#
 set -- "$@" run --rm --pull=never --init --entrypoint= --network none \
   --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$SECCOMP" \
   --user "$(id -u):$(id -g)" \
-  -v "$ROOT:$IN_ROOT" -w "$IN_CWD" \
-  -e HOME=/tmp/home \
+  -v "$ROOT:$ROOT" -w "$CWD" \
+  -e HOME=/tmp/home -e GOCACHE=/tmp/gocache \
   -e "GOFLAGS=-mod=readonly -buildvcs=false" -e GOPROXY=off -e GOSUMDB=off -e GOTOOLCHAIN=local \
   -e npm_config_offline=true -e npm_config_update_notifier=false -e npm_config_audit=false \
   -e npm_config_fund=false -e CI=1
-if [ -n "$GOC" ]; then
-  set -- "$@" -v "$GOC:/arb/gocache" -e GOCACHE=/arb/gocache
-else
-  set -- "$@" -e GOCACHE=/tmp/gocache
-fi
 if check_cache ARB_GATE_GOMODCACHE "${ARB_GATE_GOMODCACHE:-}"; then
   set -- "$@" -v "$ARB_GATE_GOMODCACHE:/cache/gomod:ro" -e GOMODCACHE=/cache/gomod
 fi

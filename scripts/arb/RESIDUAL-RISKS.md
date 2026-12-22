@@ -161,12 +161,12 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     again, so a flaky pass is not re-rolled, and a dependency cache repaired
     in place (the module and npm caches are keyed by path, not content) is
     not re-checked. Failures are never cached. `ARB_GATE_FRESH=1` runs
-    everything afresh with no cache; `ARB_GATE_CACHE=off` turns the result
+    everything afresh with no cache and private baselines, and its failures
+    remove the passes they contradict; `ARB_GATE_CACHE=off` turns the result
     cache off for good.
-22. **Compiled packages come from a seed made in the trusted toolchain.** A
-    base's seed is filled by `go build` and `go test -c` with no code of any
-    commit running, and every go command then works in a disposable copy, so
-    no test can plant a cache entry another run reads. What is left is the
-    toolchain's own correctness: a compiler bug that let source code steer
-    what it writes to the cache would carry over. `ARB_GATE_GOCACHE_ROOT=off`
-    gives every container its own throwaway cache.
+22. **A stored race baseline is shared across runs.** A run that records a
+    package's race baseline merges it into the stored file under its lock,
+    and judges against its own snapshot plus only what it recorded; a
+    concurrent run's packages are kept but never read mid-run. A stored
+    entry is trusted as written (entry 1's access), and is re-recorded when
+    its environment or race limit differs.
