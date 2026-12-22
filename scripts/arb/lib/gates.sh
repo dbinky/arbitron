@@ -1234,7 +1234,8 @@ gc_store() {
                       elif $g == "go-tests" then map(select(endswith(" (race)") | not)) else [] end),
      files: ($sums | split("\n") | map(select(. != "") | split(" ") | {key: .[1], value: .[0]}) | from_entries)}' \
     > "$_gs_t/entry.json" 2>/dev/null || _gs_ok=0
-  if [ "$_gs_ok" = 1 ] && command -v flock >/dev/null 2>&1 && exec 7>>"$GCACHE/$H/.lock" && flock 7; then
+  if [ "$_gs_ok" = 1 ] && command -v flock >/dev/null 2>&1 && (: >> "$GCACHE/$H/.lock") 2>/dev/null &&
+     command exec 7>>"$GCACHE/$H/.lock" && flock 7; then
     rm -rf "$_gs_d" && mv "$_gs_t" "$_gs_d" || _gs_ok=0
     exec 7>&-
   else

@@ -3850,6 +3850,18 @@ exit 1'
   [ "$(gs go-tests)" = fail ]
 }
 
+@test "cache: an entry lock that cannot be opened means no entry, not an exit" {
+  cache_on
+  touch_go
+  gates . --only format
+  [ "$(cat "$T/gcache/.arb-cache")" = gate-cache ]
+  mkdir -p "$T/gcache/$(head_sha)/.lock"
+  gates . --only build
+  [ "$status" -eq 0 ]
+  [ "$(gs build)" = pass ]
+  [ -z "$(find "$T/gcache" -name entry.json)" ]
+}
+
 @test "cache: a build entry without its log is a miss" {
   cache_on
   touch_go
