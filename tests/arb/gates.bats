@@ -917,6 +917,10 @@ timeouts_ok() {
     export "$var=999.9999999999h"
     gates . --only format
     [ "$status" -eq 2 ]
+    # A fraction of a unit is truncated to whole nanoseconds, as Go does.
+    export "$var=1000h0.5ns"
+    gates . --only format
+    [ "$status" -ne 2 ]
   done
 }
 

@@ -201,3 +201,15 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
   [ ! -e "$T/argv" ]
 }
+
+@test "an unreadable seccomp profile fails without starting a container" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads any file"
+  mkdir -p "$T/copy"
+  cp "$LIB/gate-container.sh" "$LIB/gate-seccomp.json" "$T/copy/"
+  chmod 000 "$T/copy/gate-seccomp.json"
+  run --separate-stderr sh "$T/copy/gate-container.sh" "$ROOT" "$ROOT/work" go test ./...
+  chmod 600 "$T/copy/gate-seccomp.json"
+  [ "$status" -eq 125 ]
+  [[ "$stderr" == *gate-seccomp.json* ]]
+  [ ! -e "$T/argv" ]
+}
