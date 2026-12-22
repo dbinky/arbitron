@@ -1760,7 +1760,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	}
 	ds.workflowRead = layout.NewWorkflowReadService(ds.workflowSvc, workflowLayouts)
 	skipSeed := func(alias string, cause error) {
-		logger.Warn("skipped config profile", "alias", alias, "error", cause)
+		logger.Warn("skipped profile seed", "alias", alias, "error", cause)
 	}
 	// A seed left pending at boot (discovery down, proof not yet confirmed) is
 	// retried from the persisted pending journal after each completed tick. The
@@ -1775,12 +1775,12 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		seeded, skipped, err := SeedProfiles(ctx, profileRepo, profileSvc, seedCandidates, skipSeed)
 		if err != nil {
 			if ctx.Err() == nil {
-				logger.Warn("retrying pending config profile seeds", "error", err)
+				logger.Warn("retrying pending profile seeds", "error", err)
 			}
 			return
 		}
 		if seeded > 0 || skipped > 0 {
-			logger.Info("seeded pending profiles from config", "seeded", seeded, "skipped", skipped)
+			logger.Info("seeded pending profiles", "seeded", seeded, "skipped", skipped)
 		}
 	}
 	ds.startWork = func(ctx context.Context) error {
@@ -1814,7 +1814,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 			return fmt.Errorf("seeding profiles: %w", err)
 		}
 		if seeded > 0 || skipped > 0 {
-			logger.Info("seeded profiles from config", "seeded", seeded, "skipped", skipped)
+			logger.Info("seeded profiles", "seeded", seeded, "skipped", skipped)
 		}
 		seedWorkflows(ctx)
 		reportPinPreflight(ctx, profileSvc, notifRepo, externalNotifier, &ds.background, logger)

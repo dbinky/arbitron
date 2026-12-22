@@ -448,7 +448,7 @@ func TestPendingFollowingSeedRetriedByScheduledCycleRoot(t *testing.T) {
 			if fault == "seed_write" || fault == "seed_ack" {
 				require.Eventually(t, func() bool {
 					raw, err := os.ReadFile(filepath.Join(filepath.Dir(ds.cfg.Database.Path), "arbitron.log"))
-					return err == nil && strings.Contains(string(raw), "retrying pending config profile seeds") && strings.Contains(string(raw), strings.ReplaceAll(fault, "_", " ")+" fault")
+					return err == nil && strings.Contains(string(raw), "retrying pending profile seeds") && strings.Contains(string(raw), strings.ReplaceAll(fault, "_", " ")+" fault")
 				}, 5*time.Second, time.Millisecond, "the scheduled seed attempt must actually encounter the injected storage fault")
 				require.Equal(t, original, pendingSeedOriginals(t, ds), "storage faults retain the original seed, not today's config")
 				_, err := ds.db.Exec(`DROP TRIGGER fail_seed`)

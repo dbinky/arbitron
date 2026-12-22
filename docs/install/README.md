@@ -386,8 +386,8 @@ login. On a deployment that sets another default agent backend, `default-agent`,
 
 | Alias | Kind | Follows | What it is for | Tools it is meant to use |
 |---|---|---|---|---|
-| `default-chat` | chat | `anthropic`/`sonnet` | chat work that names no profile | — |
-| `default-agent` | agent | `anthropic`/`sonnet` | agent work that names no profile | — |
+| `default-chat` | chat | `anthropic`/`sonnet` | general-purpose chat alias, named explicitly as `model_profile` | — |
+| `default-agent` | agent | `anthropic`/`sonnet` | general-purpose agent alias, named explicitly as `model_profile` | — |
 | `assessor` | chat | `anthropic`/`sonnet` | assessing a work item | — |
 | `interviewer` | agent | `anthropic`/`opus` | gathering requirements from a person | Read, Write, Grep, Glob, Bash |
 | `planner` | agent | `anthropic`/`opus` | writing the plan for a piece of work | Read, Write, Grep, Glob, Bash |
@@ -397,6 +397,10 @@ login. On a deployment that sets another default agent backend, `default-agent`,
 | `toil` | agent | `anthropic`/`haiku` | small mechanical jobs | Read, Edit, Grep, Glob, Bash |
 
 The tools column lists the tools each profile is meant to use.
+
+Chat and agent workflow nodes have no implicit default profile: they require an
+explicit `model_profile`, so an author names the alias they want, for example
+`model_profile: default-chat`.
 
 The [decision 0068](../decisions/0068-bundled-workflows-name-role-aliases.md)
 roles map to the aliases as follows:
