@@ -158,15 +158,15 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     recording each baseline's limit and environment ships separately.
 21. **A cached pass stands for its commit until it is pruned.** `gates.sh`
     reuses a gate's pass on the same commit and inputs instead of running it
-    again, so a flaky pass is not re-rolled, and an environment fault fixed
-    after a pass (the module cache, the image under the same id) is not
-    re-checked. Failures are never cached. `ARB_GATE_CACHE=off` restores the
-    old behaviour.
-22. **A head reuses Go test results its base's own code recorded.** A head's
-    Go cache starts as a copy of its base's, and Go trusts its cache: a
-    package the change does not reach reports the base's result. The base is
-    on the target branch (merged code), and its own runs already decide the
-    baseline, so this gives merged code no power it did not have. No head can
-    write a cache another commit reads, and a file the head changed never
-    takes the mtime of other content. `ARB_GATE_GOCACHE_ROOT=off` gives
-    every container its own throwaway cache again.
+    again, so a flaky pass is not re-rolled, and a dependency cache repaired
+    in place (the module and npm caches are keyed by path, not content) is
+    not re-checked. Failures are never cached. `ARB_GATE_FRESH=1` runs
+    everything afresh with no cache; `ARB_GATE_CACHE=off` turns the result
+    cache off for good.
+22. **Compiled packages come from a seed made in the trusted toolchain.** A
+    base's seed is filled by `go build` and `go test -c` with no code of any
+    commit running, and every go command then works in a disposable copy, so
+    no test can plant a cache entry another run reads. What is left is the
+    toolchain's own correctness: a compiler bug that let source code steer
+    what it writes to the cache would carry over. `ARB_GATE_GOCACHE_ROOT=off`
+    gives every container its own throwaway cache.

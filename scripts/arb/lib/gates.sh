@@ -164,44 +164,56 @@
 # absolute directory, default <trusted root>/gate-cache; "off" disables it;
 # environment only, never stdin), under <head>/<gate>.<sha256 of its key>.
 # The key is the head and base commits, the tier, a hash of everything else
-# that decides a result (gates.sh, trust.sh and risk.sh; the runner script
-# and seccomp profile; the gate image's id; the module and npm cache paths,
-# memory and cpu limits; ARB_BASELINE_OS), and per gate: go-tests its limit,
-# a hash of the baseline's packages and tests and the named tests; race its
-# limit, its packages and a hash of the race baseline of exactly those
-# packages. A later check of the same key reuses the recorded pass (status
-# pass, reused: true, detail "reused (recorded by run ...)") and its flaky
-# tests without running anything; its logs are copied into this run's logs,
-# so the secrets gate still scans them; a reused go-tests still feeds wiring.
-# A failure is never cached (it may be the environment's: a timeout, a
-# missing module, no semaphore slot), nor anything not complete. Entries are
-# built aside and renamed into place under a lock, read from a private copy,
-# and trusted only whole: entry.json for this key exactly, every listed file
-# a regular file with its recorded SHA-256; anything else is a miss. Commit
-# directories unused for ARB_GATE_CACHE_DAYS (default 14) are removed. The
-# race baseline of a package at the base is the base's own race result: one
-# a cached race pass of the base commit itself (same suite and race limit)
-# already holds is taken from it instead of racing the base again; the head
-# is still raced, and judged against it. Never
-# cached: format, layering and sqlc (cheap), secrets (it scans this run's
-# logs and the outgoing commits), tamper (its findings are this run's
-# evidence for --record-judge) and wiring (it reads the approved plan).
+# that decides a result (gates.sh, trust.sh and risk.sh; ENV_ID: the runner
+# script and seccomp profile, the gate image's id, the module and npm cache
+# paths, memory and cpu limits, ARB_BASELINE_OS; and whether Go's compile
+# cache is on), and per gate: go-tests its limit, a hash of the baseline's
+# packages and tests and the named tests; race its limit, its packages and a
+# hash of the race baseline of exactly those packages. A later check of the
+# same key reuses the recorded pass (status pass, reused: true, detail
+# "reused (recorded by run ...)") and its flaky tests without running
+# anything; its logs are copied into this run's logs (each copy checked: a
+# failed copy means the gate runs), so the secrets gate still scans them; a
+# reused go-tests still feeds wiring. A failure is never cached (it may be
+# the environment's: a timeout, a missing module, no semaphore slot), nor
+# anything not complete. Entries are built aside and renamed into place, read
+# from a private copy, and trusted only whole: entry.json exactly one strict
+# JSON document for this key, listing every file the entry holds and those
+# its gate needs, each a regular file with its recorded SHA-256; anything
+# else is a miss. Commit directories unused for ARB_GATE_CACHE_DAYS (default
+# 14) are removed. The race baseline of a package at the base is the base's
+# own race result: a package that passed whole (no failing or flaky test) in
+# a cached race pass of the base commit itself (same suite and race limit) is
+# taken from it instead of racing the base again; the head is still raced,
+# and judged against it. Never cached: format, layering and sqlc (cheap),
+# secrets (it scans this run's logs and the outgoing commits), tamper (its
+# findings are this run's evidence for --record-judge) and wiring (it reads
+# the approved plan). A cached result is never a reason to skip what a fresh
+# run would run: no dependency content (the module and npm caches are keyed
+# by path only) is hashed, so after repairing one in place, run with
+# ARB_GATE_FRESH=1.
 #
-# GO CACHE. Go's own build and test cache works across the fresh snapshots:
-# every go command of a commit gets that commit's cache,
-# ARB_GATE_GOCACHE_ROOT/<sha> (default <trusted root>/gocache; "off" gives
-# each container its own throwaway cache). A base's cache is used only by
-# runs of the base; a head's starts as a COPY of its base's, so a package the
-# change does not reach reports "(cached)" instead of building and running
-# again, and a head can never change what another commit's runs read (its
-# code runs with write access to its own cache only). gate-container.sh
-# mounts a go command's snapshot at /arb/src, since a package's directory is
-# part of Go's cache keys, and each snapshot gets paths unchanged since the
-# base stamped with an mtime fixed by their content (stamp), since Go knows a
-# file a test reads only by path, size and mtime. Suites never pass
-# -count=1; the isolation re-runs and repeat mode do (they exist to run the
-# test again). Caches unused for ARB_GATE_GOCACHE_DAYS (default 3) are
-# removed.
+# GO CACHE. Go's compile cache works across runs; its test-result cache never
+# does: every go test runs with -count=1 (Go cannot see a file a test reads
+# through a subprocess). ARB_GATE_GOCACHE_ROOT (default <trusted root>/gocache;
+# "off" gives every container its own throwaway cache) holds one SEED per
+# base commit, filled only by compile-only steps in which no code of any
+# commit runs: go build ./... and go test -c -o /dev/null ./...,
+# with and without -race, in a fresh snapshot of the base, starting from a
+# copy of the newest other seed (seed_go). Every other go command (go list
+# aside) of the base or the head gets a disposable COPY of the base's seed,
+# removed when it ends: nothing a test writes ever reaches a seed, another
+# command or another run. gate-container.sh mounts a go command's snapshot at
+# /arb/src, since a package's directory is part of Go's compile cache keys.
+# Seeds unused for ARB_GATE_GOCACHE_DAYS (default 3) are removed.
+#
+# CACHE ROOTS. ARB_GATE_CACHE and ARB_GATE_GOCACHE_ROOT must each be a plain
+# absolute path through no symbolic link, not /, outside the workspace and
+# the work tree, not holding the trusted root, not overlapping each other,
+# owned by this user and writable by no one else, and either new, empty, or
+# marked by gates.sh (.arb-cache); otherwise exit 2. Only directories named
+# by a full commit id are ever pruned. ARB_GATE_FRESH=1 turns both caches
+# off for one authoritative fresh run.
 #
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
@@ -228,10 +240,17 @@
 # BASELINE FORMAT (version 1):
 #   {"version": 1, "sha": "<commit>", "recorded_at": "<UTC ISO 8601>",
 #    "os": "linux", "arch": "<uname -m>", "command": "go test -json ...",
+#    "provenance": {"env": "<ENV_ID>", "go_timeout": "<limit>"},
 #    "packages": {"<import path>": "pass|fail|skip"},
 #    "tests": {"<import path>": {"TestX": "pass|fail|skip", ...}},
 #    "summary": {...},
-#    "race": {"covered": ["./dir", ...], "packages": {...}, "tests": {...}}}
+#    "race": {"covered": ["./dir", ...], "packages": {...}, "tests": {...},
+#             "provenance": {"./dir": {"env": "<ENV_ID>", "race_timeout": "<limit>"}}}}
+# A check reads a private copy of the baseline taken under its lock, and
+# derives its judgments and cache keys from that copy only. A valid baseline
+# whose provenance is not this run's environment and go test limit is
+# recorded again (and replaced); a race package counts as covered only with
+# this environment and race limit, and is raced at the base again otherwise.
 #
 # Exit 2: bad input (nothing printed). Exit 3: refused (see above).
 # shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
@@ -321,38 +340,33 @@ SEM_POLL="${ARB_TEST_SEM_POLL:-1}"
 # duration_ok <value>: a Go duration of at most 1000h: "0", or one or more
 # <number><unit> (number: digits with an optional fraction of at most 9
 # digits, ".5" and "1." included; unit ns, us, µs, ms, s, m or h). No sign.
-# Exact integer nanoseconds; every product is bounded before it is formed.
-DUR_MAX=3600000000000000
+# Exact integer nanoseconds, in python3 (shell arithmetic may be 32 bits).
 duration_ok() {
-  [ "$1" != 0 ] || return 0
-  _d_s="$1"; _d_tot=0
-  [ -n "$_d_s" ] || return 1
-  while [ -n "$_d_s" ]; do
-    _d_i="${_d_s%%[!0-9]*}"; _d_s="${_d_s#"$_d_i"}"
-    _d_f=""; _d_dot=""
-    case "$_d_s" in .*) _d_dot=1; _d_s="${_d_s#.}"; _d_f="${_d_s%%[!0-9]*}"; _d_s="${_d_s#"$_d_f"}" ;; esac
-    [ -n "$_d_i$_d_f" ] || return 1
-    [ "${#_d_f}" -le 9 ] || return 1
-    _d_unit="${_d_s%%[0-9.]*}"; _d_s="${_d_s#"$_d_unit"}"
-    case "$_d_unit" in
-      ns) _d_u=1 ;; us|µs) _d_u=1000 ;; ms) _d_u=1000000 ;; s) _d_u=1000000000 ;;
-      m) _d_u=60000000000 ;; h) _d_u=3600000000000 ;; *) return 1 ;;
-    esac
-    while :; do case "$_d_i" in 0?*) _d_i="${_d_i#0}" ;; *) break ;; esac; done
-    [ -n "$_d_i" ] || _d_i=0
-    [ "${#_d_i}" -le 16 ] || return 1
-    [ "$_d_i" -le $((DUR_MAX / _d_u)) ] || return 1
-    _d_tot=$((_d_tot + _d_i * _d_u))
-    if [ -n "$_d_dot" ] && [ -n "$_d_f" ]; then
-      _d_p=1; _d_k=0
-      while [ "$_d_k" -lt "${#_d_f}" ]; do _d_p=$((_d_p * 10)); _d_k=$((_d_k + 1)); done
-      while :; do case "$_d_f" in 0?*) _d_f="${_d_f#0}" ;; *) break ;; esac; done
-      # f / 10^k of a unit, truncated: f*q + f*r/10^k with u = q*10^k + r,
-      # each term below u or 10^18.
-      _d_tot=$((_d_tot + _d_f * (_d_u / _d_p) + _d_f * (_d_u % _d_p) / _d_p))
-    fi
-    [ "$_d_tot" -le "$DUR_MAX" ] || return 1
-  done
+  python3 -I -c '
+import os, re, sys
+try:
+    s = os.fsencode(sys.argv[1]).decode("utf-8")
+except UnicodeError:
+    sys.exit(1)
+if s == "0":
+    sys.exit(0)
+U = {"ns": 1, "us": 10**3, "\u00b5s": 10**3, "ms": 10**6, "s": 10**9, "m": 60 * 10**9, "h": 3600 * 10**9}
+tok = re.compile(r"([0-9]*)(?:\.([0-9]*))?(ns|us|\u00b5s|ms|s|m|h)")
+pos, tot = 0, 0
+if not s:
+    sys.exit(1)
+while pos < len(s):
+    m = tok.match(s, pos)
+    if not m:
+        sys.exit(1)
+    i, f, u = m.group(1), m.group(2) or "", m.group(3)
+    if (not i and not f) or len(f) > 9:
+        sys.exit(1)
+    tot += int(i or "0") * U[u] + (int(f) * U[u] // 10 ** len(f) if f else 0)
+    if tot > 3600000000000000:
+        sys.exit(1)
+    pos = m.end()
+' "$1" 2>/dev/null
 }
 # An unset limit takes its default; a set but empty one is bad input.
 GO_TIMEOUT="${ARB_GO_TEST_TIMEOUT-30m}"
@@ -360,7 +374,12 @@ RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"
 duration_ok "$GO_TIMEOUT" || die "ARB_GO_TEST_TIMEOUT is not a Go duration: $GO_TIMEOUT"
 duration_ok "$RACE_TIMEOUT" || die "ARB_RACE_TEST_TIMEOUT is not a Go duration: $RACE_TIMEOUT"
 BASELINE_OS="${ARB_BASELINE_OS:-linux}"
-# The gate result cache (GATE RESULT CACHE): an absolute directory, or off.
+# The gate result cache (GATE RESULT CACHE) and Go's compile cache (GO
+# CACHE): each an absolute directory, or off. ARB_GATE_FRESH=1 turns both
+# off for this run (nothing is read from or written to either): one switch
+# for an authoritative fresh run.
+FRESH="${ARB_GATE_FRESH:-0}"
+case "$FRESH" in 0|1) ;; *) die "ARB_GATE_FRESH must be 0 or 1: $FRESH" ;; esac
 GCACHE="${ARB_GATE_CACHE-$TR/gate-cache}"
 case "$GCACHE" in
   off) GCACHE="" ;;
@@ -369,7 +388,6 @@ case "$GCACHE" in
 esac
 GCACHE_DAYS="${ARB_GATE_CACHE_DAYS:-14}"
 int_or_die ARB_GATE_CACHE_DAYS "$GCACHE_DAYS"
-# Go's own cache, one per commit (GO CACHE): an absolute directory, or off.
 GOC_ROOT="${ARB_GATE_GOCACHE_ROOT-$TR/gocache}"
 case "$GOC_ROOT" in
   off) GOC_ROOT="" ;;
@@ -378,21 +396,47 @@ case "$GOC_ROOT" in
 esac
 GOC_DAYS="${ARB_GATE_GOCACHE_DAYS:-3}"
 int_or_die ARB_GATE_GOCACHE_DAYS "$GOC_DAYS"
+[ "$FRESH" = 0 ] || { GCACHE=""; GOC_ROOT=""; }
+# The gate image, resolved once to its immutable id, which every container of
+# this run is started from: a tag moved meanwhile changes nothing. When it
+# cannot be resolved the run goes on with the name as given, and with no
+# cache (no result can be keyed by what ran).
+GATE_IMAGE="${ARB_GATE_IMAGE:-}"; IMAGE_ID=""
+if [ "$MODE" != judge ] && [ "$RUNNER_KIND" = container ] && [ -n "$GATE_IMAGE" ]; then
+  case "${ARB_GATE_ENGINE:-docker}" in
+    docker|podman) IMAGE_ID="$("${ARB_GATE_ENGINE:-docker}" image inspect --format '{{.Id}}' -- "$GATE_IMAGE" 2>/dev/null)" || IMAGE_ID="" ;;
+  esac
+  case "${IMAGE_ID#sha256:}" in *[!0-9a-f]*) IMAGE_ID="" ;; esac
+  [ "${#IMAGE_ID}" -eq 64 ] || [ "${#IMAGE_ID}" -eq 71 ] || IMAGE_ID=""
+  if [ -n "$IMAGE_ID" ]; then GATE_IMAGE="$IMAGE_ID"; else GCACHE=""; GOC_ROOT=""; fi
+fi
+# ENV_ID: everything besides the commit and the time limits that decides a
+# test result: the runner (kind, script and seccomp profile), the image id,
+# the module and npm cache paths, memory and cpus, the baseline OS. Baselines
+# record it (provenance); the result cache keys on it.
+case "$RUNNER_KIND" in
+  container) _env_rs="$(cat "$RUNNER" "$HERE/gate-seccomp.json" 2>/dev/null | arb_sha256)" ;;
+  custom) _env_rs="$(cat "$RUNNER" 2>/dev/null | arb_sha256)" ;;
+  *) _env_rs="" ;;
+esac
+ENV_ID="$(jq -nc --arg rk "$RUNNER_KIND" --arg rs "$_env_rs" --arg img "$IMAGE_ID" --arg image "$GATE_IMAGE" \
+  --arg engine "${ARB_GATE_ENGINE:-}" --arg gomod "${ARB_GATE_GOMODCACHE:-}" --arg npm "${ARB_GATE_NPM_CACHE:-}" \
+  --arg mem "${ARB_GATE_MEMORY:-}" --arg cpus "${ARB_GATE_CPUS:-}" --arg os "$BASELINE_OS" '
+  {v: 1, runner: $rk, runner_sha: $rs, image_id: $img, image: (if $img == "" then $image else "" end),
+   engine: $engine, gomodcache: $gomod, npm_cache: $npm, memory: $mem, cpus: $cpus, baseline_os: $os}' | arb_sha256)"
 
 TMP="$(mktemp -d)"
 # The prepared dashboard dependencies are made read-only; restore write
 # permission before removing them.
-trap 'trap "" HUP INT TERM; chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
+# (GOC_TMP: this run's Go cache scratch, if any; see goc_start.)
+GOC_TMP=""
+trap 'trap "" HUP INT TERM; chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"; [ -z "$GOC_TMP" ] || { chmod -R u+rwx "$GOC_TMP" 2>/dev/null; rm -rf "$GOC_TMP" "$GOC_TMP.lock"; }' EXIT
 trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
 H="$ARB_HEAD"
 EV="$TR/evidence/$INIT_RUN/$H"
 arb_evidence_lock || fail "$ARB_ERR"
-# Commit Go caches nobody used for ARB_GATE_GOCACHE_DAYS go away.
-if [ -n "$GOC_ROOT" ] && [ -d "$GOC_ROOT" ]; then
-  find "$GOC_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +"$GOC_DAYS" -exec rm -rf {} + 2>/dev/null || true
-fi
 
 # =========================================================================
 # Record-judge mode
@@ -437,6 +481,93 @@ if [ "$MODE" = judge ]; then
   exit 0
 fi
 
+# --- Cache roots (GATE RESULT CACHE, GO CACHE) ---------------------------------
+# rmtree <dir>: remove a tree that branch code may have made unreadable.
+rmtree() { chmod -R u+rwx "$1" 2>/dev/null; rm -rf "$1"; }
+# under <a> <b>: <a> is <b> or lies inside it.
+under() { case "$1/" in "$2"/*) return 0 ;; *) return 1 ;; esac; }
+# is_sha <name>: a full commit id (40 or 64 lowercase hex digits).
+is_sha() {
+  case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+# cache_root <var> <dir> <kind>: <dir> made (or checked) as a dedicated
+# cache root of <kind>, or exit 2. It must be a plain absolute path (no
+# empty, . or .. component, no trailing slash, not /) through no symbolic
+# link; outside the workspace and the work tree (and not holding either);
+# not holding the trusted root; a directory of this user that no one else
+# can write; and either new, empty, or marked as a root of <kind> by its
+# .arb-cache file. Nothing in an unmarked directory is ever used or pruned.
+cache_root() {
+  _cr_v="$1"; _cr_d="$2"; _cr_k="$3"
+  case "$_cr_d" in
+    /|*//*|*/./*|*/.|*/../*|*/..|*/) die "$_cr_v must be a plain absolute directory, not / : $_cr_d" ;;
+  esac
+  _cr_a="$_cr_d"
+  while [ ! -e "$_cr_a" ] && [ ! -L "$_cr_a" ]; do _cr_a="${_cr_a%/*}"; [ -n "$_cr_a" ] || _cr_a=/; done
+  if [ -L "$_cr_a" ] || [ ! -d "$_cr_a" ] || [ "$(cd "$_cr_a" 2>/dev/null && pwd -P)" != "$_cr_a" ]; then
+    die "$_cr_v must not pass through a symbolic link or a file: $_cr_d"
+  fi
+  for _cr_w in "${INIT_WS:-}" "${INIT_WORK:-}"; do
+    [ -n "$_cr_w" ] || continue
+    if under "$_cr_d" "$_cr_w" || under "$_cr_w" "$_cr_d"; then die "$_cr_v must lie outside the workspace: $_cr_d"; fi
+  done
+  ! under "$TR" "$_cr_d" || die "$_cr_v must not hold the trusted root: $_cr_d"
+  if [ ! -d "$_cr_d" ]; then
+    mkdir -p "$_cr_d" 2>/dev/null && chmod 700 "$_cr_d" || die "$_cr_v cannot be made: $_cr_d"
+  fi
+  [ -n "$(find "$_cr_d" -maxdepth 0 -type d -user "$(id -u)" ! -perm -020 ! -perm -002 2>/dev/null)" ] ||
+    die "$_cr_v must be a directory of this user that no one else can write: $_cr_d"
+  if [ -f "$_cr_d/.arb-cache" ] && [ ! -L "$_cr_d/.arb-cache" ]; then
+    [ "$(cat "$_cr_d/.arb-cache")" = "$_cr_k" ] || die "$_cr_v is marked as another kind of cache: $_cr_d"
+  elif [ -z "$(ls -A "$_cr_d")" ]; then
+    printf '%s\n' "$_cr_k" > "$_cr_d/.arb-cache" || die "$_cr_v cannot be marked: $_cr_d"
+  else
+    die "$_cr_v is not empty and not marked as a $_cr_k root (.arb-cache): $_cr_d"
+  fi
+}
+if [ -n "$GCACHE" ] && [ -n "$GOC_ROOT" ] && { under "$GCACHE" "$GOC_ROOT" || under "$GOC_ROOT" "$GCACHE"; }; then
+  die "ARB_GATE_CACHE and ARB_GATE_GOCACHE_ROOT must not overlap"
+fi
+[ -z "$GCACHE" ] || cache_root ARB_GATE_CACHE "$GCACHE" gate-cache
+[ -z "$GOC_ROOT" ] || cache_root ARB_GATE_GOCACHE_ROOT "$GOC_ROOT" go-cache
+# prune_old <root> <days>: remove the commit directories (named by a full
+# commit id, real directories) of <root> unused for more than <days> days.
+prune_old() {
+  find "$1" -mindepth 1 -maxdepth 1 -type d -mtime +"$2" 2>/dev/null | while IFS= read -r _po_p; do
+    is_sha "${_po_p##*/}" && rm -rf "$_po_p" || true
+  done
+}
+# A result cache entry is checked whole when read and renamed into place
+# when written, so pruning needs no lock: a pruned entry is a miss.
+[ -z "$GCACHE" ] || prune_old "$GCACHE" "$GCACHE_DAYS"
+# The Go cache root: commit seeds (<sha>), and .tmp/<id> (a run's
+# disposable caches), each held by its run's lock on .tmp/<id>.lock (fd 5)
+# for the run's life. Seeds are copied, and .tmp/<id> made and locked, under
+# a shared lock on .lock (fd 4); the prune runs only when it gets .lock
+# exclusively at once, and removes a .tmp/<id> only when its lock is free.
+goc_start() {
+  command -v flock >/dev/null 2>&1 || return 1
+  mkdir -p "$GOC_ROOT/.tmp" 2>/dev/null || return 1
+  (: >> "$GOC_ROOT/.lock") 2>/dev/null && command exec 4>>"$GOC_ROOT/.lock" || return 1
+  if flock -n -x 4; then
+    prune_old "$GOC_ROOT" "$GOC_DAYS"
+    for _gp_l in "$GOC_ROOT/.tmp"/*; do
+      [ -e "$_gp_l" ] || [ -L "$_gp_l" ] || continue
+      _gp_d="${_gp_l%.lock}"
+      [ "$_gp_d" != "$_gp_l" ] || { [ -e "$_gp_l.lock" ] || rmtree "$_gp_l"; continue; }
+      if (flock -n 3) 3>>"$_gp_l" 2>/dev/null; then rmtree "$_gp_d"; rm -f "$_gp_l"; fi
+    done
+  fi
+  flock -s 4 || { exec 4>&-; return 1; }
+  _gs_lk="$(mktemp "$GOC_ROOT/.tmp/XXXXXXXX.lock" 2>/dev/null)" &&
+    command exec 5>>"$_gs_lk" && flock -n 5 && mkdir "${_gs_lk%.lock}" 2>/dev/null &&
+    GOC_TMP="${_gs_lk%.lock}"
+  exec 4>&-
+  [ -n "$GOC_TMP" ]
+}
+if [ -n "$GOC_ROOT" ] && ! goc_start; then GOC_ROOT=""; fi
+
 # run_files <list> <cmd> [args...]: run <cmd> [args...] <file>... in the
 # snapshot, one argument per line of <list>, each passed literally: split on
 # newlines only, never globbed. (Changed paths with a control character,
@@ -452,65 +583,103 @@ run_files() {
   )
 }
 
-# goc_dir <sha> [<seed-sha>]: GOC, the Go cache of commit <sha>, made on first
-# use: a copy of <seed-sha>'s when that exists, else empty. A commit's cache is
-# written only by runs of that commit's own code; a head starts from a COPY
-# of its base's, so it can never change what another commit's runs read.
-# GOC is empty (no persistent cache) when it is off or cannot be made.
-goc_dir() {
-  GOC=""
-  [ -n "$GOC_ROOT" ] || return 0
-  _goc_d="$GOC_ROOT/$1"
-  if [ ! -d "$_goc_d" ]; then
-    mkdir -p "$GOC_ROOT" 2>/dev/null && command -v flock >/dev/null 2>&1 || return 0
-    exec 7>>"$GOC_ROOT/.lock" || return 0
-    if flock 7 && [ ! -d "$_goc_d" ]; then
-      if _goc_t="$(mktemp -d "$GOC_ROOT/.seed.XXXXXX")"; then
-        if [ -n "${2:-}" ] && [ -d "$GOC_ROOT/$2" ] && [ ! -L "$GOC_ROOT/$2" ] &&
-           ! cp -R "$GOC_ROOT/$2/." "$_goc_t/" 2>/dev/null; then
-          # A partial copy is still a valid Go cache (Go re-checks each
-          # entry), but start empty rather than half seeded.
-          rm -rf "$_goc_t" && mkdir "$_goc_t" || true
-        fi
-        [ -d "$_goc_t" ] && mv "$_goc_t" "$_goc_d" || rm -rf "$_goc_t"
-      fi
-    fi
-    exec 7>&-
-    [ -d "$_goc_d" ] || return 0
+# --- Go's compile cache (GO CACHE) -----------------------------------------------
+# A seed, <root>/<base sha>, is a Go cache filled only by compile-only steps
+# (seed_go): no code of any commit runs while a seed is writable. Every go
+# command but go list gets a disposable COPY of the base's seed in this run's
+# .tmp/<id>, removed when the command ends: nothing a command (or a test it
+# runs) writes reaches a seed, another command or another run.
+GOC=""; GOC_N=0; GOC_SEEDING=""
+# goc_has <sha>: <sha> has a seed.
+goc_has() { [ -d "$GOC_ROOT/$1" ] && [ ! -L "$GOC_ROOT/$1" ] && [ -f "$GOC_ROOT/$1/.arb-seed" ] && [ ! -L "$GOC_ROOT/$1/.arb-seed" ]; }
+# goc_copy <sha> <dest>: make <dest> a copy of <sha>'s seed (empty when it
+# has none, or when the copy fails: never a part of one). 1 when <dest>
+# cannot be made at all.
+goc_copy() {
+  mkdir "$2" 2>/dev/null || return 1
+  [ -n "$1" ] && goc_has "$1" || return 0
+  if (flock -s 4 && goc_has "$1" && cp -R "$GOC_ROOT/$1/." "$2/" && touch "$GOC_ROOT/$1") 4>>"$GOC_ROOT/.lock" 2>/dev/null; then
+    return 0
   fi
-  touch "$_goc_d" 2>/dev/null || true
-  GOC="$_goc_d"
+  rmtree "$2"
+  mkdir "$2" 2>/dev/null
+}
+# seed_go: make the base's seed, once per run (BASE_SNAP_SHA; a run that
+# cannot make it goes on without). It starts as a copy of the newest other
+# seed (made the same way), and is filled in a fresh snapshot of the base by
+# go build ./... and go test -c -o /dev/null ./..., with and without
+# -race: the toolchain compiles, vets (go test's default checks, so a test
+# run finds them cached) and links, and nothing it builds is ever run. Only when all three succeed is it marked (.arb-seed) and renamed into
+# place; a seed already there is kept.
+seed_go() {
+  _sg_b="${BASE_SNAP_SHA:-}"
+  [ -n "$GOC_ROOT" ] && [ -n "$_sg_b" ] || return 0
+  ! goc_has "$_sg_b" || return 0
+  [ ! -e "$TMP/seed.tried" ] || return 0
+  : > "$TMP/seed.tried"
+  # shellcheck disable=SC2012 # newest first; every name is checked (is_sha)
+  _sg_src="$(ls -t "$GOC_ROOT" 2>/dev/null | while IFS= read -r _sg_n; do
+    if is_sha "$_sg_n" && goc_has "$_sg_n"; then echo "$_sg_n"; break; fi; done)"
+  GOC_N=$((GOC_N + 1)); _sg_d="$GOC_TMP/seed.$GOC_N"
+  goc_copy "$_sg_src" "$_sg_d" || return 0
+  arb_snapshot "$_sg_b" "$TMP/snap-seed" || { rmtree "$_sg_d"; return 0; }
+  GOC_SEEDING="$_sg_d"
+  _sg_ok=0
+  { run_in "$TMP/snap-seed" "$TMP/snap-seed" go build ./... &&
+    run_in "$TMP/snap-seed" "$TMP/snap-seed" go test -c -o /dev/null ./... &&
+    run_in "$TMP/snap-seed" "$TMP/snap-seed" go test -race -c -o /dev/null ./...; } \
+    > "$TMP/seed.log" 2>&1 || _sg_ok=$?
+  GOC_SEEDING=""
+  if [ "$_sg_ok" -eq 0 ] && : > "$_sg_d/.arb-seed"; then
+    (flock -s 4 && { goc_has "$_sg_b" || { rm -rf "${GOC_ROOT:?}/$_sg_b" && mv "$_sg_d" "$GOC_ROOT/$_sg_b"; }; }) \
+      4>>"$GOC_ROOT/.lock" 2>/dev/null || true
+  fi
+  [ ! -e "$_sg_d" ] || rmtree "$_sg_d"
+  rm -rf "$TMP/snap-seed"
 }
 
 # run_in <root> <cwd> <cmd> [args...]: run branch code through the runner.
-# A go command gets the Go cache of the snapshot's commit (GO CACHE): the
-# base's for $TMP/snap-base, the head's (seeded from the base's) otherwise.
-# Exit 127: tool missing (host). Exit 126: runner missing.
+# A go command other than go list gets GOC, a disposable copy of the base's
+# seed (made first, if need be), removed after it; one of seed_go's gets the
+# seed being made. Exit 127: tool missing (host). Exit 126: runner missing.
 run_in() {
-  _root="$1"; _cwd="$2"; shift 2
   GOC=""
-  if [ "$1" = go ]; then
-    if [ "$_root" = "$TMP/snap-base" ]; then goc_dir "$BASE_SNAP_SHA"; else goc_dir "$H" "${B:-}"; fi
+  if [ "$3" = go ] && [ -n "$GOC_ROOT" ]; then
+    if [ -n "$GOC_SEEDING" ]; then
+      GOC="$GOC_SEEDING"
+    elif [ "$4" != list ]; then
+      seed_go
+      GOC_N=$((GOC_N + 1))
+      if goc_copy "${BASE_SNAP_SHA:-}" "$GOC_TMP/run.$GOC_N"; then GOC="$GOC_TMP/run.$GOC_N"; fi
+    fi
   fi
+  _root="$1"; _cwd="$2"; shift 2
+  _ri_rc=0
   if [ "$RUNNER_KIND" = host ]; then
-    command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    if [ -n "$GOC" ]; then (cd "$_cwd" && GOCACHE="$GOC" "$@") 9>&- 7>&- 6>&-
-    else (cd "$_cwd" && "$@") 9>&- 7>&- 6>&-; fi
+    if ! command -v "$1" >/dev/null 2>&1; then echo "gates: $1: command not found" >&2; _ri_rc=127
+    elif [ -n "$GOC" ]; then (cd "$_cwd" && GOCACHE="$GOC" "$@") 9>&- 7>&- 6>&- 5>&- 4>&- || _ri_rc=$?
+    else (cd "$_cwd" && "$@") 9>&- 7>&- 6>&- 5>&- 4>&- || _ri_rc=$?; fi
+  elif [ ! -f "$RUNNER" ]; then
+    echo "gates: gate runner not found: $RUNNER" >&2; _ri_rc=126
   else
-    [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_GOCACHE="$GOC" ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 7>&- 6>&-
+    ARB_GATE_IMAGE="$GATE_IMAGE" ARB_GATE_GOCACHE="$GOC" ARB_GATE_RO="${RO_MOUNT:-}" \
+      sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 7>&- 6>&- 5>&- 4>&- || _ri_rc=$?
   fi
+  if [ -n "$GOC" ] && [ -z "$GOC_SEEDING" ]; then rmtree "$GOC"; fi
+  return "$_ri_rc"
 }
 
 # go_test <root> <cwd> [args...]: go test -json [args...] through the runner,
 # with the one -timeout its arguments call for: RACE_TIMEOUT when they hold
-# -race, GO_TIMEOUT otherwise. Every go test of check, repeat and record mode
-# goes through here, so no call site picks its own limit.
+# -race, GO_TIMEOUT otherwise, and always -count=1: no result of Go's test
+# cache is ever reused (it cannot see a file a test reads through a
+# subprocess). Every go test of check, repeat and record mode goes through
+# here, so no call site picks its own limit or caching.
 go_test() {
   _gt_r="$1"; _gt_c="$2"; shift 2
   _gt_lim="$GO_TIMEOUT"
   for _gt_a in "$@"; do [ "$_gt_a" != -race ] || _gt_lim="$RACE_TIMEOUT"; done
-  run_in "$_gt_r" "$_gt_c" go test -json -timeout "$_gt_lim" "$@"
+  run_in "$_gt_r" "$_gt_c" go test -json -count=1 -timeout "$_gt_lim" "$@"
 }
 
 # why <rc> <errfile>: a one-line reason for a failed command.
@@ -525,59 +694,7 @@ why() {
 }
 
 # fresh <sha> <dir>: a new snapshot of <sha> (see WHERE BRANCH CODE RUNS).
-fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; stamp "$1" "$2"; }
-
-# stamp <sha> <dir>: with the Go cache on, give each path of a fresh
-# snapshot that is the SAME git object as at the base (every path, and the
-# root, in a snapshot of the base itself) an mtime fixed by its object id.
-# Go's test cache knows a file or directory a test read only by its path,
-# size and mtime, never its content; checkout writes every file "now", so no
-# test that reads a file could reuse a result. A path the head changed keeps
-# the time it was written: head content never takes the stamp of other
-# content. Symbolic links and submodules are left alone (utime would follow
-# a link out of the snapshot). Best effort: a failure leaves the times as
-# written, which only costs cache hits.
-# shellcheck disable=SC2016 # a perl program, not shell
-STAMP_PL='
-use strict; use warnings; use Time::HiRes ();
-my ($dir, $head, $base, $root) = @ARGV;
-sub rd {
-  my %t; local $/ = "\0";
-  open(my $fh, "<", $_[0]) or die "$_[0]: $!";
-  while (my $l = <$fh>) {
-    chomp $l; my ($m, $p) = split /\t/, $l, 2; next unless defined $p;
-    my ($mode, $type, $oid) = split / /, $m;
-    next unless defined $oid && ($type eq "blob" || $type eq "tree") && $mode ne "120000";
-    $t{$p} = $oid;
-  }
-  close $fh; return \%t;
-}
-sub at { my $o = shift; return 1000000000 + (hex(substr($o, 0, 7)) % (1 << 28)) + (hex(substr($o, 7, 8)) % 1000000000) / 1e9 }
-my $h = rd($head); my $b = $base eq "-" ? undef : rd($base);
-for my $p (keys %$h) {
-  next if $b && !(defined $b->{$p} && $b->{$p} eq $h->{$p});
-  my $f = "$dir/$p";
-  next if -l $f || ! -e $f;
-  my $t = at($h->{$p}); Time::HiRes::utime($t, $t, $f) or die "utime $p: $!";
-}
-if ($root ne "-") { my $t = at($root); Time::HiRes::utime($t, $t, $dir) or die "utime root: $!"; }
-'
-# ls_tree <sha>: $TMP/ls.<sha>, the commit's paths with their objects, once.
-ls_tree() {
-  [ -f "$TMP/ls.$1" ] && return 0
-  tg ls-tree -r -t -z "$1" > "$TMP/ls.$1.tmp" 2>/dev/null && mv "$TMP/ls.$1.tmp" "$TMP/ls.$1"
-}
-stamp() {
-  [ -n "$GOC_ROOT" ] || return 0
-  ls_tree "$1" || return 0
-  if [ "$1" = "${BASE_SNAP_SHA:-}" ]; then
-    _st_b=-; _st_r="$(tg rev-parse --verify -q "$1^{tree}" 2>/dev/null)" || _st_r=-
-  else
-    [ -n "${B:-}" ] && ls_tree "$B" || return 0
-    _st_b="$TMP/ls.$B"; _st_r=-
-  fi
-  perl -e "$STAMP_PL" "$2" "$TMP/ls.$1" "$_st_b" "$_st_r" 2>/dev/null || true
-}
+fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; }
 
 # rerun_evidence <log> <pkg> <top> <rc>: the evidence of one re-run, or
 # null when the run is not a complete, well-formed run of <top> alone in
@@ -755,14 +872,15 @@ race_suite() {
 write_baseline() {
   _os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   jq --arg sha "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg os "$_os" --arg arch "$(uname -m)" \
-     --arg cmd "go test -json -timeout $GO_TIMEOUT ./..." '
+     --arg cmd "go test -json -count=1 -timeout $GO_TIMEOUT ./..." --arg env "$ENV_ID" --arg gt "$GO_TIMEOUT" '
     {version: 1, sha: $sha, recorded_at: $at, os: $os, arch: $arch, command: $cmd,
+     provenance: {env: $env, go_timeout: $gt},
      packages, tests,
      summary: {packages: (.packages | length),
                failed_packages: ([.packages[] | select(. == "fail")] | length),
                tests: ([.tests[][]] | length),
                failed_tests: ([.tests[][] | select(. == "fail")] | length)},
-     race: {covered: [], packages: {}, tests: {}}}' "$1" > "$3.tmp.$$"
+     race: {covered: [], packages: {}, tests: {}, provenance: {}}}' "$1" > "$3.tmp.$$"
   mv -f "$3.tmp.$$" "$3"
 }
 
@@ -772,10 +890,24 @@ BL_DIR="$TR/baselines"
 # around every read-modify-write of a baseline.
 bl_lock() {
   command -v flock >/dev/null 2>&1 || { BL_LOCK_ERR="flock not found (needed to update a baseline)"; return 1; }
-  exec 8>>"$1.lock" || { BL_LOCK_ERR="cannot open $1.lock"; return 1; }
+  command exec 8>>"$1.lock" || { BL_LOCK_ERR="cannot open $1.lock"; return 1; }
   flock 8 || { exec 8>&-; BL_LOCK_ERR="cannot lock $1"; return 1; }
 }
 bl_unlock() { exec 8>&-; }
+# bl_prov_ok <baseline>: it was recorded in this environment (ENV_ID) with
+# this go test limit. One that was not is recorded again (check mode).
+bl_prov_ok() {
+  jq -e --arg env "$ENV_ID" --arg t "$GO_TIMEOUT" '.provenance.env == $env and .provenance.go_timeout == $t' "$1" >/dev/null 2>&1
+}
+# bl_valid <baseline>: BL_ERR unless a version 1 baseline of $B from $BASELINE_OS.
+bl_valid() {
+  if ! jq -e --arg b "$B" '.version == 1 and .sha == $b and (.packages | type) == "object" and (.tests | type) == "object"' \
+       "$1" >/dev/null 2>&1; then
+    BL_ERR="the trusted baseline is not a version 1 baseline of $B"; return 1
+  fi
+  _bos="$(jq -r '.os // ""' "$1")"
+  [ "$_bos" = "$BASELINE_OS" ] || { BL_ERR="baseline recorded on '$_bos'; only $BASELINE_OS baselines are accepted"; return 1; }
+}
 
 # =========================================================================
 # Record-baseline mode
@@ -857,7 +989,7 @@ if [ "$MODE" = repeat ]; then
     if sem_acquire; then
       R_WAIT=$((R_WAIT + SEM_WAIT))
       R_RC=0
-      go_test "$SNAP" "$SNAP" -count=1 -run "^($R_NAME)\$" "$R_PKG" \
+      go_test "$SNAP" "$SNAP" -run "^($R_NAME)\$" "$R_PKG" \
         > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
       sem_release
       case "$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
@@ -949,20 +1081,10 @@ gc_init() {
   [ -z "$GC_DONE" ] || return "$GC_DONE"
   GC_DONE=1
   _gc_lib="$(cat "$HERE/gates.sh" "$HERE/trust.sh" "$HERE/risk.sh" | arb_sha256)" || return 1
-  _gc_rsha=""; _gc_img=""
-  case "$RUNNER_KIND" in
-    container)
-      _gc_rsha="$(cat "$RUNNER" "$HERE/gate-seccomp.json" | arb_sha256)" || return 1
-      _gc_img="$("${ARB_GATE_ENGINE:-docker}" image inspect --format '{{.Id}}' -- "${ARB_GATE_IMAGE:-}" 2>/dev/null)" || return 1
-      [ -n "$_gc_img" ] || return 1 ;;
-    custom) _gc_rsha="$(arb_sha256 < "$RUNNER")" || return 1 ;;
-  esac
-  GC_SUITE="$(jq -nc --arg lib "$_gc_lib" --arg rk "$RUNNER_KIND" --arg rs "$_gc_rsha" --arg img "$_gc_img" \
-    --arg image "${ARB_GATE_IMAGE:-}" --arg engine "${ARB_GATE_ENGINE:-}" --arg gomod "${ARB_GATE_GOMODCACHE:-}" \
-    --arg npm "${ARB_GATE_NPM_CACHE:-}" --arg mem "${ARB_GATE_MEMORY:-}" --arg cpus "${ARB_GATE_CPUS:-}" \
-    --arg os "$BASELINE_OS" '
-    {v: 1, lib: $lib, runner: $rk, runner_sha: $rs, image: $image, image_id: $img, engine: $engine,
-     gomodcache: $gomod, npm_cache: $npm, memory: $mem, cpus: $cpus, baseline_os: $os}' | arb_sha256)" || return 1
+  # The caching policy in force is part of the key: a result recorded with
+  # Go's compile cache on is never reused by a run with it off.
+  GC_SUITE="$(jq -nc --arg lib "$_gc_lib" --arg env "$ENV_ID" --arg goc "${GOC_ROOT:+on}" \
+    '{v: 2, lib: $lib, env: $env, gocache: $goc}' | arb_sha256)" || return 1
   GC_DONE=0
 }
 # gc_key <gate> <extra-json>: the full key of <gate> at this head and base.
@@ -971,17 +1093,35 @@ gc_key() {
     '{gate: $g, suite: $s, head: $h, base: $b, tier: $t} + $x'
 }
 # gc_check <dir> <gate> [<key-json>]: 0 only for a whole, untampered entry:
-# entry.json well formed (for <key> exactly, when given), a pass, and every
-# file it lists a regular file (no link) with the recorded SHA-256.
+# entry.json exactly one strict JSON document (arb_strict_json), well formed
+# (for <key> exactly, when given), a pass, listing every file the entry holds
+# and the files <gate> needs (gc_needs), each a regular file (no link) with
+# the recorded SHA-256; a res.json is a well-formed set of go test results.
+gc_needs() {
+  case "$1" in
+    build) echo '["L.build.log"]' ;;
+    go-tests) echo '["res.json", "pkgs", "L.go-test.json"]' ;;
+    race) echo '["res.json", "L.race.json"]' ;;
+    dashboard) echo '["L.tsc.log", "L.vitest.log"]' ;;
+    embedded-dist) echo '["L.npm-build.log"]' ;;
+    scripts) echo '[]' ;;
+    *) echo null ;;
+  esac
+}
 gc_check() {
   [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/entry.json" ] && [ ! -L "$1/entry.json" ] || return 1
-  jq -e --arg g "$2" --argjson k "${3:-null}" '
-    .version == 1 and .gate == $g and (.key | type) == "object" and .key.gate == $g
+  arb_strict_json "$1/entry.json" || return 1
+  jq -se 'length == 1' "$1/entry.json" >/dev/null 2>&1 || return 1
+  jq -e --arg g "$2" --argjson k "${3:-null}" --argjson need "$(gc_needs "$2")" '
+    type == "object" and $need != null
+    and .version == 1 and .gate == $g and (.key | type) == "object" and .key.gate == $g
     and ($k == null or .key == $k) and .status == "pass" and (.detail | type) == "string"
     and (.flaky | type) == "array" and all(.flaky[]; type == "string")
     and (.files | type) == "object"
     and all(.files | to_entries[]; (.key | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$")) and .key != "entry.json"
                                    and (.value | type) == "string" and (.value | test("^[0-9a-f]{64}$")))' \
+    "$1/entry.json" >/dev/null 2>&1 || return 1
+  jq -e --argjson need "$(gc_needs "$2")" '. as $e | all($need[]; . as $n | ($e.files | has($n)))' \
     "$1/entry.json" >/dev/null 2>&1 || return 1
   jq -r '.files | to_entries[] | "\(.value) \(.key)"' "$1/entry.json" > "$TMP/gc.sums" 2>/dev/null || return 1
   # Nothing in the entry that it does not list.
@@ -994,6 +1134,14 @@ gc_check() {
     [ -f "$1/$_gc_f" ] && [ ! -L "$1/$_gc_f" ] || return 1
     [ "$(arb_sha256 < "$1/$_gc_f")" = "$_gc_s" ] || return 1
   done < "$TMP/gc.sums"
+  if [ -f "$1/res.json" ]; then
+    arb_strict_json "$1/res.json" && jq -se 'length == 1' "$1/res.json" >/dev/null 2>&1 || return 1
+    jq -e 'def r: . == "pass" or . == "fail" or . == "skip";
+      type == "object" and (.packages | type) == "object" and (.tests | type) == "object"
+      and all(.packages[]; r) and all(.tests[]; type == "object" and all(.[]; r))
+      and ((.incomplete // []) | length) == 0 and ((.unfinished // []) | length) == 0' \
+      "$1/res.json" >/dev/null 2>&1 || return 1
+  fi
 }
 # gc_fetch <src-dir> <gate> [<key-json>]: a private copy of an entry, checked
 # AFTER copying (nothing can change it between the check and its use).
@@ -1015,22 +1163,40 @@ gc_lookup() {
   _gc_k="$(gc_key "$1" "$2")" || return 1
   gc_fetch "$GCACHE/$H/$1.$(printf '%s' "$_gc_k" | arb_sha256)" "$1" "$_gc_k"
 }
-# gc_apply <gate> <entry>: record the cached pass as this run's, marked
-# reused, with its flaky tests; its logs join this run's (the secrets gate
-# scans them as if they had been written now).
-gc_apply() {
-  jq -c '{name: .gate, status: "pass", reason: null, reused: true,
-          detail: "reused (recorded by run \(.run_id // "?") at \(.recorded_at // "?")): \(.detail)"}' \
-    "$2/entry.json" >> "$TMP/gates.ndjson"
-  jq -s '.[0] + .[1].flaky | unique' "$TMP/flaky.json" "$2/entry.json" > "$TMP/flaky2.json" && mv "$TMP/flaky2.json" "$TMP/flaky.json"
-  for _gc_f in "$2"/L.*; do
+# gc_restore <entry>: copy its logs into this run's logs (the secrets gate
+# scans them as if they had been written now), each copy checked: 1, with
+# every log it copied removed again, when any fails.
+gc_restore() {
+  : > "$TMP/gc.restored"
+  for _gc_f in "$1"/L.*; do
     [ -f "$_gc_f" ] || continue
-    cp "$_gc_f" "$LOGS/${_gc_f##*/L.}"
+    printf '%s\n' "$LOGS/${_gc_f##*/L.}" >> "$TMP/gc.restored" &&
+      cp "$_gc_f" "$LOGS/${_gc_f##*/L.}" 2>/dev/null &&
+      cmp -s "$_gc_f" "$LOGS/${_gc_f##*/L.}" || { gc_unrestore; return 1; }
   done
+}
+gc_unrestore() {
+  while IFS= read -r _gc_f; do rm -f "$_gc_f"; done < "$TMP/gc.restored" 2>/dev/null || true
+  : > "$TMP/gc.restored" 2>/dev/null || true
+}
+# gc_record <gate> <entry>: record the cached pass of <gate> as this run's,
+# marked reused, with its flaky tests. 1 when either cannot be recorded.
+gc_record() {
+  jq -s --slurpfile e "$2/entry.json" '.[0] + $e[0].flaky | unique' "$TMP/flaky.json" > "$TMP/flaky2.json" 2>/dev/null &&
+    jq -c --arg g "$1" '{name: $g, status: "pass", reason: null, reused: true,
+          detail: "reused (recorded by run \(.run_id // "?") at \(.recorded_at // "?")): \(.detail)"}' \
+      "$2/entry.json" > "$TMP/gc.line" 2>/dev/null && [ "$(wc -l < "$TMP/gc.line")" -eq 1 ] || return 1
+  mv "$TMP/flaky2.json" "$TMP/flaky.json" && cat "$TMP/gc.line" >> "$TMP/gates.ndjson" || return 1
   touch "$GCACHE/$H" 2>/dev/null || true
 }
-# gc_reuse <gate> <extra-json>: apply a cached pass of <gate>, if any.
-gc_reuse() { gc_lookup "$1" "$2" && gc_apply "$1" "$GC_ENTRY"; }
+# gc_reuse <gate> <extra-json>: apply a cached pass of <gate>, if any: 0 only
+# when its logs were restored whole and the pass recorded; otherwise the
+# gate runs.
+gc_reuse() {
+  gc_lookup "$1" "$2" || return 1
+  gc_restore "$GC_ENTRY" || return 1
+  gc_record "$1" "$GC_ENTRY" || { gc_unrestore; return 1; }
+}
 # gc_store <gate> <extra-json> [<name>=<file> | <log-glob>]...: cache this
 # run's result of <gate> when, and only when, it is a pass (a failure may be
 # the environment's, so it is always run again). Files are copied; each
@@ -1078,10 +1244,6 @@ gc_store() {
   touch "$GCACHE/$H" 2>/dev/null || true
   return 0
 }
-# Commit directories nobody used for ARB_GATE_CACHE_DAYS go away.
-if [ -n "$GCACHE" ] && [ -d "$GCACHE" ]; then
-  find "$GCACHE" -mindepth 1 -maxdepth 1 -type d -mtime +"$GCACHE_DAYS" -exec rm -rf {} + 2>/dev/null || true
-fi
 
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 echo '[]' > "$TMP/new.json"
@@ -1118,9 +1280,16 @@ if selected wiring && [ -n "$SLICE_KEY" ]; then NEED_HEAD=true; fi
 if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
 
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
+# BL: this run's private copy of the trusted baseline, taken under its lock
+# once it is valid; every judgment and every cache key of go-tests reads it
+# (race reads the copy it writes back; see below), never the live file.
+BL="$TMP/bl.json"
 if [ "$NEED_BASE" = true ]; then
   mkdir -p "$BL_DIR"
-  if [ ! -f "$BL_PATH" ]; then
+  # Recorded when missing, or (when valid) recorded in another environment or
+  # with another limit (bl_prov_ok): a baseline is a result of what ran it.
+  if [ ! -f "$BL_PATH" ] || { bl_valid "$BL_PATH" && ! bl_prov_ok "$BL_PATH"; }; then
+    BL_ERR=""
     fresh "$B" "$TMP/snap-base"
     if ! go_list "$TMP/snap-base" "$TMP/baseline.pkgs" baseline; then
       BL_ERR="could not record the baseline at $B: $SUITE_ERR"
@@ -1136,7 +1305,7 @@ if [ "$NEED_BASE" = true ]; then
         write_baseline "$TMP/baseline.res" "$B" "$TMP/new-baseline.json"
         if bl_lock "$BL_PATH"; then
           # A concurrent run may have recorded it meanwhile: keep theirs.
-          if [ ! -f "$BL_PATH" ]; then mv -f "$TMP/new-baseline.json" "$BL_PATH"; BL_RECORDED=true; fi
+          if [ ! -f "$BL_PATH" ] || ! bl_prov_ok "$BL_PATH"; then mv -f "$TMP/new-baseline.json" "$BL_PATH"; BL_RECORDED=true; fi
           bl_unlock
         else
           BL_ERR="$BL_LOCK_ERR"
@@ -1145,13 +1314,15 @@ if [ "$NEED_BASE" = true ]; then
     fi
   fi
   if [ -z "$BL_ERR" ]; then
-    if ! jq -e --arg b "$B" '.version == 1 and .sha == $b and (.packages | type) == "object" and (.tests | type) == "object"' \
-         "$BL_PATH" >/dev/null 2>&1; then
-      BL_ERR="the trusted baseline is not a version 1 baseline of $B"
+    if bl_lock "$BL_PATH"; then
+      cp "$BL_PATH" "$BL" 2>/dev/null || BL_ERR="cannot read the trusted baseline of $B"
+      bl_unlock
     else
-      bos="$(jq -r '.os // ""' "$BL_PATH")"
-      [ "$bos" = "$BASELINE_OS" ] || BL_ERR="baseline recorded on '$bos'; only $BASELINE_OS baselines are accepted"
+      BL_ERR="$BL_LOCK_ERR"
     fi
+  fi
+  if [ -z "$BL_ERR" ] && bl_valid "$BL" && ! bl_prov_ok "$BL"; then
+    BL_ERR="the trusted baseline of $B was recorded in another environment or with another limit"
   fi
 fi
 
@@ -1160,12 +1331,15 @@ HEAD_OK=false; HEAD_ERR=""
 # with these named tests, stands in for the head suite (its results feed
 # wiring as if they had just been produced).
 GO_REUSED=false; GO_X=""; GO_ENTRY=""
-if selected go-tests && [ -z "$BL_ERR" ] && [ -f "$BL_PATH" ]; then
+if selected go-tests && [ -z "$BL_ERR" ] && [ -f "$BL" ]; then
   getlist named_tests > "$TMP/named"
-  GO_X="$(jq -nc --rawfile n "$TMP/named" --arg bl "$(jq -cS '{packages, tests}' "$BL_PATH" | arb_sha256)" \
+  GO_X="$(jq -nc --rawfile n "$TMP/named" --arg bl "$(jq -cS '{packages, tests}' "$BL" | arb_sha256)" \
     --arg t "$GO_TIMEOUT" '{go_timeout: $t, baseline: $bl, named: ($n | split("\n") | map(select(. != "")) | unique)}')"
-  if gc_lookup go-tests "$GO_X" && cp "$GC_ENTRY/res.json" "$TMP/go-test.res" && cp "$GC_ENTRY/pkgs" "$TMP/head.pkgs"; then
+  if gc_lookup go-tests "$GO_X" && cp "$GC_ENTRY/res.json" "$TMP/go-test.res" && cp "$GC_ENTRY/pkgs" "$TMP/head.pkgs" &&
+     cmp -s "$GC_ENTRY/res.json" "$TMP/go-test.res" && cmp -s "$GC_ENTRY/pkgs" "$TMP/head.pkgs" && gc_restore "$GC_ENTRY"; then
     GO_REUSED=true; GO_ENTRY="$GC_ENTRY"; HEAD_OK=true; HEAD_PKGS_DONE=0; NEED_HEAD=false
+  else
+    rm -f "$TMP/go-test.res" "$TMP/head.pkgs"
   fi
 fi
 if [ "$NEED_HEAD" = true ]; then
@@ -1238,7 +1412,7 @@ isolate() {
       if sem_acquire; then :; else ISO_WAIT=$((ISO_WAIT + SEM_WAIT)); return 0; fi
       ISO_WAIT=$((ISO_WAIT + SEM_WAIT))
       _iso_rc=0
-      go_test "$SNAP" "$SNAP" -count=1 "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
+      go_test "$SNAP" "$SNAP" "$@" -run "^($_iso_top)\$" "$_iso_pkg" \
         > "$_iso_log.json" 2> "$_iso_log.stderr" || _iso_rc=$?
       sem_release
       rerun_evidence "$_iso_log.json" "$_iso_pkg" "$_iso_top" "$_iso_rc" > "$TMP/$_iso_lab.rr"
@@ -1296,15 +1470,15 @@ not_passing() {
 if want go-tests; then
   getlist named_tests > "$TMP/named"
   if [ "$GO_REUSED" = true ]; then
-    gc_apply go-tests "$GO_ENTRY"
+    gc_record go-tests "$GO_ENTRY" || set_gate go-tests fail "cannot record the reused result of go-tests"
   elif [ "$HEAD_OK" != true ]; then
     set_gate go-tests fail "$HEAD_ERR"
   elif [ -n "$BL_ERR" ]; then
     set_gate go-tests fail "$BL_ERR"
   else
-    new_failures "$BL_PATH" "$TMP/go-test.res" > "$TMP/new.json"
+    new_failures "$BL" "$TMP/go-test.res" > "$TMP/new.json"
     if [ "$(jq length "$TMP/new.json")" -gt 0 ]; then
-      isolate "$TMP/new.json" "$TMP/go-test.res" "$BL_PATH" "$TMP/head.pkgs" go-test ""
+      isolate "$TMP/new.json" "$TMP/go-test.res" "$BL" "$TMP/head.pkgs" go-test ""
       WAIT_GO=$((WAIT_GO + ISO_WAIT))
     fi
     not_passing "$TMP/go-test.res" "$TMP/named" > "$TMP/named.bad"
@@ -1328,7 +1502,8 @@ fi
 # (same suite: scripts, runner, image; same race limit) holds a complete
 # result for a package of $TMP/race.atbase, that result is taken into
 # $TMP/race-cached.res and the package leaves race.atbase, so it is not
-# raced at the base again. Only the base's own results are taken, never a
+# raced at the base again; only a package that passed whole (no failing or
+# flaky test) is taken, every other is raced at the base afresh. Only the base's own results are taken, never a
 # verdict: the head is still raced and judged against them. RACE_NOTE says
 # how many.
 race_base_cached() {
@@ -1341,12 +1516,17 @@ race_base_cached() {
     [ -f "$GC_ENTRY/res.json" ] || continue
     jq -e --arg s "$GC_SUITE" --arg t "$RACE_TIMEOUT" --arg b "$B" \
       '.key.suite == $s and .key.race_timeout == $t and .key.head == $b' "$GC_ENTRY/entry.json" >/dev/null 2>&1 || continue
+    # Only a package that passed whole there: its result passed, no test of
+    # it failed, and none was flaky (a failure excused by a re-run is still
+    # a failure of the base's own race run, never a baseline to import).
     jq -s --rawfile e "$TMP/race.atbase.exp" '
-      .[0] as $have | .[1] as $r
+      .[0] as $have | .[1] as $r | .[2] as $ent
       | reduce ($e | split("\n") | map(select(. != "")) | .[]
-                | select(($have.packages[.] // null) == null and ($r.packages[.] // null) != null)) as $p
+                | select(($have.packages[.] // null) == null and ($r.packages[.] // null) == "pass")
+                | select(. as $p | all(($r.tests[$p] // {})[]; . != "fail"))
+                | select(. as $p | all($ent.flaky[]; startswith($p + " ") | not))) as $p
           ($have; .packages[$p] = $r.packages[$p] | .tests[$p] = ($r.tests[$p] // {}))' \
-      "$TMP/race-cached.res" "$GC_ENTRY/res.json" > "$TMP/race-cached.res2" 2>/dev/null || continue
+      "$TMP/race-cached.res" "$GC_ENTRY/res.json" "$GC_ENTRY/entry.json" > "$TMP/race-cached.res2" 2>/dev/null || continue
     mv "$TMP/race-cached.res2" "$TMP/race-cached.res"
   done
   jq -rn --slurpfile c "$TMP/race-cached.res" --rawfile d "$TMP/race.atbase" --rawfile e "$TMP/race.atbase.exp" '
@@ -1366,7 +1546,7 @@ race_key() {
     ($e | split("\n") | map(select(. != "")) | map({key: ., value: true}) | from_entries) as $E
     | (.race // {}) as $r
     | {packages: (($r.packages // {}) | with_entries(select($E[.key] == true))),
-       tests: (($r.tests // {}) | with_entries(select($E[.key] == true)))}' "$BL_PATH" | arb_sha256)" || return 1
+       tests: (($r.tests // {}) | with_entries(select($E[.key] == true)))}' "$BL" | arb_sha256)" || return 1
   RACE_X="$(jq -nc --rawfile d "$TMP/race.dirs" --arg t "$RACE_TIMEOUT" --arg bl "$_rk_bl" \
     '{race_timeout: $t, dirs: ($d | split("\n") | map(select(. != ""))), race_baseline: $bl}')"
 }
@@ -1389,13 +1569,16 @@ if want race; then
       fi
     fi
     if [ -z "$RACE_ERR" ]; then
-      # Record the race baseline for packages it does not cover yet.
-      jq -r '(.race.covered // [])[]' "$BL_PATH" | sort -u > "$TMP/race.covered"
+      # Record the race baseline for packages it does not cover yet: a
+      # package is covered only when its race baseline was recorded in this
+      # environment with this race limit (.race.provenance).
+      jq -r --arg env "$ENV_ID" --arg t "$RACE_TIMEOUT" '(.race.provenance // {}) as $p
+        | (.race.covered // [])[] | select(($p[.] // null) == {env: $env, race_timeout: $t})' "$BL" | sort -u > "$TMP/race.covered"
       comm -23 "$TMP/race.dirs" "$TMP/race.covered" > "$TMP/race.missing"
     fi
     # A cached pass needs the race baseline of every package it raced.
     RACE_REUSED=false; RACE_ENTRY=""
-    if [ -z "$RACE_ERR" ] && [ ! -s "$TMP/race.missing" ] && race_key && gc_lookup race "$RACE_X"; then
+    if [ -z "$RACE_ERR" ] && [ ! -s "$TMP/race.missing" ] && race_key && gc_lookup race "$RACE_X" && gc_restore "$GC_ENTRY"; then
       RACE_REUSED=true; RACE_ENTRY="$GC_ENTRY"
     fi
     if [ -z "$RACE_ERR" ] && [ -s "$TMP/race.missing" ]; then
@@ -1420,13 +1603,20 @@ if want race; then
         "$TMP/race-base.res" "$TMP/race-cached.res" > "$TMP/race-base.res2" && mv "$TMP/race-base.res2" "$TMP/race-base.res"
       if [ -z "$RACE_ERR" ]; then
         # Read-merge-write under the lock: a concurrent run's coverage stays.
+        # Each package recorded now replaces whatever was there for it, with
+        # its provenance; what was written is this run's copy (BL) from now.
+        pkg_paths "$TMP/race.missing" > "$TMP/race.missing.exp"
         if bl_lock "$BL_PATH"; then
-          jq --slurpfile r "$TMP/race-base.res" --rawfile m "$TMP/race.missing" '
-            .race = ((.race // {covered: [], packages: {}, tests: {}})
-              | .covered = ((.covered + ($m | split("\n") | map(select(. != "")))) | unique)
-              | .packages = (.packages + $r[0].packages)
-              | .tests = (.tests * $r[0].tests))' "$BL_PATH" > "$BL_PATH.tmp.$$" &&
-            mv -f "$BL_PATH.tmp.$$" "$BL_PATH" || RACE_ERR="cannot update the race baseline"
+          jq --slurpfile r "$TMP/race-base.res" --rawfile m "$TMP/race.missing" --rawfile mp "$TMP/race.missing.exp" \
+             --arg env "$ENV_ID" --arg t "$RACE_TIMEOUT" '
+            ($m | split("\n") | map(select(. != ""))) as $M
+            | ($mp | split("\n") | map(select(. != "")) | map({key: ., value: true}) | from_entries) as $P
+            | .race = ((.race // {covered: [], packages: {}, tests: {}})
+              | .covered = ((.covered + $M) | unique)
+              | .provenance = (reduce $M[] as $d ((.provenance // {}); .[$d] = {env: $env, race_timeout: $t}))
+              | .packages = ((.packages | with_entries(select($P[.key] != true))) + $r[0].packages)
+              | .tests = ((.tests | with_entries(select($P[.key] != true))) + $r[0].tests))' "$BL_PATH" > "$BL_PATH.tmp.$$" &&
+            mv -f "$BL_PATH.tmp.$$" "$BL_PATH" && cp "$BL_PATH" "$BL" || RACE_ERR="cannot update the race baseline"
           bl_unlock
         else
           RACE_ERR="$BL_LOCK_ERR"
@@ -1434,11 +1624,11 @@ if want race; then
       fi
     fi
     if [ "$RACE_REUSED" = true ]; then
-      gc_apply race "$RACE_ENTRY"
+      gc_record race "$RACE_ENTRY" || set_gate race fail "cannot record the reused result of race"
     elif [ -n "$RACE_ERR" ]; then
       set_gate race fail "$RACE_ERR"
     else
-      jq '.race // {packages: {}, tests: {}}' "$BL_PATH" > "$TMP/race.bl"
+      jq '.race // {packages: {}, tests: {}}' "$BL" > "$TMP/race.bl"
       fresh "$H" "$SNAP"
       pkg_paths "$TMP/race.dirs" > "$TMP/race.exp"
       set +e

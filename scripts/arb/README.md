@@ -55,23 +55,36 @@ A gate that passed on a commit is not run again for the same inputs:
 `gates.sh` keeps each pass of build, go-tests, race, dashboard,
 embedded-dist and scripts in `ARB_GATE_CACHE` (default
 `<trusted root>/gate-cache`, `off` to disable), keyed by the head and base
-commits, the tier, the gate scripts, runner and image, and each gate's own
-inputs (limits, baseline, named tests, raced packages). A reused gate says so
-(`reused: true`, and a `reused` list in the summary). Failures are never
-cached; a damaged entry is a miss. A package's race baseline at a base that
-was itself raced, as a head, in a cached pass is taken from that result
-rather than raced again. The header of `lib/gates.sh` has the details.
+commits, the tier, the gate scripts, the environment (runner, seccomp
+profile, resolved image id, cache paths, limits), whether Go's compile cache
+is on, and each gate's own inputs (limits, baseline, named tests, raced
+packages). A reused gate says so (`reused: true`, and a `reused` list in the
+summary). Failures are never cached; an entry that is not exactly one strict
+JSON document, lacks a file its gate needs, or does not match its hashes is a
+miss; a reused gate whose logs cannot all be restored runs again. A package's
+race baseline at a base that was itself raced, as a head, in a cached pass is
+taken from that result when it passed whole (no failing or flaky test).
+`ARB_GATE_FRESH=1` turns every cache off for one authoritative run. The
+header of `lib/gates.sh` has the details.
 
-## Go's own cache
+## Go's compile cache
 
-Each commit gets its own Go build and test cache,
+Go's test results are never reused: every `go test` runs with `-count=1`.
+Its compile cache is: each base commit gets a seed,
 `ARB_GATE_GOCACHE_ROOT/<sha>` (default `<trusted root>/gocache`, `off` to
-disable), mounted read-write into the gate container at `/arb/gocache`. A head
-starts from a copy of its base's cache, so packages the change does not reach
-are reported `(cached)`; no commit's code can write another commit's cache.
+disable), filled only by compile-only steps (`go build ./...` and
+`go test -c -o /dev/null ./...`, with and without `-race`) in which no code of
+the commit runs. Every other go command, of the base or a head, gets a
+disposable copy of it, mounted read-write at `/arb/gocache` and removed when
+the command ends, so nothing a test writes reaches a seed or another command.
 For Go's keys to match across snapshots, a go command sees its snapshot at
-`/arb/src`, and paths unchanged since the base get an mtime fixed by their
-content. Unused caches go after `ARB_GATE_GOCACHE_DAYS` (default 3).
+`/arb/src`. Unused seeds go after `ARB_GATE_GOCACHE_DAYS` (default 3).
+
+Both cache roots must be dedicated directories: plain absolute paths through
+no symbolic link, outside the workspace, not overlapping each other or holding
+the trusted root, private to the user, and new, empty or marked by `gates.sh`
+(`.arb-cache`); anything else exits 2. Only directories named by a full
+commit id are pruned.
 
 ## Go test time limits
 

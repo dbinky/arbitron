@@ -19,7 +19,10 @@ load helpers
 # re-run if it exists, else the same file. go list prints $T/list.txt. gofmt -l prints $T/gofmt.out.
 setup() {
   arb_setup
+  # arb_strict_json (cache entries) needs python3.
+  local py; py="$(command -v python3)"
   isolate_path
+  ln -sf "$py" "$T/bin/python3"
   # The shared tamper gate runs only from under the trusted root.
   mkdir -p "$T/trusted/lib"
   cp "$(cd "$BATS_TEST_DIRNAME/../../samples/_lib" && pwd)/tamper-gate.sh" "$T/trusted/lib/tamper-gate.sh"
@@ -64,17 +67,24 @@ setup() {
   : > "$T/gofmt.out"
   printf 'example.com/m/domain/thing example.com/m/domain/other\n' > "$T/list.txt"
   printf 'example.com/m/domain/thing\n' > "$T/pkgs.txt"
-  unset GOCACHE ARB_GATE_GOCACHE_ROOT ARB_GATE_GOCACHE_DAYS
+  # Go's compile cache is off here too; the "gocache:" tests turn it on.
+  unset GOCACHE ARB_GATE_GOCACHE_DAYS ARB_GATE_FRESH
+  export ARB_GATE_GOCACHE_ROOT=off
   stub go '
-case "$PWD" in *snap-base*) w=base ;; *) w=head ;; esac
+case "$PWD" in *snap-base*) w=base ;; *snap-seed*) w=seed ;; *) w=head ;; esac
 echo "$w $1 ${GOCACHE:-none}" >> "'"$T"'/gocache.log"
 case "$1" in
-  build) [ -z "${GO_BUILD_HOOK:-}" ] || sh -c "$GO_BUILD_HOOK"; exit "$GO_BUILD_RC" ;;
+  build) [ -z "${GO_BUILD_HOOK:-}" ] || sh -c "$GO_BUILD_HOOK"
+    case "$PWD" in *snap-seed*) exit "${GO_SEED_RC:-0}" ;; esac
+    exit "$GO_BUILD_RC" ;;
   vet) exit "$GO_VET_RC" ;;
   test)
+    # A compile-only seed step (go test -c): it runs nothing.
+    case " $* " in *" -c "*) [ -z "${GO_SEED_HOOK:-}" ] || sh -c "$GO_SEED_HOOK"; exit "${GO_SEED_RC:-0}" ;; esac
     case " $* " in *" -race "*) f=race ;; *) f="" ;; esac
     case "$PWD" in *snap-base*) f="${f:+$f-}base" ;; *) f="${f:-head}" ;; esac
     [ "$f" != race-base ] || [ -z "${GO_RACE_BASE_HOOK:-}" ] || sh -c "$GO_RACE_BASE_HOOK"
+    case " $* " in *" -run "*) ;; *) [ "$f" != race ] || [ -z "${GO_RACE_HOOK:-}" ] || sh -c "$GO_RACE_HOOK" ;; esac
     case " $* " in *" -run "*)
       n=$(( $(cat "'"$T"'/rerun.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$T"'/rerun.n"
       # A runaway re-run loop (past 70; go-tests and race make at most 60): kill the
@@ -1684,11 +1694,12 @@ name_events() {
   target_line adapter/x/fixture.txt "const u = \"https://h/#token=$(fx 0001)\""
   git -C "$WORK" merge -q --no-edit tgt
   touch_go
-  mkdir -p "$T/trusted/baselines"
-  jq -nc --arg b "$BASE" --arg n "TestX/https://h/#token=$(fx 0001)/race" \
-    '{version:1, sha:$b, os:"linux", packages:{"example.com/m/domain/thing":"pass"},
-      tests:{"example.com/m/domain/thing":{TestA:"pass", TestRoot:"pass"}},
-      race:{covered:[], packages:{}, tests:{"example.com/m/domain/thing":{($n):"pass"}}}}' > "$T/trusted/baselines/$BASE.json"
+  # A baseline recorded here (its provenance is this environment's), then
+  # given the race fixture.
+  gates . --only go-tests
+  jq --arg n "TestX/https://h/#token=$(fx 0001)/race" \
+    '.race.tests = {"example.com/m/domain/thing":{($n):"pass"}}' "$T/trusted/baselines/$BASE.json" > "$T/bl" &&
+    mv "$T/bl" "$T/trusted/baselines/$BASE.json"
   name_events "TestX/https://h/#token=$(fx 0001)/race" > "$T/head.json"
   gates . --only go-tests,secrets
   [ -n "$(find "$T/trusted/evidence" -name go-test.json)" ]
@@ -3337,145 +3348,276 @@ reused() { j ".gates[\"$1\"].reused"; }
   [ -z "$(gotests)" ]
 }
 
-@test "cache: commit directories unused for ARB_GATE_CACHE_DAYS are pruned" {
+@test "cache: commit directories unused for ARB_GATE_CACHE_DAYS are pruned; nothing else is" {
   cache_on
-  mkdir -p "$T/gcache/0000old" "$T/gcache/1111new"
-  touch -d '20 days ago' "$T/gcache/0000old"
   touch_go
   gates
-  [ ! -e "$T/gcache/0000old" ]
-  [ -d "$T/gcache/1111new" ]
+  old="$(printf '%040d' 1)"; new="$(printf '%040d' 2)"
+  mkdir -p "$T/gcache/$old" "$T/gcache/$new" "$T/gcache/0000old"
+  touch -d '20 days ago' "$T/gcache/$old" "$T/gcache/0000old"
+  gates
+  [ ! -e "$T/gcache/$old" ]
+  [ -d "$T/gcache/$new" ]
+  [ -d "$T/gcache/0000old" ]
   ARB_GATE_CACHE_DAYS=x gates
   [ "$status" -eq 2 ]
 }
 
-# --- Go's own build and test cache, per commit (item 2)
+# --- Go's compile cache: trusted seeds, disposable copies
 
-# gocache_log: "<base|head> <go subcommand> <GOCACHE or none>" per go call.
+# gocache_log: "<base|head|seed> <go subcommand> <GOCACHE or none>" per go call.
 gocache_log() { cat "$T/gocache.log" 2>/dev/null || true; }
+goc_on() { export ARB_GATE_GOCACHE_ROOT="$T/goc"; }
+# a_sha <n>: a full fake commit id.
+a_sha() { printf '%040d' "$1"; }
 
-@test "gocache: head runs use the head commit's Go cache, base runs the base commit's" {
-  touch_go
-  gates
-  [ "$status" -eq 0 ]
-  h="$(head_sha)"
-  root="$T/trusted/gocache"
-  [ -n "$(gocache_log | grep "^base test $root/$BASE\$")" ]
-  [ -n "$(gocache_log | grep "^head test $root/$h\$")" ]
-  [ -n "$(gocache_log | grep "^head build $root/$h\$")" ]
-  [ -z "$(gocache_log | grep -v -e "^base [a-z]* $root/$BASE\$" -e "^head [a-z]* $root/$h\$")" ]
-}
-
-@test "gocache: a head's Go cache starts as a copy of its base's, and never writes the base's" {
-  export ARB_GATE_GOCACHE_ROOT="$T/goc"
-  mkdir -p "$T/goc/$BASE"; echo seed > "$T/goc/$BASE/seed"
-  touch_go
-  GO_HEAD_HOOK='echo head > "$GOCACHE/headwrote"' gates
-  [ "$status" -eq 0 ]
-  h="$(head_sha)"
-  [ "$(cat "$T/goc/$h/seed")" = seed ]
-  [ -f "$T/goc/$h/headwrote" ]
-  [ ! -e "$T/goc/$BASE/headwrote" ]
-  # An existing head cache is used as it is, never seeded again.
-  rm "$T/goc/$h/seed"
-  gates
-  [ ! -e "$T/goc/$h/seed" ]
-  [ -f "$T/goc/$h/headwrote" ]
-  [ -z "$(find "$T/goc" -maxdepth 1 -name '.seed*')" ]
-}
-
-@test "gocache: off passes no Go cache; a relative root is bad input" {
-  touch_go
-  ARB_GATE_GOCACHE_ROOT=off gates
-  [ "$status" -eq 0 ]
-  [ -z "$(gocache_log | grep -v ' none$')" ]
-  ARB_GATE_GOCACHE_ROOT=rel/dir gates
-  [ "$status" -eq 2 ]
-}
-
-@test "gocache: commit caches unused for ARB_GATE_GOCACHE_DAYS are pruned" {
-  export ARB_GATE_GOCACHE_ROOT="$T/goc"
-  mkdir -p "$T/goc/0000old" "$T/goc/1111new"
-  touch -d '10 days ago' "$T/goc/0000old"
-  touch_go
-  gates
-  [ ! -e "$T/goc/0000old" ]
-  [ -d "$T/goc/1111new" ]
-  ARB_GATE_GOCACHE_DAYS=x gates
-  [ "$status" -eq 2 ]
-}
-
-@test "gocache: a custom runner is given the commit's Go cache in ARB_GATE_GOCACHE" {
-  export ARB_GATE_GOCACHE_ROOT="$T/goc"
-  stub runner 'echo "runner-gocache ${ARB_GATE_GOCACHE:-none} $3" >> "'"$T"'/runner.log"; cd "$2" && shift 2 && exec "$@"'
-  touch_go
-  ARB_GATE_RUNNER="$T/stubs/runner" gates
-  [ "$status" -eq 0 ]
-  grep -qx "runner-gocache $T/goc/$(head_sha) go" "$T/runner.log"
-  grep -qx "runner-gocache $T/goc/$BASE go" "$T/runner.log"
-}
-
-@test "gocache: only re-runs and repeat runs pass -count=1; the suites may use Go's test cache" {
+@test "gocache: every go test runs with -count=1; Go's test results are never reused" {
+  goc_on
   touch_go
   head_fail "$T/head.json"
   rerun_pass 1
   gates
-  [ -n "$(reruns)" ]
-  [ -z "$(reruns | grep -v -- ' -count=1 ')" ]
-  [ -z "$(calls go | grep '^test' | grep -v -- ' -run ' | grep -- '-count')" ]
+  [ "$status" -eq 0 ]
+  [ -n "$(calls go | grep '^test' | grep -v -- ' -c ')" ]
+  [ -z "$(calls go | grep '^test' | grep -v -- ' -c ' | grep -v -- ' -count=1 ')" ]
+  [ -z "$(calls go | grep '^test' | grep -- ' -count=1 .* -count=')" ]
 }
 
-# stamp_of <rev:path>: the whole seconds of the mtime gates.sh gives an
-# unchanged path (fixed by its git object id).
-stamp_of() { local o; o="$(git -C "$WORK" rev-parse "$1")"; echo $((1000000000 + (0x${o:0:7} % (1 << 28)))); }
-# mt <file> <path>: the whole-second mtime the hook recorded for <path>.
-mt() { awk -v p="$2" '$1 == p { print $2 }' "$1" | cut -d. -f1; }
-
-@test "gocache: in a head snapshot a path unchanged since the base gets an mtime fixed by its content; a changed one keeps its own" {
-  touch_go
-  hook="stat -c '%n %.9Y' adapter/x/x.go adapter/x domain/thing/thing.go domain/thing go.mod"
-  GO_HEAD_HOOK="$hook > $T/mt1.log" gates
-  [ "$status" -eq 0 ]
-  GO_HEAD_HOOK="$hook > $T/mt2.log" gates
-  [ "$status" -eq 0 ]
-  h="$(head_sha)"
-  [ "$(mt "$T/mt1.log" adapter/x/x.go)" = "$(stamp_of "$h:adapter/x/x.go")" ]
-  [ "$(mt "$T/mt1.log" adapter/x)" = "$(stamp_of "$h:adapter/x")" ]
-  [ "$(mt "$T/mt1.log" go.mod)" = "$(stamp_of "$h:go.mod")" ]
-  # Two snapshots: the same mtime, to the nanosecond.
-  [ "$(grep '^adapter/x/x.go ' "$T/mt1.log")" = "$(grep '^adapter/x/x.go ' "$T/mt2.log")" ]
-  # The changed file and its directory keep the time they were written.
-  now="$(date +%s)"
-  [ "$(mt "$T/mt1.log" domain/thing/thing.go)" -gt $((now - 3600)) ]
-  [ "$(mt "$T/mt1.log" domain/thing)" -gt $((now - 3600)) ]
-}
-
-@test "gocache: in a snapshot of the base every path's mtime is fixed by its content" {
-  touch_go
-  GO_RACE_BASE_HOOK="stat -c '%n %.9Y' domain/thing/thing.go domain/thing . > $T/mtb.log" gates
-  [ "$status" -eq 0 ]
-  [ "$(mt "$T/mtb.log" domain/thing/thing.go)" = "$(stamp_of "$BASE:domain/thing/thing.go")" ]
-  [ "$(mt "$T/mtb.log" domain/thing)" = "$(stamp_of "$BASE:domain/thing")" ]
-  [ "$(mt "$T/mtb.log" .)" = "$(stamp_of "$BASE^{tree}")" ]
-}
-
-@test "gocache: with the Go cache off, snapshots keep the time they were written" {
-  touch_go
-  ARB_GATE_GOCACHE_ROOT=off GO_HEAD_HOOK="stat -c '%n %.9Y' adapter/x/x.go > $T/mt.log" gates
-  [ "$status" -eq 0 ]
-  [ "$(mt "$T/mt.log" adapter/x/x.go)" -gt $(( $(date +%s) - 3600 )) ]
-}
-
-@test "gocache: a symbolic link in a snapshot is never followed when stamping" {
-  echo keep > "$T/outside"
-  touch -d '2015-01-01 00:00:00' "$T/outside"
-  before="$(stat -c %.9Y "$T/outside")"
-  ln -s "$T/outside" "$WORK/adapter/x/link"; change
-  set_base
+@test "gocache: the base's seed is filled only by compile-only steps in a snapshot of the base, then marked" {
+  goc_on
   touch_go
   gates
   [ "$status" -eq 0 ]
-  [ "$(stat -c %.9Y "$T/outside")" = "$before" ]
+  [ -f "$T/goc/$BASE/.arb-seed" ]
+  [ ! -e "$T/goc/$(head_sha)" ]
+  seeds="$(gocache_log | grep '^seed ' || true)"
+  [ "$(printf '%s\n' "$seeds" | wc -l)" = 3 ]
+  [ -z "$(printf '%s\n' "$seeds" | grep -v " $T/goc/.tmp/[^/]*/seed\.[0-9]*\$")" ]
+  [ "$(calls go | grep -c -- '^test -c -o /dev/null ./...$')" = 1 ]
+  [ "$(calls go | grep -c -- '^test -race -c -o /dev/null ./...$')" = 1 ]
+  [ "$(calls go | grep -c '^build ./...$')" -ge 2 ]
+  # Only the seed steps ever had the seed: no other go command wrote it.
+  [ -z "$(gocache_log | grep -v '^seed ' | grep " $T/goc/$BASE\$")" ]
+}
+
+@test "gocache: every other go command gets its own disposable copy of the base's seed, removed after it" {
+  goc_on
+  mkdir -m 700 "$T/goc"; touch_go
+  GO_SEED_HOOK='echo seeded > "$GOCACHE/seedfile"' \
+  GO_HEAD_HOOK='echo "$GOCACHE" >> "'"$T"'/used"; cat "$GOCACHE/seedfile" >> "'"$T"'/saw"; echo x > "$GOCACHE/headwrote"
+    ls -d "${GOCACHE%/*}"/run.* | wc -l >> "'"$T"'/live"' gates
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/saw")" = seeded ]
+  # Only the running command's copy exists while it runs: each is removed after its command.
+  [ "$(sort -u "$T/live")" = 1 ]
+  [ ! -e "$T/goc/$BASE/headwrote" ]
+  [ -f "$T/goc/$BASE/seedfile" ]
+  while IFS= read -r d; do
+    [[ "$d" == "$T/goc/.tmp/"*/run.* ]]
+    [ ! -e "$d" ]
+  done < "$T/used"
+  others="$(gocache_log | grep -v '^seed ' | grep -v ' list ' | awk '{ print $3 }')"
+  [ -n "$others" ]
+  [ -z "$(printf '%s\n' "$others" | grep -v "^$T/goc/.tmp/[^/]*/run\.[0-9]*\$")" ]
+  [ "$(printf '%s\n' "$others" | sort | uniq -d)" = "" ]
+}
+
+@test "gocache: nothing one command writes reaches a later one, in this run or the next" {
+  goc_on
+  touch_go
+  # (go build also runs in the seed's compile-only step, which may write it.)
+  GO_BUILD_HOOK='case "$PWD" in *snap-seed*) ;; *) touch "$GOCACHE/poison" ;; esac' \
+  GO_HEAD_HOOK='[ ! -e "$GOCACHE/poison" ] || echo seen >> "'"$T"'/seen"; touch "$GOCACHE/poison"' gates
+  [ "$status" -eq 0 ]
+  GO_HEAD_HOOK='[ ! -e "$GOCACHE/poison" ] || echo seen >> "'"$T"'/seen"' gates
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/seen" ]
+  [ -z "$(find "$T/goc" -name poison)" ]
+}
+
+@test "gocache: go list gets no persistent cache" {
+  goc_on
+  touch_go
+  gates
+  [ -n "$(gocache_log | grep ' list ')" ]
+  [ -z "$(gocache_log | grep ' list ' | grep -v ' none$')" ]
+}
+
+@test "gocache: a seed whose compile-only step fails is never marked or used" {
+  goc_on
+  touch_go
+  GO_SEED_HOOK='echo partial > "$GOCACHE/partial"' GO_SEED_RC=1 \
+  GO_HEAD_HOOK='ls -A "$GOCACHE" >> "'"$T"'/seen"' gates
+  [ "$status" -eq 0 ]
+  [ "$(gs go-tests)" = pass ]
+  [ ! -e "$T/goc/$BASE" ]
+  [ ! -s "$T/seen" ]
+  [ -z "$(find "$T/goc" -name partial)" ]
+}
+
+@test "gocache: a new base's seed starts from the newest other seed, never an unmarked directory" {
+  goc_on
+  mkdir -m 700 "$T/goc"; mkdir "$T/goc/$(a_sha 1)" "$T/goc/$(a_sha 2)"
+  echo go-cache > "$T/goc/.arb-cache"
+  : > "$T/goc/$(a_sha 1)/.arb-seed"; echo old > "$T/goc/$(a_sha 1)/from1"
+  echo unmarked > "$T/goc/$(a_sha 2)/from2"
+  touch -d '1 hour ago' "$T/goc/$(a_sha 1)"
+  touch_go
+  gates
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/goc/$BASE/from1")" = old ]
+  [ ! -e "$T/goc/$BASE/from2" ]
+}
+
+@test "gocache: off or ARB_GATE_FRESH=1 passes no Go cache and makes no seed; a relative root is bad input" {
+  touch_go
+  ARB_GATE_GOCACHE_ROOT=off gates
+  [ "$status" -eq 0 ]
+  [ -z "$(gocache_log | grep -v ' none$')" ]
+  : > "$T/gocache.log"
+  ARB_GATE_GOCACHE_ROOT="$T/goc" ARB_GATE_FRESH=1 gates
+  [ "$status" -eq 0 ]
+  [ -z "$(gocache_log | grep -v ' none$')" ]
+  [ -z "$(gocache_log | grep '^seed')" ]
+  [ ! -e "$T/goc" ]
+  ARB_GATE_GOCACHE_ROOT=rel/dir gates
+  [ "$status" -eq 2 ]
+  ARB_GATE_FRESH=yes gates
+  [ "$status" -eq 2 ]
+}
+
+@test "gocache: seeds unused for ARB_GATE_GOCACHE_DAYS are pruned; nothing else is, nor a run's held scratch" {
+  goc_on
+  touch_go
+  gates
+  mkdir -p "$T/goc/$(a_sha 1)" "$T/goc/$(a_sha 2)" "$T/goc/oldnotasha" "$T/goc/.tmp/dead" "$T/goc/.tmp/live"
+  touch -d '10 days ago' "$T/goc/$(a_sha 1)" "$T/goc/oldnotasha"
+  : > "$T/goc/.tmp/dead.lock"; : > "$T/goc/.tmp/live.lock"
+  flock "$T/goc/.tmp/live.lock" sleep 60 3>&- &
+  holder=$!
+  sleep 0.5
+  gates
+  kill "$holder" 2>/dev/null || true
+  [ ! -e "$T/goc/$(a_sha 1)" ]
+  [ -d "$T/goc/$(a_sha 2)" ]
+  [ -d "$T/goc/oldnotasha" ]
+  [ -d "$T/goc/$BASE" ]
+  [ ! -e "$T/goc/.tmp/dead" ]
+  [ ! -e "$T/goc/.tmp/dead.lock" ]
+  [ -d "$T/goc/.tmp/live" ]
+  ARB_GATE_GOCACHE_DAYS=x gates
+  [ "$status" -eq 2 ]
+}
+
+@test "gocache: a run leaves no scratch behind" {
+  goc_on
+  touch_go
+  gates
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "$T/goc/.tmp")" ]
+}
+
+@test "gocache: a custom runner is given a disposable copy in ARB_GATE_GOCACHE" {
+  goc_on
+  stub runner 'echo "runner-gocache ${ARB_GATE_GOCACHE:-none} $3 $4" >> "'"$T"'/runner.log"; cd "$2" && shift 2 && exec "$@"'
+  touch_go
+  ARB_GATE_RUNNER="$T/stubs/runner" gates
+  [ "$status" -eq 0 ]
+  grep -q "^runner-gocache $T/goc/.tmp/[^/]*/run\.[0-9]* go test\$" "$T/runner.log"
+  grep -q "^runner-gocache $T/goc/.tmp/[^/]*/seed\.[0-9]* go test\$" "$T/runner.log"
+  grep -q "^runner-gocache none go list\$" "$T/runner.log"
+}
+
+@test "gocache: a root whose lock cannot be opened means no Go cache, not an exit" {
+  goc_on
+  mkdir -m 700 "$T/goc"; mkdir "$T/goc/.lock"
+  echo go-cache > "$T/goc/.arb-cache"
+  touch_go
+  gates
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  [ -z "$(gocache_log | grep -v ' none$')" ]
+}
+
+# --- Cache roots (both caches)
+
+@test "roots: an unsafe cache root is bad input, and nothing in it is touched" {
+  touch_go
+  mkdir -p "$T/real" "$T/shared/keep" "$T/c"
+  chmod 700 "$T/shared" "$T/c"
+  ln -s "$T/real" "$T/link"
+  for v in ARB_GATE_CACHE ARB_GATE_GOCACHE_ROOT; do
+    for bad in / "$T/link/c" "$T/c/" "$T/c/../c" "$T/c//d" "$WS/c" "$WORK/c" "$T" "$T/shared"; do
+      env "$v=$bad" ARB_GATE_RUNNER=host bash -c 'printf "%s" "$1" | sh "$2" --init-key init --slice-key slice --shared-gate "$3" > /dev/null 2> "$4"' \
+        _ "$(snap)" "$LIB/gates.sh" "$SHARED" "$T/err" && rc=0 || rc=$?
+      [ "$rc" -eq 2 ] || { echo "$v=$bad accepted ($rc)" >&2; return 1; }
+    done
+  done
+  [ -d "$T/shared/keep" ]
+  [ -z "$(ls -A "$T/real")" ]
+  [ -z "$(calls go)" ]
+}
+
+@test "roots: the two caches must not overlap, nor be another kind's root, nor writable by others" {
+  touch_go
+  ARB_GATE_CACHE="$T/c" ARB_GATE_GOCACHE_ROOT="$T/c" gates
+  [ "$status" -eq 2 ]
+  ARB_GATE_CACHE="$T/c/g" ARB_GATE_GOCACHE_ROOT="$T/c" gates
+  [ "$status" -eq 2 ]
+  # Each a marked root of its own kind, one inside the other.
+  ARB_GATE_GOCACHE_ROOT="$T/o" gates
+  [ "$status" -eq 0 ]
+  ARB_GATE_CACHE="$T/o2/g" gates
+  [ "$status" -eq 0 ]
+  ARB_GATE_CACHE="$T/o/g" ARB_GATE_GOCACHE_ROOT="$T/o" gates
+  [ "$status" -eq 2 ]
+  ARB_GATE_CACHE="$T/o2" ARB_GATE_GOCACHE_ROOT="$T/o2/g/x" gates
+  [ "$status" -eq 2 ]
+  ARB_GATE_GOCACHE_ROOT="$T/goc" gates
+  [ "$status" -eq 0 ]
+  ARB_GATE_CACHE="$T/goc" gates
+  [ "$status" -eq 2 ]
+  mkdir -p "$T/open"; chmod 777 "$T/open"
+  ARB_GATE_CACHE="$T/open" gates
+  [ "$status" -eq 2 ]
+  [ ! -e "$T/open/.arb-cache" ]
+}
+
+@test "roots: a new or empty root is marked and used; a marked one is used again" {
+  touch_go
+  mkdir -m 700 "$T/empty"
+  ARB_GATE_CACHE="$T/empty" ARB_GATE_GOCACHE_ROOT="$T/new/goc" gates
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/empty/.arb-cache")" = gate-cache ]
+  [ "$(cat "$T/new/goc/.arb-cache")" = go-cache ]
+  ARB_GATE_CACHE="$T/empty" ARB_GATE_GOCACHE_ROOT="$T/new/goc" gates
+  [ "$status" -eq 0 ]
+  [ "$(reused go-tests)" = true ]
+}
+
+@test "fresh: ARB_GATE_FRESH=1 reuses nothing and records nothing" {
+  cache_on
+  touch_go
+  gates
+  : > "$T/stub.log"
+  ARB_GATE_FRESH=1 gates
+  [ "$status" -eq 0 ]
+  [ "$(j '.reused | length')" = 0 ]
+  [ -n "$(gotests)" ]
+  rm -rf "$T/gcache"
+  ARB_GATE_FRESH=1 gates
+  [ ! -e "$T/gcache" ]
+}
+
+@test "cache: a pass recorded with Go's compile cache on is not reused with it off" {
+  cache_on
+  goc_on
+  touch_go
+  gates
+  : > "$T/stub.log"
+  ARB_GATE_GOCACHE_ROOT=off gates
+  [ "$(reused go-tests)" = false ]
+  [ -n "$(gotests)" ]
 }
 
 # --- Race baseline from the base commit's cached race run (item 3)
@@ -3530,4 +3672,206 @@ mt() { awk -v p="$2" '$1 == p { print $2 }' "$1" | cut -d. -f1; }
   rerun_fail 1; rerun_fail 2; rerun_fail 3
   gates . --only go-tests
   [ "$(gs go-tests)" = fail ]
+}
+
+# --- Second review pass: baselines, race provenance, image, entries
+
+# bl_fail_hook: a hook that replaces the live trusted baseline with the same
+# baseline in which TestA failed (provenance kept).
+bl_fail_hook() {
+  printf '%s' "jq '.tests[\"example.com/m/domain/thing\"].TestA = \"fail\" | .packages[\"example.com/m/domain/thing\"] = \"fail\"
+    | .race.tests[\"example.com/m/domain/thing\"].TestA = \"fail\" | .race.packages[\"example.com/m/domain/thing\"] = \"fail\"' \
+    '$T/trusted/baselines/$BASE.json' > '$T/blx' && mv '$T/blx' '$T/trusted/baselines/$BASE.json'"
+}
+
+@test "baseline: a baseline replaced during the run changes neither the judgment nor the cache key" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  rm -rf "$T/gcache"
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  GO_HEAD_HOOK="$(bl_fail_hook)" gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  [ -z "$(find "$T/gcache" -name entry.json 2>/dev/null)" ]
+}
+
+@test "baseline: a race baseline replaced during the run does not excuse a race failure" {
+  touch_go
+  gates
+  [ "$(gs race)" = pass ]
+  head_fail "$T/race.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  GO_HEAD_HOOK="$(bl_fail_hook)" gates . --only go-tests,race
+  [ "$(gs go-tests)" = pass ]
+  [ "$(gs race)" = fail ]
+}
+
+@test "baseline: a race pass is cached under the race baseline it was judged against" {
+  cache_on
+  touch_go
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  rm -rf "$T/gcache"
+  # Replaced while the head is raced: the pass was judged against the copy
+  # taken before, and must not be found under the new baseline's key.
+  GO_RACE_HOOK="$(bl_fail_hook)" gates . --only race
+  [ "$(gs race)" = pass ]
+  : > "$T/stub.log"
+  gates . --only race
+  [ "$(reused race)" = false ]
+}
+
+@test "baseline: one recorded in another environment or with another limit is recorded again" {
+  touch_go
+  gates . --only go-tests
+  env1="$(jq -r .provenance.env "$T/trusted/baselines/$BASE.json")"
+  [ "$(jq -r .provenance.go_timeout "$T/trusted/baselines/$BASE.json")" = 30m ]
+  : > "$T/gocache.log"
+  gates . --only go-tests
+  [ -z "$(gocache_log | grep '^base test')" ]
+  ARB_GO_TEST_TIMEOUT=31m gates . --only go-tests
+  [ -n "$(gocache_log | grep '^base test')" ]
+  [ "$(jq -r .provenance.go_timeout "$T/trusted/baselines/$BASE.json")" = 31m ]
+  : > "$T/gocache.log"
+  stub runner 'cd "$2" && shift 2 && exec "$@"'
+  ARB_GO_TEST_TIMEOUT=31m ARB_GATE_RUNNER="$T/stubs/runner" gates . --only go-tests
+  [ -n "$(gocache_log | grep '^base test')" ]
+  [ "$(jq -r .provenance.env "$T/trusted/baselines/$BASE.json")" != "$env1" ]
+  # An older baseline with no provenance at all.
+  jq 'del(.provenance)' "$T/trusted/baselines/$BASE.json" > "$T/bl" && mv "$T/bl" "$T/trusted/baselines/$BASE.json"
+  : > "$T/gocache.log"
+  gates . --only go-tests
+  [ -n "$(gocache_log | grep '^base test')" ]
+  [ "$(jq -r .provenance.go_timeout "$T/trusted/baselines/$BASE.json")" = 30m ]
+}
+
+@test "race: a race baseline recorded with another race limit never excuses a head failure" {
+  touch_go
+  head_fail "$T/hf"; { cat "$T/hf"; ev domain/thing TestGone fail; } > "$T/race-base.json"
+  gates
+  [ "$(gs race)" = pass ]
+  [ "$(jq -r '.race.tests["example.com/m/domain/thing"].TestA' "$T/trusted/baselines/$BASE.json")" = fail ]
+  # Recorded again with the new limit: TestA passes and TestGone is not
+  # reported at all; neither excuses the head.
+  pass_all > "$T/race-base.json"
+  { cat "$T/hf"; ev domain/thing TestGone fail; } > "$T/race.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  ARB_RACE_TEST_TIMEOUT=301m gates
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *TestGone* ]]
+  [ "$(jq -r '.race.tests["example.com/m/domain/thing"].TestA' "$T/trusted/baselines/$BASE.json")" = pass ]
+  [ "$(jq -r '.race.tests["example.com/m/domain/thing"].TestGone // "absent"' "$T/trusted/baselines/$BASE.json")" = absent ]
+  [ "$(jq -r '.race.provenance["./domain/thing"].race_timeout' "$T/trusted/baselines/$BASE.json")" = 301m ]
+}
+
+@test "race: a cached base race result with a flaky (failed, then passed) test is never imported" {
+  cache_on
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  gates
+  [ "$(gs race)" = pass ]
+  [ "$(j '.flaky | join(",")')" = "example.com/m/domain/thing TestA (race)" ]
+  set_base
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  rm -f "$T/rerun.n" "$T/rerun1.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  GO_RACE_BASE_HOOK="echo ran >> $T/racebase.log" gates
+  [ "$(wc -l < "$T/racebase.log")" = 1 ]
+  [ "$(gs race)" = fail ]
+}
+
+@test "image: the gate image is resolved once to its id, and every container runs that id" {
+  unset ARB_GATE_RUNNER
+  id="sha256:$(printf '%064d' 7)"
+  stub docker 'if [ "$1 $2" = "image inspect" ]; then echo "'"$id"'"; exit 0; fi
+for a in "$@"; do case "$a" in example/tools:latest|sha256:*) echo "image $a" >> "'"$T"'/docker.log" ;; esac; done
+exit 1'
+  touch_go
+  ARB_GATE_IMAGE=example/tools:latest gates
+  [ "$(calls docker | grep -c '^image inspect')" = 1 ]
+  [ -s "$T/docker.log" ]
+  [ -z "$(grep -v "^image $id\$" "$T/docker.log")" ]
+}
+
+@test "image: an image that cannot be resolved means no cache is read or written" {
+  unset ARB_GATE_RUNNER
+  cache_on
+  stub docker 'exit 1'
+  touch_go
+  ARB_GATE_IMAGE=example/tools:latest gates
+  [ "$(gs go-tests)" = fail ]
+  [ ! -e "$T/gcache" ]
+}
+
+@test "cache: an entry with a duplicate key is a miss" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  sed 's/^{/{"status":"fail",/' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+}
+
+@test "cache: an entry of more than one JSON document is a miss" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  { echo '{"gate":"build"}'; cat "$e/entry.json"; } > "$T/x" && mv "$T/x" "$e/entry.json"
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+}
+
+@test "cache: an entry without a file its gate needs, or with malformed results, is a miss" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  cp -R "$e" "$T/good"
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  # res.json gone, and dropped from the listing (a consistent but incomplete entry).
+  rm "$e/res.json"; jq 'del(.files["res.json"])' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  # Results that are not go test results, with a matching hash.
+  rm -rf "$e"; cp -R "$T/good" "$e"
+  echo '{"packages":{"example.com/m/domain/thing":"maybe"},"tests":{}}' > "$e/res.json"
+  jq --arg s "$(sha256sum < "$e/res.json" | cut -d' ' -f1)" '.files["res.json"] = $s' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+}
+
+@test "cache: a build entry without its log is a miss" {
+  cache_on
+  touch_go
+  gates . --only build
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*build.*' -name entry.json)")"
+  rm "$e/L.build.log"; jq 'del(.files["L.build.log"])' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  : > "$T/stub.log"
+  gates . --only build
+  [ "$(reused build)" = false ]
+  [ -n "$(calls go | grep '^build')" ]
+}
+
+@test "cache: a cached pass whose logs cannot all be restored is run again" {
+  cache_on
+  touch_go
+  gates . --only build
+  [ "$(gs build)" = pass ]
+  real_cp="$(readlink -f "$T/bin/cp")"
+  stub cp 'case "$1" in *L.build.log) exit 1 ;; esac; exec "'"$real_cp"'" "$@"'
+  : > "$T/stub.log"
+  gates . --only build
+  [ "$(gs build)" = pass ]
+  [ "$(reused build)" = false ]
+  [ -n "$(calls go | grep '^build')" ]
 }
