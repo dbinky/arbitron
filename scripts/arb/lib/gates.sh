@@ -78,7 +78,10 @@
 #                  (a failing go list, or none, fails), every started test
 #                  finished, and the results agree with go test's exit
 #                  status. A missing baseline is recorded first, from a
-#                  snapshot of base_sha, into <trusted root>/baselines/<base>.json.
+#                  snapshot of base_sha, into <trusted root>/baselines/<base>.json,
+#                  under the base's recording lock (rec_lock): a second gate
+#                  on the same base waits, then reads what the first
+#                  recorded, ordinary and race sections alike.
 #                  A new failure of a test that passed in the baseline is
 #                  re-run alone up to 3 times (decision 0063, isolate
 #                  below); one that passes once in a complete run is
@@ -415,10 +418,10 @@ run_in() {
   _root="$1"; _cwd="$2"; shift 2
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&- 6>&-
+    (cd "$_cwd" && "$@") 9>&- 6>&- 5>&-
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&-
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&- 5>&-
   fi
 }
 
@@ -854,6 +857,19 @@ bl_lock() {
 }
 bl_unlock() { exec 8>&-; }
 
+# rec_lock <baseline-path> / rec_unlock: the base's recording lock (fd 5 on
+# <path>.record.lock), held around "see what the baseline lacks, then record
+# it", so two gates on one base never record the same thing at once: the
+# second waits, then sees what the first recorded. Waits without a limit
+# (it would otherwise be recording the same thing). Branch code never
+# inherits fd 5 (run_in closes it).
+rec_lock() {
+  command -v flock >/dev/null 2>&1 || { BL_LOCK_ERR="flock not found (needed to record a baseline)"; return 1; }
+  exec 5>>"$1.record.lock" || { BL_LOCK_ERR="cannot open $1.record.lock"; return 1; }
+  flock 5 || { exec 5>&-; BL_LOCK_ERR="cannot take the recording lock of $1"; return 1; }
+}
+rec_unlock() { exec 5>&-; }
+
 # =========================================================================
 # Record-baseline mode
 # =========================================================================
@@ -1049,7 +1065,9 @@ if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_A
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
 if [ "$NEED_BASE" = true ]; then
   mkdir -p "$BL_DIR"
-  if [ ! -f "$BL_PATH" ]; then
+  if [ ! -f "$BL_PATH" ] && ! rec_lock "$BL_PATH"; then
+    BL_ERR="$BL_LOCK_ERR"
+  elif [ ! -f "$BL_PATH" ]; then
     fresh "$B" "$TMP/snap-base"
     if ! go_list "$TMP/snap-base" "$TMP/baseline.pkgs" baseline; then
       BL_ERR="could not record the baseline at $B: $SUITE_ERR"
@@ -1073,6 +1091,7 @@ if [ "$NEED_BASE" = true ]; then
       fi
     fi
   fi
+  rec_unlock
   if [ -z "$BL_ERR" ]; then
     if ! jq -e --arg b "$B" '.version == 1 and .sha == $b and (.packages | type) == "object" and (.tests | type) == "object"' \
          "$BL_PATH" >/dev/null 2>&1; then
@@ -1253,8 +1272,11 @@ if want race; then
         RACE_ERR="$HEAD_PKGS_ERR"
       fi
     fi
+    # Record the race baseline for packages it does not cover yet, under the
+    # base's recording lock: a gate that waited on it records only what is
+    # still missing.
+    if [ -z "$RACE_ERR" ] && ! rec_lock "$BL_PATH"; then RACE_ERR="$BL_LOCK_ERR"; fi
     if [ -z "$RACE_ERR" ]; then
-      # Record the race baseline for packages it does not cover yet.
       jq -r '(.race.covered // [])[]' "$BL_PATH" | sort -u > "$TMP/race.covered"
       comm -23 "$TMP/race.dirs" "$TMP/race.covered" > "$TMP/race.missing"
     fi
@@ -1289,6 +1311,7 @@ if want race; then
         fi
       fi
     fi
+    rec_unlock
     if [ -n "$RACE_ERR" ]; then
       set_gate race fail "$RACE_ERR"
     else

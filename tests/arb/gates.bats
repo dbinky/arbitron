@@ -132,6 +132,7 @@ case "$1" in
       [ ! -f "'"$T"'/rerun$n.json" ] || f="rerun$n"
       if [ -n "${GO_RERUN_RC:-}" ]; then cat "'"$T"'/$f.json"; exit "$GO_RERUN_RC"; fi ;;
     *) [ "$f" != head ] || [ -z "${GO_HEAD_HOOK:-}" ] || sh -c "$GO_HEAD_HOOK"
+       [ "$f" != base ] || [ -z "${GO_BASE_HOOK:-}" ] || sh -c "$GO_BASE_HOOK"
        [ -z "${GO_DIRTY:-}" ] || : > "$PWD/.dirty" ;; esac
     f="'"$T"'/$f.json"; cat "$f"
     if [ "$GO_TEST_RC" = auto ]; then grep -q "\"Action\":\"fail\"" "$f" && exit 1; exit 0; fi
@@ -2696,6 +2697,22 @@ shard_names() { shard_sets "$1" | tr ' ' '\n' | grep -v '^$' | sort; }
   ARB_RACE_SHARD_MIN_TESTS=0 gates;    [ "$status" -eq 2 ]
   ARB_RACE_SHARD_MIN_TESTS='' gates;   [ "$status" -eq 2 ]
   ARB_RACE_SHARDS=1 gates;             [ "$status" -eq 0 ]
+}
+
+@test "baseline: two gates on one base record each baseline once; the second waits, then reads it" {
+  touch_go
+  record_go_args
+  # Each run at the base takes 2s, so the two gates overlap.
+  export GO_RACE_BASE_HOOK='sleep 2' GO_BASE_HOOK='sleep 2'
+  for r in run-0001 run-0002; do
+    snap | jq -c --arg r "$r" '.init.run_id = $r' > "$T/in.$r"
+    sh "$LIB/gates.sh" --init-key init --only race < "$T/in.$r" > "$T/out.$r" 2> "$T/err.$r" 3>&- &
+  done
+  wait
+  for r in run-0001 run-0002; do [ "$(jq -r '.gates.race.status' "$T/out.$r")" = pass ]; done
+  [ "$(go_test_kinds | grep -c '^base race suite')" = 1 ]
+  [ "$(go_test_kinds | grep -c '^base plain suite')" = 1 ]
+  [ "$(jq -r '.race.covered | join(",")' "$T/trusted/baselines/$BASE.json")" = ./domain/thing ]
 }
 
 @test "record-baseline refuses to overwrite an existing baseline unless --replace" {
