@@ -557,3 +557,17 @@ func TestPendingFollowingSeedRetriesDespitePublicationFailureRoot(t *testing.T) 
 	assert.Equal(t, []string{rootOld, rootOld, rootOld, rootOld}, leaf.executed)
 	leaf.mu.Unlock()
 }
+
+// lifecycleClaudeStub returns an llm section pinning a claude stub. The
+// root's built-in source health monitor runs the configured claude binary
+// (auth status) once Start returns. A real installed claude found on PATH
+// writes $HOME/.claude.json on first use, which is an input of the default
+// claude-code route's harness fingerprint (the execution revision), so seeds
+// or advancements prepared before that write are refused as stale. The stub
+// answers without touching HOME, keeping the revision under the test's control.
+func lifecycleClaudeStub(t *testing.T) string {
+	t.Helper()
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.400 (Claude Code)' ;;\n  auth) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}' ;;\n  *) exit 2 ;;\nesac\n"), 0o700))
+	return "llm:\n  binarypath: " + stub + "\n"
+}

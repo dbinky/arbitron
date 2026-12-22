@@ -438,6 +438,7 @@ func TestModelAnnouncementMultipartPauseReopenRoot(t *testing.T) {
 	profileCount := modelcatalog.MaxAnnouncementBytes/aliasWidth + 1
 	aliases := []string{"worker"}
 	var profiles strings.Builder
+	profiles.WriteString(lifecycleClaudeStub(t))
 	profiles.WriteString("profiles:\n")
 	for i := 0; i < profileCount; i++ {
 		alias := "worker"
@@ -615,7 +616,7 @@ func TestModelAnnouncementRetryReopenDespiteDiscoveryFailureRoot(t *testing.T) {
 			})
 			leaf := &lifecycleHTTP{source: []string{rootOld}}
 			deps := ModelDependencies{AnnouncementTransport: transport, Now: clock.now}
-			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, strings.Split(lifecycleFollowing, "  - alias: other")[0], leaf, deps)
+			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, lifecycleClaudeStub(t)+strings.Split(lifecycleFollowing, "  - alias: other")[0], leaf, deps)
 			ctx := lifecycleConnection(t, ds)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/first?token=private-setting")
 			require.NoError(t, ds.Start(ctx))
