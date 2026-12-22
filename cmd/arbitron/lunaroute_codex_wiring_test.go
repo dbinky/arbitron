@@ -62,7 +62,7 @@ m=; wd=; while [ "$#" -gt 0 ]; do
  shift
 done
 [ "$m" = '@MODEL@' ] && [ "$wd" = "$PWD" ] || exit 53
-if [ -f '@FAIL@' ]; then printf checked-route > failure-reached; echo 'opaque process error @KEY@' >&2; exit 17; fi
+if [ -f '@FAIL@' ]; then printf checked-route > failure-reached; printf checked-route > '@FAIL@.reached'; echo 'opaque process error @KEY@' >&2; exit 17; fi
 if [ -f '@DRIFT@' ]; then m=glm-999.9; fi
 id=lrcodex-session-0001
 d="$CODEX_HOME/sessions/2026/11/11"
@@ -287,9 +287,13 @@ func TestLunaRouteCodexWiringOpaqueFailure(t *testing.T) {
 	require.NoError(t, err)
 	inst := waitTerminal(t, ds, id)
 	require.Equal(t, instance.StateFailed, inst.State)
-	marker, err := os.ReadFile(filepath.Join(inst.Variables["workspace"].(string), "failure-reached"))
+	// The process reached its failure after every route check. Its workspace
+	// write belongs to the failed attempt, which the pool rolls back, so the
+	// proof is the marker the fake also writes outside the workspace.
+	marker, err := os.ReadFile(fail + ".reached")
 	require.NoError(t, err)
 	assert.Equal(t, "checked-route", string(marker))
+	assert.NoFileExists(t, filepath.Join(inst.Variables["workspace"].(string), "failure-reached"), "a failed attempt's workspace writes are rolled back")
 	msg := nodeError(t, ds, id)
 	assert.Contains(t, msg, `codex: mission failed (model \"glm-5.3\"): harness process failed`)
 	assert.Contains(t, msg, "a current observation, not proof of the original cause")
