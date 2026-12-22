@@ -145,6 +145,9 @@ func buildLifecycleRoot(t *testing.T, profiles string, leaf *lifecycleHTTP) (*do
 
 func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lifecycleHTTP, deps ModelDependencies) (*domainStack, chan time.Time, chan time.Duration) {
 	t.Helper()
+	// CODEX_HOME and CLAUDE_CONFIG_DIR are left as the caller set them: many
+	// callers seed a harness directory there. TestMain removes values
+	// inherited from the host, so only a test's own setting reaches here.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ARBITRON_MASTER_KEY", "XV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV0=")
 	root := t.TempDir()

@@ -30,12 +30,30 @@ func TestMain(m *testing.M) {
 	// defaultAwaitInitialDiscovery); startup_discovery_test.go disables the wait
 	// on its own stacks to prove readiness does not depend on discovery.
 	defaultAwaitInitialDiscovery = true
+	// The harness fingerprint and the harnesses honour these over HOME. A
+	// value inherited from the host would point a booted stack at the host's
+	// account files; a test that needs one sets its own with t.Setenv.
+	for _, name := range harnessHomeOverrides {
+		os.Unsetenv(name)
+	}
 	browserGateRequired = os.Getenv("ARBITRON_REQUIRE_BROWSER") == "1"
 	if !browserGateRequired {
 		// Env outranks every test's config file, so no booted server can find one.
 		os.Setenv("ARBITRON_LAYOUT_BROWSERPATH", noBrowserSentinel)
 	}
 	os.Exit(m.Run())
+}
+
+// harnessHomeOverrides are the harness config-directory variables TestMain
+// never lets the host's environment supply.
+var harnessHomeOverrides = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR"}
+
+// HAPPY — no booted stack inherits the host's harness config directories.
+func TestMain_HarnessHomeOverridesAreNotInherited(t *testing.T) {
+	for _, name := range harnessHomeOverrides {
+		_, set := os.LookupEnv(name)
+		require.False(t, set, "%s must come from the test, never the host", name)
+	}
 }
 
 // HAPPY — outside the gate the pinned browser path never resolves.
