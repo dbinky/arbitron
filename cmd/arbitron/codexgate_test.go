@@ -6,6 +6,7 @@ import "testing"
 // build (no opt-in env) must not be able to arm the SPIKE-unverified protocol
 // against a live codex binary. Only an explicit truthy opt-in enables it.
 func TestCodexInteractiveVerified(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		envVal string

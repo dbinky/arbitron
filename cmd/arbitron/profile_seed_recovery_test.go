@@ -14,6 +14,7 @@ import (
 // The non-empty gate must not strand the tail of an interrupted initial seed.
 // Reopening the DB also proves recovery is durable, not process-local state.
 func TestSeedProfilesResumesAfterPartialPersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "seed.db")
 	db, err := adaptsqlite.Open(path)
@@ -70,6 +71,7 @@ func TestSeedProfilesResumesAfterPartialPersistence(t *testing.T) {
 }
 
 func TestSeedProfilesRecoversAcknowledgementFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := adaptsqlite.Open(filepath.Join(t.TempDir(), "seed.db"))
 	require.NoError(t, err)
@@ -103,6 +105,7 @@ func TestSeedProfilesRecoversAcknowledgementFailure(t *testing.T) {
 }
 
 func TestSeedProfilesSnapshotFailureWritesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := adaptsqlite.Open(filepath.Join(t.TempDir(), "seed.db"))
 	require.NoError(t, err)
@@ -149,6 +152,7 @@ func (s unavailableSeedCatalog) VersionRequests(_ context.Context, p provider.Pr
 }
 
 func TestSeedProfilesDiscoveryTimeoutPreservesRowsAndPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := adaptsqlite.Open(filepath.Join(t.TempDir(), "seed.db"))
 	require.NoError(t, err)

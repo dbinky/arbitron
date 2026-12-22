@@ -233,6 +233,7 @@ func TestLunaRouteChatWiringMissingEffortFactsRefuse(t *testing.T) {
 }
 
 func TestLunaRouteGatewayRejectsMutatedInputs(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"model", "auth", "messages", "max_tokens", "reasoning_effort"} {
 		for _, omit := range []bool{true, false} {
 			t.Run(fmt.Sprint(field, omit), func(t *testing.T) {
@@ -269,6 +270,7 @@ func TestLunaRouteGatewayRejectsMutatedInputs(t *testing.T) {
 }
 
 func TestLunaRouteGatewayBodyReadError(t *testing.T) {
+	t.Parallel()
 	gw := newFakeLunaRouteGateway(t, "lr_contract", "glm-5.3")
 	r, err := http.NewRequest(http.MethodPost, "https://gw.lunaroute.com/v1/chat/completions", nil)
 	require.NoError(t, err)

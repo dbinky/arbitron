@@ -97,6 +97,7 @@ func TestLayoutMCPE2E_RetryToolsThroughCompositionRoot(t *testing.T) {
 // mcpDeps never stores a typed-nil Layouts for a stack without a layout
 // subsystem (the existing TestDomainStack_MCPDeps_WiresSecurityFields stack).
 func TestDomainStack_MCPDeps_NilLayoutStackLeavesLayoutsNil(t *testing.T) {
+	t.Parallel()
 	ds := &domainStack{}
 	assert.Nil(t, ds.mcpDeps().Layouts)
 }

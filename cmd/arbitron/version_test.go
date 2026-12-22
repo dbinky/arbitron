@@ -22,6 +22,7 @@ func TestRootCommand_HasVersionSubcommand(t *testing.T) {
 
 // Error path: version command has RunE wired (not accidentally left nil).
 func TestVersionCommand_HasRunE(t *testing.T) {
+	t.Parallel()
 	cmd := newVersionCmd()
 	assert.NotNil(t, cmd.RunE, "version command must have a RunE handler wired")
 }
@@ -30,6 +31,7 @@ func TestVersionCommand_HasRunE(t *testing.T) {
 // configured output stream. With the package vars at their unstamped defaults it
 // prints "dev" plus the commit and date lines.
 func TestVersionCommand_PrintsStampedVars(t *testing.T) {
+	t.Parallel()
 	cmd := newVersionCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -48,6 +50,7 @@ func TestVersionCommand_PrintsStampedVars(t *testing.T) {
 // `go run`/`go test` binary reports a sane, non-empty version rather than an
 // empty string.
 func TestVersionVars_DefaultToDevSentinels(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "dev", buildinfo.Version, "unstamped version must default to dev")
 	assert.Equal(t, "none", buildinfo.Commit, "unstamped commit must default to none")
 	assert.Equal(t, "unknown", buildinfo.Date, "unstamped date must default to unknown")
@@ -85,6 +88,7 @@ func TestVersionCommand_HonorsOutputStream(t *testing.T) {
 // extract the version field with a consistent grep/sed without knowing the
 // exact sentinel values.
 func TestVersionString_Format(t *testing.T) {
+	t.Parallel()
 	got := versionString()
 	// Pattern: starts with "arbitron ", then a non-space token (the version),
 	// then " (commit ", then a non-space token (the commit hash),

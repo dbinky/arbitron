@@ -46,6 +46,7 @@ func tickSeedRetry(t *testing.T, coordinator *modelcatalog.RefreshCoordinator) (
 }
 
 func TestScheduledSeedRetrySkipsBusyCycle(t *testing.T) {
+	t.Parallel()
 	cycles := new(atomic.Int32)
 	coordinator := modelcatalog.NewRefreshCoordinator(func(context.Context) (modelcatalog.RefreshReport, error) {
 		cycles.Add(1)
@@ -74,6 +75,7 @@ func TestScheduledSeedRetrySkipsBusyCycle(t *testing.T) {
 }
 
 func TestScheduledSeedRetrySkipsClosedCoordinator(t *testing.T) {
+	t.Parallel()
 	cycles := new(atomic.Int32)
 	coordinator := modelcatalog.NewRefreshCoordinator(func(context.Context) (modelcatalog.RefreshReport, error) {
 		cycles.Add(1)

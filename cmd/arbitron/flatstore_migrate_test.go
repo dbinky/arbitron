@@ -15,6 +15,7 @@ import (
 var fsDefaultUser = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 func TestFlatStoreMigrationPreservesLayoutArtifacts(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	names := []string{".arbitron-locks", ".arbitron-layout-journal", ".arbitron-tree-commits", ".demo.tmp-" + uuid.NewString(), ".demo.old-" + uuid.NewString()}
 	for _, name := range names {
@@ -40,6 +41,7 @@ func flatWorkflow(t *testing.T, base, name string) {
 // --- Happy path ---
 
 func TestMigrateFlatStore_MovesFlatWorkflows(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "alpha")
 	flatWorkflow(t, base, "beta")
@@ -66,6 +68,7 @@ func TestMigrateFlatStore_MovesFlatWorkflows(t *testing.T) {
 // --- Validation ---
 
 func TestMigrateFlatStore_LeavesNonWorkflowAndReservedDirs(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "wf")
 	// A stray dir without workflow.json.
@@ -93,6 +96,7 @@ func TestMigrateFlatStore_LeavesNonWorkflowAndReservedDirs(t *testing.T) {
 // --- Error/failure ---
 
 func TestMigrateFlatStore_LeavesLayoutArtifactsAndStagingTrees(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	names := []string{".arbitron-locks", ".arbitron-layout-journal", ".arbitron-tree-commits", ".target.tmp-00000000-0000-0000-0000-000000000001", ".target.old-00000000-0000-0000-0000-000000000001"}
 	for _, name := range names {
@@ -108,6 +112,7 @@ func TestMigrateFlatStore_LeavesLayoutArtifactsAndStagingTrees(t *testing.T) {
 }
 
 func TestMigrateFlatStore_CollisionErrorsWithoutClobber(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "dup")
 
@@ -128,6 +133,7 @@ func TestMigrateFlatStore_CollisionErrorsWithoutClobber(t *testing.T) {
 // --- Boundary ---
 
 func TestMigrateFlatStore_EmptyStoreWritesMarker(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 
 	require.NoError(t, migrateFlatStore(base, fsDefaultUser))
@@ -137,6 +143,7 @@ func TestMigrateFlatStore_EmptyStoreWritesMarker(t *testing.T) {
 }
 
 func TestMigrateFlatStore_Idempotent(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "wf")
 
@@ -157,6 +164,7 @@ func TestMigrateFlatStore_Idempotent(t *testing.T) {
 // --- Isolation/security ---
 
 func TestMigrateFlatStore_PermsAndMarkerMode(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits (0700/0600) are not honored on Windows filesystems")
 	}
@@ -184,6 +192,7 @@ func TestMigrateFlatStore_PermsAndMarkerMode(t *testing.T) {
 // Migration only renames folders: it must never stamp a revision, write
 // presentation metadata or leave a layout journal entry behind.
 func TestMigrateFlatStore_NeverStampsOrJournals(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "alpha")
 	before, err := os.ReadFile(filepath.Join(base, "alpha", "workflow.json"))
@@ -201,6 +210,7 @@ func TestMigrateFlatStore_NeverStampsOrJournals(t *testing.T) {
 }
 
 func TestFlatStoreMigrate_LeavesLibFolder(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "_lib")
 	flatWorkflow(t, base, "alpha")
@@ -216,6 +226,7 @@ func TestFlatStoreMigrate_LeavesLibFolder(t *testing.T) {
 }
 
 func TestFlatStoreMigrate_LeavesLibFolderCaseInsensitively(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	flatWorkflow(t, base, "_Lib")
 	flatWorkflow(t, base, "alpha")

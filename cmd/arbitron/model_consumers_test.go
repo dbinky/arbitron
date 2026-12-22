@@ -54,6 +54,7 @@ func (s *consumerModelSink) RunAgent(_ context.Context, mission engine.AgentMiss
 }
 
 func TestModelPinsBatchConsumersRequireRunContext(t *testing.T) {
+	t.Parallel()
 	const pinned, live = "claude-opus-4-1", "claude-opus-4-5"
 	lookupErr := errors.New("pin repository unavailable")
 	for _, consumer := range []string{"llm", "agent", "child inputs"} {

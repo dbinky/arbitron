@@ -111,6 +111,7 @@ func batchSeedFixture(t *testing.T) (*sql.DB, *sqlite.ProfileRepo, *provider.Pro
 }
 
 func TestFollowingPrepareDoesNotHoldMutationLeaseSeedBatch(t *testing.T) {
+	t.Parallel()
 	_, repo, svc, cache, src, input := batchSeedFixture(t)
 	src.onPrepare = func(provider.Profile) error {
 		n, err := repo.Count(context.Background())
@@ -165,6 +166,7 @@ func TestFollowingPrepareDoesNotHoldMutationLeaseSeedBatch(t *testing.T) {
 }
 
 func TestFollowingSeedRechecksOriginalPendingMembership(t *testing.T) {
+	t.Parallel()
 	_, repo, svc, cache, src, input := batchSeedFixture(t)
 	input = input[:1]
 	src.onPrepare = func(p provider.Profile) error { return repo.CompleteProfileSeed(context.Background(), p.Alias) }
@@ -178,6 +180,7 @@ func TestFollowingSeedRechecksOriginalPendingMembership(t *testing.T) {
 }
 
 func TestFollowingSeedRejectsStaleProofAndRetainsOriginal(t *testing.T) {
+	t.Parallel()
 	_, repo, svc, cache, src, input := batchSeedFixture(t)
 	fault := provider.ErrExecutionRevisionStale
 	src.onRecheck = func(p provider.Profile) error {
@@ -215,6 +218,7 @@ func TestFollowingSeedRejectsStaleProofAndRetainsOriginal(t *testing.T) {
 }
 
 func TestFollowingSeedPreservesConcurrentAdminAlias(t *testing.T) {
+	t.Parallel()
 	_, repo, svc, cache, src, input := batchSeedFixture(t)
 	input = input[:1]
 	replacement := src.expected["first"].Clone()
@@ -248,6 +252,7 @@ func TestFollowingSeedPreservesConcurrentAdminAlias(t *testing.T) {
 }
 
 func TestSeedProfilesRequiresMutationGate(t *testing.T) {
+	t.Parallel()
 	db, repo, svc, _, _, input := batchSeedFixture(t)
 	svc.SetAdvancementDependencies(nil, nil, nil)
 	n, _, err := SeedProfiles(context.Background(), repo, svc, input, nil)

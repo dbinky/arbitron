@@ -9,6 +9,7 @@ import (
 )
 
 func TestDeriveRules_ConditionalRenameRequiresZeroAndOmitEmpty(t *testing.T) {
+	t.Parallel()
 	rename := apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRenamedKey, Path: "$[].NodeType", Replacement: "$[].nodeType"}
 	removed := apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRemovedKey, Path: "$[].NodeType"}
 	for _, zero := range []string{`""`, `0`, `false`, `null`, `[]`, `{}`} {

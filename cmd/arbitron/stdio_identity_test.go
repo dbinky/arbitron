@@ -24,6 +24,7 @@ func TestStdioContext_LocalModeProducesAdminIdentity(t *testing.T) {
 }
 
 func TestStdioContext_NonLocalModeStaysUnauthenticated(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{config.AuthModeOrg, config.AuthModeEdge} {
 		ds := &domainStack{cfg: &config.Config{}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		ds.cfg.Auth.Mode = mode

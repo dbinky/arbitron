@@ -80,6 +80,7 @@ func TestMCPCommand_HasRunE(t *testing.T) {
 // field in Deps (not a non-nil zero-value stub), so callers can detect missing
 // dependencies at construction time.
 func TestDomainStack_MCPDeps_WiresSecurityFields(t *testing.T) {
+	t.Parallel()
 	logger := slog.New(slog.NewTextHandler(nil, nil)) // non-nil sentinel
 
 	// A stack with only the logger set; the interface fields (connStore,
@@ -99,6 +100,7 @@ func TestDomainStack_MCPDeps_WiresSecurityFields(t *testing.T) {
 // (schedulerCancel, scheduler, tracingShutdown, db, logCloser) are nil. Only
 // the engine is non-nil (Shutdown() only waits on a zero-value WaitGroup).
 func TestDomainStack_Close_NilOptionalsDoNotPanic(t *testing.T) {
+	t.Parallel()
 	eng := engine.NewEngine(nil, nil, nil, nil, nil, nil, nil, nil, nil, "")
 	ds := &domainStack{eng: eng}
 	// All optional fields (scheduler, tracing, db, logCloser) are nil.
@@ -125,6 +127,7 @@ func TestRootCommand_HasConnectionSubcommand(t *testing.T) {
 
 // Happy path: the "validate" subcommand is registered under "connection".
 func TestConnectionCmd_HasValidateSubcommand(t *testing.T) {
+	t.Parallel()
 	rootCmd := &cobra.Command{Use: "arbitron"}
 	rootCmd.AddCommand(newConnectionCmd())
 
@@ -135,6 +138,7 @@ func TestConnectionCmd_HasValidateSubcommand(t *testing.T) {
 
 // Error path: connection validate RunE is wired (not accidentally left nil).
 func TestConnectionValidateCmd_HasRunE(t *testing.T) {
+	t.Parallel()
 	connCmd := newConnectionCmd()
 	var validateCmd *cobra.Command
 	for _, sub := range connCmd.Commands() {
@@ -150,6 +154,7 @@ func TestConnectionValidateCmd_HasRunE(t *testing.T) {
 // The org-mode session sweep must be cancelled on Close so its goroutine stops
 // cleanly on shutdown (no leaked ticker writing to a closed DB).
 func TestDomainStack_Close_CancelsSessionSweep(t *testing.T) {
+	t.Parallel()
 	eng := engine.NewEngine(nil, nil, nil, nil, nil, nil, nil, nil, nil, "")
 	cancelled := false
 	ds := &domainStack{eng: eng, lifecycleCancel: func() { cancelled = true }}
@@ -161,6 +166,7 @@ func TestDomainStack_Close_CancelsSessionSweep(t *testing.T) {
 // adaptoidc.New with the configured issuer and aborts initDomain on error. This
 // exercises that exact construction call (without the heavyweight full init).
 func TestOrgModeOIDC_FailsFastOnUnreachableIssuer(t *testing.T) {
+	t.Parallel()
 	_, err := adaptoidc.New(context.Background(), adaptoidc.Config{
 		IssuerURL: "http://127.0.0.1:1/unreachable",
 		ClientID:  "c",
@@ -213,6 +219,7 @@ func TestServeCmd_ConfigFlagReachesConfigPathFromCmd(t *testing.T) {
 // is already TLS 1.2+, so this makes the floor explicit and regression-proof.
 // (PR #23 Consider #1.)
 func TestNewOutboundHTTPClient_PinsTLS12(t *testing.T) {
+	t.Parallel()
 	c := newOutboundHTTPClient(30 * time.Second)
 	require.NotNil(t, c)
 	assert.Equal(t, 30*time.Second, c.Timeout, "the per-call backstop timeout is preserved")

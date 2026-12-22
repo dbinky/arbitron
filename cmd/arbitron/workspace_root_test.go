@@ -10,6 +10,7 @@ import (
 )
 
 func TestCanonicalWorkspacePath_ResolvesSymlinksAndCreatesTheRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
 	require.NoError(t, os.MkdirAll(real, 0o700))

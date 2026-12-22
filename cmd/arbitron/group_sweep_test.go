@@ -61,6 +61,7 @@ func TestSweepGroupReconciler_RunsOnEveryTickAndStopsOnCancel(t *testing.T) {
 
 // A failing pass (a transient DB error) is logged and the loop keeps going.
 func TestSweepGroupReconciler_ErrorDoesNotStopTheLoop(t *testing.T) {
+	t.Parallel()
 	rec := &countingGroupReconciler{err: errors.New("database is locked")}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -72,6 +73,7 @@ func TestSweepGroupReconciler_ErrorDoesNotStopTheLoop(t *testing.T) {
 // The startup pass is main.go's explicit Reconcile call; the ticker's first run
 // is one interval later.
 func TestSweepGroupReconciler_FirstRunWaitsOneInterval(t *testing.T) {
+	t.Parallel()
 	rec := &countingGroupReconciler{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

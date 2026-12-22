@@ -283,6 +283,7 @@ func TestLayoutQueryE2E_HistoricalMissingRowAfterOwnershipMove(t *testing.T) {
 }
 
 func TestLayoutQueryE2E_LayoutQueryNilStack(t *testing.T) {
+	t.Parallel()
 	var ds *domainStack
 	require.Nil(t, ds.layoutQuery())
 	require.Nil(t, (&domainStack{}).layoutQuery())

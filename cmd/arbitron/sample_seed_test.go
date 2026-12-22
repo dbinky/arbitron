@@ -37,6 +37,7 @@ func (p *recordingPublished) PublicationOf(context.Context, string) (workflow.Pu
 }
 
 func TestSeedSampleWorkflows_BootIntegration(t *testing.T) {
+	t.Parallel()
 	srcRoot := t.TempDir()
 	sampleDir := filepath.Join(srcRoot, "pr-review")
 	if err := os.MkdirAll(sampleDir, 0o755); err != nil {

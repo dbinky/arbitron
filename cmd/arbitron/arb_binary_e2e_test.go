@@ -162,6 +162,7 @@ func TestArbBinaryVersionUnreachableExits6(t *testing.T) {
 }
 
 func TestArbBinaryUsageAndHelp(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds the arb binary")
 	}

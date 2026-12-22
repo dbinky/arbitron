@@ -15,6 +15,7 @@ import (
 // invoke the serve function — the caller (runServe) drives the interactive serve
 // path itself.
 func TestRunUnderServiceManager_NoOpOnNonWindows(t *testing.T) {
+	t.Parallel()
 	called := 0
 	serve := func(context.Context) error {
 		called++
@@ -31,6 +32,7 @@ func TestRunUnderServiceManager_NoOpOnNonWindows(t *testing.T) {
 // Robustness: a nil serve function must not be dereferenced on the no-op path
 // (it is never called), so this must not panic.
 func TestRunUnderServiceManager_NoOpDoesNotTouchServe(t *testing.T) {
+	t.Parallel()
 	assert.NotPanics(t, func() {
 		handled, err := runUnderServiceManager(context.Background(), nil)
 		assert.False(t, handled)

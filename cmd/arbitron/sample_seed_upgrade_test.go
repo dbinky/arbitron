@@ -25,6 +25,7 @@ import (
 // samples adds the new parent beside the old child. Triggering the parent must
 // then fail up front, with an actionable message, before any parent node runs.
 func TestSeedUpgrade_OldChildNewParentIsRejectedBeforeAnyParentExecution(t *testing.T) {
+	t.Parallel()
 	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
 	require.NoError(t, err)
 
@@ -92,6 +93,7 @@ func TestSeedUpgrade_OldChildNewParentIsRejectedBeforeAnyParentExecution(t *test
 // feature-pipeline: the new parent is never written over the monolith, nor the
 // monolith over a parent, and the legacy name is only ever added.
 func TestSeedUpgrade_PipelineRenameNeverReplacesAnInstalledFeaturePipeline(t *testing.T) {
+	t.Parallel()
 	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
 	require.NoError(t, err)
 

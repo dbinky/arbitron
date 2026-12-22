@@ -205,41 +205,48 @@ func metaBaseline() ([]apiparity.Row, []apiparity.RESTOnly, []string, []parityRo
 }
 
 func TestCheckParity_BaselinePasses(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	assert.Empty(t, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_MissingRow(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	tools = append(tools, "thing_new")
 	assert.Equal(t, []string{"tool thing_new has no parity row"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_DuplicateRow(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows = append(rows, rows[0])
 	assert.Contains(t, checkParity(rows, restOnly, tools, routes), "tool thing_get has 2 parity rows")
 }
 
 func TestCheckParity_DanglingRow(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows = append(rows, apiparity.Row{Tool: "thing_gone", Exempt: "removed"})
 	assert.Equal(t, []string{"row thing_gone names no registered MCP tool"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_ExemptionWithoutReason(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows[2].Exempt = "   "
 	assert.Equal(t, []string{"row thing_subscribe has neither REST bindings nor an exemption reason"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_BindingsAndExemption(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows[0].Exempt = "also exempt"
 	assert.Equal(t, []string{"row thing_get has both REST bindings and an exemption"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_DanglingBindingRoute(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows[0].REST[0].Path = "/things/{id}/typo"
 	got := checkParity(rows, restOnly, tools, routes)
@@ -248,24 +255,28 @@ func TestCheckParity_DanglingBindingRoute(t *testing.T) {
 }
 
 func TestCheckParity_DanglingRESTOnly(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	restOnly = append(restOnly, apiparity.RESTOnly{Method: "GET", Path: "/gone", Reason: "old"})
 	assert.Equal(t, []string{"REST-only GET /gone matches no registered route"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_RESTOnlyWithoutReason(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	restOnly[0].Reason = ""
 	assert.Equal(t, []string{"REST-only GET /health has no reason"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_UnclassifiedRoute(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	routes = append(routes, parityRoute{"POST", "/things/{id}/poke"})
 	assert.Equal(t, []string{"route POST /things/{id}/poke is neither bound to a tool nor classified REST-only"}, checkParity(rows, restOnly, tools, routes))
 }
 
 func TestCheckParity_RouteClassifiedTwice(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	restOnly = append(restOnly, apiparity.RESTOnly{Method: "GET", Path: "/health", Reason: "again"})
 	assert.Equal(t, []string{"route GET /health is classified REST-only 2 times"}, checkParity(rows, restOnly, tools, routes))
@@ -276,6 +287,7 @@ func TestCheckParity_RouteClassifiedTwice(t *testing.T) {
 }
 
 func TestCheckParity_CanonicalWithoutLegacy(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	restOnly = restOnly[:1]
 	restOnly = append(restOnly, apiparity.RESTOnly{Method: "GET", Path: "~/auth/login", Reason: "login"})
@@ -283,6 +295,7 @@ func TestCheckParity_CanonicalWithoutLegacy(t *testing.T) {
 }
 
 func TestCheckParity_LegacyWithoutCanonical(t *testing.T) {
+	t.Parallel()
 	rows, restOnly, tools, routes := metaBaseline()
 	rows[1].REST[0].Query = ""
 	got := checkParity(rows, restOnly, tools, routes)
@@ -291,6 +304,7 @@ func TestCheckParity_LegacyWithoutCanonical(t *testing.T) {
 }
 
 func TestNormalizeRoutePattern(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"/api/v1/workflows/":                             "/workflows",
 		"/api/v1/workflows/{name}/files/*":               "/workflows/{name}/files/*",

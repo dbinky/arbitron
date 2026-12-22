@@ -92,6 +92,7 @@ func (s scriptedCommitted) CommittedRequests(ctx context.Context) ([]workflow.Ar
 }
 
 func TestSettleBeforeBoot_ClassifiesAtSource(t *testing.T) {
+	t.Parallel()
 	logger := layoutE2EDiscardLogger()
 	local := &workflow.DestinationError{Targets: []workflow.MutationTarget{{Scope: workflow.Shared(), Name: "one"}}, Err: errors.New("stuck")}
 	systemic := errors.New("journal directory unreadable")

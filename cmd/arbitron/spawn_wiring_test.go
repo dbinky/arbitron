@@ -46,6 +46,7 @@ func (r stubUserRepo) ListDepartments(_ context.Context, id uuid.UUID) ([]string
 // precondition the spawn wiring depends on: without it, every spawn in a
 // local-mode deployment would fail at identity reconstruction.
 func TestUserIdentityResolver_LocalDefaultUser(t *testing.T) {
+	t.Parallel()
 	localID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	repo := stubUserRepo{
 		users: map[uuid.UUID]*instance.User{
@@ -64,6 +65,7 @@ func TestUserIdentityResolver_LocalDefaultUser(t *testing.T) {
 }
 
 func TestUserIdentityResolver_CarriesStoredDepartments(t *testing.T) {
+	t.Parallel()
 	uid := uuid.New()
 	repo := stubUserRepo{
 		users: map[uuid.UUID]*instance.User{uid: {ID: uid, Username: "dev", Role: identity.RoleUser}},
@@ -79,6 +81,7 @@ func TestUserIdentityResolver_CarriesStoredDepartments(t *testing.T) {
 }
 
 func TestUserIdentityResolver_UnknownUserErrors(t *testing.T) {
+	t.Parallel()
 	r := userIdentityResolver{
 		users:  stubUserRepo{users: map[uuid.UUID]*instance.User{}, depts: map[uuid.UUID][]string{}},
 		groups: identity.GroupConfig{DefaultGroup: "default"},
@@ -98,6 +101,7 @@ func TestUserIdentityResolver_UnknownUserErrors(t *testing.T) {
 // (breaking the "identical identity across request/schedule/spawn paths"
 // guarantee the type's docstring promises) would go undetected.
 func TestUserIdentityResolver_SubjectAndEmailDriveLedDepartments(t *testing.T) {
+	t.Parallel()
 	uid := uuid.New()
 	subject := "svc-subject-id"
 	email := "lead@corp.example"
@@ -125,6 +129,7 @@ func TestUserIdentityResolver_SubjectAndEmailDriveLedDepartments(t *testing.T) {
 // that resolves the wrong (under-scoped) identity for its owner is a silent
 // authz regression, not a recoverable degradation.
 func TestUserIdentityResolver_ListDepartmentsErrorPropagates(t *testing.T) {
+	t.Parallel()
 	uid := uuid.New()
 	repo := stubUserRepo{
 		users:   map[uuid.UUID]*instance.User{uid: {ID: uid, Username: "dev", Role: identity.RoleUser}},

@@ -37,12 +37,14 @@ func yamlRoundTrip(t *testing.T, s string) string {
 
 // HAPPY — a Windows temp path survives exactly.
 func TestYAMLQuote_WindowsPathRoundTrips(t *testing.T) {
+	t.Parallel()
 	p := `C:\Users\RUNNER~1\AppData\Local\Temp\TestSpawnE2E123\001\arbitron.db`
 	assert.Equal(t, p, yamlRoundTrip(t, p))
 }
 
 // SUCCESS — a POSIX path is unchanged.
 func TestYAMLQuote_PosixPathRoundTrips(t *testing.T) {
+	t.Parallel()
 	p := "/var/folders/5x/T/TestSpawnE2E123/001/arbitron.db"
 	assert.Equal(t, p, yamlRoundTrip(t, p))
 }
@@ -50,6 +52,7 @@ func TestYAMLQuote_PosixPathRoundTrips(t *testing.T) {
 // FAILURE — the old double-quoted splice really does break on that path, which
 // is why the helper exists.
 func TestYAMLQuote_DoubleQuotedWindowsPathIsBroken(t *testing.T) {
+	t.Parallel()
 	var got struct {
 		P string `yaml:"p"`
 	}
@@ -59,6 +62,7 @@ func TestYAMLQuote_DoubleQuotedWindowsPathIsBroken(t *testing.T) {
 
 // EDGE — embedded single quotes and an empty string round-trip.
 func TestYAMLQuote_QuotesAndEmpty(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "it's a 'path'", yamlRoundTrip(t, "it's a 'path'"))
 	assert.Equal(t, "", yamlRoundTrip(t, ""))
 }
