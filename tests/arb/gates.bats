@@ -69,6 +69,49 @@ case "$1" in
     case " $* " in *" -race "*) f=race ;; *) f="" ;; esac
     case "$PWD" in *snap-base*) f="${f:+$f-}base" ;; *) f="${f:-head}" ;; esac
     [ "$f" != race-base ] || [ -z "${GO_RACE_BASE_HOOK:-}" ] || sh -c "$GO_RACE_BASE_HOOK"
+    for a in "$@"; do p="$a"; done
+    pkg="example.com/m/${p#./}"
+    case " $* " in *" -list "*)
+      # The test list: $T/testlist.<f> if it exists, else the top-level
+      # tests of $T/<f>.json; exit $GO_TESTLIST_RC.
+      [ -z "${GO_TESTLIST_HOOK:-}" ] || sh -c "$GO_TESTLIST_HOOK"
+      if [ -f "'"$T"'/testlist.$f" ]; then cat "'"$T"'/testlist.$f"
+      else jq -r "select(.Test != null) | .Test | split(\"/\")[0]" "'"$T"'/$f.json" | sort -u; fi |
+        jq -Rc --arg p "$pkg" "{Action: \"output\", Package: \$p, Output: (. + \"\\n\")}"
+      printf "{\"Action\":\"%s\",\"Package\":\"%s\"}\n" "${GO_TESTLIST_RESULT:-pass}" "$pkg"
+      exit "${GO_TESTLIST_RC:-0}" ;;
+    esac
+    case " $* " in *" -run "*) case " $* " in *" -count=1 "*) ;; *)
+      # A shard: the events of the top-level tests its pattern matches, then
+      # the package result they make. GO_SHARD_TESTMAIN_FAIL_ON=<name>: the
+      # shard running <name> fails in TestMain (a package failure, no test);
+      # GO_SHARD_CRASH_ON=<name>: it dies (exit 2) when <name> starts;
+      # GO_SHARD_TIMEOUT_ON=<name>: it times out in <name> (exit 1);
+      # GO_SHARD_RC=<rc>: a shard with no failure exits <rc>;
+      # GO_SHARD_PASS_OTHERS=1: it also reports every test it did not run as passed.
+      re=""; nx=""; for a in "$@"; do [ -z "$nx" ] || re="$a"; nx=""; [ "$a" != -run ] || nx=1; done
+      [ -z "${GO_SHARD_HOOK:-}" ] || sh -c "$GO_SHARD_HOOK"
+      mine() { [ -n "$1" ] && printf "%s" "$1" | jq -Re --arg re "$re" "test(\$re)" >/dev/null; }
+      if mine "${GO_SHARD_TESTMAIN_FAIL_ON:-}"; then
+        printf "{\"Action\":\"output\",\"Package\":\"%s\",\"Output\":\"TestMain: setup failed\\\\n\"}\n{\"Action\":\"fail\",\"Package\":\"%s\"}\n" "$pkg" "$pkg"
+        exit 1
+      fi
+      jq -c --arg re "$re" "select(.Test != null and ((.Test | split(\"/\")[0]) | test(\$re)))" "'"$T"'/$f.json" > "$PWD/.shard.ev"
+      for x in "${GO_SHARD_CRASH_ON:-}" "${GO_SHARD_TIMEOUT_ON:-}"; do
+        if mine "$x"; then
+          jq -c --arg x "$x" "select((.Test | split(\"/\")[0]) != \$x)" "$PWD/.shard.ev"
+          printf "{\"Action\":\"run\",\"Package\":\"%s\",\"Test\":\"%s\"}\n" "$pkg" "$x"
+          [ "$x" = "${GO_SHARD_CRASH_ON:-}" ] && exit 2
+          printf "{\"Action\":\"output\",\"Package\":\"%s\",\"Output\":\"panic: test timed out\\\\n\"}\n{\"Action\":\"fail\",\"Package\":\"%s\"}\n" "$pkg" "$pkg"
+          exit 1
+        fi
+      done
+      cat "$PWD/.shard.ev"
+      [ -z "${GO_SHARD_PASS_OTHERS:-}" ] ||
+        jq -c --arg re "$re" "select(.Test != null and ((.Test | split(\"/\")[0]) | test(\$re) | not)) | .Action = \"pass\"" "'"$T"'/$f.json"
+      if grep -q "\"Action\":\"fail\"" "$PWD/.shard.ev"; then printf "{\"Action\":\"fail\",\"Package\":\"%s\"}\n" "$pkg"; exit 1; fi
+      printf "{\"Action\":\"pass\",\"Package\":\"%s\"}\n" "$pkg"; exit "${GO_SHARD_RC:-0}" ;;
+    esac ;; esac
     case " $* " in *" -run "*)
       n=$(( $(cat "'"$T"'/rerun.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$T"'/rerun.n"
       # A runaway re-run loop (past 70; go-tests and race make at most 60): kill the
@@ -2408,6 +2451,251 @@ EOF
   GO_RACE_BASE_HOOK="sh $T/hook.sh" gates . --only race
   while [ ! -e "$T/done" ]; do sleep 0.1; done
   [ "$(jq -r '.race.covered | sort | join(",")' "$BL")" = "./domain/thing,./zz" ]
+}
+
+# --- Race shards: a large package's race run, split by test name
+
+# shard_fixture <n>: domain/thing gains Test01..Test<n> (in its source and in
+# the race events, all passing at base and head), becomes the base, and HEAD
+# then touches it. Packages with at least 4 tests are split in 3 shards.
+shard_fixture() {
+  local i
+  { printf 'package thing\n\nimport "testing"\n\n'
+    for i in $(seq -w 1 "$1"); do printf 'func Test%s(t *testing.T) {}\n' "$i"; done; } > "$WORK/domain/thing/many_test.go"
+  change
+  set_base
+  { for i in $(seq -w 1 "$1"); do ev domain/thing "Test$i" run; ev domain/thing "Test$i" pass; done
+    ev domain/thing - pass; } > "$T/race.json"
+  cp "$T/race.json" "$T/race-base.json"
+  touch_go
+  export ARB_RACE_SHARD_MIN_TESTS=4 ARB_RACE_SHARDS=3
+}
+# shard_runs <base|head>: the -run pattern of each shard run there (a -run
+# without -count=1; re-runs always have it), one per line.
+shard_runs() {
+  awk -F '\t' -v w="$1" '$1 == w && $2 == "test" {
+    c = 0; r = ""
+    for (i = 3; i <= NF; i++) { if ($i == "-count=1") c = 1; if ($i == "-run") r = $(i + 1) }
+    if (r != "" && !c) print r }' "$T/goargs"
+}
+# shard_sets <base|head>: each shard's names, sorted and space-separated, one
+# shard per line, the lines sorted.
+shard_sets() {
+  shard_runs "$1" | sed -e 's/^\^(//' -e 's/)\$$//' | while IFS= read -r l; do
+    printf '%s\n' "$l" | tr '|' '\n' | sort | tr '\n' ' '; echo
+  done | sort
+}
+# shard_names <base|head>: every name a shard ran there, one per line, sorted (a
+# name in two shards shows twice).
+shard_names() { shard_sets "$1" | tr ' ' '\n' | grep -v '^$' | sort; }
+
+@test "race shards: a large package runs as one -race invocation per shard, each listed test in exactly one" {
+  shard_fixture 12
+  record_go_args
+  export ARB_RACE_TEST_TIMEOUT=7m
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  seq -w 1 12 | sed 's/^/Test/' > "$T/want"
+  for w in base head; do
+    n="$(shard_runs "$w" | wc -l)"
+    [ "$n" -ge 2 ] && [ "$n" -le 3 ]
+    [ "$(shard_names "$w")" = "$(cat "$T/want")" ]
+    grep -q "^$w	test	.*	-list	" "$T/goargs"
+  done
+  # Every shard run is -race, with the race limit, and names the one package.
+  [ -n "$(go_test_kinds | grep ' rerun ')" ]
+  [ -z "$(go_test_kinds | grep ' rerun ' | grep -v ' race rerun 7m$')" ]
+  [ -z "$(awk -F '\t' '$2 == "test" && /\t-run\t/ && $NF != "./domain/thing"' "$T/goargs")" ]
+  # The merged results have the unsharded shape.
+  BL="$T/trusted/baselines/$BASE.json"
+  [ "$(jq -r '.race.packages["example.com/m/domain/thing"]' "$BL")" = pass ]
+  [ "$(jq -r '.race.tests["example.com/m/domain/thing"] | to_entries | map(select(.value == "pass")) | length' "$BL")" = 12 ]
+  [ "$(jq -r '.race.covered | join(",")' "$BL")" = ./domain/thing ]
+}
+
+@test "race shards: a test goes to its shard by a hash of its name, so a new test moves no other" {
+  shard_fixture 12
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  shard_sets head > "$T/before"
+  # Test06a sorts mid-list: by position, every later test would move.
+  { ev domain/thing Test06a run; ev domain/thing Test06a pass; cat "$T/race.json"; } > "$T/race.new"
+  mv "$T/race.new" "$T/race.json"
+  : > "$T/goargs"
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  shard_names head | grep -qx Test06a
+  [ "$(shard_sets head | sed 's/Test06a //' | grep -v '^$' | sort)" = "$(cat "$T/before")" ]
+}
+
+@test "race shards: a listed test that no shard reports fails the race gate" {
+  shard_fixture 12
+  { seq -w 1 12 | sed 's/^/Test/'; echo TestGhost; } > "$T/testlist.race"
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *incomplete*TestGhost* ]]
+}
+
+@test "race shards: a listing that fails fails the race gate, at the base and at the head" {
+  shard_fixture 12
+  GO_TESTLIST_RC=1 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"could not record the race baseline"* ]]
+  [ "$(jq -r '.race.covered | length' "$T/trusted/baselines/$BASE.json")" = 0 ]
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  GO_TESTLIST_RC=1 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *list* ]]
+}
+
+@test "race shards: a shard that crashes leaves its tests incomplete and fails the gate" {
+  shard_fixture 12
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  GO_SHARD_CRASH_ON=Test05 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *Test05* ]]
+}
+
+@test "race shards: a shard that times out fails the gate; each shard has the race limit" {
+  shard_fixture 12
+  gates . --only race
+  record_go_args
+  ARB_RACE_TEST_TIMEOUT=9m GO_SHARD_TIMEOUT_ON=Test08 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *Test08* ]]
+  [ -z "$(go_test_kinds | grep ' race ' | grep -v ' 9m$')" ]
+}
+
+@test "race shards: one failing shard fails the package, whichever shard it is; its failure is new" {
+  shard_fixture 12
+  gates . --only race
+  # Test01, Test02 and Test03 fall in three different shards.
+  for t in Test01 Test02 Test03; do
+    jq -c --arg t "$t" 'if .Test == $t and .Action == "pass" then .Action = "fail" else . end' "$T/race-base.json" > "$T/race.json"
+    gates . --only race
+    [ "$(gs race)" = fail ]
+    [ "$(j ".new_failures | index(\"example.com/m/domain/thing $t\") != null")" = true ]
+    [ "$(j '.new_failures | index("example.com/m/domain/thing (package)") != null')" = true ]
+  done
+}
+
+@test "race shards: a test that fails in one shard and passes in another is a failure" {
+  shard_fixture 12
+  gates . --only race
+  jq -c 'if .Test == "Test02" and .Action == "pass" then .Action = "fail" else . end' "$T/race-base.json" > "$T/race.json"
+  GO_SHARD_PASS_OTHERS=1 gates . --only race
+  [ "$(gs race)" = fail ]
+  [ "$(j '.new_failures | index("example.com/m/domain/thing Test02") != null')" = true ]
+}
+
+@test "race shards: TestMain failing in one shard is caught, and its output is in the race log" {
+  shard_fixture 12
+  gates . --only race
+  GO_SHARD_TESTMAIN_FAIL_ON=Test03 gates . --only race
+  [ "$(gs race)" = fail ]
+  grep -q 'TestMain: setup failed' "$(evidence)/logs/race.json"
+}
+
+@test "race shards: the shard logs are merged into the one race log the secrets scan reads" {
+  shard_fixture 12
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [ "$(jq -r 'select(.Action == "pass" and .Test != null) | .Test' "$(evidence)/logs/race.json" | sort | tr '\n' ,)" = \
+    "$(seq -w 1 12 | sed 's/^/Test/' | tr '\n' ,)" ]
+  [ "$(ls "$(evidence)/logs" | grep -E '^race.*\.json$' | sort | tr '\n' ,)" = race-base.json,race.json, ]
+}
+
+@test "race shards: each shard takes its own semaphore slot, and shards run at once" {
+  shard_fixture 12
+  ARB_TEST_SEM_LIMIT=3 GO_SHARD_HOOK='sleep 1' gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -e "$T/sem/slot.2" ]
+}
+
+@test "race shards: a list holding anything but test names runs the package unsharded" {
+  shard_fixture 12
+  { echo 'hello from TestMain'; seq -w 1 12 | sed 's/^/Test/'; } > "$T/testlist.race"
+  { echo 'hello from TestMain'; seq -w 1 12 | sed 's/^/Test/'; } > "$T/testlist.race-base"
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -z "$(shard_runs head)" ]
+  [ -z "$(shard_runs base)" ]
+  [ "$(go_test_kinds | grep -c '^head race suite')" = 2 ]
+}
+
+@test "race shards: a package below ARB_RACE_SHARD_MIN_TESTS is neither listed nor sharded" {
+  shard_fixture 12
+  record_go_args
+  ARB_RACE_SHARD_MIN_TESTS=100 gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -z "$(shard_runs head)" ]
+  ! grep -q '	-list	' "$T/goargs"
+}
+
+@test "race shards: names are regex-escaped and anchored" {
+  shard_fixture 12
+  for f in race race-base; do
+    { ev domain/thing Test.x run; ev domain/thing Test.x pass; ev domain/thing Testax run; ev domain/thing Testax pass; cat "$T/$f.json"; } > "$T/$f.new"
+    mv "$T/$f.new" "$T/$f.json"
+  done
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  shard_runs head | grep -qF 'Test\.x'
+  ! shard_runs head | grep -qE '(\(|\|)Test\.x'
+  [ "$(shard_names head | grep -c '^Test')" = 14 ]
+}
+
+@test "race shards: a list that exits 0 without one clean pass of its package fails the gate" {
+  shard_fixture 12
+  gates . --only race
+  GO_TESTLIST_RESULT=fail gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"test list"* ]]
+}
+
+@test "race shards: a package that lists fewer than ARB_RACE_SHARD_MIN_TESTS tests runs unsharded" {
+  shard_fixture 12
+  printf 'Test01\nTest02\n' > "$T/testlist.race"
+  printf 'Test01\nTest02\n' > "$T/testlist.race-base"
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [ -z "$(shard_runs head)" ]
+}
+
+@test "race shards: a shard exiting non-zero without a failure fails the gate, even beside a failure the baseline excuses" {
+  shard_fixture 12
+  jq -c 'if (.Test == "Test07" or .Test == null) and .Action == "pass" then .Action = "fail" else . end' "$T/race-base.json" > "$T/race.new"
+  cp "$T/race.new" "$T/race-base.json"; cp "$T/race.new" "$T/race.json"
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  GO_SHARD_RC=3 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"exited 3 without reporting a failure"* ]]
+}
+
+@test "race shards: a shard that cannot get a semaphore slot in time fails the gate" {
+  shard_fixture 12
+  gates . --only race
+  # One slot: the list gets it at once; then one shard holds it for 3s and
+  # the others give up after 1s.
+  ARB_TEST_SEM_LIMIT=1 ARB_TEST_SEM_TIMEOUT=1 GO_SHARD_HOOK='sleep 3' gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *semaphore* ]]
+}
+
+@test "race shards: ARB_RACE_SHARDS and ARB_RACE_SHARD_MIN_TESTS must be positive integers" {
+  touch_go
+  ARB_RACE_SHARDS=x gates;             [ "$status" -eq 2 ]
+  ARB_RACE_SHARDS=0 gates;             [ "$status" -eq 2 ]
+  ARB_RACE_SHARD_MIN_TESTS=0 gates;    [ "$status" -eq 2 ]
+  ARB_RACE_SHARD_MIN_TESTS='' gates;   [ "$status" -eq 2 ]
+  ARB_RACE_SHARDS=1 gates;             [ "$status" -eq 0 ]
 }
 
 @test "record-baseline refuses to overwrite an existing baseline unless --replace" {
