@@ -77,6 +77,16 @@ type barrierInstanceStore struct {
 	// walkersMu section, after the transition's re-read and before the state
 	// write.
 	beforeRunningWrite func() <-chan struct{}
+	// replaceGet, when set, is consulted with the 1-based Get number for id and
+	// the row just read; its result replaces the row and error. It lets a test
+	// model a failing store or a vanished row on a chosen Get, such as the
+	// transition's re-read under walkersMu.
+	replaceGet func(n int, inst *instance.Instance, err error) (*instance.Instance, error)
+	// beforeVariableWrite, when set, is consulted before an id variable write;
+	// a non-nil error refuses the write before it reaches the store. It lets a
+	// test fail a retry inside its walkersMu section after the transition's
+	// checks passed, and stop failing it again afterwards.
+	beforeVariableWrite func() error
 	// failureTime, when set, is stamped on every failed write for id so two
 	// failures cannot be told apart by their stored timestamps.
 	failureTime *time.Time
@@ -96,7 +106,7 @@ func (s *barrierInstanceStore) Get(ctx context.Context, id uuid.UUID) (*instance
 		s.gets++
 		n = s.gets
 	}
-	before, after, barrier := s.beforeRead, s.afterRead, s.barrier
+	before, after, barrier, replace := s.beforeRead, s.afterRead, s.barrier, s.replaceGet
 	s.mu.Unlock()
 
 	if id == s.id && before != nil {
@@ -108,6 +118,10 @@ func (s *barrierInstanceStore) Get(ctx context.Context, id uuid.UUID) (*instance
 	}
 
 	inst, err := s.mockInstanceRepo.Get(ctx, id)
+
+	if id == s.id && replace != nil {
+		inst, err = replace(n, inst, err)
+	}
 
 	if id == s.id {
 		switch {
@@ -159,7 +173,13 @@ func (s *barrierInstanceStore) UpdateVariables(ctx context.Context, id uuid.UUID
 	if id == s.id {
 		s.mu.Lock()
 		s.varWrites++
+		hook := s.beforeVariableWrite
 		s.mu.Unlock()
+		if hook != nil {
+			if writeErr := hook(); writeErr != nil {
+				return writeErr
+			}
+		}
 	}
 	return s.mockInstanceRepo.UpdateVariables(ctx, id, variables)
 }
@@ -744,4 +764,344 @@ func TestEngine_RetrySamplingCreatesNoGeneration(t *testing.T) {
 	requireNoWalkersEventually(t, eng)
 	assert.Equal(t, 1, engine.RetryGenerationEntries(eng),
 		"exactly one successful retry owns a generation entry")
+}
+
+// setStoredState rewrites the persisted row's state behind the engine's back,
+// so a test can model another actor (a cancel, a resume) winning the race
+// between a retry's eligibility read and its transition.
+func setStoredState(t *testing.T, f *testFixtures, id uuid.UUID, state instance.State) {
+	t.Helper()
+	f.instanceRepo.mu.Lock()
+	defer f.instanceRepo.mu.Unlock()
+	inst, ok := f.instanceRepo.instances[id]
+	require.True(t, ok, "the seeded instance must exist")
+	inst.State = state
+}
+
+// TestEngine_RetryLockedReReadFailureWritesNothing covers a failing dependency
+// on the transition's own re-read: the error propagates, nothing the call would
+// have written is written, no walker starts, no generation is consumed, and the
+// failure stays retryable.
+func TestEngine_RetryLockedReReadFailureWritesNothing(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	errStoreDown := errors.New("instance store unavailable")
+	var storeDown atomic.Bool
+	storeDown.Store(true)
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+		replaceGet: func(n int, inst *instance.Instance, err error) (*instance.Instance, error) {
+			if n == 2 && storeDown.Load() {
+				return nil, errStoreDown
+			}
+			return inst, err
+		},
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	err := eng.Retry(adminCtx(owner), id, map[string]any{"name": "new"})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "failed to get instance")
+	assert.True(t, errors.Is(err, errStoreDown), "the store failure is wrapped, got %v", err)
+	assert.False(t, errors.Is(err, instance.ErrNotFailed), "a store failure is not a refused retry")
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "a failed transition starts no walker")
+	assert.Empty(t, f.executor.getCalls(), "no node runs")
+	assert.Equal(t, 0, engine.RetryGenerationEntries(eng), "a failed transition consumes no generation")
+
+	stored, gerr := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, gerr)
+	assert.Equal(t, instance.StateFailed, stored.State, "the row stays failed")
+	assert.Equal(t, "old", stored.Variables["name"], "the caller's variable edits were not written")
+
+	storeDown.Store(false)
+	require.NoError(t, eng.Retry(adminCtx(owner), id, map[string]any{"name": "new"}),
+		"the failure the call was refused for is still retryable")
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), 1, "the fresh retry runs the node exactly once")
+}
+
+// TestEngine_RetryLockedReReadVanishedInstanceIsNotFound covers the store
+// returning no row (and no error) for the transition's re-read: the retry is
+// refused as not found and writes nothing.
+func TestEngine_RetryLockedReReadVanishedInstanceIsNotFound(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+		replaceGet: func(n int, inst *instance.Instance, err error) (*instance.Instance, error) {
+			if n == 2 {
+				return nil, nil
+			}
+			return inst, err
+		},
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+
+	err := eng.Retry(adminCtx(owner), id, map[string]any{"name": "new"})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, instance.ErrNotFound), "a vanished row is refused as not found, got %v", err)
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "a vanished row starts no walker")
+	assert.Empty(t, f.executor.getCalls(), "no node runs")
+	assert.Equal(t, 0, engine.RetryGenerationEntries(eng), "a failed transition consumes no generation")
+
+	stored, gerr := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, gerr)
+	assert.Equal(t, instance.StateFailed, stored.State, "the row stays failed")
+	assert.Equal(t, "old", stored.Variables["name"], "the caller's variable edits were not written")
+}
+
+// TestEngine_RetryRefusedWhenRunLeftFailedBeforeTheLock covers the row leaving
+// failed between the caller's eligibility read and the transition: only the
+// re-read under walkersMu can see it, and the refused call writes nothing.
+func TestEngine_RetryRefusedWhenRunLeftFailedBeforeTheLock(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	arrived := make(chan struct{})
+	releaseRead := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+	}
+	store.afterRead = func(n int) <-chan struct{} {
+		if n == 1 {
+			close(arrived)
+			return releaseRead
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	dis := newDismissalRecorder()
+	eng.SetDismissals(dis)
+	ivs := newMockInterventionRepo()
+	eng.SetInterventions(ivs)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- eng.Retry(adminCtx(owner), id, map[string]any{"name": "new"}) }()
+	<-arrived // the caller read the failed row and passed its eligibility checks
+
+	setStoredState(t, f, id, instance.StateCancelled)
+	before := snapshotRetrySinks(store, dis, ivs, f.eventBus, id)
+	close(releaseRead)
+
+	err := <-errCh
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "is not failed (state: cancelled)")
+	assert.True(t, errors.Is(err, instance.ErrNotFailed), "a row that left failed is refused as not failed, got %v", err)
+	requireRetryWroteNothing(t, store, dis, ivs, f.eventBus, id, before)
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the refused retry starts no walker")
+	assert.Empty(t, f.executor.getCalls(), "no node runs")
+	assert.Equal(t, 0, engine.RetryGenerationEntries(eng), "a refused transition consumes no generation")
+
+	stored, gerr := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, gerr)
+	assert.Equal(t, instance.StateCancelled, stored.State, "the row that left failed is untouched")
+	assert.Equal(t, "old", stored.Variables["name"], "the caller's variable edits were not written")
+}
+
+// TestEngine_RetryGenerationIsPerInstance pins that the generation is keyed by
+// instance id: retrying one failed run must not stale another run's snapshot.
+func TestEngine_RetryGenerationIsPerInstance(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	firstID := uuid.New()
+	secondID := uuid.New()
+	seedFailedRetryable(t, f, firstID, owner, wf, map[string]any{"name": "first"})
+	seedFailedRetryable(t, f, secondID, owner, wf, map[string]any{"name": "second"})
+
+	atGet := make(chan struct{})
+	releaseGet := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               secondID,
+	}
+	store.beforeRead = func(n int) <-chan struct{} {
+		if n == 1 {
+			close(atGet)
+			return releaseGet
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	errSecond := make(chan error, 1)
+	go func() { errSecond <- eng.Retry(adminCtx(owner), secondID, nil) }()
+	<-atGet // the second instance's caller has already sampled its own generation
+
+	require.NoError(t, eng.Retry(adminCtx(owner), firstID, nil), "the other instance is retryable")
+	waitForInstance(t, f.instanceRepo, firstID, 5*time.Second, instance.StateCompleted)
+
+	close(releaseGet)
+	require.NoError(t, <-errSecond,
+		"retrying another instance does not consume this instance's generation")
+	waitForInstance(t, f.instanceRepo, secondID, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), 2, "each retry runs its node exactly once")
+	assert.Equal(t, 2, engine.RetryGenerationEntries(eng), "each retried instance owns its own generation")
+}
+
+// TestEngine_FailedTransitionConsumesNoGeneration pins that only a successful
+// transition advances the generation: when a write after the checks fails, a
+// caller whose snapshot predates the attempt is still eligible for the same
+// failure.
+func TestEngine_FailedTransitionConsumesNoGeneration(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	errVarWrite := errors.New("variable write failed")
+	var failVarWrite atomic.Bool
+	failVarWrite.Store(true)
+	arrivedA := make(chan struct{})
+	releaseA := make(chan struct{})
+	atGetB := make(chan struct{})
+	releaseB := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+		beforeVariableWrite: func() error {
+			if failVarWrite.Load() {
+				return errVarWrite
+			}
+			return nil
+		},
+	}
+	store.afterRead = func(n int) <-chan struct{} {
+		if n == 1 {
+			close(arrivedA)
+			return releaseA
+		}
+		return nil
+	}
+	store.beforeRead = func(n int) <-chan struct{} {
+		if n == 2 {
+			close(atGetB)
+			return releaseB
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	errA := make(chan error, 1)
+	go func() { errA <- eng.Retry(adminCtx(owner), id, map[string]any{"name": "from-a"}) }()
+	<-arrivedA // A read the failed row and is held before its transition
+
+	errB := make(chan error, 1)
+	go func() { errB <- eng.Retry(adminCtx(owner), id, nil) }()
+	<-atGetB // B sampled the generation and is held before its first read
+
+	close(releaseA)
+	errAErr := <-errA
+	require.Error(t, errAErr)
+	assert.ErrorContains(t, errAErr, "failed to update variables")
+	assert.True(t, errors.Is(errAErr, errVarWrite), "the write failure is wrapped, got %v", errAErr)
+	assert.Equal(t, 0, store.runningWriteCount(), "A never reached the running write")
+	assert.Empty(t, walkersFor(eng.Walkers(), id), "the failed transition starts no walker")
+	assert.Empty(t, f.executor.getCalls(), "no node runs")
+	assert.Equal(t, 0, engine.RetryGenerationEntries(eng),
+		"a transition that wrote nothing consumes no generation")
+
+	stored, gerr := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, gerr)
+	assert.Equal(t, instance.StateFailed, stored.State, "the row stays failed")
+	assert.Equal(t, "old", stored.Variables["name"], "A's variable edits were not written")
+
+	failVarWrite.Store(false)
+	close(releaseB)
+	require.NoError(t, <-errB, "a snapshot predating a failed transition is still eligible")
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+	assert.Len(t, f.executor.getCalls(), 1, "only the admitted retry runs the node")
+	assert.Equal(t, 1, engine.RetryGenerationEntries(eng),
+		"repeated attempts on one instance still own a single generation entry")
+}
+
+// TestEngine_RetryAppliesEditsToTheRereadInstance pins that the transition's
+// writes act on the instance it re-read under walkersMu, not on the caller's
+// eligibility copy: a variable another actor wrote between the two reads
+// survives the retry's edits.
+func TestEngine_RetryAppliesEditsToTheRereadInstance(t *testing.T) {
+	f := newTestFixtures()
+	wf := singleNodeWorkflow()
+	f.workflowRepo.add(wf)
+
+	owner := uuid.New()
+	id := uuid.New()
+	seedFailedRetryable(t, f, id, owner, wf, map[string]any{"name": "old"})
+
+	arrived := make(chan struct{})
+	releaseRead := make(chan struct{})
+	store := &barrierInstanceStore{
+		mockInstanceRepo: f.instanceRepo,
+		id:               id,
+	}
+	store.afterRead = func(n int) <-chan struct{} {
+		if n == 1 {
+			close(arrived)
+			return releaseRead
+		}
+		return nil
+	}
+	eng := newEngineOnBarrierStore(f, store)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- eng.Retry(adminCtx(owner), id, map[string]any{"name": "new"}) }()
+	<-arrived // the caller's eligibility copy is now stale
+
+	f.instanceRepo.mu.Lock()
+	f.instanceRepo.instances[id].Variables["other"] = "kept"
+	f.instanceRepo.mu.Unlock()
+	close(releaseRead)
+
+	require.NoError(t, <-errCh)
+	waitForInstance(t, f.instanceRepo, id, 5*time.Second, instance.StateCompleted)
+	requireNoWalkersEventually(t, eng)
+
+	stored, gerr := f.instanceRepo.Get(context.Background(), id)
+	require.NoError(t, gerr)
+	assert.Equal(t, "new", stored.Variables["name"], "the caller's edit is applied")
+	assert.Equal(t, "kept", stored.Variables["other"],
+		"the retry writes the re-read instance, so a concurrent variable survives")
 }
