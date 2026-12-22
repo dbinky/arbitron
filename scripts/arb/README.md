@@ -49,6 +49,18 @@ The header of `lib/trust.sh` has the full statement. In short:
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
 
+## Gate result cache
+
+A gate that passed on a commit is not run again for the same inputs:
+`gates.sh` keeps each pass of build, go-tests, race, dashboard,
+embedded-dist and scripts in `ARB_GATE_CACHE` (default
+`<trusted root>/gate-cache`, `off` to disable), keyed by the head and base
+commits, the tier, the gate scripts, runner and image, and each gate's own
+inputs (limits, baseline, named tests, raced packages). A reused gate says so
+(`reused: true`, and a `reused` list in the summary). Failures are never
+cached; a damaged entry is a miss. The header of `lib/gates.sh` has the
+details.
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`

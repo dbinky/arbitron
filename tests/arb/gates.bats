@@ -52,7 +52,10 @@ setup() {
   : > "$T/plan.md"
 
   export ARB_TRUSTED_ROOT="$T/trusted" ARB_TEST_MODE=1 ARB_GATE_RUNNER=host ARB_TEST_SEM="$T/sem" ARB_TEST_SEM_POLL=0.2
-  unset ARB_TEST_SEM_LIMIT ARB_TEST_SEM_TIMEOUT ARB_SHARED_TAMPER_GATE
+  unset ARB_TEST_SEM_LIMIT ARB_TEST_SEM_TIMEOUT ARB_SHARED_TAMPER_GATE ARB_GATE_CACHE_DAYS
+  # The gate result cache is off here: most tests re-run the gates on one
+  # commit with changed stubs. The "cache:" tests turn it on (cache_on).
+  export ARB_GATE_CACHE=off
   export GO_BUILD_RC=0 GO_VET_RC=0 GO_TEST_RC=auto GO_LIST_RC=0 NPX_RC=0 NPM_RC=0 SHELLCHECK_RC=0 BATS_RC=0 SH_TEST_RC=0
   pass_all > "$T/base.json"
   pass_all > "$T/head.json"
@@ -3090,4 +3093,255 @@ root_body() {
   printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' '@test "other" {' "  printf 'def test_a():\n' > x.py" '}' > "$WORK/tests/arb/gate.bats"; change
   gates
   [ "$(gs wiring)" = pass ]
+}
+
+# --- Gate result cache (one commit's suites run once)
+
+# cache_on: the cache in a test directory (setup turns it off for the rest of
+# the file, whose tests re-run gates on one commit with changed stubs).
+cache_on() { export ARB_GATE_CACHE="$T/gcache"; }
+gotests() { calls go | grep '^test' || true; }
+reused() { j ".gates[\"$1\"].reused"; }
+
+@test "cache: a second run on the same commit reuses build, go-tests and race without running go" {
+  cache_on
+  touch_go
+  gates
+  [ "$(j .verdict)" = pass ]
+  [ "$(reused go-tests)" = false ]
+  first_detail="$(gd go-tests)"
+  : > "$T/stub.log"
+  gates
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  [ -z "$(gotests)" ]
+  [ -z "$(calls go | grep '^build' || true)" ]
+  for g in build go-tests race; do
+    [ "$(gs "$g")" = pass ]
+    [ "$(reused "$g")" = true ]
+    [[ "$(gd "$g")" == "reused "* ]]
+  done
+  [[ "$(gd go-tests)" == *"$first_detail"* ]]
+  [ "$(j '.reused | join(",")')" = "build,go-tests,race" ]
+}
+
+@test "cache: dashboard, embedded-dist and scripts are reused too" {
+  cache_on
+  printf 'export const a = 2\n' > "$WORK/dashboard/src/a.ts"
+  mkdir -p "$WORK/tests/arb"; printf '@test "x" { true; }\n' > "$WORK/tests/arb/x.bats"
+  printf '#!/bin/sh\necho hi2\n' > "$WORK/samples/s/x.sh"; change
+  gates
+  for g in dashboard embedded-dist scripts; do [ "$(gs "$g")" = pass ]; done
+  : > "$T/stub.log"
+  gates
+  for g in dashboard embedded-dist scripts; do [ "$(gs "$g")" = pass ]; [ "$(reused "$g")" = true ]; done
+  [ -z "$(calls npx)$(calls npm)$(calls bats)$(calls shellcheck)" ]
+}
+
+@test "cache: the default directory is under the trusted root; off disables it" {
+  touch_go
+  unset ARB_GATE_CACHE
+  gates
+  [ -d "$T/trusted/gate-cache/$(head_sha)" ]
+  : > "$T/stub.log"
+  gates
+  [ "$(reused go-tests)" = true ]
+  : > "$T/stub.log"
+  ARB_GATE_CACHE=off gates
+  [ "$(reused go-tests)" = false ]
+  [ -n "$(gotests)" ]
+}
+
+@test "cache: a relative or empty cache directory is bad input" {
+  touch_go
+  ARB_GATE_CACHE=rel/dir gates
+  [ "$status" -eq 2 ]
+  ARB_GATE_CACHE= gates
+  [ "$status" -eq 2 ]
+  [ -z "$(gotests)" ]
+}
+
+@test "cache: stdin cannot point the cache anywhere" {
+  cache_on
+  touch_go
+  gates ".gate_cache = \"$T/elsewhere\" | .ARB_GATE_CACHE = \"$T/elsewhere\""
+  [ ! -e "$T/elsewhere" ]
+  [ -d "$T/gcache/$(head_sha)" ]
+}
+
+@test "cache: a failing gate is never cached" {
+  cache_on
+  touch_go
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  pass_all > "$T/head.json"
+  : > "$T/stub.log"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(reused go-tests)" = false ]
+  [ -n "$(gotests)" ]
+}
+
+@test "cache: an errored or incomplete run is never cached" {
+  cache_on
+  touch_go
+  { ev domain/thing TestA run; ev domain/thing - pass; } > "$T/head.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  GO_LIST_RC=1 gates . --only go-tests,race,build
+  [ "$(gs go-tests)" = fail ]
+  [ "$(find "$T/gcache" -name entry.json 2>/dev/null | grep -c go-tests || true)" = 0 ]
+  pass_all > "$T/head.json"
+  : > "$T/stub.log"
+  gates . --only go-tests
+  [ "$(reused go-tests)" = false ]
+}
+
+@test "cache: a new commit, base, tier, named test, limit, runner or gates.sh is a miss" {
+  cache_on
+  touch_go
+  gates
+  check_miss() {
+    [ "$(reused go-tests)" = false ] || { echo "reused after: $1" >&2; return 1; }
+  }
+  : > "$T/stub.log"; gates '.named_tests = ["TestA"]'; check_miss named
+  : > "$T/stub.log"; gates '.tier = "R3"'; check_miss tier
+  : > "$T/stub.log"; ARB_GO_TEST_TIMEOUT=31m gates; check_miss limit
+  # The race limit keys the race gate, not go-tests.
+  : > "$T/stub.log"; ARB_RACE_TEST_TIMEOUT=301m gates
+  [ "$(reused race)" = false ]
+  [ "$(reused go-tests)" = true ]
+  stub runner 'cd "$2" && shift 2 && exec "$@"'
+  : > "$T/stub.log"; ARB_GATE_RUNNER="$T/stubs/runner" gates; check_miss runner
+  : > "$T/stub.log"; ARB_GATE_RUNNER="$T/stubs/runner" gates
+  [ "$(reused go-tests)" = true ]
+  printf '# changed\n' >> "$T/stubs/runner"
+  : > "$T/stub.log"; ARB_GATE_RUNNER="$T/stubs/runner" gates; check_miss "runner content"
+  mkdir -p "$T/lib2"; cp "$LIB"/* "$T/lib2/"; printf '\n# changed\n' >> "$T/lib2/gates.sh"
+  : > "$T/stub.log"
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" "$T/lib2/gates.sh" \
+    --init-key init --slice-key slice --shared-gate "$SHARED"
+  check_miss gates.sh
+  printf 'package thing\n\nfunc A() int { return 3 }\n' > "$WORK/domain/thing/thing.go"; change
+  : > "$T/stub.log"; gates; check_miss commit
+}
+
+@test "cache: a changed baseline is a miss" {
+  cache_on
+  touch_go
+  gates
+  jq '.tests["example.com/m/domain/thing"].TestZ = "fail"' "$T/trusted/baselines/$BASE.json" > "$T/bl" &&
+    mv "$T/bl" "$T/trusted/baselines/$BASE.json"
+  : > "$T/stub.log"
+  gates
+  [ "$(reused go-tests)" = false ]
+  [ "$(reused build)" = true ]
+}
+
+@test "cache: a corrupt or tampered entry is a miss, never a pass" {
+  cache_on
+  touch_go
+  gates . --only go-tests
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  [ -d "$e" ]
+  head_fail "$T/head.json"
+  rerun_fail 1; rerun_fail 2; rerun_fail 3
+  cp "$e/entry.json" "$T/entry.bak"
+  echo garbage > "$e/entry.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  # A result file that no longer matches its recorded hash.
+  gates_pass_entry() { pass_all > "$T/head.json"; gates . --only go-tests; head_fail "$T/head.json"; }
+  gates_pass_entry
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  echo '{}' >> "$e/res.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  # An entry recorded under another key.
+  gates_pass_entry
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  jq '.key.named = ["TestOther"]' "$e/entry.json" > "$T/x" && mv "$T/x" "$e/entry.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+  # A result file replaced by a symlink.
+  gates_pass_entry
+  e="$(dirname "$(find "$T/gcache/$(head_sha)" -path '*go-tests.*' -name entry.json)")"
+  mv "$e/res.json" "$T/res.json"; ln -s "$T/res.json" "$e/res.json"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
+}
+
+@test "cache: entries are written whole: no temporary entry is left behind" {
+  cache_on
+  touch_go
+  gates
+  [ -z "$(find "$T/gcache" -name '.tmp*')" ]
+  [ "$(find "$T/gcache/$(head_sha)" -name entry.json | wc -l)" -ge 3 ]
+}
+
+@test "cache: an entry that cannot be written whole is not written at all" {
+  cache_on
+  touch_go
+  GO_HEAD_HOOK="chmod 000 '$(evidence)/logs/go-test.stderr'" gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ -z "$(find "$T/gcache" -path '*go-tests.*' 2>/dev/null)" ]
+  [ -z "$(find "$T/gcache" -name '.tmp*' 2>/dev/null)" ]
+}
+
+@test "cache: tamper and secrets always run; a reused gate's logs are still scanned" {
+  cache_on
+  touch_go
+  { pass_all; jq -nc --arg o "token sk-ant-$(printf 'b%.0s' $(seq 1 30))" '{Action:"output", Package:"example.com/m/domain/thing", Output:$o}'; } > "$T/head.json"
+  gates
+  [ "$(gs go-tests)" = pass ]
+  [ "$(gs secrets)" = fail ]
+  rm -f "$T/trusted/evidence/run-0001/$(head_sha)/tamper/findings.json"
+  gates
+  [ "$(reused go-tests)" = true ]
+  [ "$(reused secrets)" = false ]
+  [ "$(reused tamper)" = false ]
+  [ "$(gs secrets)" = fail ]
+  [ -f "$T/trusted/evidence/run-0001/$(head_sha)/tamper/findings.json" ]
+  [ -f "$(evidence)/logs/go-test.json" ]
+}
+
+@test "cache: a reused go-tests still feeds wiring and repro's new failures" {
+  cache_on
+  touch_go
+  gates
+  [ "$(gs wiring)" = pass ]
+  : > "$T/stub.log"
+  gates
+  [ "$(reused go-tests)" = true ]
+  [ "$(gs wiring)" = pass ]
+  [ "$(j '.new_failures | length')" = 0 ]
+}
+
+@test "cache: flaky tests recorded with a reused pass are reported again" {
+  cache_on
+  touch_go
+  head_fail "$T/head.json"
+  rerun_pass 1
+  gates . --only go-tests
+  [ "$(gs go-tests)" = pass ]
+  [ "$(nflaky)" = 1 ]
+  : > "$T/stub.log"
+  gates . --only go-tests
+  [ "$(reused go-tests)" = true ]
+  [ "$(nflaky)" = 1 ]
+  [ -z "$(gotests)" ]
+}
+
+@test "cache: commit directories unused for ARB_GATE_CACHE_DAYS are pruned" {
+  cache_on
+  mkdir -p "$T/gcache/0000old" "$T/gcache/1111new"
+  touch -d '20 days ago' "$T/gcache/0000old"
+  touch_go
+  gates
+  [ ! -e "$T/gcache/0000old" ]
+  [ -d "$T/gcache/1111new" ]
+  ARB_GATE_CACHE_DAYS=x gates
+  [ "$status" -eq 2 ]
 }

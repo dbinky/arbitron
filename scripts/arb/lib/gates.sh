@@ -159,6 +159,30 @@
 # gate runs. An unset variable takes its default.
 # ARB_BASELINE_OS (default linux) is the only OS a baseline is accepted from.
 #
+# GATE RESULT CACHE. One commit's suites run once. A PASS of build, go-tests,
+# race, dashboard, embedded-dist or scripts is kept in ARB_GATE_CACHE (an
+# absolute directory, default <trusted root>/gate-cache; "off" disables it;
+# environment only, never stdin), under <head>/<gate>.<sha256 of its key>.
+# The key is the head and base commits, the tier, a hash of everything else
+# that decides a result (gates.sh, trust.sh and risk.sh; the runner script
+# and seccomp profile; the gate image's id; the module and npm cache paths,
+# memory and cpu limits; ARB_BASELINE_OS), and per gate: go-tests its limit,
+# a hash of the baseline's packages and tests and the named tests; race its
+# limit, its packages and a hash of the race baseline of exactly those
+# packages. A later check of the same key reuses the recorded pass (status
+# pass, reused: true, detail "reused (recorded by run ...)") and its flaky
+# tests without running anything; its logs are copied into this run's logs,
+# so the secrets gate still scans them; a reused go-tests still feeds wiring.
+# A failure is never cached (it may be the environment's: a timeout, a
+# missing module, no semaphore slot), nor anything not complete. Entries are
+# built aside and renamed into place under a lock, read from a private copy,
+# and trusted only whole: entry.json for this key exactly, every listed file
+# a regular file with its recorded SHA-256; anything else is a miss. Commit
+# directories unused for ARB_GATE_CACHE_DAYS (default 14) are removed. Never
+# cached: format, layering and sqlc (cheap), secrets (it scans this run's
+# logs and the outgoing commits), tamper (its findings are this run's
+# evidence for --record-judge) and wiring (it reads the approved plan).
+#
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
 # fetched from repo_url, and writes <trusted root>/baselines/<sha>.json. It
@@ -316,6 +340,15 @@ RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"
 duration_ok "$GO_TIMEOUT" || die "ARB_GO_TEST_TIMEOUT is not a Go duration: $GO_TIMEOUT"
 duration_ok "$RACE_TIMEOUT" || die "ARB_RACE_TEST_TIMEOUT is not a Go duration: $RACE_TIMEOUT"
 BASELINE_OS="${ARB_BASELINE_OS:-linux}"
+# The gate result cache (GATE RESULT CACHE): an absolute directory, or off.
+GCACHE="${ARB_GATE_CACHE-$TR/gate-cache}"
+case "$GCACHE" in
+  off) GCACHE="" ;;
+  /*) ;;
+  *) die "ARB_GATE_CACHE must be an absolute directory or off: $GCACHE" ;;
+esac
+GCACHE_DAYS="${ARB_GATE_CACHE_DAYS:-14}"
+int_or_die ARB_GATE_CACHE_DAYS "$GCACHE_DAYS"
 
 TMP="$(mktemp -d)"
 # The prepared dashboard dependencies are made read-only; restore write
@@ -392,10 +425,10 @@ run_in() {
   _root="$1"; _cwd="$2"; shift 2
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&- 6>&-
+    (cd "$_cwd" && "$@") 9>&- 7>&- 6>&-
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&-
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 7>&- 6>&-
   fi
 }
 
@@ -781,13 +814,152 @@ selected() { [ -z "$ONLY" ] || case ",$ONLY," in *",$1,"*) return 0 ;; *) return
 # want <gate>: selected; otherwise record it as skipped.
 want() { if selected "$1"; then return 0; fi; skip_gate "$1" not_selected "not selected (--only)"; return 1; }
 
+# --- Gate result cache (see GATE RESULT CACHE) ---------------------------------
+GC_DONE=""; GC_SUITE=""; GC_ENTRY=""
+# gc_init: GC_SUITE, the hash of everything besides the commit that decides a
+# gate's result (the gate scripts, the runner and its image, the caches and
+# limits it is given), once. Returns 1 (nothing is read or written) when the
+# cache is off or that cannot be fixed.
+gc_init() {
+  [ -n "$GCACHE" ] || return 1
+  [ -z "$GC_DONE" ] || return "$GC_DONE"
+  GC_DONE=1
+  _gc_lib="$(cat "$HERE/gates.sh" "$HERE/trust.sh" "$HERE/risk.sh" | arb_sha256)" || return 1
+  _gc_rsha=""; _gc_img=""
+  case "$RUNNER_KIND" in
+    container)
+      _gc_rsha="$(cat "$RUNNER" "$HERE/gate-seccomp.json" | arb_sha256)" || return 1
+      _gc_img="$("${ARB_GATE_ENGINE:-docker}" image inspect --format '{{.Id}}' -- "${ARB_GATE_IMAGE:-}" 2>/dev/null)" || return 1
+      [ -n "$_gc_img" ] || return 1 ;;
+    custom) _gc_rsha="$(arb_sha256 < "$RUNNER")" || return 1 ;;
+  esac
+  GC_SUITE="$(jq -nc --arg lib "$_gc_lib" --arg rk "$RUNNER_KIND" --arg rs "$_gc_rsha" --arg img "$_gc_img" \
+    --arg image "${ARB_GATE_IMAGE:-}" --arg engine "${ARB_GATE_ENGINE:-}" --arg gomod "${ARB_GATE_GOMODCACHE:-}" \
+    --arg npm "${ARB_GATE_NPM_CACHE:-}" --arg mem "${ARB_GATE_MEMORY:-}" --arg cpus "${ARB_GATE_CPUS:-}" \
+    --arg os "$BASELINE_OS" '
+    {v: 1, lib: $lib, runner: $rk, runner_sha: $rs, image: $image, image_id: $img, engine: $engine,
+     gomodcache: $gomod, npm_cache: $npm, memory: $mem, cpus: $cpus, baseline_os: $os}' | arb_sha256)" || return 1
+  GC_DONE=0
+}
+# gc_key <gate> <extra-json>: the full key of <gate> at this head and base.
+gc_key() {
+  jq -nc --arg g "$1" --arg s "$GC_SUITE" --arg h "$H" --arg b "$B" --arg t "$TIER" --argjson x "$2" \
+    '{gate: $g, suite: $s, head: $h, base: $b, tier: $t} + $x'
+}
+# gc_check <dir> <gate> [<key-json>]: 0 only for a whole, untampered entry:
+# entry.json well formed (for <key> exactly, when given), a pass, and every
+# file it lists a regular file (no link) with the recorded SHA-256.
+gc_check() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/entry.json" ] && [ ! -L "$1/entry.json" ] || return 1
+  jq -e --arg g "$2" --argjson k "${3:-null}" '
+    .version == 1 and .gate == $g and (.key | type) == "object" and .key.gate == $g
+    and ($k == null or .key == $k) and .status == "pass" and (.detail | type) == "string"
+    and (.flaky | type) == "array" and all(.flaky[]; type == "string")
+    and (.files | type) == "object"
+    and all(.files | to_entries[]; (.key | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$")) and .key != "entry.json"
+                                   and (.value | type) == "string" and (.value | test("^[0-9a-f]{64}$")))' \
+    "$1/entry.json" >/dev/null 2>&1 || return 1
+  jq -r '.files | to_entries[] | "\(.value) \(.key)"' "$1/entry.json" > "$TMP/gc.sums" 2>/dev/null || return 1
+  while read -r _gc_s _gc_f; do
+    [ -f "$1/$_gc_f" ] && [ ! -L "$1/$_gc_f" ] || return 1
+    [ "$(arb_sha256 < "$1/$_gc_f")" = "$_gc_s" ] || return 1
+  done < "$TMP/gc.sums"
+}
+# gc_fetch <src-dir> <gate> [<key-json>]: a private copy of an entry, checked
+# AFTER copying (nothing can change it between the check and its use).
+# Sets GC_ENTRY to the copy.
+GC_N=0
+gc_fetch() {
+  GC_ENTRY=""; GC_N=$((GC_N + 1))
+  _gc_c="$TMP/gc.entry.$GC_N"
+  rm -rf "$_gc_c"
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  cp -R "$1" "$_gc_c" 2>/dev/null || return 1
+  gc_check "$_gc_c" "$2" "${3:-}" || return 1
+  GC_ENTRY="$_gc_c"
+}
+# gc_lookup <gate> <extra-json>: GC_ENTRY for a cached pass of <gate> here.
+gc_lookup() {
+  GC_ENTRY=""
+  gc_init || return 1
+  _gc_k="$(gc_key "$1" "$2")" || return 1
+  gc_fetch "$GCACHE/$H/$1.$(printf '%s' "$_gc_k" | arb_sha256)" "$1" "$_gc_k"
+}
+# gc_apply <gate> <entry>: record the cached pass as this run's, marked
+# reused, with its flaky tests; its logs join this run's (the secrets gate
+# scans them as if they had been written now).
+gc_apply() {
+  jq -c '{name: .gate, status: "pass", reason: null, reused: true,
+          detail: "reused (recorded by run \(.run_id // "?") at \(.recorded_at // "?")): \(.detail)"}' \
+    "$2/entry.json" >> "$TMP/gates.ndjson"
+  jq -s '.[0] + .[1].flaky | unique' "$TMP/flaky.json" "$2/entry.json" > "$TMP/flaky2.json" && mv "$TMP/flaky2.json" "$TMP/flaky.json"
+  for _gc_f in "$2"/L.*; do
+    [ -f "$_gc_f" ] || continue
+    cp "$_gc_f" "$LOGS/${_gc_f##*/L.}"
+  done
+  touch "$GCACHE/$H" 2>/dev/null || true
+}
+# gc_reuse <gate> <extra-json>: apply a cached pass of <gate>, if any.
+gc_reuse() { gc_lookup "$1" "$2" && gc_apply "$1" "$GC_ENTRY"; }
+# gc_store <gate> <extra-json> [<name>=<file> | <log-glob>]...: cache this
+# run's result of <gate> when, and only when, it is a pass (a failure may be
+# the environment's, so it is always run again). Files are copied; each
+# <log-glob> names logs under $LOGS. The entry is built aside and renamed
+# into place under a lock; any error leaves no entry. Never fails the run.
+gc_store() {
+  _gs_g="$1"; _gs_x="$2"; shift 2
+  gc_init || return 0
+  _gs_l="$(jq -c --arg g "$_gs_g" 'select(.name == $g)' "$TMP/gates.ndjson" | tail -n 1)"
+  [ "$(printf '%s' "$_gs_l" | jq -r '.status' 2>/dev/null)" = pass ] || return 0
+  _gs_k="$(gc_key "$_gs_g" "$_gs_x")" || return 0
+  _gs_d="$GCACHE/$H/$_gs_g.$(printf '%s' "$_gs_k" | arb_sha256)"
+  mkdir -p "$GCACHE/$H" 2>/dev/null || return 0
+  _gs_t="$(mktemp -d "$GCACHE/$H/.tmp.XXXXXX" 2>/dev/null)" || return 0
+  _gs_ok=1
+  for _gs_p in "$@"; do
+    case "$_gs_p" in
+      *=*) cp "${_gs_p#*=}" "$_gs_t/${_gs_p%%=*}" 2>/dev/null || _gs_ok=0 ;;
+      *) for _gs_f in "$LOGS"/$_gs_p; do
+           [ -f "$_gs_f" ] || continue
+           cp "$_gs_f" "$_gs_t/L.${_gs_f##*/}" 2>/dev/null || _gs_ok=0
+         done ;;
+    esac
+  done
+  : > "$TMP/gs.sums"
+  for _gs_f in "$_gs_t"/*; do
+    [ -f "$_gs_f" ] || continue
+    _gs_s="$(arb_sha256 < "$_gs_f")" || _gs_ok=0
+    printf '%s %s\n' "$_gs_s" "${_gs_f##*/}" >> "$TMP/gs.sums"
+  done
+  jq -n --argjson k "$_gs_k" --arg g "$_gs_g" --argjson l "$_gs_l" --slurpfile fl "$TMP/flaky.json" \
+     --arg run "$INIT_RUN" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --rawfile sums "$TMP/gs.sums" '
+    {version: 1, gate: $g, key: $k, status: "pass", detail: $l.detail, run_id: $run, recorded_at: $at,
+     flaky: ($fl[0] | if $g == "race" then map(select(endswith(" (race)")))
+                      elif $g == "go-tests" then map(select(endswith(" (race)") | not)) else [] end),
+     files: ($sums | split("\n") | map(select(. != "") | split(" ") | {key: .[1], value: .[0]}) | from_entries)}' \
+    > "$_gs_t/entry.json" 2>/dev/null || _gs_ok=0
+  if [ "$_gs_ok" = 1 ] && command -v flock >/dev/null 2>&1 && exec 7>>"$GCACHE/$H/.lock" && flock 7; then
+    rm -rf "$_gs_d" && mv "$_gs_t" "$_gs_d" || _gs_ok=0
+    exec 7>&-
+  else
+    _gs_ok=0
+  fi
+  [ "$_gs_ok" = 1 ] || rm -rf "$_gs_t"
+  touch "$GCACHE/$H" 2>/dev/null || true
+  return 0
+}
+# Commit directories nobody used for ARB_GATE_CACHE_DAYS go away.
+if [ -n "$GCACHE" ] && [ -d "$GCACHE" ]; then
+  find "$GCACHE" -mindepth 1 -maxdepth 1 -type d -mtime +"$GCACHE_DAYS" -exec rm -rf {} + 2>/dev/null || true
+fi
+
 WAIT_GO=0; WAIT_RACE=0; WAIT_DASH=0; WAIT_BASE=0
 echo '[]' > "$TMP/new.json"
 echo '[]' > "$TMP/flaky.json"
 JUDGE=false
 
 # --- build ---------------------------------------------------------------
-if want build; then
+if want build && ! gc_reuse build '{}'; then
   fresh "$H" "$SNAP"
   set +e
   run_in "$SNAP" "$SNAP" go build ./... > "$LOGS/build.log" 2>&1
@@ -806,6 +978,7 @@ if want build; then
   else
     set_gate build pass "go build ./... (no Go package touched; vet not needed)"
   fi
+  gc_store build '{}' build.log vet.log
 fi
 
 # --- baseline (trusted root only) ----------------------------------------
@@ -853,6 +1026,18 @@ if [ "$NEED_BASE" = true ]; then
 fi
 
 HEAD_OK=false; HEAD_ERR=""
+# A cached pass of go-tests at this head, judged against this very baseline
+# with these named tests, stands in for the head suite (its results feed
+# wiring as if they had just been produced).
+GO_REUSED=false; GO_X=""; GO_ENTRY=""
+if selected go-tests && [ -z "$BL_ERR" ] && [ -f "$BL_PATH" ]; then
+  getlist named_tests > "$TMP/named"
+  GO_X="$(jq -nc --rawfile n "$TMP/named" --arg bl "$(jq -cS '{packages, tests}' "$BL_PATH" | arb_sha256)" \
+    --arg t "$GO_TIMEOUT" '{go_timeout: $t, baseline: $bl, named: ($n | split("\n") | map(select(. != "")) | unique)}')"
+  if gc_lookup go-tests "$GO_X" && cp "$GC_ENTRY/res.json" "$TMP/go-test.res" && cp "$GC_ENTRY/pkgs" "$TMP/head.pkgs"; then
+    GO_REUSED=true; GO_ENTRY="$GC_ENTRY"; HEAD_OK=true; HEAD_PKGS_DONE=0; NEED_HEAD=false
+  fi
+fi
 if [ "$NEED_HEAD" = true ]; then
   if ! head_pkgs; then
     HEAD_ERR="$HEAD_PKGS_ERR"
@@ -980,7 +1165,9 @@ not_passing() {
 # --- go-tests ------------------------------------------------------------------
 if want go-tests; then
   getlist named_tests > "$TMP/named"
-  if [ "$HEAD_OK" != true ]; then
+  if [ "$GO_REUSED" = true ]; then
+    gc_apply go-tests "$GO_ENTRY"
+  elif [ "$HEAD_OK" != true ]; then
     set_gate go-tests fail "$HEAD_ERR"
   elif [ -n "$BL_ERR" ]; then
     set_gate go-tests fail "$BL_ERR"
@@ -1000,9 +1187,25 @@ if want go-tests; then
       set_gate go-tests pass "no new failures vs the trusted baseline of $B; $(jq -r '[.tests[][]] | length' "$TMP/go-test.res") test results$(flaky_note "")"
     fi
   fi
+  if [ "$GO_REUSED" != true ] && [ -n "$GO_X" ]; then
+    gc_store go-tests "$GO_X" "res.json=$TMP/go-test.res" "pkgs=$TMP/head.pkgs" 'go-test.*' go-list.head.log
+  fi
 fi
 
 # --- race (its own baseline section) ---------------------------------------------
+# race_key: RACE_X, the race gate's key beyond the commit: its packages, its
+# limit, and the race baseline's entries for exactly those packages (other
+# runs may add coverage for other packages without making this a miss).
+race_key() {
+  pkg_paths "$TMP/race.dirs" > "$TMP/race.exp"
+  _rk_bl="$(jq -cS --rawfile e "$TMP/race.exp" '
+    ($e | split("\n") | map(select(. != "")) | map({key: ., value: true}) | from_entries) as $E
+    | (.race // {}) as $r
+    | {packages: (($r.packages // {}) | with_entries(select($E[.key] == true))),
+       tests: (($r.tests // {}) | with_entries(select($E[.key] == true)))}' "$BL_PATH" | arb_sha256)" || return 1
+  RACE_X="$(jq -nc --rawfile d "$TMP/race.dirs" --arg t "$RACE_TIMEOUT" --arg bl "$_rk_bl" \
+    '{race_timeout: $t, dirs: ($d | split("\n") | map(select(. != ""))), race_baseline: $bl}')"
+}
 if want race; then
   RACE_ERR=""
   if [ "$TIER" = R1 ]; then
@@ -1025,6 +1228,11 @@ if want race; then
       # Record the race baseline for packages it does not cover yet.
       jq -r '(.race.covered // [])[]' "$BL_PATH" | sort -u > "$TMP/race.covered"
       comm -23 "$TMP/race.dirs" "$TMP/race.covered" > "$TMP/race.missing"
+    fi
+    # A cached pass needs the race baseline of every package it raced.
+    RACE_REUSED=false; RACE_ENTRY=""
+    if [ -z "$RACE_ERR" ] && [ ! -s "$TMP/race.missing" ] && race_key && gc_lookup race "$RACE_X"; then
+      RACE_REUSED=true; RACE_ENTRY="$GC_ENTRY"
     fi
     if [ -z "$RACE_ERR" ] && [ -s "$TMP/race.missing" ]; then
       : > "$TMP/race.atbase"
@@ -1057,7 +1265,9 @@ if want race; then
         fi
       fi
     fi
-    if [ -n "$RACE_ERR" ]; then
+    if [ "$RACE_REUSED" = true ]; then
+      gc_apply race "$RACE_ENTRY"
+    elif [ -n "$RACE_ERR" ]; then
       set_gate race fail "$RACE_ERR"
     else
       jq '.race // {packages: {}, tests: {}}' "$BL_PATH" > "$TMP/race.bl"
@@ -1083,6 +1293,7 @@ if want race; then
         if [ "$n" -gt 0 ]; then set_gate race fail "$n new failure(s) under -race vs the race baseline: $(jq -r '.[0:10] | join("; ")' "$TMP/race.new")$(flaky_note " (race)")"
         else set_gate race pass "go test -race on $(wc -l < "$TMP/race.dirs" | tr -d ' ') package(s)$(flaky_note " (race)")"; fi
         jq -s 'add | unique' "$TMP/new.json" "$TMP/race.new" > "$TMP/new2.json" && mv "$TMP/new2.json" "$TMP/new.json"
+        race_key && gc_store race "$RACE_X" "res.json=$TMP/race.res" 'race.*' 'race-base.*'
       fi
     fi
   fi
@@ -1128,6 +1339,14 @@ selected dashboard && DASH_SEL=true
 selected embedded-dist && DIST_SEL=true
 [ "$DASH_SEL" = true ] || skip_gate dashboard not_selected "not selected (--only)"
 [ "$DIST_SEL" = true ] || skip_gate embedded-dist not_selected "not selected (--only)"
+# A cached pass of either stands; only the other is checked.
+DASH_RUN=false; DIST_RUN=false
+if [ "$DASH_CHANGED" = true ]; then
+  if [ "$DASH_SEL" = true ] && gc_reuse dashboard '{}'; then DASH_SEL=false; DASH_RUN=reused; fi
+  if [ "$DIST_SEL" = true ] && gc_reuse embedded-dist '{}'; then DIST_SEL=false; DIST_RUN=reused; fi
+fi
+[ "$DASH_SEL" != true ] || DASH_RUN=true
+[ "$DIST_SEL" != true ] || DIST_RUN=true
 if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
   if [ "$DASH_CHANGED" != true ]; then
     [ "$DASH_SEL" = true ] && skip_gate dashboard no_dashboard_change "dashboard/ not changed"
@@ -1215,10 +1434,15 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
   fi
 fi
 
+[ "$DASH_RUN" != true ] || gc_store dashboard '{}' npm-ci.log tsc.log vitest.log
+[ "$DIST_RUN" != true ] || gc_store embedded-dist '{}' npm-ci.log npm-build.log
+
 # --- scripts ---------------------------------------------------------------------
 if want scripts; then
   if [ "$SCRIPTS_CHANGED" != true ]; then
     skip_gate scripts no_script_change "samples/, scripts/ and tests/ not changed"
+  elif gc_reuse scripts '{}'; then
+    :
   else
     fails=""
     # The suites, listed from the commit (the Makefile's test-scripts and
@@ -1268,6 +1492,7 @@ if want scripts; then
     fi
     if [ -n "$fails" ]; then set_gate scripts fail "${fails# }"
     else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$TMP/bats" | tr -d ' ') suite(s), $(wc -l < "$TMP/shtests" | tr -d ' ') sh test(s)"; fi
+    gc_store scripts '{}' shellcheck.log bats.log sh-tests.log
   fi
 fi
 
@@ -1842,7 +2067,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --slurpfil
   --arg sem "$SEM" --argjson lim "$SEM_LIMIT" --argjson wg "$WAIT_GO" --argjson wr "$WAIT_RACE" \
   --argjson wd "$WAIT_DASH" --argjson wb "$WAIT_BASE" --arg ev "$EV" --argjson dur "$((END - START))" \
   --arg slice "$SLICE_KEY" --arg psha "$PLAN_SHA" '
-  ($G | map({key: .name, value: {status, reason, detail}}) | from_entries) as $m
+  ($G | map({key: .name, value: {status, reason, detail, reused: (.reused == true)}}) | from_entries) as $m
   | ($order | split(" ")) as $o
   | ($o | map(select($m[.].status == "fail"))) as $failed
   | { verdict: (if ($failed | length) > 0 then "fail" elif $only != "" then "partial" else "pass" end),
@@ -1852,6 +2077,7 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --slurpfil
       plan_sha256: (if $psha == "" then null else $psha end),
       gates: (reduce $o[] as $k ({}; .[$k] = ($m[$k] // {status: "skipped", reason: "not_selected", detail: "not run"}))),
       failed: $failed,
+      reused: [$o[] | select($m[.].reused == true)],
       new_failures: $N[0],
       flaky: $F[0],
       judge_required: $judge,
