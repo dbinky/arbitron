@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/domain/engine"
+	pool "github.com/arbitron/arbitron/domain/runner"
 )
 
 // SF3 / PR #8 thread 3291907738: Handle / Finalize are tested directly so
@@ -145,4 +146,40 @@ func TestStreamState_PinnedModel(t *testing.T) {
 		c := run("", `{"anything":{}}`, true)
 		assert.True(t, last(c).Done)
 	})
+}
+
+// A pinned turn whose result reports is_error, with no structured outcome to
+// classify, fails with the secret-free evidence error (contract P1 T11:
+// attach, no sanitization of this fixed message), as the collect path does.
+func TestStreamState_PinnedFailedResultReportsEvidenceError(t *testing.T) {
+	st := streamState{wantModel: "claude-x"}
+	sink := &recordingSink{}
+	st.Handle(`{"type":"result","is_error":true,"result":"credential rejected: secret-value","modelUsage":{"claude-x":{}}}`, sink.send)
+	st.Finalize(nil, sink.send)
+
+	require.Len(t, sink.chunks, 1)
+	err := sink.chunks[0].Error
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errModelExecutionEvidence)
+	assert.Contains(t, err.Error(), "model execution evidence missing or inconsistent")
+	assert.NotContains(t, err.Error(), "secret-value")
+	assert.NotContains(t, err.Error(), "credential rejected")
+}
+
+// With a classified outcome the error stays sanitized and still carries the
+// redacted outcome for the pool (errors.As to *runner.OutcomeError).
+func TestStreamState_PinnedClassifiedFailedResultKeepsOutcome(t *testing.T) {
+	st := streamState{wantModel: "claude-x"}
+	sink := &recordingSink{}
+	st.Handle(`{"type":"result","is_error":true,"api_error_status":529,"api_error_type":"overloaded_error","result":"credential rejected: secret-value","modelUsage":{"claude-x":{}}}`, sink.send)
+	st.Finalize(nil, sink.send)
+
+	require.Len(t, sink.chunks, 1)
+	err := sink.chunks[0].Error
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errModelExecutionEvidence)
+	assert.NotContains(t, err.Error(), "secret-value")
+	var oe *pool.OutcomeError
+	require.ErrorAs(t, err, &oe)
+	assert.Equal(t, pool.OutcomeTransient, oe.Outcome.Class)
 }
