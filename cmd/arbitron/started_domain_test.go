@@ -23,11 +23,20 @@ func unownedPeerDeps(deps ModelDependencies) ModelDependencies {
 // catalog leaf is offline, so the startup model refresh only logs its failure.
 // On a Start failure the stack is closed and the error returned.
 func initStartedDomain(ctx context.Context, configPath string) (*domainStack, error) {
+	return initStartedDomainWith(ctx, configPath, nil)
+}
+
+// initStartedDomainWith is initStartedDomain with beforeStart applied to the
+// assembled stack before Start (nil applies nothing).
+func initStartedDomainWith(ctx context.Context, configPath string, beforeStart func(*domainStack)) (*domainStack, error) {
 	ds, err := initDomainWithModelDependencies(ctx, configPath, ModelDependencies{
 		FetchTransport: catalogHTTPLeaf(func(*http.Request) (*http.Response, error) { return nil, errOfflineCatalog }),
 	})
 	if err != nil {
 		return nil, err
+	}
+	if beforeStart != nil {
+		beforeStart(ds)
 	}
 	if err := ds.Start(ctx); err != nil {
 		ds.Close(context.Background())

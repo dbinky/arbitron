@@ -572,5 +572,8 @@ func lifecycleClaudeStub(t *testing.T) string {
 	t.Helper()
 	stub := filepath.Join(t.TempDir(), "claude")
 	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.400 (Claude Code)' ;;\n  auth) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}' ;;\n  *) exit 2 ;;\nesac\n"), 0o700))
+	// ARBITRON_LLM_BINARYPATH outranks the YAML below, so an inherited value
+	// would run the host's binary instead; pin it to the stub as well.
+	t.Setenv("ARBITRON_LLM_BINARYPATH", stub)
 	return "llm:\n  binarypath: " + stub + "\n"
 }

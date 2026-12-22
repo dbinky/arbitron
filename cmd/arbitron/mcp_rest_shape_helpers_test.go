@@ -38,6 +38,13 @@ const volatileMark = "<volatile>"
 // seeded. It returns the stack and its workspace directory.
 func bootShapeStack(t *testing.T) (*domainStack, string) {
 	t.Helper()
+	return bootShapeStackWith(t, nil)
+}
+
+// bootShapeStackWith is bootShapeStack with beforeStart applied to the
+// assembled stack before it starts (nil applies nothing).
+func bootShapeStackWith(t *testing.T, beforeStart func(*domainStack)) (*domainStack, string) {
+	t.Helper()
 	root := t.TempDir()
 	workspaceDir := filepath.Join(root, "workspaces")
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
@@ -51,7 +58,7 @@ func bootShapeStack(t *testing.T) (*domainStack, string) {
 		"queue:\n  globalcap: 5\n  perusercap: 5\n" +
 		groupTestProfilesYAML
 	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
-	ds, err := initStartedDomain(context.Background(), configPath)
+	ds, err := initStartedDomainWith(context.Background(), configPath, beforeStart)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	return ds, workspaceDir

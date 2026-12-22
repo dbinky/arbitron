@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,7 +20,8 @@ import (
 // Runner-pool parity rows: runner_* and runner_key_*. A seeded remote runner
 // has fixed fields (including lastContact), so the two stacks of a mutating
 // case render it identically. Every runner case boots through rnrBootStack,
-// so the built-in runner's harnesses are test stubs, never the host's.
+// so the built-in runner's harnesses are test stubs, never the host's, and
+// its telemetry is one fixed sample (rnrOneSample).
 
 const (
 	rnrRemote    = "shape-remote"
@@ -40,8 +43,9 @@ const rnrStubClaude = "#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.400 (Cl
 const rnrStubCodex = "#!/bin/sh\nexit 1\n"
 
 // rnrHarnessEnv isolates one case (both stacks of a mutating case) from the
-// host's harnesses: stub claude and codex binaries ahead of PATH, and an
-// empty HOME with the harness config overrides cleared.
+// host's harnesses: stub claude and codex binaries ahead of PATH, the claude
+// binary override pinned to the stub, and an empty HOME with the harness
+// config overrides cleared.
 var rnrHarnessEnv = map[*testing.T]bool{}
 
 // rnrBootStack boots a parity stack whose built-in harness probes are
@@ -60,9 +64,33 @@ func rnrBootStack(t *testing.T) *domainStack {
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("CODEX_HOME", "")
 		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		// The env override outranks PATH, so an inherited value would run the
+		// host's binary in place of the stub.
+		t.Setenv("ARBITRON_LLM_BINARYPATH", filepath.Join(bin, "claude"))
 	}
-	ds, _ := bootShapeStack(t)
+	ds, _ := bootShapeStackWith(t, func(ds *domainStack) {
+		// The production sampler records the server machine at once and then
+		// every interval, so a sample could land between a case's REST and MCP
+		// calls. The fixture source records one fixed sample, then none.
+		ds.remote.Telemetry = runner.NewBuiltInTelemetryLoop(&rnrOneSample{}, ds.remote.Hub, 0)
+	})
+	require.Eventually(t, func() bool { return len(ds.remote.Hub.Window(runner.BuiltInRunnerID)) == 1 },
+		10*time.Second, 10*time.Millisecond, "the fixture's one built-in telemetry sample is recorded")
 	return ds
+}
+
+// rnrOneSample is the built-in telemetry source of every runner case: one
+// fixed sample, then nothing until the stack closes. The compared payloads
+// carry deterministic telemetry that cannot change mid-case.
+type rnrOneSample struct{ sent atomic.Bool }
+
+func (s *rnrOneSample) Sample(ctx context.Context) (runner.Telemetry, error) {
+	if s.sent.CompareAndSwap(false, true) {
+		cores, cpu := 4, 12.5
+		return runner.Telemetry{SampledAt: rnrContact, Cores: &cores, CPUPercent: &cpu}, nil
+	}
+	<-ctx.Done()
+	return runner.Telemetry{}, ctx.Err()
 }
 
 // rnrSettleBuiltin waits for the health monitor's first pass over the
@@ -73,6 +101,17 @@ func rnrBootStack(t *testing.T) *domainStack {
 // requires the stubs' outcome, so a host harness leaking in fails loudly
 // instead of racing the case.
 func rnrSettleBuiltin(t *testing.T, ds *domainStack) {
+	t.Helper()
+	for _, s := range rnrAwaitProbePass(t, ds) {
+		require.Equal(t, runner.AuthUnknown, s.Health.Auth, "source %s: the stub harness keeps the initial auth", s.ID)
+		require.Equal(t, runner.CapacityAvailable, s.Health.Capacity, "source %s: the stub harness keeps the initial capacity", s.ID)
+		require.Zero(t, s.Health.Revision, "source %s: the probe pass made no material change", s.ID)
+	}
+}
+
+// rnrAwaitProbePass waits for the health monitor's first pass over the
+// built-in runner's probed sources and returns them.
+func rnrAwaitProbePass(t *testing.T, ds *domainStack) []runner.Source {
 	t.Helper()
 	ctx := adminCtxForLocalUser(t, ds)
 	probed := map[runner.CredentialKind]bool{runner.CredAnthropicSubscription: true, runner.CredOpenAISubscription: true, runner.CredLunaRoute: true}
@@ -95,11 +134,7 @@ func rnrSettleBuiltin(t *testing.T, ds *domainStack) {
 		return true
 	}, 60*time.Second, 50*time.Millisecond, "the health monitor's first pass over the built-in sources")
 	require.NotEmpty(t, sources, "the built-in subscription sources are probed")
-	for _, s := range sources {
-		require.Equal(t, runner.AuthUnknown, s.Health.Auth, "source %s: the stub harness keeps the initial auth", s.ID)
-		require.Equal(t, runner.CapacityAvailable, s.Health.Capacity, "source %s: the stub harness keeps the initial capacity", s.ID)
-		require.Zero(t, s.Health.Revision, "source %s: the probe pass made no material change", s.ID)
-	}
+	return sources
 }
 
 // rnrSeedRemote registers an offline remote runner with deterministic fields.

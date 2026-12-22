@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -48,12 +49,31 @@ func TestMain(m *testing.M) {
 // never lets the host's environment supply.
 var harnessHomeOverrides = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR"}
 
-// HAPPY — no booted stack inherits the host's harness config directories.
+// harnessHomeGuardChild marks the re-executed test binary of
+// TestMain_HarnessHomeOverridesAreNotInherited.
+const harnessHomeGuardChild = "ARBITRON_TEST_HARNESS_HOME_CHILD"
+
+// ERROR — a host that sets the harness config directories cannot hand them to
+// the tests: the test binary, re-run with each one set, sees none of them.
+// The list is this test's own, so dropping a name from TestMain's list fails
+// here rather than silently losing its coverage.
 func TestMain_HarnessHomeOverridesAreNotInherited(t *testing.T) {
-	for _, name := range harnessHomeOverrides {
-		_, set := os.LookupEnv(name)
-		require.False(t, set, "%s must come from the test, never the host", name)
+	inherited := []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR"}
+	if os.Getenv(harnessHomeGuardChild) == "1" {
+		for _, name := range inherited {
+			v, set := os.LookupEnv(name)
+			require.False(t, set, "%s=%q reached the tests from the host", name, v)
+		}
+		return
 	}
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestMain_HarnessHomeOverridesAreNotInherited$", "-test.count", "1", "-test.v")
+	cmd.Env = append(os.Environ(), harnessHomeGuardChild+"=1")
+	for _, name := range inherited {
+		cmd.Env = append(cmd.Env, name+"="+filepath.Join(t.TempDir(), "host-"+name))
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "child test binary:\n%s", out)
+	require.Contains(t, string(out), "--- PASS: TestMain_HarnessHomeOverridesAreNotInherited", "the child ran the check:\n%s", out)
 }
 
 // HAPPY — outside the gate the pinned browser path never resolves.
