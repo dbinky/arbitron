@@ -400,9 +400,11 @@ func TestRunnerWiring_StepLimitQueuesNinth(t *testing.T) {
 	assert.Equal(t, instance.StateRunning, inst.State, "a slot wait never changes the run state")
 
 	require.NoError(t, os.Remove(filepath.Join(fake, "token"))) // exactly one blocked call may finish
+	// The bound sits well under the dispatcher's 30 s fallback recheck, so the
+	// ninth must start on the commit's wake, not on that poll.
 	require.Eventually(t, func() bool {
 		return rwCountJobs(ds.db, "run_id = '"+ninth.String()+"' AND state IN ('offered', 'running')") == 1 && rwCalls(fake) == 9
-	}, 30*time.Second, 50*time.Millisecond, "the ninth step starts when a slot frees")
+	}, 10*time.Second, 50*time.Millisecond, "the ninth step starts when a slot frees")
 	assert.Equal(t, 8, rwCountJobs(ds.db, "state IN ('offered', 'running')"), "never more than eight")
 	require.Eventually(t, func() bool {
 		var seq []instance.ExecutionState

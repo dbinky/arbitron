@@ -58,11 +58,27 @@ func TestWakeOnCommit_FailedOrReceiptlessCommitDoesNotWake(t *testing.T) {
 	require.Error(t, err)
 }
 
+// resultCommitter answers CommittedResult with a fixed, non-zero result and
+// records the invocation it was asked about.
+type resultCommitter struct {
+	lcCommitter
+	asked  uuid.UUID
+	result *engine.StepCommit
+}
+
+func (r *resultCommitter) CommittedResult(_ context.Context, invocationID uuid.UUID) (*engine.StepCommit, bool, error) {
+	r.asked = invocationID
+	return r.result, true, engine.ErrStepPersistence
+}
+
 func TestWakeOnCommit_CommittedResultDelegates(t *testing.T) {
-	c, err := runner.NewWakeOnCommit(&lcCommitter{}, runner.NewPoolNotifier())
+	inner := &resultCommitter{result: &engine.StepCommit{RunID: uuid.New()}}
+	c, err := runner.NewWakeOnCommit(inner, runner.NewPoolNotifier())
 	require.NoError(t, err)
-	got, ok, err := c.CommittedResult(context.Background(), uuid.New())
-	require.NoError(t, err)
-	assert.False(t, ok)
-	assert.Nil(t, got)
+	inv := uuid.New()
+	got, ok, err := c.CommittedResult(context.Background(), inv)
+	require.ErrorIs(t, err, engine.ErrStepPersistence, "the inner error is returned")
+	assert.True(t, ok, "the inner found flag is returned")
+	assert.Same(t, inner.result, got, "the inner result is returned")
+	assert.Equal(t, inv, inner.asked, "the invocation id reaches the inner committer")
 }

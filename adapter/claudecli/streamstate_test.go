@@ -178,8 +178,9 @@ func TestStreamState_PinnedClassifiedFailedResultKeepsOutcome(t *testing.T) {
 	err := sink.chunks[0].Error
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errModelExecutionEvidence)
-	assert.NotContains(t, err.Error(), "secret-value")
+	assert.Equal(t, "harness process failed", err.Error(), "a classified failure surfaces only the sanitized wrapper")
 	var oe *pool.OutcomeError
 	require.ErrorAs(t, err, &oe)
 	assert.Equal(t, pool.OutcomeTransient, oe.Outcome.Class)
+	assert.Equal(t, "harness process failed", oe.Err.Error(), "the pool's outcome wraps the sanitized error")
 }
