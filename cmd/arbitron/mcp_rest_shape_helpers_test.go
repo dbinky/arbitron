@@ -207,6 +207,8 @@ var allowedShapeVolatile = map[string]map[string]bool{
 	"schedule_create":       {"/id": true, "/workflowId": true, "/createdAt": true, "/updatedAt": true},
 	"schedule_update":       {"/createdAt": true, "/updatedAt": true},
 	"schedule_run_now":      {"/instanceId": true},
+	"runner_key_create":     {"/key/id": true, "/key/prefix": true, "/key/createdAt": true, "/plaintext": true},
+	"runner_key_revoke":     {"/id": true},
 }
 
 func seedShape(t *testing.T, c shapeCase, ds *domainStack) shapeState {
