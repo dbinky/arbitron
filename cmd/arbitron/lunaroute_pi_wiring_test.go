@@ -340,6 +340,7 @@ func wantArgs(f piRootFixture) []string {
 }
 
 func TestLunaRoutePiRootChild(t *testing.T) {
+	t.Parallel()
 	config := os.Getenv("ARBITRON_PI_ROOT_FIXTURE")
 	if config == "" {
 		return

@@ -68,6 +68,7 @@ func seedLibResolver(t *testing.T, shipLib, privateLib bool) bool {
 }
 
 func TestSeedSampleWorkflows_LibResolverFileIsCheckedAgainstTheSharedLibrary(t *testing.T) {
+	t.Parallel()
 	assert.True(t, seedLibResolver(t, true, false), "a resolver file shipped in the shared library is found")
 	assert.False(t, seedLibResolver(t, false, false), "a missing @lib resolver file must keep the sample out")
 	assert.False(t, seedLibResolver(t, false, true),

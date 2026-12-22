@@ -81,6 +81,7 @@ func TestBrowserGate_ConfigLoadFeedsSentinelToRenderer(t *testing.T) {
 
 // FAILURE — a real-browser e2e test skips outside the gate instead of launching.
 func TestBrowserGate_RequireBrowserE2ESkipsOutsideTheGate(t *testing.T) {
+	t.Parallel()
 	if browserGateRequired {
 		t.Skip("the browser gate is on")
 	}

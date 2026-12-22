@@ -17,6 +17,7 @@ import (
 // TestLibraryWiring_ServiceReachesFilesystemLib drives the real composition
 // helper: a service wired through wireLibrary writes to <workspace>/shared/_lib.
 func TestLibraryWiring_ServiceReachesFilesystemLib(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	svc := workflow.NewWorkflowService(filesystem.NewWorkflowRepo(ws), nil)
 	lib := wireLibrary(svc, ws)

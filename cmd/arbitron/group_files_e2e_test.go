@@ -395,6 +395,115 @@ func waitForRunState(t *testing.T, ds *domainStack, parentID uuid.UUID, nodeID s
 
 // waitForOpenResolution waits until group-1 is resolving conflicts with a
 // persisted active session and the parent is suspended.
+// gateTaskCommand puts a bounded process gate for key in front of the first
+// old in nodeID's script (replacing old with replacement), so the test, not a
+// sleep, decides when that task goes on. Like gateOrderedManifest, the gate
+// directory is passed as an extra positional argument and quoted where used.
+func gateTaskCommand(t *testing.T, manifest, nodeID, old, replacement, key string, gates groupProcessGates) string {
+	t.Helper()
+	var wf map[string]any
+	require.NoError(t, json.Unmarshal([]byte(manifest), &wf))
+	found := false
+	for _, raw := range wf["nodes"].([]any) {
+		n := raw.(map[string]any)
+		if n["id"] != nodeID {
+			continue
+		}
+		cfg := n["config"].(map[string]any)
+		args := cfg["args"].([]any)
+		// args are "-c", script, $0, $1...; the gate dir becomes the next one.
+		dirArg := fmt.Sprintf(`"$%d"`, len(args)-2)
+		gate := `touch ` + dirArg + `/` + key + `.reached; n=0; while [ ! -f ` + dirArg + `/` + key + `.release ]; do n=$((n+1)); [ "$n" -lt 1200 ] || exit 91; sleep .05; done; `
+		script := args[1].(string)
+		require.Contains(t, script, old, "the %s command to gate must be present", nodeID)
+		args[1] = strings.Replace(script, old, gate+replacement, 1)
+		cfg["args"] = append(args, gates.dir)
+		found = true
+	}
+	require.True(t, found, "node %s must exist", nodeID)
+	b, err := json.Marshal(wf)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// gateTaskArgs returns nodeID's argv from a manifest, with {{workspace}} set.
+func gateTaskArgs(t *testing.T, manifest, nodeID, workspace string) []string {
+	t.Helper()
+	var wf struct {
+		Nodes []struct {
+			ID     string `json:"id"`
+			Config struct {
+				Args []string `json:"args"`
+			} `json:"config"`
+		} `json:"nodes"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(manifest), &wf))
+	for _, n := range wf.Nodes {
+		if n.ID == nodeID {
+			args := append([]string(nil), n.Config.Args...)
+			for i, a := range args {
+				args[i] = strings.ReplaceAll(a, "{{workspace}}", workspace)
+			}
+			return args
+		}
+	}
+	t.Fatalf("node %s not found", nodeID)
+	return nil
+}
+
+// HAPPY/EDGE — the gate directory may hold spaces and quotes (TMPDIR is the
+// user's): the gated command still marks the gate as reached, waits for the
+// release, then runs its real work, and the manifest stays valid JSON.
+func TestGateTaskCommand_DirWithSpacesAndQuotesIsOneArgument(t *testing.T) {
+	t.Parallel()
+	gates := groupProcessGates{dir: filepath.Join(t.TempDir(), `go tests "q" 'a'`)}
+	require.NoError(t, os.MkdirAll(gates.dir, 0o700))
+	ws := t.TempDir()
+	aWrite := `printf 'from-a\n' > "$1/shared.txt"`
+	out := gateTaskCommand(t, filesConflictManifest, "a-run", aWrite, aWrite, "a", gates)
+	args := gateTaskArgs(t, out, "a-run", ws)
+
+	cmd := exec.Command("sh", args...)
+	require.NoError(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	gates.reached(t, "a")
+	_, err := os.Stat(filepath.Join(ws, "shared.txt"))
+	require.True(t, os.IsNotExist(err), "the task must hold at the gate until released")
+	gates.release(t, "a")
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("gated command did not finish after release")
+	}
+	b, err := os.ReadFile(filepath.Join(ws, "shared.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "from-a\n", string(b))
+}
+
+// releaseAfterTaskEnds opens key's gate once task other has a terminal
+// sequence number, so other is recorded as finishing before key.
+func releaseAfterTaskEnds(t *testing.T, ds *domainStack, parentID uuid.UUID, gates groupProcessGates, key, other string) {
+	t.Helper()
+	t.Cleanup(func() { gates.release(t, key) })
+	gates.reached(t, key)
+	require.Eventually(t, func() bool {
+		run, err := ds.groupRunRepo.GetByParentNode(context.Background(), parentID, "group-1")
+		if err != nil || run == nil {
+			return false
+		}
+		for _, task := range run.Tasks {
+			if task.Key == other {
+				return task.TerminalSeq != nil
+			}
+		}
+		return false
+	}, 60*time.Second, 20*time.Millisecond, "task %s never ended while %s was held", other, key)
+	gates.release(t, key)
+}
+
 func waitForOpenResolution(t *testing.T, ds *domainStack, parentID uuid.UUID) *instance.GroupRun {
 	t.Helper()
 	waitForRunState(t, ds, parentID, "group-1", instance.GroupRunResolvingConflicts)
@@ -503,9 +612,14 @@ func gatherTaskReport(t *testing.T, run *instance.GroupRun, key string) instance
 // HAPPY PATH. Wiring lines 3, 4, 7, 8, 13 are load-bearing here.
 func TestGroupFilesE2E_AllSucceedGathersEveryTaskIntoTheParentInAuthorOrder(t *testing.T) {
 	t.Parallel()
-	ds, paths := bootFilesStack(t, map[string]string{"grp-files-all": filesAllManifest})
+	// a waits at a gate the test opens only after b has ended, so the
+	// completion order is b, a however slowly b runs.
+	gates := newGroupProcessGates(t)
+	held := gateTaskCommand(t, filesAllManifest, "a-run", `sleep "$2"; mkdir -p`, `mkdir -p`, "a", gates)
+	ds, paths := bootFilesStack(t, map[string]string{"grp-files-all": held})
 
 	parentID := triggerGroupWorkflow(t, ds, "grp-files-all")
+	releaseAfterTaskEnds(t, ds, parentID, gates, "a", "b")
 	require.Equal(t, instance.StateCompleted, waitForTerminalState(t, ds, parentID),
 		"a failed parent here means the file area, the executor's gatherer or the launcher preflight is not wired")
 	assert.Equal(t, "success", branchVariable(t, ds, parentID), "a missing finalizer routes failure (no finalized refs)")
@@ -770,12 +884,13 @@ func TestGroupFilesE2E_ConflictOpensAPersistedSessionAndWaitsUntilResolved(t *te
 // the merge. Were the gatherer to merge in terminal order, a would conflict.
 func TestGroupFilesE2E_OverlappingEditsMergeInAuthorOrderEvenWhenTheLaterTaskFinishesFirst(t *testing.T) {
 	t.Parallel()
-	slowA := strings.Replace(filesConflictManifest,
-		`printf 'from-a\\n' > \"$1/shared.txt\"`, `sleep 2; printf 'from-a\\n' > \"$1/shared.txt\"`, 1)
-	require.NotEqual(t, filesConflictManifest, slowA, "the a-run command must have been delayed")
+	gates := newGroupProcessGates(t)
+	aWrite := `printf 'from-a\n' > "$1/shared.txt"`
+	slowA := gateTaskCommand(t, filesConflictManifest, "a-run", aWrite, aWrite, "a", gates)
 	ds, _ := bootFilesStack(t, map[string]string{"grp-files-conflict": slowA})
 
 	parentID := triggerGroupWorkflow(t, ds, "grp-files-conflict")
+	releaseAfterTaskEnds(t, ds, parentID, gates, "a", "b")
 	run := waitForOpenResolution(t, ds, parentID)
 
 	a, b := groupRosterTask(t, run, "a"), groupRosterTask(t, run, "b")

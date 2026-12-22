@@ -23,6 +23,7 @@ import (
 const acceptanceFixtureKey = "lr_acceptance_private_fixture"
 
 func TestLunaRouteAcceptanceEvidence_TriggerSchema(t *testing.T) {
+	t.Parallel()
 	id := uuid.New()
 	for _, state := range []string{"running", "queued"} {
 		got, err := parseAcceptanceTrigger(`{"instanceId":"` + id.String() + `","state":"` + state + `"}`)
@@ -124,6 +125,7 @@ func acceptanceNodeFixture(t *testing.T, backend, model, reported string) accept
 }
 
 func TestLunaRouteAcceptanceEvidence_NodeAndWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"claude-code", "codex", "opencode", "pi"} {
 		t.Run(backend, func(t *testing.T) {
 			in := acceptanceNodeFixture(t, backend, "glm-5.3", "glm-5.3")
@@ -144,6 +146,7 @@ func TestLunaRouteAcceptanceEvidence_NodeAndWorkspace(t *testing.T) {
 }
 
 func TestLunaRouteAcceptanceEvidence_SQLiteTimestampPrecision(t *testing.T) {
+	t.Parallel()
 	in := acceptanceNodeFixture(t, "pi", "glm-5.3", "glm-5.3")
 	// SQLite stores node timestamps at second precision. A fast real task can
 	// start and finish in the same second; both workspace mtimes lie inside it.
@@ -162,6 +165,7 @@ func TestLunaRouteAcceptanceEvidence_SQLiteTimestampPrecision(t *testing.T) {
 }
 
 func TestLunaRouteAcceptanceEvidence_RefusesFalseCompletion(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*acceptanceNodeInput){
 		"failed Pi turn":         func(in *acceptanceNodeInput) { in.Node.Status = instance.NodeStatusFailed },
 		"saved profile only":     func(in *acceptanceNodeInput) { in.Node = instance.NodeExecution{} },
@@ -229,6 +233,7 @@ func TestLunaRouteAcceptanceEvidence_RefusesFalseCompletion(t *testing.T) {
 }
 
 func TestLunaRouteAcceptanceEvidence_UnsafeAliasIdentities(t *testing.T) {
+	t.Parallel()
 	for _, reported := range []string{"claude-" + acceptanceFixtureKey, "claude-sonnet-5-6 ", "claude-sonnet-5-6\x00", "claude-" + strings.Repeat("a", 201)} {
 		in := acceptanceNodeFixture(t, "pi", "claude-sonnet-5-lr1", reported)
 		proof, err := collectAcceptanceNode(in, acceptanceFixtureKey)
@@ -260,6 +265,7 @@ func TestLunaRouteAcceptanceEvidence_LogReadsAreNotVacuous(t *testing.T) {
 }
 
 func TestLunaRouteAcceptanceEvidence_ChatUsesResponseModel(t *testing.T) {
+	t.Parallel()
 	in := acceptanceNodeFixture(t, "pi", "glm-5.3", "glm-5.3")
 	in.Backend = ""
 	in.ExpectedOutput = "PONG"
@@ -352,6 +358,7 @@ func testLunaRouteAcceptanceChatSink(t *testing.T, model string) {
 }
 
 func TestLunaRouteAcceptanceEvidence_JSONTraceRoundTrip(t *testing.T) {
+	t.Parallel()
 	in := acceptanceNodeFixture(t, "codex", "glm-5.3", "glm-5.3")
 	raw, err := json.Marshal(in.Node.LLMConversation)
 	require.NoError(t, err)

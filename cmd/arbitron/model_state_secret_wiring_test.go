@@ -269,6 +269,7 @@ func TestModelStateFingerprintClosureRootWiring(t *testing.T) {
 }
 
 func TestModelStateFingerprintDependsOnKeyAndDomainSeparation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	open := func(secret []byte) func([]byte) string {
 		db, err := adaptsqlite.Open(":memory:")
@@ -287,6 +288,7 @@ func TestModelStateFingerprintDependsOnKeyAndDomainSeparation(t *testing.T) {
 }
 
 func TestInitModelStateRequiresKeyForInMemory(t *testing.T) {
+	t.Parallel()
 	db, err := adaptsqlite.Open(":memory:")
 	require.NoError(t, err)
 	defer db.Close()

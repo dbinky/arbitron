@@ -188,6 +188,7 @@ func TestDatabaseOwnerLock_Root(t *testing.T) {
 // the unownedTestPeer seam may appear exactly once as its declaration and once
 // as the single check that reads it, and nowhere else.
 func TestOwnerLock_UnownedPeerOnlyInTests(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	declarations, reads := 0, 0

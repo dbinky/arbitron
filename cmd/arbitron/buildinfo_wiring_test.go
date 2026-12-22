@@ -96,6 +96,7 @@ func TestRootCommand_TracksStampedBuildinfo(t *testing.T) {
 // Wiring: both serving entrypoints construct the MCP server ONLY through
 // newMCPServer, and no hard-coded version literal survives in main.go.
 func TestComposition_ServeAndMCPUseNewMCPServer(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "main.go", nil, 0)
 	require.NoError(t, err)
@@ -137,6 +138,7 @@ func TestComposition_ServeAndMCPUseNewMCPServer(t *testing.T) {
 
 // Wiring: the release build paths stamp adapter/buildinfo, never package main.
 func TestReleaseLdflags_TargetBuildinfo(t *testing.T) {
+	t.Parallel()
 	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
 	require.NoError(t, err)
 	mk := string(makefile)

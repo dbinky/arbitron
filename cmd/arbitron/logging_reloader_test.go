@@ -24,6 +24,7 @@ func (s *stubReloader) Reload(context.Context) error { s.calls++; return s.err }
 // surface) is observable rather than silent. It must NOT turn a reload failure
 // into an error the caller sees — the write is already durable.
 func TestLoggingReloader_WarnsOnReloadFailure(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	inner := &stubReloader{err: errors.New("db gone")}
@@ -48,6 +49,7 @@ func TestLoggingReloader_WarnsOnReloadFailure(t *testing.T) {
 
 // On success it delegates and logs nothing at WARN.
 func TestLoggingReloader_QuietOnSuccess(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	inner := &stubReloader{err: nil}

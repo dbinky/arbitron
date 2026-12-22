@@ -157,6 +157,7 @@ func (seedPinnedRoutes) VersionRequests(_ context.Context, p provider.Profile) (
 // Seed: an empty table seeds the valid candidates and skips invalid ones
 // (operator config never blocks boot).
 func TestSeedProfiles_EmptyTableSeedsValidSkipsInvalid(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	in := []provider.Profile{
 		{Alias: "coder", Kind: provider.ProfileKindAgent, Backend: "claude-code", Model: "opus-4.8"},
@@ -175,6 +176,7 @@ func TestSeedProfiles_EmptyTableSeedsValidSkipsInvalid(t *testing.T) {
 
 // Seed: a non-empty table is a no-op (the DB wins on every subsequent boot).
 func TestSeedProfiles_NonEmptyTableIsNoOp(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore(provider.Profile{Alias: "existing", Kind: provider.ProfileKindChat})
 	n, skipped, err := SeedProfiles(context.Background(), store, testSeeder(store), []provider.Profile{{Alias: "coder", Kind: provider.ProfileKindAgent, Backend: "claude-code"}}, nil)
 	require.NoError(t, err)
@@ -187,6 +189,7 @@ func TestSeedProfiles_NonEmptyTableIsNoOp(t *testing.T) {
 // backend to claude-cli and validates (default/default always pass), so a bare
 // config profile seeds cleanly.
 func TestSeedProfiles_DefaultBackendSubstitutedForEmpty(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	in := []provider.Profile{
 		{Alias: "default-chat", Kind: provider.ProfileKindChat, Model: "claude-sonnet-4-6"}, // empty backend + empty conn
@@ -199,6 +202,7 @@ func TestSeedProfiles_DefaultBackendSubstitutedForEmpty(t *testing.T) {
 
 // Error: a non-ErrProfileExists Create error aborts seeding and propagates.
 func TestSeedProfiles_CreateErrorPropagates(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	store.createErr = assertAnError
 	_, _, err := SeedProfiles(context.Background(), store, testSeeder(store), []provider.Profile{{Alias: "coder", Kind: provider.ProfileKindAgent, Backend: "claude-code", Model: "claude-sonnet-4-6"}}, nil)
@@ -210,6 +214,7 @@ func TestSeedProfiles_CreateErrorPropagates(t *testing.T) {
 // valid enum value) is skipped — the axis parse happens BEFORE rules.Validate so
 // the skip is independent of the capability rules.
 func TestSeedProfiles_MalformedAxisSkipped(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	in := []provider.Profile{
 		// Bad context_window — will fail ParseContextWindow.
@@ -229,6 +234,7 @@ func TestSeedProfiles_MalformedAxisSkipped(t *testing.T) {
 // (the profile was created concurrently or is a duplicate alias in the input),
 // not as an abort. seeded count is not incremented.
 func TestSeedProfiles_CreateExistsIsSkipped(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	// Pre-populate the store so Create will return ErrProfileExists for the alias.
 	_ = store.Create(context.Background(), provider.Profile{Alias: "coder", Kind: provider.ProfileKindAgent, Backend: "claude-code"})
@@ -242,6 +248,7 @@ func TestSeedProfiles_CreateExistsIsSkipped(t *testing.T) {
 
 // Error: a Count failure aborts SeedProfiles before any Create is attempted.
 func TestSeedProfiles_CountErrorPropagates(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	store.countErr = errors.New("count: db unavailable")
 
@@ -256,6 +263,7 @@ func TestSeedProfiles_CountErrorPropagates(t *testing.T) {
 // no-connection path). An empty backend passed to rules.Validate is unknown and
 // the profile is skipped. This exercises the boundary of the substitution guard.
 func TestSeedProfiles_EmptyBackendWithConnectionSkipped(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	in := []provider.Profile{
 		{Alias: "cloud", Kind: provider.ProfileKindAgent, ConnectionRef: "my-conn"},                        // backend="" conn!=""
@@ -269,6 +277,7 @@ func TestSeedProfiles_EmptyBackendWithConnectionSkipped(t *testing.T) {
 
 // Edge: no candidates on an empty table seeds nothing without error.
 func TestSeedProfiles_NoCandidates(t *testing.T) {
+	t.Parallel()
 	store := newSeedFakeStore()
 	n, skipped, err := SeedProfiles(context.Background(), store, testSeeder(store), nil, nil)
 	require.NoError(t, err)
@@ -281,6 +290,7 @@ func TestSeedProfiles_NoCandidates(t *testing.T) {
 // the seeder is a complete no-op (DB-wins). This exercises the full
 // config → adapter/config → domain chain in one test.
 func TestPaired_ConfigToSeedToStore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// Construct config-file-style profile entries (as the YAML/koanf parser
 	// would produce them) and map them through ProfilesFromConfig to domain profiles.

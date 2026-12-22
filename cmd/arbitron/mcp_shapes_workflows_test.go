@@ -437,6 +437,7 @@ func workflowShapeCases() []shapeCase {
 }
 
 func TestShapeHarness_PrepareRequiresTwoStacks(t *testing.T) {
+	t.Parallel()
 	c := shapeCase{
 		Tool: "workflow_layout_retry", Name: "prepare on one stack",
 		Prepare: func(_ *testing.T, _ *domainStack, st shapeState) shapeState { return st },

@@ -198,12 +198,14 @@ func arbFixtureArg(t *testing.T, c *arbcli.Command, name string) *arbcli.Arg {
 }
 
 func TestArbColumnAcceptsConsistentTable(t *testing.T) {
+	t.Parallel()
 	tools, rows, cmds := arbColumnFixture()
 	require.Empty(t, arbColumnViolations(tools, rows, cmds, arbColumnTestAllowance),
 		"positional ids, a secret file/env source, JSON-string inputs, list windows, a composite's optional id and local flag, the allowance, the token gate and an exempt row are all accepted")
 }
 
 func TestArbColumnViolations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		mutate func(t *testing.T, tools map[string]gomcp.Tool, rows *[]apiparity.Row, cmds *[]arbcli.Command, allow map[string]string)
@@ -294,6 +296,7 @@ func TestArbColumnViolations(t *testing.T) {
 }
 
 func TestArbColumnViolationsAreSortedAndComplete(t *testing.T) {
+	t.Parallel()
 	tools, rows, cmds := arbColumnFixture()
 	delete(tools, "demo_get")
 	cmds = append(cmds, arbcli.Command{Path: []string{"demo", "zap"}, Tool: "demo_zap", Short: "Zap"})

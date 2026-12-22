@@ -8,6 +8,7 @@ import (
 )
 
 func TestDeriveRules_RenameTargetsConflictWithinArray(t *testing.T) {
+	t.Parallel()
 	rules, problems := deriveRules("instance_list", caseInput{}, parityCapture{RESTStatus: 200, MCPText: `[{"NodeType":"a"},{"NodeType":"b"}]`, RESTBody: []byte(`[{"nodeType":"a"},{"node_type":"b"}]`)})
 	require.Empty(t, problems)
 	require.Len(t, rules, 2, "deduplication must retain conflicting replacement evidence")
@@ -16,6 +17,7 @@ func TestDeriveRules_RenameTargetsConflictWithinArray(t *testing.T) {
 }
 
 func TestConditionalRename_AllFixturesMustHaveZeroOmissions(t *testing.T) {
+	t.Parallel()
 	rename := apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRenamedKey, Path: "$[].NodeType", Replacement: "$[].nodeType"}
 	removed := apiparity.CompatRule{Tool: "instance_list", Kind: apiparity.KindRemovedKey, Path: "$[].NodeType"}
 	rules := []apiparity.CompatRule{rename, removed}

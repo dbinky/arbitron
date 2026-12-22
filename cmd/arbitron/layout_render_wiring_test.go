@@ -29,6 +29,7 @@ func renderWiringConfig(t *testing.T) *config.Config {
 }
 
 func TestLayoutArtifactDir(t *testing.T) {
+	t.Parallel()
 	cfg := renderWiringConfig(t)
 	assert.Equal(t, filepath.Join(filepath.Dir(cfg.Database.Path), "layout-artifacts"), layoutArtifactDir(cfg))
 	cfg.Layout.ArtifactDir = filepath.Join(t.TempDir(), "evidence")
@@ -36,6 +37,7 @@ func TestLayoutArtifactDir(t *testing.T) {
 }
 
 func TestLayoutRenderAssets_IsTheEmbeddedBuildWithTheRenderSurface(t *testing.T) {
+	t.Parallel()
 	_, err := fs.Stat(layoutRenderAssets(), "render.html")
 	require.NoError(t, err, "production assets must contain render.html; run make ui")
 	_, err = fs.Stat(dashboard.Assets(), "render.html")
@@ -43,6 +45,7 @@ func TestLayoutRenderAssets_IsTheEmbeddedBuildWithTheRenderSurface(t *testing.T)
 }
 
 func TestNewLayoutRenderReviewer_InstallsTheBrowserAdapter(t *testing.T) {
+	t.Parallel()
 	cfg := renderWiringConfig(t)
 	cfg.Layout.BrowserPath = filepath.Join(t.TempDir(), "no-such-chromium")
 	renderer, reviewer, closeFn, err := newLayoutRenderReviewer(cfg, layoutE2EDiscardLogger())
@@ -69,6 +72,7 @@ func TestNewLayoutRenderReviewer_BrokenBuildFailsBoot(t *testing.T) {
 // composition-root NoSandbox feeding disappears, even otherwise valid text
 // measurements fail; the false-policy control must fail at the same sink.
 func TestNewLayoutRenderReviewer_RealBrowserNoSandboxIsFed(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX executable wrapper")
 	}
@@ -105,6 +109,7 @@ exec '` + strings.ReplaceAll(browser, "'", "'\\''") + `' "$@"
 }
 
 func TestNewLayoutRenderReviewer_RequiresConfig(t *testing.T) {
+	t.Parallel()
 	_, _, _, err := newLayoutRenderReviewer(nil, nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, renderreview.ErrBrowserUnavailable)

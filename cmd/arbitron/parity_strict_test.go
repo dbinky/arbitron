@@ -10,6 +10,7 @@ import (
 )
 
 func TestParityAliasNormalization_PreservesUserValues(t *testing.T) {
+	t.Parallel()
 	const id = "11111111-1111-1111-1111-111111111111"
 	for _, independent := range []bool{false, true} {
 		t.Run(map[bool]string{false: "shared", true: "independent"}[independent], func(t *testing.T) {
@@ -23,6 +24,7 @@ func TestParityAliasNormalization_PreservesUserValues(t *testing.T) {
 }
 
 func TestParityAliases_PreserveEntityRelations(t *testing.T) {
+	t.Parallel()
 	const a = "11111111-1111-1111-1111-111111111111"
 	const b = "22222222-2222-2222-2222-222222222222"
 	paths := map[string]bool{"$.items[].id": true, "$.items[].parentId": true}
@@ -37,6 +39,7 @@ func TestParityAliases_PreserveEntityRelations(t *testing.T) {
 }
 
 func TestParityIDMaps_UserKeysRemainExact(t *testing.T) {
+	t.Parallel()
 	doc := map[string]any{"11111111-1111-1111-1111-111111111111": "user content"}
 	got, problems := normalizeParityValue(doc, "$", parityAliases{})
 	assert.Empty(t, problems)
@@ -46,6 +49,7 @@ func TestParityIDMaps_UserKeysRemainExact(t *testing.T) {
 }
 
 func TestParityExpectedChanges_RejectsUnexpectedDifference(t *testing.T) {
+	t.Parallel()
 	rule := apiparity.CompatRule{Tool: "t", Kind: apiparity.KindRemovedKey, Path: "$.secret"}
 	assert.NotEmpty(t, validateExpectedRules(nil, []apiparity.CompatRule{rule}))
 	assert.NotEmpty(t, validateExpectedRules([]parityExpectedDifference{{Rule: rule}}, []apiparity.CompatRule{rule}), "missing source must fail")
@@ -53,6 +57,7 @@ func TestParityExpectedChanges_RejectsUnexpectedDifference(t *testing.T) {
 }
 
 func TestParityFixtures_ValidatesExpectedErrorCodes(t *testing.T) {
+	t.Parallel()
 	c := parityCase{Name: "missing", Expected: &parityExpectation{Status: 404, Code: "NOT_FOUND"}}
 	cp := parityCapture{MCPError: true, RESTStatus: 404, MCPText: "missing", RESTBody: []byte(`{"error":"missing","code":"NOT_FOUND"}`)}
 	require.Empty(t, validateParityExpected(c, caseInput{}, cp))
@@ -68,6 +73,7 @@ func TestParityFixtures_ValidatesExpectedErrorCodes(t *testing.T) {
 }
 
 func TestParityFixtures_ValidatesInteractiveReply(t *testing.T) {
+	t.Parallel()
 	c := parityCase{Expected: &parityExpectation{Status: 200, Reply: "fixture reply"}}
 	in := caseInput{Path: map[string]string{"id": "run"}}
 	cp := parityCapture{Accepted: true, RESTStatus: 200, MCPText: `{"instanceId":"run","status":"sent"}`, RESTBody: []byte(`{"instanceId":"run","status":"completed","reply":"fixture reply"}`)}
@@ -79,6 +85,7 @@ func TestParityFixtures_ValidatesInteractiveReply(t *testing.T) {
 }
 
 func TestParityFixtures_ValidatesRawContent(t *testing.T) {
+	t.Parallel()
 	c := parityCase{Expected: &parityExpectation{Status: 200, Raw: strp("hello")}}
 	cp := parityCapture{RESTStatus: 200, MCPText: "hello", RESTBody: []byte(`{"content":"hello"}`)}
 	require.Empty(t, validateParityExpected(c, caseInput{}, cp))
@@ -87,6 +94,7 @@ func TestParityFixtures_ValidatesRawContent(t *testing.T) {
 }
 
 func TestParityNumbers_PreserveLargeIntegersAndExponents(t *testing.T) {
+	t.Parallel()
 	for _, pair := range [][2]string{{"9007199254740992", "9007199254740993"}, {"1e100", "1e101"}} {
 		rules, problems := deriveRules("t", caseInput{}, parityCapture{RESTStatus: 200, MCPText: `{"v":` + pair[0] + `}`, RESTBody: []byte(`{"v":` + pair[1] + `}`)})
 		require.Empty(t, problems)

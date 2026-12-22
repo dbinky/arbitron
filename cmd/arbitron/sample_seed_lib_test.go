@@ -15,6 +15,7 @@ import (
 )
 
 func TestSampleSeedLib_RealFilesystem(t *testing.T) {
+	t.Parallel()
 	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
 	require.NoError(t, err)
 	want, err := os.ReadFile(filepath.Join(samplesDir, "_lib", "README.md"))

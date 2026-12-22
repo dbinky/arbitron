@@ -96,6 +96,7 @@ func newDeps(store provider.ConnectionStore, sel provider.ProbeSelector) validat
 // --- Happy-path ----------------------------------------------------------
 
 func TestRunConnectionValidate_ListsModels(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai", BaseURL: "https://api.openai.com/v1"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{result: provider.ProbeResult{Reachable: true, Models: []string{"gpt-4o", "gpt-4o-mini"}}}}
 	var buf bytes.Buffer
@@ -110,6 +111,7 @@ func TestRunConnectionValidate_ListsModels(t *testing.T) {
 }
 
 func TestRunConnectionValidate_ReachabilityOnly(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "claude", Provider: "claude-cli"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{result: provider.ProbeResult{Reachable: true, ModelsUnsupported: true}}}
 	var buf bytes.Buffer
@@ -123,6 +125,7 @@ func TestRunConnectionValidate_ReachabilityOnly(t *testing.T) {
 }
 
 func TestFormatProbeResult_ThreeShapes(t *testing.T) {
+	t.Parallel()
 	listed := formatProbeResult("c", "openai", provider.ProbeResult{Reachable: true, Models: []string{"a", "b"}})
 	assert.Contains(t, listed, "2 model(s)")
 	assert.Contains(t, listed, "a")
@@ -136,6 +139,7 @@ func TestFormatProbeResult_ThreeShapes(t *testing.T) {
 }
 
 func TestNewConnectionCmd_HostsValidateOnly(t *testing.T) {
+	t.Parallel()
 	cmd := newConnectionCmd()
 	assert.Equal(t, "connection", cmd.Use)
 	subs := cmd.Commands()
@@ -151,6 +155,7 @@ func TestNewConnectionCmd_HostsValidateOnly(t *testing.T) {
 // --- Input-validation ----------------------------------------------------
 
 func TestRunConnectionValidate_UnknownConnection(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{getErr: provider.ErrConnectionNotFound}
 	sel := &fakeProbeSelector{probe: &fakeProbe{}}
 	var buf bytes.Buffer
@@ -164,6 +169,7 @@ func TestRunConnectionValidate_UnknownConnection(t *testing.T) {
 }
 
 func TestConnectionValidate_RequiresExactlyOneArg(t *testing.T) {
+	t.Parallel()
 	cmd := newConnectionValidateCmd()
 	// Stub RunE so only arg parsing is exercised.
 	cmd.RunE = func(*cobra.Command, []string) error { return nil }
@@ -180,6 +186,7 @@ func TestConnectionValidate_RequiresExactlyOneArg(t *testing.T) {
 // --- Error-handling ------------------------------------------------------
 
 func TestRunConnectionValidate_CredentialsRejected(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{err: adaptprobe.ErrCredentialsRejected}}
 	var buf bytes.Buffer
@@ -192,6 +199,7 @@ func TestRunConnectionValidate_CredentialsRejected(t *testing.T) {
 }
 
 func TestRunConnectionValidate_Unreachable(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{err: adaptprobe.ErrUnreachable}}
 	var buf bytes.Buffer
@@ -203,6 +211,7 @@ func TestRunConnectionValidate_Unreachable(t *testing.T) {
 }
 
 func TestRunConnectionValidate_RegionConfigError(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "bed", Provider: "bedrock"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{err: adaptprobe.ErrRegionConfig}}
 	var buf bytes.Buffer
@@ -213,6 +222,7 @@ func TestRunConnectionValidate_RegionConfigError(t *testing.T) {
 }
 
 func TestRunConnectionValidate_UpstreamStatus(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{err: adaptprobe.ErrUpstreamStatus}}
 	var buf bytes.Buffer
@@ -225,6 +235,7 @@ func TestRunConnectionValidate_UpstreamStatus(t *testing.T) {
 }
 
 func TestRunConnectionValidate_NoProbeForProvider(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "x", Provider: "mystery"}}
 	fp := &fakeProbe{}
 	sel := &fakeProbeSelector{probe: fp, selErr: provider.ErrNoProbeForProvider}
@@ -237,6 +248,7 @@ func TestRunConnectionValidate_NoProbeForProvider(t *testing.T) {
 }
 
 func TestRunConnectionValidate_StoreGetTransientError(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{getErr: errors.New("db locked")}
 	sel := &fakeProbeSelector{probe: &fakeProbe{}}
 	var buf bytes.Buffer
@@ -250,6 +262,7 @@ func TestRunConnectionValidate_StoreGetTransientError(t *testing.T) {
 // --- Edge-cases ----------------------------------------------------------
 
 func TestRunConnectionValidate_EmptyModelList(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai"}}
 	sel := &fakeProbeSelector{probe: &fakeProbe{result: provider.ProbeResult{Reachable: true, Models: nil}}}
 	var buf bytes.Buffer
@@ -262,6 +275,7 @@ func TestRunConnectionValidate_EmptyModelList(t *testing.T) {
 }
 
 func TestRunConnectionValidate_KeylessConnection_LazyReveal(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{
 		conn:   provider.Connection{Name: "ollama-local", Provider: "ollama", BaseURL: "http://localhost:11434"},
 		secret: "", // keyless local-Ollama
@@ -276,6 +290,7 @@ func TestRunConnectionValidate_KeylessConnection_LazyReveal(t *testing.T) {
 }
 
 func TestBindingFromConnection_MapsFields(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{secret: "sealed"}
 	c := provider.Connection{Provider: "bedrock", BaseURL: "", Extras: map[string]string{"region": "us-east-1", "access-key-id": "AKIA"}}
 	b := bindingFromConnection(store, "bed", c)
@@ -295,6 +310,7 @@ func TestBindingFromConnection_MapsFields(t *testing.T) {
 // target. A regression removing BaseURL: c.BaseURL would be invisible to
 // TestBindingFromConnection_MapsFields (which uses BaseURL: "").
 func TestBindingFromConnection_BaseURLPassedThrough(t *testing.T) {
+	t.Parallel()
 	store := &fakeConnectionStore{secret: ""}
 	c := provider.Connection{Provider: "openai", BaseURL: "https://api.openai.com/v1"}
 	b := bindingFromConnection(store, "oai", c)
@@ -307,6 +323,7 @@ func TestBindingFromConnection_BaseURLPassedThrough(t *testing.T) {
 // This verifies the end-to-end seam: bindingFromConnection → ProbeFactory for
 // every canonical provider family that the CLI validates.
 func TestRunConnectionValidate_ProbeFactoryDispatchesOnProviderOnly(t *testing.T) {
+	t.Parallel()
 	factory := adaptprobe.NewProbeFactory(adaptprobe.Deps{})
 	cases := []struct {
 		prov      string
@@ -364,6 +381,7 @@ func TestRunConnectionValidate_NeverPrintsSecret(t *testing.T) {
 // SECURITY — the RevealKey closure created by bindingFromConnection propagates
 // store.Reveal errors and never leaks the stored secret in the error message.
 func TestBindingFromConnection_RevealKeyError_SecretFree(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-SHOULD-NEVER-APPEAR"
 	store := &fakeConnectionStore{
 		conn:      provider.Connection{Name: "oai", Provider: "openai"},
@@ -379,6 +397,7 @@ func TestBindingFromConnection_RevealKeyError_SecretFree(t *testing.T) {
 }
 
 func TestRunConnectionValidate_ProbeErrorSecretFree(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-SUPER-SECRET"
 	store := &fakeConnectionStore{conn: provider.Connection{Name: "oai", Provider: "openai"}, secret: secret}
 	// Probe error is secret-free by Task-1 contract; assert wrapping does not

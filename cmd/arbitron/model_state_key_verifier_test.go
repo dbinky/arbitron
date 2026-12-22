@@ -106,6 +106,7 @@ func TestModelStateKeyVerifierReadFaultFailsClosed(t *testing.T) {
 }
 
 func TestModelStateKeyVerifierInMemoryInjectedSecret(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db, err := adaptsqlite.Open(":memory:")
 	require.NoError(t, err)

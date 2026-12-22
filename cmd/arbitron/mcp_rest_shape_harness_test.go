@@ -15,6 +15,7 @@ import (
 )
 
 func TestShapeHarness_ValidateRejectsBadCases(t *testing.T) {
+	t.Parallel()
 	ok := shapeCase{
 		Tool: "instance_get", Name: "ok",
 		MCPArgs: func(shapeState) map[string]any { return map[string]any{} },
@@ -52,6 +53,7 @@ func TestShapeHarness_ValidateRejectsBadCases(t *testing.T) {
 }
 
 func TestShapeHarness_MaskVolatile(t *testing.T) {
+	t.Parallel()
 	v := map[string]any{"id": "a", "items": []any{map[string]any{"createdAt": "t1"}, map[string]any{"createdAt": "t2"}}}
 	v = maskVolatile(t, v, "/id").(map[string]any)
 	v = maskVolatile(t, v, "/items/*/createdAt").(map[string]any)
@@ -61,6 +63,7 @@ func TestShapeHarness_MaskVolatile(t *testing.T) {
 }
 
 func TestShapeHarness_RejectsMalformedErrorEnvelope(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{
 		`{"error":{"code":"BAD_REQUEST","message":"x"}} {}`,
 		`{"error":{"code":"BAD_REQUEST","message":"x","extra":true}}`,
@@ -74,6 +77,7 @@ func TestShapeHarness_RejectsMalformedErrorEnvelope(t *testing.T) {
 }
 
 func TestShapeHarness_ExactNumbersAndTypes(t *testing.T) {
+	t.Parallel()
 	left := exactShapeValue(t, decodeShapeJSON(t, []byte(`{"n":9007199254740992}`)))
 	right := exactShapeValue(t, decodeShapeJSON(t, []byte(`{"n":9007199254740993}`)))
 	assert.NotEqual(t, left, right, "neighboring large integers must not collapse")
@@ -88,6 +92,7 @@ func TestShapeHarness_ExactNumbersAndTypes(t *testing.T) {
 }
 
 func TestShapeHarness_MaskingPreservesUserPayload(t *testing.T) {
+	t.Parallel()
 	// The expected snapshot is independently decoded, never aliased to actual.
 	const snapshot = `{"instanceId":"<volatile>","variables":{"id":"literal-user-id","count":1,"enabled":true,"empty":[],"nothing":null}}`
 	expected := decodeShapeJSON(t, []byte(snapshot))

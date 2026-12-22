@@ -239,6 +239,7 @@ func (*helperSeedRequester) RelocateArrangements(context.Context, workflow.Scope
 }
 
 func TestSeedSampleWorkflows_RevisionWiring(t *testing.T) {
+	t.Parallel()
 	source, workspace := t.TempDir(), t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(source, "sample", "prompts"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "sample", "workflow.json"), []byte(`{"name":"sample","nodes":[{"id":"start","position":{"x":12,"y":34}},{"id":"end"}],"edges":[{"source":"start","target":"end"}],"presentation":{"revision":"foreign-source"}}`), 0644))

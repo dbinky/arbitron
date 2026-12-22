@@ -122,6 +122,7 @@ func (sentinelHandler) ServeHTTP(http.ResponseWriter, *http.Request) {}
 // routerDeps threads the transport handlers runServe builds, and never stores a
 // typed-nil Layouts when the stack has no layout subsystem.
 func TestDomainStack_RouterDeps_ThreadsHandlersAndNilLayouts(t *testing.T) {
+	t.Parallel()
 	ds := &domainStack{cfg: &config.Config{}}
 	mcp := sentinelHandler{"mcp"}
 	dash := sentinelHandler{"dash"}

@@ -85,6 +85,7 @@ func TestStartInteractiveTurns_InterruptsPrunesThenInstallsLifetime(t *testing.T
 }
 
 func TestStartInteractiveTurns_RecoveryFailureInstallsNoLifetime(t *testing.T) {
+	t.Parallel()
 	var log []string
 	repo := &recordingTurnRepo{log: &log, failPendingErr: errors.New("disk I/O error")}
 	turns := &recordingTurns{log: &log}
@@ -95,10 +96,12 @@ func TestStartInteractiveTurns_RecoveryFailureInstallsNoLifetime(t *testing.T) {
 }
 
 func TestStartInteractiveTurns_RequiresWiring(t *testing.T) {
+	t.Parallel()
 	assert.Error(t, (&domainStack{}).startInteractiveTurns(context.Background()))
 }
 
 func TestDomainStackClose_JoinsDetachedTurnsAfterCancel(t *testing.T) {
+	t.Parallel()
 	var log []string
 	turns := &recordingTurns{log: &log}
 	eng := engine.NewEngine(nil, nil, nil, nil, nil, nil, nil, nil, nil, "")
@@ -111,6 +114,7 @@ func TestDomainStackClose_JoinsDetachedTurnsAfterCancel(t *testing.T) {
 // The promised literals: week-old finished turns are pruned and shutdown joins
 // running turns for at most 10 s. Comparing a constant with itself pins neither.
 func TestInteractiveTurnConstantsArePromisedValues(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, 7*24*time.Hour, interactiveTurnRetention)
 	assert.Equal(t, 10*time.Second, interactiveTurnShutdownTimeout)
 }

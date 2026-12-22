@@ -164,6 +164,7 @@ func TestLunaRouteConnectionWriteWiring(t *testing.T) {
 }
 
 func TestLunaRouteMCPResultDecoder(t *testing.T) {
+	t.Parallel()
 	for _, isError := range []bool{false, true} {
 		data, err := json.Marshal(map[string]any{"result": map[string]any{"isError": isError, "content": []any{map[string]any{"type": "text", "text": `{"distinctive":"sink"}`}}}})
 		require.NoError(t, err)
@@ -217,6 +218,7 @@ func TestLunaRouteConnectionSwitchAwayRequiresReplacement(t *testing.T) {
 // Test the actual require assertion in a child process: malformed content must
 // fail the test, not turn into an apparently successful empty tool response.
 func TestLunaRouteMCPResultDecoderRejectsMissingText(t *testing.T) {
+	t.Parallel()
 	if data := os.Getenv("ARBITRON_TEST_LR_MCP_RESPONSE"); data != "" {
 		decodeLunaRouteMCPResult(t, []byte(data))
 		return

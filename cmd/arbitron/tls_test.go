@@ -87,6 +87,7 @@ func TestBuildTLSConfig_Autocert(t *testing.T) {
 }
 
 func TestBuildTLSConfig_WarnsOnReadableKey(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits do not apply on Windows")
 	}

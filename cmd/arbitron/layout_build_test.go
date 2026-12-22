@@ -14,6 +14,7 @@ import (
 )
 
 func TestLayoutBuild_MakeAllRequiresFreshAssetsAndBrowser(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is required for the build-gate contract test")
 	}
@@ -53,6 +54,7 @@ func TestLayoutBuild_MakeAllRequiresFreshAssetsAndBrowser(t *testing.T) {
 }
 
 func TestLayoutBuild_DockerShipsPinnedBrowser(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))
 	require.NoError(t, err)
 	// Check the final runtime stage, not a disposable build-stage installation.
@@ -69,12 +71,14 @@ func TestLayoutBuild_DockerShipsPinnedBrowser(t *testing.T) {
 }
 
 func TestLayoutBuild_DockerEvidenceEnvironment(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "ENV ARBITRON_LAYOUT_BROWSERNOSANDBOX=true \\\n    ARBITRON_LAYOUT_ARTIFACTDIR=/data/layout-artifacts")
 }
 
 func TestLayoutBuild_CIRequiresTheGate(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "layout.yml"))
 	require.NoError(t, err)
 	type step struct {
@@ -163,6 +167,7 @@ func TestLayoutBuild_CIRequiresTheGate(t *testing.T) {
 
 // Locally, test-all stays the whole gate: CI's two jobs together run exactly it.
 func TestLayoutBuild_TestAllIsGatePlusFontPortability(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
 	require.NoError(t, err)
 	assert.Regexp(t, regexp.MustCompile(`(?m)^test-all: test-gate test-font-portability$`), string(raw))
@@ -175,6 +180,7 @@ func TestLayoutBuild_TestAllIsGatePlusFontPortability(t *testing.T) {
 // TestBrowserRenderer_RelaunchesAfterBrowserDies) that only ever ran by accident
 // under plain `go test` while Chrome happened to be installed.
 func TestLayoutBuild_RenderGateRunsEveryBrowserTest(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is required for the build-gate contract test")
 	}
@@ -200,6 +206,7 @@ func TestLayoutBuild_RenderGateRunsEveryBrowserTest(t *testing.T) {
 // scripts (dashboard/package.json). Without a Make target in test-all they
 // regress silently (gap G1).
 func TestLayoutBuild_TestAllRunsDashboardBrowserScripts(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is required for the build-gate contract test")
 	}

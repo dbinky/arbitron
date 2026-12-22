@@ -32,6 +32,7 @@ func (s *cliKeyStore) Reveal(_ context.Context, name string) (string, error) {
 }
 
 func TestBindingFromConnection_GuardsLunaRoute(t *testing.T) {
+	t.Parallel()
 	c := provider.Connection{Name: "lr", Provider: "lunaroute", BaseURL: "https://gw.lunaroute.com"}
 	s := &cliKeyStore{name: "lr", key: "sk-foreign"}
 	b := bindingFromConnection(s, "lr", c)

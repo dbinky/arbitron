@@ -167,6 +167,7 @@ func TestParityFixtures_RequiredCaseMarkers(t *testing.T) {
 const frozenCompatGolden, frozenRemovedGolden = "testdata/frozen-compat-rules.json", "testdata/frozen-removed-tools.json"
 
 func TestFrozenCompatibilityRules(t *testing.T) {
+	t.Parallel()
 	wantCompat, err := os.ReadFile(frozenCompatGolden)
 	require.NoError(t, err, "copy the split-point compat_rules.json (Step 6)")
 	gotCompat, err := apiparity.FormatCompatRules(apiparity.CompatibilityRules())

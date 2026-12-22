@@ -777,6 +777,7 @@ func TestLayoutE2E_StdioMCPAuthoringStampsAndRequestsOncePerRevision(t *testing.
 }
 
 func TestLayoutE2E_StackConstructionAndSave(t *testing.T) {
+	t.Parallel()
 	db := layoutE2EOpenDB(t)
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
@@ -811,6 +812,7 @@ func TestLayoutE2E_StackConstructionAndSave(t *testing.T) {
 }
 
 func TestLayoutE2E_ExplicitStandaloneNoRegistrySave(t *testing.T) {
+	t.Parallel()
 	db := layoutE2EOpenDB(t)
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
@@ -830,6 +832,7 @@ func TestLayoutE2E_ExplicitStandaloneNoRegistrySave(t *testing.T) {
 }
 
 func TestLayoutE2E_StackRejectsMissingCollaborators(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"config", "db", "repo", "publications", "registry"} {
 		t.Run(field, func(t *testing.T) {
 			db := layoutE2EOpenDB(t)
@@ -879,6 +882,7 @@ func TestLayoutE2E_RendererFactoryCleanupAndStopBeforeStart(t *testing.T) {
 }
 
 func TestLayoutE2E_ClosePartialStackIsIdempotent(t *testing.T) {
+	t.Parallel()
 	var absent *domainStack
 	absent.Close(context.Background())
 	partial := &domainStack{layout: &layoutStack{}}

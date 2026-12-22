@@ -8,6 +8,7 @@ import (
 )
 
 func TestResolveConfigPath(t *testing.T) {
+	t.Parallel()
 	home := "/home/u"
 	def := filepath.Join(home, ".arbitron", "config.yaml")
 

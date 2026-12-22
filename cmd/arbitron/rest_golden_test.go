@@ -461,6 +461,7 @@ func TestRESTGoldens(t *testing.T) {
 // TestRESTGoldens_NoOrphans keeps the golden directory exactly in step with
 // the case table.
 func TestRESTGoldens_NoOrphans(t *testing.T) {
+	t.Parallel()
 	want := map[string]bool{}
 	for _, c := range restGoldenCases {
 		require.False(t, want[c.Name+".json"], "duplicate case name %s", c.Name)
@@ -475,6 +476,7 @@ func TestRESTGoldens_NoOrphans(t *testing.T) {
 }
 
 func TestNormalizeGolden_PreservesTypesAndPayloads(t *testing.T) {
+	t.Parallel()
 	for _, value := range []any{nil, "", false, json.Number("7"), []any{}, map[string]any{}} {
 		assert.Equal(t, value, normalizeGolden(value, "revision", nil))
 	}
