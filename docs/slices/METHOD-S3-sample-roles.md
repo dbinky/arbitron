@@ -24,6 +24,7 @@ scope_paths:
   - samples/family_test.go
   - samples/interview_turns_test.go
   - samples/pr_review_sync_test.go
+  - samples/sample_harness_test.go
   - samples/tamper_wiring_test.go
 produces: []
 consumes: [provider.BundledDefaults, provider.NewProfileCacheFromProfiles, provider.NewDynamicProfileResolver, provider.NewResolverChecker, filesystem.NewSampleSource, workflow.Validate, initDomainWithModelDependencies, modelidentity.ClassifyFamily]
@@ -88,8 +89,10 @@ applicable. Both judge aliases supply the same judge family.
 
 - Preserve each surviving node's kind and existing input, output and file
   contracts within the changes authorized by DR-077. Use the profiles'
-  inherited or bundled backend settings. Limit script and routing edits to
-  the reviewer menu and rejection path described below.
+  inherited or bundled backend settings. The commit-review menu and
+  rejection path are the only routing changes. Script edits cover that
+  rejection message and the comments and `single_2` summary in both
+  refinement loops' `scripts/select-work.sh`.
 - In each model-using sample keep one plain `| alias | kind | backend | model |`
   table (additional columns are fine), with one row per used role and its
   actual node uses. Alias and kind cells are bare text so all three fixture
@@ -113,14 +116,19 @@ applicable. Both judge aliases supply the same judge family.
   completeness gate, fix verdict file, and both push paths.
 - In both refinement loops each lane has a `coder` doer. Wiring and paired
   approval use `judge`. Failure approval uses `second-judge`. Keep distinct
-  wiring and failure questions and the separate paired seam review. The
-  Ralph tamper path retains its existing lane selection and verdict flow.
+  wiring and failure questions and the separate paired seam review. In
+  both `select-work.sh` copies, describe the failure lens as the second
+  question and put the family distinction between each refiner and its
+  approver. Both approvals use the OpenAI family. Keep the selection
+  logic, tracking and JSON output fields intact. The Ralph tamper path
+  retains its existing lane selection and verdict flow.
   For `single_1` and `paired`, the existing `tamper-judge-codex` node uses
   `judge`. For `single_2`, the existing `tamper-judge-opus` node uses
   `second-judge`. The ids and ports remain graph identifiers. Relabel the
-  two nodes by role and describe the routing by lens. Both judge the
-  Anthropic doer from OpenAI. Keep the rescue's deterministic baseline
-  check and the normal approval path on later passes.
+  two nodes by role and describe the routing by lens, including the
+  outgoing `judge-pick` edge labels. Both judge the Anthropic doer from
+  OpenAI. Keep the rescue's deterministic baseline check and the normal
+  approval path on later passes.
 - In both loops `critique-seed` judges the seed from `planner`. In Ralph,
   `critique-replan` stays on `judge` opposite the bundled `planner`.
   Preserve the operator-controlled `replan` input and fresh/resume routing.
@@ -221,13 +229,30 @@ applicable. Both judge aliases supply the same judge family.
 
 ## Task 4 — Convert both refinement loops and the legacy pipeline
 
+- [ ] In `samples/sample_harness_test.go`, update
+  `TestProfileTableReadsRealSamples` before editing any Ralph profile
+  rows. Require the real `ralph-loop` table to contain `judge` with kind
+  `agent`, backend `codex` and representative model `gpt-6.2-sol`
+  from METHOD-S5's Sol following fixture. Keep the `harness-update`
+  empty-table assertion. Run the test alone and see the new row
+  expectation fail.
+- [ ] Add `TestBundledRefinementFailureLensSummary` in
+  `samples/tamper_wiring_test.go` and see it fail on both shipped scripts.
+  For each manifest, execute the script referenced by `select-work`
+  with a temporary workspace and a high-risk focus-area row whose first
+  box is checked and second box is open. Parse stdout as JSON. Require
+  `next_kind` to be `single_2` and the summary to identify the failure
+  lens as a distinct question and put the family split between refiner
+  and approver for this pass. Reject the old claim that the second look
+  uses a different model family from the first.
 - [ ] Extend the Ralph routing and family tests in `samples/tamper_wiring_test.go`
   and `samples/family_test.go` before editing the remaining manifests.
   Run them and see the new expectations fail. For each lane in both
   workflows, check `select-work.next_kind` through the real conditional
-  executor to its refiner, then check the edge to the expected approval
-  node and its role. In Ralph, extend `TestRalphJudgePick` to check each
-  reached tamper node's role as well as its existing route target. Add
+  executor to its refiner, then follow its `verify-tests-*` step to the
+  expected approval node and check its role. In Ralph, extend
+  `TestRalphJudgePick` to check each reached tamper node's role as well as
+  its existing route target, and update the test's lane comment. Add
   checks that fresh routing critiques the planner's seed and that only
   the resumed opt-in path visits `critique-replan`, followed by verify,
   checkpoint push and restore. Keep force-void precedence and the existing
@@ -238,8 +263,8 @@ applicable. Both judge aliases supply the same judge family.
   `brainstorm-design` in design and legacy. Pair the alignments with
   `produce-plans` in plan and legacy, with `resolve-deps` in the legacy loop
   and plan's second alignment, and with `resolve-deps-2` in plan's third
-  alignment. Include plan's `restore-steps` and `restore-steps-2` with the
-  subsequent alignment on their routes. Keep the existing harden,
+  alignment. Each `restore-steps*` node uses `planner` and goes through a
+  deterministic recheck and gate. Keep the existing harden,
   implement and Ralph tamper rows. Check the family table's pairs against
   resolved model families in the boot fixture. Require the explicit roles
   on lane, critic and bookkeeping nodes in addition to the family checks.
@@ -250,12 +275,18 @@ applicable. Both judge aliases supply the same judge family.
   where they imply rotation or conflate scoring with approval. Describe
   cross-family approval of each lane, different review questions across
   the two single reviews, and both approvers sharing the same OpenAI
-  family. Keep the tracking-file formats and role headings. Update legacy
-  planner and implementer descriptions and its `refine-rescue.md` to
-  match the existing deterministic rescue path and its `rescue` role.
+  family. In both copies of `scripts/select-work.sh`, revise the header
+  comments and the emitted `single_2` summary to describe the same
+  arrangement. Make these wording-only edits with the route, emitted
+  fields and tracking-file formats intact. Keep the role headings.
+  Update the legacy planner and implementer descriptions and its
+  `refine-rescue.md` to match the existing deterministic rescue path and
+  its `rescue` role.
 - [ ] Run the Ralph and legacy subtests of the root, family and routing
-  tests, the legacy rescue and loop gates, and interview coverage. Make
-  the updated expectations pass.
+  tests, the legacy rescue and loop gates, and interview coverage. Run
+  `TestProfileTableReadsRealSamples` and
+  `TestBundledRefinementFailureLensSummary` again and make the updated
+  expectations pass.
 
 ## Task 5 — Convert commit-review and check the complete bundle
 
