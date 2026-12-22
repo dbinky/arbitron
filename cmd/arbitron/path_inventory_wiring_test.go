@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/arbitron/arbitron/domain/identity"
@@ -125,18 +124,23 @@ func TestPathInventoryActiveRunRootWiring(t *testing.T) {
 	assert.True(t, ran)
 }
 
+// bootInventoryStack boots the stack under a fresh, empty test HOME.
 func bootInventoryStack(t *testing.T, backend ...string) (*domainStack, string) {
+	t.Helper()
+	return bootInventoryStackWithHome(t, t.TempDir(), backend...)
+}
+
+// bootInventoryStackWithHome boots the stack with HOME set to home, a
+// directory the caller owns and may have seeded with harness account files.
+func bootInventoryStackWithHome(t *testing.T, home string, backend ...string) (*domainStack, string) {
 	t.Helper()
 	t.Setenv("ARBITRON_MASTER_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6e}, 32)))
 	// The harness fingerprint reads account and cache files under HOME (and
 	// CODEX_HOME / CLAUDE_CONFIG_DIR). Isolate them: the host's own files are
 	// rewritten by its harnesses at any time (and the root's built-in source
 	// probes run those harnesses), so a half-written models_cache.json made
-	// the inventory incomplete. A caller that already seeded a test HOME
-	// (under the temp dir) keeps it.
-	if !strings.HasPrefix(os.Getenv("HOME"), os.TempDir()+string(filepath.Separator)) {
-		t.Setenv("HOME", t.TempDir())
-	}
+	// the inventory incomplete.
+	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	root := t.TempDir()
@@ -173,12 +177,10 @@ func inventoryBackends(snap modelcatalog.PathSnapshot, alias string) []string {
 // gathered makes the gate reject that evidence, while the route key is stable.
 func TestPathInventoryHarnessRootWiring(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", "")
 	auth := filepath.Join(home, ".codex", "auth.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(auth), 0o755))
 	require.NoError(t, os.WriteFile(auth, []byte(`{"account":"one"}`), 0o600))
-	ds, _ := bootInventoryStack(t)
+	ds, _ := bootInventoryStackWithHome(t, home)
 	admin := identity.WithIdentity(context.Background(), identity.Identity{Role: identity.RoleAdmin})
 	ctx := context.Background()
 	storeProfileUnchecked(t, admin, ds, provider.Profile{Alias: "cx-agent", Kind: provider.ProfileKindAgent, Backend: workflow.BackendCodex, Model: "gpt-x"})
