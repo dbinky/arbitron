@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/arbitron/arbitron/domain/identity"
@@ -127,6 +128,17 @@ func TestPathInventoryActiveRunRootWiring(t *testing.T) {
 func bootInventoryStack(t *testing.T, backend ...string) (*domainStack, string) {
 	t.Helper()
 	t.Setenv("ARBITRON_MASTER_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6e}, 32)))
+	// The harness fingerprint reads account and cache files under HOME (and
+	// CODEX_HOME / CLAUDE_CONFIG_DIR). Isolate them: the host's own files are
+	// rewritten by its harnesses at any time (and the root's built-in source
+	// probes run those harnesses), so a half-written models_cache.json made
+	// the inventory incomplete. A caller that already seeded a test HOME
+	// (under the temp dir) keeps it.
+	if !strings.HasPrefix(os.Getenv("HOME"), os.TempDir()+string(filepath.Separator)) {
+		t.Setenv("HOME", t.TempDir())
+	}
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	path := filepath.Join(root, "config.yaml")
