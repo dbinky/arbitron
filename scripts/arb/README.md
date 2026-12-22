@@ -12,6 +12,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |
 | `gates.sh` | every deterministic gate on one commit; writes the evidence |
 | `gate-container.sh` | the throwaway container `gates.sh` runs branch code in, under the seccomp profile `gate-seccomp.json` beside it (a byte copy of `deploy/dev/seccomp-dev.json`; missing means no container) |
+| `gate-reaper.sh` | removes gate containers whose runner is gone (see "Gate containers" below) |
 | `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
 | `mark.sh` | the pass marker |
 | `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
@@ -57,6 +58,52 @@ the head's race suite and its re-runs), `ARB_GO_TEST_TIMEOUT` (default `30m`)
 for every other run. Both must be `0` or a Go duration of at most `1000h`
 (no sign, a fraction of at most 9 digits); a set but empty value, or anything
 else, exits 2 before any gate runs.
+
+## Race shards
+
+A large package's `-race` run is split by test name. Two variables tune it
+(both read by `gates.sh`; anything but an integer in range exits 2):
+
+- `ARB_RACE_SHARDS` (default `5`, `1` to `99`; `1` never shards): the number
+  of shards. Shards `1` to `N-1` run `go test -race -run '^(A|B|...)$'` on
+  their names; the last is a catch-all, `-skip '^(the others' names)$'`, which
+  runs its own names and every test the source scan did not list (examples,
+  tests in files with a build constraint, unusual spellings).
+- `ARB_RACE_SHARD_MIN_TESTS` (default `200`, `1` to `99999`): the fewest
+  declared top-level tests that make a package sharded.
+
+The names come from the package's `_test.go` source at that commit, never
+from running it, and a name's shard is a hash of the name alone, so adding a
+test moves no other. A name declared twice (an internal and an external test)
+runs the package unsharded. Every race run, sharded or not, must be clean
+evidence before any baseline or re-run can excuse a failure: an exit status
+other than 0 or 1, a malformed line, a `panic:`, `fatal error:`,
+`*** Test killed` or `signal:` line, an unfinished or ambiguous repeated
+test, or a package failure no test explains fails the race gate outright.
+Each declared name must have exactly one result, in its own shard.
+
+## Gate containers
+
+`gate-container.sh` starts each container with `--cidfile` and three labels:
+`arb.gate.pid` (the runner's pid), `arb.gate.start` (its start time from
+`/proc/<pid>/stat`) and `arb.gate.pidns` (its pid namespace). When the runner
+is signalled (TERM, HUP; `gates.sh` sends TERM) or the engine client dies,
+its EXIT trap kills the container by that id, with every engine call bounded
+by `timeout`. There is no watcher process and `setsid` is not needed.
+
+A SIGKILL of the whole process group (an Arbitron cancel) runs no trap.
+`gate-reaper.sh` covers that: it removes every container labelled
+`arb.gate.pid` whose runner (pid and start time, in the reaper's own pid
+namespace) no longer exists, and never touches a live runner's container.
+`gates.sh` runs it before its first gate. Also run it every minute, as the
+user the gates run as, for example from cron:
+
+```
+* * * * * sh <lib>/gate-reaper.sh
+```
+
+or from a systemd user timer with `OnCalendar=minutely`. It needs Linux
+(`/proc`) and `timeout`, and reads `ARB_GATE_ENGINE` as the runner does.
 
 ## The tamper judge
 

@@ -214,125 +214,180 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   [ ! -e "$T/argv" ]
 }
 
-# --- The container dies with its runner
+# --- The container dies with its runner, or the reaper removes it
 
-# slow_stub: docker whose run logs its argv to $T/argv and then waits (at most
-# 10s) for $T/killed; kill creates $T/killed.
-slow_stub() {
+# cid_stub: a docker whose run logs its argv to $T/argv, waits $CREATE_DELAY
+# seconds (default 0: creation), writes its container id (c0ffee<pid>) to the
+# --cidfile and the labels (pid start pidns) to $T/labels.<id>, marks
+# $T/running.<id>, and then runs until $T/killed.<id> (exit 137) or
+# $T/finish.<id> (exit 0) appears (at most 10s;
+# with CLIENT_DIES=1 the client SIGKILLs itself at once, the "container"
+# running on). kill <id> waits $KILL_DELAY seconds, then marks
+# $T/killed.<id>. For the reaper: ps lists every running id; inspect prints
+# an id's labels; rm -f marks it killed.
+cid_stub() {
   stub docker 'case "$1" in
   run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
-       n=0; while [ ! -e "'"$T"'/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 137 ;;
-  kill) : > "'"$T"'/killed"; exit 0 ;;
+       c=""; n=""; for a in "$@"; do [ "$n" != 1 ] || c="$a"; n=""; [ "$a" != --cidfile ] || n=1; done
+       sleep "${CREATE_DELAY:-0}"
+       id="c0ffee$$"
+       awk -F= "/^arb.gate.pid=/ { p = \$2 } /^arb.gate.start=/ { s = \$2 } /^arb.gate.pidns=/ { n = \$2 } END { print p, s, n }" "'"$T"'/argv" > "'"$T"'/labels.$id"
+       : > "'"$T"'/running.$id"
+       printf "%s" "$id" > "$c"
+       [ -z "${CLIENT_DIES:-}" ] || kill -KILL $$
+       n=0; while [ ! -e "'"$T"'/killed.$id" ] && [ ! -e "'"$T"'/finish.$id" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+       rm -f "'"$T"'/running.$id"; [ -e "'"$T"'/killed.$id" ] && exit 137; exit 0 ;;
+  kill) sleep "${KILL_DELAY:-0}"; : > "'"$T"'/killed.$2"; exit 0 ;;
+  ps) for f in "'"$T"'"/running.*; do [ ! -e "$f" ] || printf "%s\n" "${f##*/running.}"; done ;;
+  inspect) for a in "$@"; do id="$a"; done; cat "'"$T"'/labels.$id" ;;
+  rm) for a in "$@"; do id="$a"; done; : > "'"$T"'/killed.$id"; rm -f "'"$T"'/running.$id" ;;
 esac'
 }
-cname() { awk 'p == "--name" { print; exit } { p = $0 }' "$T/argv"; }
-# wait_for <file>: until it exists, at most 10s.
-wait_for() { local n=0; until [ -e "$1" ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done; [ -e "$1" ]; }
+# wait_for <file-glob>: until a file matches, at most 10s.
+wait_for() { local n=0; until compgen -G "$1" >/dev/null || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done; compgen -G "$1" >/dev/null; }
+# cid: the id the last run wrote.
+cid() { local f; for f in "$T"/labels.*; do printf '%s' "${f##*/labels.}"; done; }
+label() { awk -v k="arb.gate.$1=" 'p == "--label" && index($0, k) == 1 { print substr($0, length(k) + 1) } { p = $0 }' "$T/argv"; }
+start_of() { sed 's/.*) //' "/proc/$1/stat" | cut -d' ' -f20; }
+start_runner() { sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 & RUNNER=$!; }
+reap() { run --separate-stderr sh "$LIB/gate-reaper.sh"; }
 
-@test "each container gets its own name, even within one second" {
-  stub date 'echo 1700000000'
+@test "the container writes its id to a cidfile and is labelled with its runner's pid, start time and pid namespace" {
+  stub docker 'for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
+p="$(awk -F= "/^arb.gate.pid=/ { print \$2 }" "'"$T"'/argv")"
+[ "$p" = "$PPID" ] && sed "s/.*) //" "/proc/$p/stat" | cut -d" " -f20 > "'"$T"'/start"'
   gc "$ROOT" "$ROOT/work" true
-  a="$(cname)"
-  gc "$ROOT" "$ROOT/work" true
-  b="$(cname)"
-  [[ "$a" == arb-gate-* ]]
-  [[ "$b" == arb-gate-* ]]
-  [ "$a" != "$b" ]
+  [ "$status" -eq 0 ]
+  has_pair --cidfile "$(awk 'p == "--cidfile" { print } { p = $0 }' "$T/argv")"
+  [[ "$(awk 'p == "--cidfile" { print } { p = $0 }' "$T/argv")" == /* ]]
+  [ -n "$(cat "$T/start")" ]
+  [ "$(label start)" = "$(cat "$T/start")" ]
+  [ "$(label pidns)" = "$(readlink /proc/self/ns/pid)" ]
+  ! grep -qx -- --name "$T/argv" || false
 }
 
 @test "a run that ends by itself kills nothing" {
   DOCKER_RC=3 gc "$ROOT" "$ROOT/work" true
   [ "$status" -eq 3 ]
+  cid_stub
+  start_runner
+  wait_for "$T/running.*"
+  : > "$T/finish.$(cid)"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -eq 0 ]
   [ -z "$(calls docker | grep '^kill')" ]
 }
 
-@test "TERM or HUP to the runner kills its container, once" {
-  slow_stub
+@test "TERM or HUP to the runner kills its container by the id in its cidfile, once" {
+  cid_stub
   for sig in TERM HUP; do
-    rm -f "$T/argv" "$T/killed"; : > "$T/stub.log"
-    sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
-    pid=$!
-    wait_for "$T/argv"
-    kill -"$sig" "$pid"
-    rc=0; wait "$pid" || rc=$?
+    rm -f "$T"/labels.* "$T"/running.* "$T"/killed.*; : > "$T/stub.log"
+    start_runner
+    wait_for "$T/running.*"
+    kill -"$sig" "$RUNNER"
+    rc=0; wait "$RUNNER" || rc=$?
     [ "$rc" -ne 0 ]
-    wait_for "$T/killed"
-    sleep 1
-    [ "$(calls docker | grep '^kill')" = "kill $(cname)" ]
+    [ -e "$T/killed.$(cid)" ]
+    [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
   done
 }
 
-@test "SIGKILL to the runner's whole process group still kills its container" {
-  slow_stub
-  setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
+@test "TERM while the container is still being created: the runner waits for its id, then kills it" {
+  cid_stub
+  CREATE_DELAY=2 start_runner
   wait_for "$T/argv"
-  kill -KILL -- "-$(cat "$T/pg")"
-  wait_for "$T/killed"
-  grep -qx "docker kill $(cname)" "$T/stub.log"
+  kill -TERM "$RUNNER"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -ne 0 ]
+  [ -e "$T/killed.$(cid)" ]
+  [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
 }
 
-# creating_stub: docker whose run hands the container to a "daemon" (its own
-# session, so it outlives the run) that creates it for 1s, then starts it
-# and lets it run (at most 10s) until a kill; kill fails until it started.
-# The run waits for the container's end.
-creating_stub() {
+@test "the engine client dying while its container runs: the runner kills the container" {
+  cid_stub
+  CLIENT_DIES=1 start_runner
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -eq 137 ]
+  [ -e "$T/killed.$(cid)" ]
+}
+
+@test "a docker kill that hangs is bounded: the runner still exits" {
+  cid_stub
+  ln -sf "$(PATH=/usr/bin:/bin command -v timeout)" "$T/bin/timeout"
+  KILL_DELAY=60 start_runner
+  wait_for "$T/running.*"
+  local t0; t0="$(date +%s)"
+  kill -TERM "$RUNNER"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -ne 0 ]
+  [ $(( $(date +%s) - t0 )) -le 15 ]
+  [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
+}
+
+@test "SIGKILL of the runner's whole process group: the reaper removes the container it left" {
+  cid_stub
+  setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
+  wait_for "$T/running.*"
+  kill -KILL -- "-$(cat "$T/pg")"
+  sleep 0.3
+  [ -e "$T/running.$(cid)" ]
+  reap
+  [ "$status" -eq 0 ]
+  [ -e "$T/killed.$(cid)" ]
+}
+
+@test "without setsid the runner still runs its container" {
+  rm -f "$T/bin/setsid"
+  gc "$ROOT" "$ROOT/work" true
+  [ "$status" -eq 0 ]
+  [ "$(head -n 1 "$T/argv")" = run ]
+}
+
+# --- The reaper (gate-reaper.sh)
+
+# reaper_stub: docker ps lists the ids in $T/ps; inspect <id> prints
+# $T/labels.<id>; rm -f <id> logs (stub.log) and marks $T/killed.<id>.
+reaper_stub() {
   stub docker 'case "$1" in
-  run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
-       setsid sh -c '"'"'sleep 1; : > "$1/started"; n=0
-         while [ ! -e "$1/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-         [ -e "$1/killed" ] || : > "$1/finished"'"'"' _ "'"$T"'" < /dev/null > /dev/null 2>&1 &
-       n=0; while [ ! -e "'"$T"'/killed" ] && [ ! -e "'"$T"'/finished" ] && [ "$n" -lt 120 ]; do sleep 0.1; n=$((n + 1)); done
-       exit 137 ;;
-  kill) [ -e "'"$T"'/started" ] || exit 1; : > "'"$T"'/killed"; exit 0 ;;
+  ps) [ -z "${PS_HANG:-}" ] || sleep 60; cat "'"$T"'/ps" ;;
+  inspect) for a in "$@"; do id="$a"; done; cat "'"$T"'/labels.$id" ;;
+  rm) for a in "$@"; do id="$a"; done; : > "'"$T"'/killed.$id" ;;
 esac'
 }
 
-@test "TERM while the container is still being created: the kill is retried until it lands" {
-  creating_stub
-  sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
-  pid=$!
-  wait_for "$T/argv"
-  kill -TERM "$pid"
-  rc=0; wait "$pid" || rc=$?
-  [ "$rc" -ne 0 ]
-  wait_for "$T/killed"
-  [ ! -e "$T/finished" ]
+@test "the reaper removes a gate container whose runner is gone or whose pid was reused, and spares a live one" {
+  reaper_stub
+  ns="$(readlink /proc/self/ns/pid)"
+  sleep 30 & local live=$!
+  sh -c 'exit 0' & local gone=$!; wait "$gone"
+  printf 'aaa1\nbbb2\nccc3\nddd4\neee5\n' > "$T/ps"
+  printf '%s %s %s\n' "$live" "$(start_of "$live")" "$ns" > "$T/labels.aaa1"
+  printf '%s %s %s\n' "$gone" 12345 "$ns" > "$T/labels.bbb2"
+  printf '%s %s %s\n' "$live" "$(( $(start_of "$live") + 1 ))" "$ns" > "$T/labels.ccc3"
+  printf '%s %s %s\n' "$gone" 12345 'pid:[1]' > "$T/labels.ddd4"
+  printf 'x y %s\n' "$ns" > "$T/labels.eee5"
+  reap
+  kill "$live" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/killed.aaa1" ]
+  [ -e "$T/killed.bbb2" ]
+  [ -e "$T/killed.ccc3" ]
+  [ ! -e "$T/killed.ddd4" ]
+  [ -e "$T/killed.eee5" ]
+  [ -n "$(calls docker | grep '^ps' | grep -- 'label=arb.gate.pid')" ]
 }
 
-@test "SIGKILL of the runner alone still kills its container" {
-  slow_stub
-  sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
-  pid=$!
-  wait_for "$T/argv"
-  kill -KILL "$pid"
-  wait_for "$T/killed"
-  grep -qx "docker kill $(cname)" "$T/stub.log"
+@test "the reaper's engine calls are bounded: a hanging docker ps fails it, it never hangs" {
+  reaper_stub
+  : > "$T/ps"
+  local t0; t0="$(date +%s)"
+  PS_HANG=1 reap
+  [ "$status" -ne 0 ]
+  [ $(( $(date +%s) - t0 )) -le 15 ]
 }
 
-@test "SIGKILL of the whole group while the container is being created: the watcher retries the kill" {
-  creating_stub
-  setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
-  wait_for "$T/argv"
-  kill -KILL -- "-$(cat "$T/pg")"
-  wait_for "$T/killed"
-  sleep 0.3
-  [ ! -e "$T/finished" ]
-}
-
-@test "without setsid the runner refuses (exit 125) before starting anything" {
-  rm -f "$T/bin/setsid"
-  gc "$ROOT" "$ROOT/work" true
-  [ "$status" -eq 125 ]
-  [[ "$stderr" == *setsid* ]]
-  [ ! -e "$T/argv" ]
-}
-
-@test "a watcher that never starts fails the runner (exit 125) before the container starts" {
-  slow_stub
-  stub setsid 'exit 0'
-  ln -sf "$(PATH=/usr/bin:/bin command -v timeout)" "$T/bin/timeout"
-  run --separate-stderr timeout 30 sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" true
-  [ "$status" -eq 125 ]
-  [[ "$stderr" == *"watcher did not start"* ]]
-  [ ! -e "$T/argv" ]
+@test "the reaper with no engine installed has nothing to reap" {
+  rm -f "$T/stubs/docker"
+  reap
+  [ "$status" -eq 0 ]
 }

@@ -39,20 +39,24 @@
 # or package missing from the caches fails the command rather than opening
 # the network.
 #
-# The container dies with the runner. Each gets a unique --name
-# (arb-gate-<pid>-<time>-<random>). Before the engine starts, a watcher runs
-# in its own session (setsid; without setsid the runner refuses, exit 125)
-# and is ready: it reads a FIFO the runner holds open, on which the engine's
-# own process first writes its pid and the runner, when the run ends by
-# itself, writes its exit status. When the FIFO closes without a status
-# (the runner died, by any signal: a TERM or HUP, or a SIGKILL, as an
-# Arbitron cancel kills the node's whole process group), the watcher kills
-# the container by name, retrying while the container may still be in
-# creation: until a kill succeeds, for as long as the engine's run lives
-# and for 30 seconds after. The runner traps nothing: the watcher is the
-# one way its container dies. A runner started in the background by a
-# non-interactive shell (gates.sh starts it so) ignores INT: gates.sh
-# sends it TERM.
+# The container dies with the runner. It is started with --cidfile (the
+# engine writes its immutable id there) and labelled arb.gate.pid (this
+# runner's pid), arb.gate.start (its start time, field 22 of /proc/<pid>/stat)
+# and arb.gate.pidns (its pid namespace). On any exit of the runner that is
+# not the run's own end (a TERM or HUP, or the engine client dying or
+# failing: a status of 125 or more), its EXIT trap kills that id: it waits
+# for the id (at most 10 seconds, while the client lives, for a container
+# still being created), and every engine call is bounded by timeout(1) (10
+# seconds, then SIGKILL: the trap ignores TERM, and so would the engine).
+# A signal ends the runner with status 1, through that trap. A SIGKILL of
+# the runner (an Arbitron cancel kills the node's whole process group) runs
+# no trap: gate-reaper.sh, beside this script,
+# removes every gate container whose runner (pid and start time, in the
+# reaper's own pid namespace) no longer exists. gates.sh runs it before its
+# first gate; cron or a systemd timer can run it every minute. Nothing else
+# runs beside the container: no watcher, no setsid. A runner started in the
+# background by a non-interactive shell (gates.sh starts it so) ignores INT:
+# gates.sh sends it TERM. Linux only (/proc).
 #
 # Exit 125 when the container cannot be started (bad arguments, no image, no
 # engine); otherwise the command's own exit status.
@@ -86,7 +90,7 @@ case "$IMAGE" in -*) fail "ARB_GATE_IMAGE must not begin with '-'" ;; esac
 ENGINE="${ARB_GATE_ENGINE:-docker}"
 case "$ENGINE" in docker|podman) ;; *) fail "ARB_GATE_ENGINE must be docker or podman: $ENGINE" ;; esac
 command -v "$ENGINE" >/dev/null 2>&1 || fail "$ENGINE not found"
-command -v setsid >/dev/null 2>&1 || fail "setsid not found (the container's watcher needs its own session)"
+command -v timeout >/dev/null 2>&1 || fail "timeout not found (every engine call is bounded)"
 
 # cache_mount <var> <dir> <target>: validate an optional read-only cache.
 check_cache() {
@@ -103,10 +107,34 @@ check_cache() {
 # The command is in "$@". Append the engine options after it, then rotate the
 # command to the end, so no argument is ever re-split.
 N=$#
-NAME="arb-gate-$$-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')"
+# This runner's identity, for the labels the reaper reads.
+START="$(sed 's/.*) //' "/proc/$$/stat" 2>/dev/null | cut -d' ' -f20)"
+case "$START" in ''|*[!0-9]*) fail "cannot read this runner's start time from /proc/$$/stat" ;; esac
+PIDNS="$(readlink "/proc/$$/ns/pid" 2>/dev/null)" || PIDNS=""
+case "$PIDNS" in pid:\[[0-9]*\]) ;; *) fail "cannot read this runner's pid namespace from /proc/$$/ns/pid" ;; esac
+W="$(mktemp -d)" || fail "cannot make the runner's directory"
+CIDF="$W/cid"
+# stop: the EXIT trap. Unless the run ended by itself (the engine client
+# exited with a status below 125: the container's own), kill the container
+# by its id: wait (at most 10s, while the client lives) for the engine to
+# write the id of a container still being created, then one bounded kill.
+EP=""; RC=""
+# shellcheck disable=SC2329 # the EXIT trap
+stop() {
+  case "$RC" in ''|12[5-9]|1[3-9][0-9]|2[0-9][0-9]) ;; *) rm -rf "$W"; return 0 ;; esac
+  _i=0
+  while [ ! -s "$CIDF" ] && [ -n "$EP" ] && [ "$_i" -lt 20 ] && kill -0 "$EP" 2>/dev/null; do sleep 0.5; _i=$((_i + 1)); done
+  _cid="$(cat "$CIDF" 2>/dev/null)" || _cid=""
+  case "$_cid" in ''|*[!0-9a-f]*) ;; *) timeout -s KILL 10 "$ENGINE" kill "$_cid" >/dev/null 2>&1 || true ;; esac
+  rm -rf "$W"
+}
+trap 'trap "" HUP INT TERM; stop' EXIT
+trap 'exit 1' HUP INT TERM
 # --entrypoint= clears the image's own entrypoint (the dev tools image starts
 # the dev server by default): the container runs only the gate's command.
-set -- "$@" run --rm --pull=never --init --name "$NAME" --entrypoint= --network none \
+set -- "$@" run --rm --pull=never --init --cidfile "$CIDF" \
+  --label "arb.gate.pid=$$" --label "arb.gate.start=$START" --label "arb.gate.pidns=$PIDNS" \
+  --entrypoint= --network none \
   --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$SECCOMP" \
   --user "$(id -u):$(id -g)" \
   -v "$ROOT:$ROOT" -w "$CWD" \
@@ -145,34 +173,9 @@ while [ "$i" -lt "$N" ]; do
   i=$((i + 1))
 done
 
-# The watcher: $1 engine, $2 name, $3 a private directory holding the FIFO
-# w. It marks itself ready, opens w (the runner then holds the write end),
-# removes the directory, and reads "pid <n>" (the engine's run) and "done
-# <status>" (ends it with that status). At the FIFO's end without a status,
-# it kills the container, retrying every
-# half second until a kill succeeds, as long as the run lives, then 30
-# seconds more (the engine may still be creating it).
-# shellcheck disable=SC2016 # the watcher's own script
-WATCH=': > "$3/ready"; exec < "$3/w"; rm -rf "$3"; p=""
-while IFS= read -r l; do case "$l" in "pid "*) p="${l#pid }" ;; "done "*) exit "${l#done }" ;; esac; done
-g=0
-until "$1" kill "$2" >/dev/null 2>&1; do
-  if ! kill -0 "$p" 2>/dev/null; then g=$((g + 1)); [ "$g" -le 60 ] || exit 125; fi
-  sleep 0.5
-done
-exit 125'
-W="$(mktemp -d)" || fail "cannot make the watcher's directory"
-mkfifo "$W/w" || { rm -rf "$W"; fail "cannot make the watcher's FIFO"; }
-setsid sh -c "$WATCH" _ "$ENGINE" "$NAME" "$W" < /dev/null > /dev/null 2>&1 &
-i=0
-until [ -e "$W/ready" ]; do
-  [ "$i" -lt 100 ] || { rm -rf "$W"; fail "the container's watcher did not start"; }
-  sleep 0.1; i=$((i + 1))
-done
-exec 7> "$W/w"
-# shellcheck disable=SC2016 # the engine's own pid, then the engine
-sh -c 'printf "pid %s\n" "$$" >&7 || exit 125; exec "$@" 7>&-' _ "$ENGINE" "$@" &
+"$ENGINE" "$@" < /dev/null &
+EP=$!
 rc=0
-wait "$!" || rc=$?
-printf 'done %s\n' "$rc" >&7 || true
+wait "$EP" || rc=$?
+RC="$rc"
 exit "$rc"
