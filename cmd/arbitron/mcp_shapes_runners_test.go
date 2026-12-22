@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +17,8 @@ import (
 
 // Runner-pool parity rows: runner_* and runner_key_*. A seeded remote runner
 // has fixed fields (including lastContact), so the two stacks of a mutating
-// case render it identically; the built-in runner's inventory depends on the
-// host and is only read on single-stack cases.
+// case render it identically. Every runner case boots through rnrBootStack,
+// so the built-in runner's harnesses are test stubs, never the host's.
 
 const (
 	rnrRemote    = "shape-remote"
@@ -28,27 +30,76 @@ const (
 
 var rnrContact = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
+// rnrStubClaude answers the inventory's version check and reports an
+// unreadable login state (loggedIn:false with exit 0), which the auth prober
+// classifies as unknown: the source's initial health, so no event is due.
+const rnrStubClaude = "#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.400 (Claude Code)' ;;\n  auth) echo '{\"loggedIn\":false}' ;;\n  *) exit 2 ;;\nesac\n"
+
+// rnrStubCodex fails every call, so codex reads as not installed: auth
+// unknown, again the initial health.
+const rnrStubCodex = "#!/bin/sh\nexit 1\n"
+
+// rnrHarnessEnv isolates one case (both stacks of a mutating case) from the
+// host's harnesses: stub claude and codex binaries ahead of PATH, and an
+// empty HOME with the harness config overrides cleared.
+var rnrHarnessEnv = map[*testing.T]bool{}
+
+// rnrBootStack boots a parity stack whose built-in harness probes are
+// deterministic. Each probe returns the source's initial health (auth
+// unknown, capacity available), so the monitor's pass only refreshes
+// LastProbeAt and never records a material change or a pool event.
+func rnrBootStack(t *testing.T) *domainStack {
+	t.Helper()
+	if !rnrHarnessEnv[t] {
+		rnrHarnessEnv[t] = true
+		t.Cleanup(func() { delete(rnrHarnessEnv, t) })
+		bin := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(rnrStubClaude), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(rnrStubCodex), 0o700))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", "")
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+	}
+	ds, _ := bootShapeStack(t)
+	return ds
+}
+
 // rnrSettleBuiltin waits for the health monitor's first pass over the
-// built-in runner. Right after boot it probes each subscription source once
-// (the host's harness binaries), which rewrites that source's health; nothing
-// changes again until the probe interval (60 s) is due. A case that reads the
-// built-in runner must not let that first pass land between its two calls.
+// built-in runner: every probed source has a LastProbeAt. With the stub
+// harnesses that pass is a non-material refresh, persisted before
+// LastProbeAt is visible and followed by no event, so once it is seen
+// nothing else changes until the probe interval (60 s) is due. It then
+// requires the stubs' outcome, so a host harness leaking in fails loudly
+// instead of racing the case.
 func rnrSettleBuiltin(t *testing.T, ds *domainStack) {
 	t.Helper()
 	ctx := adminCtxForLocalUser(t, ds)
 	probed := map[runner.CredentialKind]bool{runner.CredAnthropicSubscription: true, runner.CredOpenAISubscription: true, runner.CredLunaRoute: true}
+	var sources []runner.Source
 	require.Eventually(t, func() bool {
 		snap, err := ds.runners.registry.Snapshot(ctx)
 		if err != nil {
 			return false
 		}
+		sources = sources[:0]
 		for _, s := range snap.Sources {
-			if s.RunnerID == runner.BuiltInRunnerID && probed[s.Kind] && s.Health.LastProbeAt == nil {
+			if s.RunnerID != runner.BuiltInRunnerID || !probed[s.Kind] {
+				continue
+			}
+			if s.Health.LastProbeAt == nil {
 				return false
 			}
+			sources = append(sources, s)
 		}
 		return true
 	}, 60*time.Second, 50*time.Millisecond, "the health monitor's first pass over the built-in sources")
+	require.NotEmpty(t, sources, "the built-in subscription sources are probed")
+	for _, s := range sources {
+		require.Equal(t, runner.AuthUnknown, s.Health.Auth, "source %s: the stub harness keeps the initial auth", s.ID)
+		require.Equal(t, runner.CapacityAvailable, s.Health.Capacity, "source %s: the stub harness keeps the initial capacity", s.ID)
+		require.Zero(t, s.Health.Revision, "source %s: the probe pass made no material change", s.ID)
+	}
 }
 
 // rnrSeedRemote registers an offline remote runner with deterministic fields.
@@ -137,7 +188,7 @@ func init() {
 		}
 	}
 
-	registerShapeCases(
+	registerShapeCases(rnrWithBoot(
 		// --- runner_list ---
 		shapeCase{Tool: "runner_list", Name: "built-in and seeded remote", Seed: rnrSeedRemote(false),
 			MCPArgs: admArgs(nil), REST: admCall(get, "/runners", nil),
@@ -174,10 +225,9 @@ func init() {
 				for _, ev := range admBody(t, mcp)["events"].([]any) {
 					kinds = append(kinds, admBody(t, ev)["kind"])
 				}
-				// The monitor's first pass (settled before the cordon) leaves older
-				// source.health_changed events after these, one per probed host harness.
-				require.GreaterOrEqual(t, len(kinds), 2)
-				require.Equal(t, []any{runner.EventRunnerUncordoned, runner.EventRunnerCordoned}, kinds[:2], "operator events, newest first")
+				// The stub harnesses' probe pass records no event, so the log holds
+				// exactly the operator's two events.
+				require.Equal(t, []any{runner.EventRunnerUncordoned, runner.EventRunnerCordoned}, kinds, "operator events, newest first")
 			}},
 		shapeCase{Tool: "runner_events", Name: "limit", Seed: rnrSeedEvents,
 			MCPArgs: admArgs(map[string]any{"limit": 1}), REST: admCall(get, "/runners/events?limit=1", nil),
@@ -272,6 +322,9 @@ func init() {
 					require.Equal(t, keys[0].CreatedAt.UTC().Format(time.RFC3339), key["createdAt"])
 					plaintext, _ := body["plaintext"].(string)
 					require.True(t, strings.HasPrefix(plaintext, keys[0].Prefix), "the one-time plaintext carries the stored prefix")
+					authed, err := o.Stack.remote.Keys.Authenticate(o.Context, plaintext)
+					require.NoError(t, err, "the returned plaintext authenticates")
+					require.Equal(t, keys[0].ID, authed.ID, "the plaintext authenticates as the created key")
 				}
 			},
 			MCPArgs: admArgs(map[string]any{"name": rnrKeyA}), REST: admCall(post, "/runners/keys", map[string]any{"name": rnrKeyA})},
@@ -305,6 +358,13 @@ func init() {
 					require.Equal(t, o.State["keyID"], admBody(t, o.Value)["id"])
 					keys, err := o.Stack.remote.Keys.List(o.Context)
 					require.NoError(t, err)
+					require.ElementsMatch(t, []string{rnrKeyA, rnrKeyB}, func() []string {
+						var names []string
+						for _, k := range keys {
+							names = append(names, k.Name)
+						}
+						return names
+					}(), "revoking keeps both seeded records")
 					for _, k := range keys {
 						require.Equal(t, k.Name == rnrKeyA, k.RevokedAt != nil, "only the selected key is revoked: %s", k.Name)
 					}
@@ -319,5 +379,13 @@ func init() {
 		shapeCase{Tool: "runner_key_revoke", Name: "malformed id", Failure: true,
 			MCPArgs: admArgs(map[string]any{"id": "not-a-uuid", "acknowledge": true}),
 			REST:    admCall(del, "/runners/keys/not-a-uuid", map[string]any{"acknowledge": true})},
-	)
+	)...)
+}
+
+// rnrWithBoot gives every runner case the stub-harness boot.
+func rnrWithBoot(cs ...shapeCase) []shapeCase {
+	for i := range cs {
+		cs[i].Boot = rnrBootStack
+	}
+	return cs
 }
