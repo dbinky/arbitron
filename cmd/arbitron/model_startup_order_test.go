@@ -86,7 +86,9 @@ func TestStartupRecoveryFailureCancelsRuntimeRoot(t *testing.T) {
 		WHEN OLD.state='running' BEGIN SELECT RAISE(ABORT, 'crash recovery unavailable'); END`)
 	require.NoError(t, err)
 	err = ds.Start(ctx)
-	require.ErrorContains(t, err, "recovering crashed instances")
+	// With workspace mobility wired, pool-aware recovery (RecoverRunningInstances)
+	// replaces the crash-fail pass, so the failure is reported under its name.
+	require.ErrorContains(t, err, "recovering running instances")
 	require.ErrorContains(t, err, "crash recovery unavailable")
 	require.Equal(t, err, ds.Start(ctx), "failed startup is cached rather than partially restarted")
 	require.Empty(t, intervals, "failed recovery must not admit the four-hour loop")
