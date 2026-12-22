@@ -792,3 +792,33 @@ func appendConfig(t *testing.T, configPath, block string) {
 	merged := strings.TrimRight(string(raw), "\n") + "\n" + block
 	require.NoError(t, os.WriteFile(configPath, []byte(merged), 0o600))
 }
+
+// A failure while recording the bundled aliases aborts startup with the usual
+// seeding error, and the failed transaction leaves no record or journal entry
+// behind. This keeps the enqueuer on startWork's real error path.
+func TestBundledDefaultProfiles_StartFailsWhenEnqueueFails(t *testing.T) {
+	configPath := prepareRootDB(t, "", false, func(t *testing.T, db *sql.DB) {
+		_, err := db.Exec(`CREATE TRIGGER fault_default_seed BEFORE INSERT ON profile_default_seed
+			BEGIN SELECT RAISE(ABORT, 'injected enqueue fault'); END;`)
+		require.NoError(t, err)
+	})
+	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
+	useFakeClaude(t)
+	ctx := context.Background()
+	ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(ctx) })
+
+	err = ds.Start(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "seeding profiles")
+	assert.Contains(t, err.Error(), "injected enqueue fault")
+
+	var records, pending, marker int
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_default_seed`).Scan(&records))
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_state`).Scan(&marker))
+	assert.Zero(t, records, "the aborted enqueue leaves no per-alias record")
+	assert.Zero(t, pending, "the aborted enqueue leaves no pending seed")
+	assert.Zero(t, marker, "the enqueuer never touches the snapshot marker")
+}

@@ -1031,3 +1031,139 @@ func TestMigration042BackfillsLegacyDefaults(t *testing.T) {
 		assert.Zero(t, n)
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Hardening: edge cases and bad input for the per-alias record.
+// ---------------------------------------------------------------------------
+
+// An empty offering is a no-op: it must not create the state marker, a record,
+// or a pending row, so a boot with nothing to offer leaves the one-time
+// snapshot open.
+func TestEnqueueDefaultSeedsEmptyInput(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+
+	enqueued, err := repo.EnqueueDefaultSeeds(ctx, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, enqueued)
+	assert.Zero(t, markerCount(t, db.DB))
+	assert.Zero(t, pendingCount(t, db.DB))
+	var records int
+	require.NoError(t, db.DB.QueryRow(`SELECT COUNT(*) FROM profile_default_seed`).Scan(&records))
+	assert.Zero(t, records)
+}
+
+// A duplicate bundled alias is offered once, from its first candidate: the
+// record and the pending journal can hold only one row per alias.
+func TestEnqueueDefaultSeedsDuplicateBundledAlias(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	first := pinnedProfile("a", "first-model")
+	second := pinnedProfile("a", "second-model")
+
+	enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{first, second}, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, enqueued)
+	assert.Equal(t, 1, pendingCount(t, db.DB))
+	body, _, ok := pendingPayload(t, db.DB, "a")
+	require.True(t, ok)
+	assert.JSONEq(t, mustJSON(t, first), body)
+}
+
+// Only the bundled aliases are recorded by the enqueuer. A config-only alias
+// has no record; the ordinary one-time config snapshot owns it, so recording it
+// here would make it look offered before its profile was journaled.
+func TestEnqueueDefaultSeedsDoesNotRecordConfigOnlyAliases(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	bundled := seedFollowingProfile("a", "sonnet")
+	configA := pinnedProfile("a", "config-a")
+	configOnly := pinnedProfile("config-only", "config-model")
+
+	enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{bundled}, []provider.Profile{configA, configOnly}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, enqueued)
+
+	source, ok := defaultSeedSource(t, db.DB, "a")
+	require.True(t, ok)
+	assert.Equal(t, "config", source)
+	_, ok = defaultSeedSource(t, db.DB, "config-only")
+	assert.False(t, ok, "a config-only alias has no bundled-alias record")
+	_, _, pending := pendingPayload(t, db.DB, "config-only")
+	assert.False(t, pending, "the enqueuer does not journal a config-only alias")
+}
+
+// A corrupt legacy journal row aborts the whole call: the alias offered before
+// it must not be left half-recorded. Repairing the row lets the same call
+// finish.
+func TestEnqueueDefaultSeedsMalformedLegacyJournalRollsBack(t *testing.T) {
+	ctx := context.Background()
+	stock := provider.Profile{
+		Alias:         "coder",
+		Kind:          provider.ProfileKindAgent,
+		Backend:       "claude-code",
+		SelectionMode: provider.SelectionFollowing,
+		FollowTarget:  &provider.FollowTarget{Provider: "anthropic", Tier: "opus"},
+		AllowedTools:  []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"},
+	}
+	var coderBundled provider.Profile
+	for _, p := range provider.BundledDefaults() {
+		if p.Alias == "coder" {
+			coderBundled = p
+		}
+	}
+	require.NotEmpty(t, coderBundled.Alias)
+
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	recordDefaultSeed(t, db.DB, "coder", "")
+	_, err := db.DB.Exec(`INSERT INTO profile_seed_pending (alias, position, profile_json) VALUES ('coder', 0, '{')`)
+	require.NoError(t, err)
+	coderBefore := readSeedRowState(t, db.DB, "coder")
+
+	_, err = repo.EnqueueDefaultSeeds(ctx, []provider.Profile{seedFollowingProfile("a", "sonnet"), coderBundled}, nil, []provider.Profile{stock})
+	require.Error(t, err, "a corrupt pending original is a real error, not a silent skip")
+	assert.Contains(t, err.Error(), "coder")
+	assert.Equal(t, seedRowState{}, readSeedRowState(t, db.DB, "a"), "the earlier offer is rolled back")
+	assert.Equal(t, coderBefore, readSeedRowState(t, db.DB, "coder"))
+
+	_, err = db.DB.Exec(`UPDATE profile_seed_pending SET profile_json = ? WHERE alias = 'coder'`, mustJSON(t, stock))
+	require.NoError(t, err)
+	enqueued, err := repo.EnqueueDefaultSeeds(ctx, []provider.Profile{seedFollowingProfile("a", "sonnet"), coderBundled}, nil, []provider.Profile{stock})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a", "coder"}, enqueued)
+}
+
+// A corrupt pending original that would otherwise be frozen is reported, not
+// silently treated as a malformed selection.
+func TestFrozenPendingSeedsMalformedOriginal(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	recordDefaultSeed(t, db.DB, "a", "config")
+	_, err := db.DB.Exec(`INSERT INTO profile_seed_pending (alias, position, profile_json) VALUES ('a', 0, '{')`)
+	require.NoError(t, err)
+
+	got, err := repo.FrozenPendingSeeds(ctx)
+	require.Error(t, err, "a corrupt pending original cannot be classified")
+	assert.Empty(t, got)
+	assert.Contains(t, err.Error(), "reading pending profile seed")
+}
+
+// ReplaceProfileSeed only records a source for a row it actually rewrote. A
+// completed alias has no pending row, so the call is a no-op and does not
+// disturb the alias's record.
+func TestReplaceProfileSeedLeavesCompletedAliasRecordAlone(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t)
+	repo := NewProfileRepo(db.DB)
+	recordDefaultSeed(t, db.DB, "a", "bundled")
+	before := readSeedRowState(t, db.DB, "a")
+
+	require.NoError(t, repo.ReplaceProfileSeed(ctx, pinnedProfile("a", "claude-sonnet-5-5")))
+	assert.Equal(t, before, readSeedRowState(t, db.DB, "a"))
+	assert.Equal(t, "bundled", before.Source)
+}
