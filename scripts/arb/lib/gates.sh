@@ -65,6 +65,8 @@
 #   ARB_GATE_RUNNER=host    on the host        } honoured ONLY with
 #   ARB_GATE_RUNNER=<file>  a /bin/sh script   } ARB_TEST_MODE=1 (tests);
 #                           called as <file> <root> <cwd> <cmd> [args...]
+# The gate container runs under the dev seccomp profile (gate-seccomp.json;
+# see gate-container.sh). Go test time limits: TIME LIMITS below.
 # git, jq and the secret scan run on the host, in the trusted repo only.
 #
 # GATES (skipped only when not applicable, or not selected):
@@ -149,7 +151,8 @@
 # arguments by one helper (go_test): ARB_RACE_TEST_TIMEOUT (default 300m)
 # when they hold -race (the race baseline recording at the base, the head's
 # race suite, the race gate's re-runs), ARB_GO_TEST_TIMEOUT (default 30m)
-# for every other run. No package is left out of the race gate to fit a
+# for every other run. Package directories reach go test one argument each
+# (race_suite), so none can add a flag. No package is left out of the race gate to fit a
 # limit. Each must be 0 or one or more <number><unit> (ns, us, µs, ms, s, m,
 # h; digits with an optional fraction of at most 9 digits), at most 1000h in
 # total; anything else, including a set but empty value, exits 2 before any
@@ -190,7 +193,7 @@
 # shellcheck disable=SC2153 # TREPO, INIT_* and ARB_* are set by trust.sh
 set -eu
 
-die() { echo "gates: $*" >&2; exit 2; }
+die() { printf 'gates: %s\n' "$*" >&2; exit 2; }
 refuse() { echo "gates: refusing: $*" >&2; exit 3; }
 fail() { echo "gates: $*" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -575,6 +578,22 @@ go_suite() {
     SUITE_ERR="go test exited 0 but reported failures"; return 1
   fi
   return 0
+}
+
+# race_suite <root> <name> <expected> <dirs-file>: go_suite under -race on
+# the package directories of <dirs-file>, one argument per line: split on
+# newlines only, globbing off, so a directory name (always ./<path> or .)
+# can never add a flag. (Paths with a control character, newline included,
+# are refused upstream.)
+race_suite() {
+  _rs_ifs="$IFS"; set -f
+  IFS='
+'
+  _rs_rc=0
+  # shellcheck disable=SC2046 # split on newlines only, globbing off
+  go_suite "$1" "$1" "$2" "$3" -race $(cat "$4") || _rs_rc=$?
+  IFS="$_rs_ifs"; set +f
+  return "$_rs_rc"
 }
 
 # write_baseline <res> <sha> <out-file>
@@ -1017,8 +1036,7 @@ if want race; then
         fresh "$B" "$TMP/snap-base"
         pkg_paths "$TMP/race.atbase" > "$TMP/race-base.exp"
         set +e
-        # shellcheck disable=SC2046 # one argument per package
-        go_suite "$TMP/snap-base" "$TMP/snap-base" race-base "$TMP/race-base.exp" -race $(cat "$TMP/race.atbase")
+        race_suite "$TMP/snap-base" race-base "$TMP/race-base.exp" "$TMP/race.atbase"
         rc=$?
         set -e
         WAIT_BASE=$((WAIT_BASE + SUITE_WAIT))
@@ -1046,8 +1064,7 @@ if want race; then
       fresh "$H" "$SNAP"
       pkg_paths "$TMP/race.dirs" > "$TMP/race.exp"
       set +e
-      # shellcheck disable=SC2046 # one argument per package
-      go_suite "$SNAP" "$SNAP" race "$TMP/race.exp" -race $(cat "$TMP/race.dirs")
+      race_suite "$SNAP" race "$TMP/race.exp" "$TMP/race.dirs"
       rc=$?
       set -e
       WAIT_RACE="$SUITE_WAIT"

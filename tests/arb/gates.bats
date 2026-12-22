@@ -853,17 +853,45 @@ rerun_pass() { { ev domain/thing TestA pass; ev domain/thing - pass; } > "$T/rer
   [[ "$(calls go | grep '^test' | head -1)" == *"-timeout 7m"* ]]
 }
 
-# timeouts_ok <race-limit> <other-limit>: every recorded go test with -race
-# has exactly "-timeout <race-limit>", every other exactly "-timeout
-# <other-limit>"; at least two -race runs (base and head) and one other.
+# record_go_args: from now on every go call is also logged to $T/goargs, one
+# line per call: the snapshot it ran in (base or head), then each argument,
+# tab-separated (so an argument holding a space stays one argument).
+record_go_args() {
+  mv "$T/stubs/go" "$T/stubs/go.real"
+  cat > "$T/stubs/go" <<EOS
+#!/bin/sh
+case "\$PWD" in *snap-base*) w=base ;; *) w=head ;; esac
+{ printf '%s' "\$w"; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$T/goargs"
+exec "$T/stubs/go.real" "\$@"
+EOS
+  chmod +x "$T/stubs/go"
+}
+# go_test_kinds: one line per go test call: <snapshot> <race|plain> <suite|rerun>
+# <timeouts>, where <timeouts> lists every time limit given, in either
+# spelling (-timeout X or -timeout=X), joined by "|".
+go_test_kinds() {
+  awk -F '\t' '$2 == "test" {
+    r = "plain"; k = "suite"; t = ""
+    for (i = 3; i <= NF; i++) {
+      if ($i == "-race") r = "race"
+      if ($i == "-run") k = "rerun"
+      if ($i == "-timeout") { t = t (t == "" ? "" : "|") $(i + 1); i++ }
+      else if (index($i, "-timeout=") == 1) t = t (t == "" ? "" : "|") substr($i, 10)
+    }
+    print $1, r, k, t }' "$T/goargs"
+}
+# timeouts_ok <race-limit> <other-limit>: every go test call gave exactly one
+# time limit, the race one with -race and the other one without; and the base
+# was raced, the head was raced, a race failure was re-run, and an ordinary
+# suite ran at the base and at the head.
 timeouts_ok() {
-  local line nrace=0 nother=0 want
-  while IFS= read -r line; do
-    case " $line " in *" -race "*) want="$1"; nrace=$((nrace + 1)) ;; *) want="$2"; nother=$((nother + 1)) ;; esac
-    [ "$(printf '%s\n' "$line" | grep -o -- '-timeout [^ ]*' | tr '\n' '|')" = "-timeout $want|" ] ||
-      { echo "bad timeout: $line" >&2; return 1; }
-  done < <(calls go | grep '^test')
-  [ "$nrace" -ge 2 ] && [ "$nother" -ge 1 ]
+  local kinds; kinds="$(go_test_kinds)"
+  printf '%s\n' "$kinds" | awk -v r="$1" -v o="$2" '
+    { want = ($2 == "race") ? r : o; if ($4 != want) { print "bad limit: " $0; bad = 1 } }
+    END { exit bad }' >&2 || return 1
+  for k in "base race suite" "head race suite" "head race rerun" "base plain suite" "head plain suite"; do
+    printf '%s\n' "$kinds" | grep -q "^$k " || { echo "no $k run" >&2; return 1; }
+  done
 }
 
 @test "race: every -race run uses ARB_RACE_TEST_TIMEOUT, every other go test run ARB_GO_TEST_TIMEOUT" {
@@ -872,6 +900,7 @@ timeouts_ok() {
   rerun_pass 1
   [ ! -e "$T/trusted/baselines/$BASE.json" ]
   export ARB_GO_TEST_TIMEOUT=11m ARB_RACE_TEST_TIMEOUT=7m
+  record_go_args
   run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" \
     "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED"
   [ "$status" -eq 0 ]
@@ -880,14 +909,36 @@ timeouts_ok() {
   timeouts_ok 7m 11m
 }
 
+@test "race: a package directory with spaces is one argument and can add no flag" {
+  local d="domain/thing -timeout 0"
+  mkdir -p "$WORK/$d"
+  printf 'package thing\n' > "$WORK/$d/x.go"
+  change
+  record_go_args
+  export ARB_RACE_TEST_TIMEOUT=7m
+  gates . --only race
+  [ -n "$(go_test_kinds | grep ' race ')" ]
+  [ -z "$(go_test_kinds | grep ' race ' | grep -v ' 7m$')" ]
+  grep -qF "$(printf '\t./%s' "$d")" "$T/goargs"
+}
+
 @test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m" {
   touch_go
   head_fail "$T/race.json"
   rerun_pass 1
   unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+  record_go_args
   gates
   [ "$status" -eq 0 ]
   timeouts_ok 300m 30m
+}
+
+@test "limits: a rejected value is printed as given, backslashes and all" {
+  touch_go
+  export ARB_RACE_TEST_TIMEOUT='1m\c'
+  gates . --only format
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *'ARB_RACE_TEST_TIMEOUT is not a Go duration: 1m\c'* ]]
 }
 
 @test "limits: a valid duration is accepted" {

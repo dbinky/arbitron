@@ -30,6 +30,8 @@
 # profile refuses syscalls the repository's sandbox script tests need. A
 # missing or unreadable profile exits 125 without starting a container;
 # there is no fallback to the default or an unconfined profile.
+# The go test time limits (-timeout) are chosen by gates.sh (TIME LIMITS in
+# its header), not here.
 #
 # Inside: HOME=/tmp/home, GOCACHE=/tmp/gocache, GOFLAGS="-mod=readonly
 # -buildvcs=false", GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local, npm offline
