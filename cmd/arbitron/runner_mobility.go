@@ -174,8 +174,12 @@ func buildWorkspaceMobility(in workspaceMobilityInputs) (*workspaceMobility, err
 
 	// Durable commits (P3 T5 steps; Cycle 3a group mutations).
 	m.Commits = adaptsqlite.NewStepCommitRepo(in.DB)
-	m.StepCommitter, err = runner.NewLocalCheckpointRetention(m.Commits, m.Local)
+	retained, err := runner.NewLocalCheckpointRetention(m.Commits, m.Local)
 	if err != nil {
+		return nil, fmt.Errorf("workspace mobility: %w", err)
+	}
+	// A committed receipt frees its slot inside the commit: wake slot waiters.
+	if m.StepCommitter, err = runner.NewWakeOnCommit(retained, in.Notifier); err != nil {
 		return nil, fmt.Errorf("workspace mobility: %w", err)
 	}
 	m.Resources = adaptsqlite.NewResourceCommitRepo(in.DB)
