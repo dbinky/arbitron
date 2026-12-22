@@ -206,19 +206,18 @@ func TestModelPinsWiringInteractiveResumeRejectsFallback(t *testing.T) {
 	require.NoError(t, err)
 	afterJSON, err := json.Marshal(after)
 	require.NoError(t, err)
-	// The refused turn's placement attempt is recorded on the trace (remote
+	// The refused turn ran (the model mismatch is found in its stream), so
+	// its one placement attempt is recorded on the trace as a failure (remote
 	// runners: turn placement is persisted even when the turn fails). Apart
-	// from that appended, non-completed placement, the record is unchanged.
+	// from that appended placement, the record is unchanged.
 	var beforeRec, afterRec map[string]any
 	require.NoError(t, json.Unmarshal(beforeJSON, &beforeRec))
 	require.NoError(t, json.Unmarshal(afterJSON, &afterRec))
 	beforeHist, _ := beforeRec["placementHistory"].([]any)
 	afterHist, _ := afterRec["placementHistory"].([]any)
-	require.Greater(t, len(afterHist), len(beforeHist), "the refused turn's placement is traced")
+	require.Len(t, afterHist, len(beforeHist)+1, "the refused turn records exactly one placement")
 	assert.Equal(t, beforeHist, afterHist[:len(beforeHist)], "earlier placements are preserved")
-	for _, p := range afterHist[len(beforeHist):] {
-		assert.NotEqual(t, "completed", p.(map[string]any)["outcome"], "the refused turn's placement is not a completion")
-	}
+	assert.Equal(t, "other", afterHist[len(beforeHist)].(map[string]any)["outcome"], "the refused turn's placement is a failure")
 	delete(beforeRec, "placementHistory")
 	delete(afterRec, "placementHistory")
 	assert.Equal(t, beforeRec, afterRec, "late model rejection must not persist the streamed response as success")
