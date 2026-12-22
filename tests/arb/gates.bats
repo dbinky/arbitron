@@ -905,7 +905,9 @@ record_go_args() {
   cat > "$T/stubs/go" <<EOS
 #!/bin/sh
 case "\$PWD" in *snap-base*) w=base ;; *) w=head ;; esac
-{ printf '%s' "\$w"; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'; } >> "$T/goargs"
+# One write per call: race shards call go at once.
+l="\$(printf '%s' "\$w"; for a in "\$@"; do printf '\t%s' "\$a"; done)"
+printf '%s\n' "\$l" >> "$T/goargs"
 exec "$T/stubs/go.real" "\$@"
 EOS
   chmod +x "$T/stubs/go"
@@ -2972,6 +2974,123 @@ esac'
   [ ! -s "$T/err" ]
   # Its working directory is gone.
   [ -z "$(ls -A "$T/tmpd")" ]
+}
+
+@test "signals: a gate signalled with TERM kills the gate container it is running" {
+  touch_go
+  stub docker 'case "$1" in
+  run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
+       n=0; while [ ! -e "'"$T"'/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 137 ;;
+  kill) : > "'"$T"'/killed"; exit 0 ;;
+esac'
+  export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test
+  snap > "$T/input"
+  sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ -e "$T/argv" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+  [ -e "$T/argv" ]
+  kill -TERM "$pid"
+  local rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 1 ]
+  n=0; until [ -e "$T/killed" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+  name="$(awk 'p == "--name" { print; exit } { p = $0 }' "$T/argv")"
+  [ -n "$name" ]
+  grep -qx "docker kill $name" "$T/stub.log"
+  [ ! -s "$T/out" ]
+}
+
+@test "signals: a gate signalled while race shards run kills every shard's container" {
+  shard_fixture 12
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  # docker runs the command after the image in its -w directory, except a
+  # shard (a -run without -count=1), which logs its --name to $T/shard.<name>
+  # and waits (at most 10s) for a kill of that name.
+  stub docker 'case "$1" in
+  run) shift; n=""; w=""
+       while [ $# -gt 0 ] && [ "$1" != arb-gate:test ]; do
+         case "$1" in --name) n="$2"; shift ;; -w) w="$2"; shift ;; esac; shift
+       done
+       shift
+       case " $* " in *" -count=1 "*) ;; *" -run "*)
+         : > "'"$T"'/shard.$n"; k=0
+         while [ ! -e "'"$T"'/killed.$n" ] && [ "$k" -lt 100 ]; do sleep 0.1; k=$((k + 1)); done; exit 137 ;; esac
+       cd "$w" && exec "$@" ;;
+  kill) : > "'"$T"'/killed.$2"; exit 0 ;;
+esac'
+  export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test
+  snap > "$T/input"
+  sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" --only race < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ "$(ls "$T" | grep -c '^shard\.')" -ge 3 ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+  [ "$(ls "$T" | grep -c '^shard\.')" -eq 3 ]
+  kill -TERM "$pid"
+  local rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 1 ]
+  for f in "$T"/shard.*; do
+    name="${f##*/shard.}"
+    n=0; until [ -e "$T/killed.$name" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+    grep -qx "docker kill $name" "$T/stub.log"
+  done
+}
+
+@test "signals: a race shard still waiting for a semaphore slot never starts once the gate is signalled" {
+  shard_fixture 12
+  gates . --only race
+  stub docker 'case "$1" in
+  run) shift; n=""; w=""
+       while [ $# -gt 0 ] && [ "$1" != arb-gate:test ]; do
+         case "$1" in --name) n="$2"; shift ;; -w) w="$2"; shift ;; esac; shift
+       done
+       shift
+       case " $* " in *" -count=1 "*) ;; *" -run "*)
+         : > "'"$T"'/shard.$n"; k=0
+         while [ ! -e "'"$T"'/killed.$n" ] && [ "$k" -lt 100 ]; do sleep 0.1; k=$((k + 1)); done; exit 137 ;; esac
+       cd "$w" && exec "$@" ;;
+  kill) : > "'"$T"'/killed.$2"; exit 0 ;;
+esac'
+  export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test ARB_TEST_SEM_LIMIT=1
+  snap > "$T/input"
+  # The gate leads its own process group, so whatever it leaves behind shows.
+  "$(PATH=/usr/bin:/bin command -v setsid)" sh -c 'echo $$ > "$1/pg"; exec sh "$2/gates.sh" --init-key init --slice-key slice --shared-gate "$3" --only race' \
+    _ "$T" "$LIB" "$SHARED" < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ "$(ls "$T" | grep -c '^shard\.')" -ge 1 ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+  [ "$(ls "$T" | grep -c '^shard\.')" -eq 1 ]
+  kill -TERM "$pid"
+  wait "$pid" || true
+  # The slot is free now: a shard run left waiting for it would start.
+  sleep 2
+  [ "$(ls "$T" | grep -c '^shard\.')" -eq 1 ]
+  # Nothing of the gate is left waiting for a slot.
+  [ -z "$(ps -eo pgid=,args= | awk -v g="$(cat "$T/pg")" '$1 == g')" ]
+}
+
+@test "signals: a gate signalled during the scripts gate stops at once" {
+  printf '#!/bin/sh\necho changed\n' > "$WORK/samples/s/x.sh"
+  printf '@test "t" { true; }\n' > "$WORK/samples/s/a_test.bats"
+  change
+  stub shellcheck 'echo $$ > "'"$T"'/started"; n=0; while [ ! -e "'"$T"'/release" ] && [ "$n" -lt 300 ]; do n=$((n + 1)); /bin/sleep 0.1; done'
+  snap > "$T/input"
+  sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" --only scripts < "$T/input" > "$T/out" 2> "$T/err" 3>&- &
+  local pid=$! n=0
+  until [ -e "$T/started" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+  [ -e "$T/started" ]
+  local t0; t0="$(date +%s)"
+  kill -TERM "$pid"
+  local rc=0
+  wait "$pid" || rc=$?
+  # The check itself was stopped, not left to run on.
+  local alive=0
+  sleep 0.5
+  ! kill -0 "$(cat "$T/started")" 2>/dev/null || alive=1
+  : > "$T/release"
+  [ "$alive" -eq 0 ]
+  [ "$rc" -eq 1 ]
+  [ $(( $(date +%s) - t0 )) -le 5 ]
+  [ ! -s "$T/out" ]
 }
 
 # --- --repeat (decision 0066) ---------------------------------------------

@@ -39,6 +39,14 @@
 # or package missing from the caches fails the command rather than opening
 # the network.
 #
+# The container dies with the runner. Each gets a unique --name
+# (arb-gate-<pid>-<time>-<random>). A TERM, INT or HUP ends the runner, and
+# its EXIT trap kills the container by name before it exits. A SIGKILL (an
+# Arbitron cancel kills the node's whole process group) cannot be trapped:
+# the engine's run reports its exit status down a pipe to a watcher in its
+# own session (setsid, when the host has it), and when the pipe closes
+# without one (everything here was killed), the watcher kills the container.
+#
 # Exit 125 when the container cannot be started (bad arguments, no image, no
 # engine); otherwise the command's own exit status.
 set -eu
@@ -87,9 +95,10 @@ check_cache() {
 # The command is in "$@". Append the engine options after it, then rotate the
 # command to the end, so no argument is ever re-split.
 N=$#
+NAME="arb-gate-$$-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')"
 # --entrypoint= clears the image's own entrypoint (the dev tools image starts
 # the dev server by default): the container runs only the gate's command.
-set -- "$@" run --rm --pull=never --init --entrypoint= --network none \
+set -- "$@" run --rm --pull=never --init --name "$NAME" --entrypoint= --network none \
   --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$SECCOMP" \
   --user "$(id -u):$(id -g)" \
   -v "$ROOT:$ROOT" -w "$CWD" \
@@ -128,4 +137,20 @@ while [ "$i" -lt "$N" ]; do
   i=$((i + 1))
 done
 
-exec "$ENGINE" "$@"
+# watch: the watcher (stdin: the pipe from the run). "done <status>" ends it
+# with that status; anything else, the pipe's end included, kills the container.
+# shellcheck disable=SC2016 # the watcher's own script
+WATCH='IFS= read -r l; case "$l" in "done "*) exit "${l#done }" ;; esac; "$1" kill "$2" >/dev/null 2>&1; exit 125'
+watch() {
+  if command -v setsid >/dev/null 2>&1; then setsid sh -c "$WATCH" _ "$ENGINE" "$NAME"
+  else sh -c "$WATCH" _ "$ENGINE" "$NAME"; fi
+}
+DONE=""
+trap 'trap "" HUP INT TERM; [ -n "$DONE" ] || "$ENGINE" kill "$NAME" >/dev/null 2>&1' EXIT
+trap 'exit 1' HUP INT TERM
+exec 4>&1
+{ rc=0; "$ENGINE" "$@" >&4 4>&- || rc=$?; printf 'done %s\n' "$rc"; } | watch 4>&- >/dev/null 2>&1 &
+rc=0
+wait "$!" || rc=$?
+DONE=1
+exit "$rc"

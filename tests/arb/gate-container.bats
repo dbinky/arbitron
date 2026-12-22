@@ -213,3 +213,59 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
   [[ "$stderr" == *gate-seccomp.json* ]]
   [ ! -e "$T/argv" ]
 }
+
+# --- The container dies with its runner
+
+# slow_stub: docker whose run logs its argv to $T/argv and then waits (at most
+# 10s) for $T/killed; kill creates $T/killed.
+slow_stub() {
+  stub docker 'case "$1" in
+  run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
+       n=0; while [ ! -e "'"$T"'/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 137 ;;
+  kill) : > "'"$T"'/killed"; exit 0 ;;
+esac'
+}
+cname() { awk 'p == "--name" { print; exit } { p = $0 }' "$T/argv"; }
+# wait_for <file>: until it exists, at most 10s.
+wait_for() { local n=0; until [ -e "$1" ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done; [ -e "$1" ]; }
+
+@test "each container gets its own name, even within one second" {
+  stub date 'echo 1700000000'
+  gc "$ROOT" "$ROOT/work" true
+  a="$(cname)"
+  gc "$ROOT" "$ROOT/work" true
+  b="$(cname)"
+  [[ "$a" == arb-gate-* ]]
+  [[ "$b" == arb-gate-* ]]
+  [ "$a" != "$b" ]
+}
+
+@test "a run that ends by itself kills nothing" {
+  DOCKER_RC=3 gc "$ROOT" "$ROOT/work" true
+  [ "$status" -eq 3 ]
+  [ -z "$(calls docker | grep '^kill')" ]
+}
+
+@test "TERM or HUP to the runner kills its container before the runner exits" {
+  slow_stub
+  for sig in TERM HUP; do
+    rm -f "$T/argv" "$T/killed"; : > "$T/stub.log"
+    sh "$LIB/gate-container.sh" "$ROOT" "$ROOT/work" go test ./... 3>&- >/dev/null 2>&1 &
+    pid=$!
+    wait_for "$T/argv"
+    kill -"$sig" "$pid"
+    rc=0; wait "$pid" || rc=$?
+    [ "$rc" -ne 0 ]
+    [ "$(calls docker | grep '^kill')" = "kill $(cname)" ]
+  done
+}
+
+@test "SIGKILL to the runner's whole process group still kills its container" {
+  ln -sf "$(PATH=/usr/bin:/bin command -v setsid)" "$T/bin/setsid"
+  slow_stub
+  setsid sh -c 'echo $$ > "$1/pg"; exec sh "$2/gate-container.sh" "$3" "$3/work" go test ./...' _ "$T" "$LIB" "$ROOT" 3>&- >/dev/null 2>&1 &
+  wait_for "$T/argv"
+  kill -KILL -- "-$(cat "$T/pg")"
+  wait_for "$T/killed"
+  grep -qx "docker kill $(cname)" "$T/stub.log"
+}

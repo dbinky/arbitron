@@ -66,7 +66,11 @@
 #   ARB_GATE_RUNNER=<file>  a /bin/sh script   } ARB_TEST_MODE=1 (tests);
 #                           called as <file> <root> <cwd> <cmd> [args...]
 # The gate container runs under the dev seccomp profile (gate-seccomp.json;
-# see gate-container.sh). Go test time limits: TIME LIMITS below.
+# see gate-container.sh). Go test time limits: TIME LIMITS below. A runner
+# runs in the background and is waited for, so a TERM, INT or HUP ends
+# gates.sh at once; on any exit it signals every runner still running, and
+# the container runner then kills its container (gate-container.sh also
+# outlives a SIGKILL of the whole process group for that).
 # git, jq and the secret scan run on the host, in the trusted repo only.
 #
 # GATES (skipped only when not applicable, or not selected):
@@ -344,9 +348,19 @@ case "$RACE_SHARD_MIN" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|
   *) die "ARB_RACE_SHARD_MIN_TESTS must be an integer from 1 to 99999: $RACE_SHARD_MIN" ;; esac
 
 TMP="$(mktemp -d)"
-# The prepared dashboard dependencies are made read-only; restore write
-# permission before removing them.
-trap 'trap "" HUP INT TERM; chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/run"
+# cleanup: on any exit, first stop every runner (and race shard run) still
+# running, each named by a file $TMP/run/<pid>: the container runner kills
+# its container when signalled. Then the working files go; the prepared
+# dashboard dependencies are read-only, so write permission comes back first.
+cleanup() {
+  set +f
+  for _cl_p in "$TMP"/run/*; do
+    [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
+  done
+  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"
+}
+trap 'trap "" HUP INT TERM; cleanup' EXIT
 trap 'exit 1' HUP INT TERM
 
 arb_sync || fail "$ARB_ERR"
@@ -400,29 +414,39 @@ fi
 # run_files <list> <cmd> [args...]: run <cmd> [args...] <file>... in the
 # snapshot, one argument per line of <list>, each passed literally: split on
 # newlines only, never globbed. (Changed paths with a control character,
-# newline included, are refused upstream.)
+# newline included, are refused upstream.) No subshell: a signal must reach
+# gates.sh while it waits.
 run_files() {
   _list="$1"; shift
-  (
-    set -f
-    IFS='
+  _rf_ifs="$IFS"; set -f
+  IFS='
 '
-    # shellcheck disable=SC2046 # split on newlines only, globbing off
-    run_in "$SNAP" "$SNAP" "$@" $(cat "$_list")
-  )
+  _rf_rc=0
+  # shellcheck disable=SC2046 # split on newlines only, globbing off
+  run_in "$SNAP" "$SNAP" "$@" $(cat "$_list") || _rf_rc=$?
+  IFS="$_rf_ifs"; set +f
+  return "$_rf_rc"
 }
 
 # run_in <root> <cwd> <cmd> [args...]: run branch code through the runner.
-# Exit 127: tool missing (host). Exit 126: runner missing.
+# Exit 127: tool missing (host). Exit 126: runner missing. The runner runs
+# in the background, named in $TMP/run, and is waited for: a signal then
+# ends gates.sh at once, and cleanup stops the runner (and so its container).
 run_in() {
   _root="$1"; _cwd="$2"; shift 2
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&- 6>&- 5>&-
+    (cd "$_cwd" && "$@") 9>&- 6>&- 5>&- &
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&- 5>&-
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&- 5>&- &
   fi
+  _ri_p=$!
+  : > "$TMP/run/$_ri_p"
+  _ri_rc=0
+  wait "$_ri_p" || _ri_rc=$?
+  rm -f "$TMP/run/$_ri_p"
+  return "$_ri_rc"
 }
 
 # go_test <root> <cwd> [args...]: go test -json [args...] through the runner,
@@ -670,8 +694,9 @@ race_suite() {
   while IFS="$(printf '\t')" read -r _rs_j _rs_r _rs_e _rs_p; do
     job_run "$_rs_d/$_rs_j" "$_rs_r" "$_rs_e" &
     printf '%s\n' "$!" >> "$_rs_d/pids"
+    : > "$TMP/run/$!"
   done < "$_rs_d/jobs"
-  while IFS= read -r _rs_pid; do wait "$_rs_pid" || true; done < "$_rs_d/pids"
+  while IFS= read -r _rs_pid; do wait "$_rs_pid" || true; rm -f "$TMP/run/$_rs_pid"; done < "$_rs_d/pids"
   # The shards' own snapshots go (j0 runs in <root>, the caller's).
   while IFS="$(printf '\t')" read -r _rs_j _rs_r _rs_e _rs_p; do
     [ "$_rs_j" = j0 ] || { chmod -R u+w "$_rs_r" 2>/dev/null; rm -rf "$_rs_r"; }
@@ -723,12 +748,16 @@ race_suite() {
 }
 
 # job_run <job-dir> <root> <stderr>: one go test -race run of race_suite,
-# under its own semaphore slot (run in the background). Its arguments are
+# under its own semaphore slot (run in the background, named in $TMP/run so
+# cleanup stops it, even while it waits for a slot). Its arguments are
 # <job-dir>/re and dir for a shard, else the directories of <job-dir>/../plain.
 # Writes <job-dir>/log and, when it ran, <job-dir>/done ("<rc> <wait>"), or
 # <job-dir>/semerr and semwait.
 job_run() {
   _jr_d="$1"; _jr_r="$2"
+  # The run's own copy of the evidence (6) and recording (5) locks: closed,
+  # so a run outliving the gate can never hold them.
+  exec 5>&- 6>&-
   if sem_acquire; then :; else
     printf '%s\n' "$SEM_ERR" > "$_jr_d/semerr"; printf '%s\n' "$SEM_WAIT" > "$_jr_d/semwait"; return 0
   fi
