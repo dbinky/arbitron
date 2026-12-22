@@ -95,6 +95,14 @@ type Engine struct {
 	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
 	// reverse.
 	walkersMu sync.Mutex
+	// retryGenerations is the per-instance retry generation, a sync.Map from
+	// instance id to *atomic.Uint64. A missing entry is generation 0. Retry
+	// samples it with one atomic load as its first action, before any lock or
+	// instance read; only retryTransitionLocked advances it, under walkersMu.
+	// Like walker ownership it is process-local and not persisted: a restart
+	// starts every instance at generation 0 and also loses the walker whose
+	// failure the old generation identified.
+	retryGenerations sync.Map // map[uuid.UUID]*atomic.Uint64
 	// contexts maps each instance id to its current registration.
 	contexts map[uuid.UUID]*walkerReg
 	// registrations holds every live walker registration by identity, so two
@@ -2283,16 +2291,38 @@ func (e *Engine) publishCancelledEvent(instanceID uuid.UUID) {
 	})
 }
 
+// retryGenerationLoad returns the current retry generation for id, or 0 when
+// none has been advanced yet. It never takes e.walkersMu and never blocks, so a
+// caller can sample it at any moment; it also never creates an entry, so an
+// unknown or unauthorized id cannot grow the map.
+func (e *Engine) retryGenerationLoad(id uuid.UUID) uint64 {
+	if v, ok := e.retryGenerations.Load(id); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
+}
+
+// advanceRetryGeneration increments the generation for id, creating the entry
+// at 0 first. The caller holds e.walkersMu and retryTransitionLocked is its
+// only caller, so the increment is the eligibility boundary for a concurrent
+// retry's snapshot.
+func (e *Engine) advanceRetryGeneration(id uuid.UUID) {
+	v, _ := e.retryGenerations.LoadOrStore(id, new(atomic.Uint64))
+	v.(*atomic.Uint64).Add(1)
+}
+
 // retryTransitionLocked performs Retry's hold check and every write the retry
 // makes, ending with the running transition and walker registration. The whole
 // section is atomic with respect to e.walkersMu: no admission that passed the
 // hold read can be observed without its walker, and a hold raised before the
-// read refuses the retry with nothing written.
+// read refuses the retry with nothing written. It also refuses a caller whose
+// generation snapshot predates the failure it would retry.
 func (e *Engine) retryTransitionLocked(
 	ctx context.Context,
 	instanceID uuid.UUID,
 	inst *instance.Instance,
 	variableEdits map[string]any,
+	generation uint64,
 ) (context.Context, error) {
 	e.walkersMu.Lock()
 	defer e.walkersMu.Unlock()
@@ -2300,6 +2330,28 @@ func (e *Engine) retryTransitionLocked(
 	if e.maintenanceHold != nil && e.maintenanceHold.Held(ctx) {
 		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
 	}
+
+	// Re-read under the lock: the caller's eligibility check ran before this
+	// section, so another transition may already have retried, resumed or
+	// cancelled the run. Only a row that is still failed may be retried, and
+	// the re-read instance is the one the writes below act on.
+	current, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get instance: %w", err)
+	}
+	if current == nil {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, instance.ErrNotFound)
+	}
+	// Give a changed generation precedence over the state: a losing caller
+	// whose snapshot predates the winning increment is refused as a stale retry
+	// even when the winner has already left the row running or failed it again.
+	if e.retryGenerationLoad(instanceID) != generation {
+		return nil, fmt.Errorf("instance %s: the failure was already retried: %w", instanceID, instance.ErrNotFailed)
+	}
+	if current.State != instance.StateFailed {
+		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
+	}
+	inst = current
 
 	// Apply variable edits.
 	if variableEdits != nil {
@@ -2336,12 +2388,22 @@ func (e *Engine) retryTransitionLocked(
 	if err != nil {
 		return nil, fmt.Errorf("failed to update state: %w", err)
 	}
+	// Advancing the generation is the eligibility boundary for concurrent
+	// callers: a snapshot taken before this increment is stale once this retry
+	// succeeds, while one taken after it sees the new generation.
+	e.advanceRetryGeneration(instanceID)
 	return runCtx, nil
 }
 
 // Retry resumes a failed instance from the failed node, optionally
 // applying variable edits.
 func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error {
+	// The eligibility snapshot is Retry's first action, before any lock or
+	// instance read. It never blocks, so a concurrent transition holding
+	// walkersMu cannot delay it; the transition re-checks this value under the
+	// lock.
+	generation := e.retryGenerationLoad(instanceID)
+
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
 		return err
@@ -2360,7 +2422,7 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 	// registration, one walkersMu section: a hold raised before the read refuses
 	// with nothing written, and one raised after it cannot stop a retry whose
 	// walker the report can already see.
-	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits, generation)
 	if err != nil {
 		return err
 	}
