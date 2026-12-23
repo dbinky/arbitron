@@ -126,7 +126,7 @@ CIDF="$W/cid"
 # comes later, or that outlives every try, is the reaper's: its labels name
 # this runner, gone by then.
 EP=""; RC=""
-# shellcheck disable=SC2329 # the EXIT trap
+# shellcheck disable=SC2317,SC2329 # the EXIT trap (older shellcheck reports it as SC2317)
 stop() {
   case "$RC" in ''|12[5-9]|1[3-9][0-9]|2[0-9][0-9]) ;; *) rm -rf "$W"; return 0 ;; esac
   _i=0
