@@ -1,6 +1,7 @@
 package apimap
 
 import (
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/schedule"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -24,6 +25,8 @@ var scheduleSentinels = []error{
 	schedule.ErrIntervalTooFrequent,
 	// Run-now on a schedule whose workflow is missing or deleted (G-31).
 	workflow.ErrNotFound,
+	// Run-now is a new run, so it meets the same start refusal as a trigger.
+	provider.ErrSecondModelFamilyRequired,
 }
 
 // ClassifySchedule classifies a schedule-operation error with the schedule

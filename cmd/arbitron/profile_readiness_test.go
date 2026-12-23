@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +21,9 @@ import (
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/schedule"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -195,5 +199,74 @@ func TestProfileReadiness_Root(t *testing.T) {
 		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
 		assertStarts("ARB-baseline")
 		assertStarts("ARB-gate-smoke")
+	})
+	t.Run("rerun_and_run_now", func(t *testing.T) {
+		configPath := keyFreeConfigRoot(t)
+		ephemeralMasterKey(t)
+		t.Setenv("ARBITRON_SAMPLES_SEED", "false")
+		useFakeClaude(t)
+
+		ctx := context.Background()
+		ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
+		require.NoError(t, err)
+		t.Cleanup(func() { ds.Close(ctx) })
+		require.NoError(t, ds.Start(ctx))
+		for _, bundled := range provider.BundledDefaults() {
+			waitProfileStored(t, ds, bundled.Alias)
+		}
+		admin := adminCtxForLocalUser(t, ds)
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Shared(), "ARB-baseline", readinessTransform("ARB-baseline")))
+		require.NoError(t, ds.workflowSvc.BackfillRegistry(admin))
+
+		router := adapthttp.NewRouterFromDeps(ds.httpDeps())
+		mcpSrv := newMCPServer(ds)
+
+		// A second family lets the prior run happen.
+		secretBytes := make([]byte, 16)
+		_, err = rand.Read(secretBytes)
+		require.NoError(t, err)
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, hex.EncodeToString(secretBytes)))
+		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "second-judge", Kind: provider.ProfileKindChat,
+			ConnectionRef: "second", SelectionMode: provider.SelectionPinned, Model: "deepseek/deepseek-v4.1-flash"})
+		require.NoError(t, err)
+
+		priorID, _, err := ds.eng.Trigger(admin, "ARB-baseline", map[string]any{}, "normal")
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			inst, err := ds.instanceRepo.Get(ctx, priorID)
+			return err == nil && inst.State == instance.StateCompleted
+		}, 30*time.Second, 20*time.Millisecond, "the prior run completes")
+		sched, err := ds.scheduleSvc.Create(admin, schedule.CreateInput{
+			WorkflowName: "ARB-baseline", CronExpr: "0 0 1 1 *", Enabled: true,
+		})
+		require.NoError(t, err)
+
+		// Back to one family.
+		_, err = ds.db.Exec(`DELETE FROM connections WHERE name = 'second'`)
+		require.NoError(t, err)
+		before := instanceRows(t, ds)
+
+		for _, op := range []struct {
+			path, tool string
+			id         uuid.UUID
+		}{
+			{"/api/v1/instances/" + priorID.String() + "/rerun", "instance_rerun", priorID},
+			{"/api/v1/schedules/" + sched.ID.String() + "/run", "schedule_run_now", sched.ID},
+		} {
+			rec := apiCall(t, router, http.MethodPost, op.path, nil)
+			assert.Equal(t, http.StatusConflict, rec.Code, "REST %s: %s", op.tool, rec.Body.String())
+			// These routes keep their own error text, which carries 0086's message.
+			body := apiJSON[map[string]string](t, rec)
+			assert.Equal(t, "CONFLICT", body["code"], "REST %s", op.tool)
+			assert.Contains(t, body["error"], secondFamilyMessage, "REST %s", op.tool)
+
+			res := callMCPTool(t, mcpSrv, admin, op.tool, map[string]any{"id": op.id.String()})
+			if assert.True(t, res.IsError, "MCP %s: %s", op.tool, mcpText(t, res)) {
+				got := toolError(t, res)
+				assert.Equal(t, "CONFLICT", got.Error.Code, "MCP %s", op.tool)
+				assert.Contains(t, got.Error.Message, secondFamilyMessage, "MCP %s", op.tool)
+			}
+			assert.Equal(t, before, instanceRows(t, ds), "a refused %s creates and queues nothing", op.tool)
+		}
 	})
 }

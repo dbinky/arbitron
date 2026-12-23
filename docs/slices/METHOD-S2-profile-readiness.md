@@ -150,14 +150,14 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 2 — Carry the refusal through other new-run routes
 
-- [ ] Extend `cmd/arbitron:TestProfileReadiness_Root` with `rerun_and_run_now`.
+- [x] Extend `cmd/arbitron:TestProfileReadiness_Root` with `rerun_and_run_now`.
   On one family, rerun a terminal `ARB-` instance and fire an enabled schedule
   for a visible `ARB-` workflow through their existing REST and MCP entry
   points. Use an otherwise eligible prior run and schedule so the attempt
   reaches `Engine.trigger`. Assert 409 `CONFLICT` and MCP `CONFLICT`, 0086's
   message and no new run or queue entry for either. Run the subtest and
   confirm the current operation-local error mapping fails these checks.
-- [ ] Include the sentinel in the existing REST rerun and shared run-now
+- [x] Include the sentinel in the existing REST rerun and shared run-now
   classifiers. MCP rerun uses `ToolError` and schedule run-now already shares
   `ClassifySchedule`. Keep the guard on the common trigger path for spawned
   workflows, workflow-kind group tasks, reruns and scheduled starts. This
