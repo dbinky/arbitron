@@ -1,12 +1,12 @@
 # ARB orchestrator status
 
-Updated 2026-12-07. Overwritten on every bookkeeping pass.
+Updated 2026-12-23. Overwritten on every bookkeeping pass.
 
 ## Epics
 
 | Epic | Phase | State |
 |---|---|---|
-| remote-runners | Phase 0, bootstrap (design §13) | In progress; the epic itself starts after bootstrap |
+| remote-runners | Phase 1 (design §14): fixing the branch regressions | Three ARB-fix runs on the epic branch (retry-after-restart, startup without network, runner wiring fixture). #318 (the branch's failing tests) merged into the branch. Next: #310, merge main in, re-record the Linux baseline, then ARB-epic. Estimate: the epic merges about Jan 8–12 |
 
 ## Bootstrap (design §13)
 
@@ -23,14 +23,18 @@ Updated 2026-12-07. Overwritten on every bookkeeping pass.
 
 ## In flight
 
-`ARB-slice` runs: RR-automatic-restart `76422eec` (DeepSeek doer, two-hour limit) and the HOLD-S3 resume `56b25af9` (GLM doer, 0054). See [inflight.md](inflight.md).
+Three ARB-fix runs on the remote-runners branch, plus #316 (race sharding) in its final fixes. See [inflight.md](inflight.md). From 2026-12-23 to 2027-01-03 16:00 PT, new ARB runs use Sonnet 5.6 low doers (record 0170).
 
 ## Blocked
 
-- Nothing on the owner. `promote-prod.sh` acts on prod only after the data lock (0052) and the token fence (0053) ship and are promoted; until then it is built, tested and dry-run on dev and refuses prod.
+- Nothing on the owner. Gate time (unsharded race runs of 4–10 hours) is the main drag; #316 and the gate-frequency builds (0166) address it.
 
 ## Decision requests
 
+- DR-075: answered 2026-12-22 (1B, 2A, 3A); [records 0161–0163](../../decisions/).
+- DR-076: answered 2026-12-22 (1B, 2B); [records 0164–0165](../../decisions/).
+- DR-077: answered 2026-12-22 (1A, 2A, 3A); [records 0167–0169](../../decisions/).
+- Owner decisions in session, 2026-12-22 and 2026-12-23: gates run less often ([0166](../../decisions/0166-gates-run-less-often.md)); the 2x window ([0170](../../decisions/0170-two-x-window-runs-arb-doers-on-sonnet-low.md)); race sharding merges with a known scanner gap ([0171](../../decisions/0171-race-sharding-merges-with-a-known-scanner-gap.md)).
 - DR-001: answered 2026-12-02 (all recommendations); [records 0001–0004](../../decisions/).
 - DR-002: answered 2026-12-02 (all recommendations); [records 0005–0007](../../decisions/). The remote-runners spec, design and plans carry them (#47).
 - DR-003: answered 2026-12-04 (all recommendations); [records 0013–0014](../../decisions/). Both are engine changes, to be built through ARB runs.
@@ -51,6 +55,6 @@ Updated 2026-12-07. Overwritten on every bookkeeping pass.
 
 ## Next 3 actions
 
-1. The data lock (0052) as a slice through ARB-slice, then the token fence (0053). PR #85: a design note revising DR-007's commit rule for commit per target (0051), its review, and the rework.
-2. The Vitest check (0035–0038): design note merged (#119); the owner's build-input decision request, then the rebuild from main and ARB-fix runs for the dashboard flakes.
-3. `promote-prod.sh`: design note merged (#120); the `arbdev.sh` evidence prerequisites are in cross-family review; then the script, its bats tests and the dev dry run. The exact-scope hold slice (0041, 0044) after the HOLD-S3 resume.
+1. Land #316 (race sharding) and install it; then build the three gate-frequency slices (#321, #324, #326).
+2. Finish the three epic-branch fixes, merge them and #310 into the branch, merge main in, re-record the Linux baseline, then run ARB-epic.
+3. ARB-fix follow-ups: the admission retry_pending leak, the CLI rate-limit id leak, and test names from `go test -list`.
