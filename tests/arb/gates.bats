@@ -2593,20 +2593,6 @@ out() {
   [[ "$(gd race)" == *incomplete*TestGhost* ]]
 }
 
-@test "race shards: a test declared in a form the source scan does not read still runs, in the catch-all" {
-  printf 'package thing\n\nimport "testing"\n\nfunc TestOdd(\n\tt *testing.T,\n) {\n}\n\nfunc TestÜber(t *testing.T) {}\n' \
-    > "$WORK/domain/thing/odd_test.go"
-  SHARD_EVENTS="TestOdd TestÜber" shard_fixture 12
-  record_go_args
-  gates . --only race
-  [ "$(gs race)" = pass ]
-  [ "$(shard_args head -skip | wc -l)" = 1 ]
-  for t in TestOdd TestÜber; do
-    [ "$(passes "$t")" = 1 ]
-    ! shard_names head | grep -qx "$t" || false
-  done
-}
-
 @test "race shards: a name declared twice (an internal and an external test) runs the package unsharded" {
   printf 'package thing_test\n\nimport "testing"\n\nfunc Test03(t *testing.T) {}\n' > "$WORK/domain/thing/ext_test.go"
   shard_fixture 12
@@ -2623,21 +2609,70 @@ out() {
   done
 }
 
-@test "race shards: tests of a file go may leave out are never assigned; those it builds run in the catch-all" {
-  printf 'package thing\n\nimport "testing"\n\nfunc TestOnLinux(t *testing.T) {}\n' > "$WORK/domain/thing/x_linux_test.go"
-  printf '//go:build unix\n\npackage thing\n\nimport "testing"\n\nfunc TestCons(t *testing.T) {}\n' > "$WORK/domain/thing/cons_test.go"
+# unsharded_by <file> <content> <name>...: shard_fixture 12, with <file> (in
+# domain/thing) holding <content> and every <name> run at base and head; the
+# race gate passes, and no run of the package is a shard.
+unsharded_by() {
+  printf '%s' "$2" > "$WORK/domain/thing/$1"
+  SHARD_EVENTS="${*:3}" shard_fixture 12
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  for w in base head; do
+    [ -z "$(shard_runs "$w")" ]
+    [ -z "$(shard_args "$w" -skip)" ]
+  done
+  [ "$(passes Test05)" = 1 ]
+}
+
+@test "race shards: a test declared in a form the source scan does not read runs the package unsharded" {
+  unsharded_by odd_test.go "$(printf 'package thing\n\nimport "testing"\n\nfunc TestOdd(\n\tt *testing.T,\n) {\n}\n')" TestOdd
+  [ "$(passes TestOdd)" = 1 ]
+}
+
+@test "race shards: a non-ASCII test name runs the package unsharded" {
+  unsharded_by uni_test.go "$(printf 'package thing\n\nimport "testing"\n\nfunc TestÜber(t *testing.T) {}\n')" TestÜber
+}
+
+# Review of #316, round 3, finding 1: a catch-all can only skip what it is
+# never asked to account for. A test in a file go builds on some platforms
+# only, or a TestMain (which can stop later tests: -failfast), makes the
+# declared names incomplete or their running uncertain: the package runs
+# unsharded.
+@test "race shards: a _GOOS or _GOARCH test file runs the package unsharded" {
+  unsharded_by x_linux_test.go "$(printf 'package thing\n\nimport "testing"\n\nfunc TestOnLinux(t *testing.T) {}\n')" TestOnLinux
+}
+
+@test "race shards: a test file with a //go:build or // +build line runs the package unsharded" {
+  unsharded_by cons_test.go "$(printf '//go:build unix\n\npackage thing\n\nimport "testing"\n\nfunc TestCons(t *testing.T) {}\n')" TestCons
+}
+
+@test "race shards: a legacy // +build line runs the package unsharded" {
+  unsharded_by old_test.go "$(printf '// +build linux\n\npackage thing\n\nimport "testing"\n\nfunc TestOld(t *testing.T) {}\n')" TestOld
+}
+
+@test "race shards: a TestMain runs the package unsharded" {
+  unsharded_by main_test.go "$(printf 'package thing\n\nimport (\n\t"flag"\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\t_ = flag.Set("test.failfast", "true")\n\tos.Exit(m.Run())\n}\n')"
+}
+
+@test "race shards: a symlinked test file runs the package unsharded" {
+  printf 'package thing\n\nimport "testing"\n\nfunc TestLinked(t *testing.T) {}\n' > "$WORK/domain/thing/real.go.txt"
+  ln -s real.go.txt "$WORK/domain/thing/link_test.go"
+  unsharded_by keep.txt x TestLinked
+}
+
+@test "race shards: a test file go never builds (_ or . first) neither shards nor stops sharding" {
   printf 'package thing\n\nimport "testing"\n\nfunc TestIgn(t *testing.T) {}\n' > "$WORK/domain/thing/_ign_test.go"
-  SHARD_EVENTS="TestOnLinux TestCons" shard_fixture 12
+  printf 'package thing\n\nimport "testing"\n\nfunc TestDot(t *testing.T) {}\n' > "$WORK/domain/thing/.dot_test.go"
+  shard_fixture 12
   record_go_args
   gates . --only race
   [ "$(gs race)" = pass ]
   [ "$(shard_args head -skip | wc -l)" = 1 ]
-  for t in TestOnLinux TestCons TestIgn; do
+  for t in TestIgn TestDot; do
     ! shard_names head | grep -qx "$t" || false
     ! shard_args head -skip | pat_names | grep -qx "$t" || false
   done
-  [ "$(passes TestOnLinux)" = 1 ]
-  [ "$(passes TestCons)" = 1 ]
 }
 
 @test "race shards: a test its shard reports twice fails the gate, even when both runs pass" {
@@ -2880,14 +2915,14 @@ exec "'"$T"'/bin/awk" "$@"'
   ARB_RACE_SHARDS=1 gates;             [ "$status" -eq 0 ]
 }
 
-@test "race shards: real go test: subtests, Example, Fuzz and Unicode names each run exactly once" {
+@test "race shards: real go test: subtests, Example and Fuzz names each run exactly once" {
   local gobin; gobin="$(PATH="$ORIG_PATH" command -v go || true)"
   [ -n "$gobin" ] && PATH="$ORIG_PATH" command -v gcc >/dev/null || skip "needs go and a C compiler (-race)"
   rm "$T/stubs/go"
   export PATH="$T/stubs:$T/bin:$ORIG_PATH" GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local
   { printf 'package thing\n\nimport (\n\t"fmt"\n\t"testing"\n)\n\n'
     for i in $(seq 1 12); do printf 'func Test%s(t *testing.T) { t.Run("sub", func(t *testing.T) {}) }\n' "$i"; done
-    printf 'func TestÜber(t *testing.T) {}\nfunc Test_x(t *testing.T) {}\n'
+    printf 'func Test_x(t *testing.T) {}\n'
     printf 'func FuzzF(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, n int) {}) }\n'
     printf 'func Example() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n'
     printf 'func Example_quiet() {\n\tfmt.Println(1)\n}\n'; } > "$WORK/domain/thing/many_test.go"
@@ -2901,7 +2936,7 @@ exec "'"$T"'/bin/awk" "$@"'
   [[ "$(gd race)" == *"./domain/thing in 3 shards"* ]]
   L="$(evidence)/logs/race.json"
   # Unanchored, Test1 would also run Test10, Test11 and Test12.
-  for t in Test1 Test10 Test11 Test12 Test9 TestÜber Test_x FuzzF Example TestRoot TestA TestExternal; do
+  for t in Test1 Test10 Test11 Test12 Test9 Test_x FuzzF Example TestRoot TestA TestExternal; do
     [ "$(jq -r --arg t "$t" 'select(.Action == "pass" and .Test == $t) | .Test' "$L" | wc -l)" = 1 ]
   done
   [ "$(jq -r 'select(.Action == "pass" and .Test == "Test5/sub") | .Test' "$L" | wc -l)" = 1 ]
@@ -2931,6 +2966,60 @@ race_fail_base() {
   gates . --only race
   [ "$(gs race)" = fail ]
   [[ "$(gd race)" == *"panicked or crashed"* ]]
+}
+
+# raw <pkg> <test|-> <text>: one output event of <text> exactly (no newline added).
+raw() {
+  if [ "$2" = - ]; then jq -nc --arg p "example.com/m/$1" --arg o "$3" '{Action:"output", Package:$p, Output:$o}'
+  else jq -nc --arg p "example.com/m/$1" --arg t "$2" --arg o "$3" '{Action:"output", Package:$p, Test:$t, Output:$o}'; fi
+}
+
+# Review of #316, round 3, finding 2: go test writes a crash's diagnostic
+# without first ending the line the binary left unfinished.
+@test "race: a crash diagnostic after unterminated package output, or split across events, fails the gate (unsharded)" {
+  touch_go
+  race_fail_base
+  for msg in 'signal: killed' 'panic: boom' 'fatal error: out of memory' '*** Test killed: ran too long'; do
+    # After output with no newline, in one event.
+    { ev domain/thing TestA run; ev domain/thing TestA fail; ev domain/thing TestRoot run; ev domain/thing TestRoot pass
+      raw domain/thing - "teardown...$msg"$'\n'; ev domain/thing - fail; } > "$T/race.json"
+    gates . --only race
+    [ "$(gs race)" = fail ]
+    [[ "$(gd race)" == *"panicked or crashed"* ]]
+    # After output with no newline, in the next event.
+    { ev domain/thing TestA run; ev domain/thing TestA fail; ev domain/thing TestRoot run; ev domain/thing TestRoot pass
+      raw domain/thing - 'teardown...'; raw domain/thing - "$msg"$'\n'; ev domain/thing - fail; } > "$T/race.json"
+    gates . --only race
+    [ "$(gs race)" = fail ]
+    [[ "$(gd race)" == *"panicked or crashed"* ]]
+    # Split across two events, at the start of a line of a test's output.
+    { ev domain/thing TestA run; raw domain/thing TestA 'x'$'\n'"${msg:0:4}"; raw domain/thing TestA "${msg:4}"$'\n'
+      ev domain/thing TestA fail; ev domain/thing TestRoot run; ev domain/thing TestRoot pass; ev domain/thing - fail; } > "$T/race.json"
+    gates . --only race
+    [ "$(gs race)" = fail ]
+    [[ "$(gd race)" == *"panicked or crashed"* ]]
+  done
+}
+
+# Review of #316, round 3, finding 3: the merge must see one record for every
+# scheduled run, never judge what is left.
+@test "race shards: a run whose record collection loses fails the gate, whatever the other runs say" {
+  shard_fixture 12
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  # The record step for j1 prints nothing and exits 0.
+  stub jq 'case " $* " in *" --arg j j1 "*"--rawfile names"*) exit 0 ;; esac
+exec "'"$T"'/bin/jq" "$@"'
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"not every go test -race run gave one record"* ]]
+  # The record step for j1 labels it j9, a run never scheduled.
+  stub jq 'case " $* " in *" --arg j j1 "*"--rawfile names"*)
+  for x in "$@"; do shift; [ "$x" != j1 ] || x=j9; set -- "$@" "$x"; done ;; esac
+exec "'"$T"'/bin/jq" "$@"'
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"not every go test -race run gave one record"* ]]
 }
 
 @test "race: a package failing outside any test fails the gate even when the baseline package fails (unsharded)" {
@@ -3405,14 +3494,14 @@ esac'
   [ -z "$(ls -A "$T/tmpd")" ]
 }
 
-@test "signals: a gate signalled with TERM or INT kills the gate container it is running" {
+@test "signals: a gate signalled with TERM or INT removes the gate container it is running" {
   touch_go
   stub docker 'case "$1" in
   run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
        c=""; x=""; for a in "$@"; do [ "$x" != 1 ] || c="$a"; x=""; [ "$a" != --cidfile ] || x=1; done
        printf "c0ffee%s" "$$" > "$c"
        n=0; while [ ! -e "'"$T"'/killed" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 137 ;;
-  kill) printf "%s" "$2" > "'"$T"'/killed"; exit 0 ;;
+  rm) for a in "$@"; do id="$a"; done; printf "%s" "$id" > "'"$T"'/killed"; exit 0 ;;
 esac'
   export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test
   snap > "$T/input"
@@ -3431,7 +3520,7 @@ esac'
     n=0; until [ -e "$T/killed" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
     id="$(cat "$T/killed")"
     [[ "$id" == c0ffee* ]]
-    [ "$(calls docker | grep '^kill')" = "kill $id" ]
+    [ "$(calls docker | grep -E '^(kill|rm)')" = "rm -f $id" ]
     [ ! -s "$T/out" ]
   done
 }
@@ -3451,14 +3540,14 @@ esac'
   [ "$(calls docker | grep -c '^rm -f dead1$')" = 1 ]
 }
 
-@test "signals: a gate signalled while race shards run kills every shard's container" {
+@test "signals: a gate signalled while race shards run removes every shard's container" {
   shard_fixture 12
   gates . --only race
   [ "$(gs race)" = pass ]
   # docker runs the command after the image in its -w directory, except a
   # shard (a -run or -skip without -count=1), which logs its container id
   # (the one it wrote to its --cidfile) to $T/shard.<id> and waits (at most
-  # 10s) for a kill of that id.
+  # 10s) for a removal (rm -f) of that id.
   stub docker 'case "$1" in
   run) shift; n="c0ffee$$"; w=""
        while [ $# -gt 0 ] && [ "$1" != arb-gate:test ]; do
@@ -3469,7 +3558,7 @@ esac'
          : > "'"$T"'/shard.$n"; k=0
          while [ ! -e "'"$T"'/killed.$n" ] && [ "$k" -lt 100 ]; do sleep 0.1; k=$((k + 1)); done; exit 137 ;; esac
        cd "$w" && exec "$@" ;;
-  kill) : > "'"$T"'/killed.$2"; exit 0 ;;
+  rm) for a in "$@"; do id="$a"; done; : > "'"$T"'/killed.$id"; exit 0 ;;
 esac'
   export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test
   snap > "$T/input"
@@ -3484,7 +3573,7 @@ esac'
   for f in "$T"/shard.*; do
     id="${f##*/shard.}"
     n=0; until [ -e "$T/killed.$id" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
-    grep -qx "docker kill $id" "$T/stub.log"
+    grep -qx "docker rm -f $id" "$T/stub.log"
   done
 }
 
@@ -3501,7 +3590,7 @@ esac'
          : > "'"$T"'/shard.$n"; k=0
          while [ ! -e "'"$T"'/killed.$n" ] && [ "$k" -lt 100 ]; do sleep 0.1; k=$((k + 1)); done; exit 137 ;; esac
        cd "$w" && exec "$@" ;;
-  kill) : > "'"$T"'/killed.$2"; exit 0 ;;
+  rm) for a in "$@"; do id="$a"; done; : > "'"$T"'/killed.$id"; exit 0 ;;
 esac'
   export ARB_GATE_RUNNER="$LIB/gate-container.sh" ARB_GATE_IMAGE=arb-gate:test ARB_TEST_SEM_LIMIT=1
   snap > "$T/input"

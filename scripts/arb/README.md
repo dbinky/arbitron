@@ -67,20 +67,25 @@ A large package's `-race` run is split by test name. Two variables tune it
 - `ARB_RACE_SHARDS` (default `5`, `1` to `99`; `1` never shards): the number
   of shards. Shards `1` to `N-1` run `go test -race -run '^(A|B|...)$'` on
   their names; the last is a catch-all, `-skip '^(the others' names)$'`, which
-  runs its own names and every test the source scan did not list (examples,
-  tests in files with a build constraint, unusual spellings).
+  runs its own names and the examples.
 - `ARB_RACE_SHARD_MIN_TESTS` (default `200`, `1` to `99999`): the fewest
   declared top-level tests that make a package sharded.
 
 The names come from the package's `_test.go` source at that commit, never
 from running it, and a name's shard is a hash of the name alone, so adding a
-test moves no other. A name declared twice (an internal and an external test)
-runs the package unsharded. Every race run, sharded or not, must be clean
+test moves no other. A package runs unsharded when the scan cannot show
+that its names are every test go can run and that only go test decides
+which run: a name declared twice (an internal and an external test), a
+`_test.go` file with a build constraint (`//go:build`, `// +build`, a GOOS or
+GOARCH name suffix) or that is not a regular file, a `TestMain`, or a test
+function in any form but gofmt's one-line ASCII declaration. Every race run, sharded or not, must be clean
 evidence before any baseline or re-run can excuse a failure: an exit status
 other than 0 or 1, a malformed line, a `panic:`, `fatal error:`,
-`*** Test killed` or `signal:` line, an unfinished or ambiguous repeated
+`*** Test killed` or `signal:` line (or that text anywhere in the package's
+own output, after a line the binary left unfinished), an unfinished or ambiguous repeated
 test, or a package failure no test explains fails the race gate outright.
-Each declared name must have exactly one result, in its own shard.
+Each declared name must have exactly one result, in its own shard, and
+every scheduled run must give exactly one record before the results merge.
 
 ## Gate containers
 
@@ -88,13 +93,17 @@ Each declared name must have exactly one result, in its own shard.
 `arb.gate.pid` (the runner's pid), `arb.gate.start` (its start time from
 `/proc/<pid>/stat`) and `arb.gate.pidns` (its pid namespace). When the runner
 is signalled (TERM, HUP; `gates.sh` sends TERM) or the engine client dies,
-its EXIT trap kills the container by that id, with every engine call bounded
-by `timeout`. There is no watcher process and `setsid` is not needed.
+its EXIT trap removes the container by that id (`docker rm -f`, which works
+on a created container as on a running one), up to three tries, every engine
+call bounded by `timeout`. There is no watcher process and `setsid` is not needed.
 
 A SIGKILL of the whole process group (an Arbitron cancel) runs no trap.
 `gate-reaper.sh` covers that: it removes every container labelled
 `arb.gate.pid` whose runner (pid and start time, in the reaper's own pid
-namespace) no longer exists, and never touches a live runner's container.
+namespace) is shown to be gone (no such process, a zombie, or another start
+time), and never touches a live runner's container; a runner it cannot read
+is left alone and reported. It also removes a container whose id came after
+its runner stopped waiting for it.
 `gates.sh` runs it before its first gate. Also run it every minute, as the
 user the gates run as, for example from cron:
 

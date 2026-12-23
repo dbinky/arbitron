@@ -216,15 +216,21 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
 
 # --- The container dies with its runner, or the reaper removes it
 
-# cid_stub: a docker whose run logs its argv to $T/argv, waits $CREATE_DELAY
-# seconds (default 0: creation), writes its container id (c0ffee<pid>) to the
-# --cidfile and the labels (pid start pidns) to $T/labels.<id>, marks
-# $T/running.<id>, and then runs until $T/killed.<id> (exit 137) or
-# $T/finish.<id> (exit 0) appears (at most 10s;
-# with CLIENT_DIES=1 the client SIGKILLs itself at once, the "container"
-# running on). kill <id> waits $KILL_DELAY seconds, then marks
-# $T/killed.<id>. For the reaper: ps lists every running id; inspect prints
-# an id's labels; rm -f marks it killed.
+# cid_stub: a docker whose run, as the real one, first creates the container
+# and then starts it. It logs its argv to $T/argv, waits $CREATE_DELAY
+# seconds (default 0), creates the container: writes its id (c0ffee<pid>)
+# to the --cidfile, the labels (pid start pidns) to $T/labels.<id>, and
+# marks $T/created.<id>. It then waits $START_DELAY seconds (default 0) and
+# starts it, unless it was removed meanwhile (exit 125, as docker start of a
+# removed container): marks $T/running.<id> and $T/started.<id>, and runs
+# until $T/killed.<id> (exit 137) or $T/finish.<id> (exit 0) appears (at
+# most 10s; with CLIENT_DIES=1 the client SIGKILLs itself at once, the
+# "container" running on). kill <id> fails unless the container runs, as
+# the engine refuses to kill a container that is not running. rm -f <id>
+# (created or running) waits $RM_DELAY seconds, then marks $T/killed.<id>
+# and $T/removed.<id>; with RM_FAIL_FIRST=1 the first rm fails and does
+# nothing. For the reaper: ps lists every created id not removed; inspect
+# prints an id's labels.
 cid_stub() {
   stub docker 'case "$1" in
   run) for a in "$@"; do printf "%s\n" "$a"; done > "'"$T"'/argv"
@@ -232,15 +238,21 @@ cid_stub() {
        sleep "${CREATE_DELAY:-0}"
        id="c0ffee$$"
        awk -F= "/^arb.gate.pid=/ { p = \$2 } /^arb.gate.start=/ { s = \$2 } /^arb.gate.pidns=/ { n = \$2 } END { print p, s, n }" "'"$T"'/argv" > "'"$T"'/labels.$id"
-       : > "'"$T"'/running.$id"
        printf "%s" "$id" > "$c"
+       : > "'"$T"'/created.$id"
+       sleep "${START_DELAY:-0}"
+       [ ! -e "'"$T"'/removed.$id" ] || exit 125
+       : > "'"$T"'/running.$id"; : > "'"$T"'/started.$id"
        [ -z "${CLIENT_DIES:-}" ] || kill -KILL $$
        n=0; while [ ! -e "'"$T"'/killed.$id" ] && [ ! -e "'"$T"'/finish.$id" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
        rm -f "'"$T"'/running.$id"; [ -e "'"$T"'/killed.$id" ] && exit 137; exit 0 ;;
-  kill) sleep "${KILL_DELAY:-0}"; : > "'"$T"'/killed.$2"; exit 0 ;;
-  ps) for f in "'"$T"'"/running.*; do [ ! -e "$f" ] || printf "%s\n" "${f##*/running.}"; done ;;
+  kill) [ -e "'"$T"'/running.$2" ] || exit 1; : > "'"$T"'/killed.$2"; exit 0 ;;
+  rm) for a in "$@"; do id="$a"; done
+      if [ -n "${RM_FAIL_FIRST:-}" ] && [ ! -e "'"$T"'/rmfailed.$id" ]; then : > "'"$T"'/rmfailed.$id"; exit 1; fi
+      sleep "${RM_DELAY:-0}"
+      : > "'"$T"'/killed.$id"; : > "'"$T"'/removed.$id"; rm -f "'"$T"'/running.$id" ;;
+  ps) for f in "'"$T"'"/created.*; do i="${f##*/created.}"; [ ! -e "$f" ] || [ -e "'"$T"'/removed.$i" ] || printf "%s\n" "$i"; done ;;
   inspect) for a in "$@"; do id="$a"; done; cat "'"$T"'/labels.$id" ;;
-  rm) for a in "$@"; do id="$a"; done; : > "'"$T"'/killed.$id"; rm -f "'"$T"'/running.$id" ;;
 esac'
 }
 # wait_for <file-glob>: until a file matches, at most 10s.
@@ -275,32 +287,73 @@ p="$(awk -F= "/^arb.gate.pid=/ { print \$2 }" "'"$T"'/argv")"
   : > "$T/finish.$(cid)"
   rc=0; wait "$RUNNER" || rc=$?
   [ "$rc" -eq 0 ]
-  [ -z "$(calls docker | grep '^kill')" ]
+  [ -z "$(calls docker | grep -E '^(kill|rm)')" ]
 }
 
-@test "TERM or HUP to the runner kills its container by the id in its cidfile, once" {
+@test "TERM or HUP to the runner removes its container by the id in its cidfile, once" {
   cid_stub
   for sig in TERM HUP; do
-    rm -f "$T"/labels.* "$T"/running.* "$T"/killed.*; : > "$T/stub.log"
+    rm -f "$T"/labels.* "$T"/running.* "$T"/killed.* "$T"/created.* "$T"/removed.*; : > "$T/stub.log"
     start_runner
     wait_for "$T/running.*"
     kill -"$sig" "$RUNNER"
     rc=0; wait "$RUNNER" || rc=$?
     [ "$rc" -ne 0 ]
-    [ -e "$T/killed.$(cid)" ]
-    [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
+    [ -e "$T/removed.$(cid)" ]
+    [ "$(calls docker | grep -E '^(kill|rm)')" = "rm -f $(cid)" ]
   done
 }
 
-@test "TERM while the container is still being created: the runner waits for its id, then kills it" {
+@test "TERM while the container is still being created: the runner waits for its id, then removes it" {
   cid_stub
   CREATE_DELAY=2 start_runner
   wait_for "$T/argv"
   kill -TERM "$RUNNER"
   rc=0; wait "$RUNNER" || rc=$?
   [ "$rc" -ne 0 ]
-  [ -e "$T/killed.$(cid)" ]
-  [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
+  [ -e "$T/removed.$(cid)" ]
+  [ "$(calls docker | grep -E '^(kill|rm)')" = "rm -f $(cid)" ]
+}
+
+# Review of #316, round 3, finding 4: the engine writes the id when it
+# creates the container and starts it after; a kill between the two is
+# refused (not running) and the container would start and run on.
+@test "TERM between the container's creation and its start: it is removed and never runs" {
+  cid_stub
+  START_DELAY=2 start_runner
+  wait_for "$T/created.*"
+  kill -TERM "$RUNNER"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -ne 0 ]
+  sleep 2.5
+  [ -e "$T/removed.$(cid)" ]
+  [ ! -e "$T/started.$(cid)" ]
+}
+
+@test "a removal the engine refuses is retried, a bounded number of times" {
+  cid_stub
+  RM_FAIL_FIRST=1 start_runner
+  wait_for "$T/running.*"
+  kill -TERM "$RUNNER"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -ne 0 ]
+  [ -e "$T/removed.$(cid)" ]
+  [ "$(calls docker | grep -c '^rm -f ')" = 2 ]
+}
+
+@test "a container whose id comes after the runner stops waiting is removed by the reaper, by its labels" {
+  cid_stub
+  CREATE_DELAY=12 start_runner
+  wait_for "$T/argv"
+  local t0; t0="$(date +%s)"
+  kill -TERM "$RUNNER"
+  rc=0; wait "$RUNNER" || rc=$?
+  [ "$rc" -ne 0 ]
+  [ $(( $(date +%s) - t0 )) -le 12 ]
+  wait_for "$T/running.*"
+  reap
+  [ "$status" -eq 0 ]
+  [ -e "$T/removed.$(cid)" ]
 }
 
 @test "the engine client dying while its container runs: the runner kills the container" {
@@ -308,20 +361,20 @@ p="$(awk -F= "/^arb.gate.pid=/ { print \$2 }" "'"$T"'/argv")"
   CLIENT_DIES=1 start_runner
   rc=0; wait "$RUNNER" || rc=$?
   [ "$rc" -eq 137 ]
-  [ -e "$T/killed.$(cid)" ]
+  [ -e "$T/removed.$(cid)" ]
 }
 
-@test "a docker kill that hangs is bounded: the runner still exits" {
+@test "a docker rm that hangs is bounded: the runner still exits" {
   cid_stub
   ln -sf "$(PATH=/usr/bin:/bin command -v timeout)" "$T/bin/timeout"
-  KILL_DELAY=60 start_runner
+  RM_DELAY=60 start_runner
   wait_for "$T/running.*"
   local t0; t0="$(date +%s)"
   kill -TERM "$RUNNER"
   rc=0; wait "$RUNNER" || rc=$?
   [ "$rc" -ne 0 ]
-  [ $(( $(date +%s) - t0 )) -le 15 ]
-  [ "$(calls docker | grep '^kill')" = "kill $(cid)" ]
+  [ $(( $(date +%s) - t0 )) -le 25 ]
+  [ "$(calls docker | grep -E '^(kill|rm)' | sort -u)" = "rm -f $(cid)" ]
 }
 
 @test "SIGKILL of the runner's whole process group: the reaper removes the container it left" {
@@ -375,6 +428,46 @@ esac'
   [ ! -e "$T/killed.ddd4" ]
   [ -e "$T/killed.eee5" ]
   [ -n "$(calls docker | grep '^ps' | grep -- 'label=arb.gate.pid')" ]
+}
+
+# Review of #316, round 3, finding 5: only a runner shown to be gone loses
+# its container; a runner whose /proc entry cannot be read may be alive.
+@test "the reaper spares a container whose runner it cannot read, and reports it" {
+  reaper_stub
+  ns="$(readlink /proc/self/ns/pid)"
+  sleep 30 & local live=$!
+  printf 'aaa1\n' > "$T/ps"
+  printf '%s %s %s\n' "$live" "$(start_of "$live")" "$ns" > "$T/labels.aaa1"
+  # Every reader of /proc/<pid>/stat fails.
+  local r
+  for r in sed cat cut awk head; do
+    stub "$r" 'for a in "$@"; do case "$a" in /proc/[0-9]*/stat) exit 2 ;; esac; done
+exec "'"$T"'/bin/'"$r"'" "$@"'
+  done
+  reap
+  kill "$live" 2>/dev/null || true
+  [ ! -e "$T/killed.aaa1" ]
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *aaa1* ]]
+}
+
+# Review of #316, round 3, finding 6: a zombie keeps its pid and start time,
+# but its runner is dead.
+@test "the reaper removes a container whose runner is a zombie" {
+  reaper_stub
+  ns="$(readlink /proc/self/ns/pid)"
+  # The parent execs a sleep that never reaps its exited child.
+  sh -c 'sleep 0 & echo $! > "$1/zpid"; exec sleep 30' _ "$T" & local parent=$!
+  wait_for "$T/zpid"
+  local z n=0; z="$(cat "$T/zpid")"
+  until [ "$(sed 's/.*) //' "/proc/$z/stat" | cut -d' ' -f1)" = Z ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+  [ "$(sed 's/.*) //' "/proc/$z/stat" | cut -d' ' -f1)" = Z ]
+  printf 'fff1\n' > "$T/ps"
+  printf '%s %s %s\n' "$z" "$(start_of "$z")" "$ns" > "$T/labels.fff1"
+  reap
+  kill "$parent" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ -e "$T/killed.fff1" ]
 }
 
 @test "the reaper's engine calls are bounded: a hanging docker ps fails it, it never hangs" {

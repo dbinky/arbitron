@@ -44,10 +44,12 @@
 # runner's pid), arb.gate.start (its start time, field 22 of /proc/<pid>/stat)
 # and arb.gate.pidns (its pid namespace). On any exit of the runner that is
 # not the run's own end (a TERM or HUP, or the engine client dying or
-# failing: a status of 125 or more), its EXIT trap kills that id: it waits
-# for the id (at most 10 seconds, while the client lives, for a container
-# still being created), and every engine call is bounded by timeout(1) (10
-# seconds, then SIGKILL: the trap ignores TERM, and so would the engine).
+# failing: a status of 125 or more), its EXIT trap removes that id (docker
+# rm -f: created or running): it waits for the id (at most 10 seconds,
+# while the client lives, for a container still being created), then tries
+# at most 3 times, each engine call bounded by timeout(1) (5 seconds, then
+# SIGKILL: the trap ignores TERM, and so would the engine). A container
+# whose id comes too late, or that every try missed, is left to the reaper.
 # A signal ends the runner with status 1, through that trap. A SIGKILL of
 # the runner (an Arbitron cancel kills the node's whole process group) runs
 # no trap: gate-reaper.sh, beside this script,
@@ -115,9 +117,14 @@ case "$PIDNS" in pid:\[[0-9]*\]) ;; *) fail "cannot read this runner's pid names
 W="$(mktemp -d)" || fail "cannot make the runner's directory"
 CIDF="$W/cid"
 # stop: the EXIT trap. Unless the run ended by itself (the engine client
-# exited with a status below 125: the container's own), kill the container
-# by its id: wait (at most 10s, while the client lives) for the engine to
-# write the id of a container still being created, then one bounded kill.
+# exited with a status below 125: the container's own), remove the
+# container by its id: wait (at most 10s, while the client lives) for the
+# engine to write the id of a container still being created, then rm -f it
+# (a created container and a running one alike: the engine writes the id
+# at creation and starts the container after, and refuses to kill one not
+# yet running), up to 3 tries of at most 5s each. A container whose id
+# comes later, or that outlives every try, is the reaper's: its labels name
+# this runner, gone by then.
 EP=""; RC=""
 # shellcheck disable=SC2329 # the EXIT trap
 stop() {
@@ -125,7 +132,13 @@ stop() {
   _i=0
   while [ ! -s "$CIDF" ] && [ -n "$EP" ] && [ "$_i" -lt 20 ] && kill -0 "$EP" 2>/dev/null; do sleep 0.5; _i=$((_i + 1)); done
   _cid="$(cat "$CIDF" 2>/dev/null)" || _cid=""
-  case "$_cid" in ''|*[!0-9a-f]*) ;; *) timeout -s KILL 10 "$ENGINE" kill "$_cid" >/dev/null 2>&1 || true ;; esac
+  case "$_cid" in ''|*[!0-9a-f]*) ;; *)
+    _i=1
+    until timeout -s KILL 5 "$ENGINE" rm -f "$_cid" >/dev/null 2>&1; do
+      [ "$_i" -lt 3 ] || { echo "gate-container: cannot remove container $_cid (gate-reaper.sh will)" >&2; break; }
+      _i=$((_i + 1)); sleep 1
+    done ;;
+  esac
   rm -rf "$W"
 }
 trap 'trap "" HUP INT TERM; stop' EXIT

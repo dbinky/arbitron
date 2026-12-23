@@ -179,18 +179,20 @@
 # hash of its name modulo ARB_RACE_SHARDS: shards 1 to ARB_RACE_SHARDS-1 run
 # -run '^(A|B|...)$' (empty ones are skipped), and the last is a catch-all,
 # -skip '^(every name of the others)$', which runs everything else: its own
-# names, and every test the scan did not list (examples, tests in files with
-# a build constraint, unusual spellings). Each runs on a fresh snapshot,
+# names, and the examples. Each runs on a fresh snapshot,
 # with its own semaphore slot and its own race -timeout, all at once (and
-# beside the run of the other packages). A name declared twice (an internal
-# and an external test) runs the package unsharded. Every race run, sharded
-# or not, is judged whole first: an exit status other than 0 or 1, a line
+# beside the run of the other packages). A package whose declared names may
+# not be every test go runs, or whose run order a TestMain could cut short,
+# runs unsharded (src_decl): a name declared twice, a build-constrained or
+# non-regular _test.go file, a TestMain, a test declared in another form.
+# Every race run, sharded or not, is judged whole first: an exit status other than 0 or 1, a line
 # that is not a go test event, a panic:, fatal error:, *** Test killed or
 # signal: line anywhere, a test run that never finished or ran twice with a
 # failure, a package failure no failing test explains, or an exit status
 # that disagrees with the results fails the race gate outright, before any
 # baseline or re-run could excuse it. Then every declared name must have
-# exactly one result, in its own shard, and none may run elsewhere; the
+# exactly one result, in its own shard, and none may run elsewhere; every
+# scheduled run must give one record (by count and id); the
 # runs' results merge into the shape one run gives (a package passes only if
 # every run of it passed). Every count and query is checked: a step that
 # fails fails the gate. The base's race baseline and the head's race suite
@@ -506,7 +508,12 @@ fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; }
 # strings); no package result; an exit status that disagrees with the
 # reported failures; and, per package, other than one package result, a
 # "panic: ", "fatal error: ", "*** Test killed" or "signal: " (or "SIGxxx: ")
-# line in any output (a test's or not), a test run that never finished, a
+# line in any output (a test's or not: each event's lines, and the lines of
+# all the package's output events joined in order, so a diagnostic split
+# across events counts), or the same text anywhere in the package's own
+# output (its events with no Test, joined in order: go test writes a crash's
+# diagnostic without first ending a line the binary left unfinished), a
+# test run that never finished, a
 # test with more than one result one of which is a failure, a package
 # failure with no failing top-level test (a build failure, TestMain, a
 # crash), or a package pass with a failing test. A data race is not fatal:
@@ -515,6 +522,7 @@ fresh() { arb_snapshot "$1" "$2" || fail "cannot write a snapshot of $1"; }
 # shellcheck disable=SC2016 # jq's own $variables
 EV_JQ='
 def ev_diag: test("^(panic: |fatal error: |\\*\\*\\* Test killed|signal: |SIG[A-Z0-9]+: )");
+def ev_crash: test("panic: |fatal error: |\\*\\*\\* Test killed|signal: |SIG[A-Z0-9]+: ");
 def ev_end: . == "pass" or . == "fail" or . == "skip";
 def evidence($rc):
   map(select(. != "") | (try fromjson catch null)) as $ev
@@ -532,6 +540,12 @@ def evidence($rc):
             else .[$p].t[$e.Test].runs += 0 end)
          elif ($e.Action | ev_end) then .[$p].res += [$e.Action]
          else .[$p].res += [] end)) as $P
+  | ([$ev[] | objects | select(.Action == "output" and (.Package | type) == "string")]
+     | group_by(.Package)
+     | map({key: .[0].Package,
+            value: {all: (map((.Output // "") | tostring) | join("")),
+                    pkg: (map(select(has("Test") | not) | (.Output // "") | tostring) | join(""))}})
+     | from_entries) as $O
   | ([$ev[] | objects | select(.Action == "fail")] | length > 0) as $anyfail
   | { fatal: (
         [ (if ($rc == 0 or $rc == 1) | not then "exited \($rc)" else empty end),
@@ -542,7 +556,7 @@ def evidence($rc):
         + [ $P | to_entries[] | .key as $p | .value as $s | ($s.t // {}) as $T | ($s.res // []) as $R
             | ([$T | to_entries[] | select(.key | contains("/") | not) | (.value.ends // [])[]] | any(. == "fail")) as $tf
             | (if ($R | length) != 1 then "\($p): \($R | length) package results" else empty end),
-              (if $s.diag then "\($p): panicked or crashed (a panic:, fatal error:, *** Test killed or signal: line)" else empty end),
+              (if $s.diag or ($O[$p].pkg // "" | ev_crash) or ($O[$p].all // "" | split("\n") | any(.[]; ev_diag)) then "\($p): panicked or crashed (a panic:, fatal error:, *** Test killed or signal: line)" else empty end),
               ([$T | to_entries[] | select((.value.runs // 0) > ((.value.ends // []) | length)) | .key]
                | if length > 0 then "\($p): unfinished test run(s): \(.[0:5] | join(", "))" else empty end),
               ([$T | to_entries[] | select(((.value.ends // []) | length) > 1 and any(.value.ends[]; . == "fail")) | .key]
@@ -739,8 +753,8 @@ suite_check() {
 # '^(A|B|...)$' <dir> per non-empty shard 1..RACE_SHARDS-1, a declared
 # test's shard being a hash of its name, and one catch-all go test -race
 # -skip '^(every name of those shards)$' <dir>, which runs the rest: the
-# names hashed to the last shard and every test the scan did not list
-# (examples, tests in files go may leave out, unusual spellings). Each runs
+# names hashed to the last shard and the examples (src_decl leaves nothing
+# else undeclared: a package it cannot fully read runs unsharded). Each runs
 # on its own fresh snapshot, under its own semaphore slot, all at once; the
 # other packages run as one go test -race, as before, at the same time.
 # Every run is judged whole first (EV_JQ's evidence): anything fatal in any
@@ -748,6 +762,8 @@ suite_check() {
 # re-run could excuse it. Then the shards must cover the declared names
 # exactly: each declared name has exactly one result, in its own shard, no
 # declared name runs in another, and every expected package has a result.
+# Before the merge, the collected records must match the schedule (the jobs
+# file) one for one, by count and by job id.
 # The runs' results merge into one: a package passes only if every run of
 # it passed. TestMain runs once per shard; its output stays in the merged
 # log. Every count is checked, and job ids come from a counter, each its own
@@ -824,6 +840,16 @@ race_suite() {
     _rs_jn=$((_rs_jn + 1))
   done < "$_rs_d/jobs"
   [ "$_rs_jn" -eq "$RS_JOBS" ] || { SUITE_ERR="incomplete: not every go test -race run gave one result"; return 1; }
+  # The records themselves, against the schedule (the jobs file, written
+  # before any run): one record per scheduled run, by count and by id, or no
+  # merge (a step that loses or mislabels a record and still succeeds must
+  # never leave a run's results out).
+  SUITE_ERR="incomplete: not every go test -race run gave one record"
+  cut -f 1 "$_rs_d/jobs" > "$_rs_d/sched" || return 1
+  _rs_sn="$(nlines "$_rs_d/sched")" && _rs_cn="$(nlines "$_rs_d/all.ndjson")" || return 1
+  [ "$_rs_sn" -eq "$RS_JOBS" ] && [ "$_rs_cn" -eq "$_rs_sn" ] || return 1
+  jq -e -s --rawfile s "$_rs_d/sched" \
+    '([.[].j] | sort) == ($s | split("\n") | map(select(. != "")) | sort)' "$_rs_d/all.ndjson" >/dev/null || return 1
   SUITE_WAIT=$((SUITE_WAIT + _rs_jw))
   # Merge, and check the shards' coverage of the declared names.
   SUITE_ERR="incomplete: cannot merge the go test -race results"
@@ -934,13 +960,19 @@ src_many() {
 # (never from a run of branch code): every line "func TestX(t *testing.T) {"
 # or "func FuzzX(f *testing.F) {" in gofmt's form (X empty or starting with
 # an ASCII capital, digit or _, then ASCII letters, digits and _; the
-# parameter named or not; TestMain(*testing.M) is no test), in a regular
-# file go builds whatever the platform: none with a build constraint line
-# (//go:build or // +build, anywhere), a GOOS or GOARCH name suffix, or a
-# name starting with _ or . (their tests, if go builds them, run in the
-# catch-all, as do examples and any test written another way). Returns 0;
-# 1 (the package runs unsharded) when git fails or a name is declared twice
-# in any _test.go file (an internal and an external test).
+# parameter named or not). Files named starting with _ or . are skipped (go
+# never builds them). The names must be every test go can run, and nothing
+# but go test may decide which of them run, or the package runs unsharded:
+# the shards' coverage check can only hold a test to a result it was told to
+# expect, and a catch-all that runs a test first can stop the rest (a
+# TestMain setting -failfast) unseen. So it returns 1 (unsharded) when git
+# fails; a _test.go entry is not a regular file, has a GOOS or GOARCH name
+# suffix, or holds a build constraint line (//go:build or // +build,
+# anywhere); any line starting "func" declares a function named Test or
+# Fuzz followed by anything but a lowercase ASCII letter (go's test rule) in
+# any other form, TestMain(*testing.M) included, or is not followed on its
+# line by a name or a receiver; or a name is declared twice (an internal and
+# an external test). Only examples are left for the catch-all to find.
 src_decl() {
   if [ "$2" = . ]; then _sd_t="$1"; else _sd_t="$1:${2#./}"; fi
   tg ls-tree "$_sd_t" > "$3.tree" || return 1
@@ -950,29 +982,32 @@ src_decl() {
                       "mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 " \
                       "s390 s390x sparc sparc64 wasm", k, " ")
             for (i = 1; i <= n; i++) K[k[i]] = 1 }
-    $2 !~ /_test\.go$/ { next }
-    { split($1, m, " "); if (m[2] != "blob") next
-      e = (m[1] == "100644" || m[1] == "100755") && $2 !~ /^[._]/
+    $2 !~ /_test\.go$/ || $2 ~ /^[._]/ { next }
+    { split($1, m, " ")
+      e = m[2] == "blob" && (m[1] == "100644" || m[1] == "100755")
       s = $2; sub(/_test\.go$/, "", s); c = split(s, w, "_"); if (c >= 2 && (w[c] in K)) e = 0
       print e "\t" m[3] }' "$3.tree" > "$3.blobs" || return 1
   : > "$3.src" || return 1
   while IFS="$(printf '\t')" read -r _sd_e _sd_b; do
-    printf '\001FILE %s\n' "$_sd_e" >> "$3.src" || return 1
+    [ "$_sd_e" = 1 ] || return 1
+    printf '\001FILE\n' >> "$3.src" || return 1
     tg cat-file blob "$_sd_b" >> "$3.src" || return 1
     printf '\n' >> "$3.src" || return 1
   done < "$3.blobs"
-  LC_ALL=C awk -v names="$3.names" -v all="$3.all" '
-    function flush(  i) { for (i = 1; i <= nn; i++) { print nm[i] > all; if (ok && !con) print nm[i] > names }; nn = 0 }
-    BEGIN { printf "" > names; printf "" > all }
-    /^\001FILE / { flush(); ok = ($2 == 1); con = 0; next }
-    /^[ \t]*\/\/[ \t]*(go:build|\+build)/ { con = 1 }
+  LC_ALL=C awk -v names="$3.names" '
+    BEGIN { printf "" > names; bad = 0 }
+    /^\001FILE$/ { next }
+    /^[ \t]*\/\/[ \t]*(go:build|\+build)/ { bad = 1 }
     /^func Test([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.T\) [{]/ ||
     /^func Fuzz([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.F\) [{]/ {
-      x = $0; sub(/^func /, "", x); sub(/\(.*/, "", x); nm[++nn] = x }
-    END { flush() }' "$3.src" || return 1
+      x = $0; sub(/^func /, "", x); sub(/\(.*/, "", x); print x > names; next }
+    /^[ \t]*func([^A-Za-z0-9_]|$)/ {
+      r = $0; sub(/^[ \t]*func[ \t]*/, "", r)
+      if (r ~ /^\(/) next
+      if (r !~ /^[A-Za-z_]/ || r ~ /^(Test|Fuzz)([^a-z]|$)/) bad = 1 }
+    END { exit bad }' "$3.src" || return 1
   LC_ALL=C sort "$3.names" > "$3" || return 1
-  LC_ALL=C sort "$3.all" > "$3.all.sorted" || return 1
-  LC_ALL=C uniq -d "$3.all.sorted" > "$3.dup" || return 1
+  LC_ALL=C uniq -d "$3" > "$3.dup" || return 1
   [ ! -s "$3.dup" ]
 }
 
@@ -988,7 +1023,7 @@ shard_of() {
 # shard_jobs <sha> <root> <name> <dir> <jobs-dir>: the shards of <dir>, from
 # its declared names in <jobs-dir>/decl: a -run job per non-empty shard
 # 1..RACE_SHARDS-1 and the -skip catch-all (shard RACE_SHARDS's names, and
-# everything undeclared), each on its own fresh snapshot of <sha>:
+# the examples), each on its own fresh snapshot of <sha>:
 # <jobs-dir>/<job>/{mode,re,dir,names} and a line in <jobs-dir>/jobs. The
 # modulus is always RACE_SHARDS, so a test's shard depends on its name
 # alone. Returns 0; 3 (run it unsharded) with fewer than RACE_SHARD_MIN

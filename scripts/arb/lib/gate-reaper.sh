@@ -5,12 +5,16 @@
 #
 # gate-container.sh labels each container with its runner: arb.gate.pid,
 # arb.gate.start (the runner's start time, field 22 of /proc/<pid>/stat) and
-# arb.gate.pidns (its pid namespace). The runner kills its container on any
-# exit it sees; a SIGKILL (an Arbitron cancel kills the node's whole process
-# group) runs no trap, and the container would run on. This script removes
+# arb.gate.pidns (its pid namespace). The runner removes its container on
+# any exit it sees; a SIGKILL (an Arbitron cancel kills the node's whole
+# process group) runs no trap, and the container would run on, as would one
+# whose id came after the runner stopped waiting for it. This script removes
 # (docker rm -f) every container, running or not, labelled arb.gate.pid whose
-# runner no longer exists: no process with that pid, or one with another
-# start time (the pid was reused). A container from another pid namespace is
+# runner is shown to be gone: no process with that pid, a zombie (state Z or
+# X in /proc/<pid>/stat), or one with another start time (the pid was
+# reused). A runner whose /proc/<pid>/stat cannot be read or parsed while
+# its pid still shows may be alive: its container is left alone and
+# reported (exit 1). A container from another pid namespace is
 # left alone (its pids mean nothing here); one whose labels are not numbers
 # is removed (it claims to be a gate container, and no live runner can be
 # shown to own it). A live runner's container is never touched.
@@ -32,8 +36,27 @@ case "$ENGINE" in docker|podman) ;; *) echo "gate-reaper: ARB_GATE_ENGINE must b
 command -v "$ENGINE" >/dev/null 2>&1 || exit 0
 command -v timeout >/dev/null 2>&1 || { echo "gate-reaper: timeout not found" >&2; exit 1; }
 
-# start_of <pid>: its start time, or nothing when there is no such process.
-start_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+# owner <pid> <start>: is the runner alive? 0: yes (that pid, that start
+# time, not a zombie). 1: confirmed gone: no /proc/<pid>; or its state is Z
+# (a zombie: exited, not yet reaped) or X (dead); or another start time (the
+# pid was reused). 2: unknown: its stat cannot be read or parsed while the
+# pid still shows; the caller spares the container and reports.
+owner() {
+  _ow_p="$1"; _ow_s="$2"
+  [ -e "/proc/$_ow_p" ] || return 1
+  _ow_st="$(cat "/proc/$_ow_p/stat" 2>/dev/null)" || { [ -e "/proc/$_ow_p" ] && return 2; return 1; }
+  case "$_ow_st" in *") "*) ;; *) return 2 ;; esac
+  _ow_st="${_ow_st##*) }"
+  set -f
+  # shellcheck disable=SC2086 # the fields after the command name, by design
+  set -- $_ow_st
+  set +f
+  _ow_state="${1:-}"; _ow_start="${20:-}"
+  case "$_ow_start" in ''|*[!0-9]*) return 2 ;; esac
+  case "$_ow_state" in Z|X|x) return 1 ;; [A-Za-z]) ;; *) return 2 ;; esac
+  [ "$_ow_start" = "$_ow_s" ] || return 1
+  return 0
+}
 
 NS="$(readlink /proc/self/ns/pid 2>/dev/null)" || NS=""
 case "$NS" in pid:\[[0-9]*\]) ;; *) echo "gate-reaper: cannot read the pid namespace (/proc)" >&2; exit 1 ;; esac
@@ -62,7 +85,14 @@ for id in $IDS; do
   [ "$ns" = "$NS" ] || continue
   case "$pid$start" in
     ''|*[!0-9]*) ;;
-    *) case "$pid" in 0*) ;; *) [ "$(start_of "$pid")" != "$start" ] || continue ;; esac ;;
+    *) case "$pid" in 0*) ;; *)
+         o=0; owner "$pid" "$start" || o=$?
+         case "$o" in
+           0) continue ;;
+           1) ;;
+           *) echo "gate-reaper: cannot read the runner (pid $pid) of $id: left alone" >&2; rc=1; continue ;;
+         esac ;;
+       esac ;;
   esac
   timeout -s KILL 10 "$ENGINE" rm -f "$id" >/dev/null 2>&1 || { echo "gate-reaper: cannot remove $id" >&2; rc=1; }
 done
