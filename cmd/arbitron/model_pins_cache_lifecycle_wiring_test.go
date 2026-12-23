@@ -96,10 +96,10 @@ func TestModelPinsWiringTerminalCacheLifecycle(t *testing.T) {
 			wantNodes := 1
 			if outcome == "completed" {
 				wantNodes = 2
-			} else if outcome == "cancelled" {
-				// Cancellation interrupts the in-flight call before its node record is persisted.
-				wantNodes = 0
 			}
+			// A cancelled in-flight call still leaves its failed attempt: the
+			// durable retry journal (RetryProgressStore.CommitRetryFailure) writes
+			// every failed attempt on a context detached from the cancel.
 			require.Len(t, trace, wantNodes)
 			for _, node := range trace {
 				if outcome == "completed" || outcome == "paused" {
@@ -108,6 +108,9 @@ func TestModelPinsWiringTerminalCacheLifecycle(t *testing.T) {
 				} else {
 					assert.Equal(t, instance.NodeStatusFailed, node.Status)
 					assert.NotContains(t, fmt.Sprint(node.Output, node.LLMConversation), "cache lifecycle output")
+					if outcome == "cancelled" {
+						assert.Contains(t, fmt.Sprint(node.Error), "context canceled", "the failure is the cancellation")
+					}
 				}
 			}
 			mu.Lock()

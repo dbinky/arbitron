@@ -94,7 +94,10 @@ func (s *streamState) Handle(rawLine string, sendChunk func(engine.ChatChunk) bo
 				err = fmt.Errorf("claudecli: claude reported an error: %s", ev.Text)
 			}
 			err = s.tracker.attach(err)
-			if s.wantModel != "" || s.policy.sanitize {
+			// As in collectResultWithPolicy: the fixed evidence error is already
+			// secret-free; only a classified outcome is sanitized, so the pool
+			// reads its redacted copy while the plain failure keeps its reason.
+			if _, classified := s.tracker.classify(); (s.wantModel != "" || s.policy.sanitize) && classified {
 				err = SanitizeProcessError(err)
 			}
 			sendChunk(engine.ChatChunk{Error: err})

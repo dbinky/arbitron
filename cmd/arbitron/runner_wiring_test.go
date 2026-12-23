@@ -129,6 +129,10 @@ func rwBoot(t *testing.T, stepLimit int) (*domainStack, string) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	// Cleanups run last-in first-out, so this releases every harness call
+	// still parked on `token` before Close waits for them. Without it, a test
+	// that fails before its own release-all hangs until the package timeout.
+	t.Cleanup(func() { rwTouch(t, fake, "release-all") })
 	require.NotNil(t, ds.runners, "the root must assemble the runner pool")
 	return ds, fake
 }
@@ -396,9 +400,11 @@ func TestRunnerWiring_StepLimitQueuesNinth(t *testing.T) {
 	assert.Equal(t, instance.StateRunning, inst.State, "a slot wait never changes the run state")
 
 	require.NoError(t, os.Remove(filepath.Join(fake, "token"))) // exactly one blocked call may finish
+	// The bound sits well under the dispatcher's 30 s fallback recheck, so the
+	// ninth must start on the commit's wake, not on that poll.
 	require.Eventually(t, func() bool {
 		return rwCountJobs(ds.db, "run_id = '"+ninth.String()+"' AND state IN ('offered', 'running')") == 1 && rwCalls(fake) == 9
-	}, 30*time.Second, 50*time.Millisecond, "the ninth step starts when a slot frees")
+	}, 10*time.Second, 50*time.Millisecond, "the ninth step starts when a slot frees")
 	assert.Equal(t, 8, rwCountJobs(ds.db, "state IN ('offered', 'running')"), "never more than eight")
 	require.Eventually(t, func() bool {
 		var seq []instance.ExecutionState

@@ -444,12 +444,17 @@ func TestD8PinnedBatchRootRejectsInvalidBinding(t *testing.T) {
 // Migration 031 leaves historical version-1 routes NULL. Native live routing
 // must not grant those strict runs a new opaque exception, even after an edit.
 func TestD8Pre031RouteRemainsStrictAtRoot(t *testing.T) {
-	for _, tc := range []struct{ route, model, refusal string }{
-		{"azure", "configured-X", "specific model version"},
-		{"bedrock", "configured-X", "specific model version"},
+	// dispatched: the stream=true refusal happens inside the provider call,
+	// after the turn was placed, rather than at model selection before it.
+	for _, tc := range []struct {
+		route, model, refusal string
+		dispatched            bool
+	}{
+		{"azure", "configured-X", "specific model version", false},
+		{"bedrock", "configured-X", "specific model version", false},
 		// Matching the fixed-version grammar must not bypass D8 capture or
 		// let a historical strict run execute without native model evidence.
-		{"bedrock", "anthropic.claude-sonnet-4-5-20250929-v1:0", "model execution evidence unavailable"},
+		{"bedrock", "anthropic.claude-sonnet-4-5-20250929-v1:0", "model execution evidence unavailable", true},
 	} {
 		route := tc.route
 		for _, stream := range []bool{false, true} {
@@ -485,7 +490,7 @@ func TestD8Pre031RouteRemainsStrictAtRoot(t *testing.T) {
 					require.ErrorContains(t, ds.conversationHandler.HandleMessage(ctx, id, "strict historical pin"), tc.refusal)
 					now, err := ds.nodeExecRepo.ListByInstance(ctx, id)
 					require.NoError(t, err)
-					require.Equal(t, prior, now, "refused turn must not overwrite the conversation")
+					requireRefusedTurnUnchanged(t, prior, now, tc.dispatched)
 				} else {
 					require.NoError(t, ds.eng.Retry(ctx, id, nil))
 					require.Equal(t, instance.StateFailed, waitTerminal(t, ds, id).State)
@@ -587,5 +592,32 @@ func TestD8ChildInputPreparationUsesPinnedConfiguredID(t *testing.T) {
 			assert.Equal(t, 3, attempts)
 			require.Len(t, childrenOf(t, ds, id), 1, "the preparer's reply must have produced the spawned child")
 		})
+	}
+}
+
+// requireRefusedTurnUnchanged: a refused interactive turn leaves every node
+// record exactly as it was, except that a turn refused after dispatch appends
+// exactly one placement, classified as a failure ("other"), to the record it
+// ran on (remote runners persist turn placement even when the turn fails). A
+// turn refused before dispatch appends nothing.
+func requireRefusedTurnUnchanged(t *testing.T, prior, now []instance.NodeExecution, dispatched bool) {
+	t.Helper()
+	require.Len(t, now, len(prior), "refused turn must not add an execution")
+	appended := 0
+	for i := range prior {
+		before, after := prior[i], now[i]
+		require.GreaterOrEqual(t, len(after.PlacementHistory), len(before.PlacementHistory))
+		assert.Equal(t, before.PlacementHistory, after.PlacementHistory[:len(before.PlacementHistory)], "earlier placements are preserved")
+		for _, p := range after.PlacementHistory[len(before.PlacementHistory):] {
+			appended++
+			assert.Equal(t, "other", p.Outcome, "a turn refused after dispatch is a failed placement")
+		}
+		before.PlacementHistory, after.PlacementHistory = nil, nil
+		require.Equal(t, before, after, "refused turn must not overwrite the conversation")
+	}
+	if dispatched {
+		assert.Equal(t, 1, appended, "a turn refused after dispatch records exactly one placement")
+	} else {
+		assert.Zero(t, appended, "a turn refused before dispatch records no placement")
 	}
 }

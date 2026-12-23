@@ -67,7 +67,9 @@ func TestModelPinsCorruptRowsDoNotBlockRestartOrQueue(t *testing.T) {
 	restarted.queueMgr.UpdateConfig(1, 1)
 	require.NoError(t, restarted.queueMgr.Evaluate(ctx), "a corrupt queue head must not stop draining")
 	require.Equal(t, instance.StateCompleted, waitTerminal(t, restarted, ids[3]).State)
-	require.NoError(t, restarted.eng.Retry(ctx, ids[2], nil))
+	// Pool-aware recovery (RecoverRunningInstances) re-enters the healthy
+	// interrupted run's step at startup instead of crash-failing it, so it
+	// completes on its own, still under its pinned model.
 	require.Equal(t, instance.StateCompleted, waitTerminal(t, restarted, ids[2]).State)
 	restarted.eng.Shutdown()
 	assert.Equal(t, []string{lifecycleModelX, lifecycleModelX}, sink.seen())

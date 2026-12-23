@@ -37,6 +37,10 @@ func TestModelPinsWiringRejectsIncompatibleLiveBackend(t *testing.T) {
 				writePinTemplate(t, workspace, "pin-backend")
 				require.NoError(t, os.WriteFile(filepath.Join(workspace, "users", localDefaultUser.String(), "pin-backend", "templates", "o.md"), []byte("orchestrate"), 0o600))
 			})
+			// The built-in runner's harness inventory probes `codex --version`
+			// when the root registers its sources, before any run exists. That
+			// spawn is not caused by the pinned route; every later one would be.
+			bootSpawns := builtinInventorySpawns(t, ds, codexLog)
 			ctx := adminCtxForLocalUser(t, ds)
 			profile := provider.Profile{Alias: "agent", Kind: provider.ProfileKindAgent, Backend: "claude-code", Model: "claude-sonnet-4-6"}
 			_, _, err := ds.profileSvc.Create(ctx, profile)
@@ -88,10 +92,27 @@ func TestModelPinsWiringRejectsIncompatibleLiveBackend(t *testing.T) {
 				assert.Empty(t, trace[0].Output)
 				assert.Empty(t, readArgvLog(t, argvLog))
 			}
-			assert.NoFileExists(t, codexLog, "incompatible pinned model must fail before spawning the new backend")
+			assert.Equal(t, bootSpawns, readArgvLog(t, codexLog), "incompatible pinned model must fail before spawning the new backend")
 			saved, err := ds.instanceRepo.Get(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]string{"agent": "claude-sonnet-4-6"}, saved.ModelPins)
 		})
 	}
+}
+
+// builtinInventorySpawns waits until the root registered the built-in runner's
+// subscription sources (the harness inventory has run) and returns the argv
+// lines the inventory left in log: only version probes, never a run's spawn.
+func builtinInventorySpawns(t *testing.T, ds *domainStack, log string) []string {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int
+		err := ds.db.QueryRow(`SELECT COUNT(*) FROM runner_sources WHERE runner_id = 'builtin' AND kind = 'openai_subscription'`).Scan(&n)
+		return err == nil && n == 1
+	}, 20*time.Second, 50*time.Millisecond, "the built-in runner's sources are registered")
+	spawns := readArgvLog(t, log)
+	for _, argv := range spawns {
+		require.Equal(t, "--version", argv, "the inventory only asks the harness for its version")
+	}
+	return spawns
 }

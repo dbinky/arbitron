@@ -86,6 +86,18 @@ func invocationRows(t *testing.T, db *sql.DB, runID uuid.UUID) []invocationRow {
 	return out
 }
 
+// waitInvocationCommitted waits until the run's visit of nodeID has a
+// committed_at. The engine stores the completed state before it commits the
+// terminal invocation, so a completed run can briefly show it still open.
+func waitInvocationCommitted(t *testing.T, db *sql.DB, runID uuid.UUID, nodeID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var committed bool
+		err := db.QueryRow(`SELECT committed_at IS NOT NULL FROM node_invocations WHERE run_id = ? AND node_id = ? ORDER BY visit DESC LIMIT 1`, runID.String(), nodeID).Scan(&committed)
+		return err == nil && committed
+	}, 20*time.Second, 20*time.Millisecond, "the %s invocation was never committed", nodeID)
+}
+
 func waitState(t *testing.T, ds *domainStack, id uuid.UUID, want instance.State) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -105,6 +117,7 @@ func TestInvocationWiring_NodeVisitsPersistAndBackEdgesGetNewInvocations(t *test
 	id, _, err := ds.eng.Trigger(context.Background(), "inv-loop", map[string]any{}, "normal")
 	require.NoError(t, err)
 	waitState(t, ds, id, instance.StateCompleted)
+	waitInvocationCommitted(t, ds.db, id, "finish")
 
 	rows := invocationRows(t, ds.db, id)
 	byNode := map[string][]invocationRow{}

@@ -459,7 +459,10 @@ func TestRun_ConcurrentPerJobTimeoutCopies(t *testing.T) {
 	co := newCoord(t, base, reviewFunc(func(context.Context, ReviewRequest) (Review, error) { return Review{}, errors.New("not reached") }))
 	job := prReviewJob(t, 1)
 	var wg sync.WaitGroup
-	for _, timeout := range []time.Duration{10 * time.Millisecond, 25 * time.Millisecond} {
+	// Every stage runs under the copy's timeout, so it must leave arranging
+	// (real work over the fake measurements) room on a loaded host; only the
+	// blocking render may run it out. 10 ms failed about one run in twenty.
+	for _, timeout := range []time.Duration{250 * time.Millisecond, 400 * time.Millisecond} {
 		wg.Add(1)
 		go func(d time.Duration) {
 			defer wg.Done()

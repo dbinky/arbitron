@@ -206,7 +206,21 @@ func TestModelPinsWiringInteractiveResumeRejectsFallback(t *testing.T) {
 	require.NoError(t, err)
 	afterJSON, err := json.Marshal(after)
 	require.NoError(t, err)
-	assert.JSONEq(t, string(beforeJSON), string(afterJSON), "late model rejection must not persist the streamed response as success")
+	// The refused turn ran (the model mismatch is found in its stream), so
+	// its one placement attempt is recorded on the trace as a failure (remote
+	// runners: turn placement is persisted even when the turn fails). Apart
+	// from that appended placement, the record is unchanged.
+	var beforeRec, afterRec map[string]any
+	require.NoError(t, json.Unmarshal(beforeJSON, &beforeRec))
+	require.NoError(t, json.Unmarshal(afterJSON, &afterRec))
+	beforeHist, _ := beforeRec["placementHistory"].([]any)
+	afterHist, _ := afterRec["placementHistory"].([]any)
+	require.Len(t, afterHist, len(beforeHist)+1, "the refused turn records exactly one placement")
+	assert.Equal(t, beforeHist, afterHist[:len(beforeHist)], "earlier placements are preserved")
+	assert.Equal(t, "other", afterHist[len(beforeHist)].(map[string]any)["outcome"], "the refused turn's placement is a failure")
+	delete(beforeRec, "placementHistory")
+	delete(afterRec, "placementHistory")
+	assert.Equal(t, beforeRec, afterRec, "late model rejection must not persist the streamed response as success")
 	inst, err := ds.instanceRepo.Get(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, instance.StateWaiting, inst.State)

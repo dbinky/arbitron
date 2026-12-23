@@ -145,6 +145,9 @@ func buildLifecycleRoot(t *testing.T, profiles string, leaf *lifecycleHTTP) (*do
 
 func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lifecycleHTTP, deps ModelDependencies) (*domainStack, chan time.Time, chan time.Duration) {
 	t.Helper()
+	// CODEX_HOME and CLAUDE_CONFIG_DIR are left as the caller set them: many
+	// callers seed a harness directory there. TestMain removes values
+	// inherited from the host, so only a test's own setting reaches here.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ARBITRON_MASTER_KEY", "XV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV0=")
 	root := t.TempDir()
@@ -556,4 +559,21 @@ func TestPendingFollowingSeedRetriesDespitePublicationFailureRoot(t *testing.T) 
 	leaf.mu.Lock()
 	assert.Equal(t, []string{rootOld, rootOld, rootOld, rootOld}, leaf.executed)
 	leaf.mu.Unlock()
+}
+
+// lifecycleClaudeStub returns an llm section pinning a claude stub. The
+// root's built-in source health monitor runs the configured claude binary
+// (auth status) once Start returns. A real installed claude found on PATH
+// writes $HOME/.claude.json on first use, which is an input of the default
+// claude-code route's harness fingerprint (the execution revision), so seeds
+// or advancements prepared before that write are refused as stale. The stub
+// answers without touching HOME, keeping the revision under the test's control.
+func lifecycleClaudeStub(t *testing.T) string {
+	t.Helper()
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.400 (Claude Code)' ;;\n  auth) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}' ;;\n  *) exit 2 ;;\nesac\n"), 0o700))
+	// ARBITRON_LLM_BINARYPATH outranks the YAML below, so an inherited value
+	// would run the host's binary instead; pin it to the stub as well.
+	t.Setenv("ARBITRON_LLM_BINARYPATH", stub)
+	return "llm:\n  binarypath: " + stub + "\n"
 }
