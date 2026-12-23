@@ -181,3 +181,35 @@ has_pair() { awk -v a="$1" -v b="$2" 'p == a && $0 == b { f = 1 } { p = $0 } END
     [ "$status" -eq 125 ]
   done
 }
+
+# --- The gate container's seccomp profile (records 0133, 0147)
+
+@test "the container runs under the repository's gate seccomp profile" {
+  gc "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 0 ]
+  has_pair --security-opt "seccomp=$LIB/gate-seccomp.json"
+  has_pair --security-opt no-new-privileges
+  cmp "$LIB/gate-seccomp.json" "$BATS_TEST_DIRNAME/../../deploy/dev/seccomp-dev.json"
+}
+
+@test "a missing seccomp profile fails without starting a container" {
+  mkdir -p "$T/copy"
+  cp "$LIB/gate-container.sh" "$T/copy/gate-container.sh"
+  run --separate-stderr sh "$T/copy/gate-container.sh" "$ROOT" "$ROOT/work" go test ./...
+  [ "$status" -eq 125 ]
+  [[ "$stderr" == *gate-seccomp.json* ]]
+  [ "$(printf '%s\n' "$stderr" | wc -l)" -eq 1 ]
+  [ ! -e "$T/argv" ]
+}
+
+@test "an unreadable seccomp profile fails without starting a container" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads any file"
+  mkdir -p "$T/copy"
+  cp "$LIB/gate-container.sh" "$LIB/gate-seccomp.json" "$T/copy/"
+  chmod 000 "$T/copy/gate-seccomp.json"
+  run --separate-stderr sh "$T/copy/gate-container.sh" "$ROOT" "$ROOT/work" go test ./...
+  chmod 600 "$T/copy/gate-seccomp.json"
+  [ "$status" -eq 125 ]
+  [[ "$stderr" == *gate-seccomp.json* ]]
+  [ ! -e "$T/argv" ]
+}

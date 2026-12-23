@@ -24,6 +24,15 @@
 #                         outside root (the prepared dashboard dependencies),
 #                         mounted read-only at the same path
 #
+# Seccomp: the container runs under gate-seccomp.json, the file beside this
+# script (byte-identical to deploy/dev/seccomp-dev.json, the dev server's
+# profile), passed as --security-opt seccomp=<path>. The engine's default
+# profile refuses syscalls the repository's sandbox script tests need. A
+# missing or unreadable profile exits 125 without starting a container;
+# there is no fallback to the default or an unconfined profile.
+# The go test time limits (-timeout) are chosen by gates.sh (TIME LIMITS in
+# its header), not here.
+#
 # Inside: HOME=/tmp/home, GOCACHE=/tmp/gocache, GOFLAGS="-mod=readonly
 # -buildvcs=false", GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local, npm offline
 # from the cache, CI=1. No host environment variable is forwarded. A module
@@ -48,6 +57,13 @@ case "$ROOT$CWD" in *:*|*,*) fail "root and cwd must not contain ':' or ','" ;; 
 [ "$ROOT" != / ] || fail "root must not be /"
 case "$CWD/" in "$ROOT"/*) ;; *) fail "cwd is not inside root: $CWD" ;; esac
 [ ! -e "$ROOT/.git" ] || fail "root holds git metadata (.git): mount a snapshot, never a work tree"
+
+# The seccomp profile beside this script (byte-identical to the dev server's
+# deploy/dev/seccomp-dev.json). Missing or unreadable: no container, never
+# the engine's default or an unconfined profile.
+HERE="$(cd "$(dirname "$0")" && pwd)" || fail "cannot locate the script directory"
+SECCOMP="$HERE/gate-seccomp.json"
+[ -f "$SECCOMP" ] && [ -r "$SECCOMP" ] || fail "seccomp profile missing or unreadable: $SECCOMP"
 
 IMAGE="${ARB_GATE_IMAGE:-}"
 [ -n "$IMAGE" ] || fail "ARB_GATE_IMAGE not set: no gate container image configured"
@@ -74,7 +90,7 @@ N=$#
 # --entrypoint= clears the image's own entrypoint (the dev tools image starts
 # the dev server by default): the container runs only the gate's command.
 set -- "$@" run --rm --pull=never --init --entrypoint= --network none \
-  --cap-drop ALL --security-opt no-new-privileges \
+  --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$SECCOMP" \
   --user "$(id -u):$(id -g)" \
   -v "$ROOT:$ROOT" -w "$CWD" \
   -e HOME=/tmp/home -e GOCACHE=/tmp/gocache \

@@ -151,3 +151,8 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     slice-check, under the trusted root, so forging one needs the access
     entry 1 already covers. Requiring exactly one object is a `trust.sh`
     change and ships with entry 18's.
+20. **A stored baseline is reused whatever time limit recorded it.** Baselines
+    are keyed by commit alone, so one recorded under an older (shorter) race
+    limit can still excuse a head failure after the limit changes; stored
+    race baselines are cleared once when this change is installed, and
+    recording each baseline's limit and environment ships separately.
