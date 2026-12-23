@@ -1010,7 +1010,8 @@ src_files() {
 # not followed on its line by a name or a receiver; a line with no "//"
 # ends in "func" or "func Name"; the count of "func Test.../func Fuzz...(" anywhere on any
 # line (after a comment too) differs from the declarations accepted, or the
-# count of the word TestMain from the gofmt TestMain declarations accepted;
+# count of the word TestMain (on lines not starting with //) from the gofmt
+# TestMain declarations accepted;
 # or a name is declared twice (an internal and an external test). Only
 # examples are left for the catch-all to find.
 src_decl() {
@@ -1033,11 +1034,12 @@ src_decl() {
     BEGIN { printf "" > names; bad = 0; acc = 0; raw = 0; mains = 0; mraw = 0 }
     /^\001FILE$/ { next }
     # Completeness: every "func Test.../func Fuzz...(" anywhere on any line
-    # (after a comment too), and every TestMain, must be one accepted below;
+    # (after a comment too), and every TestMain outside a // comment line (a
+    # doc comment names it), must be one accepted below;
     # a line (with no //) ending in func or func Name, the rest on the next
     # line, too.
     { raw += count($0, "func[ \t\r\f\v]*(Test|Fuzz)[A-Za-z0-9_]*[ \t\r\f\v]*[(]")
-      mraw += count($0, "(^|[^A-Za-z0-9_])TestMain([^A-Za-z0-9_]|$)") }
+      if ($0 !~ /^[ \t]*\/\//) mraw += count($0, "(^|[^A-Za-z0-9_])TestMain([^A-Za-z0-9_]|$)") }
     $0 !~ /\/\// && /(^|[^A-Za-z0-9_])func([ \t]+[A-Za-z0-9_]*)?[ \t]*$/ { bad = 1 }
     /^func Test([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.T\) [{]/ ||
     /^func Fuzz([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.F\) [{]/ {

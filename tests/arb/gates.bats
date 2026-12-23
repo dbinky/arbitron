@@ -2725,6 +2725,34 @@ unsharded_by() {
   [[ "$(gd race)" == *"$later"*"0 result(s)"* ]]
 }
 
+# Review of #316, round 5: a TestMain doc comment is not a second TestMain;
+# the package shards, and its declared names stay checked.
+@test "race shards: a TestMain with its doc comment still shards, and a failfast stop is still caught" {
+  printf 'package thing\n\nimport (\n\t"flag"\n\t"os"\n\t"testing"\n)\n\n// TestMain sets up the test environment.\nfunc TestMain(m *testing.M) {\n\tflag.Set("test.failfast", "true")\n\tos.Exit(m.Run())\n}\n' \
+    > "$WORK/domain/thing/main_test.go"
+  shard_fixture 12
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [[ "$(gd race)" == *"./domain/thing in 3 shards"* ]]
+  shard_args head -skip | pat_names | LC_ALL=C sort > "$T/others"
+  declared 12 | LC_ALL=C comm -23 - "$T/others" > "$T/catch.set"
+  jq -r 'select(.Action == "pass") | .Test // empty' "$T/race.json" | grep -Fxf "$T/catch.set" > "$T/catch"
+  [ "$(wc -l < "$T/catch")" -ge 2 ]
+  first="$(head -n 1 "$T/catch")"; later="$(sed -n 2p "$T/catch")"
+  for f in race race-base; do
+    jq -c --arg t "$first" 'if .Test == $t and .Action == "pass" then .Action = "fail"
+                            elif (.Test // null) == null and .Action == "pass" then .Action = "fail" else . end' "$T/$f.json" > "$T/$f.new"
+    mv "$T/$f.new" "$T/$f.json"
+  done
+  rm -f "$T/trusted/baselines/$BASE.json"
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  GO_SHARD_FAILFAST=1 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"$later"*"0 result(s)"* ]]
+}
+
 @test "race shards: go list failing for the test files runs the package unsharded" {
   shard_fixture 12
   record_go_args

@@ -121,8 +121,8 @@ or from a systemd user timer with `OnCalendar=minutely`. It needs Linux
 **Requirement:** run the reaper as the same user as the gates. It is not
 supported with `/proc` mounted `hidepid` (other than `0`) against other
 users' runners: a live runner it cannot see looks dead. It refuses to act
-(exit 1, nothing removed, a message on stderr) when `/proc/mounts` shows
-`hidepid` on `/proc` or cannot be read.
+(exit 1, nothing removed, a message on stderr) unless its check of
+`/proc/mounts` succeeds in showing `/proc` without `hidepid`.
 
 ## The tamper judge
 

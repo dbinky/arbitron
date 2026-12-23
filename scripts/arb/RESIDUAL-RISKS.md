@@ -168,3 +168,12 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     in the ordinary go-tests gate. Sharded packages are checked against the
     names their source declares; unsharded ones (and the go-tests gate) are
     not, which would need the same source scan for every package.
+23. **The race shard scanner reads ASCII declarations only.** A sharded
+    package's declared names come from a textual scan of the files `go list
+    -race` names. A declaration it does not read falls back to an unsharded
+    run when it starts a line or follows `func` on a line, but a non-ASCII
+    test name after a block comment on the same line (`/* note */ func
+    TestÜber(t *testing.T)`, which gofmt keeps) is neither declared nor
+    noticed. That test then runs only in the catch-all, where a TestMain
+    that stops early (`-failfast`) could skip it unseen. Closing this needs
+    Go's own parser for the declarations.

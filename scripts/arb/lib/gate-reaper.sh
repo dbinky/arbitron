@@ -24,8 +24,8 @@
 # REQUIREMENT: it must run as the same user as the gates, and is not
 # supported with /proc mounted hidepid (other than 0) against other users'
 # runners: a hidden live runner is indistinguishable from a dead one. It
-# refuses to act (exit 1, nothing removed) when /proc/mounts shows hidepid
-# on /proc, or cannot be read. Every
+# refuses to act (exit 1, nothing removed) unless a check of /proc/mounts
+# succeeds in showing /proc with no hidepid. Every
 # engine call is bounded by timeout(1) (10 seconds, then SIGKILL: a signal
 # the caller ignores is ignored by the engine too, so TERM could not bound it).
 #
@@ -66,13 +66,15 @@ owner() {
 NS="$(readlink /proc/self/ns/pid 2>/dev/null)" || NS=""
 case "$NS" in pid:\[[0-9]*\]) ;; *) echo "gate-reaper: cannot read the pid namespace (/proc)" >&2; exit 1 ;; esac
 # A /proc mounted hidepid (other than 0) hides other users' live processes:
-# their runners would look gone. Refuse to act then, and when /proc/mounts
-# cannot be read or shows no proc filesystem at /proc.
+# their runners would look gone. Go on only after the check SUCCEEDS in
+# showing a proc filesystem at /proc with no such hidepid; anything else (a
+# hidepid, an unreadable /proc/mounts, no /proc line, the check failing to
+# run) refuses.
 MOUNTS="$(cat /proc/mounts 2>/dev/null)" || MOUNTS=""
-if printf '%s\n' "$MOUNTS" | awk '$2 == "/proc" && $3 == "proc" { seen = 1; n = split($4, o, ",")
+if ! printf '%s\n' "$MOUNTS" | awk '$2 == "/proc" && $3 == "proc" { seen = 1; n = split($4, o, ",")
     for (i = 1; i <= n; i++) if (o[i] ~ /^hidepid=/ && o[i] != "hidepid=0" && o[i] != "hidepid=off") bad = 1 }
-    END { exit (bad || !seen) ? 0 : 1 }'; then
-  echo "gate-reaper: /proc is mounted with hidepid (or /proc/mounts is unreadable): another user's live runner would look gone; removing nothing" >&2
+    END { exit (seen && !bad) ? 0 : 1 }'; then
+  echo "gate-reaper: cannot confirm /proc is mounted without hidepid (hidepid set, /proc/mounts unreadable, or the check failed): another user's live runner would look gone; removing nothing" >&2
   exit 1
 fi
 

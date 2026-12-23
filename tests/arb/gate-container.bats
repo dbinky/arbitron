@@ -496,6 +496,32 @@ exec "'"$T"'/bin/cat" "$@"'
   [ -e "$T/killed.bbb2" ]
 }
 
+# Review of #316, round 5: the hidepid check must succeed before the reaper
+# acts; a check that fails to run is no permission.
+@test "the reaper refuses to act when its hidepid check itself fails, and removes nothing" {
+  reaper_stub
+  ns="$(readlink /proc/self/ns/pid)"
+  sh -c 'exit 0' & local gone=$!; wait "$gone"
+  printf 'bbb2\n' > "$T/ps"
+  printf '%s %s %s\n' "$gone" 12345 "$ns" > "$T/labels.bbb2"
+  stub cat 'case "$*" in /proc/mounts) printf "proc /proc proc rw,nosuid,hidepid=2 0 0\n"; exit 0 ;; esac
+exec "'"$T"'/bin/cat" "$@"'
+  stub awk 'case "$*" in *hidepid*) exit 2 ;; esac
+exec "'"$T"'/bin/awk" "$@"'
+  reap
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *hidepid* ]]
+  [ ! -e "$T/killed.bbb2" ]
+  [ -z "$(calls docker | grep '^rm')" ]
+  # A /proc/mounts with no proc filesystem at /proc confirms nothing.
+  stub awk 'exec "'"$T"'/bin/awk" "$@"'
+  stub cat 'case "$*" in /proc/mounts) printf "sysfs /sys sysfs rw 0 0\\n"; exit 0 ;; esac
+exec "'"$T"'/bin/cat" "$@"'
+  reap
+  [ "$status" -eq 1 ]
+  [ ! -e "$T/killed.bbb2" ]
+}
+
 @test "the reaper's engine calls are bounded: a hanging docker ps fails it, it never hangs" {
   reaper_stub
   : > "$T/ps"
