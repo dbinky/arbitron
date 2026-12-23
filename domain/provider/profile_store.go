@@ -61,6 +61,19 @@ type ProfileSeedStore interface {
 	ReplaceProfileSeed(context.Context, Profile) error
 }
 
+// DefaultSeedEnqueuer records which bundled default aliases have been offered
+// to this database and journals their first candidate. An alias is offered at
+// most once, so a deleted default stays deleted (decision 0071). In the same
+// transaction as each write, EnqueueDefaultSeeds also keeps the alias's
+// config_json at this boot's first config candidate for it (or NULL when the
+// config does not define it). FrozenPendingSeeds reports the pending originals
+// that must not be replaced by a bundled candidate: well-formed following
+// selections whose record is config-owned or a legacy config snapshot.
+type DefaultSeedEnqueuer interface {
+	EnqueueDefaultSeeds(ctx context.Context, candidates []Profile, configCandidates []Profile, legacyStock []Profile) ([]string, error)
+	FrozenPendingSeeds(ctx context.Context) ([]string, error)
+}
+
 // ProfileStore is the driven port for profile persistence. It is a DUMB
 // persistence port: capability validation (against the CapabilityRules) lives in
 // the Phase-4 ProfileService and the startup seed path, NOT here. The store

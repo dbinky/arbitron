@@ -174,6 +174,13 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	}
 	ds, err := initDomainWithModelDependencies(context.Background(), path, deps)
 	require.NoError(t, err)
+	// This catalog serves no Anthropic models, so take the real "already
+	// offered" path for every bundled alias: the one-time snapshot then takes
+	// only this fixture's own config aliases.
+	for _, p := range provider.BundledDefaults() {
+		_, err := ds.db.Exec(`INSERT INTO profile_default_seed (alias, offered_at, source) VALUES (?, '2026-01-01T00:00:00Z', '')`, p.Alias)
+		require.NoError(t, err)
+	}
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	return ds, ticks, intervals
 }
@@ -441,7 +448,7 @@ func TestPendingFollowingSeedRetriedByScheduledCycleRoot(t *testing.T) {
 			if fault == "seed_write" || fault == "seed_ack" {
 				require.Eventually(t, func() bool {
 					raw, err := os.ReadFile(filepath.Join(filepath.Dir(ds.cfg.Database.Path), "arbitron.log"))
-					return err == nil && strings.Contains(string(raw), "retrying pending config profile seeds") && strings.Contains(string(raw), strings.ReplaceAll(fault, "_", " ")+" fault")
+					return err == nil && strings.Contains(string(raw), "retrying pending profile seeds") && strings.Contains(string(raw), strings.ReplaceAll(fault, "_", " ")+" fault")
 				}, 5*time.Second, time.Millisecond, "the scheduled seed attempt must actually encounter the injected storage fault")
 				require.Equal(t, original, pendingSeedOriginals(t, ds), "storage faults retain the original seed, not today's config")
 				_, err := ds.db.Exec(`DROP TRIGGER fail_seed`)
