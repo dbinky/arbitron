@@ -493,7 +493,7 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 	}))
 	inv, err := ds.invocations.Begin(ctx, runID, "ask")
 	require.NoError(t, err)
-	call := func(sel engine.ChatProviderSelector, sink *engine.StepCompletionSink, callRunID, callInvocationID uuid.UUID) {
+	call := func(sel engine.ChatProviderSelector, sink *engine.StepCompletionSink, callRunID, callInvocationID uuid.UUID, callWorkDir string) {
 		stepCtx := engine.ContextWithStepIdentity(ctx, engine.StepIdentity{
 			RunID: callRunID, NodeID: "ask", InvocationID: callInvocationID, OperationID: "ask", Kind: engine.OperationNode, Attempt: 1,
 		})
@@ -502,7 +502,7 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 		stepCtx = engine.ContextWithStepCompletionSink(stepCtx, sink)
 		p, err := sel.ChatProviderFor(b)
 		require.NoError(t, err)
-		resp, err := p.Chat(stepCtx, engine.ChatRequest{Model: b.Model, Prompt: "hello", WorkDir: workDir})
+		resp, err := p.Chat(stepCtx, engine.ChatRequest{Model: b.Model, Prompt: "hello", WorkDir: callWorkDir})
 		require.NoError(t, err)
 		assert.Equal(t, "hello", resp.Output, "routing never changes the provider's output")
 	}
@@ -516,7 +516,7 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 		return out
 	}
 	routedSink := engine.NewStepCompletionSink()
-	call(ds.runners.chats, routedSink, runID, inv.ID)
+	call(ds.runners.chats, routedSink, runID, inv.ID, workDir)
 	// A dispatched step completes only through the durable step commit; the
 	// engine does it for every attempt. This direct call has no executor, so
 	// commit its exact receipt the way the engine would.
@@ -526,16 +526,25 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 			Status: instance.NodeStatusSucceeded, StartedAt: time.Now().UTC()},
 		Variables: map[string]any{}, Completions: routedSink.Completions(),
 	}))
-	// The inner call runs under its own run ID, so its ledger checks must look
-	// there: a decorated inner selector would record a job under that run.
-	innerSink := engine.NewStepCompletionSink()
+	// The inner call gets its own durable run and open invocation, so a
+	// decorated inner selector could record a job there. Both negative ledger
+	// assertions must look at that run, not the routed one.
 	innerRunID := uuid.New()
-	innerInvocationID := uuid.New()
-	call(ds.runners.innerChats, innerSink, innerRunID, innerInvocationID)
+	innerWorkDir := filepath.Join(ds.cfg.Workspace.Path, "instances", innerRunID.String())
+	require.NoError(t, os.MkdirAll(innerWorkDir, 0o700))
+	require.NoError(t, ds.instanceRepo.Create(ctx, &instance.Instance{
+		ID: innerRunID, OwnerID: localDefaultUser, WorkflowName: "rr-wiring",
+		WorkflowSnapshot: map[string]any{}, Variables: map[string]any{}, State: instance.StateRunning,
+		Priority: instance.PriorityNormal, ModelPinsVersion: instance.ModelPinsVersionSnapshot, ModelPins: map[string]string{},
+	}))
+	innerInv, err := ds.invocations.Begin(ctx, innerRunID, "ask")
+	require.NoError(t, err)
+	innerSink := engine.NewStepCompletionSink()
+	call(ds.runners.innerChats, innerSink, innerRunID, innerInv.ID, innerWorkDir)
 	assert.Empty(t, innerSink.Completions(), "an undecorated selector records no completion receipt")
 	assert.True(t, rwEveryOpPlacedOnBuiltin(byInvocation(runID, inv.ID.String()), map[string]string{"ask": "chat"}), "the root's selector is routed")
-	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(innerRunID, innerInvocationID.String()), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
-	assert.Empty(t, byInvocation(innerRunID, innerInvocationID.String()))
+	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(innerRunID, innerInv.ID.String()), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
+	assert.Empty(t, byInvocation(innerRunID, innerInv.ID.String()))
 
 	assert.True(t, ds.refreshDeps.Chats == ds.runners.innerChats, "model refresh probes keep the undecorated chat selector")
 	assert.True(t, ds.refreshDeps.Agents == ds.runners.innerAgents, "model refresh probes keep the undecorated agent selector")
