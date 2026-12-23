@@ -1534,7 +1534,10 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// proof commits before the validated seed batch writes and reloads the cache.
 	// Capture one profile generation and validate it on actual deployment/node
 	// routes under the engine's shared lease, before persistence or enqueue.
-	eng.SetModelSnapshotter(providersadapter.NewModelSnapshotter(profileCache, connStore, modelidentity.NewVersionResolver(), pathInventory, capabilityRules))
+	modelSnapshotter := providersadapter.NewModelSnapshotter(profileCache, connStore, modelidentity.NewVersionResolver(), pathInventory, capabilityRules)
+	// The ARB- family refusal shares the pin capture's lease and runs before
+	// the engine creates or enqueues anything.
+	eng.SetModelSnapshotter(provider.NewARBFamilySnapshotter(modelSnapshotter, modelSnapshotter))
 
 	// Register one interactive executor instance under BOTH interactive node
 	// types. Notification creation is handled by the engine when it processes the

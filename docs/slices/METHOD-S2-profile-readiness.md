@@ -82,7 +82,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 1 — Refuse starts before an instance exists
 
-- [ ] Add `cmd/arbitron:TestProfileReadiness_Root` in
+- [x] Add `cmd/arbitron:TestProfileReadiness_Root` in
   `cmd/arbitron/profile_readiness_test.go`, with a `one_family_start` subtest.
   Call `initDomainWithModelDependencies` directly in the root test body and
   call `Start`. Use the METHOD-S1 fresh-config and catalog fixtures, with
@@ -112,7 +112,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   test key material only where the existing storage setup requires it. Run
   the root subtest alone and verify the one-family assertions fail before
   changing production code.
-- [ ] Add a case to `adapter/provider/model_snapshot_test.go` for family
+- [x] Add a case to `adapter/provider/model_snapshot_test.go` for family
   enumeration using real profiles, metadata and the existing route and
   version checks. Assert that a second spelling of the same vendor contributes
   one family, a working profile for another vendor contributes a second, and
@@ -120,7 +120,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   alias contribute none. Include a LunaRoute alias alongside a known
   non-Anthropic family so incorrectly counting the alias as Anthropic makes
   the test fail. Verify red before production edits.
-- [ ] In `adapter/provider`, give the existing `ModelSnapshotter` a
+- [x] In `adapter/provider`, give the existing `ModelSnapshotter` a
   `RunnableModelFamilies` reader over one cloned live `ProfileCache`
   generation. Reuse the snapshotter's local connection and pin-resolution
   logic and the route inventory's base profile path (`VersionRequestsForWorkflow`
@@ -130,7 +130,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   cancellation errors through the existing error path, without interpreting
   them as a one-family result. Leave regular per-workflow pin capture and its
   requested aliases intact.
-- [ ] In `domain/provider`, wrap `ModelSnapshotter` with
+- [x] In `domain/provider`, wrap `ModelSnapshotter` with
   `NewARBFamilySnapshotter`. The wrapper consults the family reader for the
   resolved workflow's `ARB-` name before delegating pin capture and returns
   `ErrSecondModelFamilyRequired` with 0086's message when the set size is
@@ -141,7 +141,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   `SetModelSnapshotter` call. `Engine.trigger` already invokes it after the
   visibility check and before creating or enqueuing any instance, including
   when the alias list is empty. Keep this on the same lease as pin capture.
-- [ ] Classify the wrapped sentinel as the existing conflict in `apimap`.
+- [x] Classify the wrapped sentinel as the existing conflict in `apimap`.
   Route that sentinel through the classification in REST `WorkflowHandler.Trigger`
   and MCP `triggerToolError`, using the sentinel's message without the internal
   pin-capture wrapper text. Retain the existing error handling for other

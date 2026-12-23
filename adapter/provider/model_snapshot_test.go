@@ -329,3 +329,66 @@ func TestProfileCache_SnapshotProfilesUnknownAliasIsAllOrNothing(t *testing.T) {
 	require.ErrorIs(t, err, provider.ErrUnknownProfile)
 	assert.Nil(t, got)
 }
+
+// Families are counted over the live profiles that pass their own route checks,
+// by the vendor of the model each one resolves to.
+func TestSnapshotRunnableModelFamilies(t *testing.T) {
+	anthropic := modelidentity.ClassifyFamily("", "claude-opus-4-1")
+	deepseek := modelidentity.ClassifyFamily("openrouter", "deepseek/deepseek-v4.1-flash")
+	require.NotEqual(t, anthropic, deepseek)
+	f := newInvFixture()
+	f.addConn(provider.Connection{Name: "or", Provider: "openrouter"})
+	f.addConn(provider.Connection{Name: "lr", Provider: "lunaroute"})
+	chat := func(alias, conn, model string) provider.Profile {
+		return provider.Profile{Alias: alias, Kind: provider.ProfileKindChat, ConnectionRef: conn, Model: model}
+	}
+	sub := chat("sub", "", "claude-opus-4-1")
+	prefixed := chat("prefixed", "or", "anthropic/claude-sonnet-4-5-20250929")
+	second := chat("second", "or", "deepseek/deepseek-v4.1-flash")
+	missing := chat("missing", "gone", "gpt-6.1-sol")
+	unroutable := provider.Profile{Alias: "unroutable", Kind: provider.ProfileKindAgent, ConnectionRef: "or", Backend: "no-such-backend", Model: "mistralai/mistral-large-2411"}
+	lunaAlias := chat("luna", "lr", "claude-sonnet-4-5-20250929")
+
+	for _, tc := range []struct {
+		name     string
+		profiles []provider.Profile
+		want     []modelidentity.Family
+	}{
+		{"none", nil, []modelidentity.Family{}},
+		{"two spellings of one vendor", []provider.Profile{sub, prefixed}, []modelidentity.Family{anthropic}},
+		{"a second vendor", []provider.Profile{sub, prefixed, second}, []modelidentity.Family{anthropic, deepseek}},
+		{"unrunnable bindings", []provider.Profile{sub, missing, unroutable}, []modelidentity.Family{anthropic}},
+		{"lunaroute claude alias", []provider.Profile{second, lunaAlias}, []modelidentity.Family{deepseek}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), f.conns, modelidentity.NewVersionResolver(), f.build(t), nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+
+	t.Run("cancelled", func(t *testing.T) {
+		snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(sub), f.conns, modelidentity.NewVersionResolver(), f.build(t), nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := snap.RunnableModelFamilies(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("store fault", func(t *testing.T) {
+		boom := errors.New("store down")
+		snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(second), faultyGet{ConnectionStore: f.conns, err: boom}, modelidentity.NewVersionResolver(), f.build(t), nil)
+		_, err := snap.RunnableModelFamilies(context.Background())
+		require.ErrorIs(t, err, boom)
+	})
+}
+
+type faultyGet struct {
+	provider.ConnectionStore
+	err error
+}
+
+func (f faultyGet) Get(context.Context, string) (provider.Connection, error) {
+	return provider.Connection{}, f.err
+}

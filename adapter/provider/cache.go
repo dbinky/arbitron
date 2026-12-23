@@ -164,6 +164,17 @@ func (c *ProfileCache) SnapshotProfiles(aliases []string) (map[string]provider.P
 	return out, nil
 }
 
+// SnapshotAll copies every profile of one cache generation under one read lock.
+func (c *ProfileCache) SnapshotAll() []provider.Profile {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]provider.Profile, 0, len(c.byAlias))
+	for _, p := range c.byAlias {
+		out = append(out, p.Clone())
+	}
+	return out
+}
+
 // PublishCommitted reloads the registry and confirms every committed
 // advancement is reconciled with the authoritative registry. A present alias
 // must have a revision no older than the commit's, and at exactly that revision

@@ -19,6 +19,7 @@ import (
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/layout"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -380,6 +381,11 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, instance.ErrInvalidPriority) {
 			classification := apimap.Classify(err)
 			WriteError(w, classification.Status, classification.Code, err.Error())
+			return
+		}
+		if errors.Is(err, provider.ErrSecondModelFamilyRequired) {
+			classification := apimap.Classify(err)
+			WriteError(w, classification.Status, classification.Code, provider.ErrSecondModelFamilyRequired.Error())
 			return
 		}
 		if errors.Is(err, engine.ErrInvalidDepartmentOverride) {

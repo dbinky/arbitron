@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	gomcp "github.com/mark3labs/mcp-go/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	adapterconfig "github.com/arbitron/arbitron/adapter/config"
+	adapthttp "github.com/arbitron/arbitron/adapter/http"
+	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/workflow"
+)
+
+const secondFamilyMessage = "needs a judge from a second family; add a connection for one"
+
+func readinessTransform(name string) *workflow.Workflow {
+	return &workflow.Workflow{Name: name, Description: "readiness", Nodes: []workflow.Node{{
+		ID: "set", Type: workflow.NodeTypeTransform, Entrypoint: true,
+		Config: workflow.NodeConfig{Operations: []workflow.Operation{{Variable: "ok", Operation: "set", Value: true}}},
+	}}}
+}
+
+func instanceRows(t *testing.T, ds *domainStack) int {
+	t.Helper()
+	var n int
+	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM instances`).Scan(&n))
+	return n
+}
+
+// restTrigger drives the registered REST trigger route.
+func restTrigger(t *testing.T, router http.Handler, ctx context.Context, name string) (int, map[string]string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workflows/"+name+"/trigger", strings.NewReader(`{}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	var body map[string]any
+	require.NoErrorf(t, json.Unmarshal(rec.Body.Bytes(), &body), "body: %s", rec.Body.String())
+	out := map[string]string{}
+	for k, v := range body {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return rec.Code, out
+}
+
+type readinessToolError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func toolError(t *testing.T, res *gomcp.CallToolResult) readinessToolError {
+	t.Helper()
+	require.True(t, res.IsError, "expected a tool error, got %s", mcpText(t, res))
+	var out readinessToolError
+	require.NoError(t, json.Unmarshal([]byte(mcpText(t, res)), &out))
+	return out
+}
+
+func TestProfileReadiness_Root(t *testing.T) {
+	t.Run("one_family_start", func(t *testing.T) {
+		// Built before the test HOME replaces the module cache.
+		arbBin := buildArbBinary(t)
+		configPath := keyFreeConfigRoot(t)
+		_, err := adapterconfig.Load(configPath)
+		require.NoError(t, err)
+		ephemeralMasterKey(t)
+		t.Setenv("ARBITRON_SAMPLES_SEED", "false")
+		useFakeClaude(t)
+
+		ctx := context.Background()
+		ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
+		require.NoError(t, err)
+		t.Cleanup(func() { ds.Close(ctx) })
+		require.NoError(t, ds.Start(ctx))
+		for _, bundled := range provider.BundledDefaults() {
+			waitProfileStored(t, ds, bundled.Alias)
+		}
+		admin := adminCtxForLocalUser(t, ds)
+
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Shared(), "ARB-baseline", readinessTransform("ARB-baseline")))
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "ARB-gate-smoke", readinessTransform("ARB-gate-smoke")))
+
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Shared(), "ARB-hidden", readinessTransform("ARB-hidden")))
+		require.NoError(t, ds.publishedRepo.Upsert(admin, "ARB-hidden", localDefaultUser, "ARB-hidden", workflow.VisibilityDepartment, "engineering"))
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "baseline-copy", readinessTransform("baseline-copy")))
+		stage := &workflow.Workflow{Name: "stage", Description: "readiness", Nodes: []workflow.Node{{
+			ID: "call", Type: workflow.NodeTypeLLMCall, Entrypoint: true,
+			Config: workflow.NodeConfig{ModelProfile: "default-chat", TemplateFile: "templates/p.md"},
+		}}}
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "stage", stage))
+		require.NoError(t, ds.workflowRepo.WriteFile(admin, workflow.Private(localDefaultUser), "stage", "templates/p.md", []byte("hello")))
+		// A legacy folder whose manifest carries a different label. It is
+		// registered under its folder name and relabelled on disk afterwards,
+		// as an install that predates the registry holds it.
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Shared(), "ARB-legacy", readinessTransform("ARB-legacy")))
+		require.NoError(t, ds.workflowSvc.BackfillRegistry(admin))
+		legacy, err := json.Marshal(readinessTransform("legacy-label"))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("ARBITRON_WORKSPACE_PATH"), "shared", "ARB-legacy", "workflow.json"), legacy, 0o600))
+
+		router := adapthttp.NewRouterFromDeps(ds.httpDeps())
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		mcpSrv := newMCPServer(ds)
+
+		assertRefused := func(name string) {
+			t.Helper()
+			before := instanceRows(t, ds)
+
+			status, body := restTrigger(t, router, ctx, name)
+			assert.Equal(t, http.StatusConflict, status, "REST %s", name)
+			assert.Equal(t, "CONFLICT", body["code"], "REST %s", name)
+			assert.Equal(t, secondFamilyMessage, body["error"], "REST %s", name)
+
+			res := callMCPTool(t, mcpSrv, admin, "instance_trigger", map[string]any{"workflowName": name})
+			if assert.True(t, res.IsError, "MCP %s: %s", name, mcpText(t, res)) {
+				got := toolError(t, res)
+				assert.Equal(t, "CONFLICT", got.Error.Code, "MCP %s", name)
+				assert.Equal(t, secondFamilyMessage, got.Error.Message, "MCP %s", name)
+			}
+
+			stdout, stderr, code := arbRunBinary(t, arbBin, map[string]string{"ARB_SERVER": server.URL}, "instance", "trigger", name)
+			assert.Equal(t, 5, code, "arb %s: %s", name, stderr)
+			assert.Empty(t, stdout, "arb %s", name)
+			assert.JSONEq(t, `{"error":{"code":"CONFLICT","message":"`+secondFamilyMessage+`","status":409}}`, stderr, "arb %s", name)
+
+			assert.Equal(t, before, instanceRows(t, ds), "a refused start of %s creates and queues nothing", name)
+		}
+		assertStarts := func(name string) {
+			t.Helper()
+			before := instanceRows(t, ds)
+			status, body := restTrigger(t, router, ctx, name)
+			assert.Contains(t, []int{http.StatusCreated, http.StatusAccepted}, status, "%s: %v", name, body)
+			res := callMCPTool(t, mcpSrv, admin, "instance_trigger", map[string]any{"workflowName": name})
+			assert.False(t, res.IsError, "MCP %s: %s", name, mcpText(t, res))
+			assert.Equal(t, before+2, instanceRows(t, ds), "%s persists its runs", name)
+		}
+
+		assertRefused("ARB-baseline")
+		assertRefused("ARB-gate-smoke")
+		assertRefused("ARB-legacy")
+
+		// The visibility boundary precedes the family refusal.
+		outsider := identity.WithIdentity(ctx, identity.Identity{
+			UserID: shapeUserID, Username: "outsider", Role: identity.RoleUser, Departments: []string{"default"},
+		})
+		open := shapeRouter(ds)
+		status, body := restTrigger(t, open, outsider, "ARB-hidden")
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.Equal(t, "NOT_FOUND", body["code"])
+		assert.Equal(t, "NOT_FOUND", toolError(t, callMCPTool(t, mcpSrv, outsider, "instance_trigger", map[string]any{"workflowName": "ARB-hidden"})).Error.Code)
+
+		// A renamed private copy and an ordinary stage pipeline start on one family.
+		assertStarts("baseline-copy")
+		assertStarts("stage")
+
+		// Another spelling of the same vendor is still one family.
+		secretBytes := make([]byte, 16)
+		_, err = rand.Read(secretBytes)
+		require.NoError(t, err)
+		secret := hex.EncodeToString(secretBytes)
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "router", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "prefixed", Kind: provider.ProfileKindChat,
+			ConnectionRef: "router", SelectionMode: provider.SelectionPinned, Model: "anthropic/claude-sonnet-4-5-20250929"})
+		require.NoError(t, err)
+		assertRefused("ARB-baseline")
+
+		// A second vendor whose connection is missing supplies no family.
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "unused-second", Kind: provider.ProfileKindChat,
+			ConnectionRef: "second", SelectionMode: provider.SelectionPinned, Model: "deepseek/deepseek-v4.1-flash"})
+		require.NoError(t, err)
+		_, err = ds.db.Exec(`DELETE FROM connections WHERE name = 'second'`)
+		require.NoError(t, err)
+		assertRefused("ARB-baseline")
+		assertRefused("ARB-gate-smoke")
+
+		// Restoring the connection through the service clears the refusal live.
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		assertStarts("ARB-baseline")
+		assertStarts("ARB-gate-smoke")
+	})
+}
