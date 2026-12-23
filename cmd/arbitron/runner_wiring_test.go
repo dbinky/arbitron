@@ -481,20 +481,30 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 	b, err := ds.profileResolver.Resolve(ctx, "rr-chat")
 	require.NoError(t, err)
 
+	// The routed call needs a durable home for its receipt: a run row and an
+	// open invocation, exactly what the engine creates before an attempt.
 	runID := uuid.New()
 	workDir := filepath.Join(ds.cfg.Workspace.Path, "instances", runID.String())
 	require.NoError(t, os.MkdirAll(workDir, 0o700))
-	call := func(sel engine.ChatProviderSelector) string {
-		inv := uuid.New()
+	require.NoError(t, ds.instanceRepo.Create(ctx, &instance.Instance{
+		ID: runID, OwnerID: localDefaultUser, WorkflowName: "rr-wiring",
+		WorkflowSnapshot: map[string]any{}, Variables: map[string]any{}, State: instance.StateRunning,
+		Priority: instance.PriorityNormal, ModelPinsVersion: instance.ModelPinsVersionSnapshot, ModelPins: map[string]string{},
+	}))
+	inv, err := ds.invocations.Begin(ctx, runID, "ask")
+	require.NoError(t, err)
+	call := func(sel engine.ChatProviderSelector, sink *engine.StepCompletionSink, callRunID, callInvocationID uuid.UUID) {
 		stepCtx := engine.ContextWithStepIdentity(ctx, engine.StepIdentity{
-			RunID: runID, NodeID: "ask", InvocationID: inv, OperationID: "ask", Kind: engine.OperationNode, Attempt: 1,
+			RunID: callRunID, NodeID: "ask", InvocationID: callInvocationID, OperationID: "ask", Kind: engine.OperationNode, Attempt: 1,
 		})
+		// Production installs one sink per node attempt (engine.go): a
+		// dispatched step refuses a workspace step without one.
+		stepCtx = engine.ContextWithStepCompletionSink(stepCtx, sink)
 		p, err := sel.ChatProviderFor(b)
 		require.NoError(t, err)
 		resp, err := p.Chat(stepCtx, engine.ChatRequest{Model: b.Model, Prompt: "hello", WorkDir: workDir})
 		require.NoError(t, err)
 		assert.Equal(t, "hello", resp.Output, "routing never changes the provider's output")
-		return inv.String()
 	}
 	byInvocation := func(inv string) []rwJob {
 		var out []rwJob
@@ -505,11 +515,24 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 		}
 		return out
 	}
-	routed := call(ds.runners.chats)
-	inner := call(ds.runners.innerChats)
-	assert.True(t, rwEveryOpPlacedOnBuiltin(byInvocation(routed), map[string]string{"ask": "chat"}), "the root's selector is routed")
-	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(inner), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
-	assert.Empty(t, byInvocation(inner))
+	routedSink := engine.NewStepCompletionSink()
+	call(ds.runners.chats, routedSink, runID, inv.ID)
+	// A dispatched step completes only through the durable step commit; the
+	// engine does it for every attempt. This direct call has no executor, so
+	// commit its exact receipt the way the engine would.
+	require.NoError(t, ds.mobility.StepCommitter.CommitStep(ctx, engine.StepCommit{
+		Mode: engine.StepCommitAdvance, RunID: runID, InvocationID: inv.ID, NodeID: "ask",
+		Execution: &instance.NodeExecution{ID: uuid.New(), InstanceID: runID, NodeID: "ask", Attempt: 1,
+			Status: instance.NodeStatusSucceeded, StartedAt: time.Now().UTC()},
+		Variables: map[string]any{}, Completions: routedSink.Completions(),
+	}))
+	innerSink := engine.NewStepCompletionSink()
+	innerInvocationID := uuid.New()
+	call(ds.runners.innerChats, innerSink, uuid.New(), innerInvocationID)
+	assert.Empty(t, innerSink.Completions(), "an undecorated selector records no completion receipt")
+	assert.True(t, rwEveryOpPlacedOnBuiltin(byInvocation(inv.ID.String()), map[string]string{"ask": "chat"}), "the root's selector is routed")
+	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(innerInvocationID.String()), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
+	assert.Empty(t, byInvocation(innerInvocationID.String()))
 
 	assert.True(t, ds.refreshDeps.Chats == ds.runners.innerChats, "model refresh probes keep the undecorated chat selector")
 	assert.True(t, ds.refreshDeps.Agents == ds.runners.innerAgents, "model refresh probes keep the undecorated agent selector")
