@@ -506,9 +506,9 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hello", resp.Output, "routing never changes the provider's output")
 	}
-	byInvocation := func(inv string) []rwJob {
+	byInvocation := func(run uuid.UUID, inv string) []rwJob {
 		var out []rwJob
-		for _, j := range rwJobs(t, ds.db, runID) {
+		for _, j := range rwJobs(t, ds.db, run) {
 			if j.InvocationID == inv {
 				out = append(out, j)
 			}
@@ -526,13 +526,16 @@ func TestRunnerWiring_DecoratorRemovalBreaksRouting(t *testing.T) {
 			Status: instance.NodeStatusSucceeded, StartedAt: time.Now().UTC()},
 		Variables: map[string]any{}, Completions: routedSink.Completions(),
 	}))
+	// The inner call runs under its own run ID, so its ledger checks must look
+	// there: a decorated inner selector would record a job under that run.
 	innerSink := engine.NewStepCompletionSink()
+	innerRunID := uuid.New()
 	innerInvocationID := uuid.New()
-	call(ds.runners.innerChats, innerSink, uuid.New(), innerInvocationID)
+	call(ds.runners.innerChats, innerSink, innerRunID, innerInvocationID)
 	assert.Empty(t, innerSink.Completions(), "an undecorated selector records no completion receipt")
-	assert.True(t, rwEveryOpPlacedOnBuiltin(byInvocation(inv.ID.String()), map[string]string{"ask": "chat"}), "the root's selector is routed")
-	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(innerInvocationID.String()), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
-	assert.Empty(t, byInvocation(innerInvocationID.String()))
+	assert.True(t, rwEveryOpPlacedOnBuiltin(byInvocation(runID, inv.ID.String()), map[string]string{"ask": "chat"}), "the root's selector is routed")
+	assert.False(t, rwEveryOpPlacedOnBuiltin(byInvocation(innerRunID, innerInvocationID.String()), map[string]string{"ask": "chat"}), "an undecorated selector leaves no sink row")
+	assert.Empty(t, byInvocation(innerRunID, innerInvocationID.String()))
 
 	assert.True(t, ds.refreshDeps.Chats == ds.runners.innerChats, "model refresh probes keep the undecorated chat selector")
 	assert.True(t, ds.refreshDeps.Agents == ds.runners.innerAgents, "model refresh probes keep the undecorated agent selector")
