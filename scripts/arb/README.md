@@ -73,12 +73,16 @@ A large package's `-race` run is split by test name. Two variables tune it
 
 The names come from the package's `_test.go` source at that commit, never
 from running it, and a name's shard is a hash of the name alone, so adding a
-test moves no other. A package runs unsharded when the scan cannot show
-that its names are every test go can run and that only go test decides
-which run: a name declared twice (an internal and an external test), a
-`_test.go` file with a build constraint (`//go:build`, `// +build`, a GOOS or
-GOARCH name suffix) or that is not a regular file, a `TestMain`, or a test
-function in any form but gofmt's one-line ASCII declaration. Every race run, sharded or not, must be clean
+test moves no other. The files scanned are the ones go itself builds for the
+race run: `go list -race` of `TestGoFiles` and `XTestGoFiles`, in the gate
+container, so a test in a build-constrained or GOOS-suffixed file is declared
+exactly when it runs. A `TestMain` is allowed: every declared name, the
+catch-all's included, must report exactly one result, so a TestMain that
+stops tests early (`-failfast`, no `m.Run`) fails the gate. A package runs
+unsharded when `go list` fails or names a file that is not a regular file in
+the tree, when a name is declared twice (an internal and an external test),
+or when a Test/Fuzz function (or a TestMain) is declared in any form but
+gofmt's one-line ASCII declaration. Every race run, sharded or not, must be clean
 evidence before any baseline or re-run can excuse a failure: an exit status
 other than 0 or 1, a malformed line, a `panic:`, `fatal error:`,
 `*** Test killed` or `signal:` line (or that text anywhere in the package's

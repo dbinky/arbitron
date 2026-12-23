@@ -88,7 +88,9 @@ case "$1" in
       # GO_SHARD_DUP_ON=<name>: <name> also runs a second time, failing (an
       # internal and an external test of one name);
       # GO_SHARD_MISROUTE=<name>: <name> is reported by every shard but its own;
-      # GO_SHARD_TWICE_ON=<name>: <name> runs, and passes, twice in its shard.
+      # GO_SHARD_TWICE_ON=<name>: <name> runs, and passes, twice in its shard;
+      # GO_SHARD_FAILFAST=1: after a shard'"'"'s first failing test, no other
+      # top-level test of that shard runs (a TestMain setting -failfast).
       ev1() { jq -nc --arg p "$pkg" --arg t "$2" --arg a "$1" "{Action: \$a, Package: \$p, Test: \$t}"; }
       out1() { jq -nc --arg p "$pkg" --arg o "$1" "{Action: \"output\", Package: \$p, Output: (\$o + \"\\n\")}"; }
       rr=""; rs=""; nx=""
@@ -101,6 +103,12 @@ case "$1" in
         exit 1
       fi
       jq -c --arg rr "$rr" --arg rs "$rs" "$SEL select(.Test != null and ((.Test | split(\"/\")[0]) | sel))" "'"$T"'/$f.json" > "$PWD/.shard.ev"
+      if [ -n "${GO_SHARD_FAILFAST:-}" ]; then
+        jq -cn "[inputs] as \$e | ([range(\$e | length) | select(\$e[.].Action == \"fail\")] | first) as \$i
+          | if \$i == null then \$e[] else (\$e[\$i].Test | split(\"/\")[0]) as \$t
+            | (\$e[:\$i + 1][]), (\$e[\$i + 1:][] | select((.Test | split(\"/\")[0]) == \$t)) end" "$PWD/.shard.ev" > "$PWD/.shard.ev2"
+        mv "$PWD/.shard.ev2" "$PWD/.shard.ev"
+      fi
       for x in "${GO_SHARD_CRASH_ON:-}" "${GO_SHARD_TIMEOUT_ON:-}"; do
         if mine "$x"; then
           jq -c --arg x "$x" "select((.Test | split(\"/\")[0]) != \$x)" "$PWD/.shard.ev"
@@ -158,7 +166,21 @@ case "$1" in
     if [ "$GO_TEST_RC" = auto ]; then grep -q "\"Action\":\"fail\"" "$f" && exit 1; exit 0; fi
     exit "$GO_TEST_RC" ;;
   list) [ "$GO_LIST_RC" = 0 ] || exit "$GO_LIST_RC"
-        case "$*" in *Deps*) cat "'"$T"'/list.txt" ;;
+        case "$*" in *TestGoFiles*)
+          # The race build'"'"'s test files, as go would pick them on linux/amd64:
+          # not _ or . files, no other GOOS/GOARCH suffix, no //go:build ignore.
+          # GO_LIST_FILES_RC: a failing go list, after a partial answer.
+          [ "${GO_LIST_FILES_RC:-0}" = 0 ] || { echo many_test.go; exit "$GO_LIST_FILES_RC"; }
+          [ -z "${GO_LIST_FILES:-}" ] || { printf "%s\n" $GO_LIST_FILES; exit 0; }
+          for a in "$@"; do d="$a"; done
+          for f in "$d"/*_test.go; do
+            b="${f##*/}"
+            case "$b" in [._]*|*_windows_test.go|*_darwin_test.go|*_arm64_test.go) continue ;; esac
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            ! grep -qx "//go:build ignore" "$f" 2>/dev/null || continue
+            printf "%s\n" "$b"
+          done ;;
+          *Deps*) cat "'"$T"'/list.txt" ;;
           *) case "$PWD" in *snap-base*) cat "'"$T"'/pkgs.txt" ;;
                *) if [ -f "'"$T"'/pkgs.head.txt" ]; then cat "'"$T"'/pkgs.head.txt"; else cat "'"$T"'/pkgs.txt"; fi ;; esac ;; esac ;;
 esac'
@@ -2634,25 +2656,87 @@ unsharded_by() {
   unsharded_by uni_test.go "$(printf 'package thing\n\nimport "testing"\n\nfunc TestÜber(t *testing.T) {}\n')" TestÜber
 }
 
-# Review of #316, round 3, finding 1: a catch-all can only skip what it is
-# never asked to account for. A test in a file go builds on some platforms
-# only, or a TestMain (which can stop later tests: -failfast), makes the
-# declared names incomplete or their running uncertain: the package runs
-# unsharded.
-@test "race shards: a _GOOS or _GOARCH test file runs the package unsharded" {
-  unsharded_by x_linux_test.go "$(printf 'package thing\n\nimport "testing"\n\nfunc TestOnLinux(t *testing.T) {}\n')" TestOnLinux
+# Review of #316, round 3, finding 1: the declared names come from the files
+# go itself builds for the race run (go list -race), so a test in a file
+# built only on this platform is declared, and must report its result; a
+# TestMain is allowed, since a test it stops is a missing result.
+@test "race shards: a package with a TestMain and a GOOS-suffixed test file still shards; go list decides which files count" {
+  printf 'package thing\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n' > "$WORK/domain/thing/main_test.go"
+  printf 'package thing\n\nimport "testing"\n\nfunc TestOnLinux(t *testing.T) {}\n' > "$WORK/domain/thing/x_linux_test.go"
+  printf 'package thing\n\nimport "testing"\n\nfunc TestOnWindows(t *testing.T) {}\n' > "$WORK/domain/thing/x_windows_test.go"
+  printf '//go:build unix\n\npackage thing\n\nimport "testing"\n\nfunc TestCons(t *testing.T) {}\n' > "$WORK/domain/thing/cons_test.go"
+  printf '//go:build ignore\n\npackage thing\n\nimport "testing"\n\nfunc TestIgnored(t *testing.T) {}\n' > "$WORK/domain/thing/ign_test.go"
+  SHARD_EVENTS="TestOnLinux TestCons" shard_fixture 12
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  [[ "$(gd race)" == *"./domain/thing in 3 shards"* ]]
+  for w in base head; do
+    [ "$(shard_args "$w" -skip | wc -l)" = 1 ]
+    # The test files were asked of go, for the race build, in each snapshot.
+    awk -F '\t' -v w="$w" '$1 == w && $2 == "list" && $3 == "-race" && /TestGoFiles/ && /XTestGoFiles/ && $NF == "./domain/thing"' "$T/goargs" | grep -q .
+  done
+  [ "$(passes TestOnLinux)" = 1 ]
+  [ "$(passes TestCons)" = 1 ]
+  for t in TestOnWindows TestIgnored; do
+    ! shard_names head | grep -qx "$t" || false
+    ! shard_args head -skip | pat_names | grep -qx "$t" || false
+  done
+  # A test of a listed file is declared: one its shard never reports fails.
+  jq -c 'select(.Test != "TestOnLinux")' "$T/race.json" > "$T/race.new"; mv "$T/race.new" "$T/race.json"
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *TestOnLinux*"0 result(s)"* ]]
 }
 
-@test "race shards: a test file with a //go:build or // +build line runs the package unsharded" {
-  unsharded_by cons_test.go "$(printf '//go:build unix\n\npackage thing\n\nimport "testing"\n\nfunc TestCons(t *testing.T) {}\n')" TestCons
+@test "race shards: a TestMain that stops the catch-all early (failfast) fails the gate, even when the baseline excuses the failure" {
+  shard_fixture 12
+  record_go_args
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  # The catch-all's names, in the order the run reports tests.
+  shard_args head -skip | pat_names | LC_ALL=C sort > "$T/others"
+  declared 12 | LC_ALL=C comm -23 - "$T/others" > "$T/catch.set"
+  jq -r 'select(.Action == "pass") | .Test // empty' "$T/race.json" | grep -Fxf "$T/catch.set" > "$T/catch"
+  [ "$(wc -l < "$T/catch")" -ge 2 ]
+  first="$(head -n 1 "$T/catch")"; later="$(sed -n 2p "$T/catch")"
+  # The first catch-all test fails at the base and the head: excused.
+  for f in race race-base; do
+    jq -c --arg t "$first" 'if .Test == $t and .Action == "pass" then .Action = "fail"
+                            elif (.Test // null) == null and .Action == "pass" then .Action = "fail" else . end' "$T/$f.json" > "$T/$f.new"
+    mv "$T/$f.new" "$T/$f.json"
+  done
+  rm -f "$T/trusted/baselines/$BASE.json"
+  gates . --only race
+  [ "$(gs race)" = pass ]
+  # With -failfast the catch-all stops after it: the later tests never report.
+  GO_SHARD_FAILFAST=1 gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"$later"*"0 result(s)"* ]]
 }
 
-@test "race shards: a legacy // +build line runs the package unsharded" {
-  unsharded_by old_test.go "$(printf '// +build linux\n\npackage thing\n\nimport "testing"\n\nfunc TestOld(t *testing.T) {}\n')" TestOld
+@test "race shards: go list failing for the test files runs the package unsharded" {
+  shard_fixture 12
+  record_go_args
+  GO_LIST_FILES_RC=1 gates . --only race
+  [ "$(gs race)" = pass ]
+  for w in base head; do [ -z "$(shard_runs "$w")" ]; [ -z "$(shard_args "$w" -skip)" ]; done
 }
 
-@test "race shards: a TestMain runs the package unsharded" {
-  unsharded_by main_test.go "$(printf 'package thing\n\nimport (\n\t"flag"\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\t_ = flag.Set("test.failfast", "true")\n\tos.Exit(m.Run())\n}\n')"
+@test "race shards: go list naming a file not in the tree, or an odd name, runs the package unsharded" {
+  shard_fixture 12
+  record_go_args
+  for l in "many_test.go thing_test.go ghost_test.go" "many_test.go thing_test.go ../x_test.go"; do
+    : > "$T/goargs"
+    GO_LIST_FILES="$l" gates . --only race
+    [ "$(gs race)" = pass ]
+    [ -z "$(shard_runs head)" ]
+    [ -z "$(shard_args head -skip)" ]
+  done
+}
+
+@test "race shards: a TestMain not in gofmt's form runs the package unsharded" {
+  unsharded_by main_test.go "$(printf 'package thing\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M){\n\tos.Exit(m.Run())\n}\n')"
 }
 
 @test "race shards: a symlinked test file runs the package unsharded" {

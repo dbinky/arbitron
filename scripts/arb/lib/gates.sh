@@ -174,17 +174,21 @@
 # at least ARB_RACE_SHARD_MIN_TESTS (default 200) top-level tests runs as up
 # to ARB_RACE_SHARDS (default 5; 1 = never) go test -race runs. The names
 # come from the source at that commit (gofmt-form "func TestX(t
-# *testing.T) {" and "func FuzzX(f *testing.F) {" lines of files go builds
-# on every platform), never from a run of the package. A test's shard is a
+# *testing.T) {" and "func FuzzX(f *testing.F) {" lines of the _test.go
+# files go list -race names for the race build), never from a run of the
+# package. A test's shard is a
 # hash of its name modulo ARB_RACE_SHARDS: shards 1 to ARB_RACE_SHARDS-1 run
 # -run '^(A|B|...)$' (empty ones are skipped), and the last is a catch-all,
 # -skip '^(every name of the others)$', which runs everything else: its own
 # names, and the examples. Each runs on a fresh snapshot,
 # with its own semaphore slot and its own race -timeout, all at once (and
-# beside the run of the other packages). A package whose declared names may
-# not be every test go runs, or whose run order a TestMain could cut short,
-# runs unsharded (src_decl): a name declared twice, a build-constrained or
-# non-regular _test.go file, a TestMain, a test declared in another form.
+# beside the run of the other packages). The files scanned are the ones go
+# itself lists for the race build (src_files: go list -race in the gate
+# container); a package whose declared names may not be every test go runs
+# there runs unsharded (src_decl): go list failing, a name declared twice, a
+# listed file that is not a regular file, a test declared in another form.
+# A TestMain is allowed: every declared name, the catch-all's included,
+# must report exactly one result, so one that stops tests early fails.
 # Every race run, sharded or not, is judged whole first: an exit status other than 0 or 1, a line
 # that is not a go test event, a panic:, fatal error:, *** Test killed or
 # signal: line anywhere, a test run that never finished or ran twice with a
@@ -753,8 +757,9 @@ suite_check() {
 # '^(A|B|...)$' <dir> per non-empty shard 1..RACE_SHARDS-1, a declared
 # test's shard being a hash of its name, and one catch-all go test -race
 # -skip '^(every name of those shards)$' <dir>, which runs the rest: the
-# names hashed to the last shard and the examples (src_decl leaves nothing
-# else undeclared: a package it cannot fully read runs unsharded). Each runs
+# names hashed to the last shard and the examples (src_files and src_decl
+# leave nothing else undeclared: a package they cannot fully read runs
+# unsharded). Each runs
 # on its own fresh snapshot, under its own semaphore slot, all at once; the
 # other packages run as one go test -race, as before, at the same time.
 # Every run is judged whole first (EV_JQ's evidence): anything fatal in any
@@ -783,7 +788,8 @@ race_suite() {
   for _rs_dir in $(cat "$_rs_dirs"); do
     IFS="$_rs_ifs"; set +f
     _rs_st=3
-    if [ "$RACE_SHARDS" -gt 1 ] && src_many "$_rs_sha" "$_rs_dir" && src_decl "$_rs_sha" "$_rs_dir" "$_rs_d/decl"; then
+    if [ "$RACE_SHARDS" -gt 1 ] && src_many "$_rs_sha" "$_rs_dir" \
+       && src_files "$_rs_root" "$_rs_dir" "$_rs_d/files" && src_decl "$_rs_sha" "$_rs_dir" "$_rs_d/files" "$_rs_d/decl"; then
       _rs_st=0
       shard_jobs "$_rs_sha" "$_rs_root" "$_rs_n" "$_rs_dir" "$_rs_d" || _rs_st=$?
     fi
@@ -955,60 +961,71 @@ src_many() {
   [ "$_sm_n" -ge "$RACE_SHARD_MIN" ]
 }
 
-# src_decl <sha> <dir> <out>: the top-level tests the _test.go files of
-# <dir> declare at <sha>, one per line, sorted, read from the source alone
-# (never from a run of branch code): every line "func TestX(t *testing.T) {"
-# or "func FuzzX(f *testing.F) {" in gofmt's form (X empty or starting with
-# an ASCII capital, digit or _, then ASCII letters, digits and _; the
-# parameter named or not). Files named starting with _ or . are skipped (go
-# never builds them). The names must be every test go can run, and nothing
-# but go test may decide which of them run, or the package runs unsharded:
-# the shards' coverage check can only hold a test to a result it was told to
-# expect, and a catch-all that runs a test first can stop the rest (a
-# TestMain setting -failfast) unseen. So it returns 1 (unsharded) when git
-# fails; a _test.go entry is not a regular file, has a GOOS or GOARCH name
-# suffix, or holds a build constraint line (//go:build or // +build,
-# anywhere); any line starting "func" declares a function named Test or
-# Fuzz followed by anything but a lowercase ASCII letter (go's test rule) in
-# any other form, TestMain(*testing.M) included, or is not followed on its
-# line by a name or a receiver; or a name is declared twice (an internal and
-# an external test). Only examples are left for the catch-all to find.
+# src_files <root> <dir> <out>: the _test.go files go builds for <dir>'s
+# tests in the race run, one name per line, asked of go itself, never
+# guessed from file names or build lines: go list -race (the race run's own
+# build, so its GOOS, GOARCH, tags and environment) of TestGoFiles and
+# XTestGoFiles, through the runner (the gate container: branch code never
+# runs on the host) in the snapshot <root>, under its own semaphore slot.
+# Returns 1 (the package runs unsharded) when no slot comes, go list fails,
+# or a name is not a plain *_test.go file name.
+src_files() {
+  sem_acquire || return 1
+  _sf_rc=0
+  run_in "$1" "$1" go list -race -f '{{range .TestGoFiles}}{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{.}}{{"\n"}}{{end}}' \
+    "$2" > "$3" 2> "$3.err" || _sf_rc=$?
+  sem_release
+  [ "$_sf_rc" -eq 0 ] || return 1
+  LC_ALL=C awk '!/^[A-Za-z0-9][A-Za-z0-9._+-]*_test\.go$/ { bad = 1 } END { exit bad }' "$3"
+}
+
+# src_decl <sha> <dir> <files> <out>: the top-level tests the _test.go files
+# go builds for the race run (<files>, from src_files) declare at <sha>, one
+# per line, sorted, read from the source alone (never from a run of branch
+# code): every line "func TestX(t *testing.T) {" or "func FuzzX(f
+# *testing.F) {" in gofmt's form (X empty or starting with an ASCII capital,
+# digit or _, then ASCII letters, digits and _; the parameter named or
+# not). Files go leaves out of this build are not read: their tests never
+# run. The names must be every test go can run here (each must then report
+# exactly one result, in the catch-all too, so a TestMain that stops early,
+# -failfast or no m.Run, shows as a missing result and fails the gate), or
+# the package runs unsharded: returns 1 when git fails; a listed file is not
+# a regular file in the tree at <sha>; a line starting "func" declares a
+# function named Test or Fuzz followed by anything but a lowercase ASCII
+# letter (go's test rule) in any other form (TestMain(*testing.M) in
+# gofmt's form is no test and is allowed; any other TestMain is not), or is
+# not followed on its line by a name or a receiver; or a name is declared
+# twice (an internal and an external test). Only examples are left for the
+# catch-all to find.
 src_decl() {
   if [ "$2" = . ]; then _sd_t="$1"; else _sd_t="$1:${2#./}"; fi
-  tg ls-tree "$_sd_t" > "$3.tree" || return 1
+  tg ls-tree "$_sd_t" > "$4.tree" || return 1
   LC_ALL=C awk -F '\t' '
-    BEGIN { n = split("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd " \
-                      "plan9 solaris wasip1 windows zos 386 amd64 amd64p32 arm armbe arm64 arm64be loong64 " \
-                      "mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 " \
-                      "s390 s390x sparc sparc64 wasm", k, " ")
-            for (i = 1; i <= n; i++) K[k[i]] = 1 }
-    $2 !~ /_test\.go$/ || $2 ~ /^[._]/ { next }
-    { split($1, m, " ")
-      e = m[2] == "blob" && (m[1] == "100644" || m[1] == "100755")
-      s = $2; sub(/_test\.go$/, "", s); c = split(s, w, "_"); if (c >= 2 && (w[c] in K)) e = 0
-      print e "\t" m[3] }' "$3.tree" > "$3.blobs" || return 1
-  : > "$3.src" || return 1
-  while IFS="$(printf '\t')" read -r _sd_e _sd_b; do
-    [ "$_sd_e" = 1 ] || return 1
-    printf '\001FILE\n' >> "$3.src" || return 1
-    tg cat-file blob "$_sd_b" >> "$3.src" || return 1
-    printf '\n' >> "$3.src" || return 1
-  done < "$3.blobs"
-  LC_ALL=C awk -v names="$3.names" '
+    NR == FNR { want[$0] = 1; next }
+    ($2 in want) { split($1, m, " "); got[$2] = 1
+      if (m[2] == "blob" && (m[1] == "100644" || m[1] == "100755")) print m[3]; else bad = 1 }
+    END { for (f in want) if (!(f in got)) bad = 1; exit bad }' "$3" "$4.tree" > "$4.blobs" || return 1
+  : > "$4.src" || return 1
+  while IFS= read -r _sd_b; do
+    printf '\001FILE\n' >> "$4.src" || return 1
+    tg cat-file blob "$_sd_b" >> "$4.src" || return 1
+    printf '\n' >> "$4.src" || return 1
+  done < "$4.blobs"
+  LC_ALL=C awk -v names="$4.names" '
     BEGIN { printf "" > names; bad = 0 }
     /^\001FILE$/ { next }
-    /^[ \t]*\/\/[ \t]*(go:build|\+build)/ { bad = 1 }
     /^func Test([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.T\) [{]/ ||
     /^func Fuzz([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.F\) [{]/ {
       x = $0; sub(/^func /, "", x); sub(/\(.*/, "", x); print x > names; next }
+    /^func TestMain\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.M\) [{]/ { next }
     /^[ \t]*func([^A-Za-z0-9_]|$)/ {
       r = $0; sub(/^[ \t]*func[ \t]*/, "", r)
       if (r ~ /^\(/) next
       if (r !~ /^[A-Za-z_]/ || r ~ /^(Test|Fuzz)([^a-z]|$)/) bad = 1 }
-    END { exit bad }' "$3.src" || return 1
-  LC_ALL=C sort "$3.names" > "$3" || return 1
-  LC_ALL=C uniq -d "$3" > "$3.dup" || return 1
-  [ ! -s "$3.dup" ]
+    END { exit bad }' "$4.src" || return 1
+  LC_ALL=C sort "$4.names" > "$4" || return 1
+  LC_ALL=C uniq -d "$4" > "$4.dup" || return 1
+  [ ! -s "$4.dup" ]
 }
 
 # shard_of <shards>: each name on stdin as "<shard>\t<name>", <shard> in
