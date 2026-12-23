@@ -56,6 +56,43 @@ the server is reachable, the server's.
 > Stop the service before copying the DB and key files. Always review the release notes
 > for the version you are upgrading to.
 
+### Default profiles are bundled (bundled default profiles release)
+
+The default model profiles no longer live in `config.yaml`: they are bundled in
+the binary, and this release offers them once per alias at its first boot. An
+alias defined in `config.yaml` wins over the bundled default while that alias
+is still pending, and a default you delete stays deleted. The aliases, what
+each is for and the aliases that map to the roles of decision 0068 are in
+[Default profiles](README.md#default-profiles).
+
+**A pending default left by an earlier release** may be one of the stock
+defaults that the release just before this one shipped in its built-in config:
+`default-chat`, `default-agent`, `assessor`, `interviewer`, `planner`,
+`reviewer` and `coder`, as they were in that release's built-in defaults. If
+such a pending default matches one of those values exactly, and no profile is
+stored for its alias, it counts as stock (decision 0129): it is replaced by the
+current `config.yaml` entry for that alias or, if there is none, by the bundled
+default. The comparison is only against that one release's defaults. A pending
+default left by an even older release whose values differ from them, like any
+other pending default left by an earlier release, counts as your own
+`config.yaml` choice.
+
+**Two boot-time steps run before anything is prepared, whether or not anything
+can be prepared.** A pending bundled default is replaced by the `config.yaml`
+entry for its alias, if there is one, straight away. The stock conversion of
+the paragraph above is the other. A pending default that is your own choice and
+follows a tier is never replaced by the bundled default, even during an outage.
+
+**When the server prepares pending defaults** (at a boot or a retry), any
+pending default, including one of your own that follows a tier, is replaced by
+a different current `config.yaml` entry for its alias only when it cannot
+itself be prepared (for example during an outage, or because it can never be
+stored) and that entry can. A pending bundled default, or one of your own that
+is pinned or malformed, is replaced by the bundled default under the same
+condition only when there is no `config.yaml` entry for its alias. One that is
+your own choice, follows a tier, can never be stored and has no `config.yaml`
+entry any more stays pending until an admin replaces it.
+
 ### Profiles must name a fixed model version (latest-model profiles release)
 
 From this release every run pins each profile's model at trigger time. A

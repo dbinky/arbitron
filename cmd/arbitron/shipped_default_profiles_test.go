@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
@@ -26,24 +27,38 @@ const shippedDefaultsCatalog = `{"anthropic":{"id":"anthropic","models":{
  "claude-opus-5-5-fast":{"id":"claude-opus-5-5-fast","release_date":"2026-08-02"},
  "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}}}`
 
+// shippedDefaultsCatalogWithoutSonnet is shippedDefaultsCatalog with every
+// Sonnet-tier model removed, so an opus-following profile can be prepared while
+// a sonnet-following one cannot.
+const shippedDefaultsCatalogWithoutSonnet = `{"anthropic":{"id":"anthropic","models":{
+ "claude-opus-5":{"id":"claude-opus-5","release_date":"2026-03-01"},
+ "claude-opus-5-5":{"id":"claude-opus-5-5","release_date":"2026-08-01"},
+ "claude-opus-5-5-fast":{"id":"claude-opus-5-5-fast","release_date":"2026-08-02"},
+ "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}}}`
+
 // shippedDefaultsWant is the model each shipped default follows to on
 // shippedDefaultsCatalog: the newest non-variant model of its tier.
 var shippedDefaultsWant = map[string]string{
 	"default-chat":  "claude-sonnet-5-5",
 	"default-agent": "claude-sonnet-5-5",
 	"assessor":      "claude-sonnet-5-5",
-	"interviewer":   "claude-sonnet-5-5",
-	"reviewer":      "claude-sonnet-5-5",
-	"coder":         "claude-opus-5-5",
+	"interviewer":   "claude-opus-5-5",
 	"planner":       "claude-opus-5-5",
+	"reviewer":      "claude-sonnet-5-5",
+	"coder":         "claude-sonnet-5-5",
+	"rescue":        "claude-opus-5-5",
+	"toil":          "claude-haiku-4-5",
 }
 
 // shippedCatalog serves shippedDefaultsCatalog as the catalog source, or fails
 // every fetch while down, and counts fetches.
 type shippedCatalog struct {
-	mu      sync.Mutex
-	down    bool
-	fetches int
+	mu            sync.Mutex
+	down          bool
+	withoutSonnet bool
+	ticks         chan time.Time
+	intervals     chan time.Duration
+	fetches       int
 }
 
 func (c *shippedCatalog) deps() ModelDependencies {
@@ -54,11 +69,26 @@ func (c *shippedCatalog) deps() ModelDependencies {
 		if c.down {
 			return nil, errors.New("catalog unreachable")
 		}
+		body := shippedDefaultsCatalog
+		if c.withoutSonnet {
+			body = shippedDefaultsCatalogWithoutSonnet
+		}
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(shippedDefaultsCatalog)), Request: r}, nil
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
 	offline := catalogHTTPLeaf(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
-	return ModelDependencies{FetchTransport: fetch, ProviderTransport: offline}
+	deps := ModelDependencies{FetchTransport: fetch, ProviderTransport: offline}
+	if c.ticks != nil {
+		if c.intervals == nil {
+			c.intervals = make(chan time.Duration, 4)
+		}
+		ticks, intervals := c.ticks, c.intervals
+		deps.NewTicker = func(d time.Duration) (<-chan time.Time, func()) {
+			intervals <- d
+			return ticks, func() {}
+		}
+	}
+	return deps
 }
 
 func (c *shippedCatalog) fetched() int {
@@ -114,17 +144,17 @@ func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	repo := adaptsqlite.NewProfileRepo(ds.db)
 
 	shipped := map[string]bool{}
-	for _, p := range ds.cfg.Profiles {
+	for _, p := range provider.BundledDefaults() {
 		shipped[p.Alias] = true
 	}
 	for alias := range shippedDefaultsWant {
-		assert.True(t, shipped[alias], "the fresh-install config must ship %q", alias)
+		assert.True(t, shipped[alias], "the bundled list must ship %q", alias)
 	}
 	for alias := range shipped {
 		model, ok := shippedDefaultsWant[alias]
-		require.True(t, ok, "unexpected shipped default %q: add it to this test", alias)
+		require.True(t, ok, "unexpected bundled default %q: add it to this test", alias)
 		stored, err := repo.Get(ctx, alias)
-		require.NoError(t, err, "shipped default %q must seed on the first boot", alias)
+		require.NoError(t, err, "bundled default %q must seed on the first boot", alias)
 		assert.Equal(t, provider.SelectionFollowing, stored.SelectionMode, alias)
 		assert.Equal(t, model, stored.Model, "%q follows the newest usable model of its tier", alias)
 		binding, err := ds.profileResolver.Resolve(ctx, alias)
@@ -158,7 +188,11 @@ func TestShippedDefaultProfilesDeferWhenCatalogDown(t *testing.T) {
 		_, err := repo.Get(ctx, p.Alias)
 		assert.ErrorIs(t, err, provider.ErrProfileNotFound)
 	}
-	assert.ElementsMatch(t, []string{"default-chat", "default-agent", "assessor", "interviewer", "reviewer", "coder", "planner"}, aliases,
-		"every shipped default stays pending for the next refresh")
+	var bundled []string
+	for _, p := range provider.BundledDefaults() {
+		bundled = append(bundled, p.Alias)
+	}
+	assert.ElementsMatch(t, bundled, aliases,
+		"every bundled default stays pending for the next refresh")
 	assert.Positive(t, catalog.fetched(), "the deferral follows a real failed fetch")
 }

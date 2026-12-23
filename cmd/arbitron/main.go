@@ -1760,35 +1760,61 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	}
 	ds.workflowRead = layout.NewWorkflowReadService(ds.workflowSvc, workflowLayouts)
 	skipSeed := func(alias string, cause error) {
-		logger.Warn("skipped config profile", "alias", alias, "error", cause)
+		logger.Warn("skipped profile seed", "alias", alias, "error", cause)
 	}
 	// A seed left pending at boot (discovery down, proof not yet confirmed) is
 	// retried from the persisted pending journal after each completed tick. The
 	// current config candidates go along so an original that can never be
 	// prepared (an empty model frozen by an older release) is repaired by a
 	// following default here: startup cannot, since it never discovers.
+	// seedCandidates is the one config-first list used at startup and by every
+	// scheduled retry: config entries first, then the bundled entries, without
+	// the bundled entry of a protected pending alias.
+	var seedCandidates []provider.Profile
 	refresh.seedPending = func(ctx context.Context) {
-		seeded, skipped, err := SeedProfiles(ctx, profileRepo, profileSvc, domainProfiles, skipSeed)
+		seeded, skipped, err := SeedProfiles(ctx, profileRepo, profileSvc, seedCandidates, skipSeed)
 		if err != nil {
 			if ctx.Err() == nil {
-				logger.Warn("retrying pending config profile seeds", "error", err)
+				logger.Warn("retrying pending profile seeds", "error", err)
 			}
 			return
 		}
 		if seeded > 0 || skipped > 0 {
-			logger.Info("seeded pending profiles from config", "seeded", seeded, "skipped", skipped)
+			logger.Info("seeded pending profiles", "seeded", seeded, "skipped", skipped)
 		}
 	}
 	ds.startWork = func(ctx context.Context) error {
+		enqueued, err := profileRepo.EnqueueDefaultSeeds(ctx, provider.BundledDefaults(), domainProfiles,
+			configadapter.ProfilesFromConfig(configadapter.LegacyStockProfiles()))
+		if err != nil {
+			return fmt.Errorf("seeding profiles: %w", err)
+		}
+		if len(enqueued) > 0 {
+			logger.Info("recorded bundled default profiles", "aliases", enqueued)
+		}
+		frozen, err := profileRepo.FrozenPendingSeeds(ctx)
+		if err != nil {
+			return fmt.Errorf("seeding profiles: %w", err)
+		}
+		protected := make(map[string]bool, len(frozen))
+		for _, alias := range frozen {
+			protected[alias] = true
+		}
+		seedCandidates = append(seedCandidates[:0], domainProfiles...)
+		for _, p := range provider.BundledDefaults() {
+			if !protected[p.Alias] {
+				seedCandidates = append(seedCandidates, p)
+			}
+		}
 		// Startup seeding never discovers: a following seed's prospective
 		// discovery would hold readiness behind catalog fetches and probes. It
 		// stays pending for the background loop's seedPending retry (serve).
-		seeded, skipped, err := SeedProfiles(provider.WithoutSeedDiscovery(ctx), profileRepo, profileSvc, domainProfiles, skipSeed)
+		seeded, skipped, err := SeedProfiles(provider.WithoutSeedDiscovery(ctx), profileRepo, profileSvc, seedCandidates, skipSeed)
 		if err != nil {
 			return fmt.Errorf("seeding profiles: %w", err)
 		}
 		if seeded > 0 || skipped > 0 {
-			logger.Info("seeded profiles from config", "seeded", seeded, "skipped", skipped)
+			logger.Info("seeded profiles", "seeded", seeded, "skipped", skipped)
 		}
 		seedWorkflows(ctx)
 		reportPinPreflight(ctx, profileSvc, notifRepo, externalNotifier, &ds.background, logger)

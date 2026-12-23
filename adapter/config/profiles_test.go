@@ -116,15 +116,23 @@ profiles:
 	assert.Equal(t, "azure-prod", got[0].ConnectionRef)
 }
 
-// Edge: with no profiles block in YAML, defaults supply the base default-chat
-// and default-agent pair, both following the Anthropic sonnet tier. The default registry also
-// ships the in-repo workflow aliases (covered by
-// TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases), so this
-// test asserts the base pair is present rather than an exact count.
+// Edge: an explicit following profile keeps the loader's following-shape
+// handling covered now that the shipped defaults are bundled in code.
 func TestLoad_ProfilesDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 	t.Setenv("ANTHROPIC_API_KEY", "")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+profiles:
+  - alias: "default-chat"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "default-agent"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+`), 0o600))
 
 	cfg, err := adapterconfig.Load(configPath)
 	require.NoError(t, err)
@@ -138,14 +146,44 @@ func TestLoad_ProfilesDefaults(t *testing.T) {
 	assert.Equal(t, domainconfig.ProfileConfig{Alias: "default-agent", Kind: "agent", SelectionMode: "following", FollowTarget: sonnet}, byAlias["default-agent"])
 }
 
-// A deployment config.yaml with no profiles block takes the profiles from the
-// built-in defaults map, not the generated template: that copy must follow the
-// same tiers, or such an install seeds nothing.
+// A deployment config.yaml that defines following profiles explicitly keeps the
+// loader's following-tier handling covered; a file with no profiles block adds
+// none of its own now that the shipped defaults are bundled in code.
 func TestLoad_NoProfilesBlockUsesFollowingDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	require.NoError(t, os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+profiles:
+  - alias: "default-chat"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "default-agent"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "assessor"
+    kind: "chat"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "interviewer"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "reviewer"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "sonnet" }
+  - alias: "coder"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "opus" }
+  - alias: "planner"
+    kind: "agent"
+    selection_mode: "following"
+    follow_target: { provider: "anthropic", tier: "opus" }
+`), 0o600))
 
 	cfg, err := adapterconfig.Load(configPath)
 	require.NoError(t, err)
@@ -162,6 +200,12 @@ func TestLoad_NoProfilesBlockUsesFollowingDefaults(t *testing.T) {
 		"default-chat": "sonnet", "default-agent": "sonnet", "assessor": "sonnet",
 		"interviewer": "sonnet", "reviewer": "sonnet", "coder": "opus", "planner": "opus",
 	}, tiers)
+
+	emptyPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(emptyPath, []byte("server:\n  port: 8080\n"), 0o600))
+	empty, err := adapterconfig.Load(emptyPath)
+	require.NoError(t, err)
+	assert.Empty(t, empty.Profiles, "with no profiles block, no config profile is invented")
 }
 
 // PR #18 item 1b: a profile may carry a per-profile AllowedTools allowlist

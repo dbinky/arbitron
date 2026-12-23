@@ -9,6 +9,7 @@ import (
 
 	adapterconfig "github.com/arbitron/arbitron/adapter/config"
 	domainconfig "github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -684,17 +685,10 @@ func TestLoad_Teams_DefaultsDisabledEmpty(t *testing.T) {
 // clean clone passes workflow_validate and then dies mid-run with "unknown
 // profile alias".
 func TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-
-	byAlias := make(map[string]string, len(cfg.Profiles))
-	for _, p := range cfg.Profiles {
-		byAlias[p.Alias] = p.Kind
+	bundled := provider.BundledDefaults()
+	byAlias := make(map[string]string, len(bundled))
+	for _, p := range bundled {
+		byAlias[p.Alias] = string(p.Kind)
 	}
 
 	wantKinds := map[string]string{
@@ -717,15 +711,9 @@ func TestLoad_DefaultProfileRegistry_IncludesCommittedWorkflowAliases(t *testing
 // dev; interviewer/planner get write-capable scopes for artifact authoring.
 // Chat profiles (assessor) stay tool-suppressed (no AllowedTools).
 func TestLoad_DefaultProfileRegistry_AgentToolScopes(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-
+	bundled := provider.BundledDefaults()
 	byAlias := map[string][]string{}
-	for _, p := range cfg.Profiles {
+	for _, p := range bundled {
 		byAlias[p.Alias] = p.AllowedTools
 	}
 
@@ -734,6 +722,8 @@ func TestLoad_DefaultProfileRegistry_AgentToolScopes(t *testing.T) {
 	assert.Equal(t, []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}, byAlias["coder"])
 	assert.Equal(t, []string{"Read", "Write", "Grep", "Glob", "Bash"}, byAlias["interviewer"])
 	assert.Equal(t, []string{"Read", "Write", "Grep", "Glob", "Bash"}, byAlias["planner"])
+	assert.Equal(t, []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash"}, byAlias["rescue"])
+	assert.Equal(t, []string{"Read", "Edit", "Grep", "Glob", "Bash"}, byAlias["toil"])
 
 	// Chat-kind assessor stays tool-suppressed: no per-profile allowlist.
 	assert.Empty(t, byAlias["assessor"], "chat profiles must not carry a tool allowlist")
@@ -748,50 +738,45 @@ func TestLoad_DefaultProfileRegistry_AgentToolScopes(t *testing.T) {
 // the sample config, not the active default (PR #32 Must Fix #4 — do not ship a
 // default the authoring host could not run).
 func TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-
-	cfg, err := adapterconfig.Load(configPath)
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-
-	byAlias := make(map[string]domainconfig.ProfileConfig, len(cfg.Profiles))
-	for _, p := range cfg.Profiles {
+	byAlias := make(map[string]provider.Profile, len(provider.BundledDefaults()))
+	for _, p := range provider.BundledDefaults() {
 		byAlias[p.Alias] = p
 	}
 
-	// interviewer → inherited claude-code backend, following sonnet, so it runs
-	// out of the box on the claude subscription; it must NOT pin codex.
+	// interviewer → inherited claude-code backend, following opus with high
+	// effort, so it runs out of the box on the claude subscription; it must NOT
+	// pin codex.
 	interviewer := byAlias["interviewer"]
-	assert.Equal(t, "agent", interviewer.Kind)
-	assert.NotEqual(t, "codex", interviewer.Backend, "default interviewer must NOT pin codex (would need codex installed+logged-in)")
-	assert.Empty(t, interviewer.Backend, "default interviewer must inherit the backend (empty)")
-	assert.Equal(t, "following", interviewer.SelectionMode)
-	assert.Equal(t, &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "sonnet"}, interviewer.FollowTarget)
+	assert.Equal(t, provider.ProfileKindAgent, interviewer.Kind)
+	assert.NotEqual(t, "codex", interviewer.Backend, "bundled interviewer must NOT pin codex (would need codex installed+logged-in)")
+	assert.Empty(t, interviewer.Backend, "bundled interviewer must inherit the backend (empty)")
+	assert.Equal(t, provider.SelectionFollowing, interviewer.SelectionMode)
+	assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}, interviewer.FollowTarget)
+	assert.Equal(t, provider.EffortHigh, interviewer.Effort)
 
-	// planner + coder → claude-code / following opus / agent.
-	for _, alias := range []string{"planner", "coder"} {
+	// planner + coder → claude-code / agent. Coder follows sonnet (0124),
+	// planner follows opus.
+	for alias, tier := range map[string]string{"planner": "opus", "coder": "sonnet"} {
 		p := byAlias[alias]
-		assert.Equal(t, "agent", p.Kind, "%s must be agent kind", alias)
+		assert.Equal(t, provider.ProfileKindAgent, p.Kind, "%s must be agent kind", alias)
 		assert.Equal(t, "claude-code", p.Backend, "%s must run on claude-code", alias)
-		assert.Equal(t, "following", p.SelectionMode, "%s must follow its tier", alias)
-		assert.Equal(t, &domainconfig.FollowTargetConfig{Provider: "anthropic", Tier: "opus"}, p.FollowTarget, "%s must follow opus", alias)
+		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "%s must follow its tier", alias)
+		assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: tier}, p.FollowTarget, "%s must follow %s", alias, tier)
 		assert.Empty(t, p.Model, "%s must not name a fixed model that goes stale", alias)
 	}
 
-	// No shipped default is pinned: a pinned profile needs a fixed model
+	// No bundled default is pinned: a pinned profile needs a fixed model
 	// version, and an empty one is refused at seed time.
-	for _, p := range cfg.Profiles {
-		assert.Equal(t, "following", p.SelectionMode, "shipped default %q must follow a tier", p.Alias)
-		require.NotNil(t, p.FollowTarget, "shipped default %q must name a follow target", p.Alias)
+	for _, p := range provider.BundledDefaults() {
+		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "bundled default %q must follow a tier", p.Alias)
+		require.NotNil(t, p.FollowTarget, "bundled default %q must name a follow target", p.Alias)
 		assert.Equal(t, "anthropic", p.FollowTarget.Provider, p.Alias)
 	}
 
 	// assessor stays chat-kind (it backs the feature-pipeline llm_call node, so
 	// it MUST remain a chat profile or the sample workflow fails kind-matching
 	// validation). Backend is ignored on chat profiles.
-	assert.Equal(t, "chat", byAlias["assessor"].Kind)
+	assert.Equal(t, provider.ProfileKindChat, byAlias["assessor"].Kind)
 }
 
 // ---- Phase 6 Task 1: AuthConfig loading & validation ----
@@ -1716,4 +1701,48 @@ func TestLoadExisting_RefusesAnEnvValueThatIsAlsoAParent(t *testing.T) {
 	if strings.Contains(err.Error(), "zq8") || strings.Contains(err.Error(), "GLOBALCAP") {
 		t.Fatal("the refusal quotes a variable")
 	}
+}
+
+// The bundled list in code owns the shipped defaults now: neither the config
+// defaults nor the fresh-install template may define a profile, or a fresh
+// install would keep offering the old config profiles alongside the bundled
+// ones.
+func TestLoad_ShippedDefaultsAndTemplateDefineNoProfiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	cfg, err := adapterconfig.Load(configPath)
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Profiles, "the shipped config defaults define no profiles")
+
+	written, err := adapterconfig.LoadExisting(configPath)
+	require.NoError(t, err)
+	assert.Empty(t, written.Profiles, "the fresh-install template defines no profiles")
+}
+
+func TestLegacyStockProfiles(t *testing.T) {
+	got := adapterconfig.LegacyStockProfiles()
+	require.Len(t, got, 7)
+	wantAliases := []string{"default-chat", "default-agent", "assessor", "interviewer", "planner", "reviewer", "coder"}
+	byAlias := map[string]domainconfig.ProfileConfig{}
+	for _, p := range got {
+		byAlias[p.Alias] = p
+	}
+	assert.ElementsMatch(t, wantAliases, func() []string {
+		var aliases []string
+		for alias := range byAlias {
+			aliases = append(aliases, alias)
+		}
+		return aliases
+	}())
+	require.NotNil(t, byAlias["coder"].FollowTarget)
+	assert.Equal(t, "opus", byAlias["coder"].FollowTarget.Tier, "coder is classified by its pre-0124 opus default")
+	assert.Equal(t, "claude-code", byAlias["coder"].Backend)
+	// A caller may modify the returned entries without changing a later call.
+	got[0].AllowedTools = append(got[0].AllowedTools, "mutated")
+	got[0].FollowTarget.Tier = "mutated"
+	fresh := adapterconfig.LegacyStockProfiles()
+	assert.NotContains(t, fresh[0].AllowedTools, "mutated")
+	assert.Equal(t, "sonnet", fresh[0].FollowTarget.Tier)
 }
