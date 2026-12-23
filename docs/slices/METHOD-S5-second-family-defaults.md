@@ -4,7 +4,7 @@ title: Bundle the two OpenAI judge profiles
 depends_on: [METHOD-S1-default-profiles]
 root_test: cmd/arbitron:TestBundledJudgeDefaults_Root
 entry_point: initDomainWithModelDependencies
-scope_paths: [domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S5-second-family-defaults.md]
+scope_paths: [adapter/config/loader_test.go, domain/provider/bundled_defaults.go, domain/provider/bundled_defaults_test.go, cmd/arbitron/, docs/install/README.md, docs/install/upgrading.md, docs/slices/METHOD-S5-second-family-defaults.md]
 produces: []
 consumes: [BundledDefaults, EnqueueDefaultSeeds, SeedProfiles, initDomainWithModelDependencies, modelidentity.ClassifyFamily]
 ---
@@ -131,27 +131,50 @@ Within `cmd/arbitron/`, change only the test files named below.
     see that override and `second-judge` follows the bundled selection.
 - [ ] Extend the fixed expected rows in `TestBundledDefaults_Shape` in
   `domain/provider/bundled_defaults_test.go` and confirm the test fails
-  with the two rows absent. Retain the existing independent assertions,
-  including order, unique aliases, empty model and connection, and valid
-  following selections.
+  with the two rows absent. Put the expected provider in each row so the
+  test still checks `anthropic` for the existing aliases and checks `openai`
+  for both judges. Have the selection fixture supply a fixed OpenAI Sol
+  candidate for OpenAI rows so it can still exercise `ValidateSelection`
+  for every entry. Retain the independent assertions for order, unique
+  aliases, empty model and connection, and valid following selections.
 - [ ] Append the two rows to `BundledDefaults()` using the table. The
   existing production call to `EnqueueDefaultSeeds` supplies both rows.
   Confirm `go test ./domain/provider/ -run '^TestBundledDefaults_Shape$' -count=1`
   and `go test ./cmd/arbitron/ -run '^TestBundledJudgeDefaults_Root$' -count=1`
   pass.
-- [ ] Keep METHOD-S1's boot coverage green with the added roles. In
-  `cmd/arbitron/shipped_default_profiles_test.go`, extend the shared
-  healthy catalog fixture and the independent `shippedDefaultsWant`
-  expectations for both judges, and use the same fake Codex setup for
-  healthy boots that require all defaults to settle. Use METHOD-S1's
-  `keyFreeConfigRoot` in `bootShippedDefaults`. In
-  `cmd/arbitron/bundled_default_profiles_test.go`, extend the fixed effort
-  expectations and use the healthy Codex fixture for the full-list boot.
+- [ ] With both new rows appended, run
+  `go test ./adapter/config/ -run '^TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults$' -count=1`
+  before editing `adapter/config/loader_test.go`. Confirm the test fails
+  because it expects both judges to follow Anthropic. Update that test
+  to require both aliases and assert the table's exact rows independently
+  of `BundledDefaults()`: both are agents on `codex` with
+  `SelectionFollowing` targeting `openai/sol`, empty model, connection
+  and context window, and tools `Read`, `Write`, `Grep`, `Glob`, `Bash`
+  in that order. Expect high effort for `judge` and medium for
+  `second-judge`. Retain the following and Anthropic checks for the
+  existing entries and the feature-pipeline role assertions. Rerun the
+  focused test and confirm it passes.
+- [ ] With the new rows in place and before changing METHOD-S1's boot
+  tests, run
+  `go test ./cmd/arbitron/ -run '^(TestShippedDefaultProfilesSeedOnFirstBoot|TestBundledDefaultProfiles_Root|TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot)$' -count=1`
+  and confirm the failures come from unexpected aliases in the shipped
+  list, unresolved judges in the root's fresh boot, and judge seeds
+  left pending after the upgrade boot. In
+  `cmd/arbitron/shipped_default_profiles_test.go`, extend the
+  shared healthy catalog fixture and the independent
+  `shippedDefaultsWant` expectations with `gpt-6.2-sol` for both judges.
+  Use the same fake Codex setup for healthy boots that require all
+  defaults to settle. Use METHOD-S1's `keyFreeConfigRoot` in
+  `bootShippedDefaults`. In `cmd/arbitron/bundled_default_profiles_test.go`,
+  extend `bundledRootModel` with `gpt-6.2-sol` for both judges and
+  `bundledRootEffort` with high for `judge` and medium for
+  `second-judge`. Use the healthy Codex fixture for the full-list boot.
   In `cmd/arbitron/generated_config_boot_test.go`, give
   `TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot` the healthy
   Codex fixture for the upgrade boot so its empty-pending assertion still
   checks the whole journal. Preserve the Anthropic assertions and the
-  exact pending-alias assertion in the catalog-down test.
+  exact pending-alias assertion in the catalog-down test. Rerun the
+  focused boot tests and confirm they pass.
 - [ ] In `docs/install/README.md`'s "Default profiles" section, update the
   bundled profile and role tables for both entries, replacing the note
   that the judge defaults ship later. Describe their Codex subscription
@@ -163,5 +186,5 @@ Within `cmd/arbitron/`, change only the test files named below.
   on existing installs, with existing profiles preserved, config
   precedence as described there, and deletions honored. Cite 0069, 0071
   and 0072 where applicable.
-- [ ] Run `go test ./domain/provider/ ./cmd/arbitron/ -count=1` and check
+- [ ] Run `go test ./adapter/config/ ./domain/provider/ ./cmd/arbitron/ -count=1` and check
   both install docs against the profile table and lifecycle above.
