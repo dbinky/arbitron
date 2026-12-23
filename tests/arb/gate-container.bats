@@ -470,6 +470,32 @@ exec "'"$T"'/bin/'"$r"'" "$@"'
   [ -e "$T/killed.fff1" ]
 }
 
+# Review of #316, round 4, finding 5: under hidepid a live runner of another
+# user has no /proc/<pid>; the reaper cannot tell it from a dead one.
+@test "the reaper refuses to act when /proc is mounted with hidepid, and removes nothing" {
+  reaper_stub
+  ns="$(readlink /proc/self/ns/pid)"
+  sh -c 'exit 0' & local gone=$!; wait "$gone"
+  printf 'bbb2\n' > "$T/ps"
+  printf '%s %s %s\n' "$gone" 12345 "$ns" > "$T/labels.bbb2"
+  local opt
+  for opt in hidepid=2 hidepid=invisible hidepid=1; do
+    stub cat 'case "$*" in /proc/mounts) printf "sysfs /sys sysfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime,'"$opt"' 0 0\n"; exit 0 ;; esac
+exec "'"$T"'/bin/cat" "$@"'
+    reap
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *hidepid* ]]
+    [ ! -e "$T/killed.bbb2" ]
+    [ -z "$(calls docker | grep '^rm')" ]
+  done
+  # hidepid=0 (or none) hides nothing: the dead runner's container goes.
+  stub cat 'case "$*" in /proc/mounts) printf "proc /proc proc rw,nosuid,hidepid=0 0 0\n"; exit 0 ;; esac
+exec "'"$T"'/bin/cat" "$@"'
+  reap
+  [ "$status" -eq 0 ]
+  [ -e "$T/killed.bbb2" ]
+}
+
 @test "the reaper's engine calls are bounded: a hanging docker ps fails it, it never hangs" {
   reaper_stub
   : > "$T/ps"

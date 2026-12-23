@@ -168,18 +168,28 @@ case "$1" in
   list) [ "$GO_LIST_RC" = 0 ] || exit "$GO_LIST_RC"
         case "$*" in *TestGoFiles*)
           # The race build'"'"'s test files, as go would pick them on linux/amd64:
-          # not _ or . files, no other GOOS/GOARCH suffix, no //go:build ignore.
-          # GO_LIST_FILES_RC: a failing go list, after a partial answer.
-          [ "${GO_LIST_FILES_RC:-0}" = 0 ] || { echo many_test.go; exit "$GO_LIST_FILES_RC"; }
-          [ -z "${GO_LIST_FILES:-}" ] || { printf "%s\n" $GO_LIST_FILES; exit 0; }
+          # not _ or . files, no other GOOS/GOARCH suffix, no //go:build ignore;
+          # framed as the template asks: "<n> <m>", the names, ARB-END.
+          # GO_LIST_FILES: these names instead; GO_LIST_COUNT: this count line
+          # instead; GO_LIST_NO_END=1: no end marker (all exit 0).
           for a in "$@"; do d="$a"; done
-          for f in "$d"/*_test.go; do
-            b="${f##*/}"
-            case "$b" in [._]*|*_windows_test.go|*_darwin_test.go|*_arm64_test.go) continue ;; esac
-            [ -e "$f" ] || [ -L "$f" ] || continue
-            ! grep -qx "//go:build ignore" "$f" 2>/dev/null || continue
-            printf "%s\n" "$b"
-          done ;;
+          if [ -n "${GO_LIST_FILES:-}" ]; then printf "%s\n" $GO_LIST_FILES > "$PWD/.golist"
+          else
+            : > "$PWD/.golist"
+            for f in "$d"/*_test.go; do
+              b="${f##*/}"
+              case "$b" in [._]*|*_windows_test.go|*_darwin_test.go|*_arm64_test.go) continue ;; esac
+              [ -e "$f" ] || [ -L "$f" ] || continue
+              ! grep -qx "//go:build ignore" "$f" 2>/dev/null || continue
+              printf "%s\n" "$b" >> "$PWD/.golist"
+            done
+          fi
+          printf "%s\n" "${GO_LIST_COUNT:-$(wc -l < "$PWD/.golist" | tr -d " ") 0}"
+          # GO_LIST_FILES_RC: a failing go list, after a partial answer.
+          [ "${GO_LIST_FILES_RC:-0}" = 0 ] || { head -n 1 "$PWD/.golist"; exit "$GO_LIST_FILES_RC"; }
+          cat "$PWD/.golist"
+          [ -n "${GO_LIST_NO_END:-}" ] || echo ARB-END
+          rm -f "$PWD/.golist" ;;
           *Deps*) cat "'"$T"'/list.txt" ;;
           *) case "$PWD" in *snap-base*) cat "'"$T"'/pkgs.txt" ;;
                *) if [ -f "'"$T"'/pkgs.head.txt" ]; then cat "'"$T"'/pkgs.head.txt"; else cat "'"$T"'/pkgs.txt"; fi ;; esac ;; esac ;;
@@ -2733,6 +2743,43 @@ unsharded_by() {
     [ -z "$(shard_runs head)" ]
     [ -z "$(shard_args head -skip)" ]
   done
+}
+
+# Review of #316, round 4, finding 7: a go list that exits 0 but whose
+# answer was cut short must not shrink the declared names.
+@test "race shards: a go list answer with no end marker, though it exits 0, runs the package unsharded" {
+  shard_fixture 12
+  record_go_args
+  GO_LIST_NO_END=1 gates . --only race
+  [ "$(gs race)" = pass ]
+  for w in base head; do [ -z "$(shard_runs "$w")" ]; [ -z "$(shard_args "$w" -skip)" ]; done
+}
+
+@test "race shards: a go list answer whose names disagree with its counts, though it exits 0, runs the package unsharded" {
+  shard_fixture 12
+  record_go_args
+  # Two files counted, one delivered (a truncated answer); then one counted, two delivered.
+  for c in "2 1" "1 0"; do
+    : > "$T/goargs"
+    GO_LIST_COUNT="$c" gates . --only race
+    [ "$(gs race)" = pass ]
+    [ -z "$(shard_runs head)" ]
+    [ -z "$(shard_args head -skip)" ]
+  done
+}
+
+# Review of #316, round 4, finding 1: every func Test/Fuzz anywhere on a
+# line, and every TestMain, must be one the scanner accepted.
+@test "race shards: a test declared after a comment on its line runs the package unsharded" {
+  unsharded_by c_test.go "$(printf 'package thing\n\nimport "testing"\n\n/* regression\n */func TestC(t *testing.T) {\n    t.Fatal("regression")\n}\n')" TestC
+}
+
+@test "race shards: a test whose name follows func on the next line runs the package unsharded" {
+  unsharded_by d_test.go "$(printf 'package thing\n\nimport "testing"\n\nvar _ = 1 /* x */; func\nTestD(t *testing.T) {}\n')" TestD
+}
+
+@test "race shards: a TestMain named anywhere but its one gofmt declaration runs the package unsharded" {
+  unsharded_by main_test.go "$(printf 'package thing\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n\nvar _ = TestMain\n')"
 }
 
 @test "race shards: a TestMain not in gofmt's form runs the package unsharded" {

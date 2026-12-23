@@ -20,7 +20,12 @@
 # shown to own it). A live runner's container is never touched.
 #
 # gates.sh runs it before its first gate. It is safe to run at any time, from
-# cron or a systemd timer, every minute, as the user the gates run as. Every
+# cron or a systemd timer, every minute, as the user the gates run as.
+# REQUIREMENT: it must run as the same user as the gates, and is not
+# supported with /proc mounted hidepid (other than 0) against other users'
+# runners: a hidden live runner is indistinguishable from a dead one. It
+# refuses to act (exit 1, nothing removed) when /proc/mounts shows hidepid
+# on /proc, or cannot be read. Every
 # engine call is bounded by timeout(1) (10 seconds, then SIGKILL: a signal
 # the caller ignores is ignored by the engine too, so TERM could not bound it).
 #
@@ -60,6 +65,16 @@ owner() {
 
 NS="$(readlink /proc/self/ns/pid 2>/dev/null)" || NS=""
 case "$NS" in pid:\[[0-9]*\]) ;; *) echo "gate-reaper: cannot read the pid namespace (/proc)" >&2; exit 1 ;; esac
+# A /proc mounted hidepid (other than 0) hides other users' live processes:
+# their runners would look gone. Refuse to act then, and when /proc/mounts
+# cannot be read or shows no proc filesystem at /proc.
+MOUNTS="$(cat /proc/mounts 2>/dev/null)" || MOUNTS=""
+if printf '%s\n' "$MOUNTS" | awk '$2 == "/proc" && $3 == "proc" { seen = 1; n = split($4, o, ",")
+    for (i = 1; i <= n; i++) if (o[i] ~ /^hidepid=/ && o[i] != "hidepid=0" && o[i] != "hidepid=off") bad = 1 }
+    END { exit (bad || !seen) ? 0 : 1 }'; then
+  echo "gate-reaper: /proc is mounted with hidepid (or /proc/mounts is unreadable): another user's live runner would look gone; removing nothing" >&2
+  exit 1
+fi
 
 # Engine output goes to files, never a pipe: a killed engine call whose
 # leftovers still hold a pipe open would hold this script too.

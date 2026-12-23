@@ -118,6 +118,12 @@ user the gates run as, for example from cron:
 or from a systemd user timer with `OnCalendar=minutely`. It needs Linux
 (`/proc`) and `timeout`, and reads `ARB_GATE_ENGINE` as the runner does.
 
+**Requirement:** run the reaper as the same user as the gates. It is not
+supported with `/proc` mounted `hidepid` (other than `0`) against other
+users' runners: a live runner it cannot see looks dead. It refuses to act
+(exit 1, nothing removed, a message on stderr) when `/proc/mounts` shows
+`hidepid` on `/proc` or cannot be read.
+
 ## The tamper judge
 
 `gates.sh --record-judge` writes the judge's rulings to the evidence, with

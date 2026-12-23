@@ -967,16 +967,29 @@ src_many() {
 # build, so its GOOS, GOARCH, tags and environment) of TestGoFiles and
 # XTestGoFiles, through the runner (the gate container: branch code never
 # runs on the host) in the snapshot <root>, under its own semaphore slot.
+# The answer is framed, since a go list that exits 0 can still be cut short
+# (it does not check its last flush): first "<n> <m>" (the two lists'
+# lengths), then the names, then the line ARB-END, and nothing after it.
 # Returns 1 (the package runs unsharded) when no slot comes, go list fails,
-# or a name is not a plain *_test.go file name.
+# the frame is missing or broken (no or another count line, no end marker,
+# a line after it, a name count other than n + m), or a name is not a plain
+# *_test.go file name.
 src_files() {
   sem_acquire || return 1
   _sf_rc=0
-  run_in "$1" "$1" go list -race -f '{{range .TestGoFiles}}{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{.}}{{"\n"}}{{end}}' \
-    "$2" > "$3" 2> "$3.err" || _sf_rc=$?
+  run_in "$1" "$1" go list -race \
+    -f '{{len .TestGoFiles}} {{len .XTestGoFiles}}{{"\n"}}{{range .TestGoFiles}}{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{.}}{{"\n"}}{{end}}ARB-END' \
+    "$2" > "$3.raw" 2> "$3.err" || _sf_rc=$?
   sem_release
   [ "$_sf_rc" -eq 0 ] || return 1
-  LC_ALL=C awk '!/^[A-Za-z0-9][A-Za-z0-9._+-]*_test\.go$/ { bad = 1 } END { exit bad }' "$3"
+  LC_ALL=C awk -v out="$3" '
+    BEGIN { printf "" > out; bad = 0; fin = 0; n = 0; want = -1 }
+    NR == 1 { if ($0 !~ /^[0-9]+ [0-9]+$/) bad = 1; split($0, c, " "); want = c[1] + c[2]; next }
+    fin { bad = 1; next }
+    $0 == "ARB-END" { fin = 1; next }
+    !/^[A-Za-z0-9][A-Za-z0-9._+-]*_test\.go$/ { bad = 1 }
+    { print > out; n++ }
+    END { if (!fin || n != want) bad = 1; exit bad }' "$3.raw"
 }
 
 # src_decl <sha> <dir> <files> <out>: the top-level tests the _test.go files
@@ -994,9 +1007,12 @@ src_files() {
 # function named Test or Fuzz followed by anything but a lowercase ASCII
 # letter (go's test rule) in any other form (TestMain(*testing.M) in
 # gofmt's form is no test and is allowed; any other TestMain is not), or is
-# not followed on its line by a name or a receiver; or a name is declared
-# twice (an internal and an external test). Only examples are left for the
-# catch-all to find.
+# not followed on its line by a name or a receiver; a line with no "//"
+# ends in "func" or "func Name"; the count of "func Test.../func Fuzz...(" anywhere on any
+# line (after a comment too) differs from the declarations accepted, or the
+# count of the word TestMain from the gofmt TestMain declarations accepted;
+# or a name is declared twice (an internal and an external test). Only
+# examples are left for the catch-all to find.
 src_decl() {
   if [ "$2" = . ]; then _sd_t="$1"; else _sd_t="$1:${2#./}"; fi
   tg ls-tree "$_sd_t" > "$4.tree" || return 1
@@ -1012,17 +1028,26 @@ src_decl() {
     printf '\n' >> "$4.src" || return 1
   done < "$4.blobs"
   LC_ALL=C awk -v names="$4.names" '
-    BEGIN { printf "" > names; bad = 0 }
+    # count(s, re): the matches of re in s, left to right, none overlapping.
+    function count(s, re,  k) { k = 0; while (match(s, re)) { k++; s = substr(s, RSTART + RLENGTH) }; return k }
+    BEGIN { printf "" > names; bad = 0; acc = 0; raw = 0; mains = 0; mraw = 0 }
     /^\001FILE$/ { next }
+    # Completeness: every "func Test.../func Fuzz...(" anywhere on any line
+    # (after a comment too), and every TestMain, must be one accepted below;
+    # a line (with no //) ending in func or func Name, the rest on the next
+    # line, too.
+    { raw += count($0, "func[ \t\r\f\v]*(Test|Fuzz)[A-Za-z0-9_]*[ \t\r\f\v]*[(]")
+      mraw += count($0, "(^|[^A-Za-z0-9_])TestMain([^A-Za-z0-9_]|$)") }
+    $0 !~ /\/\// && /(^|[^A-Za-z0-9_])func([ \t]+[A-Za-z0-9_]*)?[ \t]*$/ { bad = 1 }
     /^func Test([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.T\) [{]/ ||
     /^func Fuzz([A-Z0-9_][A-Za-z0-9_]*)?\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.F\) [{]/ {
-      x = $0; sub(/^func /, "", x); sub(/\(.*/, "", x); print x > names; next }
-    /^func TestMain\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.M\) [{]/ { next }
+      x = $0; sub(/^func /, "", x); sub(/\(.*/, "", x); print x > names; acc++; next }
+    /^func TestMain\(([A-Za-z_][A-Za-z0-9_]* )?\*testing\.M\) [{]/ { acc++; mains++; next }
     /^[ \t]*func([^A-Za-z0-9_]|$)/ {
       r = $0; sub(/^[ \t]*func[ \t]*/, "", r)
       if (r ~ /^\(/) next
       if (r !~ /^[A-Za-z_]/ || r ~ /^(Test|Fuzz)([^a-z]|$)/) bad = 1 }
-    END { exit bad }' "$4.src" || return 1
+    END { if (raw != acc || mraw != mains) bad = 1; exit bad }' "$4.src" || return 1
   LC_ALL=C sort "$4.names" > "$4" || return 1
   LC_ALL=C uniq -d "$4" > "$4.dup" || return 1
   [ ! -s "$4.dup" ]
