@@ -53,4 +53,14 @@ describe('InstanceControls: retry and workspace expiry', () => {
     expect(screen.queryByText(EXPIRED_TEXT)).toBeNull()
     expect(button('Re-run')).toBeEnabled()
   })
+
+  it('refreshes once when the server refuses the retry', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    instances.retry.mockRejectedValue(new Error('API 409: workspace expired; use rerun'))
+    const onAction = vi.fn()
+    render(<InstanceControls instanceId="i1" state="failed" onAction={onAction} />)
+    fireEvent.click(button('Retry'))
+    await waitFor(() => expect(button('Retry')).toBeEnabled())
+    expect(onAction).toHaveBeenCalledTimes(1)
+  })
 })

@@ -20,10 +20,12 @@ export default function InstanceControls({ instanceId, state, workspaceExpiredAt
       setLoading(true)
       try {
         await action()
-        onAction?.()
       } catch (err) {
         console.error('Instance action failed:', err)
       } finally {
+        // Also after a refusal: the run may have changed under this page, for
+        // example its workspace may have expired.
+        onAction?.()
         setLoading(false)
       }
     },

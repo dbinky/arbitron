@@ -219,6 +219,23 @@ describe('ExecutionView: expired workspace', () => {
     expect(await screen.findByText('Workspace expired; use Re-run')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
   })
+
+  it('disables Retry and says why once a refused retry has refetched the run', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let detail: Instance = { ...rootInstance, state: 'failed' }
+    apiMock.instances.get.mockImplementation(() => Promise.resolve(detail))
+    apiMock.instances.retry.mockImplementation(() => {
+      // The sweep expired the run after this page loaded it.
+      detail = { ...detail, workspaceExpiredAt: '2026-12-24T14:00:00Z' }
+      return Promise.reject(new Error('API 409: workspace expired; use rerun'))
+    })
+    renderView()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(retry).toBeEnabled()
+    fireEvent.click(retry)
+    expect(await screen.findByText('Workspace expired; use Re-run')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
 })
 
 describe('ExecutionView — all-active viewport sink', () => {
