@@ -3837,7 +3837,7 @@ REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git
   gate_in="$(printf '%s' "$gate_in" | jq -c --arg p "$psha" 'del(.plan_file) | . + {race: false, slice: {plan_sha256: $p, race: false}}')"
   # A root that fails only under -race, and only with the base's test file.
   stub go '
-{ printf go; for a in "$@"; do printf "\t%s" "$a"; done; echo; } >> "'"$T"'/goargs"
+( printf go; for a in "$@"; do printf "\t%s" "$a"; done; echo ) >> "'"$T"'/goargs"
 r=pass rc=0
 case " $* " in *" -race "*) if cmp -s domain/thing/thing_test.go "'"$T"'/base_test.go"; then r=fail rc=1; fi ;; esac
 for a in run "$r"; do printf "{\"Action\":\"%s\",\"Package\":\"example.com/m/domain/thing\",\"Test\":\"TestRoot\"}\n" "$a"; done
