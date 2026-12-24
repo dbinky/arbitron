@@ -161,7 +161,7 @@ func (t *outcomeTracker) reportSuccess(ctx context.Context) {
 // windowFor keys the window by its rateLimitType (identity), model scope and
 // duration — never by primary/secondary position.
 func windowFor(l rateLimitInfo, reset *time.Time) (pool.LimitWindow, bool) {
-	if l.RateLimitType == "" {
+	if !pool.ValidLimitID(l.RateLimitType) {
 		return pool.LimitWindow{}, false
 	}
 	w := pool.LimitWindow{LimitID: l.RateLimitType, ResetAt: reset}
