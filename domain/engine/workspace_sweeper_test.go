@@ -743,6 +743,71 @@ func TestWorkspaceSweeperCrashRecovery(t *testing.T) {
 	}
 }
 
+// An older binary ignores the mark: it can retry a marked run, which then gets a
+// new workspace. After an upgrade that directory is not a leftover.
+func TestWorkspaceSweeperMarkedRunReopened(t *testing.T) {
+	// setup has a marked root, last changed changedAgo and marked markedAgo, and
+	// an unmarked child without a directory.
+	setup := func(t *testing.T, changedAgo, markedAgo time.Duration) (*sweepWorld, []instance.RunTreeMember) {
+		w := newSweepWorld(t).noticed()
+		m := w.addTree(2, 30*sweepDay).Members
+		w.dropDir(m[1].ID)
+		at := w.now.Add(-markedAgo)
+		m[0].UpdatedAt, m[0].ExpiredAt = w.now.Add(-changedAgo), &at
+		return w, m
+	}
+
+	t.Run("changed after the mark and recent: stays, and is not announced", func(t *testing.T) {
+		w, _ := setup(t, 7*sweepDay-time.Second, 10*sweepDay)
+		w.sweep()
+		assert.Empty(t, w.trace)
+		w.notice = nil
+		w.sweep()
+		assert.Empty(t, w.alerts)
+	})
+
+	t.Run("changed after the mark and older than retention: removed without a mark", func(t *testing.T) {
+		w, m := setup(t, 7*sweepDay, 10*sweepDay)
+		w.sweep()
+		assert.Equal(t, []string{remove(m[0].ID)}, w.trace)
+	})
+
+	t.Run("changed after the mark, and another run of its tree is recent: stays", func(t *testing.T) {
+		w, m := setup(t, 8*sweepDay, 10*sweepDay)
+		m[1].UpdatedAt = w.now.Add(-time.Hour)
+		w.sweep()
+		assert.Empty(t, w.trace)
+	})
+
+	t.Run("changed after the mark and older than retention: waits for the notice", func(t *testing.T) {
+		w, _ := setup(t, 8*sweepDay, 10*sweepDay)
+		w.notice = nil
+		w.sweep()
+		assert.Empty(t, w.trace)
+		assert.Len(t, w.alerts, 1)
+	})
+
+	t.Run("unchanged since the mark, to the instant: removed whatever its age", func(t *testing.T) {
+		w, m := setup(t, time.Hour, time.Hour)
+		w.sweep()
+		assert.Equal(t, []string{remove(m[0].ID)}, w.trace)
+	})
+
+	t.Run("changed between the first load and the removal: stays", func(t *testing.T) {
+		w, m := setup(t, 8*sweepDay, sweepDay)
+		w.onStats = func(uuid.UUID) { m[0].UpdatedAt = w.now }
+		w.sweep()
+		assert.Empty(t, w.trace)
+	})
+
+	t.Run("older than retention, then its tree changes before the removal: stays", func(t *testing.T) {
+		w, m := setup(t, 8*sweepDay, 10*sweepDay)
+		w.onStats = func(uuid.UUID) { m[1].UpdatedAt = w.now }
+		w.sweep()
+		assert.Empty(t, w.trace)
+	})
+}
+
 func TestWorkspaceSweeperErrors(t *testing.T) {
 	t.Run("a failed removal is returned, the rest go on, the next sweep retries it", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()

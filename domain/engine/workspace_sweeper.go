@@ -80,7 +80,7 @@ func NewWorkspaceSweeper(d WorkspaceSweeperDeps) *WorkspaceSweeper {
 // expiredWorkspaces is what one sweep found to delete. Every member listed has
 // a directory.
 type expiredWorkspaces struct {
-	marked []instance.RunTreeMember   // left over from an earlier sweep
+	marked []instance.RunTreeMember   // already marked: removed without Expire
 	trees  [][]instance.RunTreeMember // unmarked members per tree, ancestors first
 }
 
@@ -185,7 +185,9 @@ func (s *WorkspaceSweeper) find(ctx context.Context, now, cutoff time.Time) (exp
 			switch {
 			case !runs[m.ID]: // no directory
 			case m.ExpiredAt != nil:
-				found.marked = append(found.marked, m)
+				if markedRemovable(tree, m, cutoff) {
+					found.marked = append(found.marked, m)
+				}
 			case expired:
 				members = append(members, m)
 			}
@@ -220,6 +222,14 @@ func treeUnchangedSince(tree instance.RunTree, cutoff time.Time) bool {
 		}
 	}
 	return true
+}
+
+// markedRemovable reports whether the directory of m, a member of tree, can go
+// without another mark. One left over from an earlier sweep can at any age. A
+// run changed after its mark was retried by an older binary, which ignores the
+// mark, so its directory is new and needs the whole retention period again.
+func markedRemovable(tree instance.RunTree, m instance.RunTreeMember, cutoff time.Time) bool {
+	return m.ExpiredAt != nil && (!m.UpdatedAt.After(*m.ExpiredAt) || treeUnchangedSince(tree, cutoff))
 }
 
 // reportUnmatched logs the directories that belong to no run when their number
@@ -332,12 +342,14 @@ func (s *WorkspaceSweeper) removeAll(ctx context.Context, now, cutoff time.Time,
 			break
 		}
 		size := s.size(m.ID)
-		current, ok, err := s.reload(ctx, m.ID, func(instance.RunTree) bool { return true })
+		current, ok, err := s.reload(ctx, m.ID, func(tree instance.RunTree, m instance.RunTreeMember) bool {
+			return markedRemovable(tree, m, cutoff)
+		})
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if ok && current.ExpiredAt != nil {
+		if ok {
 			remove(current, size)
 		}
 	}
@@ -348,7 +360,9 @@ func (s *WorkspaceSweeper) removeAll(ctx context.Context, now, cutoff time.Time,
 				break
 			}
 			size := s.size(m.ID)
-			current, ok, err := s.reload(ctx, m.ID, func(tree instance.RunTree) bool { return treeUnchangedSince(tree, cutoff) })
+			current, ok, err := s.reload(ctx, m.ID, func(tree instance.RunTree, _ instance.RunTreeMember) bool {
+				return treeUnchangedSince(tree, cutoff)
+			})
 			if err != nil {
 				errs = append(errs, err)
 				break
@@ -377,18 +391,18 @@ func (s *WorkspaceSweeper) removeAll(ctx context.Context, now, cutoff time.Time,
 
 // reload reads id's tree again and returns id's member. ok is false unless the
 // tree has still ended, passes allowed, and nothing asks the sweep to stop.
-func (s *WorkspaceSweeper) reload(ctx context.Context, id uuid.UUID, allowed func(instance.RunTree) bool) (m instance.RunTreeMember, ok bool, err error) {
+func (s *WorkspaceSweeper) reload(ctx context.Context, id uuid.UUID, allowed func(instance.RunTree, instance.RunTreeMember) bool) (m instance.RunTreeMember, ok bool, err error) {
 	trees, err := s.d.Records.ListRunTrees(ctx, []uuid.UUID{id})
 	if err != nil {
 		return m, false, fmt.Errorf("workspace sweeper: reload the tree of run %s: %w", id, err)
 	}
 	// Last, so that nothing slow comes between these checks and the deletion.
-	if len(trees) != 1 || s.stopped(ctx) || !treeEnded(trees[0], s.d.LiveRuns()) || !allowed(trees[0]) {
+	if len(trees) != 1 || s.stopped(ctx) || !treeEnded(trees[0], s.d.LiveRuns()) {
 		return m, false, nil
 	}
 	for _, member := range trees[0].Members {
 		if member.ID == id {
-			return member, true, nil
+			return member, allowed(trees[0], member), nil
 		}
 	}
 	return m, false, nil
