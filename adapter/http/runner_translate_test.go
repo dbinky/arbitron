@@ -208,3 +208,32 @@ func TestFromOutbound_AdmittedCarriesClaudeModels(t *testing.T) {
 		}
 	}
 }
+
+// Wire windows whose limit id is not a bounded id are dropped; the rest keep
+// their order and every field.
+func TestWindowsToDomainDropsInvalidLimitIDs(t *testing.T) {
+	reset := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
+	used := 42.5
+	long := strings.Repeat("a", 64)
+	window := func(id, scope string, mins int) runnerproto.WireWindow {
+		return runnerproto.WireWindow{LimitID: id, ModelScope: scope, DurationMins: mins, UsedPercent: &used, ResetAt: &reset}
+	}
+	want := func(id, scope string, mins int) runner.LimitWindow {
+		return runner.LimitWindow{LimitID: id, ModelScope: scope, DurationMins: mins, UsedPercent: &used, ResetAt: &reset}
+	}
+
+	got := windowsToDomain([]runnerproto.WireWindow{
+		window("five_hour", "", 300),
+		window(strings.Repeat("a", 65), "", 1),
+		window(long, "haiku", 60),
+		window("Seven_Day", "", 10080),
+		window("seven_day_opus", "opus", 10080),
+		window("", "", 2),
+	})
+
+	assert.Equal(t, []runner.LimitWindow{
+		want("five_hour", "", 300),
+		want(long, "haiku", 60),
+		want("seven_day_opus", "opus", 10080),
+	}, got)
+}

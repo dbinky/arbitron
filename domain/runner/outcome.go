@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -51,6 +52,15 @@ type LimitWindow struct {
 	DurationMins int
 	UsedPercent  *float64
 	ResetAt      *time.Time
+}
+
+var limitIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
+
+// ValidLimitID reports whether id may be stored and displayed as a
+// LimitWindow.LimitID: 1 to 64 bytes of lowercase ASCII letters, digits, "_",
+// "." or "-", starting with a letter or digit.
+func ValidLimitID(id string) bool {
+	return limitIDPattern.MatchString(id)
 }
 
 // SourceOutcome is a structured classification attached by an adapter.

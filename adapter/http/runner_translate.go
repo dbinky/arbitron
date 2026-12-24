@@ -246,6 +246,9 @@ func windowsToDomain(in []runnerproto.WireWindow) []runner.LimitWindow {
 	}
 	out := make([]runner.LimitWindow, 0, len(in))
 	for _, w := range in {
+		if !runner.ValidLimitID(w.LimitID) {
+			continue
+		}
 		out = append(out, runner.LimitWindow{LimitID: w.LimitID, ModelScope: w.ModelScope, DurationMins: w.DurationMins,
 			UsedPercent: w.UsedPercent, ResetAt: w.ResetAt})
 	}

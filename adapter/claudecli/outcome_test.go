@@ -2,7 +2,9 @@ package claudecli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +126,65 @@ func TestTrackerClassify(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A rateLimitType that is not a bounded id never becomes a limit id: the turn
+// is still exhausted with its reset, but carries no window.
+func TestTrackerRejectsUnboundedRateLimitType(t *testing.T) {
+	reset := time.Unix(1795262400, 0).UTC()
+	classify := func(t *testing.T, limitType string) pool.SourceOutcome {
+		t.Helper()
+		line, err := json.Marshal(map[string]any{
+			"type": "rate_limit_event",
+			"rate_limit_info": map[string]any{
+				"status": "rejected", "resetsAt": 1795262400, "rateLimitType": limitType,
+			},
+		})
+		require.NoError(t, err)
+		o, ok := trackerFrom(t, string(line)).classify()
+		require.True(t, ok)
+		assert.Equal(t, pool.OutcomeExhausted, o.Class)
+		require.NotNil(t, o.ResetAt)
+		assert.True(t, reset.Equal(*o.ResetAt))
+		return o
+	}
+
+	for name, limitType := range map[string]string{
+		"65 letters":         strings.Repeat("a", 65),
+		"markup":             "seven_day\n<b>x</b>",
+		"uppercase":          "Seven_Day",
+		"space":              "seven day",
+		"non-ascii":          "seven_dáy",
+		"leading underscore": "_seven_day",
+		"empty":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, classify(t, limitType).Windows)
+			_, ok := windowFor(rateLimitInfo{Status: "rejected", RateLimitType: limitType}, &reset)
+			assert.False(t, ok)
+		})
+	}
+
+	t.Run("64 letters keeps its window", func(t *testing.T) {
+		id := strings.Repeat("a", 64)
+		o := classify(t, id)
+		require.Len(t, o.Windows, 1)
+		assert.Equal(t, id, o.Windows[0].LimitID)
+		w, ok := windowFor(rateLimitInfo{Status: "rejected", RateLimitType: id}, &reset)
+		require.True(t, ok)
+		assert.Equal(t, id, w.LimitID)
+	})
+
+	t.Run("known id keeps its window", func(t *testing.T) {
+		o := classify(t, "seven_day_sonnet")
+		require.Len(t, o.Windows, 1)
+		assert.Equal(t, "seven_day_sonnet", o.Windows[0].LimitID)
+		assert.Equal(t, "sonnet", o.Windows[0].ModelScope)
+		assert.Equal(t, 10080, o.Windows[0].DurationMins)
+		w, ok := windowFor(rateLimitInfo{Status: "rejected", RateLimitType: "seven_day_sonnet"}, &reset)
+		require.True(t, ok)
+		assert.Equal(t, "seven_day_sonnet", w.LimitID)
+	})
 }
 
 func TestTracker_NoSignalAttachesNothing(t *testing.T) {
