@@ -37,10 +37,11 @@ GUARD
 
 # claude_stub <version> [<plugin validate body>]
 claude_stub() {
+  local body="echo '$REPORT'"
   stub claude "$(home_guard)
 case \"\$1\" in
   --version) echo '$1 (Claude Code)' ;;
-  plugin) ${2:-echo \'$REPORT\'} ;;
+  plugin) ${2:-$body} ;;
   *) exit 2 ;;
 esac"
 }
@@ -145,4 +146,139 @@ check() { run sh "$REPO/scripts/ci/claude-cli-check.sh"; }
   check
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "claude-cli-check: ok $PIN" ]
+}
+
+# pinned_repo <Dockerfile line>...: leave the caller in a directory whose
+# deploy/dev/Dockerfile holds exactly these lines. With no line, there is no
+# Dockerfile.
+pinned_repo() {
+  mkdir -p "$T/repo/deploy/dev"
+  [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$T/repo/deploy/dev/Dockerfile"
+  cd "$T/repo" || return
+}
+
+# rejects_pin <Dockerfile line>...: the check fails naming the file, before it
+# runs any claude.
+rejects_pin() {
+  pinned_repo "$@"
+  check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"deploy/dev/Dockerfile"* ]]
+  [ -z "$(calls claude)" ]
+}
+
+@test "a missing Dockerfile fails naming the file" {
+  prepare
+  clean_env_stub
+  rejects_pin
+}
+
+@test "a Dockerfile without the pin fails naming the file" {
+  prepare
+  clean_env_stub
+  rejects_pin "FROM scratch"
+}
+
+@test "a pin that is not one semver fails naming the file" {
+  prepare
+  clean_env_stub
+  local v
+  for v in "" latest 2.1 "$PIN " "$PIN"$'\r' "\"$PIN\""; do
+    rejects_pin "ARG CLAUDE_CODE_VERSION=$v"
+  done
+}
+
+@test "a second pin line fails naming the file, even an empty one" {
+  prepare
+  clean_env_stub
+  local first="ARG CLAUDE_CODE_VERSION=$PIN"
+  rejects_pin "$first" "$first"
+  rejects_pin "ARG CLAUDE_CODE_VERSION=" "$first"
+  rejects_pin "$first" "ARG CLAUDE_CODE_VERSION="
+}
+
+@test "a pin with prerelease and build parts is accepted" {
+  prepare
+  claude_stub 9.8.7-rc.1+build.5
+  pinned_repo "ARG CLAUDE_CODE_VERSION=9.8.7-rc.1+build.5"
+  check
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "claude-cli-check: ok 9.8.7-rc.1+build.5" ]
+}
+
+@test "a failing version probe fails the check before validating" {
+  prepare
+  stub claude "echo '$PIN (Claude Code)'; exit 1"
+  check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--version failed"* ]]
+  ! calls claude | grep -q 'plugin validate'
+}
+
+@test "a version probe that prints nothing fails the check" {
+  prepare
+  stub claude ':'
+  check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$PIN"* ]]
+  ! calls claude | grep -q 'plugin validate'
+}
+
+@test "a report other than the expected one fails and is quoted" {
+  prepare
+  local body
+  for body in \
+    '' \
+    '{"success": false, "provides": {"skills": ["ci-fixture:hello"]}}' \
+    '{"success": "true", "provides": {"skills": ["ci-fixture:hello"]}}' \
+    '{"success": true}' \
+    '{"success": true, "provides": {"skills": ["ci-fixture:hello", "x:y"]}}' \
+    "[$REPORT]" \
+    "$REPORT $REPORT" \
+    "$REPORT trailing"; do
+    claude_stub "$PIN" "printf '%s\\n' '$body'"
+    check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unexpected plugin validate report: $body"* ]]
+  done
+}
+
+@test "a missing jq fails the check" {
+  prepare
+  claude_stub "$PIN"
+  rm "$T/bin/jq"
+  check
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"claude-cli-check: ok"* ]]
+}
+
+@test "a failing mktemp fails the check before running claude" {
+  prepare
+  clean_env_stub
+  stub mktemp 'exit 1'
+  check
+  [ "$status" -ne 0 ]
+  [ -z "$(calls claude)" ]
+}
+
+@test "the temporary homes are removed on success and on failure" {
+  prepare
+  export TMPDIR="$T/tmp"
+  mkdir "$TMPDIR"
+  clean_env_stub
+  check
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+  claude_stub "$PIN" 'exit 1'
+  check
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "an empty expected prefix is ignored" {
+  prepare
+  clean_env_stub
+  export EXPECT_CLI_PREFIX=
+  check
+  [ "$status" -eq 0 ]
 }
