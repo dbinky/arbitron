@@ -146,3 +146,21 @@ func TestBundledDefaults_Shape(t *testing.T) {
 	assert.Equal(t, bundledDefaultsWant[3].tier, fresh[3].FollowTarget.Tier, "a later call returns a fresh follow target")
 	assert.Equal(t, bundledDefaultsWant[3].tools, fresh[3].AllowedTools, "a later call returns a fresh tool list")
 }
+
+// The two judges carry equal tool lists and follow targets; editing one must
+// not reach the other.
+func TestBundledDefaults_JudgesShareNoNestedState(t *testing.T) {
+	byAlias := map[string]provider.Profile{}
+	for _, p := range provider.BundledDefaults() {
+		byAlias[p.Alias] = p
+	}
+	judge, second := byAlias["judge"], byAlias["second-judge"]
+	require.NotNil(t, judge.FollowTarget)
+	require.NotNil(t, second.FollowTarget)
+	require.NotEmpty(t, judge.AllowedTools)
+
+	judge.FollowTarget.Tier = "mutated"
+	judge.AllowedTools[0] = "mutated"
+	assert.Equal(t, "sol", second.FollowTarget.Tier)
+	assert.Equal(t, "Read", second.AllowedTools[0])
+}

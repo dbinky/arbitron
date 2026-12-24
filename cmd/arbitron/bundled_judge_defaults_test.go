@@ -217,3 +217,70 @@ func TestBundledJudgeDefaults_Root(t *testing.T) {
 		assertBundledJudge(t, ds, "second-judge")
 	})
 }
+
+// A judge whose pick codex cannot prove is never stored: it waits in the
+// pending journal, holds back no other default, and settles on a later boot
+// once the account is healthy.
+func TestBundledJudgeDefaults_UnprovableCodexLeavesJudgesPending(t *testing.T) {
+	accountList := func(content string) func(*testing.T) {
+		return func(t *testing.T) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "models_cache.json"), []byte(content), 0o600))
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		break_   func(*testing.T)
+		launched bool
+	}{
+		{name: "account list missing", break_: func(t *testing.T) {
+			require.NoError(t, os.Remove(filepath.Join(os.Getenv("CODEX_HOME"), "models_cache.json")))
+		}},
+		{name: "account list malformed", break_: accountList(`{"models":[{"slug":"gpt-6.2-sol"}`)},
+		{name: "account list empty", break_: accountList(`{"models":[]}`)},
+		{name: "account lists only a near match", break_: accountList(`{"models":[{"slug":"gpt-6.2-sol-mini"},{"slug":"openai/gpt-6.2-sol"}]}`)},
+		{name: "codex runs another model", launched: true, break_: func(t *testing.T) {
+			// The fake codex reports the content of "fallback", beside the
+			// account home, as the model it executed.
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(os.Getenv("CODEX_HOME")), "fallback"), []byte("gpt-5-sol"), 0o600))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configPath := keyFreeConfigRoot(t)
+			_, err := adapterconfig.Load(configPath)
+			require.NoError(t, err)
+			t.Setenv("ARBITRON_SAMPLES_SEED", "false")
+			useFakeClaude(t)
+			codexArgv := useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
+			tc.break_(t)
+
+			ds := bootJudgeRoot(t, configPath)
+			for alias := range judgeWantEffort {
+				_, err := ds.profileSvc.Get(adminCtxForLocalUser(t, ds), alias)
+				assert.ErrorIs(t, err, provider.ErrProfileNotFound, "%s is not stored unproven", alias)
+				_, err = ds.profileResolver.Resolve(context.Background(), alias)
+				assert.Error(t, err, "%s does not resolve for runs", alias)
+				_, pending := rootPendingProfile(t, ds, alias)
+				assert.True(t, pending, "%s waits for an eligible model", alias)
+				assert.True(t, rootSeedRecorded(t, ds, alias), "%s is recorded as offered", alias)
+			}
+			coder, err := ds.profileSvc.Get(adminCtxForLocalUser(t, ds), "coder")
+			require.NoError(t, err, "an unusable codex holds back no Anthropic default")
+			assert.Equal(t, "claude-sonnet-5-5", coder.Model)
+			if !tc.launched {
+				assert.Empty(t, readArgvLog(t, codexArgv), "an unlisted model never reaches codex")
+			} else {
+				assert.NotEmpty(t, readArgvLog(t, codexArgv), "the listed pick is probed")
+			}
+			ds.Close(context.Background())
+
+			useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
+			again := bootJudgeRoot(t, configPath)
+			for alias := range judgeWantEffort {
+				assertBundledJudge(t, again, alias)
+				_, pending := rootPendingProfile(t, again, alias)
+				assert.False(t, pending, "%s has left the pending journal", alias)
+			}
+		})
+	}
+}
