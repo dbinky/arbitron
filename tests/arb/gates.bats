@@ -3913,6 +3913,55 @@ exit "$rc"'
   done
 }
 
+@test "repeat: a record race value other than JSON true stays without -race" {
+  local v
+  repeat_setup; all_runs pass; record_go_args
+  export ARB_GO_TEST_TIMEOUT=11m ARB_RACE_TEST_TIMEOUT=7m
+  for v in '"true"' '"-race"' 1 null '[true]' '{}'; do
+    REC=". + {test_defect: true, test_file: \"domain/thing/thing_test.go\", race: $v}"
+    rm -f "$T/goargs" "$T/rerun.n"
+    repeat
+    [ "$status" -eq 0 ]
+    [ "$(j 'has("race")')" = false ]
+    [ "$(j .passed)" = 20 ]
+    [ "$(grep -c $'\t-timeout\t11m\t-count=1\t' "$T/goargs")" = 20 ]
+    [ "$(grep -c -e -race "$T/goargs" || true)" = 0 ]
+  done
+}
+
+@test "repeat: a race run that cannot build proves nothing" {
+  repeat_setup
+  REC="$REC"' | .race = true'
+  # What go prints when -race cannot be built: no test events at all.
+  stub go 'echo "go: -race requires cgo; enable cgo by setting CGO_ENABLED=1" >&2; exit 2'
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(j .race)" = true ]
+  [ "$(j .failed)" = 0 ]
+  [ "$(j .complete)" = 0 ]
+  [ "$(j .incomplete)" = 20 ]
+  run_lib repro-check.sh "$(snap)" --init-key init --slice-key slice red
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"insufficient evidence"* ]]
+}
+
+@test "repeat: the race limit defaults to 300m and a bad one stops before any run" {
+  repeat_setup; all_runs pass; record_go_args
+  REC="$REC"' | .race = true'
+  unset ARB_RACE_TEST_TIMEOUT
+  export ARB_GO_TEST_TIMEOUT=11m
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(grep -c $'\t-timeout\t300m\t-race\t' "$T/goargs")" = 20 ]
+  rm "$T/goargs" "$(REPEAT_JSON)"
+  export ARB_RACE_TEST_TIMEOUT=soon
+  repeat
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [ ! -e "$T/goargs" ]
+  [ ! -e "$(REPEAT_JSON)" ]
+}
+
 @test "repeat: counts explicit root passes and failures" {
   repeat_setup; all_runs pass; root_run 3 fail; root_run 7 fail
   repeat

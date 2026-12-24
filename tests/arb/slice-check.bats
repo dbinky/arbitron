@@ -993,3 +993,32 @@ race: $v"
     done
   done
 }
+
+@test "race rejects near-miss spellings of the declaration" {
+  defect_base
+  for v in 'race : true' 'race:true' 'race: true # why' "$(printf 'race: true\r')"; do
+    write_plan "$DEFECT_FM
+$v"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = reject ]
+    [ "$(rules)" = 1 ]
+    [[ "$(detail)" == *"race must be a bare boolean"* ]]
+    [ "$(j .race)" = false ]
+    [ "$(recorded .race)" = false ]
+  done
+}
+
+@test "race is read only from a top-level key of that exact name" {
+  defect_base
+  for v in '  race: true' 'Race: true' 'racer: true' '# race: true'; do
+    write_plan "$DEFECT_FM
+$v"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = pass ]
+    [ "$(j '.race | type')" = boolean ]
+    [ "$(j .race)" = false ]
+    [ "$(recorded .race)" = false ]
+  done
+}
