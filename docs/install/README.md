@@ -447,7 +447,8 @@ Add the key to the `workspace:` section of `config.yaml`, or set
 `ARBITRON_WORKSPACE_RETENTIONDAYS`. It takes a whole number of days from `0`
 to `36500`; the default is `7`. Any other value stops startup. It is read at
 startup, so restart the server after a change. Running `install.sh` again to
-reconfigure keeps a value you set.
+reconfigure keeps a value you set, and stops without changing the file if it
+cannot read it.
 
 **What expires.** Workspaces of failed, cancelled and leftover completed runs.
 Runs linked by spawning form one tree: parents, children and siblings. Every

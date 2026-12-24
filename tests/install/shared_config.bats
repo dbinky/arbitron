@@ -421,6 +421,24 @@ EOF
   done
 }
 
+@test "shared reconfigure keeps a spaced retention key and stops on an unreadable one" {
+  export ARBITRON_AUTH_MODEL=edge-local
+  export ARBITRON_PUBLIC_BASE_URL=https://arbitron.example.com
+  export ARBITRON_TLS_MODEL=tunnel
+  run_shared_qa
+  local cfg; cfg="$(_cfg)"
+  printf 'workspace:\n  retentiondays : 0\n' >"$cfg"
+  write_shared_config
+  grep -qxF "  retentiondays: 0" "$cfg"
+
+  printf 'workspace:\n  retentiondays:\n    0\n' >"$cfg"
+  cp "$cfg" "$cfg.before"
+  run write_shared_config
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"workspace.retentiondays"* ]]
+  [ "$(<"$cfg")" = "$(<"$cfg.before")" ]
+}
+
 @test "shared reconfigure keeps the retention override in arbitron.env" {
   export ARBITRON_AUTH_MODEL=edge-local
   export ARBITRON_PUBLIC_BASE_URL=https://arbitron.example.com

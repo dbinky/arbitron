@@ -264,6 +264,62 @@ EOF
   grep -qxF "  retentiondays: 0" "$(layout_config)"
 }
 
+# _each_retention_spelling <callback> — calls it with every spelling of
+# "retentiondays: 0" that the server reads from a config.yaml.
+_each_retention_spelling() {
+  local yaml
+  for yaml in \
+    $'workspace:\n  retentiondays : 0' \
+    $'workspace:\n  "retentiondays": 0' \
+    $'workspace:\n  \'retentiondays\' : "0" # keep' \
+    $'workspace :\n  path: "/x"\n\n# note\n  retentiondays: 0' \
+    $'"workspace":\n  retentiondays: 0' \
+    'workspace: {path: /x, retentiondays : 0}' \
+    'workspace: {"retentiondays": 0, path: /x}' \
+    '"workspace.retentiondays" : 0'; do
+    "$1" "$yaml"
+  done
+}
+
+_keeps_zero_retention() {
+  printf '%s\n' "$1" >"$(layout_config)"
+  write_config_yaml
+  grep -qxF "  retentiondays: 0" "$(layout_config)" || { echo "lost: $1"; return 1; }
+}
+
+@test "reconfigure keeps workspace.retentiondays in every YAML spelling" {
+  run_config_qa
+  write_config_yaml
+  _each_retention_spelling _keeps_zero_retention
+}
+
+@test "reconfigure stops, changing nothing, on a retention setting it cannot read" {
+  run_config_qa
+  write_config_yaml
+  local cfg yaml; cfg="$(layout_config)"
+  for yaml in \
+    $'workspace:\n  retentiondays:\n    0' \
+    $'workspace: {\n  retentiondays: 0 }' \
+    $'workspace:\n  retentiondays: &days 0' \
+    $'workspace:\n  retentionDays: 0' \
+    $'workspace:\n  retentiondays: 0\nworkspace.retentiondays: 30'; do
+    printf '%s\n' "$yaml" >"$cfg"
+    cp "$cfg" "$cfg.before"
+    run write_config_yaml
+    [ "$status" -ne 0 ] || { echo "accepted: $yaml"; return 1; }
+    [[ "$output" == *"workspace.retentiondays"* ]]
+    [ "$(<"$cfg")" = "$(<"$cfg.before")" ]
+  done
+}
+
+@test "reconfigure ignores a retention setting that is commented out" {
+  run_config_qa
+  write_config_yaml
+  printf 'workspace: # retentiondays: 3\n  # retentiondays: 0\n  path: "/x"\n' >"$(layout_config)"
+  write_config_yaml
+  ! grep -q retentiondays "$(layout_config)"
+}
+
 @test "reconfigure keeps the retention override in arbitron.env" {
   run_config_qa
   generate_master_key
