@@ -86,7 +86,7 @@ Within `cmd/arbitron/`, change only the test files named below.
 
 ## Task 1: Seed the two bundled judge profiles
 
-- [ ] Add `cmd/arbitron:TestBundledJudgeDefaults_Root` in
+- [x] Add `cmd/arbitron:TestBundledJudgeDefaults_Root` in
   `cmd/arbitron/bundled_judge_defaults_test.go`. Call
   `initDomainWithModelDependencies` directly in the fresh subtest and call
   `ds.Start(ctx)` so the real profile service, cache, SQLite store, path
