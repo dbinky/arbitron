@@ -8,6 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// WorkspaceDir is a workspace directory found on disk, named after a run.
+type WorkspaceDir struct {
+	ID      uuid.UUID
+	ModTime time.Time
+}
+
 // RunTreeMember is the part of a run that decides whether its tree is over.
 type RunTreeMember struct {
 	ID           uuid.UUID

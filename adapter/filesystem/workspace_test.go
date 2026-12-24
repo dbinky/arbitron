@@ -1,14 +1,21 @@
 package filesystem
 
 import (
+	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var _ engine.WorkspaceInventory = (*WorkspaceManagerAdapter)(nil)
 
 func TestWorkspaceManager(t *testing.T) {
 	t.Run("EnsureInstanceDir creates the directory and returns its path", func(t *testing.T) {
@@ -201,5 +208,152 @@ func TestWorkspaceManager(t *testing.T) {
 		assert.NotEqual(t, a, b)
 		assert.NotEqual(t, a, filepath.Dir(b), "one instance's worktree must not be the parent of another's")
 		assert.NotEqual(t, b, filepath.Dir(a), "one instance's worktree must not be the parent of another's")
+	})
+}
+
+func TestRemoveInstanceDir_ReadOnlyTree(t *testing.T) {
+	// Go module caches leave read-only files in read-only directories.
+	wm, err := NewWorkspaceManager(t.TempDir())
+	require.NoError(t, err)
+	id := uuid.New()
+	dir, err := wm.EnsureInstanceDir(id)
+	require.NoError(t, err)
+	locked := filepath.Join(dir, "modcache")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "go.mod"), []byte("module x\n"), 0o400))
+	require.NoError(t, os.Chmod(locked, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) // only matters if removal fails
+
+	require.NoError(t, wm.RemoveInstanceDir(id))
+	_, statErr := os.Lstat(dir)
+	assert.True(t, os.IsNotExist(statErr), "workspace must be gone, got %v", statErr)
+}
+
+func TestListInstanceDirs(t *testing.T) {
+	newManager := func(t *testing.T) (*WorkspaceManagerAdapter, string) {
+		t.Helper()
+		base := t.TempDir()
+		wm, err := NewWorkspaceManager(base)
+		require.NoError(t, err)
+		return wm, filepath.Join(base, "instances")
+	}
+
+	t.Run("lists run directories with their mod times", func(t *testing.T) {
+		wm, _ := newManager(t)
+		want := map[uuid.UUID]time.Time{
+			uuid.New(): time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+			uuid.New(): time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC),
+		}
+		for id, mod := range want {
+			dir, err := wm.EnsureInstanceDir(id)
+			require.NoError(t, err)
+			require.NoError(t, os.Chtimes(dir, mod, mod))
+		}
+
+		dirs, ignored, err := wm.ListInstanceDirs(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, ignored)
+		require.Len(t, dirs, len(want))
+		for _, d := range dirs {
+			mod, ok := want[d.ID]
+			require.True(t, ok, "unexpected or repeated id %s", d.ID)
+			assert.True(t, mod.Equal(d.ModTime), "id %s: mod time %s, want %s", d.ID, d.ModTime, mod)
+			delete(want, d.ID)
+		}
+	})
+
+	t.Run("ignores everything that is not a canonically named directory", func(t *testing.T) {
+		wm, root := newManager(t)
+		run := uuid.New()
+		_, err := wm.EnsureInstanceDir(run)
+		require.NoError(t, err)
+
+		file := uuid.NewString()
+		require.NoError(t, os.WriteFile(filepath.Join(root, file), []byte("x"), 0o600))
+		link := uuid.NewString()
+		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, link)))
+		upper := strings.ToUpper("abcdef01-2345-6789-abcd-ef0123456789")
+		braced := "{" + uuid.NewString() + "}"
+		urn := "urn:uuid:" + uuid.NewString()
+		bare := strings.ReplaceAll(uuid.NewString(), "-", "")
+		for _, name := range []string{"notes", upper, braced, urn, bare} {
+			require.NoError(t, os.Mkdir(filepath.Join(root, name), 0o700))
+		}
+
+		dirs, ignored, err := wm.ListInstanceDirs(context.Background())
+		require.NoError(t, err)
+		require.Len(t, dirs, 1)
+		assert.Equal(t, run, dirs[0].ID)
+		assert.ElementsMatch(t, []string{file, link, "notes", upper, braced, urn, bare}, ignored)
+	})
+
+	t.Run("a missing root is empty", func(t *testing.T) {
+		wm, _ := newManager(t)
+		dirs, ignored, err := wm.ListInstanceDirs(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, dirs)
+		assert.Empty(t, ignored)
+	})
+
+	t.Run("a root that is not a directory is an error", func(t *testing.T) {
+		wm, root := newManager(t)
+		require.NoError(t, os.WriteFile(root, []byte("x"), 0o600))
+		_, _, err := wm.ListInstanceDirs(context.Background())
+		require.Error(t, err)
+	})
+
+	t.Run("an unreadable root is an error", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("permission bits do not bind root")
+		}
+		wm, root := newManager(t)
+		_, err := wm.EnsureInstanceDir(uuid.New())
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(root, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+
+		_, _, err = wm.ListInstanceDirs(context.Background())
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+
+	t.Run("a cancelled context is honoured", func(t *testing.T) {
+		wm, _ := newManager(t)
+		_, err := wm.EnsureInstanceDir(uuid.New())
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		dirs, ignored, err := wm.ListInstanceDirs(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, dirs)
+		assert.Empty(t, ignored)
+	})
+}
+
+// infoErrEntry is a directory entry whose Info call fails, as when the entry
+// is removed between reading the root and reading its mod time.
+type infoErrEntry struct {
+	name string
+	err  error
+}
+
+func (e infoErrEntry) Name() string               { return e.name }
+func (e infoErrEntry) IsDir() bool                { return true }
+func (e infoErrEntry) Type() fs.FileMode          { return fs.ModeDir }
+func (e infoErrEntry) Info() (fs.FileInfo, error) { return nil, e.err }
+
+func TestClassifyInstanceEntries(t *testing.T) {
+	t.Run("an entry that disappeared is skipped", func(t *testing.T) {
+		gone := infoErrEntry{name: uuid.NewString(), err: &fs.PathError{Op: "lstat", Err: fs.ErrNotExist}}
+		dirs, ignored, err := classifyInstanceEntries(context.Background(), []fs.DirEntry{gone})
+		require.NoError(t, err)
+		assert.Empty(t, dirs)
+		assert.Empty(t, ignored)
+	})
+
+	t.Run("any other failure to read an entry is an error", func(t *testing.T) {
+		bad := infoErrEntry{name: uuid.NewString(), err: fs.ErrPermission}
+		_, _, err := classifyInstanceEntries(context.Background(), []fs.DirEntry{bad})
+		require.ErrorIs(t, err, fs.ErrPermission)
 	})
 }
