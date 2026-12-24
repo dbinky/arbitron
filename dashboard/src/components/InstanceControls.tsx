@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import type { InstanceState } from '../api/types'
 import { api } from '../api/client'
 import styles from './InstanceControls.module.css'
@@ -6,11 +6,14 @@ import styles from './InstanceControls.module.css'
 interface InstanceControlsProps {
   instanceId: string
   state: InstanceState
+  /** Set once the run's workspace has expired: the server refuses to retry it. */
+  workspaceExpiredAt?: string
   onAction?: () => void
 }
 
-export default function InstanceControls({ instanceId, state, onAction }: InstanceControlsProps) {
+export default function InstanceControls({ instanceId, state, workspaceExpiredAt, onAction }: InstanceControlsProps) {
   const [loading, setLoading] = useState(false)
+  const expiredNoteId = useId()
 
   const exec = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -31,6 +34,7 @@ export default function InstanceControls({ instanceId, state, onAction }: Instan
   const canResume = state === 'paused'
   const canCancel = state === 'running' || state === 'paused' || state === 'queued'
   const canRetry = state === 'failed'
+  const expired = canRetry && !!workspaceExpiredAt
   const isTerminal = state === 'completed' || state === 'failed' || state === 'cancelled'
 
   return (
@@ -65,11 +69,17 @@ export default function InstanceControls({ instanceId, state, onAction }: Instan
       {canRetry && (
         <button
           className={styles.btnSuccess}
-          disabled={loading}
+          disabled={loading || expired}
+          aria-describedby={expired ? expiredNoteId : undefined}
           onClick={() => exec(() => api.instances.retry(instanceId))}
         >
           Retry
         </button>
+      )}
+      {expired && (
+        <span id={expiredNoteId} className={styles.note}>
+          Workspace expired; use Re-run
+        </span>
       )}
       {isTerminal && (
         <button

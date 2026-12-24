@@ -212,6 +212,15 @@ describe('ExecutionView — aggregate graph state (happy path)', () => {
   })
 })
 
+describe('ExecutionView: expired workspace', () => {
+  it('passes the expiry from the run detail to the controls', async () => {
+    apiMock.instances.get.mockResolvedValue({ ...rootInstance, state: 'failed', workspaceExpiredAt: '2026-12-24T14:00:00Z' })
+    renderView()
+    expect(await screen.findByText('Workspace expired; use Re-run')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
+})
+
 describe('ExecutionView — all-active viewport sink', () => {
   const enclosingBounds = (ids: string[], height = 80) => {
     const rects = ids.map((id) => screen.getByTestId(`node-${id}`))
