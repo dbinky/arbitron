@@ -4,248 +4,259 @@ title: The engine pauses with a hold key and resumes only its own pause
 depends_on: [METHOD-A4-pause-hold-store]
 root_test: cmd/arbitron:TestPauseHoldEngine_Root
 entry_point: PauseHold
-scope_paths: [domain/engine/engine.go, domain/engine/engine_spawn.go, domain/engine/pause_hold_spawn_internal_test.go, domain/engine/pause_hold.go, domain/engine/pause_hold_test.go, cmd/arbitron/, docs/slices/METHOD-A5-pause-hold-engine.md]
-produces: [PauseHold, ResumeHold, PauseHoldStore, SetPauseHoldStore, ErrPauseHoldReplaced]
-consumes: [PauseHeld, ClearPauseHold, RestorePausedHeld, PauseHoldOf, Pause, Resume, InstanceRepo]
+scope_paths:
+  - adapter/sqlite/instance_repo.go
+  - adapter/sqlite/instance_pause_hold_test.go
+  - domain/engine/engine.go
+  - domain/engine/engine_spawn.go
+  - domain/engine/pause_cascade.go
+  - domain/engine/pause_hold.go
+  - domain/engine/pause_hold_test.go
+  - domain/engine/pause_hold_spawn_internal_test.go
+  - cmd/arbitron/
+  - docs/slices/METHOD-A5-pause-hold-engine.md
+produces: [PauseHeld, ClearPauseHold, RestorePausedHeld, PauseHoldOf, MarkCascadePausedHeld, CascadePauseFromHeld, PauseHoldStore, SetPauseHoldStore, PauseHold, ResumeHold, ErrPauseHoldReplaced]
+consumes: [instances.pause_hold, instances_clear_pause_hold, sqlite.InstanceRepo, Pause, Resume, RestorePaused, MarkCascadePaused, ClaimCascadePause, initDomainWithModelDependencies]
 ---
 
 # METHOD-A5-pause-hold-engine
 
-The owner's answer to DR-059 (question 1, option A), engine half. METHOD-A4
-stores a hold key with a pause and gives `InstanceRepo` conditional writes;
-this slice adds `Engine.PauseHold` and `Engine.ResumeHold` on them, so a
-resume with a key restores a run only while its current pause still
-carries that key, checked in the same database write. METHOD-A6 exposes
-both through REST, MCP and `arb`. It touches one risk area, the engine.
+[Decision 0134](../decisions/0134-the-pause-skill-resumes-only-its-own-pauses-by-a-hold-key.md)
+ties the hold key to each run's current pause and requires the restoring
+write to check that key. A5 consumes migration 043's nullable column and
+clearing trigger from the [A4 handoff](METHOD-A4-pause-hold-store.md#handoff-to-method-a5).
+It implements the repository methods and wires them into the production
+engine. [A6](METHOD-A6-hold-and-dismissed-flags.md) exposes `PauseHold`,
+`ResumeHold` and the existing not-paused conflict mapping through REST, MCP
+and `arb`. The engine is A5's only R3 area. The SQLite changes are confined
+to the two Go files in scope.
 
-## The contract
+## Repository and port
 
-- **Pause and resume are serialized.** `Engine` gains an unexported
-  `interventionMu sync.Mutex`. `Pause`, `Resume`, `PauseHold` and
-  `ResumeHold` each hold it for the whole operation: the authorization
-  load, every read and write, and the cascade over the run's descendants
-  (`cascadePause` and `cascadeResume` already run synchronously inside the
-  call). The guarantee is about pause and resume operations only: no two
-  of them interleave, so a run's state, key and cascade marker that one
-  read when it started are not changed by another pause or resume before
-  it writes. Other writers are not serialized and keep today's behaviour:
-  a walker moving a running run, a failure, a cancel (each restoring write
-  is still conditional on `state = 'paused'`), and the webhook handler,
-  which can record `webhook_received_at` on a paused run;
-  `resumeFromWebhookWait` reads that field as it does today and keeps
-  today's concurrency behaviour with the webhook handler. None of the four calls another while
-  holding the lock (the cascade helpers call `restoreFromPause` and
-  `pauseDescendant`, not `Pause` or `Resume`), so the lock is never taken
-  twice. The server is one process over one SQLite database, so an
-  in-process lock covers every pause and resume.
-- **Terminal callbacks run after the lock is released.** Child-terminal
-  callbacks (`OnChildTerminal`, which for group tasks calls the
-  `GroupTerminalHandler`, documented in `domain/engine/group_dispatch.go`
-  to run with no engine lock held) must not run under `interventionMu`: a
-  callback that pauses or resumes would deadlock. Under the lock they can
-  arise from the resume paths, for example `resumeFromWebhookWait` failing
-  a run whose webhook expired while paused. So the operations that hold
-  the lock carry a deferral list in their context; an unexported
-  `notifyChildTerminal(ctx, id)` appends to it when the context carries
-  one and otherwise calls `OnChildTerminal` at once, as today; the
-  `OnChildTerminal` calls in `resumeFromWebhookWait` and `failInstance`
-  go through it; and each lock-holding operation releases the lock, then
-  runs its deferred callbacks in order. Calls outside a lock-holding
-  operation (the walker's own failures, cancel, normal completion) behave
-  exactly as today.
-- **A late child's cascade pause is serialized too.** A child that starts
-  while its parent is paused is paused at startup by `pauseIfParentPaused`
-  (`domain/engine/engine_spawn.go`, called from spawn and group-task
-  startup), which reads the parent's state and marker and then writes the
-  child's cascade marker. That is a cascade pause made outside the four
-  methods, so it also holds `interventionMu` for its whole body: its read
-  of the parent and its marker write happen together, between pause and
-  resume operations, never across one. A child paused this way therefore
-  carries the marker of the parent's current pause, which that pause's
-  resume restores; it cannot write a marker from an earlier pause after
-  that pause was resumed and a newer one cleared stale marks. Its callers
-  run on walker and startup paths, never inside one of the four methods,
-  so the lock is not taken twice.
-- **Port.** `domain/engine/pause_hold.go` declares `PauseHoldStore` with
-  A4's four methods (`PauseHeld`, `ClearPauseHold`, `RestorePausedHeld`,
-  `PauseHoldOf`), and `(e *Engine) SetPauseHoldStore(s PauseHoldStore)`, as
-  the other `Set...` seams do. `cmd/arbitron/main.go` calls
-  `eng.SetPauseHoldStore(instanceRepo)` next to `eng.SetSpawnLinks`. With no
-  store set, `PauseHold` and `ResumeHold` return an error and change
-  nothing, and `Pause` and `Resume` behave as today.
-- **`PauseHold(ctx, id uuid.UUID, key string) error`.** Authorized as
-  `Pause` is (`authorizeIntervention`). An empty key is refused. For a
-  `running` or `waiting` run it pauses the run with `PauseHeld` (state and
-  key in one write, which also drops any stale cascade marker), then does
-  exactly what `Pause`'s own-pause path does after its state write: the
-  `instance.paused` event, the capacity notice for a running run, the
-  intervention record, and the cascade to the run's children
-  (`cascadePause`). Only the named run carries the key; its children carry
-  the cascade marker as today. A run in any other state, including one
-  already paused (by anyone, or by an ancestor's cascade), returns
-  `instance.ErrNotRunning` and changes nothing: the skill records only runs
-  it paused itself.
-- **A plain pause keeps today's marker behaviour.** `pauseOwn` is not
-  changed: a stale cascade marker left on a run that failed and was
-  retried is today's behaviour for plain pauses, and decision 0134
-  concerns the hold. A held pause never keeps one (`PauseHeld` clears it
-  in its own write).
-- **A later pause replaces the key.** `Pause` on a run that is already
-  paused (`repause`) now first clears its key (`ClearPauseHold(ctx, id)`),
-  so a hold-keyed pause someone else has re-paused is no longer the hold's.
-  When that cleared a key, the call had an effect: like today's claim of a
-  cascade-paused run, it records the pause intervention and returns nil,
-  without today's sweep of descendants. When no key was cleared,
-  `repause` does exactly what it does today (claim a cascade marker, or
-  sweep descendants, or return `instance.ErrNotRunning` when neither has
-  an effect). Every write that takes a run out of
-  `paused` clears the key too (A4's trigger). `ClearPauseHold` touches a
-  run only when it has a key and never changes its state or `updated_at`,
-  so a repeated plain pause of a run with no key behaves exactly as today,
-  including its error and its API-visible timestamp.
-- **A fresh held pause starts with no stale marks.** A run's descendants
-  can still carry its cascade marker from an earlier pause that ended
-  without resuming them: an operator pauses a parent (cascade-pausing its
-  child), the parent fails and is retried, and the child stays paused with
-  the parent's marker. If the parent is then held, the new cascade skips
-  the already-paused child, but the hold's resume would claim that old
-  marker and lift the child. A4's `PauseHeld` clears those marks in the
-  same transaction as its pause write, only when that write succeeds, so
-  `PauseHold` needs no separate step: a losing pause leaves the
-  descendants untouched, and a crash or a failed statement leaves neither
-  change. Those descendants stay paused as plain pauses, and the hold's
-  resume restores only descendants its own cascade marked. A plain
-  `Pause` keeps today's behaviour for descendants' marks (out of scope
-  here: decision 0134 concerns the hold).
-- **A cascade never lifts a held pause.** A held run never carries a
-  cascade marker: `PauseHeld` refuses a paused run and clears the marker
-  in its write. A cascade resume only restores runs whose marker names its
-  ancestor (`ClaimCascadePause`), so it leaves every held run paused, with
-  its key, and the cascade code in `pause_cascade.go` is unchanged.
-- **`ResumeHold(ctx, id uuid.UUID, key string) error`.** Authorized as
-  `Resume` is. It does what `Resume` does for a run's own pause, except
-  that its restoring write is `RestorePausedHeld` with the key instead of
-  `RestorePaused`. In `engine.go`, the body of `restoreFromPause` moves to
-  a new `restoreFromPauseWith(ctx, inst, from, write)`, and the helpers it
-  calls (`resumePaused`, `resumeFromWebhookWait`, `resumeFromTimerWait`,
-  `resumeFromRunning`) take the restoring write as a parameter.
-  `restoreFromPause` keeps its signature and calls `restoreFromPauseWith`
-  with `RestorePaused`, so `Resume` and the cascade's call in
-  `pause_cascade.go` (`resumeDescendant`) are unchanged and that file is
-  not edited. `ResumeHold` calls `restoreFromPauseWith` with a closure over
-  `RestorePausedHeld`. Before any write, `ResumeHold` checks the run: not
-  `paused` returns `instance.ErrNotPaused`; paused with a different key or
-  none (`PauseHoldOf`), or carrying a cascade marker, returns
-  `ErrPauseHoldReplaced` (a new sentinel in `pause_hold.go`, wrapping
-  `instance.ErrNotPaused`). If the held write still matches no row (the
-  engine's own writes moved the run), `ResumeHold` reads the run: still
-  `paused` returns `ErrPauseHoldReplaced`, otherwise
-  `instance.ErrNotPaused`. On any of these there is no walker, no resumed
-  event, no intervention record and no cascade resume. On success the
-  cascade resume of the run's own subtree happens as in `Resume`.
+Define `PauseHoldStore` in `domain/engine/pause_hold.go` and follow the
+existing setter pattern with `SetPauseHoldStore`. Implement the port on
+`*sqlite.InstanceRepo` in `adapter/sqlite/instance_repo.go` using the
+existing statement and rows-affected patterns. Keep the SQL in this file.
+Wire `eng.SetPauseHoldStore(instanceRepo)` next to `eng.SetSpawnLinks` in
+`cmd/arbitron/main.go`. An engine without a hold store rejects keyed calls
+without any mutation and continues to serve plain pause and resume.
 
-## Task 1: Pause with a key, resume only that pause (root test)
+- `PauseHeld` conditionally changes a running or waiting named run to
+  paused, sets its key and clears its stale cascade marker and
+  `paused_from_state` in the same update. Zero rows returns
+  `instance.ErrNotRunning`.
+- `MarkCascadePausedHeld` mirrors `MarkCascadePaused` and writes the key
+  in the same update as the paused state, the ancestor marker and the
+  run's prior state. The update is conditional on running, waiting or
+  queued, and returns false when it matches no row. Every already-paused
+  run retains its own key, marker, restore state and timestamp. A losing
+  pause writes nothing. Do no subtree marker cleanup.
+- `PauseHoldOf` reads the run's nullable key. `CascadePauseFromHeld` reads
+  `paused_from_state` from a descendant still paused with the requested
+  key and ancestor marker, and reports whether the read matched. The read
+  leaves the row intact.
+- `RestorePausedHeld` reuses the four state-specific writes of
+  `RestorePaused`. The executed `UPDATE` must require the target ID,
+  `state = 'paused'` and equality to the bound key. The named-run form
+  requires an absent cascade marker. The descendant form also requires the
+  expected ancestor marker and clears both marker fields in the restoring
+  update. A zero-row update returns `instance.ErrNotPaused`. Keep the
+  existing queued timestamp and failed-node writes. A4's trigger clears
+  the key on a successful state exit.
+- `ClearPauseHold` acts only on a currently paused row carrying a key and
+  reports whether it cleared one. It leaves state and `updated_at` alone.
+  For plain repause of a keyed cascade descendant, combine key removal
+  with the existing operator claim of its marker and prior-state fields
+  in the same write. An unkeyed row continues through today's plain
+  repause path.
 
+## Engine behavior
+
+- **Named pause.** `PauseHold(ctx context.Context, id uuid.UUID, key string) error` uses
+  `authorizeIntervention` and refuses an empty key. After a successful
+  `PauseHeld` it uses the plain own-pause path's effects: publish
+  `instance.paused`, notify capacity if the run was running, record the
+  intervention and cascade. An already-paused named run returns
+  `instance.ErrNotRunning`, including one paused by an ancestor.
+  A plain `Pause` of an already-paused run first tries `ClearPauseHold`.
+  A successful clear records a pause intervention and returns without
+  sweeping descendants. With no key to clear, plain `Pause` uses its
+  existing claim, sweep and no-effect paths.
+- **Named resume.** `ResumeHold(ctx context.Context, id uuid.UUID, key string) error`
+  authorizes the named run. A non-paused run returns
+  `instance.ErrNotPaused`. A paused run with no matching key or carrying
+  a cascade marker returns `ErrPauseHoldReplaced`, which wraps
+  `instance.ErrNotPaused`. A zero-row restoring write also maps to
+  `ErrPauseHoldReplaced` if a re-read finds the run still paused, and
+  otherwise to `instance.ErrNotPaused` when the run has left paused.
+  Propagate storage errors. On success, record the resume and walk the
+  named run's subtree with the same key and ancestor ID.
+- **Cascades.** Carry the key through the walks in `pause_cascade.go`.
+  Run `authorizeIntervention` for each descendant before reading its
+  pause metadata or writing its row. Keep the visited set, cancellation
+  detachment and existing rules for skipping a run and for stopping a
+  branch on authorization or storage errors. A keyed pause uses
+  `MarkCascadePausedHeld` on each eligible descendant. A keyed resume
+  reads that descendant's own key, ancestor marker and saved state through
+  `CascadePauseFromHeld`, then hands the saved state to the shared restore
+  path with a closure over `RestorePausedHeld`. The read does not use
+  `ClaimCascadePause`. A missing match leaves the descendant alone and
+  continues the walk through its branch. The write rechecks the key and
+  consumes the matching marker before any restore effects. The plain
+  cascade uses its existing marker-based calls.
+- **Shared restore.** Keep `restoreFromPause` for plain callers and route
+  it and keyed callers through `restoreFromPauseWith`. Pass the selected
+  restoring write into `resumePaused` and its running, timer and webhook
+  helpers in `engine.go`. A child paused from queued keeps its original
+  `queued_at`. Keep handling of timers and webhooks, including a webhook
+  recorded while paused or one that expired. Keep the write and the
+  existing walker handoff under `walkersMu` for a running restore.
+  Publish events, notify capacity, start or hand off walkers, call
+  terminal handlers and record interventions only after a successful
+  restoring write.
+- **Serialization and startup.** Hold an engine-local `interventionMu`
+  across each of `Pause`, `Resume`, `PauseHold` and `ResumeHold`, from
+  authorization through the cascade. The four operations never call one
+  another under the lock. Cancel, failure, walker and webhook writes
+  continue concurrently, so the storage predicates remain necessary.
+  Also hold the lock throughout `pauseIfParentPaused` in
+  `engine_spawn.go`. For a paused parent, read its current key and
+  marker under the lock. Use the same authorized descendant pause
+  path, with that key and with the parent's pausing ancestor, or the
+  parent itself if it was paused directly. This covers the existing
+  startup paths for both spawned workflows and group tasks.
+- **Terminal callbacks.** Keep `OnChildTerminal` and the group terminal
+  handler outside `interventionMu`. Under that lock, pass an operation
+  context with a deferral list through the restore paths. Use
+  `notifyChildTerminal(ctx, id)` from `resumeFromWebhookWait` and
+  `failInstance` to append when that list is present and to notify
+  immediately otherwise. Unlock before draining the list in order,
+  including when a later descendant fails. Preserve the current detached
+  callback context.
+
+## Task 1. Wire durable keyed pause and resume through production
+
+- [ ] Add `adapter/sqlite:TestRestorePausedHeld_UpdateChecksKey` in
+  `adapter/sqlite/instance_pause_hold_test.go`. Wrap the existing SQLite
+  driver in a test-only connector that records the executed statement and
+  bound arguments while forwarding them to real SQLite. Run the real
+  migrations and create paused fixtures. For each restore target
+  (`running`, `waiting`, `queued`, `failed`), call `RestorePausedHeld` in
+  a separate subtest with a matching key. Assert that the executed
+  `UPDATE` has the paused-state and key equality predicates in its `WHERE`, with the
+  requested key bound to the key predicate. Exercise the named and
+  cascade forms including the marker predicate and consumption on the
+  cascade form, the saved queue timestamp and the failed-node data. With
+  a matching key but the wrong ancestor, assert the cascade write leaves
+  the row intact.
+  Give a paused row the wrong key for the restore and compare its state,
+  key, marker, saved state, queue timestamp and `updated_at` before and
+  after. Use a fixture `updated_at` distinct from the write clock. Run
+  `go test ./adapter/sqlite/ -run '^TestRestorePausedHeld_UpdateChecksKey$' -count=1`
+  and confirm the missing method fails the test build.
 - [ ] Add the root test `cmd/arbitron:TestPauseHoldEngine_Root` in
-  `cmd/arbitron/pause_hold_engine_test.go`. It boots the production domain
-  stack with `bootGraphStateStack(t)` (`cmd/arbitron/graph_state_e2e_test.go`)
-  and creates runs through `ds.instanceRepo`, as
-  `queue_ancestors_wire_test.go` does. The runs are owned by a non-admin
-  user seeded through `ds.userRepo.Create` (as
-  `mcp_shapes_admin_test.go` seeds `shapeUserID`), because the
-  intervention recorder skips an owner acting on their own run; the test
-  calls `ds.eng` under `adminCtxForLocalUser(t, ds)`, a different user, so
-  the pause and resume rows are recorded. One subtest each:
-  - a waiting run (with `WaitingUntil` in the future) is paused with
-    `PauseHold(ctx, id, "hold-1")`, then `ResumeHold(ctx, id, "hold-1")`
-    returns it to `waiting`, with the pause and resume intervention rows
-    recorded;
-  - after `PauseHold` with `hold-1`, a plain `Pause` of the same run
-    (already paused) makes `ResumeHold` with `hold-1` return
-    `ErrPauseHoldReplaced` (and `errors.Is(err, instance.ErrNotPaused)`),
-    the run stays `paused`, and a plain `Resume` then restores it;
-  - `ResumeHold` with `hold-2` after `PauseHold` with `hold-1` returns
-    `ErrPauseHoldReplaced` and leaves the run paused;
-  - after `PauseHold` and a cancel, `ResumeHold` returns
-    `instance.ErrNotPaused` and the run stays `cancelled`;
-  - `PauseHold` on a run that is already paused returns
-    `instance.ErrNotRunning`;
-  - a parent paused with `PauseHold` cascade-pauses its spawned child, and
-    `ResumeHold` of the parent resumes both; `ResumeHold` on the child
-    (cascade-paused, no key) returns `ErrPauseHoldReplaced` and resumes
-    nothing.
-- [ ] Run `go test ./cmd/arbitron/ -run TestPauseHoldEngine_Root -count=1`
-  and confirm it fails to compile.
-- [ ] Add `domain/engine/pause_hold_test.go` with
-  `TestResumeHold_ConditionalWrite`, using a fake `PauseHoldStore` whose
-  `RestorePausedHeld` returns `instance.ErrNotPaused` while the run stays
-  paused: `ResumeHold` returns `ErrPauseHoldReplaced`, starts no walker,
-  publishes no `instance.resumed` event and records no intervention. Also
-  `TestPauseHold_NoStore`: with no store set, both methods return an error
-  and the run is unchanged. Also `TestInterventions_Serialized`, two
-  cases, each on a fresh running run: a fake store whose `PauseHeld`
-  blocks on a channel until released; while one goroutine's `PauseHold` is
-  blocked inside it, a second goroutine starts the competing operation,
-  which does not reach the repository (a recording fake) until the channel
-  is released, and then sees the held pause. In the first case the
-  competing operation is a plain `Pause`, which then clears the key and
-  leaves the run paused; in the second it is a plain `Resume`, which then
-  restores the run. Also
-  `TestCascadeResume_LeavesHeldChildPaused`: a parent and a running child;
-  the child is paused with `PauseHold(..., "h1")`, then the parent with a
-  plain `Pause` (the held child is already paused, so the cascade does not
-  mark it); `Resume` of the parent restores the parent and leaves the
-  child paused with key `h1`, and `ResumeHold` of the child with `h1` then
-  resumes it. Also, in `domain/engine/pause_hold_spawn_internal_test.go`
-  (an internal test, `package engine`), `TestPauseIfParentPaused_Serialized`:
-  a parent paused with `PauseHold(..., "h1")` and a child created through
-  the repository; an instance repository fake blocks
-  `pauseIfParentPaused`'s read of the parent until released. While it is
-  blocked, `ResumeHold(..., "h1")` is started from a second goroutine; the
-  test checks it has not reached the store, releases the read, and waits
-  for that `ResumeHold` to return nil. The child was paused with the
-  parent's marker during `h1` and restored by `h1`'s resume. Only then, in
-  sequence, does the test call `PauseHold(..., "h2")` and
-  `ResumeHold(..., "h2")` of the parent: both succeed, and the child ends
-  running, with no marker. Also `TestTerminalCallbackOutsideLock`: a
-  group task whose `GroupTerminalHandler` fake calls `Pause` on an
-  unrelated run when invoked; the task is paused while waiting on a
-  webhook whose timeout then expires; `Resume` of the task returns (within
-  five seconds, so no deadlock), and the handler ran once, after `Resume`
-  released the lock, and its `Pause` succeeded. Also
-  `TestLosingPause_LeavesDescendantMarks`: a parent and its child paused
-  with the parent's marker (written as a cascade does), the parent then
-  failed and retried; a fake store's `PauseHeld` returns
-  `instance.ErrNotRunning` (the parent finished first); `PauseHold` of the
-  parent returns that error and the child keeps its marker and from-state.
-  Also `TestResumeHold_LeavesEarlierCascadeChildPaused`: a
-  parent and a running child; a plain `Pause` of the parent cascade-pauses
-  the child; the parent is moved to `failed` and back to `running` through
-  the repository (the child keeps the parent's marker); `PauseHold` of the
-  parent with `h1`, then `ResumeHold` with `h1`, restores the parent and
-  leaves the child paused, and a plain `Resume` of the child then restores
-  it. Also
-  `TestRepause_ClaimsHeldPause`: a leaf paused with
-  `PauseHold(..., "h1")`, then a plain `Pause` returns nil, records a pause
-  intervention, leaves the leaf paused with no key, and `ResumeHold` with
-  `h1` then returns `ErrPauseHoldReplaced`. And
-  `TestRepause_NoKeyLeavesTimestamp`: a plain `Pause` of a paused leaf with
-  no key and no other effect returns `instance.ErrNotRunning` as today and
-  leaves its `updated_at` unchanged. Run
+  `cmd/arbitron/pause_hold_engine_test.go`. Use `initStartedDomain` for
+  the production stack, as `bootGraphStateStack` does, and
+  `maintenanceHoldConfig` for a reusable config with a temporary database
+  and an existing queue hold file. Seed runs through `ds.instanceRepo`
+  with real spawn links. Seed a non-admin owner through `ds.userRepo.Create`
+  and use `adminCtxForLocalUser` for a distinct actor. Call
+  `ds.eng.PauseHold(ctx, id, key)` and `ds.eng.ResumeHold(ctx, id, key)`
+  directly in the root test's subtests. Inspect the persisted row
+  metadata through the test database and audit through the engine. Set
+  a distinct fixture `updated_at` before snapshotting a row that the
+  operations must leave alone.
+  - A run waiting on a future timer returns to waiting after a keyed
+    pause and resume, with the pause and resume intervention rows.
+    The wrong key leaves its pause intact. A plain repause replaces the
+    key and leaves the run paused, so the former key gets
+    `ErrPauseHoldReplaced` (also `instance.ErrNotPaused`) and a plain
+    resume still restores the run. On separate fixtures, a keyed pause
+    refuses an already-paused run and a keyed resume refuses a cancelled
+    run with `instance.ErrNotPaused`.
+  - Recreate an earlier cascade pause by plainly pausing a waiting
+    parent with a queued child, then moving the parent through failure
+    and back to a pausable state through the repository without resuming
+    the child. Add a second queued child with its own known queue time.
+    Use different timestamps and a same-priority queue peer to check
+    ordering. Keyed pause of the parent stamps its key on the parent
+    and the second child. Assert the first child's key, marker, saved
+    state, queue time and `updated_at` are intact. Close the first stack
+    and open a fresh one using the same config and SQLite file. Verify
+    that the new stack sees the stored key and marker on the second
+    child. A direct keyed resume of that child returns
+    `ErrPauseHoldReplaced` and leaves its ancestor's pause intact. Keyed
+    resume of the parent restores that child to queued at
+    its original timestamp and consumes its key and marker. The
+    earlier child still has the same paused row and metadata. A direct
+    plain resume then restores the earlier child to queued at its
+    original timestamp. Check the resulting ordering through
+    `ds.queueMgr.QueuePositions` while the configured admission hold
+    stays in place across both boots.
+  - Use a non-admin department lead on a parent in the lead's department
+    and a linked child visible to the lead but owned by another user in
+    a department the lead does not lead. After the lead's keyed pause
+    and keyed resume of the parent, compare the child's row with its
+    original row after each call. Independently, use an admin to
+    keyed-pause the parent and child, assert the child's matching key
+    and marker, then keyed-resume the parent as the lead. Verify the
+    parent resumes and the child's key, marker, saved state, state and
+    timestamp are unchanged. This exercises resume authorization on a
+    descendant otherwise eligible to restore.
+  Run `go test ./cmd/arbitron/ -run '^TestPauseHoldEngine_Root$' -count=1`
+  and confirm the missing keyed methods fail the test build.
+- [ ] Add focused engine regressions in `domain/engine/pause_hold_test.go`.
+  `TestResumeHold_ConditionalWrite` has a fake store refuse a restoring
+  write while the row remains paused. For the named run, assert
+  `ErrPauseHoldReplaced`, no walker, no resume event, no intervention and
+  no cascade. For a matching cascade descendant whose write is refused,
+  assert its marker survives and it has no restore effects.
+  `TestPauseHold_NoStore` checks both keyed calls leave the run intact.
+  `TestInterventions_Serialized` blocks a keyed pause inside its write
+  using a channel and starts a competing plain pause or plain resume.
+  Check that the competing call waits before its repository access and
+  observes the held pause once released.
+  `TestLosingPause_LeavesDescendantMarks` refuses the named pause write
+  and checks that no descendant was written.
+  `TestCascadeResume_LeavesHeldChildPaused` covers an independently held
+  child under a plain parent pause and resume, and an earlier keyed
+  cascade child with the same ancestor marker and a different key under
+  a later keyed parent pause and resume. Compare the earlier child's
+  key and restore metadata.
+  `TestRepause_ClaimsHeldPause` covers the named pause and a keyed
+  cascade descendant: the plain repause returns success, records the
+  intervention, drops the key without changing the timestamp, and keeps
+  the now operator-paused child paused through its ancestor's resume.
+  `TestRepause_NoKeyLeavesTimestamp` checks the no-effect error and
+  unchanged timestamp for an unkeyed paused leaf. Use fixture timestamps
+  distinct from the write clock so unintended writes are visible.
+- [ ] In `domain/engine/pause_hold_spawn_internal_test.go` add
+  `TestPauseIfParentPaused_Serialized`. Block the late child's read of its
+  paused parent and start the parent's keyed resume concurrently. Verify
+  it cannot reach the store until startup releases the lock. Check that
+  startup writes both the key and the pausing ancestor's marker, including
+  for a parent paused by its ancestor. The corresponding resume restores
+  the child and clears its key and marker. Add
+  `TestTerminalCallbackOutsideLock` with a group terminal handler that
+  calls plain `Pause` on an unrelated run. Resume a paused group task
+  whose webhook expired and require the handler to run once and its pause
+  to succeed, with a bounded completion check for a lock regression. Run
   `go test ./domain/engine/ -run 'ResumeHold|PauseHold|Interventions_Serialized|CascadeResume_LeavesHeld|Repause_|PauseIfParentPaused_Serialized|TerminalCallbackOutsideLock|LosingPause' -count=1`
-  and confirm they fail to compile.
-- [ ] Add `domain/engine/pause_hold.go` (the port, `SetPauseHoldStore`,
-  `ErrPauseHoldReplaced`, `PauseHold`, `ResumeHold`), add `interventionMu`
-  to `Engine` and take it in `Pause`, `Resume`, `PauseHold` and
-  `ResumeHold`, add `restoreFromPauseWith` and give the resume helpers in
-  `engine.go` the restoring write as a parameter (keeping
-  `restoreFromPause`'s signature), make `pauseIfParentPaused` hold
-  `interventionMu`, add the deferral list and `notifyChildTerminal`, and
-  make `repause` clear the key with `ClearPauseHold`. Wire
-  `eng.SetPauseHoldStore(instanceRepo)` in `cmd/arbitron/main.go`.
-- [ ] Run the root test and the new engine tests and see them pass, then
-  `go test ./domain/engine/ ./cmd/arbitron/ -count=1`; all pass, including
-  every existing pause and resume test (`pause_cascade_test.go`,
-  `pause_terminal_race_test.go`, `pause_resume_rerun_test.go`).
-- [ ] Run `gofmt -l domain cmd` and
-  `go vet ./domain/engine/ ./cmd/arbitron/`; both are clean.
+  and confirm the regressions fail before implementation.
+- [ ] Implement the repository methods, the engine port, the named paths
+  and both keyed cascades above. Keep the per-row restore guard in the
+  common SQL execution path for all four targets. Wire the real store in
+  the composition root and include the startup serialization and terminal
+  callback deferral in the same change.
+- [ ] Run the repository test, the root test and the focused engine tests
+  and see them pass. As a local negative control, remove only the key
+  equality predicate and its bound argument from the restoring
+  `UPDATE`, keeping any prior read and both state and marker predicates.
+  Rerun `TestRestorePausedHeld_UpdateChecksKey` and observe its
+  executed-statement assertion fail for all four restore targets. Restore
+  the predicate and binding before completing the task and rerun the test.
+- [ ] Run `go test ./adapter/sqlite/ ./domain/engine/ ./cmd/arbitron/ -count=1`,
+  including the existing cascade, cancellation race and walker handoff
+  tests. Run `gofmt -l` on the changed Go files and
+  `go vet ./adapter/sqlite/ ./domain/engine/ ./cmd/arbitron/`. Require
+  clean results and the ARB-slice gates on the completed change.
