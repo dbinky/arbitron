@@ -231,3 +231,44 @@ EOF
   write_secrets_env
   grep -qF "PRESERVED_KEY_VALUE_BASE64==" "$(layout_secrets_env)"
 }
+
+# --- reconfigure keeps the operator's retention policy ------------------------
+
+@test "reconfigure that only changes the port keeps workspace.retentiondays" {
+  local days
+  for days in 0 90; do
+    export ARBITRON_PORT=8080
+    run_config_qa
+    write_config_yaml
+    local cfg; cfg="$(layout_config)"
+    ! grep -q retentiondays "$cfg"
+    sed -i.bak "s|^workspace:\$|workspace:\\
+  retentiondays: ${days}   # operator's choice|" "$cfg"
+
+    export ARBITRON_PORT=9123
+    run_config_qa
+    write_config_yaml
+    write_config_yaml   # and survives a second rewrite
+    grep -qE 'port: 9123' "$cfg"
+    [ "$(grep -c retentiondays "$cfg")" -eq 1 ]
+    grep -qxF "  retentiondays: ${days}" "$cfg"
+    rm -f "$cfg"
+  done
+}
+
+@test "reconfigure keeps a dotted workspace.retentiondays key" {
+  run_config_qa
+  write_config_yaml
+  printf 'workspace.retentiondays: "0"\n' >>"$(layout_config)"
+  write_config_yaml
+  grep -qxF "  retentiondays: 0" "$(layout_config)"
+}
+
+@test "reconfigure keeps the retention override in arbitron.env" {
+  run_config_qa
+  generate_master_key
+  write_secrets_env
+  printf 'ARBITRON_WORKSPACE_RETENTIONDAYS=0\n' >>"$(layout_secrets_env)"
+  write_secrets_env
+  [ "$(grep -c '^ARBITRON_WORKSPACE_RETENTIONDAYS=0$' "$(layout_secrets_env)")" -eq 1 ]
+}
