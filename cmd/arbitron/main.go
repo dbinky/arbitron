@@ -325,6 +325,7 @@ type domainStack struct {
 	profileChecker   workflow.ProfileChecker
 	profileResolver  provider.ProfileResolver // the live cache-backed resolver the executors use
 	connChecker      workflow.ConnectionChecker
+	profileReadiness workflow.ProfileReadinessReader
 	connStore        provider.ConnectionStore
 	// profile-editing Phase 4: admin services exposed through the MCP profile_*
 	// and connection_* tools. profileSvc carries the capability ruleset +
@@ -495,6 +496,7 @@ func (ds *domainStack) mcpDeps() *adaptmcp.Deps {
 		InteractiveTurns:    ds.interactiveTurns,
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
+		ProfileReadiness:    ds.profileReadiness,
 		Connections:         ds.connStore,
 		ProfileAdmin:        ds.profileSvc,
 		ConnectionAdmin:     ds.connSvc,
@@ -540,6 +542,7 @@ func (ds *domainStack) httpDeps() adapthttp.RouterDeps {
 		WebhookHandler:      adapthttp.NewWebhookHandler(ds.webhookRegistry, ds.instanceRepo, ds.nodeExecRepo, ds.scheduler, ds.queueRepo, ds.queueMgr),
 		ProfileChecker:      ds.profileChecker,
 		ConnChecker:         ds.connChecker,
+		ProfileReadiness:    ds.profileReadiness,
 		Auth:                ds.authMW,
 		AuthHandler:         ds.authHandler,
 		Tokens:              ds.tokenSvc,
@@ -1735,6 +1738,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		profileChecker:        profileChecker,
 		profileResolver:       profileResolver,
 		connChecker:           connChecker,
+		profileReadiness:      providersadapter.NewProfileReadinessReader(profileCache, profileRepo, provider.BundledDefaults(), connStore, executionGate),
 		connStore:             connStore,
 		profileSvc:            profileSvc,
 		connSvc:               connSvc,

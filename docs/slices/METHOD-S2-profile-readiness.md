@@ -166,7 +166,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 3 — Report the definition and the next action in validation
 
-- [ ] Extend `cmd/arbitron:TestProfileReadiness_Root` with `validation`. Boot
+- [x] Extend `cmd/arbitron:TestProfileReadiness_Root` with `validation`. Boot
   through the same entry point on a fresh database while the catalog transport
   cannot resolve the bundled tiers. Verify a default named by the fixture
   workflow exists in the seed journal and has no stored profile. Drive the
@@ -191,7 +191,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   login advice. Check that the validation requests themselves cause no
   discovery or provider calls. Run the subtest before implementation and
   verify the new finding and live connection assertions fail.
-- [ ] In `adapter/sqlite/profile_seed.go`, expose a read-only
+- [x] In `adapter/sqlite/profile_seed.go`, expose a read-only
   `ReadPendingProfileDefinitions` over the existing journal and METHOD-S1
   per-alias records. Reuse journal decoding. Read the actual pending candidate
   (including a config-owned candidate), with the record as provenance for
@@ -204,7 +204,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   for an unresolved login-backed default. Confirm a missing connection with
   `ErrConnectionNotFound`. Propagate unexpected read errors using the existing
   sanitized transport error path without a fabricated readiness diagnosis.
-- [ ] In `domain/workflow`, have `ValidateWithProfileReadiness` apply this
+- [x] In `domain/workflow`, have `ValidateWithProfileReadiness` apply this
   reader to the aliases from `ModelConsumers` after the existing authorized
   workflow load. Feed the known definition's kind into existing kind checks,
   including the group resolver check, and emit a single readiness finding
@@ -217,7 +217,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   and `mcpDeps` to the explicit validate handlers, keeping authoring,
   publishing and sample seeding on their existing validation paths. Run the
   `validation` subtest and then the full root test alone.
-- [ ] In the install guide's default-profiles section (`docs/install/README.md`),
+- [x] In the install guide's default-profiles section (`docs/install/README.md`),
   document `arb workflow validate <workflow>`, what "defined, not runnable"
   means, and how to respond to the reported family or named connection.
   Explain the one-family refusal, including profile-free `ARB-` workflows,

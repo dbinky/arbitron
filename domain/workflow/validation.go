@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -173,6 +174,72 @@ func Validate(wf *Workflow, checker FileChecker, profiles ProfileChecker, connCh
 	errs = append(errs, validateGroups(wf, checker, profiles, o)...)
 
 	return errs
+}
+
+// ProfileReadiness is what an install knows about one defined profile alias.
+type ProfileReadiness struct {
+	// Kind is the defined capability kind (ConsumerKindChat/Agent).
+	Kind string
+	// MissingConnection names a referenced connection that does not exist.
+	MissingConnection string
+	// UnresolvedFamily names the model family of a definition that is not yet
+	// runnable because no model of it could be resolved.
+	UnresolvedFamily string
+}
+
+// ProfileReadinessReader reports the definitions of the named aliases from
+// local state, without probing a provider or reading a credential. An alias
+// absent from the result has no definition.
+type ProfileReadinessReader interface {
+	ProfileReadiness(ctx context.Context, aliases []string) (map[string]ProfileReadiness, error)
+}
+
+// readinessChecker answers kind lookups from one readiness read.
+type readinessChecker map[string]ProfileReadiness
+
+func (c readinessChecker) ProfileKind(alias string) (string, bool) {
+	r, ok := c[alias]
+	return r.Kind, ok
+}
+
+// ValidateWithProfileReadiness is Validate for explicit validation: profile
+// kinds come from the effective definitions, pending ones included, and each
+// use of a definition that cannot run gets one finding naming the next action.
+// The live connection check replaces Validate's connection pass. Its only error
+// is the reader's.
+func ValidateWithProfileReadiness(ctx context.Context, wf *Workflow, checker FileChecker, reader ProfileReadinessReader, opts ...ValidateOption) ([]ValidationError, error) {
+	consumers := ModelConsumers(wf)
+	var aliases []string
+	for _, c := range consumers {
+		if c.Alias != "" {
+			aliases = append(aliases, c.Alias)
+		}
+	}
+	defined, err := reader.ProfileReadiness(ctx, aliases)
+	if err != nil {
+		return nil, err
+	}
+	errs := Validate(wf, checker, readinessChecker(defined), nil, opts...)
+	for _, c := range consumers {
+		r := defined[c.Alias]
+		switch {
+		case c.Alias == "":
+		case r.MissingConnection != "":
+			errs = append(errs, ValidationError{
+				Code:    "UNKNOWN_CONNECTION",
+				Message: "profile " + c.Alias + " needs a connection named " + r.MissingConnection,
+				NodeID:  c.NodeID,
+			})
+		case r.UnresolvedFamily != "":
+			errs = append(errs, ValidationError{
+				Code: "PROFILE_NOT_RUNNABLE",
+				Message: "profile " + c.Alias + " is defined but not runnable: no model of " + r.UnresolvedFamily +
+					" could be resolved; sign in to that vendor or add a connection for it",
+				NodeID: c.NodeID,
+			})
+		}
+	}
+	return errs, nil
 }
 
 // validateChildWorkflowReferences checks that every spawn_workflow node names a
