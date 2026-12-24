@@ -21,16 +21,21 @@ func NewNotificationRepo(db *sql.DB) *NotificationRepo {
 }
 
 func (r *NotificationRepo) Create(ctx context.Context, n *notification.Notification) error {
-	// Schedule alerts (schedule_skipped/schedule_missed) have no instance, so a
+	return insertNotification(ctx, r.db, n)
+}
+
+// insertNotification is Create's insert on a database or an open transaction.
+func insertNotification(ctx context.Context, x groupQueryer, n *notification.Notification) error {
+	// Some alerts (schedule, profile, workspace expiry) have no instance, so a
 	// nil InstanceID is persisted as SQL NULL (the FK would reject the zero
 	// UUID) and the workflow name is carried in the denormalized column instead
 	// of via the instance join.
-	query := `INSERT INTO notifications (id, instance_id, type, workflow_name) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+	query := `INSERT INTO notifications (id, instance_id, type, workflow_name, message) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
 	var instanceID any
 	if n.InstanceID != uuid.Nil {
 		instanceID = uuidToString(n.InstanceID)
 	}
-	result, err := r.db.ExecContext(ctx, query, uuidToString(n.ID), instanceID, string(n.Type), n.WorkflowName)
+	result, err := x.ExecContext(ctx, query, uuidToString(n.ID), instanceID, string(n.Type), n.WorkflowName, n.Message)
 	if err != nil {
 		return fmt.Errorf("creating notification: %w", err)
 	}
@@ -57,7 +62,7 @@ func (r *NotificationRepo) List(ctx context.Context, filters notification.ListFi
 	// notification's denormalized workflow_name (set for instance-less schedule
 	// alerts where the join yields no row).
 	query := `
-SELECT n.id, COALESCE(n.instance_id, ''), COALESCE(NULLIF(i.workflow_name, ''), n.workflow_name, ''), n.type, n.read, n.dismissed, n.created_at, n.updated_at
+SELECT n.id, COALESCE(n.instance_id, ''), COALESCE(NULLIF(i.workflow_name, ''), n.workflow_name, ''), n.type, n.message, n.read, n.dismissed, n.created_at, n.updated_at
 FROM notifications n
 LEFT JOIN instances i ON i.id = n.instance_id`
 
@@ -100,9 +105,9 @@ LEFT JOIN instances i ON i.id = n.instance_id`
 
 	notifications := make([]notification.Notification, 0)
 	for rows.Next() {
-		var idStr, instIDStr, wfName, nType, createdStr, updatedStr string
+		var idStr, instIDStr, wfName, nType, message, createdStr, updatedStr string
 		var readInt, dismissedInt int
-		if err := rows.Scan(&idStr, &instIDStr, &wfName, &nType, &readInt, &dismissedInt, &createdStr, &updatedStr); err != nil {
+		if err := rows.Scan(&idStr, &instIDStr, &wfName, &nType, &message, &readInt, &dismissedInt, &createdStr, &updatedStr); err != nil {
 			return nil, fmt.Errorf("scanning notification row: %w", err)
 		}
 		id, err := parseUUID(idStr)
@@ -129,6 +134,7 @@ LEFT JOIN instances i ON i.id = n.instance_id`
 			InstanceID:   instanceID,
 			WorkflowName: wfName,
 			Type:         notification.Type(nType),
+			Message:      message,
 			Read:         readInt != 0,
 			Dismissed:    dismissedInt != 0,
 			CreatedAt:    createdAt,

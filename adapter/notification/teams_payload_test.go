@@ -130,3 +130,57 @@ func TestBuildTeamsPayload_NoBaseURL_OmitsAction(t *testing.T) {
 	_, hasActions := content["actions"]
 	assert.False(t, hasActions, "actions must be omitted when baseURL is empty")
 }
+
+func expiringNotification(message string) *notification.Notification {
+	return &notification.Notification{
+		ID:           uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+		WorkflowName: "Workspace cleanup",
+		Type:         notification.TypeWorkspacesExpiring,
+		Message:      message,
+		CreatedAt:    time.Date(2026, 6, 2, 15, 4, 5, 0, time.UTC),
+	}
+}
+
+func TestBuildTeamsPayload_WorkspacesExpiring(t *testing.T) {
+	for _, baseURL := range []string{"", "http://localhost:9999"} {
+		raw, err := buildTeamsPayload(expiringNotification("12 workspaces"), baseURL)
+		require.NoError(t, err)
+		var msg teamsMessage
+		require.NoError(t, json.Unmarshal(raw, &msg))
+		require.Len(t, msg.Attachments, 1)
+		card := msg.Attachments[0].Content
+
+		assert.Empty(t, card.Actions)
+		assert.NotContains(t, string(raw), `"actions"`)
+		require.Len(t, card.Body, 3)
+		assert.Equal(t, "Workspace cleanup", card.Body[0].Text)
+		assert.Equal(t, "TextBlock", card.Body[1].Type)
+		assert.Equal(t, "12 workspaces", card.Body[1].Text)
+		assert.True(t, card.Body[1].Wrap, "a long message must not be truncated")
+		assert.Equal(t, []cardFact{
+			{Title: "Event", Value: "workspaces_expiring"},
+			{Title: "Workflow", Value: "Workspace cleanup"},
+			{Title: "Time", Value: "2026-06-02T15:04:05Z"},
+		}, card.Body[2].Facts)
+	}
+}
+
+func TestBuildTeamsPayload_WorkspacesExpiringNoMessage(t *testing.T) {
+	raw, err := buildTeamsPayload(expiringNotification(""), "")
+	require.NoError(t, err)
+	var msg teamsMessage
+	require.NoError(t, json.Unmarshal(raw, &msg))
+	require.Len(t, msg.Attachments[0].Content.Body, 2, "no empty TextBlock")
+}
+
+// Other types are unchanged, even if they carry a message.
+func TestBuildTeamsPayload_FailedBytesUnchanged(t *testing.T) {
+	const want = `{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","content":{"$schema":"http://adaptivecards.io/schemas/adaptive-card.json","type":"AdaptiveCard","version":"1.4","body":[{"type":"TextBlock","text":"Workflow my-workflow: failed","size":"Medium","weight":"Bolder"},{"type":"FactSet","facts":[{"title":"Event","value":"failed"},{"title":"Workflow","value":"my-workflow"},{"title":"Instance","value":"11111111-1111-1111-1111-111111111111"},{"title":"Time","value":"2026-06-02T15:04:05Z"}]}],"actions":[{"type":"Action.OpenUrl","title":"Open in Arbitron","url":"http://localhost:9999/instances/11111111-1111-1111-1111-111111111111"}]}}]}`
+	n := testNotification()
+	for _, message := range []string{"", "ignored"} {
+		n.Message = message
+		raw, err := buildTeamsPayload(n, "http://localhost:9999")
+		require.NoError(t, err)
+		assert.Equal(t, want, string(raw))
+	}
+}

@@ -22,3 +22,13 @@ func TestNotification_LegacyBytes(t *testing.T) {
 func TestNotificationList_EmptyIsArray(t *testing.T) {
 	assert.Equal(t, `{"items":[],"hasMore":false}`, mustJSON(t, NotificationList(nil, false)))
 }
+
+func TestNotification_Message(t *testing.T) {
+	got := Notification(notification.Notification{Type: notification.TypeWorkspacesExpiring, Message: "12 workspaces"})
+	assert.Equal(t, "12 workspaces", got.Message)
+	assert.Contains(t, mustJSON(t, got), `"message":"12 workspaces"`)
+}
+
+func TestNotification_EmptyMessageOmitted(t *testing.T) {
+	assert.NotContains(t, mustJSON(t, Notification(notification.Notification{})), `"message"`)
+}

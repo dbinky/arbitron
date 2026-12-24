@@ -31,6 +31,7 @@ type cardElement struct {
 	Text   string     `json:"text,omitempty"`
 	Size   string     `json:"size,omitempty"`
 	Weight string     `json:"weight,omitempty"`
+	Wrap   bool       `json:"wrap,omitempty"`
 	Facts  []cardFact `json:"facts,omitempty"`
 }
 
@@ -50,27 +51,37 @@ type cardAction struct {
 // Action.OpenUrl deep link is omitted and the card remains valid.
 func buildTeamsPayload(n *notification.Notification, baseURL string) ([]byte, error) {
 	title := "Workflow " + n.WorkflowName + ": " + string(n.Type)
-	if n.Type == notification.TypeProfileRefusesTriggers {
+	switch n.Type {
+	case notification.TypeProfileRefusesTriggers:
 		// WorkflowName carries "profile <alias>"; the reason is in the boot log.
 		title = n.WorkflowName + " will refuse triggers: set a fixed model version (reason in the server log)"
+	case notification.TypeWorkspacesExpiring:
+		title = "Workspace cleanup"
 	}
+	// A workspace expiry warning covers many runs, so it names and links none.
+	hasInstance := n.Type != notification.TypeWorkspacesExpiring
+
+	body := []cardElement{{Type: "TextBlock", Size: "Medium", Weight: "Bolder", Text: title}}
+	if n.Type == notification.TypeWorkspacesExpiring && n.Message != "" {
+		body = append(body, cardElement{Type: "TextBlock", Text: n.Message, Wrap: true})
+	}
+	facts := []cardFact{
+		{Title: "Event", Value: string(n.Type)},
+		{Title: "Workflow", Value: n.WorkflowName},
+	}
+	if hasInstance {
+		facts = append(facts, cardFact{Title: "Instance", Value: n.InstanceID.String()})
+	}
+	facts = append(facts, cardFact{Title: "Time", Value: n.CreatedAt.Format(time.RFC3339)})
 
 	card := adaptiveCard{
 		Schema:  "http://adaptivecards.io/schemas/adaptive-card.json",
 		Type:    "AdaptiveCard",
 		Version: "1.4",
-		Body: []cardElement{
-			{Type: "TextBlock", Size: "Medium", Weight: "Bolder", Text: title},
-			{Type: "FactSet", Facts: []cardFact{
-				{Title: "Event", Value: string(n.Type)},
-				{Title: "Workflow", Value: n.WorkflowName},
-				{Title: "Instance", Value: n.InstanceID.String()},
-				{Title: "Time", Value: n.CreatedAt.Format(time.RFC3339)},
-			}},
-		},
+		Body:    append(body, cardElement{Type: "FactSet", Facts: facts}),
 	}
 
-	if baseURL != "" {
+	if hasInstance && baseURL != "" {
 		card.Actions = []cardAction{{
 			Type:  "Action.OpenUrl",
 			Title: "Open in Arbitron",
