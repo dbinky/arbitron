@@ -79,6 +79,23 @@ func readRetryState(ctx context.Context, q *generated.Queries, invocationID uuid
 	return row, nil
 }
 
+// NextRetryAttempt returns the attempt an open invocation runs next, from its
+// own journal only: 1 with no failure, the persisted position while live, and
+// one past it when exhausted (eligible only once the budget is reopened).
+func (r *StepCommitRepo) NextRetryAttempt(ctx context.Context, invocationID uuid.UUID) (int, error) {
+	row, err := readRetryState(ctx, generated.New(r.db), invocationID)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case !row.RetryAttempt.Valid:
+		return 1, nil
+	case row.RetryExhausted.Int64 != 0:
+		return int(row.RetryAttempt.Int64) + 1, nil
+	}
+	return int(row.RetryAttempt.Int64), nil
+}
+
 // ReopenRetryBudget grants an exhausted, open invocation additionalAttempts
 // more attempts, the first of which is immediately eligible. Failure receipts
 // and executions are untouched. Anything else is a conflict and writes nothing.

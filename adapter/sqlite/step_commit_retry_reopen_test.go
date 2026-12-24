@@ -245,3 +245,116 @@ func TestRetryProgress_ReopenAtomicityAndConflicts(t *testing.T) {
 	assert.Equal(t, 1, c.Reopened)
 	assert.Equal(t, receiptsC, failureReceipts(t, db, invC))
 }
+
+func TestRetryProgress_NextAttemptByInvocation(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return at }
+	path := filepath.Join(t.TempDir(), "arbitron.db")
+	var db *sql.DB
+	var repo *StepCommitRepo
+	var invocations *InvocationRepo
+	open := func() {
+		db = openStepDB(t, path)
+		repo, invocations = NewStepCommitRepo(db), NewInvocationRepo(db)
+		repo.now, invocations.now = clock, clock
+	}
+	open()
+	t.Cleanup(func() { _ = db.Close() })
+
+	// seedOpenInvocation uses the wall clock, so visit 1 is begun here instead.
+	owner, err := NewUserRepo(db).GetDefaultUser(ctx)
+	require.NoError(t, err)
+	inst := newTestInstance(t, owner)
+	start := "A"
+	inst.CurrentNodeID = &start
+	require.NoError(t, NewInstanceRepo(db).Create(ctx, inst))
+	run := inst.ID
+	visit1, err := invocations.Begin(ctx, run, "A")
+	require.NoError(t, err)
+
+	execution := func(attempt int, status instance.NodeExecutionStatus) *instance.NodeExecution {
+		x := failedAttempt(run, "A", attempt)
+		x.Status, x.StartedAt, x.CompletedAt = status, at, &at
+		if status == instance.NodeStatusSucceeded {
+			x.Error = nil
+		}
+		return x
+	}
+	next := func(inv uuid.UUID) int {
+		t.Helper()
+		n, err := repo.NextRetryAttempt(ctx, inv)
+		require.NoError(t, err)
+		return n
+	}
+
+	assert.Equal(t, 1, next(visit1.ID), "no failure journal")
+	_, err = repo.CommitRetryFailure(ctx, visit1.ID, 1, execution(1, instance.NodeStatusFailed), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 2, next(visit1.ID), "exhausted")
+	require.NoError(t, repo.ReopenRetryBudget(ctx, visit1.ID, 1))
+	assert.Equal(t, 2, next(visit1.ID), "reopened")
+
+	success := execution(2, instance.NodeStatusSucceeded)
+	require.NoError(t, repo.CommitStep(ctx, engine.StepCommit{Mode: engine.StepCommitAdvance,
+		RunID: run, InvocationID: visit1.ID, NodeID: "A", Execution: success,
+		Variables: map[string]any{}, NextNodeID: "A"}))
+
+	visit2, err := invocations.Begin(ctx, run, "A")
+	require.NoError(t, err)
+	require.NotEqual(t, visit1.ID, visit2.ID)
+	assert.Equal(t, 1, next(visit2.ID), "a new visit starts at attempt 1")
+	failure := execution(1, instance.NodeStatusFailed)
+	_, err = repo.CommitRetryFailure(ctx, visit2.ID, 1, failure, nil)
+	require.NoError(t, err)
+
+	// Both outcomes landed in one second; only the invocation tells them apart.
+	var successID string
+	require.NoError(t, db.QueryRow(`SELECT execution_id FROM step_commits WHERE invocation_id = ?`,
+		visit1.ID.String()).Scan(&successID))
+	assert.Equal(t, success.ID.String(), successID)
+	assert.Equal(t, failure.ID.String(), failureReceipts(t, db, visit2.ID)[1])
+	execs, err := NewNodeExecutionRepo(db).ListByInstance(ctx, run)
+	require.NoError(t, err)
+	matched := 0
+	for _, x := range execs {
+		if x.ID == success.ID || x.ID == failure.ID {
+			matched++
+			assert.True(t, at.Equal(x.StartedAt), "started")
+			require.NotNil(t, x.CompletedAt)
+			assert.True(t, at.Equal(*x.CompletedAt), "completed")
+		}
+	}
+	assert.Equal(t, 2, matched)
+
+	require.NoError(t, db.Close())
+	open()
+	again, err := invocations.Begin(ctx, run, "A")
+	require.NoError(t, err)
+	require.Equal(t, visit2.ID, again.ID)
+	committed1, err := invocations.Get(ctx, visit1.ID)
+	require.NoError(t, err)
+	require.NotNil(t, committed1.CommittedAt)
+	state1, receipts1 := loadRetryStateValue(t, repo, visit1.ID), failureReceipts(t, db, visit1.ID)
+
+	assert.Equal(t, 2, next(visit2.ID))
+	require.NoError(t, repo.ReopenRetryBudget(ctx, visit2.ID, 1))
+	assertRetryState(t, loadRetryStateValue(t, repo, visit2.ID), 2, false, intPtr(2), 1, failure.ID)
+	assert.Equal(t, 2, next(visit2.ID), "not 3")
+
+	after1, err := invocations.Get(ctx, visit1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, committed1, after1)
+	assert.Equal(t, state1, loadRetryStateValue(t, repo, visit1.ID))
+	assert.Equal(t, receipts1, failureReceipts(t, db, visit1.ID))
+	assert.Len(t, receipts1, 1)
+	assert.Equal(t, map[int]string{1: failure.ID.String()}, failureReceipts(t, db, visit2.ID))
+
+	_, err = repo.CommitRetryFailure(ctx, visit2.ID, 2, execution(2, instance.NodeStatusFailed), &at)
+	require.NoError(t, err)
+	require.NotNil(t, loadRetryStateValue(t, repo, visit2.ID).Progress.RetryNotBefore)
+	assert.Equal(t, 3, next(visit2.ID), "a pending deadline keeps its persisted attempt")
+
+	_, err = repo.NextRetryAttempt(ctx, uuid.New())
+	require.ErrorIs(t, err, engine.ErrInvocationNotFound)
+}
