@@ -263,3 +263,60 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   ARB_TRUSTED_ROOT="$WS/trusted" init
   [ "$status" -eq 2 ]
 }
+
+# --- Work-tree git identity comes from the trusted root (INIT-identity)
+
+# own_commit <file>: commit in the work tree with no identity from the
+# environment, global or system config, so only the repo's config applies.
+own_commit() {
+  printf '%s\n' "$1" > "$WS/work/$1"
+  git -C "$WS/work" add -A
+  env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$WS/work" -c user.useConfigOnly=true commit -q -m "$1"
+}
+
+@test "the work tree commits with the trusted root git identity" {
+  local e=1+arb-test@users.noreply.github.com
+  local want="arb test|$e|arb test|$e"
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  printf '{"name":"arb test","email":"%s"}\n' "$e" > "$ARB_TRUSTED_ROOT/git-identity.json"
+  init
+  [ "$status" -eq 0 ]
+  own_commit one.txt
+  [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+  # Resume: the second init must set the identity again by itself.
+  git -C "$(j .src_dir)" config --local --unset user.name
+  git -C "$(j .src_dir)" config --local --unset user.email
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  own_commit two.txt
+  [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+}
+
+@test "without a valid trusted root identity init leaves git identity alone" {
+  local f="$ARB_TRUSTED_ROOT/git-identity.json" c n=0
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  for c in none notjson noemail emptyname newline symlink; do
+    rm -f "$f"
+    case "$c" in
+      none) ;;
+      notjson) echo 'not json' > "$f" ;;
+      noemail) echo '{"name":"x"}' > "$f" ;;
+      emptyname) echo '{"name":"","email":"a@b"}' > "$f" ;;
+      newline) jq -n '{name:"x", email:"a@b\nc"}' > "$f" ;;
+      symlink)
+        echo '{"name":"x","email":"a@b"}' > "$T/identity.json"
+        ln -s "$T/identity.json" "$f" ;;
+    esac
+    n=$((n + 1))
+    WS="$T/ws-$n"
+    mkdir -p "$WS"
+    init
+    [ "$status" -eq 0 ]
+    run git -C "$(j .src_dir)" config --local user.email
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+  done
+}
