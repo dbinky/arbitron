@@ -1,6 +1,6 @@
 # Workspace expiry: design
 
-**Status:** draft, awaiting owner approval
+**Status:** approved by the owner, 2026-12-24
 **Date:** 2026-12-24
 **Source:** `docs/ideas/disk-hygiene.md`, §3a items 1 and 4. First of four projects (see "What comes after").
 
