@@ -140,6 +140,7 @@ func bootRootAt(t *testing.T, configPath string, catalog *shippedCatalog) *domai
 	}
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, catalog.deps())
 	require.NoError(t, err)
@@ -809,6 +810,7 @@ func TestBundledDefaultProfiles_StartFailsWhenEnqueueFails(t *testing.T) {
 	})
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
 	require.NoError(t, err)
