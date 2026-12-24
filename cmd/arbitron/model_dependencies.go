@@ -32,12 +32,22 @@ type ModelDependencies struct {
 	unownedTestPeer bool
 }
 
+// checkSweepRoots is asked, before a stack that deletes workspaces starts,
+// whether it may use these roots. It allows any in production; the test binary
+// replaces it so that no test sweeps outside its temporary folders.
+var checkSweepRoots = func(databasePath, workspacePath string) error { return nil }
+
 // Start is the single serving lifecycle for HTTP and standalone MCP. Build has
 // installed every required collaborator, including the final durable announcer,
 // before any seed collection, recovery or background work is admitted here.
 func (ds *domainStack) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !ds.noWorkspaceExpiry {
+		if err := checkSweepRoots(ds.cfg.Database.Path, ds.cfg.Workspace.Path); err != nil {
+			return err
+		}
 	}
 	ds.lifecycleMu.Lock()
 	if ds.closed {

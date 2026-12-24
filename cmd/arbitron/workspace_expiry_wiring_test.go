@@ -55,6 +55,7 @@ func newWorkspaceExpiryHost(t *testing.T, retention string) workspaceExpiryHost 
 	cfg := "server:\n  host: \"127.0.0.1\"\n  port: 0\n" +
 		"auth:\n  mode: \"local\"\n" +
 		"database:\n  path: " + yamlQuote(h.dbPath) + "\n" + workspace +
+		"notifications:\n  teams:\n    enabled: false\n" +
 		"samples:\n  seed: false\n  sourcedir: \"\"\n" +
 		"logging:\n  level: \"info\"\n  file: " + yamlQuote(h.logPath) + "\n" +
 		"queue:\n  globalcap: 5\n  perusercap: 5\n  holdflagpath: " + yamlQuote(h.flagPath) + "\n"
