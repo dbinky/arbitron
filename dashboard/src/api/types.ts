@@ -295,6 +295,7 @@ export interface NotificationItem {
   instanceId: string
   workflowName: string
   type: string
+  message?: string
   read: boolean
   dismissed: boolean
   createdAt: string
