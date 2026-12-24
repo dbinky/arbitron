@@ -118,7 +118,7 @@ set -u
 die() { echo "arb-admission: $*" >&2; exit 2; }
 fail() { echo "arb-admission: $*" >&2; exit 1; }
 
-# shellcheck source=SCRIPTDIR/trust.sh
+# shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
 . "$(cd "$(dirname "$0")" && pwd)/trust.sh"
 
 MODE=""; WF=""; TOKEN=""; LIMIT=""; PARENT=""; REVIEW=false; RUN=""; GEN=""
