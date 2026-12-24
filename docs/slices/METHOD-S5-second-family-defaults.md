@@ -129,7 +129,7 @@ Within `cmd/arbitron/`, change only the test files named below.
     config as an agent pinned to `gpt-6.1-sol` on Codex with tools `Read`.
     After boot with the healthy fixtures, assert the service and resolver
     see that override and `second-judge` follows the bundled selection.
-- [ ] Extend the fixed expected rows in `TestBundledDefaults_Shape` in
+- [x] Extend the fixed expected rows in `TestBundledDefaults_Shape` in
   `domain/provider/bundled_defaults_test.go` and confirm the test fails
   with the two rows absent. Put the expected provider in each row so the
   test still checks `anthropic` for the existing aliases and checks `openai`
