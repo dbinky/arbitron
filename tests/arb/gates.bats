@@ -3821,6 +3821,98 @@ REPEAT_JSON() { printf '%s/trusted/evidence/run-0001/%s/repeat.json' "$T" "$(git
   [ "$(rerun_evidence "$T/rerun2.json" example.com/m/domain/thing TestRoot 1 | jq -r .root)" = fail ]
 }
 
+@test "repeat proves a race-only test defect at base and head" {
+  local gate_in psha base_rec head_rec red_out head ph i
+  export ARB_TEST_SEM_LIMIT=2 ARB_GO_TEST_TIMEOUT=11m ARB_RACE_TEST_TIMEOUT=7m
+  cp "$WORK/domain/thing/thing_test.go" "$T/base_test.go"
+  printf '%s\n' '---' 'slice: defect' 'root_test: domain/thing:TestRoot' 'entry_point: A' \
+    'scope_paths: [domain/thing/]' 'test_defect: true' 'race: true' '---' '' '## Task 1: fix the test' \
+    '- [ ] fix domain/thing:TestRoot' > "$T/plan.md"
+  gate_in="$(jq -nc --arg w "$WORK" --arg ws "$WS" --arg b "$BASE" --arg u "file://$T/origin.git" --arg p "$T/plan.md" \
+    '{plan_file:$p, init: {work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/x", run_id:"run-0001", repo_url:$u}}')"
+  run_lib slice-check.sh "$gate_in" --init-key init
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  psha="$(j .plan_sha256)"
+  gate_in="$(printf '%s' "$gate_in" | jq -c --arg p "$psha" 'del(.plan_file) | . + {race: false, slice: {plan_sha256: $p, race: false}}')"
+  # A root that fails only under -race, and only with the base's test file.
+  stub go '
+{ printf go; for a in "$@"; do printf "\t%s" "$a"; done; echo; } >> "'"$T"'/goargs"
+r=pass rc=0
+case " $* " in *" -race "*) if cmp -s domain/thing/thing_test.go "'"$T"'/base_test.go"; then r=fail rc=1; fi ;; esac
+for a in run "$r"; do printf "{\"Action\":\"%s\",\"Package\":\"example.com/m/domain/thing\",\"Test\":\"TestRoot\"}\n" "$a"; done
+printf "{\"Action\":\"%s\",\"Package\":\"example.com/m/domain/thing\"}\n" "$r"
+exit "$rc"'
+  for i in $(seq 1 20); do
+    printf 'go\ttest\t-json\t-timeout\t7m\t-race\t-count=1\t-run\t^(TestRoot)$\texample.com/m/domain/thing\n'
+  done > "$T/goargs.want"
+
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --repeat <<< "$gate_in"
+  [ "$status" -eq 0 ]
+  cmp "$T/goargs.want" "$T/goargs"
+  base_rec="$T/trusted/evidence/run-0001/$BASE/repeat.json"
+  [ "$output" = "$(cat "$base_rec")" ]
+  jq -e --arg b "$BASE" --arg p "$psha" '.race == true and .head_sha == $b and .base_sha == $b and .plan_sha256 == $p
+    and .count == 20 and .complete == 20 and .failed == 20 and .passed == 0' "$base_rec"
+  run_lib repro-check.sh "$gate_in" --init-key init --slice-key slice red
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = red ]
+  red_out="$output"
+
+  printf '// fixed\n' >> "$WORK/domain/thing/thing_test.go"
+  change fix
+  head="$(head_sha)"
+  rm "$T/goargs"
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --repeat <<< "$gate_in"
+  [ "$status" -eq 0 ]
+  cmp "$T/goargs.want" "$T/goargs"
+  head_rec="$T/trusted/evidence/run-0001/$head/repeat.json"
+  [ "$output" = "$(cat "$head_rec")" ]
+  jq -e --arg h "$head" --arg b "$BASE" --arg p "$psha" '.race == true and .head_sha == $h and .base_sha == $b and .plan_sha256 == $p
+    and .count == 20 and .complete == 20 and .passed == 20 and .failed == 0' "$head_rec"
+  run_lib repro-check.sh "$(printf '%s' "$gate_in" | jq -c --argjson r "$red_out" '.repro = $r')" \
+    --init-key init --slice-key slice --red-key repro kept
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+}
+
+@test "repeat uses only the approved race field" {
+  local mode other front sel head ph wait_s want i flag limit
+  repeat_setup; all_runs pass; record_go_args
+  export ARB_GO_TEST_TIMEOUT=11m ARB_RACE_TEST_TIMEOUT=7m
+  for mode in false absent true; do
+    other=true flag="" limit=11m sel='.race = false'
+    [ "$mode" != absent ] || sel='del(.race)'
+    if [ "$mode" = true ]; then other=false flag=$'\t-race' limit=7m sel='.race = true'; fi
+    REC=". + {test_defect: true, test_file: \"domain/thing/thing_test.go\"} | $sel"
+    front="$(printf '%s\n' '---' 'slice: defect' 'test_defect: true' "race: $other" '---')"
+    printf '%s\n' "$front" > "$T/plan.md"
+    mkdir -p "$WORK/docs"
+    printf '%s\nmode %s\n' "$front" "$mode" > "$WORK/docs/plan.md"
+    change "plan $mode"
+    head="$(head_sha)"
+    rm -f "$T/goargs" "$T/rerun.n"
+    printf '%s' "$(snap | jq -c ". + {race: $other} | .slice.race = $other")" |
+      sh "$LIB/gates.sh" --init-key init --slice-key slice --repeat > "$T/stdout"
+    for i in $(seq 1 20); do
+      printf 'head\ttest\t-json\t-timeout\t%s%s\t-count=1\t-run\t^(TestRoot)$\texample.com/m/domain/thing\n' "$limit" "$flag"
+    done > "$T/goargs.want"
+    cmp "$T/goargs.want" "$T/goargs"
+    cmp "$T/stdout" "$(REPEAT_JSON)"
+    if [ "$mode" = true ]; then
+      jq -e '.race == true and .passed == 20' "$T/stdout"
+    else
+      ph="$(sha256_of "$T/plan.md")"
+      wait_s="$(jq .semaphore_wait_seconds "$T/stdout")"
+      want="$(printf '%s\n' '{' "  \"head_sha\": \"$head\"," "  \"base_sha\": \"$BASE\"," '  "run_id": "run-0001",' \
+        '  "runner": "host",' "  \"plan_sha256\": \"$ph\"," '  "root": {' '    "dir": "domain/thing",' \
+        '    "name": "TestRoot"' '  },' '  "count": 20,' '  "complete": 20,' '  "passed": 20,' '  "failed": 0,' \
+        '  "incomplete": 0,' "  \"semaphore_wait_seconds\": $wait_s" '}')"
+      printf '%s\n' "$want" | cmp - "$T/stdout"
+    fi
+  done
+}
+
 @test "repeat: counts explicit root passes and failures" {
   repeat_setup; all_runs pass; root_run 3 fail; root_run 7 fail
   repeat

@@ -59,6 +59,17 @@ for every other run. Both must be `0` or a Go duration of at most `1000h`
 (no sign, a fraction of at most 9 digits); a set but empty value, or anything
 else, exits 2 before any gate runs.
 
+## Test-defect plans
+
+A plan with `test_defect: true` fixes a defect in its one Go root test, and
+changes only the test file that defines it. `gates.sh --repeat` proves it
+with two sets of 20 runs: at the base at least one run must fail, and at the
+fixed head all 20 must pass. For a failure that only the race detector shows,
+add `race: true` to the front matter (a bare boolean, only beside
+`test_defect: true`). All 40 runs then use `-race` and
+`ARB_RACE_TEST_TIMEOUT` instead of `ARB_GO_TEST_TIMEOUT`, and `repeat.json`
+records `"race": true`. The mode comes only from the approved plan record.
+
 ## Race shards
 
 A large package's `-race` run is split by test name. Two variables tune it
