@@ -99,7 +99,7 @@ test commit before any change to the script.
   fail on the fixed 8 (the root's ninth admission and the fallback test's
   fresh-file control). Every other test must pass. Commit the test changes
   together before editing the script.
-- [ ] In `arb-admission.sh`, compute the ceiling once after the trusted root
+- [x] In `arb-admission.sh`, compute the ceiling once after the trusted root
   has been resolved, under the existing admission lock. Default to 8
   (0137). Read `$TR/shares.json` with jq once when it is a regular file
   and is not a symlink. Use its `arb_total` only if the file parses as
@@ -120,4 +120,4 @@ test commit before any change to the script.
   Update both header comments referring to `min(8, --limit)` and the
   admission line in `scripts/arb/README.md` to describe this rule, the
   fresh-file criteria and fallback, citing decisions 0137, 0188 and 0191.
-- [ ] Run `bats --tap --filter '^the ceiling is the shares file arb_total when fresh and 8 otherwise$' tests/arb/arb-admission.bats` to prove the approved root alone. Run `bats tests/arb/arb-admission.bats` and `shellcheck scripts/arb/lib/arb-admission.sh` and see both pass.
+- [x] Run `bats --tap --filter '^the ceiling is the shares file arb_total when fresh and 8 otherwise$' tests/arb/arb-admission.bats` to prove the approved root alone. Run `bats tests/arb/arb-admission.bats` and `shellcheck scripts/arb/lib/arb-admission.sh` and see both pass.
