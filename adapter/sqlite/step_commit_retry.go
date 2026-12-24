@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/sqlite/generated"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
@@ -20,42 +21,101 @@ var _ engine.RetryProgressStore = (*StepCommitRepo)(nil)
 // LoadRetryProgress returns the persisted retry position of an invocation;
 // an invocation with no journaled failure is at attempt 1.
 func (r *StepCommitRepo) LoadRetryProgress(ctx context.Context, invocationID uuid.UUID) (engine.RetryProgress, error) {
-	var runStr string
-	err := r.db.QueryRowContext(ctx, `SELECT run_id FROM node_invocations WHERE id = ?`, uuidToString(invocationID)).Scan(&runStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return engine.RetryProgress{}, fmt.Errorf("%w: %s", engine.ErrInvocationNotFound, invocationID)
-	}
+	p, _, _, err := r.LoadRetryState(ctx, invocationID)
+	return p, err
+}
+
+// LoadRetryState returns the retry position of an invocation together with its
+// reopened budget (nil: the manifest retry count applies) and reopen count,
+// all read from one statement.
+func (r *StepCommitRepo) LoadRetryState(ctx context.Context, invocationID uuid.UUID) (engine.RetryProgress, *int, int, error) {
+	none := engine.RetryProgress{}
+	row, err := readRetryState(ctx, generated.New(r.db), invocationID)
 	if err != nil {
-		return engine.RetryProgress{}, fmt.Errorf("reading invocation: %w", err)
+		return none, nil, 0, err
 	}
 	p := engine.RetryProgress{InvocationID: invocationID, Attempt: 1}
-	var notBefore, lastExec sql.NullString
-	err = r.db.QueryRowContext(ctx,
-		`SELECT attempt, retry_not_before, exhausted, last_execution_id FROM node_retry_progress WHERE invocation_id = ?`,
-		uuidToString(invocationID)).Scan(&p.Attempt, &notBefore, &p.Exhausted, &lastExec)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, nil
+	if !row.RetryAttempt.Valid { // no journaled failure
+		return p, nil, 0, nil
 	}
-	if err != nil {
-		return engine.RetryProgress{}, fmt.Errorf("reading retry progress: %w", err)
+	p.Attempt = int(row.RetryAttempt.Int64)
+	p.Exhausted = row.RetryExhausted.Int64 != 0
+	if p.RetryNotBefore, err = nullStringToTimePtr(row.RetryDeadline); err != nil {
+		return none, nil, 0, err
 	}
-	if p.RetryNotBefore, err = nullStringToTimePtr(notBefore); err != nil {
-		return engine.RetryProgress{}, err
+	var budget *int
+	switch v := row.RetryBudget.(type) {
+	case nil:
+	case int64:
+		n := int(v)
+		budget = &n
+	default:
+		return none, nil, 0, fmt.Errorf("reading retry budget: unexpected type %T", v)
 	}
-	if lastExec.Valid {
-		runID, err := parseUUID(runStr)
+	if row.RetryLastExecutionID.Valid {
+		runID, err := parseUUID(row.RetryRunID)
 		if err != nil {
-			return engine.RetryProgress{}, err
+			return none, nil, 0, err
 		}
-		execID, err := parseUUID(lastExec.String)
+		execID, err := parseUUID(row.RetryLastExecutionID.String)
 		if err != nil {
-			return engine.RetryProgress{}, err
+			return none, nil, 0, err
 		}
 		if p.LastExecution, err = loadNodeExecution(ctx, r.db, runID, execID); err != nil {
-			return engine.RetryProgress{}, err
+			return none, nil, 0, err
 		}
 	}
-	return p, nil
+	return p, budget, int(row.RetryReopened.Int64), nil
+}
+
+func readRetryState(ctx context.Context, q *generated.Queries, invocationID uuid.UUID) (generated.ReadRetryStateRow, error) {
+	row, err := q.ReadRetryState(ctx, uuidToString(invocationID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, fmt.Errorf("%w: %s", engine.ErrInvocationNotFound, invocationID)
+	}
+	if err != nil {
+		return row, fmt.Errorf("reading retry progress: %w", err)
+	}
+	return row, nil
+}
+
+// ReopenRetryBudget grants an exhausted, open invocation additionalAttempts
+// more attempts, the first of which is immediately eligible. Failure receipts
+// and executions are untouched. Anything else is a conflict and writes nothing.
+func (r *StepCommitRepo) ReopenRetryBudget(ctx context.Context, invocationID uuid.UUID, additionalAttempts int) error {
+	inv := uuidToString(invocationID)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("retry reopen: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// First statement takes the SQLite write lock before any read.
+	if _, err := tx.ExecContext(ctx, `UPDATE node_invocations SET id = id WHERE id = ?`, inv); err != nil {
+		return fmt.Errorf("retry reopen: lock: %w", err)
+	}
+	q := generated.New(tx)
+	row, err := readRetryState(ctx, q, invocationID)
+	if err != nil {
+		return err
+	}
+	if additionalAttempts < 1 || row.RetryCommittedAt.Valid || row.RetryExhausted.Int64 == 0 {
+		return fmt.Errorf("%w: cannot reopen invocation %s by %d attempts (committed=%t, exhausted=%t)",
+			engine.ErrRetryProgressConflict, invocationID, additionalAttempts,
+			row.RetryCommittedAt.Valid, row.RetryExhausted.Int64 != 0)
+	}
+	n, err := q.ReopenRetryProgress(ctx, generated.ReopenRetryProgressParams{
+		AdditionalAttempts: int64(additionalAttempts), ReopenInvocationID: inv,
+	})
+	if err != nil {
+		return fmt.Errorf("retry reopen: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%w: invocation %s was not reopened", engine.ErrRetryProgressConflict, invocationID)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("retry reopen: commit: %w", err)
+	}
+	return nil
 }
 
 // CommitRetryFailure writes the failed execution, its failure receipt and the
