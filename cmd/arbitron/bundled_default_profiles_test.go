@@ -32,6 +32,8 @@ var bundledRootModel = map[string]string{
 	"coder":         "claude-sonnet-5-5",
 	"rescue":        "claude-opus-5-5",
 	"toil":          "claude-haiku-4-5",
+	"judge":         "gpt-6.2-sol",
+	"second-judge":  "gpt-6.2-sol",
 }
 
 // bundledRootEffort is the effort SQLite must hold after a bundled seed. An
@@ -46,6 +48,8 @@ var bundledRootEffort = map[string]provider.Effort{
 	"coder":         provider.EffortDefault,
 	"rescue":        provider.EffortMedium,
 	"toil":          provider.EffortDefault,
+	"judge":         provider.EffortHigh,
+	"second-judge":  provider.EffortMedium,
 }
 
 const rescueConfigEntry = `  - alias: "rescue"
@@ -136,6 +140,7 @@ func bootRootAt(t *testing.T, configPath string, catalog *shippedCatalog) *domai
 	}
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, catalog.deps())
 	require.NoError(t, err)
@@ -299,6 +304,7 @@ func TestBundledDefaultProfiles_Root(t *testing.T) {
 		require.FileExists(t, configPath, "a fresh install writes the shipped default config")
 		t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 		useFakeClaude(t)
+		useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 
 		ctx := context.Background()
 		ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
@@ -804,6 +810,7 @@ func TestBundledDefaultProfiles_StartFailsWhenEnqueueFails(t *testing.T) {
 	})
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
 	require.NoError(t, err)

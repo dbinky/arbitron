@@ -86,7 +86,7 @@ Within `cmd/arbitron/`, change only the test files named below.
 
 ## Task 1: Seed the two bundled judge profiles
 
-- [ ] Add `cmd/arbitron:TestBundledJudgeDefaults_Root` in
+- [x] Add `cmd/arbitron:TestBundledJudgeDefaults_Root` in
   `cmd/arbitron/bundled_judge_defaults_test.go`. Call
   `initDomainWithModelDependencies` directly in the fresh subtest and call
   `ds.Start(ctx)` so the real profile service, cache, SQLite store, path
@@ -129,7 +129,7 @@ Within `cmd/arbitron/`, change only the test files named below.
     config as an agent pinned to `gpt-6.1-sol` on Codex with tools `Read`.
     After boot with the healthy fixtures, assert the service and resolver
     see that override and `second-judge` follows the bundled selection.
-- [ ] Extend the fixed expected rows in `TestBundledDefaults_Shape` in
+- [x] Extend the fixed expected rows in `TestBundledDefaults_Shape` in
   `domain/provider/bundled_defaults_test.go` and confirm the test fails
   with the two rows absent. Put the expected provider in each row so the
   test still checks `anthropic` for the existing aliases and checks `openai`
@@ -137,12 +137,12 @@ Within `cmd/arbitron/`, change only the test files named below.
   candidate for OpenAI rows so it can still exercise `ValidateSelection`
   for every entry. Retain the independent assertions for order, unique
   aliases, empty model and connection, and valid following selections.
-- [ ] Append the two rows to `BundledDefaults()` using the table. The
+- [x] Append the two rows to `BundledDefaults()` using the table. The
   existing production call to `EnqueueDefaultSeeds` supplies both rows.
   Confirm `go test ./domain/provider/ -run '^TestBundledDefaults_Shape$' -count=1`
   and `go test ./cmd/arbitron/ -run '^TestBundledJudgeDefaults_Root$' -count=1`
   pass.
-- [ ] With both new rows appended, run
+- [x] With both new rows appended, run
   `go test ./adapter/config/ -run '^TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults$' -count=1`
   before editing `adapter/config/loader_test.go`. Confirm the test fails
   because it expects both judges to follow Anthropic. Update that test
@@ -154,7 +154,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   `second-judge`. Retain the following and Anthropic checks for the
   existing entries and the feature-pipeline role assertions. Rerun the
   focused test and confirm it passes.
-- [ ] With the new rows in place and before changing METHOD-S1's boot
+- [x] With the new rows in place and before changing METHOD-S1's boot
   tests, run
   `go test ./cmd/arbitron/ -run '^(TestShippedDefaultProfilesSeedOnFirstBoot|TestBundledDefaultProfiles_Root|TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot)$' -count=1`
   and confirm the failures come from unexpected aliases in the shipped
@@ -175,7 +175,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   checks the whole journal. Preserve the Anthropic assertions and the
   exact pending-alias assertion in the catalog-down test. Rerun the
   focused boot tests and confirm they pass.
-- [ ] In `docs/install/README.md`'s "Default profiles" section, update the
+- [x] In `docs/install/README.md`'s "Default profiles" section, update the
   bundled profile and role tables for both entries, replacing the note
   that the judge defaults ship later. Describe their Codex subscription
   login prerequisite, following `openai/sol`, effort, context and intended
@@ -186,5 +186,5 @@ Within `cmd/arbitron/`, change only the test files named below.
   on existing installs, with existing profiles preserved, config
   precedence as described there, and deletions honored. Cite 0069, 0071
   and 0072 where applicable.
-- [ ] Run `go test ./adapter/config/ ./domain/provider/ ./cmd/arbitron/ -count=1` and check
+- [x] Run `go test ./adapter/config/ ./domain/provider/ ./cmd/arbitron/ -count=1` and check
   both install docs against the profile table and lifecycle above.
