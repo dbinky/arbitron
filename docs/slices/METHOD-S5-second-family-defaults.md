@@ -137,7 +137,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   candidate for OpenAI rows so it can still exercise `ValidateSelection`
   for every entry. Retain the independent assertions for order, unique
   aliases, empty model and connection, and valid following selections.
-- [ ] Append the two rows to `BundledDefaults()` using the table. The
+- [x] Append the two rows to `BundledDefaults()` using the table. The
   existing production call to `EnqueueDefaultSeeds` supplies both rows.
   Confirm `go test ./domain/provider/ -run '^TestBundledDefaults_Shape$' -count=1`
   and `go test ./cmd/arbitron/ -run '^TestBundledJudgeDefaults_Root$' -count=1`
