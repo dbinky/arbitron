@@ -175,7 +175,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   checks the whole journal. Preserve the Anthropic assertions and the
   exact pending-alias assertion in the catalog-down test. Rerun the
   focused boot tests and confirm they pass.
-- [ ] In `docs/install/README.md`'s "Default profiles" section, update the
+- [x] In `docs/install/README.md`'s "Default profiles" section, update the
   bundled profile and role tables for both entries, replacing the note
   that the judge defaults ship later. Describe their Codex subscription
   login prerequisite, following `openai/sol`, effort, context and intended
@@ -186,5 +186,5 @@ Within `cmd/arbitron/`, change only the test files named below.
   on existing installs, with existing profiles preserved, config
   precedence as described there, and deletions honored. Cite 0069, 0071
   and 0072 where applicable.
-- [ ] Run `go test ./adapter/config/ ./domain/provider/ ./cmd/arbitron/ -count=1` and check
+- [x] Run `go test ./adapter/config/ ./domain/provider/ ./cmd/arbitron/ -count=1` and check
   both install docs against the profile table and lifecycle above.
