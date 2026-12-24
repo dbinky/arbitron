@@ -486,3 +486,19 @@ Use `arb instance watch` and `arb system watch` instead:
 | `system_unsubscribe` | stop `arb system watch` (Ctrl-C) |
 
 <!-- END GENERATED: compat-rules -->
+
+## 7. Added later: workspace expiry
+
+These are additions from a later release. Nothing above is renamed or removed.
+They apply to REST and MCP alike. See
+[Workspace expiry](../install/README.md#workspace-expiry).
+
+- `instance_get` (`GET /api/v1/instances/{id}`) has an optional
+  `workspaceExpiredAt`, an RFC 3339 time. It is present once the run's
+  workspace has expired. List rows do not carry it.
+- Notifications have an optional `message`, omitted when empty. Only the new
+  `workspaces_expiring` type sets it. That notification belongs to no run: its
+  `instanceId` is the all-zero UUID and its `workflowName` is
+  `Workspace cleanup`.
+- `instance_retry` on an expired run fails with code `WORKSPACE_EXPIRED` (REST
+  status 409) and changes nothing. Use `instance_rerun`.

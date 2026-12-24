@@ -432,6 +432,54 @@ overwritten. From that boot on, a deleted default stays deleted (decision
 0071). The full upgrade rules, including what happens to a default an earlier
 release left pending, are in [upgrading.md](upgrading.md).
 
+## Workspace expiry
+
+Each run has a workspace directory under `<workspace.path>/instances/`.
+Completed runs remove theirs. `arbitron serve` also deletes the workspaces
+that ended runs leave behind. **This is on by default.**
+
+```yaml
+workspace:
+  retentiondays: 7   # 0 turns expiry off
+```
+
+Add the key to the `workspace:` section of `config.yaml`, or set
+`ARBITRON_WORKSPACE_RETENTIONDAYS`. It takes a whole number of days from `0`
+to `36500`; the default is `7`. Any other value stops startup. It is read at
+startup, so restart the server after a change.
+
+**What expires.** Workspaces of failed, cancelled and leftover completed runs.
+A run and everything it spawned count as one tree. Every run in the tree must
+be over, and none may have changed for the retention period. A paused,
+waiting, queued or running run anywhere in the tree keeps all of it. Paused
+runs never expire. Only the workspace directory is deleted. Run records,
+traces and files outside the workspace are kept.
+
+**Notice first.** The first sweep that finds something to delete deletes
+nothing. It raises one notification with the number of workspaces, their size,
+the oldest run and the date deletion starts. Admins see it, and it goes to
+Teams if that is set up. Deletion starts **3 days** later. After that,
+workspaces are deleted as they reach the limit, with a log line and no further
+notification. A shorter limit, or turning expiry on again after `0`, brings a
+new notice and a new 3-day wait. A longer limit does not.
+
+**Retry and rerun.** A run marked as expired cannot be retried. The request is
+refused with `WORKSPACE_EXPIRED` (HTTP 409): "workspace expired; use rerun".
+Rerun works as before and makes a new run with its own workspace. Raising the
+limit or turning expiry off does not bring a deleted workspace back.
+
+**When it runs.** Shortly after startup, then every hour. It does not run
+while the maintenance hold (`queue.holdflagpath`) is raised. `arbitron mcp`
+over stdio never runs it.
+
+**Directories with no run.** A directory named like a run id, at least 24
+hours old, that matches no run in this database is **only logged**, with a
+count and total size. Arbitron never deletes it: another server, or this one
+on a different database, may own it. Check and remove such directories by
+hand.
+
+---
+
 ## Pick your scenario
 
 | | Scenario | OS / class | Script | Privilege |
