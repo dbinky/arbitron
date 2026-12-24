@@ -56,13 +56,19 @@ untouched and never resumes it another way. The key
 is the evidence of ownership; the skill's record only says which runs to
 try.
 
-Pausing cascades in the engine. Pausing a run also pauses its running,
-waiting and queued descendants and marks each with that run's pause;
-resuming the run restores it and then the descendants that still carry its
-marker, a queued one going back to the queue. Only the run the skill names
-carries the key; its descendants carry the cascade marker. The cascade is
-best-effort: if the engine cannot read or write a descendant, the named run
-is still paused and that descendant may stay active.
+Pausing cascades in the engine. A keyed pause stores the hold key with the
+named run's pause and with every running, waiting or queued descendant the
+cascade actually pauses. The cascade also records its marker and the restore
+state on each newly paused descendant. An already paused descendant keeps its
+existing key, marker and restore state, and receives no key from the new
+cascade. A keyed resume restores the named run and descendants from its
+cascade only while each run's own current pause still carries the key,
+checked in the same database write that restores that run. The skill never
+resumes an earlier pause, even if its marker names the same ancestor. A
+descendant paused from the queue goes back to the queue. The keys persist in
+the database across a server restart. The cascade is best-effort: if the
+engine cannot read or write a descendant, the named run is still paused and
+that descendant may stay active.
 
 ## What the skill can see
 
