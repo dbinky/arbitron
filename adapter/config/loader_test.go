@@ -770,7 +770,24 @@ func TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults(t *testing.T) {
 	for _, p := range provider.BundledDefaults() {
 		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, "bundled default %q must follow a tier", p.Alias)
 		require.NotNil(t, p.FollowTarget, "bundled default %q must name a follow target", p.Alias)
-		assert.Equal(t, "anthropic", p.FollowTarget.Provider, p.Alias)
+		if p.Alias != "judge" && p.Alias != "second-judge" {
+			assert.Equal(t, "anthropic", p.FollowTarget.Provider, p.Alias)
+		}
+	}
+
+	// The two judges are Codex agents following openai/sol (0069, 0072).
+	for alias, effort := range map[string]provider.Effort{"judge": provider.EffortHigh, "second-judge": provider.EffortMedium} {
+		p, ok := byAlias[alias]
+		require.True(t, ok, "bundled defaults must include %q", alias)
+		assert.Equal(t, provider.ProfileKindAgent, p.Kind, alias)
+		assert.Equal(t, "codex", p.Backend, alias)
+		assert.Equal(t, provider.SelectionFollowing, p.SelectionMode, alias)
+		assert.Equal(t, &provider.FollowTarget{Provider: "openai", Tier: "sol"}, p.FollowTarget, alias)
+		assert.Empty(t, p.Model, alias)
+		assert.Empty(t, p.ConnectionRef, alias)
+		assert.Equal(t, provider.ContextWindow(""), p.ContextWindow, alias)
+		assert.Equal(t, effort, p.Effort, alias)
+		assert.Equal(t, []string{"Read", "Write", "Grep", "Glob", "Bash"}, p.AllowedTools, alias)
 	}
 
 	// assessor stays chat-kind (it backs the feature-pipeline llm_call node, so

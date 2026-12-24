@@ -142,7 +142,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   Confirm `go test ./domain/provider/ -run '^TestBundledDefaults_Shape$' -count=1`
   and `go test ./cmd/arbitron/ -run '^TestBundledJudgeDefaults_Root$' -count=1`
   pass.
-- [ ] With both new rows appended, run
+- [x] With both new rows appended, run
   `go test ./adapter/config/ -run '^TestLoad_DefaultProfileRegistry_FeaturePipelineDefaults$' -count=1`
   before editing `adapter/config/loader_test.go`. Confirm the test fails
   because it expects both judges to follow Anthropic. Update that test
@@ -154,7 +154,7 @@ Within `cmd/arbitron/`, change only the test files named below.
   `second-judge`. Retain the following and Anthropic checks for the
   existing entries and the feature-pipeline role assertions. Rerun the
   focused test and confirm it passes.
-- [ ] With the new rows in place and before changing METHOD-S1's boot
+- [x] With the new rows in place and before changing METHOD-S1's boot
   tests, run
   `go test ./cmd/arbitron/ -run '^(TestShippedDefaultProfilesSeedOnFirstBoot|TestBundledDefaultProfiles_Root|TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot)$' -count=1`
   and confirm the failures come from unexpected aliases in the shipped

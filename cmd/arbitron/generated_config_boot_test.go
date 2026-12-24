@@ -115,6 +115,7 @@ func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
 	require.NoError(t, check.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))
 	assert.Equal(t, 5, pending, "the five empty-model originals are frozen before the new enqueuer runs")
 
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 	ds := bootRootAt(t, configPath, &shippedCatalog{})
 	ctx := adminCtxForLocalUser(t, ds)
 	generated, err := os.ReadFile(configPath)
