@@ -1,7 +1,7 @@
 # 0173: a 12-run machine cap, 3 runs per orchestrator
 
 - **Source:** owner, in session, 2026-12-23
-- **Status:** Accepted; supersedes 0137's ARB share of 8
+- **Status:** Superseded by 0180 (it superseded 0137's ARB share of 8)
 - **Applies to:** the server's queue caps; every orchestrator's dispatch share
 
 ## Decision
