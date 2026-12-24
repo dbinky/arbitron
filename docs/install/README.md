@@ -449,8 +449,9 @@ to `36500`; the default is `7`. Any other value stops startup. It is read at
 startup, so restart the server after a change.
 
 **What expires.** Workspaces of failed, cancelled and leftover completed runs.
-A run and everything it spawned count as one tree. Every run in the tree must
-be over, and none may have changed for the retention period. A paused,
+Runs linked by spawning form one tree: parents, children and siblings. Every
+run in the tree must be over, and none may have changed for the retention
+period. A paused,
 waiting, queued or running run anywhere in the tree keeps all of it. Paused
 runs never expire. Only the workspace directory is deleted. Run records,
 traces and files outside the workspace are kept.
@@ -463,8 +464,10 @@ workspaces are deleted as they reach the limit, with a log line and no further
 notification. A shorter limit, or turning expiry on again after `0`, brings a
 new notice and a new 3-day wait. A longer limit does not.
 
-**Retry and rerun.** A run marked as expired cannot be retried. The request is
-refused with `WORKSPACE_EXPIRED` (HTTP 409): "workspace expired; use rerun".
+**Retry and rerun.** Only failed runs can be retried, and one marked as
+expired no longer can. The request is refused with `WORKSPACE_EXPIRED` (HTTP
+409): "workspace expired; use rerun". A cancelled or completed run, expired or
+not, gets the usual error for a run that is not failed.
 Rerun works as before and makes a new run with its own workspace. Raising the
 limit or turning expiry off does not bring a deleted workspace back.
 

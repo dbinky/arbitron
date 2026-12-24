@@ -155,8 +155,8 @@ Every node can retry, halt, skip or route on error.
 
 Arbitron deletes the workspaces of ended runs: failed, cancelled, and any
 completed run whose workspace was left behind. It is on by default, with a
-limit of 7 days. The run and everything it spawned must be over and unchanged
-for that long. Paused runs never expire. Run records and traces are kept.
+limit of 7 days. Every run in the same spawn tree (parents, children and
+siblings) must be over and unchanged for that long. Paused runs never expire. Run records and traces are kept.
 
 Before the first deletion you get a notification, and nothing is deleted for
 3 days. An expired run can be rerun but not retried. Set

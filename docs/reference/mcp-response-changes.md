@@ -500,5 +500,6 @@ They apply to REST and MCP alike. See
   `workspaces_expiring` type sets it. That notification belongs to no run: its
   `instanceId` is the all-zero UUID and its `workflowName` is
   `Workspace cleanup`.
-- `instance_retry` on an expired run fails with code `WORKSPACE_EXPIRED` (REST
-  status 409) and changes nothing. Use `instance_rerun`.
+- `instance_retry` on an expired failed run fails with code `WORKSPACE_EXPIRED`
+  (REST status 409) and changes nothing. Use `instance_rerun`. An expired
+  cancelled or completed run gets the usual error for a run that is not failed.

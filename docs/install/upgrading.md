@@ -53,6 +53,10 @@ the server is reachable, the server's.
 > | macOS / Linux local | `~/.arbitron/data/arbitron.db` |
 > | Linux shared | `/var/lib/arbitron/arbitron.db` |
 >
+> An older binary ignores the mark on a run whose
+> [workspace expired](README.md#workspace-expiry): it will retry such a run in an
+> empty workspace. After a rollback, rerun those runs instead of retrying them.
+>
 > Stop the service before copying the DB and key files. Always review the release notes
 > for the version you are upgrading to.
 
