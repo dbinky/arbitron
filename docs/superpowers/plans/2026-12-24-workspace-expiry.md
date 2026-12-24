@@ -18,6 +18,7 @@
 - Never delete a directory unless this database records its run as ended.
 - Never delete while holding `walkersMu`. Never take `Engine.mu` or the conversation handler's `turnMu` while holding `walkersMu`.
 - Do not run `sqlc generate`. New queries are hand-written in the repo files, as `ListChildren` and `MarkCascadePaused` are.
+- Migrations 043 and 044 are free on `main` but also used by unmerged branches (`dev-remote-runners-2026-11-19-57bc840c`, `arb/epic-failing-tests`). Before the final gate, renumber if `origin/main` has taken them.
 - Migrations: up and down pairs. Down does not drop added columns (`adapter/sqlite/migrations/README.md`).
 - No test or manual check may use `~/.arbitron`. Use `t.TempDir()`.
 - Run `gofmt` on changed Go files. Run independent checks at the same time in one call; drop none.
@@ -292,7 +293,7 @@ func (s *WorkspaceSweeper) Sweep(ctx context.Context) error        // joined per
 - [ ] **Step 1: Write the failing tests**, with fakes and a fixed clock unless noted.
   - **Eligibility:** a failed root changed 7 days ago or earlier is a candidate; 1 second newer is not. A tree is untouched while any member at any depth is running, waiting, paused or queued, was changed recently, or is in `LiveRuns`, and while the tree is `Held`. A leftover completed member with a directory is removed. A run with no directory is never passed to `Expire`.
   - **Notice:** the first sweep with candidates calls neither `Expire` nor `RemoveInstanceDir`, and saves one notice and one notification. A sweep with nothing to remove saves no notice. At 71h59m nothing is deleted and nothing is repeated, including from a newly built sweeper on the same records. At 72h it deletes. With the clock set back to before `NoticedAt`, nothing is deleted. A failed `SaveExpiryNotice` deletes nothing, does not call `Notify`, and the next sweep tries again.
-  - **Setting changes:** covered 7, now 5: new notice and new wait. Covered 7, now 30: no new notice, covered becomes 30 and `NoticedAt` is kept; then 10 needs a new notice. `0`: the notice is cleared and nothing else is called.
+  - **Setting changes:** covered 7, now 5: new notice and new wait. Covered 7, now 30: no new notice, covered becomes 30 and `NoticedAt` is kept; then 10 needs a new notice, including when no sweep at 30 found anything to remove. `0`: the notice is cleared and nothing else is called.
   - **Order and races:** `Expire` is called ancestors first, and always before that run's `RemoveInstanceDir`. If `Expire` returns false for a run, no later member of that tree is marked and other trees continue.
   - **Crash recovery:** a member already marked with a directory left is removed without calling `Expire` again.
   - **Errors:** a failed removal is returned, the rest continue, and the next sweep retries it. A failed inventory, id or tree lookup deletes nothing.
@@ -306,8 +307,8 @@ func (s *WorkspaceSweeper) Sweep(ctx context.Context) error        // joined per
   3. List directories. Log each ignored name once per process.
   4. Split ids with `KnownWorkspaceIDs`. Report the unmatched.
   5. Load trees for ids with a run. `cutoff = now - days × 24h`. Collect eligible trees, and marked members that still have a directory.
-  6. Nothing collected: return.
-  7. Load the notice. If there is none, or days is below the covered days: measure sizes, save the notice and notification, call `Notify`, return. If days is above the covered days, call `SetExpiryNoticeDays`.
+  6. Load the notice. If there is one and days is above its covered days, call `SetExpiryNoticeDays`, even when nothing was collected: raising the limit usually leaves nothing to collect, and a later cut must still need a new notice. Then, if nothing was collected, return.
+  7. If there is no notice, or days is below the covered days: measure sizes, save the notice and notification, call `Notify`, return.
   8. Return if `now < NoticedAt + 72h`.
   9. Remove the marked leftovers. Then for each eligible tree, for each member with a directory: check the context, the hold and a fresh `LiveRuns`, call `Expire`, then `RemoveInstanceDir`. Log run id, bytes and age for each, and a total if any were removed.
 
