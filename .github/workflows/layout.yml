@@ -71,6 +71,16 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
+      - name: Install the Claude Code CLI (pinned as in deploy/dev/Dockerfile)
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/claude-cli" @anthropic-ai/claude-code@2.1.333
+          echo "$RUNNER_TEMP/claude-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Check the Claude Code CLI
+        env:
+          EXPECT_CLI_PREFIX: ${{ runner.temp }}/claude-cli
+        run: sh scripts/ci/claude-cli-check.sh
+
       - name: Install dashboard dependencies
         run: npm ci --prefix dashboard
 
