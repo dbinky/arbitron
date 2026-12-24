@@ -230,7 +230,17 @@ type WorkspaceConfig struct {
 	// exceed it. A non-positive value falls back to DefaultGroupLaunchMaxBytes;
 	// the budget cannot be disabled and no workflow setting overrides it.
 	GroupLaunchMaxBytes int64
+	// RetentionDays is how many days a failed or cancelled run keeps its
+	// workspace after its last change. 0 turns workspace expiry off.
+	RetentionDays int
 }
+
+// DefaultWorkspaceRetentionDays is the default RetentionDays.
+const DefaultWorkspaceRetentionDays = 7
+
+// MaxWorkspaceRetentionDays is the largest accepted RetentionDays (100 years),
+// so that no value can overflow the expiry cutoff into the future.
+const MaxWorkspaceRetentionDays = 36500
 
 // DefaultGroupLaunchMaxBytes is the default GroupLaunchMaxBytes (16 GiB).
 const DefaultGroupLaunchMaxBytes int64 = 16 << 30
