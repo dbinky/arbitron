@@ -105,8 +105,8 @@ func prepareRootDB(t *testing.T, configYAML string, legacy bool, seed func(*test
 	if legacy {
 		var highest int
 		require.NoError(t, db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&highest))
-		require.Equal(t, 43, highest,
-			"this fixture undoes only migration 042 (043 is independent of it); a later migration needs the fixture reviewed")
+		require.Equal(t, 44, highest,
+			"this fixture undoes only migration 042 (043 and 044 are independent of it); a later migration needs the fixture reviewed")
 		down, err := os.ReadFile(filepath.Join("..", "..", "adapter", "sqlite", "migrations", "042_profile_default_seed.down.sql"))
 		require.NoError(t, err)
 		_, err = db.Exec(string(down))

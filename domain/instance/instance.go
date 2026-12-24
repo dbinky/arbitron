@@ -192,6 +192,9 @@ type Instance struct {
 	WebhookToken      *string
 	WebhookSecretHash *string
 	WebhookReceivedAt *time.Time
+	// WorkspaceExpiredAt is when the run's workspace expired, nil while it has
+	// not. Only WorkspaceExpiryMarker writes it, and it is never cleared.
+	WorkspaceExpiredAt *time.Time
 }
 
 // IsRoot reports whether this run has no spawning parent. It is the ONE place
