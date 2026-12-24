@@ -695,6 +695,19 @@ func TestInstanceRetry(t *testing.T) {
 		msg := requireToolErrorCode(t, result, "CONFLICT")
 		assert.Contains(t, msg, "not failed")
 	})
+
+	t.Run("expired workspace has its own code", func(t *testing.T) {
+		eng := &stubEngine{
+			retryFn: func(id uuid.UUID, _ map[string]any) error {
+				return fmt.Errorf("instance %s: %w", id, instance.ErrWorkspaceExpired)
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		result := callTool(t, srv, "instance_retry", map[string]any{"id": uuid.New().String()})
+
+		msg := requireToolErrorCode(t, result, "WORKSPACE_EXPIRED")
+		assert.Contains(t, msg, "workspace expired; use rerun")
+	})
 }
 
 func TestInstanceRerun(t *testing.T) {

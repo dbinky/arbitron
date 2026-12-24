@@ -90,10 +90,10 @@ type Engine struct {
 	mu sync.Mutex
 	// walkersMu guards the walker registry (contexts, registrations) and every
 	// state write that must be atomic with a registration change: start, retry,
-	// resume, park, cancel and stranded-parent adoption. It is deliberately NOT
-	// mu, so a slow storage write in a lifecycle transition cannot stall
-	// unrelated node dispatch. Never acquire mu while holding walkersMu, or the
-	// reverse.
+	// resume, park, cancel, stranded-parent adoption and workspace expiry. It is
+	// deliberately NOT mu, so a slow storage write in a lifecycle transition
+	// cannot stall unrelated node dispatch. Never acquire mu while holding
+	// walkersMu, or the reverse.
 	walkersMu sync.Mutex
 	// retryGenerations is the per-instance retry generation, a sync.Map from
 	// instance id to *atomic.Uint64. A missing entry is generation 0. Retry
@@ -111,7 +111,10 @@ type Engine struct {
 	// spawnWaits is the repository AdoptStrandedParent suspends through. Guarded
 	// by walkersMu; set once by the composition root via SetSpawnWaits.
 	spawnWaits instance.SpawnWaitRepository
-	wg         sync.WaitGroup
+	// workspaceExpiry records the marks ExpireWorkspace makes. Guarded by
+	// walkersMu; set once by the composition root via SetWorkspaceExpiry.
+	workspaceExpiry instance.WorkspaceExpiryMarker
+	wg              sync.WaitGroup
 }
 
 // NewEngine constructs a new Engine with all required dependencies.
@@ -2350,6 +2353,11 @@ func (e *Engine) retryTransitionLocked(
 	}
 	if current.State != instance.StateFailed {
 		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, current.State, instance.ErrNotFailed)
+	}
+	// ExpireWorkspace marks under this same lock, so the mark cannot appear
+	// after this check and before the running transition.
+	if current.WorkspaceExpiredAt != nil {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, instance.ErrWorkspaceExpired)
 	}
 	inst = current
 

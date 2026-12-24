@@ -25,7 +25,10 @@ type Instance struct {
 	WorkflowSnapshot  map[string]any `json:"workflowSnapshot,omitempty"`
 	InteractiveNodeID *string        `json:"interactiveNodeId"`
 	InteractiveActive bool           `json:"interactiveActive"`
-	Layout            *LayoutView    `json:"layout,omitempty"`
+	// WorkspaceExpiredAt is set once the run's workspace has expired; the run
+	// can then be rerun but not retried.
+	WorkspaceExpiredAt *string     `json:"workspaceExpiredAt,omitempty"`
+	Layout             *LayoutView `json:"layout,omitempty"`
 }
 
 // InstanceSummary is the lean list-row shape.
