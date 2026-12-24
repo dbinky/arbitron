@@ -1,4 +1,4 @@
-# 0195: workspace expiry is on by default
+# 0196: workspace expiry is on by default
 
 - **Source:** owner, 2026-12-24
 - **Status:** Accepted

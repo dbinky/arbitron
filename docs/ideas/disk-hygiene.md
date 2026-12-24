@@ -56,7 +56,7 @@ A cleanup step inside a workflow runs only if the run reaches it. The runs that 
 
 ### 3a. Arbitron (new feature: the guaranteed layer)
 
-> **Note, 2026-12-24.** Items 1 and 4 are done ([design](../superpowers/specs/2026-12-24-workspace-expiry-design.md), [decision 0195](../decisions/0195-workspace-expiry-is-on-by-default.md)). Two differences from the text below: there is no per-workflow limit, and item 4 reports only. Directories with no run are logged, never deleted.
+> **Note, 2026-12-24.** Items 1 and 4 are done ([design](../superpowers/specs/2026-12-24-workspace-expiry-design.md), [decision 0196](../decisions/0196-workspace-expiry-is-on-by-default.md)). Two differences from the text below: there is no per-workflow limit, and item 4 reports only. Directories with no run are logged, never deleted.
 
 1. **Expire retained workspaces.** A failed or cancelled instance's workspace is removed a configurable time after the instance turns terminal (default 7 days). A per-workflow setting can shorten or lengthen it.
    - The instance records that its workspace expired.
