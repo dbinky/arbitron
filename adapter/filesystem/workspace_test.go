@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -227,6 +228,71 @@ func TestRemoveInstanceDir_ReadOnlyTree(t *testing.T) {
 	require.NoError(t, wm.RemoveInstanceDir(id))
 	_, statErr := os.Lstat(dir)
 	assert.True(t, os.IsNotExist(statErr), "workspace must be gone, got %v", statErr)
+}
+
+// A directory another user owns (a rootless container's, say) refuses chmod.
+// Without root a test cannot make one, so the refusal is injected.
+func TestRemoveTree_ChmodRefused(t *testing.T) {
+	refuse := func(refused string) func(string, os.FileMode) error {
+		return func(path string, mode os.FileMode) error {
+			if path == refused {
+				return &fs.PathError{Op: "chmod", Path: path, Err: syscall.EPERM}
+			}
+			return os.Chmod(path, mode)
+		}
+	}
+	// "b-foreign" sorts between two read-only directories, so the pass must go
+	// on past it for the second to be removable.
+	setup := func(t *testing.T) (root, foreign string) {
+		root = filepath.Join(t.TempDir(), "workspace")
+		for _, name := range []string{"a-readonly", "c-readonly"} {
+			dir := filepath.Join(root, name)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o400))
+			require.NoError(t, os.Chmod(dir, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // only matters if removal fails
+		}
+		foreign = filepath.Join(root, "b-foreign")
+		require.NoError(t, os.Mkdir(foreign, 0o700))
+		t.Cleanup(func() { _ = os.Chmod(foreign, 0o700) })
+		return root, foreign
+	}
+
+	t.Run("an empty unreadable directory does not stop the removal", func(t *testing.T) {
+		root, foreign := setup(t)
+		require.NoError(t, os.Chmod(foreign, 0))
+		require.NoError(t, removeTreeWith(root, refuse(foreign)))
+		assert.NoDirExists(t, root)
+	})
+
+	t.Run("the root itself refusing does not stop the removal", func(t *testing.T) {
+		root, _ := setup(t)
+		require.NoError(t, removeTreeWith(root, refuse(root)))
+		assert.NoDirExists(t, root)
+	})
+
+	t.Run("what cannot be removed is reported and everything else goes", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can remove anything")
+		}
+		root, foreign := setup(t)
+		kept := filepath.Join(foreign, "kept")
+		require.NoError(t, os.WriteFile(kept, []byte("x"), 0o600))
+		require.NoError(t, os.Chmod(foreign, 0o500))
+
+		err := removeTreeWith(root, refuse(foreign))
+
+		require.ErrorIs(t, err, fs.ErrPermission)
+		assert.ErrorContains(t, err, "unlinkat", "the removal's own error")
+		assert.ErrorContains(t, err, "chmod "+foreign, "why it could not be removed")
+		assert.FileExists(t, kept)
+		assert.NoDirExists(t, filepath.Join(root, "a-readonly"))
+		assert.NoDirExists(t, filepath.Join(root, "c-readonly"))
+	})
+
+	t.Run("a missing tree is not an error", func(t *testing.T) {
+		assert.NoError(t, removeTreeWith(filepath.Join(t.TempDir(), "gone"), refuse("")))
+	})
 }
 
 func TestListInstanceDirs(t *testing.T) {
