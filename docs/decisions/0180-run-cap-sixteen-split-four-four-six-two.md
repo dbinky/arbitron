@@ -1,7 +1,7 @@
 # 0180: the run cap is 16, split 4, 4, 6 and 2
 
 - **Source:** owner, 2026-12-24 (overnight)
-- **Status:** Accepted
+- **Status:** Superseded by 0188
 - **Supersedes:** 0173
 
 ## Decision
