@@ -184,3 +184,17 @@ func TestBuildTeamsPayload_FailedBytesUnchanged(t *testing.T) {
 		assert.Equal(t, want, string(raw))
 	}
 }
+
+// The card renders markdown and a workflow's name is its author's to choose, so
+// the message is escaped there. The notification itself stays plain.
+func TestBuildTeamsPayload_WorkspacesExpiringEscapesTheMessage(t *testing.T) {
+	const message = "Oldest: [Keep these](evil) *now*, run 0f0e0d0c, last changed 2026-11-02."
+	n := expiringNotification(message)
+	raw, err := buildTeamsPayload(n, "")
+	require.NoError(t, err)
+	var msg teamsMessage
+	require.NoError(t, json.Unmarshal(raw, &msg))
+	assert.Equal(t, `Oldest: \[Keep these\]\(evil\) \*now\*, run 0f0e0d0c, last changed 2026-11-02.`,
+		msg.Attachments[0].Content.Body[1].Text)
+	assert.Equal(t, message, n.Message)
+}

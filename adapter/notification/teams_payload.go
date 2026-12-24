@@ -63,7 +63,8 @@ func buildTeamsPayload(n *notification.Notification, baseURL string) ([]byte, er
 
 	body := []cardElement{{Type: "TextBlock", Size: "Medium", Weight: "Bolder", Text: title}}
 	if n.Type == notification.TypeWorkspacesExpiring && n.Message != "" {
-		body = append(body, cardElement{Type: "TextBlock", Text: n.Message, Wrap: true})
+		// A TextBlock renders markdown, and the message holds a workflow name.
+		body = append(body, cardElement{Type: "TextBlock", Text: modelCardEscapes.Replace(n.Message), Wrap: true})
 	}
 	facts := []cardFact{
 		{Title: "Event", Value: string(n.Type)},
