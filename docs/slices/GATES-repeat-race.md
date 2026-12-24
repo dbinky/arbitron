@@ -64,7 +64,7 @@ test exercises red and kept with the actual repeat evidence.
 
 ## Task 1. Validate and record the race field
 
-- [ ] Add failing Bats tests in `tests/arb/slice-check.bats` using `defect_base`, `DEFECT_FM`, `write_plan`, `check` and the record named by stdout's `plan_sha256`.
+- [x] Add failing Bats tests in `tests/arb/slice-check.bats` using `defect_base`, `DEFECT_FM`, `write_plan`, `check` and the record named by stdout's `plan_sha256`.
   - `race literals are recorded as booleans` checks a passing defect plan
     for each literal, with a tab after the colon in one case. Assert the
     matching JSON boolean in stdout and the record, and that the bound
@@ -90,9 +90,9 @@ test exercises red and kept with the actual repeat evidence.
     names the prerequisite, even when another violation is also present.
     This catches dropping the prerequisite, applying it only for `true`,
     or testing mere presence or an unquoted parse of `test_defect`.
-- [ ] Run `bats --tap --filter '^race ' tests/arb/slice-check.bats` before changing `slice-check.sh`. Observe the failures for the missing field and the missing race violations.
-- [ ] Validate the field from the one private plan copy in `slice-check.sh`, following the existing raw `test_defect` check because `fm_json` strips quotes and flattens lists. Use the validated `TEST_DEFECT` flag for the prerequisite. Carry the boolean into the existing stdout object with `--argjson` so the existing publication path writes it to the trusted record too. Describe the field in the script's header.
-- [ ] Run the focused tests green. Apply the mutations named above one at a time, run the corresponding test and observe its failure, then restore the implementation. Run `bats tests/arb/slice-check.bats` after restoring it.
+- [x] Run `bats --tap --filter '^race ' tests/arb/slice-check.bats` before changing `slice-check.sh`. Observe the failures for the missing field and the missing race violations.
+- [x] Validate the field from the one private plan copy in `slice-check.sh`, following the existing raw `test_defect` check because `fm_json` strips quotes and flattens lists. Use the validated `TEST_DEFECT` flag for the prerequisite. Carry the boolean into the existing stdout object with `--argjson` so the existing publication path writes it to the trusted record too. Describe the field in the script's header.
+- [x] Run the focused tests green. Apply the mutations named above one at a time, run the corresponding test and observe its failure, then restore the implementation. Run `bats tests/arb/slice-check.bats` after restoring it.
 
 ## Task 2. Repeat the approved Go root with the selected timeout
 

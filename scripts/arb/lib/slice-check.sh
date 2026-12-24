@@ -34,6 +34,9 @@
 #   consumes_resolved  [{name, via}] via = own | dep:<slice> | base
 #   violations         [{rule, detail}] rule = 1..4 or "format"
 #   halts              [{line, kind, text}]
+#   test_defect, test_file   a test-defect plan and its bound test file
+#   race               boolean, default false: front-matter "race: true" or
+#                      "race: false" (bare, once), only with test_defect: true
 # Exit 2: bad input (nothing printed). A malformed plan is a reject, not an
 # error.
 #
@@ -377,6 +380,19 @@ elif [ "$TEST_DEFECT" = true ]; then
   fi
 fi
 
+# race (decision 0172): an optional bare boolean, read raw like test_defect,
+# and accepted only beside a valid test_defect: true.
+RACE=false
+awk 'NR == 1 { next } $0 == "---" { exit } /^race[ \t]*:/' "$TMP/plan.md" > "$TMP/race"
+if [ -s "$TMP/race" ]; then
+  if [ "$(wc -l < "$TMP/race")" -eq 1 ] && grep -qxE 'race:[[:blank:]]+(true|false)[[:blank:]]*' "$TMP/race"; then
+    [ "$TEST_DEFECT" = true ] || viol 1 "race requires a valid test_defect: true"
+    ! grep -q true "$TMP/race" || RACE=true
+  else
+    viol 1 "race must be a bare boolean (true or false, once) when present"
+  fi
+fi
+
 # Rule 2: size and R3 areas.
 TASKS="$(grep -c '^T' "$TMP/tasks.tsv" || true)"
 if [ "$TASKS" -gt "$MAX_TASKS" ]; then
@@ -547,7 +563,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
   --arg slice "$SLICE" --argjson tier "$TIER" --argjson r3 "$R3" --argjson n "$TASKS" \
   --rawfile roots "$TMP/roots.ok" --arg entry "$ENTRY" --arg ek "$ENTRY_KIND" --arg plan "$PLAN" --arg ph "$(git hash-object -- "$TMP/plan.md")" \
   --arg psha "$PLAN_SHA" --slurpfile risk "$TMP/risk.json" \
-  --argjson td "$TEST_DEFECT" --arg tf "$TEST_FILE" '
+  --argjson td "$TEST_DEFECT" --arg tf "$TEST_FILE" --argjson race "$RACE" '
   def l($k): $fm[0][$k] // [] | if type == "array" then . else [.] end;
   { verdict: (if ($h[0] | length) > 0 then "halt" elif ($v | length) > 0 then "reject" else "pass" end),
     slice: $slice,
@@ -568,7 +584,8 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
     consumes_resolved: $r,
     violations: $v,
     halts: $h[0],
-    test_defect: $td }
+    test_defect: $td,
+    race: $race }
   + {test_file: (if $td then $tf else "" end)}' > "$TMP/out.json"
 
 # The record (trust.sh): the copy once, then this verdict beside it.
