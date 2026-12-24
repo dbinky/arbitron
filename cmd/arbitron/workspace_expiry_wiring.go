@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/arbitron/arbitron/adapter/filesystem"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/notification"
@@ -16,6 +15,16 @@ import (
 // workspaceSweepInterval is how often expired workspaces are looked for after
 // the pass at startup. Variable so composition tests can shorten the ticker.
 var workspaceSweepInterval = time.Hour
+
+// sweeperWorkspaces is the disk as the sweep sees it.
+type sweeperWorkspaces interface {
+	engine.WorkspaceManager
+	engine.WorkspaceInventory
+}
+
+// sweptWorkspaces is the identity in production. Variable so composition tests
+// can hold a removal in flight.
+var sweptWorkspaces = func(w sweeperWorkspaces) sweeperWorkspaces { return w }
 
 // workspaceSweeper is one pass of the workspace expiry sweep.
 type workspaceSweeper interface {
@@ -28,11 +37,11 @@ type workspaceSweeper interface {
 func newWorkspaceSweeper(
 	retentionDays int,
 	records instance.WorkspaceRetentionRepository,
-	workspaces *filesystem.WorkspaceManagerAdapter,
+	workspaces sweeperWorkspaces,
 	eng *engine.Engine,
 	turns func() []uuid.UUID,
 	hold queue.Hold,
-	external notification.ExternalNotifier,
+	cleanup *engine.CleanupActivity,
 	log *slog.Logger,
 ) *engine.WorkspaceSweeper {
 	return engine.NewWorkspaceSweeper(engine.WorkspaceSweeperDeps{
@@ -40,16 +49,17 @@ func newWorkspaceSweeper(
 		Records:       records,
 		Workspaces:    workspaces,
 		Inventory:     workspaces,
-		Expire:        eng.ExpireWorkspace,
+		Expire:        eng.ExpireWorkspaceTree,
+		Activity:      cleanup,
 		LiveRuns:      func() map[uuid.UUID]bool { return liveRuns(turns, eng.Walkers) },
 		Hold:          hold,
 		// Called on the sweep goroutine: Teams delivery is already asynchronous,
 		// and Close waits for ds.background before it joins the sweep. The
 		// notice is saved by now, so shutdown must not cancel its delivery.
+		// The warning names a run but belongs to none: it is published under
+		// uuid.Nil, which only admins receive.
 		Notify: func(n *notification.Notification) {
-			if err := external.Notify(context.Background(), n); err != nil {
-				log.Warn("workspace expiry external notification failed", "error", err)
-			}
+			eng.DeliverNotification(context.Background(), n)
 		},
 		Now:    time.Now,
 		Logger: log,

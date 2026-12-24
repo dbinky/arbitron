@@ -106,7 +106,7 @@ func TestWorkspaceRetention_GetReturnsTheMark(t *testing.T) {
 	assert.Nil(t, inst.WorkspaceExpiredAt)
 
 	at := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
-	ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at)
+	ok, err := markOne(f, f.ctx, id, retentionChanged, at)
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -129,7 +129,7 @@ func TestWorkspaceRetention_MarkWritesForEndedRuns(t *testing.T) {
 				}
 				_, before := f.stored(t, id)
 
-				ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at)
+				ok, err := markOne(f, f.ctx, id, retentionChanged, at)
 				require.NoError(t, err)
 				assert.True(t, ok)
 
@@ -149,7 +149,7 @@ func TestWorkspaceRetention_MarkRefuses(t *testing.T) {
 		t.Run(string(st), func(t *testing.T) {
 			f := newRetentionFixture(t)
 			id := f.run(t, uuid.Nil, st)
-			ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at)
+			ok, err := markOne(f, f.ctx, id, retentionChanged, at)
 			require.NoError(t, err)
 			assert.False(t, ok)
 			mark, _ := f.stored(t, id)
@@ -159,7 +159,7 @@ func TestWorkspaceRetention_MarkRefuses(t *testing.T) {
 	t.Run("changed after the cutoff", func(t *testing.T) {
 		f := newRetentionFixture(t)
 		id := f.run(t, uuid.Nil, instance.StateFailed)
-		ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged.Add(-time.Second), at)
+		ok, err := markOne(f, f.ctx, id, retentionChanged.Add(-time.Second), at)
 		require.NoError(t, err)
 		assert.False(t, ok)
 		mark, _ := f.stored(t, id)
@@ -168,9 +168,9 @@ func TestWorkspaceRetention_MarkRefuses(t *testing.T) {
 	t.Run("already marked", func(t *testing.T) {
 		f := newRetentionFixture(t)
 		id := f.run(t, uuid.Nil, instance.StateFailed)
-		_, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at)
+		_, err := markOne(f, f.ctx, id, retentionChanged, at)
 		require.NoError(t, err)
-		ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at.Add(time.Hour))
+		ok, err := markOne(f, f.ctx, id, retentionChanged, at.Add(time.Hour))
 		require.NoError(t, err)
 		assert.False(t, ok)
 		mark, _ := f.stored(t, id)
@@ -178,7 +178,7 @@ func TestWorkspaceRetention_MarkRefuses(t *testing.T) {
 	})
 	t.Run("no such run", func(t *testing.T) {
 		f := newRetentionFixture(t)
-		ok, err := f.repo.MarkWorkspaceExpired(f.ctx, uuid.New(), retentionChanged, at)
+		ok, err := markOne(f, f.ctx, uuid.New(), retentionChanged, at)
 		require.NoError(t, err)
 		assert.False(t, ok)
 	})
@@ -189,7 +189,7 @@ func TestWorkspaceRetention_MarkSurvivesEveryOtherWrite(t *testing.T) {
 	f := newRetentionFixture(t)
 	id := f.run(t, uuid.Nil, instance.StateFailed)
 	at := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
-	ok, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, at)
+	ok, err := markOne(f, f.ctx, id, retentionChanged, at)
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -263,7 +263,7 @@ func TestWorkspaceRetention_TreeFromAGrandchild(t *testing.T) {
 	grand := f.run(t, child, instance.StateCancelled)
 	f.run(t, uuid.Nil, instance.StateRunning) // another tree: not returned
 	at := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
-	_, err := f.repo.MarkWorkspaceExpired(f.ctx, child, retentionChanged, at)
+	_, err := f.db.DB.Exec(`UPDATE instances SET workspace_expired_at = ? WHERE id = ?`, timeToString(at), uuidToString(child))
 	require.NoError(t, err)
 
 	trees := f.trees(t, grand)
@@ -582,7 +582,7 @@ func TestWorkspaceRetention_StorageFailuresSurface(t *testing.T) {
 	require.NoError(t, f.db.DB.Close())
 	for name, call := range map[string]func() error{
 		"mark": func() error {
-			_, err := f.repo.MarkWorkspaceExpired(f.ctx, id, retentionChanged, retentionChanged)
+			_, err := markOne(f, f.ctx, id, retentionChanged, retentionChanged)
 			return err
 		},
 		"known": func() error { _, _, err := f.repo.KnownWorkspaceIDs(f.ctx, []uuid.UUID{id}); return err },
@@ -615,4 +615,33 @@ func TestWorkspaceRetention_Migration044(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'workspace_expired_at'`).Scan(&columns))
 	assert.Equal(t, 0, tables)
 	assert.Equal(t, 1, columns, "down keeps added columns")
+}
+
+// markOne expires the tree of id, which in these tests is id alone.
+func markOne(f retentionFixture, ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
+	wrote := false
+	ok, err := f.repo.ExpireRunTree(ctx, id, cutoff, at, func(tree instance.RunTree) bool {
+		for _, m := range tree.Members {
+			wrote = wrote || m.ExpiredAt == nil
+		}
+		return true
+	})
+	return ok && wrote, err
+}
+
+// One member that cannot be written means none is: the predicate is in each
+// write, whatever allow said about the tree.
+func TestWorkspaceRetention_ExpireRunTreeIsAllOrNothing(t *testing.T) {
+	f := newRetentionFixture(t)
+	root := f.run(t, uuid.Nil, instance.StateFailed)
+	done := f.run(t, root, instance.StateCompleted)
+	paused := f.run(t, root, instance.StatePaused)
+
+	ok, err := f.repo.ExpireRunTree(f.ctx, done, retentionChanged, retentionChanged, func(instance.RunTree) bool { return true })
+	require.NoError(t, err)
+	assert.False(t, ok)
+	for _, id := range []uuid.UUID{root, done, paused} {
+		mark, _ := f.stored(t, id)
+		assert.False(t, mark.Valid, id)
+	}
 }

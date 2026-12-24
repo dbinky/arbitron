@@ -27,21 +27,50 @@ func NewWorkspaceRetentionRepo(db *sql.DB) *WorkspaceRetentionRepo {
 	return &WorkspaceRetentionRepo{db: db}
 }
 
-// MarkWorkspaceExpired implements instance.WorkspaceExpiryMarker. The predicate
-// is in the write, so a run retried after the caller read it is not marked.
-func (r *WorkspaceRetentionRepo) MarkWorkspaceExpired(ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
-	const q = `UPDATE instances SET workspace_expired_at = ?
+// errTreeNotExpired rolls back a tree expiry that must not happen.
+var errTreeNotExpired = errors.New("run tree is not expirable")
+
+// markExpiredSQL carries its predicate in the write, so a run that stopped
+// being ended, or changed, is not marked whoever changed it.
+const markExpiredSQL = `UPDATE instances SET workspace_expired_at = ?
  WHERE id = ? AND state IN ('completed','failed','cancelled')
    AND workspace_expired_at IS NULL AND updated_at <= ?`
-	res, err := r.db.ExecContext(ctx, q, timeToString(at), uuidToString(id), timeToString(cutoff))
-	if err != nil {
-		return false, fmt.Errorf("marking workspace of %s expired: %w", id, err)
+
+// ExpireRunTree implements instance.WorkspaceExpiryMarker.
+func (r *WorkspaceRetentionRepo) ExpireRunTree(ctx context.Context, id uuid.UUID, cutoff, at time.Time, allow func(instance.RunTree) bool) (bool, error) {
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		trees, err := listRunTrees(ctx, tx, []uuid.UUID{id})
+		if err != nil {
+			return err
+		}
+		if len(trees) != 1 || !allow(trees[0]) {
+			return errTreeNotExpired
+		}
+		for _, m := range trees[0].Members {
+			if m.ExpiredAt != nil {
+				continue
+			}
+			res, err := tx.ExecContext(ctx, markExpiredSQL, timeToString(at), uuidToString(m.ID), timeToString(cutoff))
+			if err != nil {
+				return err
+			}
+			wrote, err := changed(res)
+			if err != nil {
+				return err
+			}
+			if !wrote {
+				return errTreeNotExpired
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errTreeNotExpired) {
+		return false, nil
 	}
-	wrote, err := changed(res)
 	if err != nil {
-		return false, fmt.Errorf("marking workspace of %s expired: %w", id, err)
+		return false, fmt.Errorf("expiring the run tree of %s: %w", id, err)
 	}
-	return wrote, nil
+	return true, nil
 }
 
 func knownRunsSQL(n int) string {
@@ -128,57 +157,62 @@ type treeRow struct {
 // ListRunTrees implements instance.WorkspaceRetentionRepository. It reads in
 // one transaction, so a tree is never put together from two moments.
 func (r *WorkspaceRetentionRepo) ListRunTrees(ctx context.Context, ids []uuid.UUID) ([]instance.RunTree, error) {
+	var trees []instance.RunTree
+	err := r.inTx(ctx, func(tx *sql.Tx) (err error) {
+		trees, err = listRunTrees(ctx, tx, ids)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing run trees: %w", err)
+	}
+	return trees, nil
+}
+
+func listRunTrees(ctx context.Context, tx *sql.Tx, ids []uuid.UUID) ([]instance.RunTree, error) {
 	parentOf := map[string]string{} // every run met on the climb; "" for a root
 	var roots []string
 	unresolved := map[string]bool{}
 	rowsOf := map[string][]treeRow{}
 
-	err := r.inTx(ctx, func(tx *sql.Tx) error {
-		given := idStrings(ids)
-		for chunk := range slices.Chunk(given, retentionChunk) {
-			if err := eachRow(ctx, tx, climbRunsSQL(len(chunk)), chunk, func(rows *sql.Rows) error {
-				var id, parent string
-				if err := rows.Scan(&id, &parent); err != nil {
-					return err
-				}
-				parentOf[id] = parent
-				return nil
-			}); err != nil {
+	given := idStrings(ids)
+	for chunk := range slices.Chunk(given, retentionChunk) {
+		if err := eachRow(ctx, tx, climbRunsSQL(len(chunk)), chunk, func(rows *sql.Rows) error {
+			var id, parent string
+			if err := rows.Scan(&id, &parent); err != nil {
 				return err
 			}
+			parentOf[id] = parent
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-		seen := map[string]bool{}
-		for _, id := range given {
-			if _, ok := parentOf[id]; !ok {
-				continue
-			}
-			root, resolved := treeRoot(parentOf, id)
-			if !seen[root] {
-				seen[root] = true
-				roots = append(roots, root)
-				unresolved[root] = !resolved
-			}
-		}
-		for chunk := range slices.Chunk(roots, retentionChunk) {
-			if err := eachRow(ctx, tx, descendRunsSQL(len(chunk)), chunk, func(rows *sql.Rows) error {
-				var root string
-				var m treeRow
-				if err := rows.Scan(&root, &m.id, &m.parent, &m.workflow, &m.state,
-					&m.updatedAt, &m.expiredAt, &m.groupOpen); err != nil {
-					return err
-				}
-				rowsOf[root] = append(rowsOf[root], m)
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("listing run trees: %w", err)
 	}
-
+	seen := map[string]bool{}
+	for _, id := range given {
+		if _, ok := parentOf[id]; !ok {
+			continue
+		}
+		root, resolved := treeRoot(parentOf, id)
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+			unresolved[root] = !resolved
+		}
+	}
+	for chunk := range slices.Chunk(roots, retentionChunk) {
+		if err := eachRow(ctx, tx, descendRunsSQL(len(chunk)), chunk, func(rows *sql.Rows) error {
+			var root string
+			var m treeRow
+			if err := rows.Scan(&root, &m.id, &m.parent, &m.workflow, &m.state,
+				&m.updatedAt, &m.expiredAt, &m.groupOpen); err != nil {
+				return err
+			}
+			rowsOf[root] = append(rowsOf[root], m)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	trees := make([]instance.RunTree, 0, len(roots))
 	for _, root := range roots {
 		tree := buildRunTree(root, rowsOf[root])

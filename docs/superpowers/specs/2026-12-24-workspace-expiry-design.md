@@ -68,11 +68,13 @@ If any of these can't be determined, because of a read error for example, the tr
 
 ### Marking, then deleting
 
-1. For each run in an eligible tree, take the lock that retry uses (`walkersMu`), re-read the run, re-check that it is ended, unchanged and has no walker, and write `workspace_expired_at`. The write is conditional on those facts still holding. It does not touch `updated_at`.
-2. Release the lock, then delete the directory. Deletion never happens under the lock, because a large tree takes time to remove.
-3. A run that is marked but still has a directory is finished by the next sweep. This covers a crash or a failed delete.
+1. Take the lock that retry uses (`walkersMu`) once for the tree. In one transaction, read the tree again, check that every run in it is ended and unchanged and has no walker or interactive turn, and write `workspace_expired_at` on every run that lacks it, with or without a directory. Each write is conditional on those facts still holding; if any run fails, none is marked. It does not touch `updated_at`.
+2. Release the lock, then delete the directories, ancestors first. Deletion never happens under the lock, because a large tree takes time to remove. The hold is checked before each one.
+3. A run that is marked but still has a directory is finished by the next sweep. This covers a crash, a raised hold or a failed delete.
 
-A run that never had a directory is not marked, so it stays retryable. If a retry wins the lock on one run in a tree, that run is not marked. Runs already marked stay marked; the sweep stops there for that tree. To make that harmless, a tree is marked parents first: a retry of an ancestor either happens before any child is marked, or is refused. **[call]**
+Retry reads only the mark on its own run, so the whole tree is marked together: a retry of any member either happens before the commit, and nothing is marked, or is refused. A failed run without a directory is therefore refused too once its tree expires; Rerun still works. A tree with no workspace directory at all is never looked at, so its runs stay retryable. **[call]**
+
+While the sweep is marking or deleting, the maintenance hold report is not quiet.
 
 ### Retry and rerun
 
@@ -126,7 +128,8 @@ Each deletion logs the run id, bytes and age. A sweep that removed anything logs
 - The notification shows its text in the dashboard and Teams, and clicking it opens no run.
 - A directory with no run is never deleted, including on a new, empty database over a full workspace folder.
 - A reserved, never-started group task directory is not reported as unmatched.
-- A run that failed before its workspace existed can still be retried after 7 days.
+- A run that failed before its workspace existed, in a tree with no workspace directory, can still be retried after 7 days.
+- A retry of another run in the tree, before and after the mark: the tree is all marked or not at all.
 - `retentionDays: 0` deletes nothing.
 
 ## Documentation

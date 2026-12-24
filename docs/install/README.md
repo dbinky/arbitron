@@ -446,7 +446,8 @@ workspace:
 Add the key to the `workspace:` section of `config.yaml`, or set
 `ARBITRON_WORKSPACE_RETENTIONDAYS`. It takes a whole number of days from `0`
 to `36500`; the default is `7`. Any other value stops startup. It is read at
-startup, so restart the server after a change.
+startup, so restart the server after a change. Running `install.sh` again to
+reconfigure keeps a value you set.
 
 **What expires.** Workspaces of failed, cancelled and leftover completed runs.
 Runs linked by spawning form one tree: parents, children and siblings. Every
@@ -464,16 +465,21 @@ workspaces are deleted as they reach the limit, with a log line and no further
 notification. A shorter limit, or turning expiry on again after `0`, brings a
 new notice and a new 3-day wait. A longer limit does not.
 
-**Retry and rerun.** Only failed runs can be retried, and one marked as
-expired no longer can. The request is refused with `WORKSPACE_EXPIRED` (HTTP
+The Teams channel may reach people who are not admins. The warning it receives
+names the workflow of the oldest run and that run's short id.
+
+**Retry and rerun.** All runs of an expired tree are marked at once, before
+any directory is deleted, including runs that have no directory. Only failed
+runs can be retried, and one marked as expired no longer can. The request is refused with `WORKSPACE_EXPIRED` (HTTP
 409): "workspace expired; use rerun". A cancelled or completed run, expired or
 not, gets the usual error for a run that is not failed.
 Rerun works as before and makes a new run with its own workspace. Raising the
 limit or turning expiry off does not bring a deleted workspace back.
 
 **When it runs.** Shortly after startup, then every hour. It does not run
-while the maintenance hold (`queue.holdflagpath`) is raised. `arbitron mcp`
-over stdio never runs it.
+while the maintenance hold (`queue.holdflagpath`) is raised. A deletion already
+under way finishes, and until then the hold report (`GET /api/v1/system/hold`)
+is not quiet. `arbitron mcp` over stdio never runs it.
 
 **Directories with no run.** A directory named like a run id, at least 24
 hours old, that matches no run in this database is **only logged**, with a

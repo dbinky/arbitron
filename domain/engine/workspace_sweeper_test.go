@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,6 +64,8 @@ type sweepWorld struct {
 	onExpire  func(uuid.UUID)
 	onRemove  func(uuid.UUID)
 	onStats   func(uuid.UUID)
+
+	activity engine.CleanupActivity
 }
 
 func newSweepWorld(t *testing.T) *sweepWorld {
@@ -82,10 +87,11 @@ func (w *sweepWorld) deps() engine.WorkspaceSweeperDeps {
 			}
 			return out
 		},
-		Hold:   sweepHold{w},
-		Notify: func(n *notification.Notification) { w.notified = append(w.notified, n) },
-		Now:    func() time.Time { return w.now },
-		Logger: slog.New(slog.NewTextHandler(&w.log, nil)),
+		Activity: &w.activity,
+		Hold:     sweepHold{w},
+		Notify:   func(n *notification.Notification) { w.notified = append(w.notified, n) },
+		Now:      func() time.Time { return w.now },
+		Logger:   slog.New(slog.NewTextHandler(&w.log, nil)),
 	}
 }
 
@@ -185,25 +191,38 @@ func (w *sweepWorld) member(id uuid.UUID) *instance.RunTreeMember {
 	return nil
 }
 
-func (w *sweepWorld) MarkWorkspaceExpired(context.Context, uuid.UUID, time.Time, time.Time) (bool, error) {
+func (w *sweepWorld) ExpireRunTree(context.Context, uuid.UUID, time.Time, time.Time, func(instance.RunTree) bool) (bool, error) {
 	return false, errors.New("the sweeper must mark through Expire")
 }
 
-// expire applies the conditions Engine.ExpireWorkspace does.
-func (w *sweepWorld) expire(_ context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
+// expire applies the conditions Engine.ExpireWorkspaceTree does: the whole tree
+// of id is marked, or none of it.
+func (w *sweepWorld) expire(_ context.Context, id uuid.UUID, cutoff, at time.Time, live map[uuid.UUID]bool) (bool, error) {
 	w.calls++
 	w.trace = append(w.trace, mark(id))
 	if w.onExpire != nil {
 		w.onExpire(id)
 	}
-	if err := w.expireErr[id]; err != nil {
-		return false, err
-	}
-	m := w.member(id)
-	if w.refuse[id] || m == nil || w.live[id] || !m.State.IsTerminal() || m.ExpiredAt != nil || m.UpdatedAt.After(cutoff) {
+	i := slices.IndexFunc(w.trees, func(tree *instance.RunTree) bool {
+		return slices.ContainsFunc(tree.Members, func(m instance.RunTreeMember) bool { return m.ID == id })
+	})
+	if i < 0 || w.trees[i].Held {
 		return false, nil
 	}
-	m.ExpiredAt = &at
+	members := w.trees[i].Members
+	for _, m := range members {
+		if err := w.expireErr[m.ID]; err != nil {
+			return false, err
+		}
+		if w.refuse[m.ID] || live[m.ID] || !m.State.IsTerminal() || m.UpdatedAt.IsZero() || m.UpdatedAt.After(cutoff) {
+			return false, nil
+		}
+	}
+	for j := range members {
+		if members[j].ExpiredAt == nil {
+			members[j].ExpiredAt = &at
+		}
+	}
 	return true, nil
 }
 
@@ -283,6 +302,7 @@ func TestWorkspaceSweeperRequiresItsDependencies(t *testing.T) {
 		"Workspaces": func(d *engine.WorkspaceSweeperDeps) { d.Workspaces = nil },
 		"Inventory":  func(d *engine.WorkspaceSweeperDeps) { d.Inventory = nil },
 		"Expire":     func(d *engine.WorkspaceSweeperDeps) { d.Expire = nil },
+		"Activity":   func(d *engine.WorkspaceSweeperDeps) { d.Activity = nil },
 		"LiveRuns":   func(d *engine.WorkspaceSweeperDeps) { d.LiveRuns = nil },
 		"Now":        func(d *engine.WorkspaceSweeperDeps) { d.Now = nil },
 		"Logger":     func(d *engine.WorkspaceSweeperDeps) { d.Logger = nil },
@@ -352,13 +372,13 @@ func TestWorkspaceSweeperEligibility(t *testing.T) {
 		}
 	}
 
-	t.Run("a run with no directory is never marked", func(t *testing.T) {
+	t.Run("a run with no directory is marked with its tree", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		m := w.addTree(3, 8*sweepDay).Members
 		w.dropDir(m[1].ID)
 		w.sweep()
-		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID), mark(m[2].ID), remove(m[2].ID)}, w.trace)
-		assert.Nil(t, w.member(m[1].ID).ExpiredAt)
+		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID), remove(m[2].ID)}, w.trace)
+		assert.NotNil(t, w.member(m[1].ID).ExpiredAt)
 	})
 
 	t.Run("a directory whose tree is not returned is left alone", func(t *testing.T) {
@@ -436,7 +456,7 @@ func TestWorkspaceSweeperNotice(t *testing.T) {
 	t.Run("an unreadable size is counted and logged, and does not block the notice", func(t *testing.T) {
 		w := newSweepWorld(t)
 		m := w.addTree(2, 8*sweepDay).Members
-		w.dirs[m[0].ID].statErr = errors.New("permission denied")
+		w.dirs[m[0].ID].statErr = fs.ErrPermission
 		w.sweep()
 		require.Len(t, w.alerts, 1)
 		assert.Contains(t, w.alerts[0].Message, "2 workspaces of ended runs (0.0 MB)")
@@ -590,79 +610,67 @@ func TestWorkspaceSweeperSettingChanges(t *testing.T) {
 }
 
 func TestWorkspaceSweeperOrderAndRaces(t *testing.T) {
-	t.Run("ancestors first, each marked before it is removed", func(t *testing.T) {
+	t.Run("the whole tree is marked once, then removed ancestors first", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		m := w.addTree(3, 8*sweepDay).Members
 		slices.Reverse(w.order) // the disk's order must not matter
+		w.onRemove = func(uuid.UUID) {
+			for _, member := range m {
+				assert.NotNil(t, w.member(member.ID).ExpiredAt, "marked before the first removal")
+			}
+		}
 		w.sweep()
-		assert.Equal(t, []string{
-			mark(m[0].ID), remove(m[0].ID), mark(m[1].ID), remove(m[1].ID), mark(m[2].ID), remove(m[2].ID),
-		}, w.trace)
+		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID), remove(m[1].ID), remove(m[2].ID)}, w.trace)
+		assert.Equal(t, 1, w.treeCalls, "no tree is loaded again")
 	})
 
-	t.Run("a refused mark stops that tree and no other", func(t *testing.T) {
-		w := newSweepWorld(t).noticed()
-		m := w.addTree(3, 8*sweepDay).Members
-		other := w.addTree(1, 8*sweepDay).Members[0].ID
-		w.refuse[m[1].ID] = true
-		w.sweep()
-		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID), mark(m[1].ID), mark(other), remove(other)}, w.trace)
-	})
+	for name, spoil := range map[string]func(*sweepWorld, uuid.UUID){
+		"refused": func(w *sweepWorld, id uuid.UUID) { w.refuse[id] = true },
+		"live":    func(w *sweepWorld, id uuid.UUID) { w.onExpire = func(uuid.UUID) { w.refuse[id] = true } },
+	} {
+		t.Run("a tree with a "+name+" member loses nothing, and no other tree is stopped", func(t *testing.T) {
+			w := newSweepWorld(t).noticed()
+			m := w.addTree(3, 8*sweepDay).Members
+			other := w.addTree(1, 8*sweepDay).Members[0].ID
+			spoil(w, m[1].ID)
+			w.sweep()
+			assert.Contains(t, w.dirs, m[0].ID)
+			assert.Contains(t, w.dirs, m[1].ID)
+			assert.Contains(t, w.dirs, m[2].ID)
+			if name == "refused" {
+				assert.NotContains(t, w.dirs, other)
+			}
+		})
+	}
 
-	t.Run("a failed mark stops that tree, is returned, and stops no other", func(t *testing.T) {
+	t.Run("a failed mark removes nothing of that tree, is returned, and stops no other", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		m := w.addTree(3, 8*sweepDay).Members
 		other := w.addTree(1, 8*sweepDay).Members[0].ID
 		boom := errors.New("locked")
 		w.expireErr[m[1].ID] = boom
 		require.ErrorIs(t, w.sweeper().Sweep(context.Background()), boom)
-		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID), mark(m[1].ID), mark(other), remove(other)}, w.trace)
+		assert.Equal(t, []string{mark(m[0].ID), mark(other), remove(other)}, w.trace)
 	})
 
-	t.Run("a directory-less member retried after the first load keeps the whole tree", func(t *testing.T) {
+	t.Run("live runs are read again before each tree", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		first := w.addTree(1, 8*sweepDay).Members[0].ID
-		tree := w.addTree(3, 8*sweepDay)
-		w.dropDir(tree.Members[0].ID)
-		w.onRemove = func(id uuid.UUID) {
-			if id == first {
-				tree.Members[0].State, tree.Members[0].UpdatedAt = instance.StateRunning, w.now
-			}
-		}
-		w.sweep()
-		assert.Equal(t, []string{mark(first), remove(first)}, w.trace)
-	})
-
-	t.Run("a directory-less member retried during its own tree's deletions stops the rest", func(t *testing.T) {
-		w := newSweepWorld(t).noticed()
-		tree := w.addTree(3, 8*sweepDay)
-		m := tree.Members
-		w.dropDir(m[0].ID)
-		w.onRemove = func(uuid.UUID) { m[0].State, m[0].UpdatedAt = instance.StateQueued, w.now }
-		w.sweep()
-		assert.Equal(t, []string{mark(m[1].ID), remove(m[1].ID)}, w.trace)
-	})
-
-	t.Run("a directory-less member retried and failed again meanwhile stops the rest", func(t *testing.T) {
-		w := newSweepWorld(t).noticed()
-		m := w.addTree(3, 8*sweepDay).Members
-		w.dropDir(m[0].ID)
-		w.onRemove = func(uuid.UUID) { m[0].UpdatedAt = w.now }
-		w.sweep()
-		assert.Equal(t, []string{mark(m[1].ID), remove(m[1].ID)}, w.trace)
-	})
-
-	t.Run("live runs are read again before each member", func(t *testing.T) {
-		w := newSweepWorld(t).noticed()
 		m := w.addTree(2, 8*sweepDay).Members
 		w.onRemove = func(uuid.UUID) { w.live[m[1].ID] = true }
 		w.sweep()
-		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID)}, w.trace)
+		assert.Equal(t, []string{mark(first), remove(first), mark(m[0].ID)}, w.trace)
+		assert.Nil(t, w.member(m[0].ID).ExpiredAt)
 	})
 
-	t.Run("a tree that cannot be loaded again is skipped and reported", func(t *testing.T) {
+	leftover := func(t *testing.T) *sweepWorld {
 		w := newSweepWorld(t).noticed()
-		w.addTree(1, 8*sweepDay)
+		w.addTree(1, 8*sweepDay).Members[0].ExpiredAt = &sweepStart
+		return w
+	}
+
+	t.Run("a leftover whose tree cannot be loaded again is skipped and reported", func(t *testing.T) {
+		w := leftover(t)
 		boom := errors.New("locked")
 		w.onTrees = func(call int) {
 			if call == 2 {
@@ -673,9 +681,8 @@ func TestWorkspaceSweeperOrderAndRaces(t *testing.T) {
 		assert.Empty(t, w.trace)
 	})
 
-	t.Run("a tree that is gone when loaded again is skipped", func(t *testing.T) {
-		w := newSweepWorld(t).noticed()
-		w.addTree(1, 8*sweepDay)
+	t.Run("a leftover whose tree is gone when loaded again is skipped", func(t *testing.T) {
+		w := leftover(t)
 		w.onTrees = func(call int) {
 			if call == 2 {
 				w.trees = nil
@@ -684,6 +691,17 @@ func TestWorkspaceSweeperOrderAndRaces(t *testing.T) {
 		w.sweep()
 		assert.Empty(t, w.trace)
 	})
+}
+
+// removals returns the removals in trace.
+func removals(trace []string) []string {
+	var out []string
+	for _, step := range trace {
+		if strings.HasPrefix(step, "remove ") {
+			out = append(out, step)
+		}
+	}
+	return out
 }
 
 func TestWorkspaceSweeperCrashRecovery(t *testing.T) {
@@ -732,13 +750,13 @@ func TestWorkspaceSweeperCrashRecovery(t *testing.T) {
 			w, tree := setup(t)
 			spoil(w, tree)
 			w.sweep()
-			assert.Empty(t, w.trace)
+			assert.Empty(t, removals(w.trace))
 		})
 		t.Run("it stays when, after the first load, "+name, func(t *testing.T) {
 			w, tree := setup(t)
 			w.onStats = func(uuid.UUID) { spoil(w, tree) }
 			w.sweep()
-			assert.Empty(t, w.trace)
+			assert.Empty(t, removals(w.trace))
 		})
 	}
 }
@@ -813,7 +831,7 @@ func TestWorkspaceSweeperErrors(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		m := w.addTree(2, 8*sweepDay).Members
 		other := w.addTree(1, 8*sweepDay).Members[0].ID
-		boom := errors.New("busy")
+		boom := syscall.EBUSY
 		w.dirs[m[0].ID].removeErr = boom
 		s := w.sweeper()
 		err := s.Sweep(context.Background())
@@ -832,7 +850,7 @@ func TestWorkspaceSweeperErrors(t *testing.T) {
 		left := &w.addTree(1, 8*sweepDay).Members[0]
 		left.ExpiredAt = &sweepStart
 		other := w.addTree(1, 8*sweepDay).Members[0].ID
-		boom := errors.New("busy")
+		boom := syscall.EBUSY
 		w.dirs[left.ID].removeErr = boom
 		require.ErrorIs(t, w.sweeper().Sweep(context.Background()), boom)
 		assert.NotContains(t, w.dirs, other)
@@ -850,7 +868,7 @@ func TestWorkspaceSweeperErrors(t *testing.T) {
 					w.noticed()
 				}
 				w.addTree(1, 8*sweepDay)
-				boom := errors.New("unavailable")
+				var boom error = syscall.EIO // the inventory keeps only the class
 				fail(w, boom)
 				require.ErrorIs(t, w.sweeper().Sweep(context.Background()), boom)
 				assert.Empty(t, w.trace)
@@ -863,11 +881,41 @@ func TestWorkspaceSweeperErrors(t *testing.T) {
 	t.Run("an unreadable size does not block the removal", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		id := w.addTree(1, 8*sweepDay).Members[0].ID
-		w.dirs[id].statErr = errors.New("permission denied")
+		w.dirs[id].statErr = fs.ErrPermission
 		w.sweep()
 		assert.Empty(t, w.dirs)
 		assert.Contains(t, w.log.String(), "permission denied")
 	})
+}
+
+// Names inside a workspace can be sensitive: neither the log nor the returned
+// error carries the path a filesystem error holds.
+func TestWorkspaceSweeperErrorsCarryNoPaths(t *testing.T) {
+	const secret = "/srv/workspaces/instances/x/sentinel-secret.pem"
+	pathErr := func(errno syscall.Errno) error {
+		return fmt.Errorf("filesystem: %w", &fs.PathError{Op: "unlinkat", Path: secret, Err: errno})
+	}
+	w := newSweepWorld(t).noticed()
+	id := w.addTree(1, 8*sweepDay).Members[0].ID
+	w.dirs[id].statErr = pathErr(syscall.EACCES)
+	w.dirs[id].removeErr = pathErr(syscall.ENOTEMPTY)
+
+	err := w.sweeper().Sweep(context.Background())
+	require.ErrorIs(t, err, syscall.ENOTEMPTY)
+	assert.Contains(t, err.Error(), id.String())
+	assert.Contains(t, err.Error(), "remove the workspace")
+	assert.Contains(t, w.log.String(), "permission denied")
+	assert.NotContains(t, err.Error()+w.log.String(), "sentinel-secret")
+
+	w.dirs[id].removeErr = errors.New("cannot delete " + secret)
+	err = w.sweeper().Sweep(context.Background())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "sentinel-secret")
+
+	w.listErr = pathErr(syscall.EIO)
+	err = w.sweeper().Sweep(context.Background())
+	require.ErrorIs(t, err, syscall.EIO)
+	assert.NotContains(t, err.Error(), "sentinel-secret")
 }
 
 func TestWorkspaceSweeperHold(t *testing.T) {
@@ -888,6 +936,40 @@ func TestWorkspaceSweeperHold(t *testing.T) {
 		assert.Equal(t, []string{mark(first), remove(first)}, w.trace)
 	})
 
+	t.Run("raised during the first removal: every member is already marked", func(t *testing.T) {
+		w := newSweepWorld(t).noticed()
+		m := w.addTree(3, 8*sweepDay).Members
+		w.onRemove = func(uuid.UUID) {
+			assert.True(t, w.activity.Active(), "the removal in flight is visible to the report")
+			w.held = true
+		}
+		w.sweep()
+		assert.Equal(t, []string{mark(m[0].ID), remove(m[0].ID)}, w.trace)
+		for _, member := range m {
+			assert.NotNil(t, w.member(member.ID).ExpiredAt)
+		}
+		assert.False(t, w.activity.Active())
+
+		w.held, w.onRemove, w.trace = false, nil, nil
+		w.sweep()
+		assert.Equal(t, []string{remove(m[1].ID), remove(m[2].ID)}, w.trace, "the next sweep finishes")
+	})
+
+	t.Run("the mark and a leftover removal are visible while in flight", func(t *testing.T) {
+		w := newSweepWorld(t).noticed()
+		w.addTree(1, 8*sweepDay).Members[0].ExpiredAt = &sweepStart
+		w.addTree(1, 8*sweepDay)
+		seen := 0
+		active := func(uuid.UUID) {
+			assert.True(t, w.activity.Active())
+			seen++
+		}
+		w.onRemove, w.onExpire = active, active
+		w.sweep()
+		assert.Equal(t, 3, seen)
+		assert.False(t, w.activity.Active())
+	})
+
 	t.Run("raised during the leftovers: no further run is marked or removed", func(t *testing.T) {
 		w := newSweepWorld(t).noticed()
 		m := w.addTree(3, 8*sweepDay).Members
@@ -902,7 +984,8 @@ func TestWorkspaceSweeperHold(t *testing.T) {
 		w.addTree(1, 8*sweepDay)
 		w.onStats = func(uuid.UUID) { w.held = true }
 		w.sweep()
-		assert.Empty(t, w.trace)
+		assert.Empty(t, removals(w.trace))
+		assert.False(t, w.activity.Active())
 	})
 
 	t.Run("raised while the notice is measured: it waits for the next sweep", func(t *testing.T) {
@@ -943,7 +1026,7 @@ func TestWorkspaceSweeperUnmatched(t *testing.T) {
 
 	t.Run("an unreadable size is counted, not repeated", func(t *testing.T) {
 		w := newSweepWorld(t)
-		w.addDir(uuid.New(), 5).statErr = errors.New("permission denied")
+		w.addDir(uuid.New(), 5).statErr = fs.ErrPermission
 		s := w.sweeper()
 		require.NoError(t, s.Sweep(context.Background()))
 		logged := w.log.String()
@@ -975,15 +1058,36 @@ func TestWorkspaceSweeperUnmatched(t *testing.T) {
 		assert.Empty(t, w.alerts)
 	})
 
-	t.Run("an ignored name is logged once", func(t *testing.T) {
+	t.Run("ignored entries are counted once each and never named", func(t *testing.T) {
 		w := newSweepWorld(t)
-		w.ignored = []string{"lost+found"}
+		w.ignored = []string{"sentinel-secret-a"}
 		s := w.sweeper()
 		require.NoError(t, s.Sweep(context.Background()))
-		w.ignored = append(w.ignored, "notes")
 		require.NoError(t, s.Sweep(context.Background()))
-		assert.Equal(t, 1, strings.Count(w.log.String(), "lost+found"))
-		assert.Equal(t, 1, strings.Count(w.log.String(), "notes"))
+		w.ignored = append(w.ignored, "sentinel-secret-b", "sentinel-secret-c")
+		require.NoError(t, s.Sweep(context.Background()))
+		out := w.log.String()
+		assert.Equal(t, 2, strings.Count(out, "not a run's directory"))
+		assert.Contains(t, out, "count=1")
+		assert.Contains(t, out, "count=2")
+		assert.NotContains(t, out, "sentinel-secret")
+	})
+
+	t.Run("a hold raised while measuring starts no other walk and reports nothing", func(t *testing.T) {
+		w := newSweepWorld(t)
+		w.addDir(uuid.New(), 1)
+		w.addDir(uuid.New(), 2)
+		walks := 0
+		w.onStats = func(uuid.UUID) { walks++; w.held = true }
+		s := w.sweeper()
+		require.NoError(t, s.Sweep(context.Background()))
+		assert.Equal(t, 1, walks)
+		assert.Zero(t, reports(w))
+
+		w.held, w.onStats = false, nil
+		require.NoError(t, s.Sweep(context.Background()))
+		assert.Equal(t, 1, reports(w))
+		assert.Contains(t, w.log.String(), "count=2")
 	})
 }
 

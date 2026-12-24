@@ -1599,12 +1599,16 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	if !ok {
 		return nil, errors.New("the conversation handler cannot report active turns")
 	}
+	// The sweep records its deletions here, so the report is not quiet while
+	// files are still being removed.
+	cleanup := &engine.CleanupActivity{}
 	holdReporter := newMaintenanceHoldReporter(
 		queueHold,
 		queueMgr.AdmissionBarrier,
 		eng.Walkers,
 		activeTurns.ActiveTurns,
 		instanceRepo,
+		cleanup,
 	)
 
 	// Workspace expiry marks through the engine, whose retry lock keeps a run
@@ -1612,8 +1616,8 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// the live walkers and turns the report above samples.
 	workspaceRetention := adaptsqlite.NewWorkspaceRetentionRepo(db)
 	eng.SetWorkspaceExpiry(workspaceRetention)
-	wsSweeper := newWorkspaceSweeper(cfg.Workspace.RetentionDays, workspaceRetention, wsMgr, eng,
-		activeTurns.ActiveTurns, queueHold, externalNotifier, logger)
+	wsSweeper := newWorkspaceSweeper(cfg.Workspace.RetentionDays, workspaceRetention, sweptWorkspaces(wsMgr), eng,
+		activeTurns.ActiveTurns, queueHold, cleanup, logger)
 
 	// 12d-group-files. The bridge uses the same run-scoped pinning resolver,
 	// profile selector, file reader, notifier and node-addressed queue as

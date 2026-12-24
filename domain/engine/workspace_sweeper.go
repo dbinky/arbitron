@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/instance"
@@ -21,6 +24,20 @@ const (
 	UnmatchedWorkspaceGrace = 24 * time.Hour
 )
 
+// CleanupActivity counts the workspace cleanup steps in flight, for the
+// maintenance report. A step registers before it reads the hold and the report
+// reads the hold before this count, so a step the report misses sees the hold.
+type CleanupActivity struct{ steps atomic.Int64 }
+
+// Begin registers a step; call end when it is over.
+func (a *CleanupActivity) Begin() (end func()) {
+	a.steps.Add(1)
+	return func() { a.steps.Add(-1) }
+}
+
+// Active reports whether a step is in flight.
+func (a *CleanupActivity) Active() bool { return a.steps.Load() > 0 }
+
 // WorkspaceSweeperDeps are the collaborators of a WorkspaceSweeper. Only Hold
 // and Notify are optional.
 type WorkspaceSweeperDeps struct {
@@ -28,8 +45,10 @@ type WorkspaceSweeperDeps struct {
 	Records       instance.WorkspaceRetentionRepository
 	Workspaces    WorkspaceManager
 	Inventory     WorkspaceInventory
-	// Expire marks a run's workspace expired (Engine.ExpireWorkspace).
-	Expire func(ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error)
+	// Expire marks a run's whole tree expired (Engine.ExpireWorkspaceTree).
+	Expire func(ctx context.Context, id uuid.UUID, cutoff, at time.Time, live map[uuid.UUID]bool) (bool, error)
+	// Activity is what the maintenance report reads to see a deletion in flight.
+	Activity *CleanupActivity
 	// LiveRuns names the runs with a registered walker or interactive turn.
 	LiveRuns func() map[uuid.UUID]bool
 	Hold     queue.Hold                       // nil: never held
@@ -44,7 +63,7 @@ type WorkspaceSweeperDeps struct {
 type WorkspaceSweeper struct {
 	d WorkspaceSweeperDeps
 
-	ignoredNames map[string]bool // already logged
+	ignoredNames map[string]bool // already counted in the log
 	unmatched    unmatchedReport // last logged
 }
 
@@ -67,6 +86,8 @@ func NewWorkspaceSweeper(d WorkspaceSweeperDeps) *WorkspaceSweeper {
 		panic("engine: NewWorkspaceSweeper requires a non-nil WorkspaceInventory")
 	case d.Expire == nil:
 		panic("engine: NewWorkspaceSweeper requires a non-nil Expire")
+	case d.Activity == nil:
+		panic("engine: NewWorkspaceSweeper requires a non-nil Activity")
 	case d.LiveRuns == nil:
 		panic("engine: NewWorkspaceSweeper requires a non-nil LiveRuns")
 	case d.Now == nil:
@@ -140,13 +161,18 @@ func (s *WorkspaceSweeper) find(ctx context.Context, now, cutoff time.Time) (exp
 	var found expiredWorkspaces
 	dirs, ignored, err := s.d.Inventory.ListInstanceDirs(ctx)
 	if err != nil {
-		return found, err
+		return found, fmt.Errorf("list workspace directories: %w", pathlessCause(err))
 	}
+	// Only a count is logged: a name may say something about what is in it.
+	fresh := 0
 	for _, name := range ignored {
 		if !s.ignoredNames[name] {
 			s.ignoredNames[name] = true
-			s.d.Logger.Warn("workspace sweep: ignoring an entry that is not a run's directory", "name", name)
+			fresh++
 		}
+	}
+	if fresh > 0 {
+		s.d.Logger.Warn("workspace sweep: ignoring entries that are not a run's directory", "count", fresh)
 	}
 
 	ids := make([]uuid.UUID, len(dirs))
@@ -238,8 +264,9 @@ func markedRemovable(tree instance.RunTree, m instance.RunTreeMember, cutoff tim
 func (s *WorkspaceSweeper) reportUnmatched(ctx context.Context, ids []uuid.UUID) error {
 	report := unmatchedReport{count: len(ids)}
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
+		// A walk under way cannot be interrupted, but no other one is started.
+		if s.stopped(ctx) {
+			return ctx.Err()
 		}
 		size, _, err := s.d.Workspaces.InstanceDirStats(id)
 		if err != nil {
@@ -320,15 +347,28 @@ func formatWorkspaceBytes(n int64) string {
 	return fmt.Sprintf("%.1f GB", float64(n)/gb)
 }
 
-// removeAll deletes what find listed. Deletions can take minutes, so before
-// each one the run's whole tree is read and judged again.
+// admit registers one cleanup step unless the sweep must stop. The caller calls
+// end when the step is over.
+func (s *WorkspaceSweeper) admit(ctx context.Context) (end func(), ok bool) {
+	end = s.d.Activity.Begin()
+	if s.stopped(ctx) {
+		end()
+		return nil, false
+	}
+	return end, true
+}
+
+// removeAll deletes what find listed. A tree not yet marked is judged and
+// marked as a whole (Expire) before any of it is deleted, so an interruption
+// only delays deletions. A leftover of an earlier sweep has its tree read and
+// judged again, because deletions can take minutes.
 func (s *WorkspaceSweeper) removeAll(ctx context.Context, now, cutoff time.Time, found expiredWorkspaces) error {
 	var errs []error
 	var count int
 	var total int64
 	remove := func(m instance.RunTreeMember, size int64) {
 		if err := s.d.Workspaces.RemoveInstanceDir(m.ID); err != nil {
-			errs = append(errs, fmt.Errorf("workspace sweeper: remove workspace of run %s: %w", m.ID, err))
+			errs = append(errs, workspaceError("remove the workspace", m.ID, err))
 			return
 		}
 		count++
@@ -337,49 +377,64 @@ func (s *WorkspaceSweeper) removeAll(ctx context.Context, now, cutoff time.Time,
 			"instanceID", m.ID, "bytes", size, "age", now.Sub(m.UpdatedAt))
 	}
 
-	for _, m := range found.marked {
-		if s.stopped(ctx) {
-			break
-		}
+	// leftover and member each report whether the sweep may go on.
+	leftover := func(m instance.RunTreeMember) bool {
 		size := s.size(m.ID)
+		end, ok := s.admit(ctx)
+		if !ok {
+			return false
+		}
+		defer end()
 		current, ok, err := s.reload(ctx, m.ID, func(tree instance.RunTree, m instance.RunTreeMember) bool {
 			return markedRemovable(tree, m, cutoff)
 		})
 		if err != nil {
 			errs = append(errs, err)
-			continue
-		}
-		if ok {
+		} else if ok {
 			remove(current, size)
 		}
+		return true
+	}
+	expire := func(id uuid.UUID) (marked bool) {
+		end, ok := s.admit(ctx)
+		if !ok {
+			return false
+		}
+		defer end()
+		marked, err := s.d.Expire(ctx, id, cutoff, now, s.d.LiveRuns())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("workspace sweeper: expire the tree of run %s: %w", id, err))
+			return false
+		}
+		return marked
+	}
+	member := func(m instance.RunTreeMember) bool {
+		size := s.size(m.ID)
+		end, ok := s.admit(ctx)
+		if !ok {
+			return false
+		}
+		defer end()
+		remove(m, size)
+		return true
 	}
 
+	for _, m := range found.marked {
+		if !leftover(m) {
+			break
+		}
+	}
 	for _, members := range found.trees {
+		if s.stopped(ctx) {
+			break
+		}
+		if !expire(members[0].ID) {
+			continue
+		}
 		for _, m := range members {
-			if s.stopped(ctx) {
+			if !member(m) {
 				break
 			}
-			size := s.size(m.ID)
-			current, ok, err := s.reload(ctx, m.ID, func(tree instance.RunTree, _ instance.RunTreeMember) bool {
-				return treeUnchangedSince(tree, cutoff)
-			})
-			if err != nil {
-				errs = append(errs, err)
-				break
-			}
-			if !ok {
-				break
-			}
-			marked, err := s.d.Expire(ctx, m.ID, cutoff, now)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("workspace sweeper: expire run %s: %w", m.ID, err))
-				break
-			}
-			if !marked {
-				// Retried or changed since: its descendants are in use again.
-				break
-			}
-			remove(current, size)
 		}
 	}
 
@@ -419,8 +474,37 @@ func (s *WorkspaceSweeper) stopped(ctx context.Context) bool {
 func (s *WorkspaceSweeper) size(id uuid.UUID) int64 {
 	n, _, err := s.d.Workspaces.InstanceDirStats(id)
 	if err != nil {
-		s.d.Logger.Warn("workspace sweep: cannot read the size of a workspace", "instanceID", id, "error", err)
+		s.d.Logger.Warn("workspace sweep: cannot read the size of a workspace",
+			"instanceID", id, "error", pathlessCause(err))
 		return 0
 	}
 	return n
+}
+
+// workspaceError reports a failed filesystem operation on a run's workspace
+// without the paths in it: file names inside a workspace can be sensitive, and
+// this reaches the log.
+func workspaceError(op string, id uuid.UUID, err error) error {
+	return fmt.Errorf("workspace sweeper: %s of run %s: %w", op, id, pathlessCause(err))
+}
+
+// pathlessCause returns the class of a filesystem error. errors.Is still
+// matches it; its text holds no path.
+func pathlessCause(err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	for _, class := range []error{fs.ErrPermission, fs.ErrNotExist, fs.ErrExist, fs.ErrClosed, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, class) {
+			return class
+		}
+	}
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return fmt.Errorf("unclassified %T", err)
+		}
+		err = next
+	}
 }

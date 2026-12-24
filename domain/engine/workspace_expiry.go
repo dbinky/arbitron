@@ -4,45 +4,53 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
 )
 
-// ExpireWorkspace marks id's workspace expired, after which Retry refuses the
-// run and the caller may delete the directory. It reports whether it wrote the
-// mark: false when a walker is still registered for id, or when the run is not
-// ended, is already marked, or changed after cutoff.
+// ExpireWorkspaceTree marks every run in id's tree expired, with or without a
+// directory, after which Retry refuses them and the caller may delete their
+// directories. It reports whether the whole tree is now marked: false, with
+// nothing written, when the tree has not ended, a member changed after cutoff,
+// or a member has a registered walker or is in turns (the runs with an
+// interactive turn, which the engine does not register).
 //
-// The walker check and the conditional write are one e.walkersMu section, the
-// lock Retry holds from its re-read to its running transition, so a run is
-// never both retried and marked. The check reads registrations, not contexts: a
-// predecessor walker still exiting may use the workspace after its successor
-// has replaced and removed the id's current entry. Deleting the directory is
-// the caller's job, because it can be slow and must not happen under the lock.
+// The checks and the writes are one e.walkersMu section, the lock Retry holds
+// from its re-read to its running transition, so no member is retried between
+// them, and one transaction, so an interruption leaves all or none marked. The
+// walker check reads registrations, not contexts: a predecessor walker still
+// exiting may use the workspace after its successor has replaced and removed
+// the id's current entry. Deleting the directories is the caller's job, because
+// it can be slow and must not happen under the lock.
 //
 // Like AdoptStrandedParent, this is sound only while one serving runtime owns
 // the database: walker ownership is process-local.
-func (e *Engine) ExpireWorkspace(ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
+func (e *Engine) ExpireWorkspaceTree(ctx context.Context, id uuid.UUID, cutoff, at time.Time, turns map[uuid.UUID]bool) (bool, error) {
 	e.walkersMu.Lock()
 	defer e.walkersMu.Unlock()
 	if e.workspaceExpiry == nil {
-		return false, errors.New("expiring workspace: engine has no WorkspaceExpiryMarker (SetWorkspaceExpiry)")
+		return false, errors.New("expiring workspaces: engine has no WorkspaceExpiryMarker (SetWorkspaceExpiry)")
+	}
+	live := maps.Clone(turns)
+	if live == nil {
+		live = map[uuid.UUID]bool{}
 	}
 	for reg := range e.registrations {
-		if reg.instanceID == id {
-			return false, nil
-		}
+		live[reg.instanceID] = true
 	}
-	marked, err := e.workspaceExpiry.MarkWorkspaceExpired(ctx, id, cutoff, at)
+	marked, err := e.workspaceExpiry.ExpireRunTree(ctx, id, cutoff, at, func(tree instance.RunTree) bool {
+		return treeEnded(tree, live) && treeUnchangedSince(tree, cutoff)
+	})
 	if err != nil {
-		return false, fmt.Errorf("expiring workspace: %w", err)
+		return false, fmt.Errorf("expiring workspaces: %w", err)
 	}
 	return marked, nil
 }
 
-// SetWorkspaceExpiry wires the marker ExpireWorkspace writes through. A nil
+// SetWorkspaceExpiry wires the marker ExpireWorkspaceTree writes through. A nil
 // marker is rejected so a missed wiring step cannot pass unnoticed. Configure
 // before serving.
 func (e *Engine) SetWorkspaceExpiry(m instance.WorkspaceExpiryMarker) {

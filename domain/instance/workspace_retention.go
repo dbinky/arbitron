@@ -39,12 +39,15 @@ type ExpiryNotice struct {
 	RetentionDays int
 }
 
-// WorkspaceExpiryMarker records that a run's workspace has expired.
+// WorkspaceExpiryMarker records that the workspaces of a run tree have expired.
 type WorkspaceExpiryMarker interface {
-	// MarkWorkspaceExpired writes the mark only if the run is ended, unmarked
-	// and unchanged since cutoff. It reports whether it wrote. It does not
-	// touch updated_at.
-	MarkWorkspaceExpired(ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error)
+	// ExpireRunTree reads the tree of id and, if allow accepts it, marks every
+	// member that has no mark, whether or not it has a directory. The read and
+	// the writes are one transaction. Each write applies only to an ended run
+	// unchanged since cutoff; if any member cannot be written, nothing is. It
+	// reports whether the whole tree is now marked. It does not touch
+	// updated_at. allow must not use the store: the transaction holds it.
+	ExpireRunTree(ctx context.Context, id uuid.UUID, cutoff, at time.Time, allow func(RunTree) bool) (bool, error)
 }
 
 // WorkspaceRetentionRepository holds the records the workspace expiry sweep

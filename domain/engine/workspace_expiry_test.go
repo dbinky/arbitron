@@ -13,6 +13,7 @@ import (
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/notification"
 	"github.com/arbitron/arbitron/domain/variable"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
@@ -34,7 +35,12 @@ type recordingMarker struct {
 	onMark func()
 }
 
-func (m *recordingMarker) MarkWorkspaceExpired(_ context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
+// ExpireRunTree offers allow a tree holding just id, failed long before cutoff.
+func (m *recordingMarker) ExpireRunTree(_ context.Context, id uuid.UUID, cutoff, at time.Time, allow func(instance.RunTree) bool) (bool, error) {
+	ok := allow(instance.RunTree{Members: []instance.RunTreeMember{{ID: id, State: instance.StateFailed, UpdatedAt: cutoff.Add(-time.Hour)}}})
+	if !ok {
+		return false, nil
+	}
 	m.mu.Lock()
 	m.calls = append(m.calls, markCall{id: id, cutoff: cutoff, at: at})
 	m.mu.Unlock()
@@ -55,7 +61,7 @@ func TestSetWorkspaceExpiry_RejectsNil(t *testing.T) {
 	assert.Panics(t, func() { f.engine.SetWorkspaceExpiry(nil) })
 }
 
-func TestExpireWorkspace(t *testing.T) {
+func TestExpireWorkspaceTree(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now()
 	cutoff := at.Add(-7 * 24 * time.Hour)
@@ -67,7 +73,7 @@ func TestExpireWorkspace(t *testing.T) {
 			f.engine.SetWorkspaceExpiry(m)
 			id := uuid.New()
 
-			got, err := f.engine.ExpireWorkspace(ctx, id, cutoff, at)
+			got, err := f.engine.ExpireWorkspaceTree(ctx, id, cutoff, at, nil)
 			require.NoError(t, err)
 			assert.Equal(t, wrote, got)
 			assert.Equal(t, []markCall{{id: id, cutoff: cutoff, at: at}}, m.calls)
@@ -76,7 +82,7 @@ func TestExpireWorkspace(t *testing.T) {
 
 	t.Run("without a marker it is an error", func(t *testing.T) {
 		f := newTestFixtures()
-		got, err := f.engine.ExpireWorkspace(ctx, uuid.New(), cutoff, at)
+		got, err := f.engine.ExpireWorkspaceTree(ctx, uuid.New(), cutoff, at, nil)
 		require.Error(t, err)
 		assert.False(t, got)
 	})
@@ -85,7 +91,7 @@ func TestExpireWorkspace(t *testing.T) {
 		f := newTestFixtures()
 		boom := errors.New("database unavailable")
 		f.engine.SetWorkspaceExpiry(&recordingMarker{err: boom})
-		got, err := f.engine.ExpireWorkspace(ctx, uuid.New(), cutoff, at)
+		got, err := f.engine.ExpireWorkspaceTree(ctx, uuid.New(), cutoff, at, nil)
 		require.ErrorIs(t, err, boom)
 		assert.False(t, got)
 		assert.Empty(t, f.engine.Walkers(), "Walkers takes the same lock")
@@ -108,18 +114,18 @@ func TestExpireWorkspace(t *testing.T) {
 		awaitSignal(t, started, "the node to start")
 		require.NoError(t, f.engine.Cancel(bgAdmin(), id))
 
-		got, err := f.engine.ExpireWorkspace(ctx, id, cutoff, at)
+		got, err := f.engine.ExpireWorkspaceTree(ctx, id, cutoff, at, nil)
 		require.NoError(t, err)
 		assert.False(t, got)
-		assert.Zero(t, m.callCount(), "the marker is not asked while a walker is live")
+		assert.Zero(t, m.callCount(), "nothing is written while a walker is live")
 
-		other, err := f.engine.ExpireWorkspace(ctx, uuid.New(), cutoff, at)
+		other, err := f.engine.ExpireWorkspaceTree(ctx, uuid.New(), cutoff, at, nil)
 		require.NoError(t, err)
 		assert.True(t, other, "another run's walker does not matter")
 
 		close(release)
 		requireNoWalkersEventually(t, f.engine)
-		got, err = f.engine.ExpireWorkspace(ctx, id, cutoff, at)
+		got, err = f.engine.ExpireWorkspaceTree(ctx, id, cutoff, at, nil)
 		require.NoError(t, err)
 		assert.True(t, got, "the run can expire once its walker has exited")
 	})
@@ -157,7 +163,7 @@ func TestExpireWorkspace(t *testing.T) {
 		require.Eventually(t, func() bool { return len(f.engine.Walkers()) == 1 },
 			5*time.Second, 5*time.Millisecond, "only the predecessor remains")
 
-		got, err := f.engine.ExpireWorkspace(ctx, id, cutoff, at)
+		got, err := f.engine.ExpireWorkspaceTree(ctx, id, cutoff, at, nil)
 		require.NoError(t, err)
 		assert.False(t, got)
 		assert.Zero(t, m.callCount())
@@ -304,9 +310,9 @@ type gatedMarker struct {
 	before func()
 }
 
-func (g *gatedMarker) MarkWorkspaceExpired(ctx context.Context, id uuid.UUID, cutoff, at time.Time) (bool, error) {
+func (g *gatedMarker) ExpireRunTree(ctx context.Context, id uuid.UUID, cutoff, at time.Time, allow func(instance.RunTree) bool) (bool, error) {
 	g.before()
-	return g.WorkspaceExpiryMarker.MarkWorkspaceExpired(ctx, id, cutoff, at)
+	return g.WorkspaceExpiryMarker.ExpireRunTree(ctx, id, cutoff, at, allow)
 }
 
 type expiryResult struct {
@@ -332,7 +338,7 @@ func TestRetryHoldsOffExpiry(t *testing.T) {
 
 	expired := make(chan expiryResult, 1)
 	go func() {
-		marked, err := eng.ExpireWorkspace(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now())
+		marked, err := eng.ExpireWorkspaceTree(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now(), nil)
 		expired <- expiryResult{marked, err}
 	}()
 	select {
@@ -368,7 +374,7 @@ func TestExpiryHoldsOffRetry(t *testing.T) {
 
 	expired := make(chan expiryResult, 1)
 	go func() {
-		marked, err := eng.ExpireWorkspace(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now())
+		marked, err := eng.ExpireWorkspaceTree(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now(), nil)
 		expired <- expiryResult{marked, err}
 	}()
 	awaitSignal(t, inside, "the expiry to pass its walker check")
@@ -429,7 +435,7 @@ func TestRetryAndExpireRace(t *testing.T) {
 		}()
 		go func() {
 			<-startExpiry
-			marked, err := eng.ExpireWorkspace(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now())
+			marked, err := eng.ExpireWorkspaceTree(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now(), nil)
 			expired <- expiryResult{marked, err}
 		}()
 		close(start)
@@ -452,4 +458,121 @@ func TestRetryAndExpireRace(t *testing.T) {
 	t.Logf("retry won %d, expiry won %d of %d", retryWins, expiryWins, iterations)
 	assert.Positive(t, retryWins, "the race never let the retry win")
 	assert.Positive(t, expiryWins, "the race never let the expiry win")
+}
+
+// childOf makes a new old failed run the child of parent.
+func (f *expiryRaceFixture) childOf(t *testing.T, parent uuid.UUID) uuid.UUID {
+	t.Helper()
+	id := f.oldFailedRun(t)
+	_, err := f.db.ExecContext(f.ctx, `UPDATE instances SET parent_instance_id = ? WHERE id = ?`, parent.String(), id.String())
+	require.NoError(t, err)
+	return id
+}
+
+func (f *expiryRaceFixture) marked(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	inst, err := f.repo.Get(f.ctx, id)
+	require.NoError(t, err)
+	return inst.WorkspaceExpiredAt != nil
+}
+
+func expireTree(f *expiryRaceFixture, eng *engine.Engine, id uuid.UUID, turns map[uuid.UUID]bool) (bool, error) {
+	return eng.ExpireWorkspaceTree(f.ctx, id, time.Now().Add(-7*24*time.Hour), time.Now(), turns)
+}
+
+// Retry reads only its own run's mark, so expiry has to mark the whole tree.
+func TestExpireWorkspaceTree_RetryOfAnotherMember(t *testing.T) {
+	t.Run("after the commit every member is refused", func(t *testing.T) {
+		f := newExpiryRaceFixture(t)
+		parent := f.oldFailedRun(t) // the engine does not care whether it has a directory
+		child := f.childOf(t, parent)
+		eng := f.engine(t, f.repo, adaptsqlite.NewWorkspaceRetentionRepo(f.db))
+
+		marked, err := expireTree(f, eng, child, nil)
+		require.NoError(t, err)
+		require.True(t, marked)
+		assert.ErrorIs(t, eng.Retry(f.ctx, parent, nil), instance.ErrWorkspaceExpired)
+		assert.ErrorIs(t, eng.Retry(f.ctx, child, nil), instance.ErrWorkspaceExpired)
+	})
+
+	t.Run("a retry that gets in first keeps the whole tree unmarked", func(t *testing.T) {
+		f := newExpiryRaceFixture(t)
+		parent := f.oldFailedRun(t)
+		child := f.childOf(t, parent)
+		inside, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		repo := &gatedInstances{InstanceRepository: f.repo, beforeCursor: func() {
+			once.Do(func() { close(inside); <-release })
+		}}
+		eng := f.engine(t, repo, adaptsqlite.NewWorkspaceRetentionRepo(f.db))
+		retried := make(chan error, 1)
+		go func() { retried <- eng.Retry(f.ctx, child, nil) }()
+		awaitSignal(t, inside, "the retry to pass its checks")
+
+		expired := make(chan expiryResult, 1)
+		go func() {
+			marked, err := expireTree(f, eng, parent, nil)
+			expired <- expiryResult{marked, err}
+		}()
+		close(release)
+
+		require.NoError(t, awaitRetry(t, retried, "the retry"))
+		got := <-expired
+		require.NoError(t, got.err)
+		assert.False(t, got.marked)
+		eng.Shutdown()
+		assert.False(t, f.marked(t, parent))
+		assert.False(t, f.marked(t, child))
+	})
+
+	t.Run("an interactive turn on any member keeps the whole tree", func(t *testing.T) {
+		f := newExpiryRaceFixture(t)
+		parent := f.oldFailedRun(t)
+		child := f.childOf(t, parent)
+		eng := f.engine(t, f.repo, adaptsqlite.NewWorkspaceRetentionRepo(f.db))
+		turns := map[uuid.UUID]bool{child: true}
+
+		marked, err := expireTree(f, eng, parent, turns)
+		require.NoError(t, err)
+		assert.False(t, marked)
+		assert.False(t, f.marked(t, parent))
+		assert.Equal(t, map[uuid.UUID]bool{child: true}, turns, "the caller's set is not changed")
+	})
+
+	t.Run("a failed write leaves no member marked", func(t *testing.T) {
+		f := newExpiryRaceFixture(t)
+		parent := f.oldFailedRun(t)
+		child := f.childOf(t, parent)
+		_, err := f.db.ExecContext(f.ctx, `CREATE TRIGGER refuse_mark BEFORE UPDATE OF workspace_expired_at ON instances
+ WHEN NEW.id = '`+child.String()+`' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+		require.NoError(t, err)
+		eng := f.engine(t, f.repo, adaptsqlite.NewWorkspaceRetentionRepo(f.db))
+
+		marked, err := expireTree(f, eng, parent, nil)
+		require.Error(t, err)
+		assert.False(t, marked)
+		assert.False(t, f.marked(t, parent), "the parent's mark is rolled back")
+		assert.False(t, f.marked(t, child))
+	})
+}
+
+type failingNotifier struct{ calls int }
+
+func (n *failingNotifier) Notify(context.Context, *notification.Notification) error {
+	n.calls++
+	return errors.New("webhook unreachable")
+}
+
+// The live event does not depend on the external delivery succeeding.
+func TestDeliverNotification_PublishesWhenExternalDeliveryFails(t *testing.T) {
+	f := newTestFixtures()
+	external := &failingNotifier{}
+	f.engine.SetExternalNotifier(external)
+
+	f.engine.DeliverNotification(context.Background(), &notification.Notification{
+		ID: uuid.New(), Type: notification.TypeWorkspacesExpiring, Message: "warning",
+	})
+
+	assert.Equal(t, 1, external.calls)
+	assert.Equal(t, 1, f.eventBus.eventCount(uuid.Nil))
 }
