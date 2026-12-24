@@ -146,6 +146,10 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 		// for the periodic sweep.
 		ds.groupWatchDone = ds.gatherReconciler.Watch(ctx)
 	}
+	if !ds.noWorkspaceExpiry {
+		sweeper, interval := ds.workspaceSweeper, workspaceSweepInterval
+		ds.recoveryWG.Go(func() { sweepWorkspaces(ctx, sweeper, interval, ds.logger) })
+	}
 	if mode == identity.ModeOrg {
 		ds.background.Add(2)
 		go func() {

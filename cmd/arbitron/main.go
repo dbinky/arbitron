@@ -87,8 +87,10 @@ var spawnSweepInterval = 1 * time.Minute
 var groupSweepInterval = time.Minute
 
 // recoveryShutdownTimeout bounds how long Close waits for the spawn and group
-// recovery workers (a rollback in flight runs under WithoutCancel) before it
-// closes their store anyway. Variable so composition tests can shorten it.
+// recovery workers (a rollback in flight runs under WithoutCancel) and the
+// workspace sweep (a directory removal cannot be cancelled; the next sweep
+// finishes it) before it closes their store anyway. Variable so composition
+// tests can shorten it.
 var recoveryShutdownTimeout = 30 * time.Second
 
 // waitRecoveryWorkers waits for the recovery workers in wg and for the gather
@@ -247,6 +249,9 @@ type domainStack struct {
 	// noAutomaticDiscovery is the stdio MCP entrypoint policy
 	// (disableAutomaticDiscovery): no refresh loop is registered.
 	noAutomaticDiscovery bool
+	// noWorkspaceExpiry is the stdio MCP entrypoint policy
+	// (disableWorkspaceExpiry): no workspace sweep runs.
+	noWorkspaceExpiry bool
 	// awaitInitialDiscovery makes Start also wait for the background loop's
 	// first cycle. Test seam only (defaultAwaitInitialDiscovery); never set in
 	// production.
@@ -360,6 +365,9 @@ type domainStack struct {
 	gatherReconciler *engine.GroupGatherReconciler
 	recoveryWG       *sync.WaitGroup
 	groupWatchDone   <-chan struct{}
+	// workspaceSweeper deletes ended runs' expired workspaces. Start runs it on
+	// recoveryWG unless noWorkspaceExpiry is set; tests may replace it before.
+	workspaceSweeper workspaceSweeper
 	// backendHealth is the shared, TTL-cached backend-health component (codex
 	// install/login readiness). Constructed ONCE here and injected into BOTH the
 	// HTTP SystemHandler and the MCP server so the probe forks at most once per
@@ -424,8 +432,8 @@ func (ds *domainStack) close(ctx context.Context) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	// The lifecycle context (cancelled above) ends the spawn and group sweeps
-	// and the gather watch; join them, bounded, before closing the database.
+	// The lifecycle context (cancelled above) ends the spawn, group and workspace
+	// sweeps and the gather watch; join them, bounded, before closing the database.
 	waitRecoveryWorkers(ds.recoveryWG, ds.groupWatchDone, recoveryShutdownTimeout, logger)
 	// Join cancelled turns before closing their durable store.
 	ds.waitInteractiveTurns(logger)
@@ -1599,6 +1607,14 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		instanceRepo,
 	)
 
+	// Workspace expiry marks through the engine, whose retry lock keeps a run
+	// from being both retried and expired. The sweep shares the queue's hold and
+	// the live walkers and turns the report above samples.
+	workspaceRetention := adaptsqlite.NewWorkspaceRetentionRepo(db)
+	eng.SetWorkspaceExpiry(workspaceRetention)
+	wsSweeper := newWorkspaceSweeper(cfg.Workspace.RetentionDays, workspaceRetention, wsMgr, eng,
+		activeTurns.ActiveTurns, queueHold, externalNotifier, logger)
+
 	// 12d-group-files. The bridge uses the same run-scoped pinning resolver,
 	// profile selector, file reader, notifier and node-addressed queue as
 	// interactive sessions, so its autonomous turn and the human continuation
@@ -1719,6 +1735,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		groupCoord:            groupCoord,
 		gatherReconciler:      gatherReconciler,
 		recoveryWG:            &sync.WaitGroup{},
+		workspaceSweeper:      wsSweeper,
 		scheduleEval:          scheduleEval,
 		scheduleSvc:           scheduleSvc,
 		webhookRegistry:       webhookRegistry,
@@ -1989,16 +2006,18 @@ func newMCPServer(ds *domainStack) *adaptmcp.Server {
 }
 
 // startMCPStack is the stdio MCP initialization: the stack is built, the
-// entrypoint's discovery policy applied, then started. MCP clients enforce
-// short handshake timeouts and each launches its own process, so no catalog
-// fetch or probe may precede ServeStdio and only serve runs the automatic
-// refresh loop. On a Start failure the stack is closed.
+// entrypoint's discovery and workspace expiry policies applied, then started.
+// MCP clients enforce short handshake timeouts and each launches its own
+// process, so no catalog fetch or probe may precede ServeStdio and only serve
+// runs the automatic refresh loop and the workspace sweep. On a Start failure
+// the stack is closed.
 func startMCPStack(ctx context.Context, configPath string, deps ModelDependencies) (*domainStack, error) {
 	ds, err := initDomainWithModelDependencies(ctx, configPath, deps)
 	if err != nil {
 		return nil, err
 	}
 	ds.disableAutomaticDiscovery()
+	ds.disableWorkspaceExpiry()
 	if err := ds.Start(ctx); err != nil {
 		ds.Close(context.Background())
 		return nil, err
