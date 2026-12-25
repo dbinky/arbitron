@@ -263,6 +263,23 @@ ceiling_is() {
   shares 1.1e1 "$(utc)"; ceiling_is 11 exponent
 }
 
+@test "non-standard JSON numbers and a fractional total too small for a double fall back to 8" {
+  at="$(utc)"
+  n=0
+  for total in +12 012 12. 12.0000000000000000001 120000000000000000001e-19 NaN; do
+    n=$((n + 1)); shares "$total" "$at"; ceiling_is 8 "num-$n"
+  done
+  shares 12.0000000000000000000 "$at"; ceiling_is 12 zeros
+}
+
+@test "a shares timestamp in the future falls back to 8" {
+  now_s="$(date -u +%s)"
+  clock "$(utc -d "@$now_s")"
+  shares 12 "$(utc -d "@$((now_s + 1))")"; ceiling_is 8 next-second
+  shares 12 2099-01-01T00:00:00Z; ceiling_is 8 years-ahead
+  shares 12 "$(utc -d "@$now_s")"; ceiling_is 12 exactly-now
+}
+
 @test "an unopenable shares path falls back to 8 without hanging" {
   f="$ARB_TRUSTED_ROOT/shares.json"
   ln -s "$T/nowhere" "$f"; ceiling_is 8 dangling

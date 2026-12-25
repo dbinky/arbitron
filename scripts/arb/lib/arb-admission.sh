@@ -102,9 +102,10 @@
 # allocator's <trusted root>/shares.json gives ARB's current total (decisions
 # 0188, 0191). Its arb_total is used only when the file is a regular file, not
 # a symlink, holding one JSON object in which arb_total is an integer number
-# from 1 to 20 and computed_at is a canonical UTC timestamp at most 12 hours
-# old. Anything else, a read error included, means 8 and never fails the
-# command. A lower ceiling only stops new admissions.
+# from 1 to 20 and computed_at is a canonical UTC timestamp within the
+# preceding 12 hours (never in the future). Anything else, a read error
+# included, means 8 and never fails the command. A lower ceiling only stops
+# new admissions.
 #
 # No maintenance check: admission starts nothing; its callers check the flag.
 # Engine reads go only to the trusted api-url (trust.sh arb_api_get). Without
@@ -458,12 +459,23 @@ count_server() {
 ceiling() {
   CEIL=8
   [ -f "$TR/shares.json" ] && [ ! -L "$TR/shares.json" ] || return 0
+  # One snapshot, so both checks see the same bytes; the clock is read after it.
+  cp "$TR/shares.json" "$TMP/shares.json" 2>/dev/null || return 0
   _now="$(date -u +%s)" && whole "$_now" '[0-9]{1,12}' || return 0
+  # jq reads +12 and 012 and compares as doubles: check the syntax, and that
+  # arb_total's literal is exactly an integer, with python3.
+  python3 -I -c '
+import decimal, json, sys
+def bad(x): raise ValueError(x)
+with open(sys.argv[1], "rb") as f: d = json.loads(f.read().decode("utf-8"), parse_float=decimal.Decimal, parse_constant=bad)
+v = d["arb_total"]
+sys.exit(v != int(v) if 1 <= v <= 20 else 1)
+' "$TMP/shares.json" 2>/dev/null || return 0
   _c="$(jq -rs --argjson now "$_now" "$JQDEFS"'
     if length == 1 and (.[0] | type == "object"
-         and (.arb_total | type == "number" and . == floor and . >= 1 and . <= 20)
-         and (.computed_at | ts) and $now - (.computed_at | fromdateiso8601) <= 43200)
-    then .[0].arb_total | floor else 8 end' "$TR/shares.json" 2>/dev/null)" &&
+         and (.arb_total | type == "number" and . >= 1 and . <= 20)
+         and (.computed_at | ts) and ($now - (.computed_at | fromdateiso8601) | . >= 0 and . <= 43200))
+    then .[0].arb_total | floor else 8 end' "$TMP/shares.json" 2>/dev/null)" &&
     whole "$_c" '[0-9]{1,2}' && CEIL="$_c"
   return 0
 }
