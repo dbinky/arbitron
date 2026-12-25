@@ -19,7 +19,9 @@
 # incomplete run, no semaphore slot) is incomplete. stdout and
 # <evidence>/repeat.json: {head_sha, base_sha, run_id, runner, plan_sha256,
 # root: {dir, name}, count, complete, passed, failed, incomplete,
-# semaphore_wait_seconds}. It writes nothing else and removes nothing. It
+# semaphore_wait_seconds}. An approved record with race: true (decision 0172;
+# nothing on stdin or in the work tree) adds -race to every run, so
+# ARB_RACE_TEST_TIMEOUT applies, and adds race: true to that object. It writes nothing else and removes nothing. It
 # refuses (exit 3) without a test_defect record or a positive
 # ARB_TEST_SEM_LIMIT from the environment (stdin never sets it here). Exit 0
 # whatever the counts: repro-check.sh judges them.
@@ -1248,6 +1250,9 @@ if [ "$MODE" = repeat ]; then
   R_MOD="$(tg show "$B:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
   [ -n "$R_MOD" ] || refuse "no module path in the base go.mod"
   R_PKG="$R_MOD/$R_DIR"
+  # Only the approved record opts into -race (JSON true, nothing else).
+  R_RACE=""
+  if jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1; then R_RACE=-race; fi
   REPEAT=20; R_PASS=0; R_FAIL=0; R_INC=0; R_WAIT=0; R_I=1
   SNAP="$TMP/snap"
   # Run logs stay temporary: only repeat.json is evidence (the secrets gate
@@ -1259,7 +1264,7 @@ if [ "$MODE" = repeat ]; then
     if sem_acquire; then
       R_WAIT=$((R_WAIT + SEM_WAIT))
       R_RC=0
-      go_test "$SNAP" "$SNAP" -count=1 -run "^($R_NAME)\$" "$R_PKG" \
+      go_test "$SNAP" "$SNAP" ${R_RACE:+"$R_RACE"} -count=1 -run "^($R_NAME)\$" "$R_PKG" \
         > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
       sem_release
       case "$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
@@ -1276,10 +1281,11 @@ if [ "$MODE" = repeat ]; then
   done
   jq -n --arg h "$H" --arg b "$B" --arg run "$INIT_RUN" --arg runner "$RUNNER_KIND" --arg psha "$PLAN_SHA" \
     --arg d "$R_DIR" --arg n "$R_NAME" --argjson c "$REPEAT" --argjson p "$R_PASS" --argjson f "$R_FAIL" \
-    --argjson i "$R_INC" --argjson w "$R_WAIT" '
+    --argjson i "$R_INC" --argjson w "$R_WAIT" --arg race "$R_RACE" '
     {head_sha: $h, base_sha: $b, run_id: $run, runner: $runner, plan_sha256: $psha,
      root: {dir: $d, name: $n}, count: $c, complete: ($p + $f), passed: $p, failed: $f,
-     incomplete: $i, semaphore_wait_seconds: $w}' > "$TMP/repeat.json"
+     incomplete: $i, semaphore_wait_seconds: $w}
+    + (if $race == "-race" then {race: true} else {} end)' > "$TMP/repeat.json"
   cp "$TMP/repeat.json" "$EV/repeat.json.tmp.$$"
   mv -f "$EV/repeat.json.tmp.$$" "$EV/repeat.json"
   cat "$TMP/repeat.json"

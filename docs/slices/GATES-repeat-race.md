@@ -64,7 +64,7 @@ test exercises red and kept with the actual repeat evidence.
 
 ## Task 1. Validate and record the race field
 
-- [ ] Add failing Bats tests in `tests/arb/slice-check.bats` using `defect_base`, `DEFECT_FM`, `write_plan`, `check` and the record named by stdout's `plan_sha256`.
+- [x] Add failing Bats tests in `tests/arb/slice-check.bats` using `defect_base`, `DEFECT_FM`, `write_plan`, `check` and the record named by stdout's `plan_sha256`.
   - `race literals are recorded as booleans` checks a passing defect plan
     for each literal, with a tab after the colon in one case. Assert the
     matching JSON boolean in stdout and the record, and that the bound
@@ -90,13 +90,13 @@ test exercises red and kept with the actual repeat evidence.
     names the prerequisite, even when another violation is also present.
     This catches dropping the prerequisite, applying it only for `true`,
     or testing mere presence or an unquoted parse of `test_defect`.
-- [ ] Run `bats --tap --filter '^race ' tests/arb/slice-check.bats` before changing `slice-check.sh`. Observe the failures for the missing field and the missing race violations.
-- [ ] Validate the field from the one private plan copy in `slice-check.sh`, following the existing raw `test_defect` check because `fm_json` strips quotes and flattens lists. Use the validated `TEST_DEFECT` flag for the prerequisite. Carry the boolean into the existing stdout object with `--argjson` so the existing publication path writes it to the trusted record too. Describe the field in the script's header.
-- [ ] Run the focused tests green. Apply the mutations named above one at a time, run the corresponding test and observe its failure, then restore the implementation. Run `bats tests/arb/slice-check.bats` after restoring it.
+- [x] Run `bats --tap --filter '^race ' tests/arb/slice-check.bats` before changing `slice-check.sh`. Observe the failures for the missing field and the missing race violations.
+- [x] Validate the field from the one private plan copy in `slice-check.sh`, following the existing raw `test_defect` check because `fm_json` strips quotes and flattens lists. Use the validated `TEST_DEFECT` flag for the prerequisite. Carry the boolean into the existing stdout object with `--argjson` so the existing publication path writes it to the trusted record too. Describe the field in the script's header.
+- [x] Run the focused tests green. Apply the mutations named above one at a time, run the corresponding test and observe its failure, then restore the implementation. Run `bats tests/arb/slice-check.bats` after restoring it.
 
 ## Task 2. Repeat the approved Go root with the selected timeout
 
-- [ ] Add the failing root test tests/arb/gates.bats:repeat proves a race-only test defect at base and head
+- [x] Add the failing root test tests/arb/gates.bats:repeat proves a race-only test defect at base and head
   Use the suite's Git and repeat fixtures. Write a valid test-defect plan
   with `race: true` for the fixture Go root and run the real
   `scripts/arb/lib/slice-check.sh` against it. Use its returned approval
@@ -126,7 +126,7 @@ test exercises red and kept with the actual repeat evidence.
   one commit, using the ordinary timeout or adding a second timeout,
   sourcing the opt-in from stdin, and omitting or stringifying the race
   marker in evidence.
-- [ ] Add the failing test `repeat uses only the approved race field` in `tests/arb/gates.bats`.
+- [x] Add the failing test `repeat uses only the approved race field` in `tests/arb/gates.bats`.
   Use the repeat approval fixture to vary the trusted JSON field through
   `false`, absent, and `true`. Keep an opposing value in the committed
   work-tree plan and the plan copy used by the fixture, and supply
@@ -141,7 +141,7 @@ test exercises red and kept with the actual repeat evidence.
   override from either stdin location, the work tree or the plan copy,
   enabling race unconditionally or by key presence, and adding a false
   field to legacy evidence.
-- [ ] Run the root alone with `bats --tap --filter '^repeat proves a race-only test defect at base and head$' tests/arb/gates.bats` and run the approval-source test alone. Observe the failures before editing `gates.sh`.
-- [ ] In the repeat branch after the existing approved-test-defect checks, select the optional flag with a JSON boolean comparison against the loaded `plan.json`. Pass it as a literal argument only when enabled, and keep the existing `go_test` call path and timeout helper. Record the same selection in the repeat JSON as described above. Update the repeat header and add a short test-defect paragraph to `scripts/arb/README.md` covering the opt-in, two 20-run proofs, one-test-file rule and the timeout. The planning base has no existing test-defect paragraph there.
-- [ ] Run the two new tests green. Apply the named repeat mutations one at a time, including reads from each untrusted source and presence-based selection, an incorrect timeout, and unconditional race output. Observe the corresponding test fail for each mutation and restore the code before continuing.
-- [ ] Run the root alone again and require exactly one passing TAP result. Run `bats tests/arb/gates.bats tests/arb/slice-check.bats tests/arb/repro-check.bats` and `make test-arb`. Run `shellcheck -x` on the two changed shell scripts with both the CI 0.9 and 0.11 toolchains and keep the scripts POSIX `sh`. For a function reached only through an EXIT trap, the existing narrow `SC2317,SC2329` pattern covers the two analyzer versions where needed. Record baseline failures with a `NOTE:` line and restore all mutations before the slice gates.
+- [x] Run the root alone with `bats --tap --filter '^repeat proves a race-only test defect at base and head$' tests/arb/gates.bats` and run the approval-source test alone. Observe the failures before editing `gates.sh`.
+- [x] In the repeat branch after the existing approved-test-defect checks, select the optional flag with a JSON boolean comparison against the loaded `plan.json`. Pass it as a literal argument only when enabled, and keep the existing `go_test` call path and timeout helper. Record the same selection in the repeat JSON as described above. Update the repeat header and add a short test-defect paragraph to `scripts/arb/README.md` covering the opt-in, two 20-run proofs, one-test-file rule and the timeout. The planning base has no existing test-defect paragraph there.
+- [x] Run the two new tests green. Apply the named repeat mutations one at a time, including reads from each untrusted source and presence-based selection, an incorrect timeout, and unconditional race output. Observe the corresponding test fail for each mutation and restore the code before continuing.
+- [x] Run the root alone again and require exactly one passing TAP result. Run `bats tests/arb/gates.bats tests/arb/slice-check.bats tests/arb/repro-check.bats` and `make test-arb`. Run `shellcheck -x` on the two changed shell scripts with both the CI 0.9 and 0.11 toolchains and keep the scripts POSIX `sh`. For a function reached only through an EXIT trap, the existing narrow `SC2317,SC2329` pattern covers the two analyzer versions where needed. Record baseline failures with a `NOTE:` line and restore all mutations before the slice gates.
