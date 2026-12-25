@@ -85,7 +85,7 @@ existing setup.
   first new test fail at the real commit or its identity assertion and
   every other test pass. Commit both tests together (with the completed
   plan step boxes) before changing production code.
-- [ ] In `scripts/arb/lib/init.sh`, add the identity setup once after the
+- [x] In `scripts/arb/lib/init.sh`, add the identity setup once after the
   clone/reuse branches converge and before the final stdout JSON. Use
   `arb_trusted_root` to resolve `TR` for fresh clones too, and retain the
   reuse path's existing trusted-root checks. Treat a root that cannot be
@@ -108,7 +108,7 @@ existing setup.
   Git settings, trusted-repo settings or other scripts are changed.
   Document this optional clone-local setup in the `init.sh` header and
   in `scripts/arb/README.md`'s init table line.
-- [ ] Run `bats tests/arb/init.bats` and
+- [x] Run `bats tests/arb/init.bats` and
   `shellcheck scripts/arb/lib/init.sh`; both must pass. Run the root alone
   with `bats --tap --filter '^the work tree commits with the trusted root git identity$' tests/arb/init.bats`
   and require its single passing result, as the wiring gate does.

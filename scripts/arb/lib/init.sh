@@ -25,6 +25,10 @@
 #     come from there.
 #   - else the clone is made fresh; if origin has arb/<slug> it is checked out
 #     (resumed), otherwise arb/<slug> is cut from origin/<target>.
+# On both paths, when <trusted root>/git-identity.json ({name, email}, written
+# by the owner) is a valid regular file, user.name and user.email are set in
+# the clone's local config, which the worktree shares. Otherwise they are left
+# alone; this never fails init.
 # base_sha is always the merge-base of the branch and the target, so a
 # resumed branch is judged against where it actually forked (§3).
 #
@@ -128,6 +132,29 @@ else
     fail "no merge-base between $BRANCH and origin/$TARGET"
   HEAD_SHA="$(gx -C "$WORK" rev-parse HEAD)"
 fi
+
+# set_identity: the clone-local commit identity from the trusted root (decision
+# 0194). Optional: every failure leaves init's result unchanged, and the
+# identity is never printed. jq judges the decoded strings, before shell
+# extraction could drop a trailing newline or a NUL.
+set_identity() {
+  arb_trusted_root || return 0
+  _ws="${WS%/}"
+  case "$TR/" in "$_ws"/*) return 0 ;; esac
+  case "$_ws/" in "$TR"/*) return 0 ;; esac
+  _f="$TR/git-identity.json"
+  [ -f "$_f" ] && [ ! -L "$_f" ] || return 0
+  _id="$(jq -cs 'def ok: type == "string" and length > 0 and (explode | all(. != 0 and . != 10));
+      if length == 1 and (.[0] | type == "object" and (.name | ok) and (.email | ok)
+          and (.email | [explode[] | select(. == 64)] | length) == 1)
+      then .[0] else empty end' "$_f" 2>/dev/null)" || return 0
+  [ -n "$_id" ] || return 0
+  _name="$(printf '%s' "$_id" | jq -r .name 2>/dev/null)" || return 0
+  _email="$(printf '%s' "$_id" | jq -r .email 2>/dev/null)" || return 0
+  gx -C "$SRC" config --local --replace-all -- user.name "$_name" >/dev/null 2>&1 || return 0
+  gx -C "$SRC" config --local --replace-all -- user.email "$_email" >/dev/null 2>&1 || return 0
+}
+set_identity
 
 jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \
   --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --argjson resumed "$RESUMED" --argjson reused "$REUSED" \
