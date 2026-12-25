@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/arbitron/arbitron/adapter/sqlite/generated"
@@ -119,6 +120,15 @@ func (r *StepCommitRepo) ReopenRetryBudget(ctx context.Context, invocationID uui
 		return fmt.Errorf("%w: cannot reopen invocation %s by %d attempts (committed=%t, exhausted=%t)",
 			engine.ErrRetryProgressConflict, invocationID, additionalAttempts,
 			row.RetryCommittedAt.Valid, row.RetryExhausted.Int64 != 0)
+	}
+	// SQLite would turn an overflowing sum into a REAL that no read accepts.
+	base := row.RetryAttempt.Int64
+	if v, ok := row.RetryBudget.(int64); ok {
+		base = v
+	}
+	if int64(additionalAttempts) > math.MaxInt64-base {
+		return fmt.Errorf("%w: reopening invocation %s by %d attempts overflows its budget of %d",
+			engine.ErrRetryProgressConflict, invocationID, additionalAttempts, base)
 	}
 	n, err := q.ReopenRetryProgress(ctx, generated.ReopenRetryProgressParams{
 		AdditionalAttempts: int64(additionalAttempts), ReopenInvocationID: inv,
