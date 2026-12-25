@@ -225,7 +225,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   an ordinary stage pipeline whose profiles resolve on one family can run
   with that family. Keep the guide consistent with the dependency's actual
   bundled aliases and the separate judge-defaults slice.
-- [ ] Run `go test ./cmd/arbitron/ -run '^TestProfileReadiness_Root$' -count=1`,
+- [x] Run `go test ./cmd/arbitron/ -run '^TestProfileReadiness_Root$' -count=1`,
   the tests of all touched Go packages, and the slice gates. Re-run the root
   and affected packages under the race gate. Verify that the domain-to-adapter
   dependency gate passes and the change stays within the recorded scope.
