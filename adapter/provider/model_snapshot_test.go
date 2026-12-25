@@ -384,6 +384,41 @@ func TestSnapshotRunnableModelFamilies(t *testing.T) {
 	})
 }
 
+// Bindings that cannot be shown to run are left out, not reported as faults.
+func TestSnapshotRunnableModelFamilies_Edges(t *testing.T) {
+	sub := provider.Profile{Alias: "sub", Kind: provider.ProfileKindChat, Model: "claude-opus-4-1"}
+	routed := provider.Profile{Alias: "routed", Kind: provider.ProfileKindChat, ConnectionRef: "or", Model: "deepseek/deepseek-v4.1-flash"}
+	unknown := provider.Profile{Alias: "unknown", Kind: provider.ProfileKindChat, Model: "mystery-model-1"}
+	f := newInvFixture()
+	anthropic := modelidentity.ClassifyFamily("", sub.Model)
+
+	for _, tc := range []struct {
+		name     string
+		store    provider.ConnectionStore
+		profiles []provider.Profile
+		want     []modelidentity.Family
+	}{
+		{"no connection store", nil, []provider.Profile{sub, routed}, []modelidentity.Family{anthropic}},
+		{"unresolved identity", f.conns, []provider.Profile{sub, unknown}, []modelidentity.Family{anthropic}},
+		{"nothing runnable", f.conns, []provider.Profile{routed, unknown}, []modelidentity.Family{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), tc.store, modelidentity.NewVersionResolver(), f.build(t), nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("missing ports", func(t *testing.T) {
+		cache := adapterprovider.NewProfileCacheFromProfiles(sub)
+		_, err := adapterprovider.NewModelSnapshotter(cache, f.conns, modelidentity.NewVersionResolver(), nil, nil).RunnableModelFamilies(context.Background())
+		require.Error(t, err)
+		_, err = adapterprovider.NewModelSnapshotter(cache, f.conns, nil, f.build(t), nil).RunnableModelFamilies(context.Background())
+		require.ErrorIs(t, err, provider.ErrSelectionPortsMissing)
+	})
+}
+
 type faultyGet struct {
 	provider.ConnectionStore
 	err error

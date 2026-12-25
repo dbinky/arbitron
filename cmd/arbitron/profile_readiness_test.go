@@ -179,14 +179,14 @@ func TestProfileReadiness_Root(t *testing.T) {
 		_, err = rand.Read(secretBytes)
 		require.NoError(t, err)
 		secret := hex.EncodeToString(secretBytes)
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "router", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "router", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, secret))
 		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "prefixed", Kind: provider.ProfileKindChat,
 			ConnectionRef: "router", SelectionMode: provider.SelectionPinned, Model: "anthropic/claude-sonnet-4-5-20250929"})
 		require.NoError(t, err)
 		assertRefused("ARB-baseline")
 
 		// A second vendor whose connection is missing supplies no family.
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, secret))
 		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "unused-second", Kind: provider.ProfileKindChat,
 			ConnectionRef: "second", SelectionMode: provider.SelectionPinned, Model: "deepseek/deepseek-v4.1-flash"})
 		require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestProfileReadiness_Root(t *testing.T) {
 		assertRefused("ARB-gate-smoke")
 
 		// Restoring the connection through the service clears the refusal live.
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, secret))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, secret))
 		assertStarts("ARB-baseline")
 		assertStarts("ARB-gate-smoke")
 	})
@@ -225,7 +225,7 @@ func TestProfileReadiness_Root(t *testing.T) {
 		secretBytes := make([]byte, 16)
 		_, err = rand.Read(secretBytes)
 		require.NoError(t, err)
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, hex.EncodeToString(secretBytes)))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "second", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, hex.EncodeToString(secretBytes)))
 		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "second-judge", Kind: provider.ProfileKindChat,
 			ConnectionRef: "second", SelectionMode: provider.SelectionPinned, Model: "deepseek/deepseek-v4.1-flash"})
 		require.NoError(t, err)
@@ -293,7 +293,7 @@ func TestProfileReadiness_Root(t *testing.T) {
 		secretBytes := make([]byte, 16)
 		_, err := rand.Read(secretBytes)
 		require.NoError(t, err)
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "gone", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, hex.EncodeToString(secretBytes)))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "gone", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, hex.EncodeToString(secretBytes)))
 		_, _, err = ds.profileSvc.Create(admin, provider.Profile{Alias: "local-missing", Kind: provider.ProfileKindChat,
 			ConnectionRef: "gone", SelectionMode: provider.SelectionPinned, Model: "deepseek/deepseek-v4.1-flash"})
 		require.NoError(t, err)
@@ -402,7 +402,7 @@ func TestProfileReadiness_Root(t *testing.T) {
 		// Restoring the named connection clears its finding live. It also lets the
 		// refresh below run: a stored profile with a dangling connection leaves the
 		// execution-path inventory incomplete, so no pending seed can be proved.
-		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "gone", Provider: "openrouter", BaseURL: "https://models.example.invalid/v1"}, hex.EncodeToString(secretBytes)))
+		require.NoError(t, ds.connSvc.Create(admin, provider.Connection{Name: "gone", Provider: "openrouter", BaseURL: "https://models.example.com/v1"}, hex.EncodeToString(secretBytes)))
 		assert.Empty(t, readiness(validate(), "local"))
 
 		setCatalogDown(catalog, false)

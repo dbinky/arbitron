@@ -1167,3 +1167,37 @@ func TestReplaceProfileSeedLeavesCompletedAliasRecordAlone(t *testing.T) {
 	assert.Equal(t, before, readSeedRowState(t, db.DB, "a"))
 	assert.Equal(t, "bundled", before.Source)
 }
+
+// Reading definitions for validation never writes, and a bad or unreachable
+// journal is an error rather than an empty list.
+func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
+	ctx := context.Background()
+	db := setupTestDB(t).DB
+	repo := NewProfileRepo(db)
+
+	got, err := repo.ReadPendingProfileDefinitions(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Zero(t, markerCount(t, db), "a read does not mark the journal seeded")
+
+	_, err = repo.PendingProfileSeed(ctx, []provider.Profile{
+		pinnedProfile("done", "claude-sonnet-5-5"), seedFollowingProfile("waiting", "opus"),
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.CompleteProfileSeed(ctx, "done"))
+	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "waiting", got[0].Alias)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = repo.ReadPendingProfileDefinitions(cancelled)
+	require.ErrorIs(t, err, context.Canceled)
+
+	_, err = db.Exec(`UPDATE profile_seed_pending SET profile_json = '{'`)
+	require.NoError(t, err)
+	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	require.Error(t, err)
+	assert.Nil(t, got)
+}
