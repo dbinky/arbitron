@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -105,24 +107,55 @@ func prepareRootDB(t *testing.T, configYAML string, legacy bool, seed func(*test
 	dbPath := filepath.Join(filepath.Dir(configPath), "arbitron.db")
 	db, err := adaptsqlite.Open(dbPath)
 	require.NoError(t, err)
-	require.NoError(t, adaptsqlite.RunMigrations(db))
 	if legacy {
-		var highest int
-		require.NoError(t, db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&highest))
-		require.Equal(t, 42, highest,
-			"this fixture returns the database to migration 041; a later migration needs the fixture reviewed")
-		down, err := os.ReadFile(filepath.Join("..", "..", "adapter", "sqlite", "migrations", "042_profile_default_seed.down.sql"))
-		require.NoError(t, err)
-		_, err = db.Exec(string(down))
-		require.NoError(t, err)
-		_, err = db.Exec(`DELETE FROM schema_migrations WHERE version = 42`)
-		require.NoError(t, err)
+		migrateRootDBTo041(t, db)
+	} else {
+		require.NoError(t, adaptsqlite.RunMigrations(db))
 	}
 	if seed != nil {
 		seed(t, db)
 	}
 	require.NoError(t, db.Close())
 	return configPath
+}
+
+// migrateRootDBTo041 builds the legacy fixture from the up files: the ledger as
+// RunMigrations creates it, then every migration through 041. Rolling later
+// migrations back instead would leave their added columns behind.
+func migrateRootDBTo041(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ups, err := filepath.Glob(filepath.Join("..", "..", "adapter", "sqlite", "migrations", "*.up.sql"))
+	require.NoError(t, err)
+	require.NotEmpty(t, ups)
+	sort.Strings(ups)
+	var highest int
+	_, err = fmt.Sscanf(filepath.Base(ups[len(ups)-1]), "%d_", &highest)
+	require.NoError(t, err)
+	require.Equal(t, 43, highest,
+		"this fixture stops at migration 041; a later migration needs the fixture reviewed")
+
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ'))
+	)`)
+	require.NoError(t, err)
+	for _, path := range ups {
+		var version int
+		_, err := fmt.Sscanf(filepath.Base(path), "%d_", &version)
+		require.NoError(t, err)
+		if version > 41 {
+			break
+		}
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		_, err = tx.Exec(string(body))
+		require.NoError(t, err, path)
+		_, err = tx.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, version)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+	}
 }
 
 func openRootDB(t *testing.T, configPath string) *sql.DB {
@@ -294,6 +327,26 @@ func assertFreshBundledProfile(t *testing.T, ds *domainStack, alias string) {
 	assert.Equal(t, bundledRootModel[alias], stored.Model, "%s follows the newest usable base model of its tier", alias)
 	assert.Equal(t, bundledRootEffort[alias], stored.Effort, "%s stores its bundled effort", alias)
 	assert.Equal(t, provider.ContextDefault, stored.ContextWindow, "%s leaves the context axis at its default", alias)
+}
+
+func TestPauseHoldStore_LegacyBoot(t *testing.T) {
+	configPath := prepareRootDB(t, "", true, nil)
+	before := openRootDB(t, configPath)
+	var highest, ledger, columns int
+	require.NoError(t, before.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&highest))
+	require.Equal(t, 41, highest)
+	require.NoError(t, before.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version IN (42, 43)`).Scan(&ledger))
+	require.Zero(t, ledger)
+	require.NoError(t, before.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'pause_hold'`).Scan(&columns))
+	require.Zero(t, columns)
+	require.NoError(t, before.Close())
+
+	ds := bootRootAt(t, configPath, &shippedCatalog{})
+	for _, version := range []int{42, 43} {
+		var applied int
+		require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&applied))
+		assert.Equal(t, 1, applied, "migration %d is applied once", version)
+	}
 }
 
 func TestBundledDefaultProfiles_Root(t *testing.T) {
