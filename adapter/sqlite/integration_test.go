@@ -19,12 +19,7 @@ type testDB struct {
 
 func setupTestDB(t *testing.T) testDB {
 	t.Helper()
-	db, err := Open(":memory:")
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
-	err = RunMigrations(db)
-	require.NoError(t, err)
-	return testDB{DB: db}
+	return testDB{DB: openMigratedMemoryDB(t)}
 }
 
 // ---------------------------------------------------------------------------

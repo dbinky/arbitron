@@ -1,0 +1,113 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A full migration run costs seconds under the race detector, which is most of
+// the deadline many tests give their whole body. migratedTemplate runs the real
+// migrations once per test binary; each test then loads a private copy.
+var migratedTemplate = sync.OnceValues(func() ([]byte, error) {
+	db, err := Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	if err := RunMigrations(db); err != nil {
+		return nil, err
+	}
+	var image []byte
+	err = rawSQLiteConn(db, func(c serializableConn) error {
+		image, err = c.Serialize()
+		return err
+	})
+	return image, err
+})
+
+type serializableConn interface {
+	Serialize() ([]byte, error)
+	Deserialize([]byte) error
+}
+
+func rawSQLiteConn(db *sql.DB, fn func(serializableConn) error) error {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Raw(func(driverConn any) error {
+		c, ok := driverConn.(serializableConn)
+		if !ok {
+			return fmt.Errorf("sqlite driver %T cannot serialize", driverConn)
+		}
+		return fn(c)
+	})
+}
+
+// openMigratedMemoryDB returns a private, fully migrated in-memory database.
+// Open limits the pool to one connection, so the loaded copy stays in use.
+func openMigratedMemoryDB(t *testing.T) *sql.DB {
+	t.Helper()
+	image, err := migratedTemplate()
+	require.NoError(t, err)
+	db, err := Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	require.NoError(t, rawSQLiteConn(db, func(c serializableConn) error { return c.Deserialize(image) }))
+	// Loading the image replaces the database, resetting its own settings.
+	for _, pragma := range []string{"PRAGMA secure_delete=ON", "PRAGMA synchronous=NORMAL"} {
+		_, err = db.Exec(pragma)
+		require.NoError(t, err)
+	}
+	return db
+}
+
+// The copy must be indistinguishable from a freshly migrated database, and
+// private to its test.
+func TestMigratedTemplateMatchesFreshMigration(t *testing.T) {
+	fresh, err := Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { fresh.Close() })
+	require.NoError(t, RunMigrations(fresh))
+	copied := openMigratedMemoryDB(t)
+
+	for _, query := range []string{
+		`SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master ORDER BY type, name`,
+		`SELECT CAST(version AS TEXT) FROM schema_migrations ORDER BY version`,
+		`SELECT username || ' ' || role FROM users ORDER BY username`,
+		`PRAGMA foreign_keys`,
+		`PRAGMA secure_delete`,
+		`PRAGMA synchronous`,
+		`PRAGMA journal_mode`,
+		`PRAGMA busy_timeout`,
+	} {
+		assert.Equal(t, queryStrings(t, fresh, query), queryStrings(t, copied, query), query)
+	}
+	require.NoError(t, RunMigrations(copied), "a copy has nothing left to migrate")
+
+	_, err = copied.Exec(`DELETE FROM users`)
+	require.NoError(t, err)
+	assert.NotEmpty(t, queryStrings(t, openMigratedMemoryDB(t), `SELECT username FROM users`), "copies are independent")
+}
+
+func queryStrings(t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+	rows, err := db.Query(query)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
