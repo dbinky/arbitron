@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -490,17 +492,44 @@ func init() {
 	)
 }
 
+// bootShapeStackWithLogger is bootShapeStack with the stack's logger replaced
+// before Start: startup launches goroutines that read ds.logger, so it must not
+// be assigned afterwards.
+func bootShapeStackWithLogger(t *testing.T, logger *slog.Logger) *domainStack {
+	t.Helper()
+	root := t.TempDir()
+	workspaceDir := filepath.Join(root, "workspaces")
+	require.NoError(t, os.MkdirAll(workspaceDir, 0o700))
+	configPath := filepath.Join(root, "config.yaml")
+	cfg := "" +
+		"auth:\n  mode: \"local\"\n" +
+		"database:\n  path: " + yamlQuote(filepath.Join(root, "arbitron.db")) + "\n" +
+		"workspace:\n  path: " + yamlQuote(workspaceDir) + "\n" +
+		"samples:\n  seed: false\n  sourcedir: \"\"\n" +
+		"logging:\n  level: \"error\"\n  file: " + yamlQuote(filepath.Join(root, "arbitron.log")) + "\n" +
+		"queue:\n  globalcap: 5\n  perusercap: 5\n" +
+		groupTestProfilesYAML
+	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
+	ds, err := initDomainWithModelDependencies(context.Background(), configPath, ModelDependencies{
+		FetchTransport: catalogHTTPLeaf(func(*http.Request) (*http.Response, error) { return nil, errOfflineCatalog }),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(context.Background()) })
+	ds.logger = logger
+	require.NoError(t, ds.Start(context.Background()))
+	return ds
+}
+
 // TestProviderToolSecretsNeverReachEitherSurface reads the raw bytes of both
 // surfaces for every credential-handling path, success and failure alike.
 func TestProviderToolSecretsNeverReachEitherSurface(t *testing.T) {
 	setShapeMasterKey(t)
-	ds, _ := bootShapeStack(t)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ds := bootShapeStackWithLogger(t, logger)
 	previous := slog.Default()
 	slog.SetDefault(logger)
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	ds.logger = logger
 	seedShapeDiscovery(shapeProbes{err: shapeSecretProbeErr})(t, ds)
 	ctx := adminCtxForLocalUser(t, ds)
 	srv := newMCPServer(ds)
