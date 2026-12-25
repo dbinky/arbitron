@@ -140,11 +140,12 @@ fi
 physical() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 
 # own_clone <physical workspace>: true when $SRC/.git is a real directory in the
-# workspace, its config is not a symlink, and both $SRC and the work tree use it
-# as their shared git directory. A reused workspace may hold anything.
+# workspace, its config is not a symlink, and both the work tree and $SRC use it
+# as their shared git directory. A reused workspace may hold anything, so $SRC is
+# inspected only once the work tree is known to share it.
 own_clone() {
   [ ! -L "$SRC" ] && [ ! -L "$SRC/.git" ] && [ ! -L "$SRC/.git/config" ] || return 1
-  for _d in "$SRC" "$WORK"; do
+  for _d in "$WORK" "$SRC"; do
     _c="$(gx -C "$_d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
     [ "$(physical "$_c")" = "$1/src/.git" ] || return 1
   done
@@ -158,7 +159,6 @@ set_identity() {
   [ "$_ws" != / ] && [ "$_tr" != / ] || return 0
   case "$_tr/" in "$_ws"/*) return 0 ;; esac
   case "$_ws/" in "$_tr"/*) return 0 ;; esac
-  own_clone "$_ws" || return 0
   _f="$_tr/git-identity.json"
   [ -f "$_f" ] && [ ! -L "$_f" ] || return 0
   _id="$(jq -cs 'def ok: type == "string" and length > 0 and (explode | all(. != 0 and . != 10));
@@ -166,6 +166,7 @@ set_identity() {
           and (.email | [explode[] | select(. == 64)] | length) == 1)
       then .[0] else empty end' "$_f" 2>/dev/null)" || return 0
   [ -n "$_id" ] || return 0
+  own_clone "$_ws" || return 0
   _name="$(printf '%s' "$_id" | jq -r .name 2>/dev/null)" || return 0
   _email="$(printf '%s' "$_id" | jq -r .email 2>/dev/null)" || return 0
   gx -C "$SRC" config --local --replace-all -- user.name "$_name" >/dev/null 2>&1 || return 0

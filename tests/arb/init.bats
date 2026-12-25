@@ -495,3 +495,15 @@ no_identity() {
   run grep -c 'arb test' "$T/moved.git/config"
   [ "$output" = 0 ]
 }
+
+@test "resume with a standalone work tree never inspects an unrelated src repository" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  git clone -q "$URL" "$WS/work"
+  git -C "$WS/work" checkout -q -b arb/feat-x
+  mkrepo "$WS/src"
+  rm "$WS/src/.git/config"
+  mkfifo "$WS/src/.git/config"
+  run --separate-stderr timeout 60 bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$LIB/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+}
