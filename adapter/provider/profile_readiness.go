@@ -11,9 +11,10 @@ import (
 )
 
 // PendingDefinitionReader reads the journaled profile definitions that are not
-// yet stored, without changing them.
+// yet stored, without changing them. The set names the aliases whose definition
+// is the bundled default's, as their seed record has it.
 type PendingDefinitionReader interface {
-	ReadPendingProfileDefinitions(ctx context.Context) ([]provider.Profile, error)
+	ReadPendingProfileDefinitions(ctx context.Context) ([]provider.Profile, map[string]bool, error)
 }
 
 // ProfileReadinessReader implements workflow.ProfileReadinessReader over the
@@ -44,7 +45,7 @@ func NewProfileReadinessReader(cache *ProfileCache, pending PendingDefinitionRea
 func (r *ProfileReadinessReader) ProfileReadiness(ctx context.Context, aliases []string) (map[string]workflow.ProfileReadiness, error) {
 	out := make(map[string]workflow.ProfileReadiness, len(aliases))
 	err := r.gate.WithRead(ctx, func(ctx context.Context) error {
-		pending, err := r.pending.ReadPendingProfileDefinitions(ctx)
+		pending, fromBundle, err := r.pending.ReadPendingProfileDefinitions(ctx)
 		if err != nil {
 			return fmt.Errorf("provider: reading pending profile definitions: %w", err)
 		}
@@ -73,7 +74,7 @@ func (r *ProfileReadinessReader) ProfileReadiness(ctx context.Context, aliases [
 			case missing:
 				readiness.MissingConnection = p.ConnectionRef
 			case !isStored:
-				readiness.UnresolvedFamily = r.family(p, routeProvider)
+				readiness.UnresolvedFamily = r.family(p, routeProvider, fromBundle[alias])
 			}
 			out[alias] = readiness
 		}
@@ -105,8 +106,9 @@ func (r *ProfileReadinessReader) connection(ctx context.Context, p provider.Prof
 }
 
 // family names the vendor a pending definition needs: the followed vendor, else
-// the vendor of its model, else that of the bundled default which repairs it.
-func (r *ProfileReadinessReader) family(p provider.Profile, routeProvider string) string {
+// the vendor of its model, else, only when the definition is the bundled one,
+// that of the bundled default. An override never borrows the bundled vendor.
+func (r *ProfileReadinessReader) family(p provider.Profile, routeProvider string, fromBundle bool) string {
 	if p.FollowTarget != nil && p.FollowTarget.Provider != "" {
 		return p.FollowTarget.Provider
 	}
@@ -114,7 +116,7 @@ func (r *ProfileReadinessReader) family(p provider.Profile, routeProvider string
 		return string(family)
 	}
 	for _, b := range r.bundled {
-		if b.Alias == p.Alias && b.FollowTarget != nil {
+		if fromBundle && b.Alias == p.Alias && b.FollowTarget != nil {
 			return b.FollowTarget.Provider
 		}
 	}

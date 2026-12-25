@@ -339,9 +339,30 @@ func (r *ProfileRepo) PendingProfileSeed(ctx context.Context, candidates []provi
 // ReadPendingProfileDefinitions returns the journaled definitions that are not
 // yet stored, in journal order, without writing anything. A row is the actual
 // pending candidate, config-owned or bundled; an alias that was only offered (a
-// per-alias record with no journal row) has no definition here.
-func (r *ProfileRepo) ReadPendingProfileDefinitions(ctx context.Context) ([]provider.Profile, error) {
-	return readPendingSeeds(ctx, r.db)
+// per-alias record with no journal row) has no definition here. The set names
+// the aliases whose per-alias record says the candidate is the bundled one.
+func (r *ProfileRepo) ReadPendingProfileDefinitions(ctx context.Context) ([]provider.Profile, map[string]bool, error) {
+	pending, err := readPendingSeeds(ctx, r.db)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT alias FROM profile_default_seed WHERE source = 'bundled'`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	bundled := map[string]bool{}
+	for rows.Next() {
+		var alias string
+		if err := rows.Scan(&alias); err != nil {
+			return nil, nil, err
+		}
+		bundled[alias] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return pending, bundled, rows.Close()
 }
 
 // readPendingSeeds decodes the pending journal in position order.

@@ -131,7 +131,7 @@ func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
 		return n
 	}
 
-	got, err := repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err := repo.ReadPendingProfileDefinitions(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 	assert.Zero(t, marks(), "a read does not mark the journal seeded")
@@ -142,19 +142,30 @@ func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, repo.CompleteProfileSeed(ctx, "done"))
-	got, err = repo.ReadPendingProfileDefinitions(ctx)
+
+	// Only a row the seed record calls bundled is reported as such.
+	_, err = repo.EnqueueDefaultSeeds(ctx,
+		[]provider.Profile{{Alias: "stock", Kind: provider.ProfileKindChat}, {Alias: "override", Kind: provider.ProfileKindChat}},
+		[]provider.Profile{{Alias: "override", Kind: provider.ProfileKindChat}}, nil)
+	require.NoError(t, err)
+	_, bundled, err := repo.ReadPendingProfileDefinitions(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"stock": true}, bundled)
+	require.NoError(t, repo.CompleteProfileSeed(ctx, "stock"))
+	require.NoError(t, repo.CompleteProfileSeed(ctx, "override"))
+	got, _, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "waiting", got[0].Alias)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = repo.ReadPendingProfileDefinitions(cancelled)
+	_, _, err = repo.ReadPendingProfileDefinitions(cancelled)
 	require.ErrorIs(t, err, context.Canceled)
 
 	_, err = db.Exec(`UPDATE profile_seed_pending SET profile_json = '{'`)
 	require.NoError(t, err)
-	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.Error(t, err)
 	assert.Nil(t, got)
 }
