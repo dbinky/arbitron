@@ -429,3 +429,69 @@ no_identity() {
   [[ "$output$stderr" != *PWNED* ]]
   [ -z "$(find "$T" -name PWNED)" ]
 }
+
+@test "a trusted root that aliases into the workspace sets no identity" {
+  write_identity "$WS/trusted"
+  ln -s "$WS/trusted" "$T/alias"
+  ARB_TRUSTED_ROOT="$T/alias" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  mkdir -p "$T/elsewhere"
+  WS="$T/ws-dots"
+  write_identity "$WS/trusted"
+  ARB_TRUSTED_ROOT="$T/elsewhere/../ws-dots/trusted" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  mkdir -p "$T/real-ws"
+  ln -s "$T/real-ws" "$T/link-ws"
+  write_identity "$T/real-ws/trusted"
+  WS="$T/link-ws"
+  ARB_TRUSTED_ROOT="$T/real-ws/trusted" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+}
+
+@test "resume never writes an identity outside the workspace's own clone" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  mkrepo "$T/other"
+  git clone -q "$URL" "$WS/work"
+  git -C "$WS/work" checkout -q -b arb/feat-x
+
+  # src is a symlink to an unrelated repository.
+  ln -s "$T/other" "$WS/src"
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  no_identity "$T/other"
+
+  # src is a real clone that the standalone work tree does not share.
+  rm "$WS/src"
+  git clone -q "$URL" "$WS/src"
+  init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+}
+
+@test "resume never follows a redirected git directory or config out of the clone" {
+  init
+  write_identity "$ARB_TRUSTED_ROOT"
+  mkrepo "$T/other"
+  mv "$WS/src/.git/config" "$T/shared-config"
+  ln -s "$T/shared-config" "$WS/src/.git/config"
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  run grep -c 'arb test' "$T/shared-config"
+  [ "$output" = 0 ]
+
+  rm "$WS/src/.git/config"
+  mv "$T/shared-config" "$WS/src/.git/config"
+  mv "$WS/src/.git" "$T/moved.git"
+  ln -s "$T/moved.git" "$WS/src/.git"
+  init
+  [ "$status" -eq 0 ]
+  run grep -c 'arb test' "$T/moved.git/config"
+  [ "$output" = 0 ]
+}
