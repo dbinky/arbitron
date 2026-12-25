@@ -32,7 +32,7 @@ root. The host file stays on the host (0192).
 All tests and the title-only rename are written in the red step, in one
 test commit before any change to the script.
 
-- [ ] Write the failing root test `tests/arb/arb-admission.bats:the ceiling is the shares file arb_total when fresh and 8 otherwise`
+- [x] Write the failing root test `tests/arb/arb-admission.bats:the ceiling is the shares file arb_total when fresh and 8 otherwise`
   using the suite's `reserve_slice`, `adm` and `j` helpers. Define it as
   one plain `@test` block, closed by `}` at column zero. Use
   `$ARB_TRUSTED_ROOT` from `setup()` as the test's `TR`. Write
@@ -59,7 +59,7 @@ test commit before any change to the script.
   of 20 and call `adm --restore` for that run with `--limit 20`. Require
   exit 0, `restored: true`, `admitted: true`, `.count` 12 and `.limit`
   20. This proves the retry path also uses the current file.
-- [ ] In the same test commit, add `tests/arb/arb-admission.bats:a missing or unreadable or out of range shares file falls back to 8`.
+- [x] In the same test commit, add `tests/arb/arb-admission.bats:a missing or unreadable or out of range shares file falls back to 8`.
   For each of the following, call `adm --reserve --workflow ARB-fix` with
   `--limit 12` and a distinct token, and assert exit 0 and numeric `.limit`
   equal to 8. Replace or remove the file between cases. Use the same UTC
@@ -89,17 +89,17 @@ test commit before any change to the script.
   test fail on the original fixed ceiling as well. Also check the lower
   endpoint of the permitted range with a fresh total 1 and `--limit 12`,
   requiring `.limit` 1 and refusal when the existing count is above it.
-- [ ] ARB-ALLOW delete-test tests/arb/arb-admission.bats:the limit is min(8, --limit)
-- [ ] Rename `the limit is min(8, --limit)` to `the limit is min(8, --limit) without a shares file`.
+- [x] ARB-ALLOW delete-test tests/arb/arb-admission.bats:the limit is min(8, --limit)
+- [x] Rename `the limit is min(8, --limit)` to `the limit is min(8, --limit) without a shares file`.
   The authorization above is for the title change because the tamper gate
   keys Bats tests by file and title. Keep its body and all assertions
   intact. Leave `eight ARB runs fit and a ninth is refused (decision 0137)`
   as it is. Neither test creates a shares file.
-- [ ] Run `bats tests/arb/arb-admission.bats` and observe the two new tests
+- [x] Run `bats tests/arb/arb-admission.bats` and observe the two new tests
   fail on the fixed 8 (the root's ninth admission and the fallback test's
   fresh-file control). Every other test must pass. Commit the test changes
   together before editing the script.
-- [ ] In `arb-admission.sh`, compute the ceiling once after the trusted root
+- [x] In `arb-admission.sh`, compute the ceiling once after the trusted root
   has been resolved, under the existing admission lock. Default to 8
   (0137). Read `$TR/shares.json` with jq once when it is a regular file
   and is not a symlink. Use its `arb_total` only if the file parses as
@@ -120,4 +120,4 @@ test commit before any change to the script.
   Update both header comments referring to `min(8, --limit)` and the
   admission line in `scripts/arb/README.md` to describe this rule, the
   fresh-file criteria and fallback, citing decisions 0137, 0188 and 0191.
-- [ ] Run `bats --tap --filter '^the ceiling is the shares file arb_total when fresh and 8 otherwise$' tests/arb/arb-admission.bats` to prove the approved root alone. Run `bats tests/arb/arb-admission.bats` and `shellcheck scripts/arb/lib/arb-admission.sh` and see both pass.
+- [x] Run `bats --tap --filter '^the ceiling is the shares file arb_total when fresh and 8 otherwise$' tests/arb/arb-admission.bats` to prove the approved root alone. Run `bats tests/arb/arb-admission.bats` and `shellcheck scripts/arb/lib/arb-admission.sh` and see both pass.
