@@ -282,3 +282,41 @@ rejects_pin() {
   check
   [ "$status" -eq 0 ]
 }
+
+@test "no variable of the caller reaches either claude call" {
+  prepare
+  export XDG_CONFIG_HOME="$T/caller-home" NODE_OPTIONS=--no-warnings
+  stub claude "$(home_guard)
+if env | grep -qE '^(XDG_CONFIG_HOME|NODE_OPTIONS)='; then exit 3; fi
+case \"\$1\" in
+  --version) echo '$PIN (Claude Code)' ;;
+  plugin) echo '$REPORT' ;;
+esac"
+  check
+  [ "$status" -eq 0 ]
+}
+
+@test "warnings on stderr do not spoil the version or the report" {
+  prepare
+  stub claude "echo 'warning: noise' >&2
+case \"\$1\" in
+  --version) echo '$PIN (Claude Code)' ;;
+  plugin) echo '$REPORT' ;;
+esac"
+  check
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "claude-cli-check: ok $PIN" ]
+}
+
+@test "a claude under the expected prefix but outside its bin fails" {
+  prepare
+  clean_env_stub
+  mkdir -p "$T/job-cli/lib"
+  cp "$T/stubs/claude" "$T/job-cli/lib/claude"
+  export PATH="$T/job-cli/lib:$PATH"
+  export EXPECT_CLI_PREFIX="$T/job-cli"
+  check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$T/job-cli/lib/claude"* ]]
+  [ -z "$(calls claude)" ]
+}
