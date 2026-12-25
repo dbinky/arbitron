@@ -151,6 +151,18 @@ the holder's pid.
 
 Every node can retry, halt, skip or route on error.
 
+### Workspace expiry
+
+Arbitron deletes the workspaces of ended runs: failed, cancelled, and any
+completed run whose workspace was left behind. It is on by default, with a
+limit of 7 days. Every run in the same spawn tree (parents, children and
+siblings) must be over and unchanged for that long. Paused runs never expire. Run records and traces are kept.
+
+Before the first deletion you get a notification, and nothing is deleted for
+3 days. An expired run can be rerun but not retried. Set
+`workspace.retentiondays` to change the limit, or to `0` to turn expiry off.
+See [Workspace expiry](docs/install/README.md#workspace-expiry).
+
 ## Models, connections and profiles
 
 Nodes never name a vendor. They reference a **profile** by alias:

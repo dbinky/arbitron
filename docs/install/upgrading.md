@@ -53,8 +53,24 @@ the server is reachable, the server's.
 > | macOS / Linux local | `~/.arbitron/data/arbitron.db` |
 > | Linux shared | `/var/lib/arbitron/arbitron.db` |
 >
+> An older binary ignores the mark on a run whose
+> [workspace expired](README.md#workspace-expiry): it will retry such a run in an
+> empty workspace. After a rollback, rerun those runs instead of retrying them.
+>
 > Stop the service before copying the DB and key files. Always review the release notes
 > for the version you are upgrading to.
+
+### Ended runs' workspaces now expire (workspace expiry release)
+
+Upgrading an existing host turns on [workspace expiry](README.md#workspace-expiry)
+with a 7-day limit. **The upgrade starts the notice:** the first sweep that
+finds something to delete, normally right after the restart, raises a
+notification. Nothing is deleted for 3 days after it.
+
+In those 3 days, copy out anything you need from old workspaces. Retrying a
+failed run keeps its workspace while the run is active, and restarts its
+limit. To keep every workspace, set `workspace.retentiondays: 0` (or
+`ARBITRON_WORKSPACE_RETENTIONDAYS=0`) and restart.
 
 ### Default profiles are bundled (bundled default profiles release)
 

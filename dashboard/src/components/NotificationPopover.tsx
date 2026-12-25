@@ -23,6 +23,53 @@ function shortId(id: string): string {
   return id.slice(0, 8)
 }
 
+/** The instance id the server sends for a notification about no run. */
+const NO_INSTANCE_ID = '00000000-0000-0000-0000-000000000000'
+
+interface NotificationRowProps {
+  item: NotificationItem
+  onItemClick: (instanceId: string) => void
+  /** Omitted for dismissed rows, which are faded and offer no controls. */
+  onDismiss?: (e: React.MouseEvent, id: string) => void
+}
+
+function NotificationRow({ item, onItemClick, onDismiss }: NotificationRowProps) {
+  const hasInstance = !!item.instanceId && item.instanceId !== NO_INSTANCE_ID
+
+  return (
+    <div
+      className={hasInstance ? styles.item : `${styles.item} ${styles.itemStatic}`}
+      style={onDismiss ? undefined : { opacity: 0.6 }}
+      onClick={hasInstance ? () => onItemClick(item.instanceId) : undefined}
+    >
+      <span className={styles.itemIcon}>{typeIcon(item.type)}</span>
+      <div className={styles.itemBody}>
+        <div className={styles.itemWorkflow}>
+          {item.workflowName}{' '}
+          {hasInstance && (
+            <span className={styles.itemMeta}>{shortId(item.instanceId)}</span>
+          )}
+        </div>
+        {item.message && <div className={styles.itemMessage}>{item.message}</div>}
+        <div className={styles.itemMeta}>{relativeTime(item.createdAt)}</div>
+      </div>
+      {onDismiss && (
+        <>
+          {!item.read && <span className={styles.unreadDot} />}
+          <button
+            className={styles.dismissButton}
+            title="Dismiss"
+            aria-label="Dismiss notification"
+            onClick={(e) => onDismiss(e, item.id)}
+          >
+            &times;
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
 interface NotificationPopoverProps {
   items: NotificationItem[]
   dismissedItems: NotificationItem[]
@@ -56,52 +103,18 @@ export default function NotificationPopover({
         )}
 
         {items.map((n) => (
-          <div
+          <NotificationRow
             key={n.id}
-            className={styles.item}
-            onClick={() => onItemClick(n.instanceId)}
-          >
-            <span className={styles.itemIcon}>{typeIcon(n.type)}</span>
-            <div className={styles.itemBody}>
-              <div className={styles.itemWorkflow}>
-                {n.workflowName}{' '}
-                <span className={styles.itemMeta}>{shortId(n.instanceId)}</span>
-              </div>
-              <div className={styles.itemMeta}>{relativeTime(n.createdAt)}</div>
-            </div>
-            {!n.read && <span className={styles.unreadDot} />}
-            <button
-              className={styles.dismissButton}
-              title="Dismiss"
-              aria-label="Dismiss notification"
-              onClick={(e) => onDismiss(e, n.id)}
-            >
-              &times;
-            </button>
-          </div>
+            item={n}
+            onItemClick={onItemClick}
+            onDismiss={onDismiss}
+          />
         ))}
 
-        {showDismissed && dismissedItems.length > 0 && (
-          <>
-            {dismissedItems.map((n) => (
-              <div
-                key={n.id}
-                className={styles.item}
-                style={{ opacity: 0.6 }}
-                onClick={() => onItemClick(n.instanceId)}
-              >
-                <span className={styles.itemIcon}>{typeIcon(n.type)}</span>
-                <div className={styles.itemBody}>
-                  <div className={styles.itemWorkflow}>
-                    {n.workflowName}{' '}
-                    <span className={styles.itemMeta}>{shortId(n.instanceId)}</span>
-                  </div>
-                  <div className={styles.itemMeta}>{relativeTime(n.createdAt)}</div>
-                </div>
-              </div>
-            ))}
-          </>
-        )}
+        {showDismissed &&
+          dismissedItems.map((n) => (
+            <NotificationRow key={n.id} item={n} onItemClick={onItemClick} />
+          ))}
       </div>
 
       <div className={styles.footer}>

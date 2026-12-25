@@ -38,6 +38,9 @@ var (
 	ErrCannotCancel              = errors.New("instance cannot be cancelled")
 	ErrCannotRerun               = errors.New("instance cannot be rerun")
 	ErrCannotRetry               = errors.New("instance cannot be retried")
+	// ErrWorkspaceExpired refuses to retry a failed run whose workspace was
+	// removed: the retry would start without the files it depends on.
+	ErrWorkspaceExpired = errors.New("workspace expired; use rerun")
 )
 
 // State represents the lifecycle state of a workflow instance.
@@ -192,6 +195,9 @@ type Instance struct {
 	WebhookToken      *string
 	WebhookSecretHash *string
 	WebhookReceivedAt *time.Time
+	// WorkspaceExpiredAt is when the run's workspace expired, nil while it has
+	// not. Only WorkspaceExpiryMarker writes it, and it is never cleared.
+	WorkspaceExpiredAt *time.Time
 }
 
 // IsRoot reports whether this run has no spawning parent. It is the ONE place

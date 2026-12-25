@@ -1,6 +1,6 @@
 # Disk Hygiene: runs clean up after themselves, and Arbitron makes sure
 
-**Status:** idea / not started.
+**Status:** idea. §3a items 1 and 4 are built (see the note below); the rest is not started.
 **Written:** 2026-12-23
 **Scope:** everything a workflow run leaves on the host's disk. That covers the instance workspace, files workflows write outside it (the ARB trusted root, gate snapshots, gate containers), and the caches runs fill. It also covers who removes each one: the workflow, Arbitron, or both.
 **Explicitly out of scope:** the database (instances, traces and audit rows stay), remote branches and PRs, and host provisioning beyond one recommendation in §6.
@@ -55,6 +55,8 @@ Use two layers with clear ownership. **Arbitron is the guaranteed cleaner, and w
 A cleanup step inside a workflow runs only if the run reaches it. The runs that leave the most behind never do: failed, cancelled, crashed, timed-out, and paused-then-abandoned runs. Retries make it worse, because a workflow can't safely delete state that a later `instance_retry` will resume in. So workflow cleanup can't be the primary. It is still worth having, because it frees space minutes after a run instead of days after.
 
 ### 3a. Arbitron (new feature: the guaranteed layer)
+
+> **Note, 2026-12-24.** Items 1 and 4 are done ([design](../superpowers/specs/2026-12-24-workspace-expiry-design.md), [decision 0197](../decisions/0197-workspace-expiry-is-on-by-default.md)). Two differences from the text below: there is no per-workflow limit, and item 4 reports only. Directories with no run are logged, never deleted.
 
 1. **Expire retained workspaces.** A failed or cancelled instance's workspace is removed a configurable time after the instance turns terminal (default 7 days). A per-workflow setting can shorten or lengthen it.
    - The instance records that its workspace expired.

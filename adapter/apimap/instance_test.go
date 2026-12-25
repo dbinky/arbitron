@@ -79,6 +79,17 @@ func TestInstance_NilOptionalsOmitted(t *testing.T) {
 	assert.Equal(t, `{"id":"00000000-0000-0000-0000-00000000a001","ownerId":"00000000-0000-0000-0000-000000000001","workflowName":"wf","state":"cancelled","priority":"normal","variables":null,"originalVariables":null,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","interactiveNodeId":null,"interactiveActive":false}`, got)
 }
 
+// Success/edge: an expired workspace shows when it expired; otherwise the field
+// is omitted.
+func TestInstance_WorkspaceExpiredAt(t *testing.T) {
+	inst := fxWaitingInstance()
+	assert.NotContains(t, mustJSON(t, Instance(inst)), "workspaceExpiredAt")
+
+	expired := fxCreated.Add(time.Hour)
+	inst.WorkspaceExpiredAt = &expired
+	assert.Contains(t, mustJSON(t, Instance(inst)), `"workspaceExpiredAt":"2026-01-02T04:04:05Z"`)
+}
+
 // Success: schedule origin and parent link surface; a manual root omits both.
 func TestInstanceSummary_OriginAndParent(t *testing.T) {
 	sid, parent := uuid.New(), uuid.New()

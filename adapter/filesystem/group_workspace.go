@@ -479,30 +479,45 @@ func copyFileContent(src, dst string, perm os.FileMode) error {
 	return os.Chmod(dst, perm)
 }
 
-// makeOwnerWritable gives the owner rwx on every directory under root so a
-// tree containing read-only directories can be deleted. Symlinks are never
-// followed.
-func makeOwnerWritable(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+// makeOwnerWritable gives the owner rwx on every directory under root that it
+// can, so a tree containing read-only directories can be deleted. It goes on
+// past errors and returns the first. Symlinks are never followed.
+func makeOwnerWritable(root string, chmod func(string, os.FileMode) error) error {
+	var first error
+	note := func(err error) {
+		if first == nil && err != nil && !errors.Is(err, fs.ErrNotExist) {
+			first = err
+		}
+	}
+	// The callback never returns an error, so neither does WalkDir.
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			note(err)
+			return nil
 		}
 		if d.IsDir() {
-			return os.Chmod(path, snapshotDirMode)
+			note(chmod(path, snapshotDirMode))
 		}
 		return nil
 	})
+	return first
 }
 
 // removeTree deletes root and everything below it; a missing root is a no-op.
-func removeTree(root string) error {
+// Whatever cannot be removed stays and is reported; the rest still goes.
+func removeTree(root string) error { return removeTreeWith(root, os.Chmod) }
+
+func removeTreeWith(root string, chmod func(string, os.FileMode) error) error {
 	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := makeOwnerWritable(root); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	// A directory another user owns refuses chmod, but can often be removed all
+	// the same, so a chmod error matters only if the removal fails.
+	chmodErr := makeOwnerWritable(root, chmod)
+	if err := os.RemoveAll(root); err != nil {
+		return errors.Join(err, chmodErr)
 	}
-	return os.RemoveAll(root)
+	return nil
 }
 
 // removeContents deletes everything inside dir but keeps dir itself.

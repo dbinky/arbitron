@@ -260,3 +260,103 @@ func TestNotificationRepo_List_WorkflowNameSourced(t *testing.T) {
 	assert.Equal(t, "wf", notifs[0].WorkflowName,
 		"workflow name for instance notifications must come from the instances JOIN")
 }
+
+// --- Message and workspaces_expiring ---
+
+func expiringNotif(message string) *notification.Notification {
+	return &notification.Notification{
+		ID:           uuid.New(),
+		WorkflowName: "Workspace cleanup",
+		Type:         notification.TypeWorkspacesExpiring,
+		Message:      message,
+	}
+}
+
+func TestNotificationRepo_Message_RoundTrip(t *testing.T) {
+	repo, _, _ := newNotifRepo(t)
+	ctx := context.Background()
+	require.NoError(t, repo.Create(ctx, expiringNotif("12 workspaces")))
+
+	got, err := repo.List(ctx, notification.ListFilters{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "12 workspaces", got[0].Message)
+	assert.Equal(t, notification.TypeWorkspacesExpiring, got[0].Type)
+	assert.Equal(t, uuid.Nil, got[0].InstanceID)
+	assert.Equal(t, "Workspace cleanup", got[0].WorkflowName)
+}
+
+func TestNotificationRepo_Message_AbsentListsEmpty(t *testing.T) {
+	repo, db, owner := newNotifRepo(t)
+	ctx := context.Background()
+	require.NoError(t, repo.Create(ctx, instNotif(seedInstance(t, db, owner, "completed"))))
+
+	got, err := repo.List(ctx, notification.ListFilters{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Empty(t, got[0].Message)
+}
+
+func TestNotificationRepo_Message_DuplicateIDKeepsStoredMessage(t *testing.T) {
+	repo, _, _ := newNotifRepo(t)
+	ctx := context.Background()
+	n := expiringNotif("first")
+	require.NoError(t, repo.Create(ctx, n))
+
+	n.Message = "second"
+	require.ErrorIs(t, repo.Create(ctx, n), notification.ErrAlreadyExists)
+
+	got, err := repo.List(ctx, notification.ListFilters{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "first", got[0].Message)
+}
+
+func TestNotificationRepo_InstanceLess_VisibleOnlyUnscoped(t *testing.T) {
+	repo, _, owner := newNotifRepo(t)
+	ctx := context.Background()
+	require.NoError(t, repo.Create(ctx, expiringNotif("1 workspace")))
+
+	scoped, err := repo.List(ctx, notification.ListFilters{OwnerID: &owner})
+	require.NoError(t, err)
+	assert.Empty(t, scoped)
+
+	all, err := repo.List(ctx, notification.ListFilters{})
+	require.NoError(t, err)
+	assert.Len(t, all, 1)
+}
+
+func TestInsertNotification_InTransaction(t *testing.T) {
+	for name, commit := range map[string]bool{"commit": true, "rollback": false} {
+		t.Run(name, func(t *testing.T) {
+			repo, db, _ := newNotifRepo(t)
+			ctx := context.Background()
+			tx, err := db.DB.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			require.NoError(t, insertNotification(ctx, tx, expiringNotif("2 workspaces")))
+			if commit {
+				require.NoError(t, tx.Commit())
+			} else {
+				require.NoError(t, tx.Rollback())
+			}
+
+			got, err := repo.List(ctx, notification.ListFilters{})
+			require.NoError(t, err)
+			if commit {
+				require.Len(t, got, 1)
+				assert.Equal(t, "2 workspaces", got[0].Message)
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
+}
+
+func TestInsertNotification_Error(t *testing.T) {
+	_, db, _ := newNotifRepo(t)
+	n := expiringNotif("x")
+	n.Type = notification.Type("nonsense")
+	err := insertNotification(context.Background(), db.DB, n)
+	require.ErrorContains(t, err, "creating notification")
+	assert.NotErrorIs(t, err, notification.ErrAlreadyExists)
+}

@@ -129,6 +129,7 @@ var engineErrorSentinels = []error{
 	instance.ErrCannotCancel,
 	instance.ErrCannotRetry,
 	instance.ErrCannotRerun,
+	instance.ErrWorkspaceExpired,
 }
 
 // mapEngineError maps an engine error to its HTTP status via the shared classifier.

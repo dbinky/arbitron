@@ -19,6 +19,7 @@ func newMaintenanceHoldReporter(
 	walkers func() []engine.WalkerInfo,
 	turns func() []uuid.UUID,
 	clock engine.ActivityClock,
+	cleanup *engine.CleanupActivity,
 ) *engine.HoldReporter {
-	return engine.NewHoldReporter(hold, barrier, walkers, turns, clock, time.Now)
+	return engine.NewHoldReporter(hold, barrier, walkers, turns, clock, cleanup.Active, time.Now)
 }

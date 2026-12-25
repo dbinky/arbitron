@@ -24,12 +24,16 @@ func NewLogNotifier(logger *slog.Logger) *LogNotifier {
 
 // Notify logs the notification with structured fields and returns nil.
 func (l *LogNotifier) Notify(_ context.Context, n *notification.Notification) error {
-	l.logger.Info("external notification",
+	attrs := []any{
 		"notification_id", n.ID.String(),
 		"instance_id", n.InstanceID.String(),
 		"workflow_name", n.WorkflowName,
 		"type", string(n.Type),
 		"timestamp", n.CreatedAt.Format("2006-01-02T15:04:05.000Z07:00"),
-	)
+	}
+	if n.Message != "" {
+		attrs = append(attrs, "message", n.Message)
+	}
+	l.logger.Info("external notification", attrs...)
 	return nil
 }

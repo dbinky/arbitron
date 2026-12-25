@@ -79,6 +79,7 @@ var classTable = []classRule{
 	rule(instance.ErrCannotCancel, http.StatusConflict, "CONFLICT"),
 	rule(instance.ErrCannotRetry, http.StatusConflict, "CONFLICT"),
 	rule(instance.ErrCannotRerun, http.StatusConflict, "CONFLICT"),
+	rule(instance.ErrWorkspaceExpired, http.StatusConflict, "WORKSPACE_EXPIRED"),
 	rule(instance.ErrNotInteractiveWait, http.StatusConflict, "CONFLICT"),
 	rule(instance.ErrInteractiveTurnInProgress, http.StatusConflict, "CONFLICT"),
 	rule(workflow.ErrSharedReadOnly, http.StatusConflict, "CONFLICT"),

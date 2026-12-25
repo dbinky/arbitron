@@ -624,6 +624,7 @@ function ExecutionPage({ id }: { id: string | undefined }) {
           <InstanceControls
             instanceId={instance.id}
             state={instance.state}
+            workspaceExpiredAt={instance.workspaceExpiredAt}
             onAction={refreshAll}
           />
         </div>

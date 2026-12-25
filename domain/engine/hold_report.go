@@ -28,7 +28,7 @@ type HoldReport struct {
 	// since the quiet interval started, never negative.
 	QuietSeconds int64
 	// Quiet needs a quiet interval of at least quietThreshold seconds, no
-	// walker and no turn (decision 0030).
+	// walker, no turn (decision 0030) and no workspace cleanup in flight.
 	Quiet bool
 }
 
@@ -49,7 +49,8 @@ const (
 // service: a report is admin-only, and a refused report reads no collaborator.
 //
 // Sampling order is hold, barrier (only while held), a captured now, walkers,
-// turns, then the clock. Quiet is measured against the captured now, so a
+// turns, workspace cleanup, then the clock. Reading the hold first matters for
+// cleanup too: see CleanupActivity. Quiet is measured against the captured now, so a
 // report that stalls between its samples can only under-state how long the
 // server has been quiet — it can never claim quiet over activity it did not
 // see.
@@ -63,6 +64,7 @@ type HoldReporter struct {
 	walkers func() []WalkerInfo
 	turns   func() []uuid.UUID
 	clock   ActivityClock
+	cleanup func() bool
 
 	// now is the time source, so a test can script a stalled or future read.
 	now func() time.Time
@@ -83,6 +85,7 @@ func NewHoldReporter(
 	walkers func() []WalkerInfo,
 	turns func() []uuid.UUID,
 	clock ActivityClock,
+	cleanup func() bool,
 	now func() time.Time,
 ) *HoldReporter {
 	return &HoldReporter{
@@ -91,6 +94,7 @@ func NewHoldReporter(
 		walkers: walkers,
 		turns:   turns,
 		clock:   clock,
+		cleanup: cleanup,
 		now:     now,
 	}
 }
@@ -123,6 +127,9 @@ func (r *HoldReporter) Report(ctx context.Context) (HoldReport, error) {
 
 	report.Walkers = append(report.Walkers, r.walkers()...)
 	report.Turns = append(report.Turns, r.turns()...)
+	// Workspace cleanup changes files without a walker, a turn or an instance
+	// write, so nothing above or below sees it.
+	cleaning := r.cleanup()
 
 	last, err := r.clock.LatestInstanceUpdate(ctx)
 	if err != nil {
@@ -134,7 +141,8 @@ func (r *HoldReporter) Report(ctx context.Context) (HoldReport, error) {
 	if !start.After(now) {
 		report.QuietSeconds = int64(now.Sub(start) / time.Second)
 	}
-	report.Quiet = len(report.Walkers) == 0 &&
+	report.Quiet = !cleaning &&
+		len(report.Walkers) == 0 &&
 		len(report.Turns) == 0 &&
 		report.QuietSeconds >= quietThreshold
 	return report, nil

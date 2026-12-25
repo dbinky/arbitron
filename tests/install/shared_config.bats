@@ -394,3 +394,59 @@ EOF
   grep -qF 'SHARED_PRESERVED_KEY==' "$(_env)" || true
   [ "$MASTER_KEY" = "SHARED_PRESERVED_KEY==" ]
 }
+
+# --- reconfigure keeps the operator's retention policy ------------------------
+
+@test "shared reconfigure that only changes the port keeps workspace.retentiondays" {
+  export ARBITRON_AUTH_MODEL=edge-local
+  export ARBITRON_PUBLIC_BASE_URL=https://arbitron.example.com
+  export ARBITRON_TLS_MODEL=tunnel
+  local days cfg
+  cfg="$(_cfg)"
+  for days in 0 90; do
+    export ARBITRON_PORT=8080
+    run_shared_qa
+    write_shared_config
+    ! grep -q retentiondays "$cfg"
+    sed -i.bak "s|^workspace:\$|workspace:\\
+  retentiondays: ${days}|" "$cfg"
+
+    export ARBITRON_PORT=9123
+    run_shared_qa
+    write_shared_config
+    grep -qE 'port: 9123' "$cfg"
+    [ "$(grep -c retentiondays "$cfg")" -eq 1 ]
+    grep -qxF "  retentiondays: ${days}" "$cfg"
+    rm -f "$cfg"
+  done
+}
+
+@test "shared reconfigure keeps a spaced retention key and stops on an unreadable one" {
+  export ARBITRON_AUTH_MODEL=edge-local
+  export ARBITRON_PUBLIC_BASE_URL=https://arbitron.example.com
+  export ARBITRON_TLS_MODEL=tunnel
+  run_shared_qa
+  local cfg; cfg="$(_cfg)"
+  printf 'workspace:\n  retentiondays : 0\n' >"$cfg"
+  write_shared_config
+  grep -qxF "  retentiondays: 0" "$cfg"
+
+  printf 'workspace:\n  retentiondays:\n    0\n' >"$cfg"
+  cp "$cfg" "$cfg.before"
+  run write_shared_config
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"workspace.retentiondays"* ]]
+  [ "$(<"$cfg")" = "$(<"$cfg.before")" ]
+}
+
+@test "shared reconfigure keeps the retention override in arbitron.env" {
+  export ARBITRON_AUTH_MODEL=edge-local
+  export ARBITRON_PUBLIC_BASE_URL=https://arbitron.example.com
+  export ARBITRON_TLS_MODEL=tunnel
+  run_shared_qa
+  generate_master_key
+  write_shared_env
+  printf 'ARBITRON_WORKSPACE_RETENTIONDAYS=0\n' >>"$(_env)"
+  write_shared_env
+  [ "$(grep -c '^ARBITRON_WORKSPACE_RETENTIONDAYS=0$' "$(_env)")" -eq 1 ]
+}

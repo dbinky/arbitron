@@ -212,6 +212,32 @@ describe('ExecutionView — aggregate graph state (happy path)', () => {
   })
 })
 
+describe('ExecutionView: expired workspace', () => {
+  it('passes the expiry from the run detail to the controls', async () => {
+    apiMock.instances.get.mockResolvedValue({ ...rootInstance, state: 'failed', workspaceExpiredAt: '2026-12-24T14:00:00Z' })
+    renderView()
+    expect(await screen.findByText('Workspace expired; use Re-run')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
+
+  it('disables Retry and says why once a refused retry has refetched the run', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let detail: Instance = { ...rootInstance, state: 'failed' }
+    apiMock.instances.get.mockImplementation(() => Promise.resolve(detail))
+    apiMock.instances.retry.mockImplementation(() => {
+      // The sweep expired the run after this page loaded it.
+      detail = { ...detail, workspaceExpiredAt: '2026-12-24T14:00:00Z' }
+      return Promise.reject(new Error('API 409: workspace expired; use rerun'))
+    })
+    renderView()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(retry).toBeEnabled()
+    fireEvent.click(retry)
+    expect(await screen.findByText('Workspace expired; use Re-run')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
+})
+
 describe('ExecutionView — all-active viewport sink', () => {
   const enclosingBounds = (ids: string[], height = 80) => {
     const rects = ids.map((id) => screen.getByTestId(`node-${id}`))

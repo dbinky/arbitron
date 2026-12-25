@@ -1241,6 +1241,25 @@ func TestInstanceHandler_Retry(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, w.Code)
 	})
 
+	t.Run("returns 409 WORKSPACE_EXPIRED for an expired workspace", func(t *testing.T) {
+		h, _, _, _, svc := newInstanceHandler()
+		id := uuid.New()
+		svc.retryFn = func(gotID uuid.UUID, _ map[string]any) error {
+			return fmt.Errorf("instance %s: %w", gotID, instance.ErrWorkspaceExpired)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/instances/"+id.String()+"/retry", nil)
+		req = withChiURLParam(req, "id", id.String())
+		w := httptest.NewRecorder()
+		h.Retry(w, req)
+
+		assert.Equal(t, http.StatusConflict, w.Code)
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, "WORKSPACE_EXPIRED", resp.Code)
+		assert.Contains(t, resp.Error, "workspace expired; use rerun")
+	})
+
 	t.Run("returns 400 for bad UUID", func(t *testing.T) {
 		h, _, _, _, _ := newInstanceHandler()
 		req := httptest.NewRequest(http.MethodPost, "/instances/bad-uuid/retry", nil)
