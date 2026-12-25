@@ -231,6 +231,96 @@ exec "'"$real"'" "$@"'
   grep -q 'shares.json' "$T/stub.log"
 }
 
+# ceiling_is <n> <token>: a reservation asking for 999 reports limit <n>, quietly.
+ceiling_is() {
+  adm --reserve --workflow ARB-fix --token "$2" --limit 999
+  [ "$status" -eq 0 ]
+  [ "$(j .limit)" = "$1" ]
+  [ -z "$stderr" ]
+}
+
+@test "malformed shares content falls back to 8 without failing or printing" {
+  f="$ARB_TRUSTED_ROOT/shares.json"
+  at="$(utc)"
+  n=0
+  for body in '' '   ' 'null' '12' "[{\"arb_total\": 12, \"computed_at\": \"$at\"}]" \
+    '{"arb_total": 12,' "{\"arb_total\": 12, \"computed_at\": \"$at\"} trailing"; do
+    n=$((n + 1)); printf '%s\n' "$body" > "$f"; ceiling_is 8 "bad-$n"
+  done
+  for total in null true -12 1e100 20.5 '[12]' '{}'; do
+    n=$((n + 1)); shares "$total" "$at"; ceiling_is 8 "bad-$n"
+  done
+  # computed_at must be the canonical UTC string, nothing near it.
+  for bad in "${at%Z}+00:00" "${at%Z}.5Z" "${at%Z}" "${at/T/ }" "$at\\n" ''; do
+    n=$((n + 1)); shares 12 "$bad"; ceiling_is 8 "bad-$n"
+  done
+  n=$((n + 1)); echo '{"arb_total": 12, "computed_at": 1766000000}' > "$f"; ceiling_is 8 "bad-$n"
+}
+
+@test "the shares total is accepted at 20 and as any integer-valued number" {
+  shares 20 "$(utc)"; ceiling_is 20 top
+  shares 12.0 "$(utc)"; ceiling_is 12 point
+  shares 1.1e1 "$(utc)"; ceiling_is 11 exponent
+}
+
+@test "an unopenable shares path falls back to 8 without hanging" {
+  f="$ARB_TRUSTED_ROOT/shares.json"
+  ln -s "$T/nowhere" "$f"; ceiling_is 8 dangling
+  rm "$f"; mkfifo "$f"
+  run --separate-stderr timeout 20 sh "$LIB/arb-admission.sh" --reserve --workflow ARB-fix --token fifo --limit 999
+  [ "$status" -eq 0 ]
+  [ "$(j .limit)" = 8 ]
+  rm "$f"; shares 12 "$(utc)"; chmod 000 "$f"
+  # Root reads through mode 000, so the denial only shows for other users.
+  [ -r "$f" ] || ceiling_is 8 denied
+  chmod 600 "$f"
+  ceiling_is 12 readable
+}
+
+@test "a slice and its review need two slots under the shares ceiling" {
+  shares 9 "$(utc)"
+  for n in 1 2 3 4 5 6 7 8; do adm --reserve --workflow ARB-fix --token "h-$n" --limit 12; done
+  reserve_slice ep/s1/a1 12
+  [ "$status" -eq 0 ]
+  [ "$(j .admitted)" = false ]
+  [ "$(j .count)" = 8 ]
+  [ "$(j .limit)" = 9 ]
+  [ "$(jq '.reservations | length' "$REC")" = 8 ]
+  shares 10 "$(utc)"
+  reserve_slice ep/s1/a1 12
+  [ "$(j .admitted)" = true ]
+  [ "$(jq '.reservations | length' "$REC")" = 10 ]
+}
+
+@test "a restore is refused under a lowered or unusable ceiling and releases nothing" {
+  shares 12 "$(utc)"
+  for n in 1 2 3 4 5 6 7 8 9; do adm --reserve --workflow ARB-fix --token "h-$n" --limit 12; done
+  C=22222222-2222-4222-8222-222222222222
+  inst "$C" ARB-fix failed 2026-12-04T10:00:00Z; vars "$C" retry-1
+  before="$(cat "$REC")"
+  for case in '3 3' 'broken 8'; do
+    read -r total limit <<< "$case"
+    shares "$total" "$(utc)"
+    adm --restore --workflow ARB-fix --token retry-1 --run "$C" --limit 12
+    [ "$status" -eq 0 ]
+    [ "$(j .restored)" = false ]
+    [ "$(j .admitted)" = false ]
+    [ "$(j .count)" = 9 ]
+    [ "$(j .limit)" = "$limit" ]
+    [ "$(cat "$REC")" = "$before" ]
+  done
+}
+
+@test "sweep and release ignore a broken shares file" {
+  adm --reserve --workflow ARB-fix --token h-1 --limit 12
+  echo 'not json' > "$ARB_TRUSTED_ROOT/shares.json"
+  adm --sweep
+  [ "$status" -eq 0 ]
+  adm --release --token h-1 --gen 1
+  [ "$status" -eq 0 ]
+  [ "$(jq '.reservations | length' "$REC")" = 0 ]
+}
+
 @test "active ARB runs on the server count when they outnumber the record (never fewer)" {
   active running ARB-epic ARB-fix ARB-slice OTHER-thing
   active waiting ARB-review
