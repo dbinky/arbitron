@@ -263,3 +263,92 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   ARB_TRUSTED_ROOT="$WS/trusted" init
   [ "$status" -eq 2 ]
 }
+
+# --- Commit identity from the trusted root (decision 0194)
+
+@test "the work tree commits with the trusted root git identity" {
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  printf '%s' '{"name":"arb test","email":"1+arb-test@users.noreply.github.com"}' \
+    > "$ARB_TRUSTED_ROOT/git-identity.json"
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  unset EMAIL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+  want='arb test|1+arb-test@users.noreply.github.com|arb test|1+arb-test@users.noreply.github.com'
+
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .resumed)" = false ]
+  work="$(j .work_dir)"
+  src="$(j .src_dir)"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$work" -c user.useConfigOnly=true commit -q --allow-empty -m first
+  [ "$(git -C "$work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+
+  git -C "$src" config --local --unset-all user.name
+  git -C "$src" config --local --unset-all user.email
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .resumed)" = true ]
+  [ "$(j .reused_worktree)" = true ]
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$work" -c user.useConfigOnly=true commit -q --allow-empty -m second
+  [ "$(git -C "$work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+}
+
+@test "without a valid trusted root identity init leaves git identity alone" {
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  id="$ARB_TRUSTED_ROOT/git-identity.json"
+  valid='{"name":"arb test","email":"1+arb-test@users.noreply.github.com"}'
+  printf '%s' "$valid" > "$T/valid-identity.json"
+  cases=(
+    absent
+    'not json'
+    '{"name":"x"}'
+    '{"email":"a@example.com"}'
+    '{"name":"","email":"a@example.com"}'
+    '{"name":"x","email":""}'
+    '{"name":7,"email":"a@example.com"}'
+    '{"name":"x","email":7}'
+    '{"name":"x","email":"a\n@example.com"}'
+    '{"name":"x","email":"a@example.com\n"}'
+    '{"name":"x\ny","email":"a@example.com"}'
+    '{"name":"x\n","email":"a@example.com"}'
+    '{"name":"x\u0000y","email":"a@example.com"}'
+    '{"name":"x","email":"a@example.com\u0000"}'
+    '{"name":"x","email":"example.com"}'
+    '{"name":"x","email":"a@b@example.com"}'
+    "$valid $valid"
+    "[$valid]"
+    directory
+    symlink
+  )
+  n=0
+  for c in "${cases[@]}"; do
+    n=$((n + 1))
+    echo "case $n: $c"
+    rm -rf "$id"
+    case "$c" in
+      absent) ;;
+      directory) mkdir "$id" ;;
+      symlink) ln -s "$T/valid-identity.json" "$id" ;;
+      *) printf '%s' "$c" > "$id" ;;
+    esac
+    WS="$T/case-$n"
+    mkdir -p "$WS"
+    init
+    [ "$status" -eq 0 ]
+    src="$(j .src_dir)"
+    for key in user.email user.name; do
+      run git -C "$src" config --local "$key"
+      [ "$status" -eq 1 ]
+      [ -z "$output" ]
+    done
+
+    git -C "$src" config --local user.name sentinel
+    git -C "$src" config --local user.email sentinel@example.com
+    init
+    [ "$status" -eq 0 ]
+    [ "$(j .reused_worktree)" = true ]
+    [ "$(git -C "$src" config --local --get-all user.name)" = sentinel ]
+    [ "$(git -C "$src" config --local --get-all user.email)" = sentinel@example.com ]
+  done
+}
