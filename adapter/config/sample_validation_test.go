@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/filesystem"
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -111,15 +112,14 @@ func TestPlannerCoderProfiles_ResolveToClaudeCodeBindings(t *testing.T) {
 	}
 }
 
-// The bundled samples run on per-stage admin profiles (effort/context axes) that
-// live only in the arbitron DB and cannot be seeded from config.yaml. Each sample
-// documents them in its PROFILES.md, the recovery source after a profiles-table
-// reseed. So the acceptance is: every sample validates against the default
-// profiles PLUS the ones its PROFILES.md documents, with matching kinds. This
-// replaces "validates with the default profiles", which has been false since
-// the samples moved to per-stage profiles (1cdbe448, #64) and failed on main.
-// This test enforces only referenced profile aliases and kinds; it does not
-// verify the remaining recovery-table columns or provision runtime profiles.
+// This check covers the entire shipped tree. A sample may run on per-stage
+// admin profiles that are not bundled (METHOD-S4's samples, when present, can);
+// its PROFILES.md table documents them and is the recovery source after a
+// profiles-table reseed. So the acceptance here is: every sample validates
+// against the bundled defaults PLUS the profiles its PROFILES.md documents,
+// with matching kinds. It enforces only referenced aliases and kinds, not the
+// table's other columns, and provisions nothing at runtime. The stricter
+// defaults-only rule for the non-ARB samples is TestBundledStageSamples_Root.
 
 // documentedProfileRow matches a PROFILES.md table row: | alias | kind | ...
 var documentedProfileRow = regexp.MustCompile(`^\|\s*([A-Za-z0-9][A-Za-z0-9-]*)\s*\|\s*(agent|chat)\s*\|`)
@@ -230,4 +230,59 @@ func TestDocumentedProfileRow_ParsesOnlyProfileRows(t *testing.T) {
 	m := documentedProfileRow.FindStringSubmatch("| coder-opus-high | agent | claude-code | claude-opus-5-5 | high |")
 	require.NotNil(t, m)
 	assert.Equal(t, []string{"coder-opus-high", "agent"}, m[1:])
+}
+
+// The non-ARB samples split into those that call a model and those that do not.
+var (
+	bundledModelSamples = []string{
+		"commit-review", "design", "harden", "ideate", "implement",
+		"legacy-feature-pipeline", "plan", "pr-review", "ralph-loop", "spec",
+	}
+	bundledModelFreeSamples = []string{"feature-pipeline", "harness-update"}
+)
+
+// Every non-ARB sample runs on the bundled roles alone: it validates against
+// provider.BundledDefaults() and its PROFILES.md lists exactly the roles its
+// manifest uses.
+func TestBundledStageSamples_Root(t *testing.T) {
+	var samples []string
+	for _, sample := range bundledSamples(t) {
+		if !strings.HasPrefix(sample, "ARB-") {
+			samples = append(samples, sample)
+		}
+	}
+	require.Subset(t, samples, bundledModelSamples)
+	require.Subset(t, samples, bundledModelFreeSamples)
+
+	source := filesystem.NewSampleSource(filepath.Join("..", "..", "samples"))
+	checker := adapterprovider.NewResolverChecker(adapterprovider.NewDynamicProfileResolver(
+		adapterprovider.NewProfileCacheFromProfiles(provider.BundledDefaults()...), nil))
+	bundledKinds := defaultProfileKinds(t)
+
+	for _, sample := range samples {
+		t.Run(sample, func(t *testing.T) {
+			wf, _, err := source.Read(context.Background(), sample)
+			require.NoError(t, err)
+
+			for _, finding := range workflow.Validate(wf, allFilesExist{}, checker, nil) {
+				assert.Equal(t, "warning", finding.Severity, "hard validation finding: %+v", finding)
+			}
+
+			used := profileKindChecker{}
+			for _, n := range wf.Nodes {
+				if alias := n.Config.ModelProfile; alias != "" {
+					// An unbundled alias keeps an empty kind, so it never
+					// matches a documented row.
+					used[alias] = bundledKinds[alias]
+				}
+			}
+			documented := documentedProfiles(t, sample)
+			if len(used) == 0 {
+				assert.Contains(t, bundledModelFreeSamples, sample, "a model-using sample lost its model nodes")
+				assert.Empty(t, documented, "a model-free sample documents no profile rows")
+				return
+			}
+			assert.Equal(t, used, documented, "PROFILES.md lists exactly the roles the manifest uses, with the bundled kinds")
+		})
+	}
 }

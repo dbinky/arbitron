@@ -148,7 +148,7 @@ applicable. Both judge aliases supply the same judge family.
 
 ## Task 1 — Prove bundled-profile validation and convert the direct stages
 
-- [ ] Add `adapter/config:TestBundledStageSamples_Root` in
+- [x] Add `adapter/config:TestBundledStageSamples_Root` in
   `adapter/config/sample_validation_test.go`. Discover the non-ARB manifests
   and assert discovery includes the ten model-using samples and the two
   model-free samples listed above. Read the real workflows via the
@@ -163,7 +163,7 @@ applicable. Both judge aliases supply the same judge family.
   table rows for the two model-free samples and no missing aliases, kind
   mismatches, or old table rows for the ten. Run the root by name before
   any sample edit and confirm it fails on the old aliases.
-- [ ] In `cmd/arbitron/checkrefs_samples_fixture_test.go` add
+- [x] In `cmd/arbitron/checkrefs_samples_fixture_test.go` add
   `TestBundledStageSamplesValidateAfterBoot` and see it fail on the real
   manifests' unknown profiles before editing samples. Start a fresh
   in-process stack with `initDomainWithModelDependencies` and `Start`, boot
@@ -178,14 +178,14 @@ applicable. Both judge aliases supply the same judge family.
   models used by the judge/doer pairs enumerated below and verify that both
   resolve and their families differ. Keep this boot separate from the
   check-refs fixture's doc-derived profile overrides.
-- [ ] Remap design, harden, ideate, implement and plan according to the
+- [x] Remap design, harden, ideate, implement and plan according to the
   alias table. Document the used roles in each PROFILES.md. Update profile
   and family language in descriptions and labels, especially implement's
   former Pi/GPT doer and Claude judge, harden's named models, and plan's
   alignment loop. Update `samples/feature-pipeline/PROFILES.md` to point at
   the children's bundled role tables and login prerequisites while keeping
   its child links and fully mapped spawn explanation.
-- [ ] Keep the existing config tests for profile kind resolution, table
+- [x] Keep the existing config tests for profile kind resolution, table
   parsing and undocumented-profile failure. Update the documented-profile
   test's explanation of the recovery table so it still accurately describes
   documented-profile validation for the entire shipped tree, including

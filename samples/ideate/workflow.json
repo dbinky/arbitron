@@ -1,7 +1,7 @@
 {
   "id": "908838bb-a32a-4943-8849-15154181656d",
   "name": "ideate",
-  "description": "Standalone ideation stage. A free-form jam with an Opus thinking partner, grounded read-only in the repo: no skills, no structured questioning, no steering towards a plan. Only if the human asks, the jam writes the idea up as docs/ideas/<slug>.md from the shared idea-doc skeleton. A script then names the branch, commits the doc, and the finish step pushes the branch and records the ideate entry in the pipeline manifest. A jam that ends without a doc fails the stage with \"no idea doc written\".",
+  "description": "Standalone ideation stage. A free-form jam with an interviewer-role thinking partner, grounded read-only in the repo: no skills, no structured questioning, no steering towards a plan. Only if the human asks, the jam writes the idea up as docs/ideas/<slug>.md from the shared idea-doc skeleton. A script then names the branch, commits the doc, and the finish step pushes the branch and records the ideate entry in the pipeline manifest. A jam that ends without a doc fails the stage with \"no idea doc written\".",
   "author": "arbitron",
   "inputs": [
     {
@@ -84,7 +84,7 @@
       "config": {
         "templateFile": "templates/jam.md",
         "orchestrationFile": "orchestration/jam.orch.md",
-        "model_profile": "interviewer-opus-high"
+        "model_profile": "interviewer"
       },
       "label": "Jam",
       "description": "Open-ended ideation with the human. On request only, writes docs/ideas/<slug>.md and <workspace>/.arbitron/ideate-result.json, then commits locally. No outputSchema: the human ends the session and the slug travels through the result file.",

@@ -25,6 +25,8 @@ import (
 	"github.com/arbitron/arbitron/adapter/arbcli"
 	"github.com/arbitron/arbitron/adapter/filesystem"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
+	"github.com/arbitron/arbitron/domain/modelidentity"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -559,4 +561,119 @@ func TestSampleDispositionProofRejectsChangedOrUnknownContent(t *testing.T) {
 	t.Cleanup(failed.Close)
 	require.False(t, isReviewedSampleInputCandidate(t, failed.URL, candidate))
 	require.Equal(t, int32(1), reads.Load(), "proof must actually read the exact authorized content")
+}
+
+// bundledJudgePair names a node that certifies, aligns or critiques another's
+// work; the two must resolve to different model families.
+type bundledJudgePair struct{ sample, judge, doer string }
+
+var bundledJudgePairs = []bundledJudgePair{
+	{"design", "align-designs", "brainstorm-design"},
+	{"harden", "tamper-judge", "strengthen"},
+	{"harden", "judge-equivalent", "strengthen"},
+	{"implement", "tamper-judge", "impl-task"},
+	{"legacy-feature-pipeline", "align-designs", "brainstorm-design"},
+	{"legacy-feature-pipeline", "align-plans", "produce-plans"},
+	{"legacy-feature-pipeline", "align-plans", "resolve-deps"},
+	{"legacy-feature-pipeline", "critique-seed", "seed-ralph"},
+	{"legacy-feature-pipeline", "assess-single-1", "refine-single-1"},
+	{"legacy-feature-pipeline", "assess-single-2", "refine-single-2"},
+	{"legacy-feature-pipeline", "assess-paired", "refine-paired"},
+	{"plan", "align-plans", "produce-plans"},
+	{"plan", "align-plans-2", "resolve-deps"},
+	{"plan", "align-plans-3", "resolve-deps-2"},
+	{"pr-review", "10x-r1", "architect-r1"},
+	{"pr-review", "architect-r2", "10x-r1"},
+	{"pr-review", "10x-r2", "architect-r2"},
+	{"pr-review", "security-2", "security"},
+	{"pr-review", "verify-fix", "senior-engineer"},
+	{"ralph-loop", "critique-seed", "seed-ralph"},
+	{"ralph-loop", "critique-replan", "seed-ralph"},
+	{"ralph-loop", "assess-single-1", "refine-single-1"},
+	{"ralph-loop", "assess-single-2", "refine-single-2"},
+	{"ralph-loop", "assess-paired", "refine-paired"},
+	{"ralph-loop", "tamper-judge-codex", "refine-single-1"},
+	{"ralph-loop", "tamper-judge-codex", "refine-paired"},
+	{"ralph-loop", "tamper-judge-opus", "refine-single-2"},
+}
+
+// A fresh install with healthy Anthropic and Codex accounts, and no profile of
+// its own, publishes the bundled stage samples and validates each of them.
+func TestBundledStageSamplesValidateAfterBoot(t *testing.T) {
+	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
+	require.NoError(t, err)
+	configPath := keyFreeConfigRoot(t)
+	t.Setenv("ARBITRON_SAMPLES_SEED", "true")
+	t.Setenv("ARBITRON_SAMPLES_SOURCEDIR", samplesDir)
+	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
+
+	ctx := context.Background()
+	ds, err := initDomainWithModelDependencies(ctx, configPath, (&shippedCatalog{}).deps())
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(ctx) })
+	require.NoError(t, ds.Start(ctx))
+	waitInitialPass(t, ds)
+	for _, p := range provider.BundledDefaults() {
+		waitSeedSettled(t, ds, p.Alias)
+	}
+	srv := httptest.NewServer(adapthttp.NewRouterFromDeps(ds.httpDeps()))
+	t.Cleanup(srv.Close)
+
+	var listed []struct {
+		Name string `json:"name"`
+	}
+	getJSON(t, srv.URL+"/api/v1/workflows", &listed)
+	have := map[string]bool{}
+	for _, w := range listed {
+		have[w.Name] = true
+	}
+	var names []string
+	for _, name := range sampleWorkflowNames(t, samplesDir) {
+		if !strings.HasPrefix(name, "ARB-") {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		require.True(t, have[name], "sample %q was not published by boot seeding", name)
+	}
+
+	for _, name := range names {
+		t.Run("validate/"+name, func(t *testing.T) {
+			resp, err := http.Post(srv.URL+"/api/v1/workflows/"+name+"/validate", "application/json", nil)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode, "%s", body)
+			var result struct {
+				Valid bool `json:"valid"`
+			}
+			require.NoError(t, json.Unmarshal(body, &result))
+			require.True(t, result.Valid, "findings: %s", body)
+		})
+	}
+
+	source := filesystem.NewSampleSource(samplesDir)
+	for _, pair := range bundledJudgePairs {
+		t.Run("family/"+pair.sample+"/"+pair.judge+"/"+pair.doer, func(t *testing.T) {
+			wf, _, err := source.Read(ctx, pair.sample)
+			require.NoError(t, err)
+			family := func(id string) modelidentity.Family {
+				for _, n := range wf.Nodes {
+					if n.ID != id {
+						continue
+					}
+					binding, err := ds.profileResolver.Resolve(ctx, n.Config.ModelProfile)
+					require.NoError(t, err, "node %s profile %q", id, n.Config.ModelProfile)
+					got := modelidentity.ClassifyFamily("", binding.Model)
+					require.NotEqual(t, modelidentity.FamilyUnresolved, got, "node %s model %q", id, binding.Model)
+					return got
+				}
+				t.Fatalf("%s has no node %q", pair.sample, id)
+				return ""
+			}
+			require.NotEqual(t, family(pair.doer), family(pair.judge))
+		})
+	}
 }

@@ -5,8 +5,8 @@ conditionals and awaited `spawn_workflow` nodes. Every spawn maps all of its
 child's inputs explicitly, so no LLM prepares inputs and no spawn needs a
 `model_profile`.
 
-Every model call happens inside a child stage. Each child's profile aliases,
-their axes and their doer/judge pairings are listed in that child's own file:
+Every model call happens inside a child stage. Each child runs on bundled
+default roles; its role table and doer/judge pairings are in its own file:
 
 | stage | child workflow | profiles |
 |-------|----------------|----------|
@@ -19,8 +19,10 @@ their axes and their doer/judge pairings are listed in that child's own file:
 | refine | `ralph-loop` | [`../ralph-loop/PROFILES.md`](../ralph-loop/PROFILES.md) |
 | review | `pr-review` | [`../pr-review/PROFILES.md`](../pr-review/PROFILES.md) |
 
-The aliases are admin profiles stored in the arbitron DB. Create every alias
-those files list before the first run.
+A fresh install creates the bundled roles at startup, so no profile has to be
+created by hand. Before the first run, log in the harnesses the children use:
+Claude Code (`claude`) for the Anthropic roles and Codex (`codex login`) for
+the OpenAI judge roles. Each child's file lists its own prerequisites.
 
 - **Following vs pinned** is an admin profile property. A following profile
   tracks its model family's newest release; a pinned one stays on its model id.

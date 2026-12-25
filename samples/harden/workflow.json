@@ -1,7 +1,7 @@
 {
   "id": "47693efb-eb10-40eb-9ace-1062a8a9dc6d",
   "name": "harden",
-  "description": "Standalone mutation-hardening stage. Checks out an existing pipeline branch, mutation-tests only the source changed since the merge-base, and scores the result. Below the gate it runs up to max_rounds strengthen rounds: a Sonnet agent writes tests (test files only) aimed at the surviving mutants, every round crosses the tests-only tamper gate with a GPT judge, equivalent-mutant claims go to a GPT judge, and only the remaining survivors are rescored. Records result, score, gate_passed and the survivors file (the refine stage's focus seed) in the pipeline manifest; a miss or a skip is still done.",
+  "description": "Standalone mutation-hardening stage. Checks out an existing pipeline branch, mutation-tests only the source changed since the merge-base, and scores the result. Below the gate it runs up to max_rounds strengthen rounds: a coder agent writes tests (test files only) aimed at the surviving mutants, every round crosses the tests-only tamper gate with a cross-family judge, equivalent-mutant claims go to the same judge role, and only the remaining survivors are rescored. Records result, score, gate_passed and the survivors file (the refine stage's focus seed) in the pipeline manifest; a miss or a skip is still done.",
   "author": "arbitron",
   "inputs": [
     {
@@ -328,11 +328,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/strengthen.md",
-        "model_profile": "coder-sonnet5-high",
+        "model_profile": "coder",
         "timeoutSeconds": 5400
       },
       "label": "Strengthen tests",
-      "description": "Fixes any must-fix items from a voided round first, then writes tests (test files only) to kill the survivors in survivors-round.json. May claim equivalent mutants in {{workspace}}/harden/equivalence-claims.json. Commits only and leaves the tree clean. Claude doer, so both judges are GPT.",
+      "description": "Fixes any must-fix items from a voided round first, then writes tests (test files only) to kill the survivors in survivors-round.json. May claim equivalent mutants in {{workspace}}/harden/equivalence-claims.json. Commits only and leaves the tree clean. Anthropic-family doer (coder), so both judges are OpenAI (judge).",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -558,11 +558,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "@lib/tamper-judge.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 1800
       },
       "label": "Tamper judge",
-      "description": "GPT-family judge for the Claude doer (strengthen on coder-sonnet5-high). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
+      "description": "OpenAI-family judge for the Anthropic doer (strengthen on coder). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
       "errorBehavior": {},
       "position": {
         "x": 420,
@@ -678,11 +678,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/judge-equivalent.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 1800
       },
       "label": "Judge equivalence claims",
-      "description": "GPT-family judge for the Claude doer. Rules on each claim and writes {{workspace}}/harden/equivalence-verdicts.json; the file is what is read (agent_call does not enforce outputSchema).",
+      "description": "OpenAI-family judge for the Anthropic doer. Rules on each claim and writes {{workspace}}/harden/equivalence-verdicts.json; the file is what is read (agent_call does not enforce outputSchema).",
       "errorBehavior": {},
       "position": {
         "x": 0,
