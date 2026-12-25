@@ -104,7 +104,7 @@ subsequent boot fail on a duplicate column. Build the legacy fixture at
 
 ## Task 1. Apply migration 043 on fresh and legacy production boots
 
-- [ ] Add `cmd/arbitron:TestPauseHoldStore_LegacyBoot` in
+- [x] Add `cmd/arbitron:TestPauseHoldStore_LegacyBoot` in
   `cmd/arbitron/bundled_default_profiles_test.go`. Use
   `prepareRootDB(t, "", true, ...)` with the old helper. Before boot,
   require migration 041 to be the maximum applied version, no ledger
@@ -112,7 +112,7 @@ subsequent boot fail on a duplicate column. Build the legacy fixture at
   `bootRootAt` and require one ledger row each for 042 and 043. Run
   `go test ./cmd/arbitron/ -run '^TestPauseHoldStore_LegacyBoot$' -count=1`
   and observe the missing 043 assertion fail on the base.
-- [ ] Add the root test `cmd/arbitron:TestPauseHoldStore_Root` in
+- [x] Add the root test `cmd/arbitron:TestPauseHoldStore_Root` in
   `cmd/arbitron/pause_hold_store_test.go`. Use `keyFreeConfigRoot`,
   disable sample seeding as `bootRootAt` does, and call
   `initDomainWithModelDependencies` directly with the existing catalog
@@ -127,7 +127,7 @@ subsequent boot fail on a duplicate column. Build the legacy fixture at
   respectively, with both keys cleared. Run
   `go test ./cmd/arbitron/ -run '^TestPauseHoldStore_Root$' -count=1`
   and see it fail before the migration.
-- [ ] Add `TestMigration043PauseHold` in
+- [x] Add `TestMigration043PauseHold` in
   `adapter/sqlite/migration_043_pause_hold_test.go`. On a migrated
   database check the nullable column without a default and the trigger.
   Give two paused rows fixture keys. Move one to `failed` and verify
@@ -137,12 +137,12 @@ subsequent boot fail on a duplicate column. Build the legacy fixture at
   column to remain. Run
   `go test ./adapter/sqlite/ -run '^TestMigration043PauseHold$' -count=1`
   and see it fail before adding the migration.
-- [ ] Add the 043 up and down migrations as specified. Rerun
+- [x] Add the 043 up and down migrations as specified. Rerun
   `TestPauseHoldStore_LegacyBoot` with the old helper still in place and
   observe it fail at the helper's highest-version guard. Keep the
   migration and the helper repair in this task so the package gate
   sees them together.
-- [ ] Update only the legacy branch of `prepareRootDB` to enumerate the
+- [x] Update only the legacy branch of `prepareRootDB` to enumerate the
   up files in `adapter/sqlite/migrations/` from disk. Require 043 to be
   the highest up-file version so the next migration prompts fixture
   review. Create `schema_migrations` with the existing definition from
@@ -150,10 +150,10 @@ subsequent boot fail on a duplicate column. Build the legacy fixture at
   applying and recording each version in one transaction. Keep the
   seed callback after fixture preparation. Keep the non-legacy branch
   on `RunMigrations`.
-- [ ] Run `go test ./cmd/arbitron/ -run '^TestPauseHoldStore_Root$' -count=1`
+- [x] Run `go test ./cmd/arbitron/ -run '^TestPauseHoldStore_Root$' -count=1`
   by itself and see it pass. Run the migration test and
   `go test ./cmd/arbitron/ -run '^(TestPauseHoldStore_LegacyBoot|TestBundledDefaultProfiles_Root|TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot)$' -count=1`
   and see them pass.
-- [ ] Run `gofmt -l adapter/sqlite cmd/arbitron`,
+- [x] Run `gofmt -l adapter/sqlite cmd/arbitron`,
   `go vet ./adapter/sqlite/ ./cmd/arbitron/` and
   `go test ./adapter/sqlite/ ./cmd/arbitron/ -count=1`.

@@ -20,7 +20,7 @@ import (
 // to the one rowToInstance converter, including the immutable pin discriminator
 // (024) and pinned-only routes (035). The 018 spawn link/depth and 019 group-task
 // link are scanned separately and decoded ALL-OR-NONE below. The workspace
-// expiry mark (044) is scanned separately too.
+// expiry mark (045) is scanned separately too.
 const instanceColumnsWithLink = `id, owner_id, workflow_name, workflow_snapshot, state, priority, ` +
 	`variables, original_variables, current_node_id, failed_node_id, created_at, updated_at, ` +
 	`completed_at, queued_at, waiting_until, webhook_token, webhook_secret_hash, ` +

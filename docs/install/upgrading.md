@@ -81,6 +81,16 @@ is still pending, and a default you delete stays deleted. The aliases, what
 each is for and the aliases that map to the roles of decision 0068 are in
 [Default profiles](README.md#default-profiles).
 
+**The judge profiles.** The release that adds the `judge` and `second-judge`
+aliases offers each of them once, including on existing installs
+([decision 0069](../decisions/0069-default-profiles-name-two-families.md)). A
+profile already stored under either alias is preserved, an alias you define in
+`config.yaml` wins as described above, and a judge you delete stays deleted
+([decision 0071](../decisions/0071-a-deleted-default-profile-stays-deleted.md)).
+Both follow `openai`/`sol` on Codex
+([decision 0072](../decisions/0072-the-codex-route-is-discovered-so-openai-defaults-follow-a-tier.md))
+and need a Codex subscription login.
+
 **A pending default left by an earlier release** may be one of the stock
 defaults that the release just before this one shipped in its built-in config:
 `default-chat`, `default-agent`, `assessor`, `interviewer`, `planner`,

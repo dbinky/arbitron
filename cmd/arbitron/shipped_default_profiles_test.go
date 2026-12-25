@@ -25,7 +25,9 @@ const shippedDefaultsCatalog = `{"anthropic":{"id":"anthropic","models":{
  "claude-opus-5":{"id":"claude-opus-5","release_date":"2026-03-01"},
  "claude-opus-5-5":{"id":"claude-opus-5-5","release_date":"2026-08-01"},
  "claude-opus-5-5-fast":{"id":"claude-opus-5-5-fast","release_date":"2026-08-02"},
- "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}}}`
+ "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}},"openai":{"id":"openai","models":{
+ "gpt-6.1-sol":{"id":"gpt-6.1-sol","release_date":"2026-05-01"},
+ "gpt-6.2-sol":{"id":"gpt-6.2-sol","release_date":"2026-08-01"}}}}`
 
 // shippedDefaultsCatalogWithoutSonnet is shippedDefaultsCatalog with every
 // Sonnet-tier model removed, so an opus-following profile can be prepared while
@@ -34,7 +36,9 @@ const shippedDefaultsCatalogWithoutSonnet = `{"anthropic":{"id":"anthropic","mod
  "claude-opus-5":{"id":"claude-opus-5","release_date":"2026-03-01"},
  "claude-opus-5-5":{"id":"claude-opus-5-5","release_date":"2026-08-01"},
  "claude-opus-5-5-fast":{"id":"claude-opus-5-5-fast","release_date":"2026-08-02"},
- "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}}}`
+ "claude-haiku-4-5":{"id":"claude-haiku-4-5","release_date":"2025-10-01"}}},"openai":{"id":"openai","models":{
+ "gpt-6.1-sol":{"id":"gpt-6.1-sol","release_date":"2026-05-01"},
+ "gpt-6.2-sol":{"id":"gpt-6.2-sol","release_date":"2026-08-01"}}}}`
 
 // shippedDefaultsWant is the model each shipped default follows to on
 // shippedDefaultsCatalog: the newest non-variant model of its tier.
@@ -48,6 +52,8 @@ var shippedDefaultsWant = map[string]string{
 	"coder":         "claude-sonnet-5-5",
 	"rescue":        "claude-opus-5-5",
 	"toil":          "claude-haiku-4-5",
+	"judge":         "gpt-6.2-sol",
+	"second-judge":  "gpt-6.2-sol",
 }
 
 // shippedCatalog serves shippedDefaultsCatalog as the catalog source, or fails
@@ -119,12 +125,13 @@ func useFakeClaude(t *testing.T) string {
 // install paths, the claude binary and the catalog transport replaced.
 func bootShippedDefaults(t *testing.T, catalog *shippedCatalog) (*domainStack, string) {
 	t.Helper()
-	configPath := generatedConfigRoot(t)
+	configPath := keyFreeConfigRoot(t)
 	_, err := adapterconfig.Load(configPath)
 	require.NoError(t, err)
 	require.FileExists(t, configPath, "a fresh install writes the shipped default config")
 	t.Setenv("ARBITRON_SAMPLES_SEED", "false")
 	argvLog := useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
 
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, catalog.deps())
@@ -136,7 +143,8 @@ func bootShippedDefaults(t *testing.T, catalog *shippedCatalog) (*domainStack, s
 
 // The shipped defaults are what a fresh install runs the bundled samples on.
 // Pinned profiles must name a fixed version, so every shipped default follows
-// an Anthropic tier and the first boot selects the newest usable model.
+// a tier (Anthropic, or openai/sol for the judges) and the first boot selects
+// the newest usable model.
 func TestShippedDefaultProfilesSeedOnFirstBoot(t *testing.T) {
 	catalog := &shippedCatalog{}
 	ds, argvLog := bootShippedDefaults(t, catalog)

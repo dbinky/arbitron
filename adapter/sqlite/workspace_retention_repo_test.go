@@ -598,15 +598,15 @@ func TestWorkspaceRetention_StorageFailuresSurface(t *testing.T) {
 	}
 }
 
-func TestWorkspaceRetention_Migration044(t *testing.T) {
-	db := openAtVersion(t, 43)
+func TestWorkspaceRetention_Migration045(t *testing.T) {
+	db := openAtVersion(t, 44)
 	id := seedInstance(t, testDB{DB: db}, localUserID(t), "failed")
 	require.NoError(t, RunMigrations(db))
 	inst, err := NewInstanceRepo(db).Get(context.Background(), id)
 	require.NoError(t, err)
 	assert.Nil(t, inst.WorkspaceExpiredAt, "existing runs are not expired")
 
-	down, err := os.ReadFile("migrations/044_workspace_expiry.down.sql")
+	down, err := os.ReadFile("migrations/045_workspace_expiry.down.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(down))
 	require.NoError(t, err)

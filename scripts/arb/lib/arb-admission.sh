@@ -52,7 +52,7 @@
 # reservations and the ARB-* runs the server lists as queued, running,
 # waiting or paused (best effort: a read error counts that list as 0, so the
 # record's count always binds). It admits only when count + new <=
-# min(8, --limit) (decision 0137), then writes the reservations: the run's, and with
+# min(ceiling, --limit) (see THE CEILING), then writes the reservations: the run's, and with
 # --with-review one for its future ARB-review, token "<token>/review" (the
 # base token is then at most 193 characters). Prints {admitted, already,
 # count, limit, tokens}.
@@ -86,7 +86,7 @@
 # review held and not yet bound is renewed (new generation, written_at now), so
 # a manual release checked before the restore is stale.
 # The count after the sweep (which never binds or releases the token being
-# restored) plus the new entries must fit min(8, --limit), even when nothing
+# restored) plus the new entries must fit min(ceiling, --limit), even when nothing
 # is added. A token held unbound must be found, by its own scoped lookup, as
 # exactly this run; bound or spent on another run is bad input; already
 # pending for this run is a replay. Prints
@@ -97,6 +97,15 @@
 # it): removes exactly that reservation, only while it is still at --gen (the
 # generation --sweep showed when the checks began; anything else exits 1 as
 # stale), adds its token to spent, prints it.
+#
+# THE CEILING (--reserve and --restore) is 8 (decision 0137) unless the host
+# allocator's <trusted root>/shares.json gives ARB's current total (decisions
+# 0188, 0191). Its arb_total is used only when the file is a regular file, not
+# a symlink, holding one JSON object in which arb_total is an integer number
+# from 1 to 20 and computed_at is a canonical UTC timestamp within the
+# preceding 12 hours (never in the future). Anything else, a read error
+# included, means 8 and never fails the command. A lower ceiling only stops
+# new admissions.
 #
 # No maintenance check: admission starts nothing; its callers check the flag.
 # Engine reads go only to the trusted api-url (trust.sh arb_api_get). Without
@@ -110,7 +119,7 @@ set -u
 die() { echo "arb-admission: $*" >&2; exit 2; }
 fail() { echo "arb-admission: $*" >&2; exit 1; }
 
-# shellcheck source=SCRIPTDIR/trust.sh
+# shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
 . "$(cd "$(dirname "$0")" && pwd)/trust.sh"
 
 MODE=""; WF=""; TOKEN=""; LIMIT=""; PARENT=""; REVIEW=false; RUN=""; GEN=""
@@ -446,7 +455,32 @@ count_server() {
   done
 }
 
-LIM=8; [ -n "$LIMIT" ] && [ "$LIMIT" -lt 8 ] && LIM="$LIMIT"
+# ceiling: CEIL, from a fresh shares.json, else 8. Never fails the command.
+ceiling() {
+  CEIL=8
+  [ -f "$TR/shares.json" ] && [ ! -L "$TR/shares.json" ] || return 0
+  # One snapshot, so both checks see the same bytes; the clock is read after it.
+  cp "$TR/shares.json" "$TMP/shares.json" 2>/dev/null || return 0
+  _now="$(date -u +%s)" && whole "$_now" '[0-9]{1,12}' || return 0
+  # jq reads +12 and 012 and compares as doubles: check the syntax, and that
+  # arb_total's literal is exactly an integer, with python3.
+  python3 -I -c '
+import decimal, json, sys
+def bad(x): raise ValueError(x)
+with open(sys.argv[1], "rb") as f: d = json.loads(f.read().decode("utf-8"), parse_float=decimal.Decimal, parse_constant=bad)
+v = d["arb_total"]
+sys.exit(v != int(v) if 1 <= v <= 20 else 1)
+' "$TMP/shares.json" 2>/dev/null || return 0
+  _c="$(jq -rs --argjson now "$_now" "$JQDEFS"'
+    if length == 1 and (.[0] | type == "object"
+         and (.arb_total | type == "number" and . >= 1 and . <= 20)
+         and (.computed_at | ts) and ($now - (.computed_at | fromdateiso8601) | . >= 0 and . <= 43200))
+    then .[0].arb_total | floor else 8 end' "$TMP/shares.json" 2>/dev/null)" &&
+    whole "$_c" '[0-9]{1,2}' && CEIL="$_c"
+  return 0
+}
+ceiling
+LIM="$CEIL"; [ -n "$LIMIT" ] && [ "$LIMIT" -lt "$CEIL" ] && LIM="$LIMIT"
 
 case "$MODE" in
   release)

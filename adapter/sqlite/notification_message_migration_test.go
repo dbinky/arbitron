@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// notificationTypesBefore043 are the types migration 039's CHECK admits.
-var notificationTypesBefore043 = []string{
+// notificationTypesBefore044 are the types migration 039's CHECK admits.
+var notificationTypesBefore044 = []string{
 	"needs_interaction", "failed", "completed",
 	"schedule_skipped", "schedule_missed",
 	"conflict_resolution", "profile_refuses_triggers",
@@ -56,7 +56,7 @@ func openAtVersion(t *testing.T, version int) *sql.DB {
 	return db
 }
 
-// notificationRows renders every pre-043 column of every row, ordered by ID.
+// notificationRows renders every pre-044 column of every row, ordered by ID.
 func notificationRows(t *testing.T, db *sql.DB) []string {
 	t.Helper()
 	rows, err := db.Query(`SELECT id || '|' || COALESCE(instance_id, 'NULL') || '|' || type || '|' || workflow_name
@@ -76,7 +76,7 @@ func notificationRows(t *testing.T, db *sql.DB) []string {
 func seedOldNotifications(t *testing.T, db *sql.DB) {
 	t.Helper()
 	instID := seedInstance(t, testDB{DB: db}, seedUser(t, testDB{DB: db}, "notif-mig"), "failed")
-	for i, typ := range notificationTypesBefore043 {
+	for i, typ := range notificationTypesBefore044 {
 		var instance any
 		if i%2 == 0 {
 			instance = instID.String()
@@ -105,21 +105,21 @@ func assertNotificationIndexes(t *testing.T, db *sql.DB) {
 	}
 }
 
-func runDown043(t *testing.T, db *sql.DB) {
+func runDown044(t *testing.T, db *sql.DB) {
 	t.Helper()
-	down, err := os.ReadFile("migrations/043_notification_message.down.sql")
+	down, err := os.ReadFile("migrations/044_notification_message.down.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(down))
 	require.NoError(t, err)
-	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version = 43`)
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE version = 44`)
 	require.NoError(t, err)
 }
 
-func TestMigration043_UpKeepsRowsAndAdmitsExpiring(t *testing.T) {
-	db := openAtVersion(t, 42)
+func TestMigration044_UpKeepsRowsAndAdmitsExpiring(t *testing.T) {
+	db := openAtVersion(t, 43)
 	seedOldNotifications(t, db)
 	before := notificationRows(t, db)
-	require.Len(t, before, len(notificationTypesBefore043))
+	require.Len(t, before, len(notificationTypesBefore044))
 
 	require.NoError(t, RunMigrations(db))
 
@@ -132,15 +132,15 @@ func TestMigration043_UpKeepsRowsAndAdmitsExpiring(t *testing.T) {
 	assert.ErrorContains(t, insertRawNotification(db, "bad", "nonsense"), "CHECK constraint")
 }
 
-func TestMigration043_DownThenUp(t *testing.T) {
-	db := openAtVersion(t, 42)
+func TestMigration044_DownThenUp(t *testing.T) {
+	db := openAtVersion(t, 43)
 	seedOldNotifications(t, db)
 	require.NoError(t, RunMigrations(db))
 	before := notificationRows(t, db)
 	_, err := db.Exec(`INSERT INTO notifications (id, type, message) VALUES ('new', 'workspaces_expiring', '3 workspaces')`)
 	require.NoError(t, err)
 
-	runDown043(t, db)
+	runDown044(t, db)
 
 	assert.Equal(t, before, notificationRows(t, db), "only workspaces_expiring rows are dropped")
 	assertNotificationIndexes(t, db)

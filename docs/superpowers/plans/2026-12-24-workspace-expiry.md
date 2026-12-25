@@ -37,8 +37,8 @@
 | File | Responsibility |
 |---|---|
 | `domain/config/config.go`, `adapter/config/loader.go` | the setting |
-| `adapter/sqlite/migrations/043_notification_message.{up,down}.sql` | notification `message`, new type |
-| `adapter/sqlite/migrations/044_workspace_expiry.{up,down}.sql` | `instances.workspace_expired_at`, notice table |
+| `adapter/sqlite/migrations/044_notification_message.{up,down}.sql` | notification `message`, new type |
+| `adapter/sqlite/migrations/045_workspace_expiry.{up,down}.sql` | `instances.workspace_expired_at`, notice table |
 | `domain/instance/workspace_retention.go` (new) | types and ports for trees, marks, the notice and listed directories |
 | `adapter/sqlite/workspace_retention_repo.go` (new) | their SQLite implementation |
 | `adapter/filesystem/workspace.go` | list instance directories |
@@ -85,7 +85,7 @@
 ### Task 2: Notifications carry a message
 
 **Files:**
-- Create: `adapter/sqlite/migrations/043_notification_message.up.sql`, `.down.sql`
+- Create: `adapter/sqlite/migrations/044_notification_message.up.sql`, `.down.sql`
 - Modify: `domain/notification/notification.go`, `adapter/sqlite/notification_repo.go`, `adapter/apidto/notification.go`, `adapter/apimap/notification.go`, `adapter/notification/teams_payload.go`
 - Test: the existing test file beside each; a new `adapter/sqlite/notification_message_migration_test.go`
 
@@ -125,7 +125,7 @@
 ### Task 4: Expiry records in SQLite
 
 **Files:**
-- Create: `adapter/sqlite/migrations/044_workspace_expiry.up.sql`, `.down.sql`, `domain/instance/workspace_retention.go`, `adapter/sqlite/workspace_retention_repo.go`
+- Create: `adapter/sqlite/migrations/045_workspace_expiry.up.sql`, `.down.sql`, `domain/instance/workspace_retention.go`, `adapter/sqlite/workspace_retention_repo.go`
 - Modify: `domain/instance/instance.go` (`Instance.WorkspaceExpiredAt *time.Time`), the `instanceColumnsWithLink` constant and `scanInstanceWithLink` in `adapter/sqlite`
 - Test: `adapter/sqlite/workspace_retention_repo_test.go`
 
