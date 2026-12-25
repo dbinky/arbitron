@@ -146,7 +146,7 @@ applicable. Both judge aliases supply the same judge family.
   claims and resolve the legacy orchestration prompt's old instruction
   to push inside the turn, so both prompts agree on commit-only.
 
-## Task 1 — Prove bundled-profile validation and convert the direct stages
+## Task 1 — Convert and validate the complete bundle
 
 - [ ] Add `adapter/config:TestBundledStageSamples_Root` in
   `adapter/config/sample_validation_test.go`. Discover the non-ARB manifests
@@ -193,8 +193,6 @@ applicable. Both judge aliases supply the same judge family.
   non-ARB samples. Run the root's converted stage subtests and their
   existing sample tests and make them pass.
 
-## Task 2 — Preserve the PR review panel
-
 - [ ] Update `TestPRReviewProfileRemap` first and see it fail. Expect every
   PR model node's exact role from the alias table and require the reworded
   `verify-fix` description to name both roles. Keep the git-variable
@@ -211,8 +209,6 @@ applicable. Both judge aliases supply the same judge family.
   backends. Run the PR profile and family assertions and the PR subtest of
   the root.
 
-## Task 3 — Move both spec interviews to the default interviewer
-
 - [ ] In `samples/interview_turns_test.go`, add
   `TestBundledSpecInterviewUsesDefaultRole` and see it fail. For both
   manifests require `brainstorm-spec` to be an `interactive_agent` on
@@ -224,10 +220,8 @@ applicable. Both judge aliases supply the same judge family.
 - [ ] Change both spec interview profiles. Update the interview prompts
   and the legacy push-node description to reflect the contract above.
   Convert spec's PROFILES.md and update the legacy spec-interview entry
-  as part of the legacy table rewrite in Task 4. Run the new interview
+  as part of the legacy table rewrite below. Run the new interview
   test, the existing turn-taking test and the spec subtest of the root.
-
-## Task 4 — Convert both refinement loops and the legacy pipeline
 
 - [ ] In `samples/sample_harness_test.go`, update
   `TestProfileTableReadsRealSamples` before editing any Ralph profile
@@ -287,8 +281,6 @@ applicable. Both judge aliases supply the same judge family.
   `TestProfileTableReadsRealSamples` and
   `TestBundledRefinementFailureLensSummary` again and make the updated
   expectations pass.
-
-## Task 5 — Convert commit-review and check the complete bundle
 
 - [ ] Add `TestCommitReviewBundledChoices` in
   `samples/commit_review_test.go` and see it fail. Read the manifest
