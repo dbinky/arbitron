@@ -1,7 +1,9 @@
 package samples_test
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -128,8 +130,8 @@ func TestTamperRouteFirstMatch(t *testing.T) {
 	}
 }
 
-// The judge is the opposite family to the pass's doer: only single_2 has a
-// GPT doer (coder-codex-high), so only it gets the Opus judge.
+// Every lane's doer is on the Anthropic family and both judge roles are on
+// OpenAI. judge-pick keeps single_2 on its own second-judge node.
 func TestRalphJudgePick(t *testing.T) {
 	wf := loadSample(t, "ralph-loop")
 	want := map[string]string{
@@ -141,6 +143,10 @@ func TestRalphJudgePick(t *testing.T) {
 		out := map[string]any{"select-work": map[string]any{"next_kind": kind}}
 		if got := routeTo(t, wf, "judge-pick", out); got != judge {
 			t.Errorf("next_kind=%s routed to %s, want %s", kind, got, judge)
+		}
+		role := map[string]string{"tamper-judge-codex": "judge", "tamper-judge-opus": "second-judge"}[judge]
+		if got := nodeByID(wf, judge).Config.ModelProfile; got != role {
+			t.Errorf("%s model_profile = %q, want %q", judge, got, role)
 		}
 	}
 }
@@ -346,5 +352,125 @@ func TestRalphPushesOnlyAfterTheGate(t *testing.T) {
 	}
 	if reachableAvoiding(wf, "pass-mark", "refine-assess", "checkpoint-push-pass") {
 		t.Error("a pass reaches refine-assess without checkpoint-push-pass")
+	}
+}
+
+func requireRoles(t *testing.T, wf *workflow.Workflow, roles map[string]string) {
+	t.Helper()
+	for id, role := range roles {
+		if got := nodeByID(wf, id).Config.ModelProfile; got != role {
+			t.Errorf("%s/%s model_profile = %q, want %q", wf.Name, id, got, role)
+		}
+	}
+}
+
+// Each lane of both loops goes select-work -> refiner -> baseline test ->
+// approver, on a coder doer and the lane's judge role.
+func TestRefinementLaneRoles(t *testing.T) {
+	for _, sample := range []string{"ralph-loop", "legacy-feature-pipeline"} {
+		t.Run(sample, func(t *testing.T) {
+			wf := loadSample(t, sample)
+			for _, l := range []struct{ kind, refine, verify, approve, role string }{
+				{"single_1", "refine-single-1", "verify-tests-single1", "assess-single-1", "judge"},
+				{"single_2", "refine-single-2", "verify-tests-single2", "assess-single-2", "second-judge"},
+				{"paired", "refine-paired", "verify-tests-paired", "assess-paired", "judge"},
+			} {
+				out := map[string]any{"select-work": map[string]any{"next_kind": l.kind}}
+				if got := routeTo(t, wf, "work-router", out); got != l.refine {
+					t.Errorf("%s routed to %s, want %s", l.kind, got, l.refine)
+				}
+				if got := edgeTarget(wf, l.refine, ""); got != l.verify {
+					t.Errorf("%s goes to %s, want %s", l.refine, got, l.verify)
+				}
+				if got := edgeTarget(wf, l.verify, ""); got != l.approve {
+					t.Errorf("%s goes to %s, want %s", l.verify, got, l.approve)
+				}
+				requireRoles(t, wf, map[string]string{l.refine: "coder", l.approve: l.role})
+			}
+			requireRoles(t, wf, map[string]string{
+				"seed-ralph": "planner", "critique-seed": "judge",
+				"refine-assess": "assessor", "baseline-tests": "coder",
+			})
+		})
+	}
+	requireRoles(t, loadSample(t, "legacy-feature-pipeline"), map[string]string{
+		"refine-rescue": "rescue", "disambiguate-docs": "assessor", "deps-assess": "assessor",
+		"impl-assess": "assessor", "impl-task": "coder", "produce-plans": "planner",
+	})
+	requireRoles(t, loadSample(t, "plan"), map[string]string{
+		"produce-plans": "planner", "restore-steps": "planner", "restore-steps-2": "planner",
+		"restore-steps-3": "planner", "deps-assess": "assessor", "deps-assess-2": "assessor", "deps-assess-3": "assessor",
+	})
+	requireRoles(t, loadSample(t, "implement"), map[string]string{
+		"impl-assess": "assessor", "impl-task": "coder", "baseline-tests": "coder", "tamper-judge": "second-judge",
+	})
+}
+
+// A fresh run critiques the planner's seed; only a resumed run that opts in
+// visits critique-replan, which is verified and pushed before counters return.
+func TestRalphCritiqueRouting(t *testing.T) {
+	wf := loadSample(t, "ralph-loop")
+	requireRoles(t, wf, map[string]string{"critique-replan": "judge", "seed-ralph": "planner"})
+	if !hasEdge(wf, "seed-ralph", "critique-seed") {
+		t.Error("seed-ralph does not go to critique-seed")
+	}
+	for _, e := range wf.Edges {
+		if e.Target == "critique-replan" && (e.Source != "replan?" || e.Output != "replan") {
+			t.Errorf("critique-replan is also reached from %s/%s", e.Source, e.Output)
+		}
+	}
+	for replan, want := range map[bool]string{true: "critique-replan", false: "restore-state"} {
+		port := route(t, wf, "replan?", nil, map[string]any{"replan": replan})
+		if got := edgeTarget(wf, "replan?", port); got != want {
+			t.Errorf("replan=%v routed to %s, want %s", replan, got, want)
+		}
+	}
+	chain := []string{"critique-replan", "verify-replan", "checkpoint-push-replan", "restore-state"}
+	for i := 0; i+1 < len(chain); i++ {
+		if !hasEdge(wf, chain[i], chain[i+1]) {
+			t.Errorf("missing edge %s -> %s", chain[i], chain[i+1])
+		}
+	}
+}
+
+// select-work's summary of the second single review names it a different
+// question and puts the family split between this pass's refiner and approver.
+func TestBundledRefinementFailureLensSummary(t *testing.T) {
+	for _, sample := range []string{"ralph-loop", "legacy-feature-pipeline"} {
+		t.Run(sample, func(t *testing.T) {
+			wf := loadSample(t, sample)
+			ws := t.TempDir()
+			docs := filepath.Join(ws, "work", "docs", "reference")
+			if err := os.MkdirAll(docs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			row := "| 1 | synthetic area | High | [x] | [ ] |\n"
+			if err := os.WriteFile(filepath.Join(docs, "focus-areas.md"), []byte(row), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := runSampleScript(t, filepath.Join(sample, nodeByID(wf, "select-work").Config.ScriptFile),
+				map[string]any{"workspace": ws, "work_dir": filepath.Join(ws, "work")})
+			if err != nil {
+				t.Fatalf("select-work: %v: %s", err, stderr)
+			}
+			var got struct {
+				NextKind string `json:"next_kind"`
+				Summary  string `json:"summary"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("select-work output %q: %v", stdout, err)
+			}
+			if got.NextKind != "single_2" {
+				t.Fatalf("next_kind = %q, want single_2", got.NextKind)
+			}
+			for _, want := range []string{"FAILURE lens", "a distinct question", "For this pass the refiner and approver are on different model families"} {
+				if !strings.Contains(got.Summary, want) {
+					t.Errorf("summary lacks %q: %s", want, got.Summary)
+				}
+			}
+			if strings.Contains(got.Summary, "second look, on a different model family") {
+				t.Errorf("summary still claims the second look changes family: %s", got.Summary)
+			}
+		})
 	}
 }

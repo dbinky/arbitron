@@ -1,7 +1,7 @@
 {
   "id": "727e06e2-44ff-44e2-b724-b276273fb21a",
   "name": "commit-review",
-  "description": "Oppositional review of a single commit and the seams it touches, by a model you choose (reviewer: gpt-sol, opus, sonnet, glm, deepseek). Works only through gh: no checkout, nothing posted to GitHub. The review comes back as collect.review (with collect.verdict), readable by whoever triggered or spawned the run.",
+  "description": "Oppositional review of a single commit and the seams it touches, by a model family you choose (reviewer: judge or reviewer). Works only through gh: no checkout, nothing posted to GitHub. The review comes back as collect.review (with collect.verdict), readable by whoever triggered or spawned the run.",
   "author": "arbitron",
   "defaultErrorBehavior": {
     "type": "retry",
@@ -24,8 +24,8 @@
     {
       "name": "reviewer",
       "type": "string",
-      "description": "Which model reviews: gpt-sol, opus, sonnet, glm or deepseek. Pick a different family from the commit's author for an oppositional read.",
-      "default": "gpt-sol",
+      "description": "Which bundled role reviews: judge (OpenAI, the default) or reviewer (Anthropic). Pick the family opposite the commit's author for an oppositional read.",
+      "default": "judge",
       "required": true
     },
     {
@@ -64,38 +64,20 @@
           {
             "field": "reviewer",
             "operator": "eq",
-            "value": "gpt-sol",
-            "output": "gpt-sol"
+            "value": "judge",
+            "output": "judge"
           },
           {
             "field": "reviewer",
             "operator": "eq",
-            "value": "opus",
-            "output": "opus"
-          },
-          {
-            "field": "reviewer",
-            "operator": "eq",
-            "value": "sonnet",
-            "output": "sonnet"
-          },
-          {
-            "field": "reviewer",
-            "operator": "eq",
-            "value": "glm",
-            "output": "glm"
-          },
-          {
-            "field": "reviewer",
-            "operator": "eq",
-            "value": "deepseek",
-            "output": "deepseek"
+            "value": "reviewer",
+            "output": "reviewer"
           }
         ],
         "defaultOutput": "unknown"
       },
       "label": "Pick reviewer",
-      "description": "Branch on the reviewer input. Each branch runs the same template on a different model profile.",
+      "description": "Branch on the reviewer input. Each branch runs the same template on a bundled role of a different family.",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -107,26 +89,10 @@
       "type": "agent_call",
       "config": {
         "templateFile": "commit-review.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
-      "label": "Review: GPT Sol (gpt-6.1-sol, codex, high)",
-      "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
-      "errorBehavior": {},
-      "position": {
-        "x": -560.0,
-        "y": 280
-      }
-    },
-    {
-      "id": "review-opus",
-      "type": "agent_call",
-      "config": {
-        "templateFile": "commit-review.md",
-        "model_profile": "reviewer-opus-high",
-        "timeoutSeconds": 3600
-      },
-      "label": "Review: Claude Opus (claude-code, high)",
+      "label": "Review: judge role (OpenAI)",
       "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
       "errorBehavior": {},
       "position": {
@@ -135,50 +101,18 @@
       }
     },
     {
-      "id": "review-sonnet",
+      "id": "review-opus",
       "type": "agent_call",
       "config": {
         "templateFile": "commit-review.md",
-        "model_profile": "reviewer-sonnet5-high",
+        "model_profile": "reviewer",
         "timeoutSeconds": 3600
       },
-      "label": "Review: Claude Sonnet (claude-code, high)",
+      "label": "Review: reviewer role (Anthropic)",
       "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
       "errorBehavior": {},
       "position": {
         "x": 0.0,
-        "y": 280
-      }
-    },
-    {
-      "id": "review-glm",
-      "type": "agent_call",
-      "config": {
-        "templateFile": "commit-review.md",
-        "model_profile": "reviewer-GLM",
-        "timeoutSeconds": 3600
-      },
-      "label": "Review: GLM 5.2 (Ollama Cloud, opencode)",
-      "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
-      "errorBehavior": {},
-      "position": {
-        "x": 280.0,
-        "y": 280
-      }
-    },
-    {
-      "id": "review-deepseek",
-      "type": "agent_call",
-      "config": {
-        "templateFile": "commit-review.md",
-        "model_profile": "reviewer-ds4-pro",
-        "timeoutSeconds": 3600
-      },
-      "label": "Review: DeepSeek V4 Pro (Ollama Cloud, opencode)",
-      "description": "Oppositional review of one commit and the seams it touches, read-only through gh. Final message is the review.",
-      "errorBehavior": {},
-      "position": {
-        "x": 560.0,
         "y": 280
       }
     },
@@ -196,7 +130,7 @@
         "type": "halt"
       },
       "position": {
-        "x": 840.0,
+        "x": 280.0,
         "y": 280
       }
     },
@@ -227,7 +161,7 @@
     {
       "source": "route",
       "target": "review-gpt-sol",
-      "output": "gpt-sol"
+      "output": "judge"
     },
     {
       "source": "review-gpt-sol",
@@ -236,37 +170,10 @@
     {
       "source": "route",
       "target": "review-opus",
-      "output": "opus"
+      "output": "reviewer"
     },
     {
       "source": "review-opus",
-      "target": "collect"
-    },
-    {
-      "source": "route",
-      "target": "review-sonnet",
-      "output": "sonnet"
-    },
-    {
-      "source": "review-sonnet",
-      "target": "collect"
-    },
-    {
-      "source": "route",
-      "target": "review-glm",
-      "output": "glm"
-    },
-    {
-      "source": "review-glm",
-      "target": "collect"
-    },
-    {
-      "source": "route",
-      "target": "review-deepseek",
-      "output": "deepseek"
-    },
-    {
-      "source": "review-deepseek",
       "target": "collect"
     },
     {

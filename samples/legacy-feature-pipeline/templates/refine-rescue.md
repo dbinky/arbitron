@@ -3,11 +3,13 @@
 Working **unattended** in the worktree at `./work`, advance exactly **one** review
 area, then stop. The user is unavailable.
 
-## You fix; someone else approves
+## You fix; you do not approve
 
-A separate approver agent runs immediately after you, on a different model. It
-re-derives the evidence itself and is the **only** agent permitted to tick a box
-in `docs/reference/focus-areas.md`. You must **never** edit an approval box.
+No approver runs straight after a rescue pass. A deterministic baseline test
+check runs, your commit is recorded, and the next iteration routes through the
+normal review lanes, where an approver on a different model family re-derives the
+evidence. That approver is the **only** agent permitted to tick a box in
+`docs/reference/focus-areas.md`. You must **never** edit an approval box.
 
 This is not bureaucracy. An agent that certifies its own change has performed no
 review, and a mistake it approves stops being visible and starts compounding into
@@ -126,7 +128,7 @@ single line, exactly one of:
 `Recommend: no approval for area <N> — <what is still missing>`
 
 Cite what you actually verified (`file:symbol`, the grep you ran, the test that
-now fails without the production input). The approver re-checks independently, so
+now fails without the production input). A later approver re-checks independently, so
 an unsupported recommendation simply costs a pass. Either way, record anything
 newly discovered in `docs/reference/gaps-identified.md`.
 

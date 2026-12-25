@@ -241,9 +241,9 @@ func TestProfileTableMapsColumnsByHeader(t *testing.T) {
 }
 
 func TestProfileTableReadsRealSamples(t *testing.T) {
-	r := profileTable(t, "ralph-loop")["critic-codex-high"]
-	if r.Kind != "agent" || r.Backend != "codex" || r.Model != "gpt-6-astra" {
-		t.Errorf("ralph-loop critic-codex-high = %+v", r)
+	r := profileTable(t, "ralph-loop")["judge"]
+	if r.Kind != "agent" || r.Backend != "codex" || r.Model != "gpt-6.2-sol" {
+		t.Errorf("ralph-loop judge = %+v", r)
 	}
 	if got := profileTable(t, "harness-update"); len(got) != 0 {
 		t.Errorf("a sample without PROFILES.md must yield an empty table, got %v", got)

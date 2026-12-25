@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/arbitron/arbitron/adapter/filesystem"
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -111,15 +113,15 @@ func TestPlannerCoderProfiles_ResolveToClaudeCodeBindings(t *testing.T) {
 	}
 }
 
-// The bundled samples run on per-stage admin profiles (effort/context axes) that
-// live only in the arbitron DB and cannot be seeded from config.yaml. Each sample
-// documents them in its PROFILES.md, the recovery source after a profiles-table
-// reseed. So the acceptance is: every sample validates against the default
-// profiles PLUS the ones its PROFILES.md documents, with matching kinds. This
-// replaces "validates with the default profiles", which has been false since
-// the samples moved to per-stage profiles (1cdbe448, #64) and failed on main.
-// This test enforces only referenced profile aliases and kinds; it does not
-// verify the remaining recovery-table columns or provision runtime profiles.
+// Each sample that runs models lists its profile aliases and kinds in its
+// PROFILES.md. The non-ARB samples list bundled default roles; other shipped
+// samples may list admin profiles that live only in the arbitron DB, for which
+// the table is the recovery source. So this acceptance covers the whole shipped
+// tree: every sample validates against the default profiles PLUS the ones its
+// PROFILES.md documents, with matching kinds. TestBundledStageSamples_Root is
+// the stricter, defaults-only check for the non-ARB samples. This test enforces
+// only referenced aliases and kinds; it does not verify the other table columns
+// or provision runtime profiles.
 
 // documentedProfileRow matches a PROFILES.md table row: | alias | kind | ...
 var documentedProfileRow = regexp.MustCompile(`^\|\s*([A-Za-z0-9][A-Za-z0-9-]*)\s*\|\s*(agent|chat)\s*\|`)
@@ -230,4 +232,57 @@ func TestDocumentedProfileRow_ParsesOnlyProfileRows(t *testing.T) {
 	m := documentedProfileRow.FindStringSubmatch("| coder-opus-high | agent | claude-code | claude-opus-5-5 | high |")
 	require.NotNil(t, m)
 	assert.Equal(t, []string{"coder-opus-high", "agent"}, m[1:])
+}
+
+// modelSamples are the non-ARB samples that run models; modelFreeSamples run
+// none of their own.
+var (
+	modelSamples     = []string{"commit-review", "design", "harden", "ideate", "implement", "legacy-feature-pipeline", "plan", "pr-review", "ralph-loop", "spec"}
+	modelFreeSamples = []string{"feature-pipeline", "harness-update"}
+)
+
+// The non-ARB samples run on the bundled default profiles alone: no profile has
+// to be created after a fresh install.
+func TestBundledStageSamples_Root(t *testing.T) {
+	ctx := context.Background()
+	source := filesystem.NewSampleSource(filepath.Join("..", "..", "samples"))
+	names, err := source.List(ctx)
+	require.NoError(t, err)
+	var samples []string
+	for _, name := range names {
+		if !strings.HasPrefix(name, "ARB-") {
+			samples = append(samples, name)
+		}
+	}
+	require.Subset(t, samples, modelSamples)
+	require.Subset(t, samples, modelFreeSamples)
+
+	bundled := provider.BundledDefaults()
+	checker := adapterprovider.NewResolverChecker(adapterprovider.NewDynamicProfileResolver(
+		adapterprovider.NewProfileCacheFromProfiles(bundled...), nil))
+	bundledKinds := defaultProfileKinds(t)
+
+	for _, sample := range samples {
+		t.Run(sample, func(t *testing.T) {
+			wf, _, err := source.Read(ctx, sample)
+			require.NoError(t, err)
+			for _, finding := range workflow.Validate(wf, allFilesExist{}, checker, nil) {
+				assert.Equal(t, "warning", finding.Severity, "hard finding: %+v", finding)
+			}
+
+			used := profileKindChecker{}
+			for _, n := range wf.Nodes {
+				if alias := n.Config.ModelProfile; alias != "" {
+					used[alias] = bundledKinds[alias]
+				}
+			}
+			documented := documentedProfiles(t, sample)
+			assert.Equal(t, used, documented, "PROFILES.md must list exactly the roles the manifest uses, with their bundled kinds")
+			if slices.Contains(modelSamples, sample) {
+				assert.NotEmpty(t, used, "%s runs models", sample)
+			} else {
+				assert.Empty(t, used, "%s runs no model", sample)
+			}
+		})
+	}
 }

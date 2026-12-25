@@ -8,16 +8,24 @@ import (
 func TestPRReviewProfileRemap(t *testing.T) {
 	wf := loadSample(t, "pr-review")
 	for node, want := range map[string]string{
-		"manager":         "reviewer-codex-high",
-		"senior-engineer": "coder-sonnet5-high",
-		"verify-fix":      "approver-codex-high",
+		"architect-r1":    "second-judge",
+		"10x-r1":          "reviewer",
+		"architect-r2":    "second-judge",
+		"10x-r2":          "reviewer",
+		"security":        "reviewer",
+		"security-2":      "judge",
+		"manager":         "judge",
+		"senior-engineer": "coder",
+		"verify-fix":      "judge",
 	} {
 		if got := nodeByID(wf, node).Config.ModelProfile; got != want {
 			t.Errorf("%s model_profile = %q, want %q", node, got, want)
 		}
 	}
-	if d := nodeByID(wf, "verify-fix").Description; !strings.Contains(d, "Sonnet 5.5") {
-		t.Errorf("verify-fix description does not mention Sonnet 5.5: %q", d)
+	for _, role := range []string{"coder", "judge"} {
+		if d := nodeByID(wf, "verify-fix").Description; !strings.Contains(d, role) {
+			t.Errorf("verify-fix description does not name the %s role: %q", role, d)
+		}
 	}
 	if wf.GitVariable != "pr_branch" {
 		t.Errorf("gitVariable = %q, want pr_branch", wf.GitVariable)
