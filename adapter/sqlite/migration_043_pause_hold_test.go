@@ -71,3 +71,84 @@ func TestMigration043PauseHold(t *testing.T) {
 	typ, _, _ = column()
 	assert.Equal(t, "TEXT", typ, "the down migration retains the column")
 }
+
+// pauseHoldRuns creates paused runs carrying a key, and reads a run's key back.
+func pauseHoldRuns(t *testing.T, db testDB) (*InstanceRepo, func(string) uuid.UUID, func(uuid.UUID) sql.NullString) {
+	t.Helper()
+	repo := NewInstanceRepo(db.DB)
+	paused := func(key string) uuid.UUID {
+		t.Helper()
+		run := &instance.Instance{
+			ID:               uuid.New(),
+			OwnerID:          uuid.MustParse("00000000-0000-0000-0000-000000000001"),
+			WorkflowName:     "pause-hold",
+			State:            instance.StatePaused,
+			Priority:         instance.PriorityNormal,
+			ModelPins:        map[string]string{},
+			ModelPinsVersion: instance.ModelPinsVersionSnapshot,
+		}
+		require.NoError(t, repo.Create(context.Background(), run))
+		_, err := db.DB.Exec(`UPDATE instances SET pause_hold = ? WHERE id = ?`, key, run.ID.String())
+		require.NoError(t, err)
+		return run.ID
+	}
+	holdOf := func(id uuid.UUID) sql.NullString {
+		t.Helper()
+		var hold sql.NullString
+		require.NoError(t, db.DB.QueryRow(`SELECT pause_hold FROM instances WHERE id = ?`, id.String()).Scan(&hold))
+		return hold
+	}
+	return repo, paused, holdOf
+}
+
+func TestMigration043PauseHold_EveryExitClearsTheKey(t *testing.T) {
+	db := setupTestDB(t)
+	repo, paused, holdOf := pauseHoldRuns(t, db)
+	for _, to := range []instance.State{
+		instance.StateQueued, instance.StateRunning, instance.StateWaiting,
+		instance.StateCompleted, instance.StateFailed, instance.StateCancelled,
+	} {
+		id := paused("hold")
+		require.NoError(t, repo.UpdateState(context.Background(), id, to))
+		assert.False(t, holdOf(id).Valid, "paused -> %s clears the key", to)
+	}
+
+	empty := paused("")
+	require.True(t, holdOf(empty).Valid, "an empty key is still a key")
+	require.NoError(t, repo.UpdateState(context.Background(), empty, instance.StateRunning))
+	assert.False(t, holdOf(empty).Valid, "an empty key is cleared too")
+}
+
+func TestMigration043PauseHold_KeptWhileStillPaused(t *testing.T) {
+	db := setupTestDB(t)
+	_, paused, holdOf := pauseHoldRuns(t, db)
+	want := sql.NullString{String: "hold", Valid: true}
+	id := paused("hold")
+
+	_, err := db.DB.Exec(`UPDATE instances SET state = ? WHERE id = ?`, string(instance.StatePaused), id.String())
+	require.NoError(t, err)
+	assert.Equal(t, want, holdOf(id), "writing paused again keeps the key")
+
+	_, err = db.DB.Exec(`UPDATE instances SET priority = priority WHERE id = ?`, id.String())
+	require.NoError(t, err)
+	assert.Equal(t, want, holdOf(id), "a write that does not set state keeps the key")
+
+	tx, err := db.DB.Begin()
+	require.NoError(t, err)
+	_, err = tx.Exec(`UPDATE instances SET state = ? WHERE id = ?`, string(instance.StateRunning), id.String())
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	assert.Equal(t, want, holdOf(id), "a rolled-back exit keeps the key")
+}
+
+func TestMigration043PauseHold_BulkWriteClearsOnlyRowsLeavingPaused(t *testing.T) {
+	db := setupTestDB(t)
+	_, paused, holdOf := pauseHoldRuns(t, db)
+	leaving, staying := paused("hold-leaving"), paused("hold-staying")
+
+	_, err := db.DB.Exec(`UPDATE instances SET state = CASE id WHEN ? THEN ? ELSE state END`,
+		leaving.String(), string(instance.StateCancelled))
+	require.NoError(t, err)
+	assert.False(t, holdOf(leaving).Valid)
+	assert.Equal(t, sql.NullString{String: "hold-staying", Valid: true}, holdOf(staying))
+}
