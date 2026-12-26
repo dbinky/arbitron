@@ -1,0 +1,549 @@
+// Package arbgen generates the bundled ARB-* sample workflows and their
+// scripts/_lib/arb library from the orchestrator export and scripts/arb/lib.
+package arbgen
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Table is the alias-to-role and rewrite table loaded from table.json.
+type Table struct {
+	Workflows    []string                    `json:"workflows"`
+	Roles        map[string]string           `json:"roles"`
+	RoleFamilies map[string]RoleFamily       `json:"role_families"`
+	Literals     map[string][]LiteralEntry   `json:"literals"`
+	Routes       map[string][]RouteEntry     `json:"routes"`
+	Descriptions map[string]DescriptionEntry `json:"descriptions"`
+	Labels       map[string][]LabelEntry     `json:"labels"`
+}
+
+// RoleFamily describes one bundled role's family and representative model.
+type RoleFamily struct {
+	Family  string `json:"family"`
+	Model   string `json:"model"`
+	Kind    string `json:"kind,omitempty"`
+	Backend string `json:"backend,omitempty"`
+}
+
+// LiteralEntry accounts for one family-token literal in a live workflow node.
+type LiteralEntry struct {
+	Node    string `json:"node"`
+	Pointer string `json:"pointer"`
+	Live    string `json:"live"`
+	Action  string `json:"action"`
+	Role    string `json:"role,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// RouteEntry rewrites one conditional output.
+type RouteEntry struct {
+	Node      string `json:"node"`
+	Field     string `json:"field"`
+	Condition *int   `json:"condition,omitempty"`
+	Live      string `json:"live"`
+	Bundled   string `json:"bundled"`
+	Decision  string `json:"decision"`
+}
+
+// DescriptionEntry rewrites a workflow's top-level description.
+type DescriptionEntry struct {
+	Live    string `json:"live"`
+	Bundled string `json:"bundled"`
+}
+
+// LabelEntry rewrites one node label or description.
+type LabelEntry struct {
+	Node    string `json:"node"`
+	Field   string `json:"field"`
+	Live    string `json:"live"`
+	Bundled string `json:"bundled"`
+}
+
+// LoadTable loads table.json from path.
+func LoadTable(path string) (Table, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Table{}, fmt.Errorf("reading table %s: %w", path, err)
+	}
+	var t Table
+	if err := json.Unmarshal(data, &t); err != nil {
+		return Table{}, fmt.Errorf("parsing table %s: %w", path, err)
+	}
+	return t, nil
+}
+
+var (
+	libRefRE  = regexp.MustCompile(`@lib/arb/([A-Za-z0-9._/-]+)`)
+	hereRefRE = regexp.MustCompile(`(?:\$HERE|\$\{HERE\})/([A-Za-z0-9._/-]+)`)
+)
+
+// Generate returns every generated file keyed by its path relative to samples/.
+// Any error returns a nil map.
+func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	libRefs := map[string]bool{}
+
+	for _, wf := range t.Workflows {
+		wfFiles, err := generateWorkflow(exportDir, wf, t)
+		if err != nil {
+			return nil, err
+		}
+		for rel, data := range wfFiles {
+			files[wf+"/"+rel] = data
+			for _, m := range libRefRE.FindAllSubmatch(data, -1) {
+				libRefs[string(m[1])] = true
+			}
+		}
+	}
+
+	names := make([]string, 0, len(libRefs))
+	for ref := range libRefs {
+		names = append(names, ref)
+	}
+	sort.Strings(names)
+	seen := map[string]bool{}
+	for len(names) > 0 {
+		ref := names[0]
+		names = names[1:]
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		data, err := os.ReadFile(filepath.Join(libDir, filepath.FromSlash(ref)))
+		if err != nil {
+			return nil, fmt.Errorf("reading referenced lib file %s: %w", ref, err)
+		}
+		files["_lib/arb/"+ref] = data
+		for _, m := range hereRefRE.FindAllSubmatch(data, -1) {
+			sibling := string(m[1])
+			if !seen[sibling] {
+				names = append(names, sibling)
+			}
+		}
+	}
+	return files, nil
+}
+
+func generateWorkflow(exportDir, wf string, t Table) (map[string][]byte, error) {
+	wfDir := filepath.Join(exportDir, wf)
+	raw, err := os.ReadFile(filepath.Join(wfDir, "workflow.json"))
+	if err != nil {
+		return nil, fmt.Errorf("reading export %s/workflow.json: %w", wf, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var rootAny any
+	if err := dec.Decode(&rootAny); err != nil {
+		return nil, fmt.Errorf("parsing export %s/workflow.json: %w", wf, err)
+	}
+	root, ok := rootAny.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("export %s/workflow.json is not an JSON object", wf)
+	}
+	nodes, err := workflowNodes(root, wf)
+	if err != nil {
+		return nil, err
+	}
+	nodeByID := map[string]map[string]any{}
+	for _, n := range nodes {
+		id, _ := n["id"].(string)
+		if id != "" {
+			if _, dup := nodeByID[id]; dup {
+				return nil, fmt.Errorf("%s: duplicate node id %q", wf, id)
+			}
+			nodeByID[id] = n
+		}
+	}
+
+	descEntry, ok := t.Descriptions[wf]
+	if !ok {
+		return nil, fmt.Errorf("%s: no descriptions entry in table", wf)
+	}
+	liveDesc, _ := root["description"].(string)
+	if liveDesc != descEntry.Live {
+		return nil, fmt.Errorf("%s: live description does not match table", wf)
+	}
+
+	literalEntries := t.Literals[wf]
+	literalKeys := map[string]bool{}
+	for _, entry := range literalEntries {
+		key := entry.Node + "\x00" + entry.Pointer
+		if literalKeys[key] {
+			return nil, fmt.Errorf("%s: duplicate literal entry %s %s", wf, entry.Node, entry.Pointer)
+		}
+		literalKeys[key] = true
+		if !isFamilyToken(entry.Live) {
+			return nil, fmt.Errorf("%s: literal entry %s %s live %q is not a family token", wf, entry.Node, entry.Pointer, entry.Live)
+		}
+		node, ok := nodeByID[entry.Node]
+		if !ok {
+			return nil, fmt.Errorf("%s: literal entry names unknown node %q", wf, entry.Node)
+		}
+		val, ok := getPointer(node, entry.Pointer)
+		if !ok {
+			return nil, fmt.Errorf("%s: literal entry %s %s pointer does not exist", wf, entry.Node, entry.Pointer)
+		}
+		s, ok := val.(string)
+		if !ok || s != entry.Live {
+			return nil, fmt.Errorf("%s: literal entry %s %s holds %v, want %q", wf, entry.Node, entry.Pointer, val, entry.Live)
+		}
+		switch entry.Action {
+		case "map":
+			rf, ok := t.RoleFamilies[entry.Role]
+			if !ok || rf.Family == "" {
+				return nil, fmt.Errorf("%s: literal entry %s %s maps to unknown role %q", wf, entry.Node, entry.Pointer, entry.Role)
+			}
+		case "keep":
+			if strings.TrimSpace(entry.Reason) == "" {
+				return nil, fmt.Errorf("%s: kept literal %s %s has no reason", wf, entry.Node, entry.Pointer)
+			}
+		default:
+			return nil, fmt.Errorf("%s: literal entry %s %s has unknown action %q", wf, entry.Node, entry.Pointer, entry.Action)
+		}
+	}
+	for id, node := range nodeByID {
+		var pointers []string
+		collectTokenPointers(node, "", &pointers)
+		for _, ptr := range pointers {
+			if !literalKeys[id+"\x00"+ptr] {
+				val, _ := getPointer(node, ptr)
+				return nil, fmt.Errorf("%s: node %s pointer %s holds unlisted family literal %q", wf, id, ptr, val)
+			}
+		}
+	}
+
+	for _, entry := range t.Routes[wf] {
+		node, ok := nodeByID[entry.Node]
+		if !ok {
+			return nil, fmt.Errorf("%s: route names unknown node %q", wf, entry.Node)
+		}
+		parent, key, err := routeTarget(node, entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s: route %s: %w", wf, entry.Node, err)
+		}
+		cur, _ := parent[key].(string)
+		if cur != entry.Live {
+			return nil, fmt.Errorf("%s: route %s %s live value %q, table expects %q", wf, entry.Node, entry.Field, cur, entry.Live)
+		}
+	}
+
+	for _, entry := range t.Labels[wf] {
+		node, ok := nodeByID[entry.Node]
+		if !ok {
+			return nil, fmt.Errorf("%s: label entry names unknown node %q", wf, entry.Node)
+		}
+		if entry.Field != "label" && entry.Field != "description" {
+			return nil, fmt.Errorf("%s: label entry %s has unknown field %q", wf, entry.Node, entry.Field)
+		}
+		cur, _ := node[entry.Field].(string)
+		if cur != entry.Live {
+			return nil, fmt.Errorf("%s: label %s %s live value %q, table expects %q", wf, entry.Node, entry.Field, cur, entry.Live)
+		}
+	}
+
+	if err := applyModelProfiles(root, t.Roles); err != nil {
+		return nil, fmt.Errorf("%s: %w", wf, err)
+	}
+	root["description"] = descEntry.Bundled
+	for _, entry := range literalEntries {
+		if entry.Action != "map" {
+			continue
+		}
+		node := nodeByID[entry.Node]
+		if !setPointer(node, entry.Pointer, t.RoleFamilies[entry.Role].Family) {
+			return nil, fmt.Errorf("%s: could not rewrite literal %s %s", wf, entry.Node, entry.Pointer)
+		}
+	}
+	for _, entry := range t.Routes[wf] {
+		node := nodeByID[entry.Node]
+		parent, key, err := routeTarget(node, entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s: route %s: %w", wf, entry.Node, err)
+		}
+		parent[key] = entry.Bundled
+	}
+	for _, entry := range t.Labels[wf] {
+		nodeByID[entry.Node][entry.Field] = entry.Bundled
+	}
+
+	manifest, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshalling %s/workflow.json: %w", wf, err)
+	}
+	manifest = append(manifest, '\n')
+	out := map[string][]byte{"workflow.json": manifest}
+
+	profiles, err := renderProfiles(wf, root, t)
+	if err != nil {
+		return nil, err
+	}
+	out["PROFILES.md"] = profiles
+
+	err = filepath.WalkDir(wfDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(wfDir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "workflow.json" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		out[rel] = data
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading supporting files for %s: %w", wf, err)
+	}
+	return out, nil
+}
+
+func workflowNodes(root map[string]any, wf string) ([]map[string]any, error) {
+	rawNodes, ok := root["nodes"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: workflow has no nodes array", wf)
+	}
+	nodes := make([]map[string]any, 0, len(rawNodes))
+	for _, raw := range rawNodes {
+		n, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s: workflow node is not an object", wf)
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, nil
+}
+
+func routeTarget(node map[string]any, entry RouteEntry) (map[string]any, string, error) {
+	cfg, ok := node["config"].(map[string]any)
+	if !ok {
+		return nil, "", fmt.Errorf("node %s has no config object", entry.Node)
+	}
+	switch entry.Field {
+	case "defaultOutput":
+		return cfg, "defaultOutput", nil
+	case "output":
+		idx := 0
+		if entry.Condition != nil {
+			idx = *entry.Condition
+		}
+		conditions, ok := cfg["conditions"].([]any)
+		if !ok || idx < 0 || idx >= len(conditions) {
+			return nil, "", fmt.Errorf("condition index %d out of range", idx)
+		}
+		cond, ok := conditions[idx].(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("condition %d is not an object", idx)
+		}
+		return cond, "output", nil
+	default:
+		return nil, "", fmt.Errorf("unknown route field %q", entry.Field)
+	}
+}
+
+func isFamilyToken(s string) bool {
+	switch s {
+	case "gpt", "claude", "deepseek", "glm":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectTokenPointers(v any, base string, out *[]string) {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
+			collectTokenPointers(x[k], base+"/"+escaped, out)
+		}
+	case []any:
+		for i, item := range x {
+			collectTokenPointers(item, base+"/"+strconv.Itoa(i), out)
+		}
+	case string:
+		if isFamilyToken(x) {
+			*out = append(*out, base)
+		}
+	}
+}
+
+func getPointer(node any, pointer string) (any, bool) {
+	if pointer == "" {
+		return node, true
+	}
+	if !strings.HasPrefix(pointer, "/") {
+		return nil, false
+	}
+	cur := node
+	for _, rawToken := range strings.Split(pointer[1:], "/") {
+		token := strings.ReplaceAll(strings.ReplaceAll(rawToken, "~1", "/"), "~0", "~")
+		switch v := cur.(type) {
+		case map[string]any:
+			next, ok := v[token]
+			if !ok {
+				return nil, false
+			}
+			cur = next
+		case []any:
+			idx, err := strconv.Atoi(token)
+			if err != nil || idx < 0 || idx >= len(v) {
+				return nil, false
+			}
+			cur = v[idx]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+func setPointer(node any, pointer string, value any) bool {
+	if pointer == "" || !strings.HasPrefix(pointer, "/") {
+		return false
+	}
+	tokens := strings.Split(pointer[1:], "/")
+	cur := node
+	for i, rawToken := range tokens {
+		token := strings.ReplaceAll(strings.ReplaceAll(rawToken, "~1", "/"), "~0", "~")
+		last := i == len(tokens)-1
+		switch v := cur.(type) {
+		case map[string]any:
+			if last {
+				if _, ok := v[token]; !ok {
+					return false
+				}
+				v[token] = value
+				return true
+			}
+			next, ok := v[token]
+			if !ok {
+				return false
+			}
+			cur = next
+		case []any:
+			idx, err := strconv.Atoi(token)
+			if err != nil || idx < 0 || idx >= len(v) {
+				return false
+			}
+			if last {
+				v[idx] = value
+				return true
+			}
+			cur = v[idx]
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func applyModelProfiles(v any, roles map[string]string) error {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k == "model_profile" {
+				alias, ok := x[k].(string)
+				if !ok {
+					return fmt.Errorf("model_profile is not a string")
+				}
+				role, ok := roles[alias]
+				if !ok {
+					return fmt.Errorf("model_profile %q has no role in table", alias)
+				}
+				x[k] = role
+				continue
+			}
+			if err := applyModelProfiles(x[k], roles); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if err := applyModelProfiles(item, roles); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func renderProfiles(wf string, root map[string]any, t Table) ([]byte, error) {
+	used := map[string][]string{}
+	nodes, err := workflowNodes(root, wf)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range nodes {
+		id, _ := n["id"].(string)
+		cfg, _ := n["config"].(map[string]any)
+		if cfg == nil {
+			continue
+		}
+		role, _ := cfg["model_profile"].(string)
+		if role == "" {
+			continue
+		}
+		if _, ok := t.RoleFamilies[role]; !ok {
+			return nil, fmt.Errorf("%s: node %s profile role %q is not in role_families", wf, id, role)
+		}
+		used[role] = append(used[role], id)
+	}
+	roles := make([]string, 0, len(used))
+	for role := range used {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s model roles\n\n", wf)
+	b.WriteString("Generated by `make arb-samples` from the live export; must not be edited by hand.\n\n")
+	b.WriteString("| alias | kind | backend | model | used by |\n")
+	b.WriteString("|-------|------|---------|-------|---------|\n")
+	for _, role := range roles {
+		rf := t.RoleFamilies[role]
+		kind := rf.Kind
+		if kind == "" {
+			kind = "agent"
+		}
+		backend := rf.Backend
+		if backend == "" {
+			switch rf.Family {
+			case "gpt":
+				backend = "codex"
+			default:
+				backend = "claude-code"
+			}
+		}
+		nodeIDs := append([]string(nil), used[role]...)
+		sort.Strings(nodeIDs)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", role, kind, backend, rf.Model, strings.Join(nodeIDs, ", "))
+	}
+	return []byte(b.String()), nil
+}

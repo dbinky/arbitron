@@ -5,6 +5,8 @@
 # repository root (README.md, AGENTS.md, ...). Nothing in the test suite reads
 # or embeds these, so CI skips the suite when a pull request touches only them.
 # Images or markdown elsewhere (dashboard assets, sample prompts) are code.
+# The orchestrator workflow export under docs/state/orchestrator/arbitron-export/
+# is code: the samples are generated from it and the drift test reads it.
 # Prints one word:
 #   only    every changed path is documentation
 #   mixed   some are, some are not
@@ -24,6 +26,7 @@ docs=0 other=0
 while IFS= read -r -d '' p; do
   [ -n "$p" ] || continue
   case "$p" in
+    docs/state/orchestrator/arbitron-export/*) other=$((other + 1)) ;;
     docs/*) docs=$((docs + 1)) ;;
     */*) other=$((other + 1)) ;;
     *.md) docs=$((docs + 1)) ;;

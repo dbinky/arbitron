@@ -42,6 +42,23 @@ c() { git -C "$R" -c user.email=t@t -c user.name=t commit -qm "$1"; }
   [ "$output" = "mixed" ]
 }
 
+@test "the orchestrator workflow export is code" {
+  mkdir -p docs/state/orchestrator/arbitron-export/ARB-fix
+  echo "{}" > docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json
+  git add -A; c export
+  run "$SCRIPT" main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "none" ]
+}
+
+@test "the orchestrator workflow export plus docs is mixed" {
+  mkdir -p docs/state/orchestrator/arbitron-export/ARB-fix
+  echo "{}" > docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json
+  echo note > docs/README.md
+  git add -A; c export-docs
+  run "$SCRIPT" main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "mixed" ]
+}
+
 @test "an image outside docs/ is not docs (code can import it)" {
   printf '\x89PNG' > dashboard/public/logo.png; git add -A; c img
   run "$SCRIPT" main HEAD

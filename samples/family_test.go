@@ -92,6 +92,10 @@ var judgePairings = []judgePairing{
 	{"pr-review", "verify-fix", []string{"senior-engineer"}},
 	{"harden", "tamper-judge", []string{"strengthen"}},
 	{"harden", "judge-equivalent", []string{"strengthen"}},
+	{"ARB-docfix", "judge", []string{"edit"}},
+	{"ARB-fix", "tamper-judge", []string{"repro", "repro-rescue", "fix", "fix-rescue"}},
+	{"ARB-fix", "review", []string{"repro", "repro-rescue", "fix", "fix-rescue"}},
+	{"ARB-fix", "review2-sonnet", []string{"repro", "repro-rescue", "fix", "fix-rescue"}},
 }
 
 var judgeNodeRE = regexp.MustCompile(`^(tamper-judge|judge-)`)
