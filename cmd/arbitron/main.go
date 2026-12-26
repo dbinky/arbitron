@@ -1020,7 +1020,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 				logger.Error("sample workflow seeding failed; continuing boot without samples", "err", err)
 			} else {
 				logger.Info("sample workflow seeding complete",
-					"profiles_note", "the feature-pipeline stage samples need the DB-only admin profiles listed in each stage's samples/<stage>/PROFILES.md (legacy-feature-pipeline: samples/legacy-feature-pipeline/PROFILES.md); create them before running it")
+					"profiles_note", "the shipped feature-pipeline stage samples and legacy-feature-pipeline use bundled default role aliases (e.g. interviewer, coder, judge). Run arb workflow validate <workflow> for each workflow to check for profile errors on this install")
 			}
 		case cfg.Samples.Seed:
 			// seed=true but no source dir resolved: the stock default. Make the

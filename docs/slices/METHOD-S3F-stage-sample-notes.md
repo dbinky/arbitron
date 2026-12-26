@@ -34,7 +34,7 @@ docs are R1). Limit the task to `cmd/arbitron/sample_seed_notes_test.go`,
 
 ## Task 1 — Update the seeding note and Codex example
 
-- [ ] Add `cmd/arbitron:TestStageSampleSeedingNote_Root` in `cmd/arbitron/sample_seed_notes_test.go`.
+- [x] Add `cmd/arbitron:TestStageSampleSeedingNote_Root` in `cmd/arbitron/sample_seed_notes_test.go`.
   Use `keyFreeConfigRoot` for isolated config, database, workspace and log
   paths. Copy the real `samples/spec/` and `samples/_lib/` into a temporary
   sample source, enable sample seeding with `ARBITRON_SAMPLES_SEED` and
@@ -57,19 +57,19 @@ docs are R1). Limit the task to `cmd/arbitron/sample_seed_notes_test.go`,
   `go test ./cmd/arbitron/ -run '^TestStageSampleSeedingNote_Root$' -count=1`
   before editing the production line and confirm that it fails on the
   stale note after successful seeding.
-- [ ] In `cmd/arbitron/main.go`, change only the `profiles_note` value in
+- [x] In `cmd/arbitron/main.go`, change only the `profiles_note` value in
   the successful sample seeding log in `initDomainWithModelDependencies` to
   `the shipped feature-pipeline stage samples and legacy-feature-pipeline use bundled default role aliases (e.g. interviewer, coder, judge). Run arb workflow validate <workflow> for each workflow to check for profile errors on this install`.
   Preserve the log message, level, attribute name and seeding paths.
   Rerun the root test and confirm it passes.
-- [ ] In `docs/install/README.md`, in step 3 of the Codex backend section,
+- [x] In `docs/install/README.md`, in step 3 of the Codex backend section,
   replace the feature-pipeline `interviewer` example with a separate
   sentence stating that the bundled `judge` and `second-judge` defaults use
   `backend: codex` and follow the `openai/sol` tier. Retain the instructions
   for configuring a Codex profile and the explanation that the backend
   axis is independent of the provider/connection. Verify the wording
   against `provider.BundledDefaults()` and decision 0169.
-- [ ] Format the new Go test and run
+- [x] Format the new Go test and run
   `go test ./cmd/arbitron/ -count=1`. Review the diff for the three named
   files and confirm the changes are limited to the log note, its test and
   the Codex example.
