@@ -39,7 +39,7 @@ including the identity record and any symlink target, are under the test's
 temporary directory (`T`), with `ARB_TRUSTED_ROOT="$T/trusted"` as in the
 existing setup.
 
-- [ ] Write the failing root test `tests/arb/init.bats:the work tree commits with the trusted root git identity`
+- [x] Write the failing root test `tests/arb/init.bats:the work tree commits with the trusted root git identity`
   as one `@test` block with that exact plain title and a closing `}` at
   column zero. Make the temporary trusted root and write its
   `git-identity.json` as
@@ -65,7 +65,7 @@ existing setup.
   exit 0, `resumed == true` and `reused_worktree == true`, and make a
   second real commit with the same isolated Git settings. Assert the
   same four-field identity on that second commit.
-- [ ] In the same test commit, add `tests/arb/init.bats:without a valid trusted root identity init leaves git identity alone`
+- [x] In the same test commit, add `tests/arb/init.bats:without a valid trusted root identity init leaves git identity alone`
   with an independent fresh workspace for each of: no file, `not json`,
   `{"name":"x"}`, `{"name":"","email":"a@b"}`, an email with a newline
   (including a trailing newline in the decoded value), and a symlink to
@@ -81,11 +81,11 @@ existing setup.
   or absent identity record, and assert init succeeds and both sentinel
   values are preserved. This also checks that invalid input on reuse
   does not erase or partially replace an existing identity.
-- [ ] Run `bats tests/arb/init.bats` against the unchanged script. See the
+- [x] Run `bats tests/arb/init.bats` against the unchanged script. See the
   first new test fail at the real commit or its identity assertion and
   every other test pass. Commit both tests together (with the completed
   plan step boxes) before changing production code.
-- [ ] In `scripts/arb/lib/init.sh`, add the identity setup once after the
+- [x] In `scripts/arb/lib/init.sh`, add the identity setup once after the
   clone/reuse branches converge and before the final stdout JSON. Use
   `arb_trusted_root` to resolve `TR` for fresh clones too, and retain the
   reuse path's existing trusted-root checks. Treat a root that cannot be
@@ -108,7 +108,7 @@ existing setup.
   Git settings, trusted-repo settings or other scripts are changed.
   Document this optional clone-local setup in the `init.sh` header and
   in `scripts/arb/README.md`'s init table line.
-- [ ] Run `bats tests/arb/init.bats` and
+- [x] Run `bats tests/arb/init.bats` and
   `shellcheck scripts/arb/lib/init.sh`; both must pass. Run the root alone
   with `bats --tap --filter '^the work tree commits with the trusted root git identity$' tests/arb/init.bats`
   and require its single passing result, as the wiring gate does.
