@@ -106,9 +106,15 @@ func (e *Engine) Spawn(ctx context.Context, req SpawnRequest) (uuid.UUID, error)
 // spawn node is mid-flight: the pause cascade has already walked the parent's
 // children, so a child created now would run unsupervised. The child is
 // cascade-paused on behalf of whichever pause holds the parent (the parent's
-// own cascade marker if an ancestor paused it, else the parent). Best-effort:
-// a failure is logged and never fails the spawn.
+// own cascade marker if an ancestor paused it, else the parent), with the
+// parent's current hold key when it has one. Best-effort: a failure is logged
+// and never fails the spawn. The whole read-and-pause section holds
+// interventionMu so a concurrent keyed resume cannot interleave between the
+// parent read and the child write.
 func (e *Engine) pauseIfParentPaused(ctx context.Context, parentID, childID uuid.UUID) {
+	e.interventionMu.Lock()
+	defer e.interventionMu.Unlock()
+
 	parent, err := e.instances.Get(ctx, parentID)
 	if err != nil || parent.State != instance.StatePaused {
 		return
@@ -122,7 +128,18 @@ func (e *Engine) pauseIfParentPaused(ctx context.Context, parentID, childID uuid
 	if by != nil {
 		pauser = *by
 	}
-	if _, err := e.pauseDescendant(ctx, childID, pauser); err != nil {
+	key := ""
+	if e.pauseHold != nil {
+		held, err := e.pauseHold.PauseHoldOf(ctx, parentID)
+		if err != nil {
+			slog.Warn("spawn: failed to read parent's pause hold", "parentID", parentID, "error", err)
+			return
+		}
+		if held != nil {
+			key = *held
+		}
+	}
+	if _, err := e.pauseDescendant(ctx, childID, pauser, key); err != nil {
 		slog.Warn("spawn: failed to pause child of paused parent", "parentID", parentID, "childID", childID, "error", err)
 	}
 }
