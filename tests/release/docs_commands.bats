@@ -15,7 +15,7 @@ SH_URL="https://raw.githubusercontent.com/dbinky/arbitron/main/install.sh"
 
 # Docs that describe arb (phase 4 task 9). The method idea doc is checked only
 # for its pointer to the arb guide: its historical text names `arb login`.
-ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running.md" "${DOCS}"/*.md)
+ARB_DOCS=("${REPO_ROOT}/README.md" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md" "${DOCS}"/*.md)
 METHOD_DOC="${REPO_ROOT}/docs/ideas/arbitron-method.md"
 
 @test "docs/install exists with the four expected files" {
@@ -109,8 +109,8 @@ STUB
 @test "arb docs keep MCP documented as supported" {
   # Phase 5 removed the subscribe tools and aligned MCP results with REST; the
   # docs say so and link the release notes, and MCP stays documented.
-  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
-  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md"
+  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md"
   grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/README.md"
   grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/AGENTS.md"
   grep -qF 'claude mcp add --transport http arbitron' "${REPO_ROOT}/README.md"
@@ -181,12 +181,12 @@ STUB
   grep -qiE 'MCP server.*(stays|remains) (fully )?supported' "${REPO_ROOT}/README.md"
   grep -qxF '## Driving Arbitron: `arb` first' "${REPO_ROOT}/AGENTS.md"
   grep -qF 'docs/install/README.md#the-arb-command-line-client' "${REPO_ROOT}/AGENTS.md"
-  grep -qxF '## Using `arb` (recommended)' "${REPO_ROOT}/plugin/skills/workflow-running.md"
+  grep -qxF '## Using `arb` (recommended)' "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md"
   grep -qF '../install/README.md#the-arb-command-line-client' "$METHOD_DOC"
 }
 
 @test "installers.yml reruns the docs tests when an arb doc changes" {
-  for p in "'README.md'" "'AGENTS.md'" "'plugin/skills/workflow-running.md'" "'docs/ideas/arbitron-method.md'"; do
+  for p in "'README.md'" "'AGENTS.md'" "'plugin/skills/workflow-running/SKILL.md'" "'docs/ideas/arbitron-method.md'"; do
     [ "$(grep -cxF "      - $p" "${REPO_ROOT}/.github/workflows/installers.yml")" -eq 2 ] || {
       echo "path filter $p not in both push and pull_request"; return 1
     }

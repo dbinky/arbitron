@@ -15,9 +15,9 @@ import (
 // repairedAgentDocs are the agent operating instructions and top-level docs
 // repaired in phase 5 (paths relative to samples/, the test's working dir).
 var repairedAgentDocs = []string{
-	"../plugin/skills/workflow-running.md",
-	"../plugin/skills/workflow-authoring.md",
-	"../plugin/skills/workflow-scheduling.md",
+	"../plugin/skills/workflow-running/SKILL.md",
+	"../plugin/skills/workflow-authoring/SKILL.md",
+	"../plugin/skills/workflow-scheduling/SKILL.md",
 	"../AGENTS.md",
 	"../README.md",
 }
