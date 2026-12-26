@@ -3,9 +3,11 @@ package provider_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
+	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -328,4 +330,289 @@ func TestProfileCache_SnapshotProfilesUnknownAliasIsAllOrNothing(t *testing.T) {
 	got, err := cache.SnapshotProfiles([]string{"a", "ghost"})
 	require.ErrorIs(t, err, provider.ErrUnknownProfile)
 	assert.Nil(t, got)
+}
+
+// Families are counted over the live profiles that pass their own route checks,
+// by the vendor of the model each one resolves to.
+func TestSnapshotRunnableModelFamilies(t *testing.T) {
+	anthropic := modelidentity.ClassifyFamily("", "claude-opus-4-1")
+	deepseek := modelidentity.ClassifyFamily("openrouter", "deepseek/deepseek-v4.1-flash")
+	require.NotEqual(t, anthropic, deepseek)
+	f := newInvFixture()
+	f.addConn(provider.Connection{Name: "or", Provider: "openrouter"})
+	f.addConn(provider.Connection{Name: "lr", Provider: "lunaroute"})
+	chat := func(alias, conn, model string) provider.Profile {
+		return provider.Profile{Alias: alias, Kind: provider.ProfileKindChat, ConnectionRef: conn, Model: model}
+	}
+	sub := chat("sub", "", "claude-opus-4-1")
+	prefixed := chat("prefixed", "or", "anthropic/claude-sonnet-4-5-20250929")
+	second := chat("second", "or", "deepseek/deepseek-v4.1-flash")
+	missing := chat("missing", "gone", "gpt-6.1-sol")
+	unroutable := provider.Profile{Alias: "unroutable", Kind: provider.ProfileKindAgent, ConnectionRef: "or", Backend: "no-such-backend", Model: "mistralai/mistral-large-2411"}
+	lunaAlias := chat("luna", "lr", "claude-sonnet-4-5-20250929")
+
+	for _, tc := range []struct {
+		name     string
+		profiles []provider.Profile
+		want     []modelidentity.Family
+	}{
+		{"none", nil, []modelidentity.Family{}},
+		{"two spellings of one vendor", []provider.Profile{sub, prefixed}, []modelidentity.Family{anthropic}},
+		{"a second vendor", []provider.Profile{sub, prefixed, second}, []modelidentity.Family{anthropic, deepseek}},
+		{"unrunnable bindings", []provider.Profile{sub, missing, unroutable}, []modelidentity.Family{anthropic}},
+		{"lunaroute claude alias", []provider.Profile{second, lunaAlias}, []modelidentity.Family{deepseek}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), f.conns, modelidentity.NewVersionResolver(), f.build(t), nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+
+	t.Run("cancelled", func(t *testing.T) {
+		snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(sub), f.conns, modelidentity.NewVersionResolver(), f.build(t), nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := snap.RunnableModelFamilies(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("store fault", func(t *testing.T) {
+		boom := errors.New("store down")
+		snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(second), faultyGet{ConnectionStore: f.conns, err: boom}, modelidentity.NewVersionResolver(), f.build(t), nil)
+		_, err := snap.RunnableModelFamilies(context.Background())
+		require.ErrorIs(t, err, boom)
+	})
+}
+
+// Bindings that cannot be shown to run are left out, not reported as faults.
+func TestSnapshotRunnableModelFamilies_Edges(t *testing.T) {
+	sub := provider.Profile{Alias: "sub", Kind: provider.ProfileKindChat, Model: "claude-opus-4-1"}
+	routed := provider.Profile{Alias: "routed", Kind: provider.ProfileKindChat, ConnectionRef: "or", Model: "deepseek/deepseek-v4.1-flash"}
+	unknown := provider.Profile{Alias: "unknown", Kind: provider.ProfileKindChat, Model: "mystery-model-1"}
+	f := newInvFixture()
+	anthropic := modelidentity.ClassifyFamily("", sub.Model)
+
+	for _, tc := range []struct {
+		name     string
+		store    provider.ConnectionStore
+		profiles []provider.Profile
+		want     []modelidentity.Family
+	}{
+		{"no connection store", nil, []provider.Profile{sub, routed}, []modelidentity.Family{anthropic}},
+		{"unresolved identity", f.conns, []provider.Profile{sub, unknown}, []modelidentity.Family{anthropic}},
+		{"nothing runnable", f.conns, []provider.Profile{routed, unknown}, []modelidentity.Family{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), tc.store, modelidentity.NewVersionResolver(), f.build(t), nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("missing ports", func(t *testing.T) {
+		cache := adapterprovider.NewProfileCacheFromProfiles(sub)
+		_, err := adapterprovider.NewModelSnapshotter(cache, f.conns, modelidentity.NewVersionResolver(), nil, nil).RunnableModelFamilies(context.Background())
+		require.Error(t, err)
+		_, err = adapterprovider.NewModelSnapshotter(cache, f.conns, nil, f.build(t), nil).RunnableModelFamilies(context.Background())
+		require.ErrorIs(t, err, provider.ErrSelectionPortsMissing)
+	})
+}
+
+type faultyGet struct {
+	provider.ConnectionStore
+	err error
+}
+
+func (f faultyGet) Get(context.Context, string) (provider.Connection, error) {
+	return provider.Connection{}, f.err
+}
+
+type fakePendingDefinitions struct {
+	profiles []provider.Profile
+	err      error
+}
+
+func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, error) {
+	return f.profiles, f.err
+}
+
+func newReadinessReader(pending fakePendingDefinitions, store provider.ConnectionStore, stored ...provider.Profile) *adapterprovider.ProfileReadinessReader {
+	bundled := []provider.Profile{{Alias: "bundled", FollowTarget: &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}}}
+	return adapterprovider.NewProfileReadinessReader(adapterprovider.NewProfileCacheFromProfiles(stored...),
+		pending, bundled, store, provider.NewExecutionGate())
+}
+
+// The family named in the finding comes from the best evidence available.
+func TestProfileReadinessReader_PendingFamilyEvidence(t *testing.T) {
+	store := newFakeConnectionStore()
+	store.put(provider.Connection{Name: "or", Provider: "openrouter"}, "")
+	pending := []provider.Profile{
+		{Alias: "followed", Kind: provider.ProfileKindChat, FollowTarget: &provider.FollowTarget{Provider: "openai", Tier: "sol"}},
+		{Alias: "modelled", Kind: provider.ProfileKindAgent, ConnectionRef: "or", Model: "deepseek/deepseek-v4.1-flash"},
+		{Alias: "bundled", Kind: provider.ProfileKindChat},
+		{Alias: "no-evidence", Kind: provider.ProfileKindChat, FollowTarget: &provider.FollowTarget{}},
+	}
+	got, err := newReadinessReader(fakePendingDefinitions{profiles: pending}, store).
+		ProfileReadiness(context.Background(), []string{"followed", "modelled", "bundled", "no-evidence", "undefined"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]workflow.ProfileReadiness{
+		"followed":    {Kind: "chat", UnresolvedFamily: "openai"},
+		"modelled":    {Kind: "agent", UnresolvedFamily: "deepseek"},
+		"bundled":     {Kind: "chat", UnresolvedFamily: "anthropic"},
+		"no-evidence": {Kind: "chat", UnresolvedFamily: "its configured vendor"},
+	}, got, "an undefined alias has no entry, even beside a bundled list")
+}
+
+func TestProfileReadinessReader_BundledListAloneDefinesNothing(t *testing.T) {
+	got, err := newReadinessReader(fakePendingDefinitions{}, nil).ProfileReadiness(context.Background(), []string{"bundled"})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestProfileReadinessReader_StoredDefinitionWinsOverPending(t *testing.T) {
+	pending := fakePendingDefinitions{profiles: []provider.Profile{{Alias: "both", Kind: provider.ProfileKindChat, ConnectionRef: "gone"}}}
+	got, err := newReadinessReader(pending, newFakeConnectionStore(), provider.Profile{Alias: "both", Kind: provider.ProfileKindAgent}).
+		ProfileReadiness(context.Background(), []string{"both"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]workflow.ProfileReadiness{"both": {Kind: "agent"}}, got)
+}
+
+func TestProfileReadinessReader_NilStoreMakesNamedConnectionsMissing(t *testing.T) {
+	got, err := newReadinessReader(fakePendingDefinitions{}, nil, provider.Profile{Alias: "a", Kind: provider.ProfileKindChat, ConnectionRef: "or"}).
+		ProfileReadiness(context.Background(), []string{"a"})
+	require.NoError(t, err)
+	assert.Equal(t, workflow.ProfileReadiness{Kind: "chat", MissingConnection: "or"}, got["a"])
+}
+
+// A failing dependency is an error, never a diagnosis.
+func TestProfileReadinessReader_DependencyFaults(t *testing.T) {
+	boom := errors.New("down")
+	routed := provider.Profile{Alias: "a", Kind: provider.ProfileKindChat, ConnectionRef: "or"}
+
+	t.Run("journal", func(t *testing.T) {
+		got, err := newReadinessReader(fakePendingDefinitions{err: boom}, nil, routed).ProfileReadiness(context.Background(), []string{"a"})
+		require.ErrorIs(t, err, boom)
+		assert.Nil(t, got)
+	})
+	t.Run("connection store", func(t *testing.T) {
+		got, err := newReadinessReader(fakePendingDefinitions{}, faultyGet{ConnectionStore: newFakeConnectionStore(), err: boom}, routed).
+			ProfileReadiness(context.Background(), []string{"a"})
+		require.ErrorIs(t, err, boom)
+		assert.Nil(t, got)
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := newReadinessReader(fakePendingDefinitions{}, newFakeConnectionStore(), routed).ProfileReadiness(ctx, []string{"a"})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// A route dependency that cancels the lease or fails with a cancellation or
+// inventory error must not make the runnable family set silently smaller.
+type fixedRouteSource struct {
+	err    error
+	cancel context.CancelFunc
+}
+
+func (s fixedRouteSource) VersionRequestsForWorkflow(context.Context, provider.Profile, *workflow.Workflow) ([]modelidentity.VersionRequest, error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return nil, s.err
+}
+
+func TestSnapshotRunnableModelFamilies_RouteSourceFaults(t *testing.T) {
+	profile := provider.Profile{Alias: "a", Kind: provider.ProfileKindChat, Model: "claude-opus-4-1"}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantErr error
+	}{
+		{"inventory incomplete", fmt.Errorf("%w: boom", modelcatalog.ErrInventoryIncomplete), modelcatalog.ErrInventoryIncomplete},
+		{"cancelled route error", context.Canceled, context.Canceled},
+		{"deadline route error", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"missing connection during inventory", fmt.Errorf("%w: %w", modelcatalog.ErrInventoryIncomplete, provider.ErrConnectionNotFound), nil},
+		{"unroutable route", errors.New("no route"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := adapterprovider.NewProfileCacheFromProfiles(profile)
+			snap := adapterprovider.NewModelSnapshotter(cache, nil, modelidentity.NewVersionResolver(), fixedRouteSource{err: tc.err}, nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []modelidentity.Family{}, got)
+		})
+	}
+
+	t.Run("cancelled during route read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cache := adapterprovider.NewProfileCacheFromProfiles(profile)
+		snap := adapterprovider.NewModelSnapshotter(cache, nil, modelidentity.NewVersionResolver(), fixedRouteSource{cancel: cancel, err: errors.New("unused")}, nil)
+		got, err := snap.RunnableModelFamilies(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, got)
+	})
+}
+
+func TestProfileCache_SnapshotAllReturnsClones(t *testing.T) {
+	cache := adapterprovider.NewProfileCacheFromProfiles(
+		provider.Profile{Alias: "a", Kind: provider.ProfileKindAgent, Model: "claude-opus-4-1", AllowedTools: []string{"Read"}, FollowTarget: &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}},
+		provider.Profile{Alias: "b", Kind: provider.ProfileKindChat, Model: "deepseek/deepseek-v4.1-flash"},
+	)
+	got := cache.SnapshotAll()
+	require.Len(t, got, 2)
+	for i := range got {
+		if got[i].Alias != "a" {
+			continue
+		}
+		got[i].AllowedTools[0] = "Bash"
+		got[i].FollowTarget.Provider = "openai"
+		got[i].Model = "mutated"
+	}
+	again := cache.SnapshotAll()
+	require.Len(t, again, 2)
+	for _, p := range again {
+		if p.Alias == "a" {
+			assert.Equal(t, []string{"Read"}, p.AllowedTools)
+			assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}, p.FollowTarget)
+			assert.Equal(t, "claude-opus-4-1", p.Model)
+		}
+	}
+	empty := adapterprovider.NewProfileCacheFromProfiles().SnapshotAll()
+	assert.NotNil(t, empty)
+	assert.Empty(t, empty)
+}
+
+func TestProfileReadinessReader_RejectsNilDependencies(t *testing.T) {
+	cache := adapterprovider.NewProfileCacheFromProfiles()
+	gate := provider.NewExecutionGate()
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(nil, fakePendingDefinitions{}, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, nil, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, fakePendingDefinitions{}, nil, nil, nil)
+	})
+}
+
+func TestProfileReadinessReader_PendingMissingConnectionBeatsFamilyEvidence(t *testing.T) {
+	pending := []provider.Profile{
+		{Alias: "p", Kind: provider.ProfileKindAgent, ConnectionRef: "gone", FollowTarget: &provider.FollowTarget{Provider: "openai", Tier: "sol"}},
+	}
+	got, err := newReadinessReader(fakePendingDefinitions{profiles: pending}, newFakeConnectionStore()).
+		ProfileReadiness(context.Background(), []string{"p", "p", ""})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]workflow.ProfileReadiness{
+		"p": {Kind: "agent", MissingConnection: "gone"},
+	}, got, "a missing named connection takes precedence over unresolved-family evidence; empty aliases are ignored")
 }

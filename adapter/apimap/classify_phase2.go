@@ -69,6 +69,7 @@ func classifyPhase2(err error) (Classification, bool) {
 		errors.Is(err, provider.ErrAdvanceConflict),
 		errors.Is(err, provider.ErrExecutionRevisionStale),
 		errors.Is(err, provider.ErrNoEligibleCandidate),
+		errors.Is(err, provider.ErrSecondModelFamilyRequired),
 		errors.Is(err, modelcatalog.ErrRefreshBusy):
 		return conflict, true
 	case errors.Is(err, provider.ErrAxisNotApplicable),

@@ -326,7 +326,29 @@ func (r *ProfileRepo) PendingProfileSeed(ctx context.Context, candidates []provi
 			}
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT alias, profile_json FROM profile_seed_pending ORDER BY position`)
+	pending, err := readPendingSeeds(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+// ReadPendingProfileDefinitions returns the journaled definitions that are not
+// yet stored, in journal order, without writing anything. A row is the actual
+// pending candidate, config-owned or bundled; an alias that was only offered (a
+// per-alias record with no journal row) has no definition here.
+func (r *ProfileRepo) ReadPendingProfileDefinitions(ctx context.Context) ([]provider.Profile, error) {
+	return readPendingSeeds(ctx, r.db)
+}
+
+// readPendingSeeds decodes the pending journal in position order.
+func readPendingSeeds(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]provider.Profile, error) {
+	rows, err := q.QueryContext(ctx, `SELECT alias, profile_json FROM profile_seed_pending ORDER BY position`)
 	if err != nil {
 		return nil, err
 	}
@@ -349,13 +371,7 @@ func (r *ProfileRepo) PendingProfileSeed(ctx context.Context, candidates []provi
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return pending, nil
+	return pending, rows.Close()
 }
 
 // FrozenPendingSeeds returns the aliases whose pending original is a

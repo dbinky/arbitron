@@ -43,6 +43,13 @@ func LoadVisibleFiltered(ctx context.Context, repo Repository, owner uuid.UUID, 
 		}
 		wf, err := repo.Load(ctx, s, name)
 		if err == nil {
+			// Only a manifest labelled differently from the folder it was
+			// read from needs the lookup name recorded.
+			if wf != nil && wf.Name != name {
+				named := *wf
+				named.resolvedName = name
+				wf = &named
+			}
 			return wf, s, nil
 		}
 		if !errors.Is(err, ErrNotFound) {

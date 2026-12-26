@@ -201,6 +201,19 @@ type Workflow struct {
 	Nodes        []Node        `json:"nodes"`
 	Edges        []Edge        `json:"edges"`
 	Presentation *Presentation `json:"presentation,omitempty"`
+
+	// resolvedName is the authorized name this copy was looked up by, set only
+	// when it differs from Name. It is in-memory only; see ResolvedName.
+	resolvedName string
+}
+
+// ResolvedName is the name LoadVisibleFiltered resolved this workflow by, which
+// in a legacy folder can differ from the manifest's Name.
+func (w *Workflow) ResolvedName() string {
+	if w.resolvedName != "" {
+		return w.resolvedName
+	}
+	return w.Name
 }
 
 // InputField describes a required or optional input parameter for a workflow.

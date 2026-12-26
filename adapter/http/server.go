@@ -113,6 +113,9 @@ type RouterDeps struct {
 	// existing connection during workflow validation. May be nil to skip the
 	// connection-reference validation pass.
 	ConnChecker workflow.ConnectionChecker
+	// ProfileReadiness backs explicit validation's definition and readiness
+	// findings; nil keeps the checker-based passes.
+	ProfileReadiness workflow.ProfileReadinessReader
 	// Auth, when non-nil, is mounted at the top of /api/v1 and wraps the /mcp
 	// handler so REST, WS, and MCP all inherit one authz boundary. Nil disables
 	// auth (legacy/tests) -- production wiring always sets it (Task 8).
@@ -259,6 +262,7 @@ func NewRouterFromDeps(d RouterDeps) chi.Router {
 	if d.ConnChecker != nil {
 		wfHandler.SetConnectionChecker(d.ConnChecker)
 	}
+	wfHandler.SetProfileReadiness(d.ProfileReadiness)
 	instHandler := NewInstanceHandler(d.Instances, d.NodeExecs, d.Snapshots, d.Service)
 	instHandler.SetLayouts(d.Layouts)
 	instHandler.SetInstanceList(d.InstanceList)

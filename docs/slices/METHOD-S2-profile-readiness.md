@@ -82,7 +82,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 1 — Refuse starts before an instance exists
 
-- [ ] Add `cmd/arbitron:TestProfileReadiness_Root` in
+- [x] Add `cmd/arbitron:TestProfileReadiness_Root` in
   `cmd/arbitron/profile_readiness_test.go`, with a `one_family_start` subtest.
   Call `initDomainWithModelDependencies` directly in the root test body and
   call `Start`. Use the METHOD-S1 fresh-config and catalog fixtures, with
@@ -112,7 +112,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   test key material only where the existing storage setup requires it. Run
   the root subtest alone and verify the one-family assertions fail before
   changing production code.
-- [ ] Add a case to `adapter/provider/model_snapshot_test.go` for family
+- [x] Add a case to `adapter/provider/model_snapshot_test.go` for family
   enumeration using real profiles, metadata and the existing route and
   version checks. Assert that a second spelling of the same vendor contributes
   one family, a working profile for another vendor contributes a second, and
@@ -120,7 +120,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   alias contribute none. Include a LunaRoute alias alongside a known
   non-Anthropic family so incorrectly counting the alias as Anthropic makes
   the test fail. Verify red before production edits.
-- [ ] In `adapter/provider`, give the existing `ModelSnapshotter` a
+- [x] In `adapter/provider`, give the existing `ModelSnapshotter` a
   `RunnableModelFamilies` reader over one cloned live `ProfileCache`
   generation. Reuse the snapshotter's local connection and pin-resolution
   logic and the route inventory's base profile path (`VersionRequestsForWorkflow`
@@ -130,7 +130,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   cancellation errors through the existing error path, without interpreting
   them as a one-family result. Leave regular per-workflow pin capture and its
   requested aliases intact.
-- [ ] In `domain/provider`, wrap `ModelSnapshotter` with
+- [x] In `domain/provider`, wrap `ModelSnapshotter` with
   `NewARBFamilySnapshotter`. The wrapper consults the family reader for the
   resolved workflow's `ARB-` name before delegating pin capture and returns
   `ErrSecondModelFamilyRequired` with 0086's message when the set size is
@@ -141,7 +141,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   `SetModelSnapshotter` call. `Engine.trigger` already invokes it after the
   visibility check and before creating or enqueuing any instance, including
   when the alias list is empty. Keep this on the same lease as pin capture.
-- [ ] Classify the wrapped sentinel as the existing conflict in `apimap`.
+- [x] Classify the wrapped sentinel as the existing conflict in `apimap`.
   Route that sentinel through the classification in REST `WorkflowHandler.Trigger`
   and MCP `triggerToolError`, using the sentinel's message without the internal
   pin-capture wrapper text. Retain the existing error handling for other
@@ -150,14 +150,14 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 2 — Carry the refusal through other new-run routes
 
-- [ ] Extend `cmd/arbitron:TestProfileReadiness_Root` with `rerun_and_run_now`.
+- [x] Extend `cmd/arbitron:TestProfileReadiness_Root` with `rerun_and_run_now`.
   On one family, rerun a terminal `ARB-` instance and fire an enabled schedule
   for a visible `ARB-` workflow through their existing REST and MCP entry
   points. Use an otherwise eligible prior run and schedule so the attempt
   reaches `Engine.trigger`. Assert 409 `CONFLICT` and MCP `CONFLICT`, 0086's
   message and no new run or queue entry for either. Run the subtest and
   confirm the current operation-local error mapping fails these checks.
-- [ ] Include the sentinel in the existing REST rerun and shared run-now
+- [x] Include the sentinel in the existing REST rerun and shared run-now
   classifiers. MCP rerun uses `ToolError` and schedule run-now already shares
   `ClassifySchedule`. Keep the guard on the common trigger path for spawned
   workflows, workflow-kind group tasks, reruns and scheduled starts. This
@@ -166,7 +166,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
 
 ## Task 3 — Report the definition and the next action in validation
 
-- [ ] Extend `cmd/arbitron:TestProfileReadiness_Root` with `validation`. Boot
+- [x] Extend `cmd/arbitron:TestProfileReadiness_Root` with `validation`. Boot
   through the same entry point on a fresh database while the catalog transport
   cannot resolve the bundled tiers. Verify a default named by the fixture
   workflow exists in the seed journal and has no stored profile. Drive the
@@ -191,7 +191,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   login advice. Check that the validation requests themselves cause no
   discovery or provider calls. Run the subtest before implementation and
   verify the new finding and live connection assertions fail.
-- [ ] In `adapter/sqlite/profile_seed.go`, expose a read-only
+- [x] In `adapter/sqlite/profile_seed.go`, expose a read-only
   `ReadPendingProfileDefinitions` over the existing journal and METHOD-S1
   per-alias records. Reuse journal decoding. Read the actual pending candidate
   (including a config-owned candidate), with the record as provenance for
@@ -204,7 +204,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   for an unresolved login-backed default. Confirm a missing connection with
   `ErrConnectionNotFound`. Propagate unexpected read errors using the existing
   sanitized transport error path without a fabricated readiness diagnosis.
-- [ ] In `domain/workflow`, have `ValidateWithProfileReadiness` apply this
+- [x] In `domain/workflow`, have `ValidateWithProfileReadiness` apply this
   reader to the aliases from `ModelConsumers` after the existing authorized
   workflow load. Feed the known definition's kind into existing kind checks,
   including the group resolver check, and emit a single readiness finding
@@ -217,7 +217,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   and `mcpDeps` to the explicit validate handlers, keeping authoring,
   publishing and sample seeding on their existing validation paths. Run the
   `validation` subtest and then the full root test alone.
-- [ ] In the install guide's default-profiles section (`docs/install/README.md`),
+- [x] In the install guide's default-profiles section (`docs/install/README.md`),
   document `arb workflow validate <workflow>`, what "defined, not runnable"
   means, and how to respond to the reported family or named connection.
   Explain the one-family refusal, including profile-free `ARB-` workflows,
@@ -225,7 +225,7 @@ the `adopt` skill (METHOD-P8), and `samples/` are outside this slice.
   an ordinary stage pipeline whose profiles resolve on one family can run
   with that family. Keep the guide consistent with the dependency's actual
   bundled aliases and the separate judge-defaults slice.
-- [ ] Run `go test ./cmd/arbitron/ -run '^TestProfileReadiness_Root$' -count=1`,
+- [x] Run `go test ./cmd/arbitron/ -run '^TestProfileReadiness_Root$' -count=1`,
   the tests of all touched Go packages, and the slice gates. Re-run the root
   and affected packages under the race gate. Verify that the domain-to-adapter
   dependency gate passes and the change stays within the recorded scope.

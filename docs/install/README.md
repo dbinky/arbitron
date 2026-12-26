@@ -444,6 +444,42 @@ overwritten. From that boot on, a deleted default stays deleted (decision
 0071). The full upgrade rules, including what happens to a default an earlier
 release left pending, are in [upgrading.md](upgrading.md).
 
+### Checking that a workflow's profiles can run
+
+```bash
+arb workflow validate <workflow>
+```
+
+Validation reads local state only. It runs no login check, provider call or
+catalog fetch, so it reports what the server already knows about each profile
+the workflow names.
+
+- **`PROFILE_NOT_RUNNABLE`** means the profile is *defined, not runnable*: the
+  server has its definition (a bundled default, or your own entry in
+  `config.yaml`) but has not yet resolved a model of the named family for it.
+  Sign in to that vendor (for the bundled defaults, `anthropic`, this is the
+  Claude Code login) or add a connection for it. The finding clears, with no
+  restart, once the server has created the profile.
+- **`UNKNOWN_CONNECTION`**, "profile `<alias>` needs a connection named
+  `<connection>`", means the profile names a connection that does not exist.
+  Add a connection with exactly that name, or change the profile.
+- **`UNKNOWN_PROFILE`** means no profile has that alias, stored or waiting to
+  be created. A default you deleted is reported this way.
+
+### Workflows that need two model families
+
+A workflow whose name starts with `ARB-` needs a judge from a second model
+family. While the install's runnable profiles span exactly one family, starting
+any such workflow is refused with "needs a judge from a second family; add a
+connection for one". This includes `ARB-` workflows that name no model profile,
+and private copies that keep the prefix. Add a connection for a second model
+family and a profile that resolves to one of its models; a connection alone
+supplies no family. The bundled defaults are all Anthropic; the second family's
+judge defaults come in a later release.
+
+An ordinary stage pipeline, whose name does not start with `ARB-`, is not
+refused: if its profiles resolve on one family it can run with that family.
+
 ## Pick your scenario
 
 | | Scenario | OS / class | Script | Privilege |
