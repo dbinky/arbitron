@@ -85,6 +85,7 @@ func TestSeedDiscoveryEventDeliveredAfterInterruptedFirstBootRoot(t *testing.T) 
 			now := func() time.Time { return time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC) }
 			reopened, err := initDomainWithModelDependencies(ctx, configPath, ModelDependencies{FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider), AnnouncementTransport: receiver.transport, Now: now})
 			require.NoError(t, err)
+			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
 			require.NoError(t, reopened.Start(ctx), "the reopen resumes the seed and serves")
 			rootReports(t, reopened, len(before.Reports)+1)

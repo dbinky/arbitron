@@ -10,6 +10,7 @@ import (
 
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // CandidateInventory reads the routes of a prospective profile without mutation.
@@ -27,6 +28,9 @@ type CandidateDeps struct {
 	Gate        Gate
 	Mapper      EntryMapper
 	Clock       func() time.Time
+	// DiscoveryAdmission gates cold prospective discovery after local metadata
+	// and persisted-proof lookup. Nil keeps existing callers admitted.
+	DiscoveryAdmission func() bool
 }
 
 // CandidateService shares refresh admission and durable observations with the
@@ -143,6 +147,9 @@ func (c *CandidateService) selectStart(ctx context.Context, p provider.Profile, 
 		return cand, nil
 	} else if errors.Is(err, provider.ErrInvalidSelection) {
 		return provider.EligibleCandidate{}, err
+	}
+	if c.d.DiscoveryAdmission != nil && !c.d.DiscoveryAdmission() {
+		return provider.EligibleCandidate{}, runner.ErrRunnerInventoryNotReady
 	}
 	// The coordinator owns network work, including cold creation, and no nested
 	// profile mutation is allowed while collecting or committing these inputs.

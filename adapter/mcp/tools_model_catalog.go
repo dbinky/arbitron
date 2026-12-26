@@ -11,6 +11,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
+	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // ModelCatalogAdmin is the admin catalog surface behind the model_catalog_*
@@ -48,6 +49,8 @@ func modelCatalogError(err error) *gomcp.CallToolResult {
 		message = "model catalog refresh already in progress; retry later"
 	case errors.Is(err, modelcatalog.ErrRefreshClosed):
 		message = "model catalog refresh is shutting down"
+	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		message = "runner inventory not ready"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		message = "model catalog request cancelled"
 	}

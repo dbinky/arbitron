@@ -12,6 +12,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // RegisterProfileTools registers the profile-management tools. Mutations
@@ -121,6 +122,8 @@ func profileErrorMessage(err error) string {
 		return "profile changed concurrently: re-read it (profile_get) and retry"
 	case errors.Is(err, modelcatalog.ErrRefreshBusy):
 		return "model catalog refresh in progress; retry later"
+	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		return "runner inventory not ready"
 	case errors.Is(err, provider.ErrExecutionRevisionStale):
 		return "execution configuration changed while the profile was being prepared; retry"
 	case errors.Is(err, provider.ErrNoEligibleCandidate):

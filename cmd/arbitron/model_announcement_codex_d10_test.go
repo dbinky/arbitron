@@ -236,6 +236,7 @@ func TestModelAnnouncementCodexD10DiscoveryRoot(t *testing.T) {
 				mu.Unlock()
 				reopened, err := initDomainWithModelDependencies(ctx, configPath, deps)
 				require.NoError(t, err)
+				settleRunnerInventoryForTest(t, reopened)
 				t.Cleanup(func() { reopened.Close(context.Background()) })
 				require.NoError(t, reopened.Start(ctx))
 				assert.Equal(t, payload, assertAnnouncementEvent(t, reopened, "openai/"+model, "announced", 0))

@@ -22,6 +22,92 @@ import (
 	"github.com/arbitron/arbitron/domain/runner"
 )
 
+// readinessState is the stack-owned, one-way transport admission signal.
+// Closing ready means the transport boundary was reached; it never reopens.
+type readinessState struct {
+	once  sync.Once
+	ready chan struct{}
+}
+
+func newReadinessState() *readinessState {
+	return &readinessState{ready: make(chan struct{})}
+}
+
+// Ready reports whether admission has been published. It is passive and safe
+// for concurrent readers, including requests racing the boundary.
+func (r *readinessState) Ready() bool {
+	if r == nil {
+		return true
+	}
+	select {
+	case <-r.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// Signal publishes admission. It is idempotent.
+func (r *readinessState) Signal() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() { close(r.ready) })
+}
+
+// runnerRegistration is the single boot-local coordinator for the built-in
+// runner's Sync attempts. Every initial, periodic and connection-triggered
+// attempt is serialized here; the boot-local first-success signal closes only
+// after a complete Sync succeeds.
+type runnerRegistration struct {
+	syncFn       func(context.Context) error
+	admission    *readinessState
+	firstSuccess chan struct{}
+	firstOnce    sync.Once
+	mu           sync.Mutex
+}
+
+func newRunnerRegistration(syncFn func(context.Context) error, admission *readinessState) *runnerRegistration {
+	if syncFn == nil {
+		panic("arbitron: the runner registration coordinator requires a sync function")
+	}
+	return &runnerRegistration{syncFn: syncFn, admission: admission, firstSuccess: make(chan struct{})}
+}
+
+// resync is the connection-store callback. Before transport admission it is a
+// no-op after persistence: the first admitted Sync lists all committed writes.
+func (r *runnerRegistration) resync(ctx context.Context) error {
+	if r.admission != nil && !r.admission.Ready() {
+		return nil
+	}
+	return r.syncOnce(ctx)
+}
+
+// syncOnce performs one serialized Sync attempt and closes the one-way
+// first-success signal when it completes successfully.
+func (r *runnerRegistration) syncOnce(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.syncFn(ctx); err != nil {
+		return err
+	}
+	r.firstOnce.Do(func() { close(r.firstSuccess) })
+	return nil
+}
+
+// FirstSuccess returns the boot-local one-way signal closed after the first
+// successful complete Sync.
+func (r *runnerRegistration) FirstSuccess() <-chan struct{} { return r.firstSuccess }
+
+func (r *runnerRegistration) registered() bool {
+	select {
+	case <-r.firstSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
 // builtinSourceSyncDeps configures the built-in runner's registration.
 type builtinSourceSyncDeps struct {
 	Registry  runner.Registry
@@ -145,6 +231,17 @@ func (s *runnerStack) startInventory(ctx context.Context, wg *sync.WaitGroup) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		run := func() {
+			if err := s.refreshInventory(ctx); err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("runner inventory refresh failed", "error", err)
+				}
+			} else if s.notifier != nil {
+				s.notifier.Notify()
+			}
+		}
+		// Immediate first admitted Sync, then the existing probe interval.
+		run()
 		t := time.NewTicker(s.inventoryInterval)
 		defer t.Stop()
 		for {
@@ -152,13 +249,7 @@ func (s *runnerStack) startInventory(ctx context.Context, wg *sync.WaitGroup) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := s.refreshInventory(ctx); err != nil {
-					if ctx.Err() == nil {
-						slog.Warn("runner inventory refresh failed", "error", err)
-					}
-				} else {
-					s.notifier.Notify()
-				}
+				run()
 			}
 		}
 	}()
@@ -191,12 +282,14 @@ type runnerStackDeps struct {
 	RequiredModels      runner.RequiredModelSource
 	Homes               *adaptsqlite.WorkspaceHomeRepo
 	Leases              runner.ResourceLeaseStore
+	TransportReady      func() bool
 }
 
 // runnerStack is the assembled Phase 1 pool: one built-in runner behind the
 // dispatcher, plus the routed ports the executors use.
 type runnerStack struct {
 	refreshInventory  func(context.Context) error
+	registration      *runnerRegistration
 	inventoryInterval time.Duration
 	stopWake          func()
 	registry          runner.Registry
@@ -288,6 +381,7 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		Telemetry: remoteStack.Hub, Window: remoteStack.Hub,
 		Homes:    homes,
 		Notifier: notifier, Clock: clock,
+		TransportReady: d.TransportReady,
 	})
 	return &runnerStack{
 		refreshInventory: d.RefreshInventory, inventoryInterval: seconds(d.Config.ProbeIntervalSeconds), stopWake: stopWake,

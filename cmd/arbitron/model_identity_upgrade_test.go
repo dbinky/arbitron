@@ -60,6 +60,7 @@ func TestIdentityUpgradeDoesNotObserveOrAnnounceRoutingAliasAgainRoot(t *testing
 		FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider),
 	})
 	require.NoError(t, err)
+	settleRunnerInventoryForTest(t, reopened)
 	t.Cleanup(func() { reopened.Close(context.Background()) })
 	require.NoError(t, reopened.Start(ctx))
 	check(reopened)

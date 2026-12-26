@@ -68,6 +68,8 @@ func runnerErrorResult(err error) *gomcp.CallToolResult {
 	switch {
 	// Codes match REST's writeRunnerError; an unexpected failure is
 	// sanitized like every other 5xx tool error.
+	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		return ToolErrorCode("UNAVAILABLE", "runner inventory not ready")
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return ToolErrorCode("UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):

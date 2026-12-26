@@ -64,6 +64,7 @@ func TestRefreshPoisonReportRetriesPublicationAcrossCyclesAndReopen(t *testing.T
 			ds.Close(context.Background())
 			reopened, err := initDomainWithModelDependencies(context.Background(), configPath, deps)
 			require.NoError(t, err)
+			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
 			require.NoError(t, reopened.Start(ctx))
 			report, err := reopened.modelRefresh.coordinator.Refresh(ctx)

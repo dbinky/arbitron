@@ -102,6 +102,7 @@ func TestDiscoveryBeyondFollowingTargetsRoot(t *testing.T) {
 	ds.Close(context.Background())
 	reopened, err := initDomainWithModelDependencies(ctx, configPath, ModelDependencies{FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider)})
 	require.NoError(t, err)
+	settleRunnerInventoryForTest(t, reopened)
 	defer reopened.Close(context.Background())
 	restored, err := reopened.catalogStore.Snapshot(ctx)
 	require.NoError(t, err)

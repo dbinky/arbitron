@@ -178,6 +178,9 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	ds, err := initDomainWithModelDependencies(context.Background(), path, deps)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	// Lifecycle fixtures represent a ready stack for explicit discovery
+	// operations; transport admission is independent of Start's local work.
+	ds.readiness.Signal()
 	return ds, ticks, intervals
 }
 
@@ -202,6 +205,11 @@ func lifecycleConnection(t *testing.T, ds *domainStack) context.Context {
 	t.Helper()
 	ctx := adminCtxForLocalUser(t, ds)
 	require.NoError(t, ds.connSvc.Create(ctx, provider.Connection{Name: "root", Provider: "openrouter", BaseURL: "https://provider.example.test"}, "lifecycle-key"))
+	// Assembly-only lifecycle fixture represents an already admitted stack:
+	// explicitly publish readiness and settle the inventory through the
+	// production coordinator (no periodic workers).
+	ds.readiness.Signal()
+	require.NoError(t, ds.runners.registration.syncOnce(ctx))
 	return ctx
 }
 func lifecycleExecute(t *testing.T, ds *domainStack, ctx context.Context, want string) {

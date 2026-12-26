@@ -34,6 +34,9 @@ type ServiceDeps struct {
 	Sessions RunnerSessionIndex
 	Notifier *PoolNotifier
 	Clock    func() time.Time
+	// TransportReady is the stack-owned transport admission predicate. Nil
+	// keeps existing callers admitted; production supplies the root signal.
+	TransportReady func() bool
 }
 
 // RunnerView is one runner as the pool page lists it.
@@ -267,6 +270,9 @@ func (s *Service) setCordon(ctx context.Context, id RunnerID, on bool) error {
 func (s *Service) ProbeSource(ctx context.Context, id SourceID) (SourceHealth, error) {
 	if _, err := svcAdmin(ctx); err != nil {
 		return SourceHealth{}, err
+	}
+	if s.d.TransportReady != nil && !s.d.TransportReady() {
+		return SourceHealth{}, ErrRunnerInventoryNotReady
 	}
 	h, err := s.d.Monitor.ProbeNow(ctx, id)
 	if err != nil {

@@ -57,6 +57,7 @@ func (ds *domainStack) Start(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ds.lifecycleCancel = cancel
+	ds.lifecycleCtx = ctx
 	ds.startDone = make(chan struct{})
 	ds.lifecycleMu.Unlock()
 	// Bootstrap and manual work use the same coordinator-owned context. Closing
@@ -117,12 +118,8 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 			<-startCheckpointPruner(ctx, ds.mobility.CheckpointStore, ticks.C, time.Now, ds.logger)
 		})
 	}
-	// Source health probing starts after crash recovery, so its first tick
-	// sees the recovered runs' placements. It stops with the lifecycle context.
-	if ds.runners != nil {
-		ds.runners.monitor.Start(ctx)
-		ds.runners.startInventory(ctx, &ds.background)
-	}
+	// Source inventory and health probing are admitted together at transport
+	// readiness (startReadyWorkers), after crash recovery.
 	if ds.mobility != nil {
 		if err := ds.mobility.Removal.RetryDeferred(ctx); err != nil {
 			ds.logger.Warn("retrying workspace removals at startup", "error", err)
@@ -207,6 +204,73 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 		}
 	}
 	return nil
+}
+
+// transportReady reports whether this stack's transport admission boundary
+// has been reached. It is passive and safe from any goroutine.
+func (ds *domainStack) transportReady() bool {
+	if ds == nil || ds.readiness == nil {
+		return true
+	}
+	return ds.readiness.Ready()
+}
+
+// lifecycleContext returns the root serving context installed by Start.
+func (ds *domainStack) lifecycleContext() context.Context {
+	ds.lifecycleMu.Lock()
+	defer ds.lifecycleMu.Unlock()
+	return ds.lifecycleCtx
+}
+
+// startReadyWorkers publishes transport admission and starts the admitted
+// runner inventory and health workers once. The workers use the root serving
+// lifecycle context, never a caller or request context. The lifecycle lock
+// serializes worker start against Close so no WaitGroup Add races Wait and no
+// worker starts after the stack is closed.
+func (ds *domainStack) startReadyWorkers(ctx context.Context) {
+	if ds == nil {
+		return
+	}
+	ds.lifecycleMu.Lock()
+	defer ds.lifecycleMu.Unlock()
+	if ds.closed || ds.readyStarted {
+		return
+	}
+	if ds.readiness == nil {
+		ds.readiness = newReadinessState()
+	}
+	ds.readyStarted = true
+	if ctx == nil {
+		ctx = ds.lifecycleCtx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Publish admission before starting any worker, independently of
+	// registration status.
+	ds.readiness.Signal()
+	if ds.runners != nil {
+		ds.runners.startInventory(ctx, &ds.background)
+		ds.runners.monitor.Start(ctx)
+		// The monitor's immediate pass can race the inventory worker's first
+		// Sync. Once first registration commits the sources, run one pass so
+		// health observation does not wait a full probe interval.
+		if reg := ds.runners.registration; reg != nil {
+			ds.background.Add(1)
+			go func() {
+				defer ds.background.Done()
+				select {
+				case <-reg.FirstSuccess():
+					if ctx.Err() == nil {
+						if err := ds.runners.monitor.Tick(ctx); err != nil && ctx.Err() == nil && ds.logger != nil {
+							ds.logger.Warn("runner health tick after registration failed", "error", err)
+						}
+					}
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
 }
 
 // defaultAwaitInitialDiscovery seeds domainStack.awaitInitialDiscovery. It is

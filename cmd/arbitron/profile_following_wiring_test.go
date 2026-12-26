@@ -96,6 +96,7 @@ profiles:
 			for boot := 0; boot < 2; boot++ {
 				ds, err := initDomain(context.Background(), path)
 				require.NoError(t, err, "invalid selection must be skipped on boot %d", boot)
+				settleRunnerInventoryForTest(t, ds)
 				seedBuiltStack(t, ds)
 				func() {
 					defer ds.Close(context.Background())

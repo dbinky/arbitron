@@ -175,6 +175,8 @@ func runnerParam(w http.ResponseWriter, r *http.Request, name string) (string, b
 
 func writeRunnerError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		writeInventoryNotReady(w)
 	case errors.Is(err, identity.ErrUnauthenticated):
 		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):

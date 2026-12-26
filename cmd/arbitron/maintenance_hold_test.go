@@ -84,6 +84,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		ds, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, ds)
 		t.Cleanup(func() { ds.Close(context.Background()) })
 		ds.disableAutomaticDiscovery()
 		require.NoError(t, ds.Start(ctx))
@@ -114,6 +115,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		first, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, first)
 		first.disableAutomaticDiscovery()
 		require.NoError(t, first.Start(ctx))
 		id, started, err := first.eng.Trigger(adminCtxForLocalUser(t, first), "hold-wf", map[string]any{}, "normal")
@@ -124,6 +126,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		second, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, second)
 		t.Cleanup(func() { second.Close(context.Background()) })
 		second.disableAutomaticDiscovery()
 		require.NoError(t, second.Start(ctx))
@@ -148,6 +151,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		first, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, first)
 		first.disableAutomaticDiscovery()
 		require.NoError(t, first.Start(ctx))
 		id, started, err := first.eng.Trigger(adminCtxForLocalUser(t, first), "hold-wf", map[string]any{}, "normal")
@@ -159,6 +163,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		second, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, second)
 		t.Cleanup(func() { second.Close(context.Background()) })
 		second.disableAutomaticDiscovery()
 		require.NoError(t, second.Start(ctx))
@@ -179,6 +184,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		ds, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, ds)
 		t.Cleanup(func() { ds.Close(context.Background()) })
 		ds.disableAutomaticDiscovery()
 		require.NoError(t, ds.Start(ctx))
@@ -206,6 +212,7 @@ func TestMaintenanceHold_QueueStartsNothing_Root(t *testing.T) {
 
 		ds, err := initDomain(ctx, configPath)
 		require.NoError(t, err)
+		settleRunnerInventoryForTest(t, ds)
 		t.Cleanup(func() { ds.Close(context.Background()) })
 		ds.disableAutomaticDiscovery()
 		require.NoError(t, ds.Start(ctx))

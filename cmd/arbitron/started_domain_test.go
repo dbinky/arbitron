@@ -3,7 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // errOfflineCatalog is the hermetic catalog leaf's answer: these stacks test
@@ -42,7 +47,28 @@ func initStartedDomainWith(ctx context.Context, configPath string, beforeStart f
 		ds.Close(context.Background())
 		return nil, err
 	}
+	// Settled fixture: admit the production runner readiness boundary, start
+	// the periodic inventory and monitor workers, and await first registration.
+	ds.startReadyWorkers(ds.lifecycleContext())
+	if err := awaitFirstRegistration(ctx, ds, 30*time.Second); err != nil {
+		ds.Close(context.Background())
+		return nil, err
+	}
 	return ds, nil
+}
+
+func awaitFirstRegistration(ctx context.Context, ds *domainStack, timeout time.Duration) error {
+	if ds == nil || ds.runners == nil || ds.runners.registration == nil {
+		return nil
+	}
+	select {
+	case <-ds.runners.registration.FirstSuccess():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(timeout):
+		return fmt.Errorf("awaiting first runner registration timed out")
+	}
 }
 
 // groupTestProfilesYAML declares the default profiles the group fixtures name,
@@ -52,3 +78,13 @@ func initStartedDomainWith(ctx context.Context, configPath string, beforeStart f
 const groupTestProfilesYAML = "profiles:\n" +
 	"  - alias: \"default-chat\"\n    kind: \"chat\"\n    model: \"claude-sonnet-4-5\"\n" +
 	"  - alias: \"default-agent\"\n    kind: \"agent\"\n    model: \"claude-sonnet-4-5\"\n"
+
+// settleRunnerInventoryForTest explicitly admits an assembly-only fixture and
+// performs one serialized registration through the production coordinator,
+// without starting periodic workers, recovery or discovery loops.
+func settleRunnerInventoryForTest(t *testing.T, ds *domainStack) {
+	t.Helper()
+	require.NotNil(t, ds.runners)
+	ds.readiness.Signal()
+	require.NoError(t, ds.runners.registration.syncOnce(context.Background()))
+}
