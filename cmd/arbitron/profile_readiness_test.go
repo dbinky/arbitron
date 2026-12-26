@@ -118,10 +118,16 @@ func TestProfileReadiness_Root(t *testing.T) {
 		// registered under its folder name and relabelled on disk afterwards,
 		// as an install that predates the registry holds it.
 		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Shared(), "ARB-legacy", readinessTransform("ARB-legacy")))
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "renamed-copy", readinessTransform("renamed-copy")))
 		require.NoError(t, ds.workflowSvc.BackfillRegistry(admin))
 		legacy, err := json.Marshal(readinessTransform("legacy-label"))
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("ARBITRON_WORKSPACE_PATH"), "shared", "ARB-legacy", "workflow.json"), legacy, 0o600))
+		// The reverse legacy shape: a folder renamed away from the prefix keeps
+		// an embedded ARB- manifest label, but is addressed by its folder name.
+		renamed, err := json.Marshal(readinessTransform("ARB-embedded"))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("ARBITRON_WORKSPACE_PATH"), "users", localDefaultUser.String(), "renamed-copy", "workflow.json"), renamed, 0o600))
 
 		router := adapthttp.NewRouterFromDeps(ds.httpDeps())
 		server := httptest.NewServer(router)
@@ -177,6 +183,7 @@ func TestProfileReadiness_Root(t *testing.T) {
 
 		// A renamed private copy and an ordinary stage pipeline start on one family.
 		assertStarts("baseline-copy")
+		assertStarts("renamed-copy")
 		assertStarts("stage")
 
 		// Another spelling of the same vendor is still one family.

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -18,11 +19,19 @@ import (
 // Unhappy paths of the readiness refusal, the validation findings and the
 // pending-journal read, through their exported APIs.
 
-type countingSnapshotter struct{ calls int }
+type countingSnapshotter struct {
+	calls    int
+	aliases  []string
+	wf       *workflow.Workflow
+	snapshot provider.ModelPinSnapshot
+	err      error
+}
 
-func (s *countingSnapshotter) SnapshotModels(context.Context, []string, *workflow.Workflow) (provider.ModelPinSnapshot, error) {
+func (s *countingSnapshotter) SnapshotModels(_ context.Context, aliases []string, wf *workflow.Workflow) (provider.ModelPinSnapshot, error) {
 	s.calls++
-	return provider.ModelPinSnapshot{}, nil
+	s.aliases = append([]string(nil), aliases...)
+	s.wf = wf
+	return s.snapshot, s.err
 }
 
 type fixedFamilies struct {
@@ -117,6 +126,15 @@ func TestValidateWithProfileReadiness_EmptyAliasIsNeverLookedUp(t *testing.T) {
 	assert.Empty(t, errs)
 }
 
+type fakePendingDefinitions struct {
+	profiles []provider.Profile
+	err      error
+}
+
+func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, error) {
+	return f.profiles, f.err
+}
+
 // Reading definitions for validation never writes, and a bad or unreachable
 // journal is an error rather than an empty list.
 func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
@@ -157,4 +175,94 @@ func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
 	got, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.Error(t, err)
 	assert.Nil(t, got)
+}
+
+func TestARBFamilySnapshotter_DelegatesSnapshotAliasesAndWorkflow(t *testing.T) {
+	wf := &workflow.Workflow{Name: "ARB-x"}
+	want := provider.ModelPinSnapshot{
+		Models:       map[string]string{"a": "claude-opus-4-1"},
+		OpaqueRoutes: map[string]string{},
+	}
+	next := &countingSnapshotter{snapshot: want}
+	got, err := provider.NewARBFamilySnapshotter(next, fixedFamilies{families: []modelidentity.Family{"anthropic", "deepseek"}}).
+		SnapshotModels(context.Background(), []string{"a"}, wf)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	assert.Equal(t, []string{"a"}, next.aliases, "requested aliases are preserved")
+	assert.Same(t, wf, next.wf, "the workflow reaches pin capture unchanged")
+
+	boom := errors.New("pin capture failed")
+	failing := &countingSnapshotter{err: boom}
+	_, err = provider.NewARBFamilySnapshotter(failing, fixedFamilies{families: []modelidentity.Family{"anthropic", "deepseek"}}).
+		SnapshotModels(context.Background(), []string{"a"}, wf)
+	require.ErrorIs(t, err, boom, "delegated pin errors are not rewritten")
+	assert.Equal(t, 1, failing.calls)
+}
+
+func TestValidateWithProfileReadiness_EveryUseAndGroupKind(t *testing.T) {
+	reader := &fakeReadiness{out: map[string]workflow.ProfileReadiness{
+		"a": {Kind: "chat", UnresolvedFamily: "anthropic"},
+	}}
+	set := readinessTransform("x").Nodes[0]
+	wf := &workflow.Workflow{Name: "x", Nodes: []workflow.Node{
+		set,
+		{ID: "one", Type: workflow.NodeTypeLLMCall, Config: workflow.NodeConfig{ModelProfile: "a", TemplateFile: "prompt.hbs"}},
+		{ID: "two", Type: workflow.NodeTypeAgentCall, Config: workflow.NodeConfig{ModelProfile: "a"}},
+		{ID: "group", Type: workflow.NodeTypeParallelGroup, Config: workflow.NodeConfig{
+			Group: &workflow.GroupConfig{ResolverProfile: "a"},
+		}},
+	}}
+	errs, err := workflow.ValidateWithProfileReadiness(context.Background(), wf, nil, reader)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a", "a", "a"}, reader.asked, "every model consumer, including the group resolver, is read")
+
+	codes := func(nodeID string) map[string]int {
+		out := map[string]int{}
+		for _, e := range errs {
+			if e.NodeID == nodeID {
+				out[e.Code]++
+			}
+		}
+		return out
+	}
+	for _, nodeID := range []string{"one", "two", "group"} {
+		assert.Equal(t, 1, codes(nodeID)["PROFILE_NOT_RUNNABLE"], "%s gets one readiness finding", nodeID)
+	}
+	assert.Equal(t, 1, codes("two")["PROFILE_KIND_MISMATCH"], "the reader's kind feeds the ordinary kind check")
+	assert.Equal(t, 1, codes("group")["GROUP_RESOLVER_PROFILE_KIND"], "the reader's kind feeds the group resolver check")
+}
+
+func TestReadPendingProfileDefinitions_AliasMismatchAndQueryFault(t *testing.T) {
+	ctx := context.Background()
+	db, err := adaptsqlite.Open(filepath.Join(t.TempDir(), "pending.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, adaptsqlite.RunMigrations(db))
+	repo := adaptsqlite.NewProfileRepo(db)
+
+	_, err = db.Exec(`INSERT INTO profile_seed_pending (alias, position, profile_json)
+		VALUES ('alias', 0, '{"alias":"other","kind":"chat","model":"m"}')`)
+	require.NoError(t, err)
+	got, err := repo.ReadPendingProfileDefinitions(ctx)
+	require.ErrorContains(t, err, "alias mismatch")
+	assert.Nil(t, got)
+
+	require.NoError(t, db.Close())
+	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	require.Error(t, err, "an unreadable journal is an error, not an empty list")
+	assert.Nil(t, got)
+}
+
+func TestProfileReadinessReader_RejectsNilDependencies(t *testing.T) {
+	cache := adapterprovider.NewProfileCacheFromProfiles()
+	gate := provider.NewExecutionGate()
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(nil, fakePendingDefinitions{}, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, nil, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, fakePendingDefinitions{}, nil, nil, nil)
+	})
 }

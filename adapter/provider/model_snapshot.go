@@ -136,6 +136,9 @@ func (s *ModelSnapshotter) RunnableModelFamilies(ctx context.Context) ([]modelid
 			return nil, ctxErr
 		}
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
 			if errors.Is(err, modelcatalog.ErrInventoryIncomplete) && !errors.Is(err, provider.ErrConnectionNotFound) {
 				return nil, err
 			}

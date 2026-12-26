@@ -3,9 +3,11 @@ package provider_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	adapterprovider "github.com/arbitron/arbitron/adapter/provider"
+	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -507,4 +509,110 @@ func TestProfileReadinessReader_DependencyFaults(t *testing.T) {
 		_, err := newReadinessReader(fakePendingDefinitions{}, newFakeConnectionStore(), routed).ProfileReadiness(ctx, []string{"a"})
 		require.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// A route dependency that cancels the lease or fails with a cancellation or
+// inventory error must not make the runnable family set silently smaller.
+type fixedRouteSource struct {
+	err    error
+	cancel context.CancelFunc
+}
+
+func (s fixedRouteSource) VersionRequestsForWorkflow(context.Context, provider.Profile, *workflow.Workflow) ([]modelidentity.VersionRequest, error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return nil, s.err
+}
+
+func TestSnapshotRunnableModelFamilies_RouteSourceFaults(t *testing.T) {
+	profile := provider.Profile{Alias: "a", Kind: provider.ProfileKindChat, Model: "claude-opus-4-1"}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantErr error
+	}{
+		{"inventory incomplete", fmt.Errorf("%w: boom", modelcatalog.ErrInventoryIncomplete), modelcatalog.ErrInventoryIncomplete},
+		{"cancelled route error", context.Canceled, context.Canceled},
+		{"deadline route error", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"missing connection during inventory", fmt.Errorf("%w: %w", modelcatalog.ErrInventoryIncomplete, provider.ErrConnectionNotFound), nil},
+		{"unroutable route", errors.New("no route"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := adapterprovider.NewProfileCacheFromProfiles(profile)
+			snap := adapterprovider.NewModelSnapshotter(cache, nil, modelidentity.NewVersionResolver(), fixedRouteSource{err: tc.err}, nil)
+			got, err := snap.RunnableModelFamilies(context.Background())
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []modelidentity.Family{}, got)
+		})
+	}
+
+	t.Run("cancelled during route read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cache := adapterprovider.NewProfileCacheFromProfiles(profile)
+		snap := adapterprovider.NewModelSnapshotter(cache, nil, modelidentity.NewVersionResolver(), fixedRouteSource{cancel: cancel, err: errors.New("unused")}, nil)
+		got, err := snap.RunnableModelFamilies(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, got)
+	})
+}
+
+func TestProfileCache_SnapshotAllReturnsClones(t *testing.T) {
+	cache := adapterprovider.NewProfileCacheFromProfiles(
+		provider.Profile{Alias: "a", Kind: provider.ProfileKindAgent, Model: "claude-opus-4-1", AllowedTools: []string{"Read"}, FollowTarget: &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}},
+		provider.Profile{Alias: "b", Kind: provider.ProfileKindChat, Model: "deepseek/deepseek-v4.1-flash"},
+	)
+	got := cache.SnapshotAll()
+	require.Len(t, got, 2)
+	for i := range got {
+		if got[i].Alias != "a" {
+			continue
+		}
+		got[i].AllowedTools[0] = "Bash"
+		got[i].FollowTarget.Provider = "openai"
+		got[i].Model = "mutated"
+	}
+	again := cache.SnapshotAll()
+	require.Len(t, again, 2)
+	for _, p := range again {
+		if p.Alias == "a" {
+			assert.Equal(t, []string{"Read"}, p.AllowedTools)
+			assert.Equal(t, &provider.FollowTarget{Provider: "anthropic", Tier: "opus"}, p.FollowTarget)
+			assert.Equal(t, "claude-opus-4-1", p.Model)
+		}
+	}
+	empty := adapterprovider.NewProfileCacheFromProfiles().SnapshotAll()
+	assert.NotNil(t, empty)
+	assert.Empty(t, empty)
+}
+
+func TestProfileReadinessReader_RejectsNilDependencies(t *testing.T) {
+	cache := adapterprovider.NewProfileCacheFromProfiles()
+	gate := provider.NewExecutionGate()
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(nil, fakePendingDefinitions{}, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, nil, nil, nil, gate)
+	})
+	assert.Panics(t, func() {
+		adapterprovider.NewProfileReadinessReader(cache, fakePendingDefinitions{}, nil, nil, nil)
+	})
+}
+
+func TestProfileReadinessReader_PendingMissingConnectionBeatsFamilyEvidence(t *testing.T) {
+	pending := []provider.Profile{
+		{Alias: "p", Kind: provider.ProfileKindAgent, ConnectionRef: "gone", FollowTarget: &provider.FollowTarget{Provider: "openai", Tier: "sol"}},
+	}
+	got, err := newReadinessReader(fakePendingDefinitions{profiles: pending}, newFakeConnectionStore()).
+		ProfileReadiness(context.Background(), []string{"p", "p", ""})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]workflow.ProfileReadiness{
+		"p": {Kind: "agent", MissingConnection: "gone"},
+	}, got, "a missing named connection takes precedence over unresolved-family evidence; empty aliases are ignored")
 }
