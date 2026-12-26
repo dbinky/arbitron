@@ -136,15 +136,12 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 	ds.layout.start(ds.logger)
 	// Recovery sweeps run on recoveryWG so Close can join them with a bounded
 	// wait before the database closes. The lifecycle context ends them.
-	// The goroutines get the logger as it is now: reading ds.logger once they
-	// are scheduled would race with a later assignment to the field.
-	logger := ds.logger
-	ds.recoveryWG.Go(func() { sweepSpawnReconcilers(ctx, spawn, orphan, spawnSweepInterval, logger) })
+	ds.recoveryWG.Go(func() { sweepSpawnReconcilers(ctx, spawn, orphan, spawnSweepInterval, ds.logger) })
 	if ds.groupCoord != nil {
-		ds.recoveryWG.Go(func() { sweepGroupReconciler(ctx, ds.groupCoord, groupSweepInterval, logger) })
+		ds.recoveryWG.Go(func() { sweepGroupReconciler(ctx, ds.groupCoord, groupSweepInterval, ds.logger) })
 	}
 	if ds.gatherReconciler != nil {
-		ds.recoveryWG.Go(func() { sweepGroupReconciler(ctx, ds.gatherReconciler, groupSweepInterval, logger) })
+		ds.recoveryWG.Go(func() { sweepGroupReconciler(ctx, ds.gatherReconciler, groupSweepInterval, ds.logger) })
 		// Subscribe so terminal events promptly abort/prune instead of waiting
 		// for the periodic sweep.
 		ds.groupWatchDone = ds.gatherReconciler.Watch(ctx)
@@ -153,11 +150,11 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 		ds.background.Add(2)
 		go func() {
 			defer ds.background.Done()
-			adaptsqlite.SweepExpiredSessions(ctx, ds.sessionRepo, time.Duration(ds.cfg.Auth.Session.TTLSeconds)*time.Second, logger)
+			adaptsqlite.SweepExpiredSessions(ctx, ds.sessionRepo, time.Duration(ds.cfg.Auth.Session.TTLSeconds)*time.Second, ds.logger)
 		}()
 		go func() {
 			defer ds.background.Done()
-			sweepExpiredDeviceCodes(ctx, ds.deviceSvc, deviceCodeSweepInterval, logger)
+			sweepExpiredDeviceCodes(ctx, ds.deviceSvc, deviceCodeSweepInterval, ds.logger)
 		}()
 	}
 	// Discovery is an entrypoint policy: serve owns the automatic refresh loop
