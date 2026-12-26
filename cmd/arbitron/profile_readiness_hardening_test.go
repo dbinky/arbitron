@@ -131,8 +131,8 @@ type fakePendingDefinitions struct {
 	err      error
 }
 
-func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, error) {
-	return f.profiles, f.err
+func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, map[string]bool, error) {
+	return f.profiles, nil, f.err
 }
 
 // Reading definitions for validation never writes, and a bad or unreachable
@@ -149,7 +149,7 @@ func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
 		return n
 	}
 
-	got, err := repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err := repo.ReadPendingProfileDefinitions(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 	assert.Zero(t, marks(), "a read does not mark the journal seeded")
@@ -160,19 +160,26 @@ func TestReadPendingProfileDefinitionsUnhappyPaths(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, repo.CompleteProfileSeed(ctx, "done"))
-	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "waiting", got[0].Alias)
 
+	_, err = db.Exec(`INSERT INTO profile_default_seed (alias, offered_at, source)
+		VALUES ('waiting', 'now', 'bundled'), ('mine', 'now', 'config')`)
+	require.NoError(t, err)
+	_, bundled, err := repo.ReadPendingProfileDefinitions(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"waiting": true}, bundled, "only bundled provenance counts")
+
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = repo.ReadPendingProfileDefinitions(cancelled)
+	_, _, err = repo.ReadPendingProfileDefinitions(cancelled)
 	require.ErrorIs(t, err, context.Canceled)
 
 	_, err = db.Exec(`UPDATE profile_seed_pending SET profile_json = '{'`)
 	require.NoError(t, err)
-	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.Error(t, err)
 	assert.Nil(t, got)
 }
@@ -243,12 +250,12 @@ func TestReadPendingProfileDefinitions_AliasMismatchAndQueryFault(t *testing.T) 
 	_, err = db.Exec(`INSERT INTO profile_seed_pending (alias, position, profile_json)
 		VALUES ('alias', 0, '{"alias":"other","kind":"chat","model":"m"}')`)
 	require.NoError(t, err)
-	got, err := repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err := repo.ReadPendingProfileDefinitions(ctx)
 	require.ErrorContains(t, err, "alias mismatch")
 	assert.Nil(t, got)
 
 	require.NoError(t, db.Close())
-	got, err = repo.ReadPendingProfileDefinitions(ctx)
+	got, _, err = repo.ReadPendingProfileDefinitions(ctx)
 	require.Error(t, err, "an unreadable journal is an error, not an empty list")
 	assert.Nil(t, got)
 }

@@ -344,6 +344,13 @@ func TestProfileReadiness_Root(t *testing.T) {
 			group("group-unknown", "no-such-resolver"),
 		}}
 		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "readiness", wf))
+		// Valid but for its pending default, so valid=false can only come from it.
+		pendingOnly := &workflow.Workflow{Name: "pending-only", Description: "readiness", Nodes: []workflow.Node{{
+			ID: "call", Type: workflow.NodeTypeLLMCall, Entrypoint: true,
+			Config: workflow.NodeConfig{ModelProfile: "default-chat", TemplateFile: "templates/p.md"},
+		}}}
+		require.NoError(t, ds.workflowRepo.Create(admin, workflow.Private(localDefaultUser), "pending-only", pendingOnly))
+		require.NoError(t, ds.workflowRepo.WriteFile(admin, workflow.Private(localDefaultUser), "pending-only", "templates/p.md", []byte("hello")))
 
 		router := adapthttp.NewRouterFromDeps(ds.httpDeps())
 		mcpSrv := newMCPServer(ds)
@@ -365,17 +372,21 @@ func TestProfileReadiness_Root(t *testing.T) {
 			Valid  bool      `json:"valid"`
 			Errors []finding `json:"errors"`
 		}
-		validate := func() result {
+		validateNamed := func(name string) result {
 			t.Helper()
 			fetched, calls := catalog.fetched(), providerCalls()
-			rec := apiCall(t, router, http.MethodPost, "/api/v1/workflows/readiness/validate", nil)
+			rec := apiCall(t, router, http.MethodPost, "/api/v1/workflows/"+name+"/validate", nil)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			res := callMCPTool(t, mcpSrv, admin, "workflow_validate", map[string]any{"name": "readiness"})
+			res := callMCPTool(t, mcpSrv, admin, "workflow_validate", map[string]any{"name": name})
 			require.False(t, res.IsError, mcpText(t, res))
 			assert.JSONEq(t, rec.Body.String(), mcpText(t, res), "REST and MCP agree")
 			assert.Equal(t, fetched, catalog.fetched(), "validation fetches no catalog")
 			assert.Equal(t, calls, providerCalls(), "validation calls no provider")
 			return apiJSON[result](t, rec)
+		}
+		validate := func() result {
+			t.Helper()
+			return validateNamed("readiness")
 		}
 		// readiness lists the profile findings of one node.
 		readiness := func(r result, nodeID string) []finding {
@@ -394,6 +405,10 @@ func TestProfileReadiness_Root(t *testing.T) {
 		needs := func(nodeID, alias, conn string) finding {
 			return finding{Code: "UNKNOWN_CONNECTION", NodeID: nodeID, Message: "profile " + alias + " needs a connection named " + conn}
 		}
+
+		only := validateNamed("pending-only")
+		assert.False(t, only.Valid)
+		assert.Equal(t, []finding{notRunnable("call", "default-chat")}, only.Errors)
 
 		got := validate()
 		assert.False(t, got.Valid)
@@ -429,6 +444,9 @@ func TestProfileReadiness_Root(t *testing.T) {
 		got = validate()
 		assert.Empty(t, readiness(got, "chat"), "a published default clears its finding without a restart")
 		assert.Empty(t, readiness(got, "review"))
+		only = validateNamed("pending-only")
+		assert.True(t, only.Valid, "resolving the default makes the workflow valid: %v", only.Errors)
+		assert.Empty(t, only.Errors)
 
 		require.NoError(t, ds.profileSvc.Delete(admin, "reviewer"))
 		ds.Close(context.Background())

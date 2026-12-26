@@ -457,8 +457,9 @@ the workflow names.
 - **`PROFILE_NOT_RUNNABLE`** means the profile is *defined, not runnable*: the
   server has its definition (a bundled default, or your own entry in
   `config.yaml`) but has not yet resolved a model of the named family for it.
-  Sign in to that vendor (for the bundled defaults, `anthropic`, this is the
-  Claude Code login) or add a connection for it. The finding clears, with no
+  Sign in to that vendor (for the bundled defaults, `anthropic` is the Claude
+  Code login and `openai`, used by `judge` and `second-judge`, is
+  `codex login`) or add a connection for it. The finding clears, with no
   restart, once the server has created the profile.
 - **`UNKNOWN_CONNECTION`**, "profile `<alias>` needs a connection named
   `<connection>`", means the profile names a connection that does not exist.
@@ -474,8 +475,11 @@ any such workflow is refused with "needs a judge from a second family; add a
 connection for one". This includes `ARB-` workflows that name no model profile,
 and private copies that keep the prefix. Add a connection for a second model
 family and a profile that resolves to one of its models; a connection alone
-supplies no family. The bundled defaults are all Anthropic; the second family's
-judge defaults come in a later release.
+supplies no family. Among the bundled defaults, `judge` and `second-judge` follow
+OpenAI and the rest follow Anthropic, so on an install signed in only to Claude
+Code, running `codex login` (with the Codex CLI installed) is another way to
+supply the second family: the check clears once a judge profile has been
+created.
 
 An ordinary stage pipeline, whose name does not start with `ARB-`, is not
 refused: if its profiles resolve on one family it can run with that family.

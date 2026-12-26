@@ -348,8 +348,15 @@ func TestSnapshotRunnableModelFamilies(t *testing.T) {
 	prefixed := chat("prefixed", "or", "anthropic/claude-sonnet-4-5-20250929")
 	second := chat("second", "or", "deepseek/deepseek-v4.1-flash")
 	missing := chat("missing", "gone", "gpt-6.1-sol")
-	unroutable := provider.Profile{Alias: "unroutable", Kind: provider.ProfileKindAgent, ConnectionRef: "or", Backend: "no-such-backend", Model: "mistralai/mistral-large-2411"}
-	lunaAlias := chat("luna", "lr", "claude-sonnet-4-5-20250929")
+	unroutable := provider.Profile{Alias: "unroutable", Kind: provider.ProfileKindAgent, ConnectionRef: "or", Backend: "no-such-backend", Model: "deepseek/deepseek-v4.1-flash"}
+	lunaAlias := chat("luna", "lr", "claude-sonnet-5-lr1")
+	lunaFixed := chat("luna-fixed", "lr", "glm-5.3")
+	// Both LunaRoute ids are in the loaded table, so the alias is left out for
+	// being a revoked Claude-shaped name, not for want of capability facts.
+	caps := provider.NewCapabilityRules(nil).WithLunaRouteModels(map[string]provider.LunaRouteModel{
+		lunaAlias.Model: {ID: lunaAlias.Model}, lunaFixed.Model: {ID: lunaFixed.Model},
+	})
+	zhipu := modelidentity.ClassifyFamily("lunaroute", lunaFixed.Model)
 
 	for _, tc := range []struct {
 		name     string
@@ -361,9 +368,10 @@ func TestSnapshotRunnableModelFamilies(t *testing.T) {
 		{"a second vendor", []provider.Profile{sub, prefixed, second}, []modelidentity.Family{anthropic, deepseek}},
 		{"unrunnable bindings", []provider.Profile{sub, missing, unroutable}, []modelidentity.Family{anthropic}},
 		{"lunaroute claude alias", []provider.Profile{second, lunaAlias}, []modelidentity.Family{deepseek}},
+		{"lunaroute fixed id", []provider.Profile{second, lunaFixed}, []modelidentity.Family{deepseek, zhipu}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), f.conns, modelidentity.NewVersionResolver(), f.build(t), nil)
+			snap := adapterprovider.NewModelSnapshotter(adapterprovider.NewProfileCacheFromProfiles(tc.profiles...), f.conns, modelidentity.NewVersionResolver(), f.build(t), caps)
 			got, err := snap.RunnableModelFamilies(context.Background())
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tc.want, got)
@@ -432,11 +440,12 @@ func (f faultyGet) Get(context.Context, string) (provider.Connection, error) {
 
 type fakePendingDefinitions struct {
 	profiles []provider.Profile
+	bundled  map[string]bool
 	err      error
 }
 
-func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, error) {
-	return f.profiles, f.err
+func (f fakePendingDefinitions) ReadPendingProfileDefinitions(context.Context) ([]provider.Profile, map[string]bool, error) {
+	return f.profiles, f.bundled, f.err
 }
 
 func newReadinessReader(pending fakePendingDefinitions, store provider.ConnectionStore, stored ...provider.Profile) *adapterprovider.ProfileReadinessReader {
@@ -455,7 +464,7 @@ func TestProfileReadinessReader_PendingFamilyEvidence(t *testing.T) {
 		{Alias: "bundled", Kind: provider.ProfileKindChat},
 		{Alias: "no-evidence", Kind: provider.ProfileKindChat, FollowTarget: &provider.FollowTarget{}},
 	}
-	got, err := newReadinessReader(fakePendingDefinitions{profiles: pending}, store).
+	got, err := newReadinessReader(fakePendingDefinitions{profiles: pending, bundled: map[string]bool{"bundled": true}}, store).
 		ProfileReadiness(context.Background(), []string{"followed", "modelled", "bundled", "no-evidence", "undefined"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]workflow.ProfileReadiness{
@@ -464,6 +473,15 @@ func TestProfileReadinessReader_PendingFamilyEvidence(t *testing.T) {
 		"bundled":     {Kind: "chat", UnresolvedFamily: "anthropic"},
 		"no-evidence": {Kind: "chat", UnresolvedFamily: "its configured vendor"},
 	}, got, "an undefined alias has no entry, even beside a bundled list")
+}
+
+// A config-owned candidate for a bundled alias is not the bundled definition,
+// so the bundled default's vendor says nothing about it.
+func TestProfileReadinessReader_ConfigOverrideGetsNoBundledVendor(t *testing.T) {
+	pending := fakePendingDefinitions{profiles: []provider.Profile{{Alias: "bundled", Kind: provider.ProfileKindChat, Model: "my-deployment"}}}
+	got, err := newReadinessReader(pending, nil).ProfileReadiness(context.Background(), []string{"bundled"})
+	require.NoError(t, err)
+	assert.Equal(t, workflow.ProfileReadiness{Kind: "chat", UnresolvedFamily: "its configured vendor"}, got["bundled"])
 }
 
 func TestProfileReadinessReader_BundledListAloneDefinesNothing(t *testing.T) {
