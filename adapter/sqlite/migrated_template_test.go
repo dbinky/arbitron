@@ -111,3 +111,76 @@ func queryStrings(t *testing.T, db *sql.DB, query string) []string {
 	require.NoError(t, rows.Err())
 	return out
 }
+
+type templateSchemaObject struct {
+	Type    string
+	Name    string
+	TblName string
+	SQL     sql.NullString
+}
+
+func schemaObjects(t *testing.T, db *sql.DB) []templateSchemaObject {
+	t.Helper()
+	rows, err := db.Query(`SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('table', 'index') ORDER BY type, name`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []templateSchemaObject
+	for rows.Next() {
+		var o templateSchemaObject
+		require.NoError(t, rows.Scan(&o.Type, &o.Name, &o.TblName, &o.SQL))
+		out = append(out, o)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// A copy must carry every migration and schema object of a fresh database, and
+// writes to one copy must not reach another or the template it came from.
+func TestMigratedTemplate_CopyIsFullyMigratedAndPrivate(t *testing.T) {
+	reference, err := Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { reference.Close() })
+	require.NoError(t, RunMigrations(reference))
+
+	wantVersions := appliedVersions(t, reference)
+	require.Contains(t, wantVersions, 51)
+	var wantLatest int
+	require.NoError(t, reference.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&wantLatest))
+	require.Equal(t, 51, wantLatest)
+
+	const usersQuery = `SELECT username || ' ' || role FROM users ORDER BY username`
+	wantSchema := schemaObjects(t, reference)
+	wantUsers := queryStrings(t, reference, usersQuery)
+	require.NotEmpty(t, wantUsers)
+
+	checkCopy := func(label string, db *sql.DB) {
+		t.Helper()
+		versions := appliedVersions(t, db)
+		assert.Equalf(t, wantVersions, versions, "%s migration versions", label)
+		assert.Containsf(t, versions, 51, "%s has migration 051", label)
+		var latest int
+		require.NoErrorf(t, db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&latest), "%s latest migration", label)
+		assert.Equalf(t, wantLatest, latest, "%s latest migration", label)
+		assert.Equalf(t, wantSchema, schemaObjects(t, db), "%s schema", label)
+		assert.Equalf(t, []string{"budget", "reopened"},
+			queryStrings(t, db, `SELECT name FROM pragma_table_info('node_retry_progress') WHERE name IN ('budget','reopened') ORDER BY name`),
+			"%s retry budget columns", label)
+		assert.Equalf(t, wantUsers, queryStrings(t, db, usersQuery), "%s seeded users", label)
+	}
+
+	first := setupTestDB(t).DB
+	second := setupTestDB(t).DB
+	checkCopy("first copy", first)
+	checkCopy("second copy", second)
+
+	res, err := first.Exec(`DELETE FROM users`)
+	require.NoError(t, err)
+	affected, err := res.RowsAffected()
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(wantUsers)), affected, "deleting seeded users affects the expected row count")
+	assert.Empty(t, queryStrings(t, first, usersQuery), "first copy's seeded users are deleted")
+	assert.Equal(t, wantUsers, queryStrings(t, second, usersQuery), "second copy keeps its seeded users")
+
+	third := setupTestDB(t).DB
+	checkCopy("third copy after write", third)
+}
