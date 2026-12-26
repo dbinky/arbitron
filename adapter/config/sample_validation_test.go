@@ -286,3 +286,41 @@ func TestBundledStageSamples_Root(t *testing.T) {
 		})
 	}
 }
+
+// hardFindings validates a one-node workflow against the bundled roles alone.
+func hardFindings(nodeType workflow.NodeType, alias string) []string {
+	checker := adapterprovider.NewResolverChecker(adapterprovider.NewDynamicProfileResolver(
+		adapterprovider.NewProfileCacheFromProfiles(provider.BundledDefaults()...), nil))
+	wf := &workflow.Workflow{Name: "probe", Nodes: []workflow.Node{{
+		ID: "n", Type: nodeType, Entrypoint: true,
+		Config: workflow.NodeConfig{ModelProfile: alias, TemplateFile: "t.md"},
+	}}}
+	var hard []string
+	for _, f := range workflow.Validate(wf, allFilesExist{}, checker, nil) {
+		if f.Severity != "warning" {
+			hard = append(hard, f.Message)
+		}
+	}
+	return hard
+}
+
+// The defaults-only check is only worth something if it refuses what the
+// remap removed: every retired alias, and a role used with the wrong kind.
+func TestBundledRolesRefuseRetiredAliasesAndWrongKinds(t *testing.T) {
+	require.Empty(t, hardFindings(workflow.NodeTypeAgentCall, "coder"), "control: a bundled agent role validates")
+
+	for _, alias := range []string{
+		"approver-codex-high", "approver-opus-medium", "assessor-opus-high", "assessor-sonnet5-high",
+		"coder-codex-high", "coder-opus-high", "coder-opus-medium", "coder-pi-sol-high",
+		"coder-sonnet5-high", "coder-sonnet5-medium", "critic-codex-high", "interviewer-codex",
+		"interviewer-opus-high", "planner-opus-high", "refine-deep", "reviewer-GLM",
+		"reviewer-codex-high", "reviewer-codex-medium", "reviewer-ds4-pro", "reviewer-opus-high",
+		"reviewer-opus-medium", "reviewer-sonnet5-high", "security-astra-high", "security-opus-high",
+		"Judge",
+	} {
+		assert.NotEmpty(t, hardFindings(workflow.NodeTypeAgentCall, alias), "%q must not validate", alias)
+	}
+
+	assert.NotEmpty(t, hardFindings(workflow.NodeTypeAgentCall, "assessor"), "a chat role on an agent node")
+	assert.NotEmpty(t, hardFindings(workflow.NodeTypeLLMCall, "judge"), "an agent role on a chat node")
+}

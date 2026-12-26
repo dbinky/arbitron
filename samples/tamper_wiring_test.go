@@ -474,3 +474,40 @@ func TestBundledRefinementFailureLensSummary(t *testing.T) {
 		})
 	}
 }
+
+// With no control files, or a corrupt plan, select-work routes to no lane and
+// claims no review is under way.
+func TestRefinementSelectWorkWithoutWork(t *testing.T) {
+	for _, sample := range []string{"ralph-loop", "legacy-feature-pipeline"} {
+		for name, plan := range map[string]string{"no control files": "", "corrupt plan": "not a table [ ] [ ]\n"} {
+			t.Run(sample+"/"+name, func(t *testing.T) {
+				wf := loadSample(t, sample)
+				ws := t.TempDir()
+				if plan != "" {
+					docs := filepath.Join(ws, "work", "docs", "reference")
+					if err := os.MkdirAll(docs, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(docs, "focus-areas.md"), []byte(plan), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				stdout, stderr, err := runSampleScript(t, filepath.Join(sample, nodeByID(wf, "select-work").Config.ScriptFile),
+					map[string]any{"workspace": ws})
+				if err != nil {
+					t.Fatalf("select-work: %v: %s", err, stderr)
+				}
+				var got map[string]any
+				if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+					t.Fatalf("select-work output %q: %v", stdout, err)
+				}
+				if got["next_kind"] != "none" {
+					t.Errorf("next_kind = %v, want none", got["next_kind"])
+				}
+				if s, _ := got["summary"].(string); strings.Contains(s, "Refiner and approver") {
+					t.Errorf("summary describes a lane with no work: %s", s)
+				}
+			})
+		}
+	}
+}

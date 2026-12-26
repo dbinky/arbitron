@@ -100,3 +100,46 @@ func TestCommitReviewBundledChoices(t *testing.T) {
 		}
 	}
 }
+
+// Near-misses of the two choices are refused rather than matched loosely, and
+// the refusal reports them as data, never running them.
+func TestCommitReviewRefusesNearMissChoices(t *testing.T) {
+	wf := loadSample(t, "commit-review")
+	script := "commit-review/" + nodeByID(wf, "unknown-reviewer").Config.ScriptFile
+	for _, bad := range []string{"", "Judge", "REVIEWER", " judge", "judge ", "judge,reviewer", "second-judge", "$(exit 0)"} {
+		port := route(t, wf, "route", nil, map[string]any{"reviewer": bad})
+		if got := edgeTarget(wf, "route", port); got != "unknown-reviewer" {
+			t.Errorf("reviewer=%q routed to %q, want unknown-reviewer", bad, got)
+		}
+		_, stderr, err := runSampleScript(t, script, map[string]any{"reviewer": bad})
+		want := "commit-review: unknown reviewer '" + bad + "'; use one of: judge, reviewer\n"
+		if err == nil || stderr != want {
+			t.Errorf("reviewer=%q: err=%v stderr=%q, want failure with %q", bad, err, stderr, want)
+		}
+	}
+}
+
+// collect fails closed when the chosen branch gave no usable review, and says
+// "unknown" when the review carries no verdict line.
+func TestCommitReviewCollectUnhappyPaths(t *testing.T) {
+	wf := loadSample(t, "commit-review")
+	script := "commit-review/" + nodeByID(wf, "collect").Config.ScriptFile
+	ok := map[string]any{"response": "VERDICT: approve"}
+	for name, in := range map[string]map[string]any{
+		"no branch ran":       {"reviewer": "judge"},
+		"empty response":      {"review-gpt-sol": map[string]any{"response": ""}},
+		"missing response":    {"review-opus": map[string]any{"error": "synthetic failure"}},
+		"non-string response": {"review-opus": map[string]any{"response": 7}},
+		"both branches ran":   {"review-gpt-sol": ok, "review-opus": ok},
+	} {
+		stdout, stderr, err := runSampleScript(t, script, in)
+		if err == nil || stdout != "" || !strings.Contains(stderr, "expected exactly one completed review-* node") {
+			t.Errorf("%s: err=%v stdout=%q stderr=%q, want a refusal", name, err, stdout, stderr)
+		}
+	}
+
+	stdout, stderr, err := runSampleScript(t, script, map[string]any{"review-opus": map[string]any{"response": "No verdict here."}})
+	if err != nil || !strings.Contains(stdout, `"verdict":"unknown"`) {
+		t.Errorf("no verdict line: err=%v stdout=%q stderr=%q, want verdict unknown", err, stdout, stderr)
+	}
+}
