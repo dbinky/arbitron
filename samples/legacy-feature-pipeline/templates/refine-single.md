@@ -12,9 +12,9 @@ make the calls yourself.
     reaching the sink.
   - `single_2` → you are performing **Review 2, the FAILURE lens**: how does it
     fail? Nil and empty inputs, timeouts, partial failure and rollback,
-    concurrency, ordering. Review 1 already passed on the wiring lens; you are on
-    a different model family asking a **different question** — that is the entire
-    reason two approvals exist. Re-checking the wiring wastes the pass.
+    concurrency, ordering. Review 1 already passed on the wiring lens; you are
+    asking a **different question** — that is the entire reason two approvals
+    exist. Re-checking the wiring wastes the pass.
 - **Router status:** {{select-work.summary}}
 
 Work **only** this area. Do not sweep others; the loop cannot tell progress from

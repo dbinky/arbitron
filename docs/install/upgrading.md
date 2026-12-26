@@ -183,6 +183,15 @@ spawn node executes.
 Test an upgrade against a host that was already seeded, not only a fresh
 install: a fresh install seeds the new copies and hides this gap.
 
+**Bundled samples run on the default roles.** Freshly seeded samples use the
+bundled default roles (`coder`, `judge`, `reviewer` and so on), so they run once
+the relevant harnesses are logged in, with no profile to create. An existing
+installation keeps its workflow copies and its stored profiles. An administrator
+who chooses to adopt the updated samples can use the compare and republish
+procedure above, and should check callers of `commit-review` first: its
+`reviewer` input now takes only `judge` (the default) or `reviewer`, and the old
+values `gpt-sol`, `opus`, `sonnet`, `glm` and `deepseek` are refused.
+
 ### `feature-pipeline` is now the composable parent
 
 In this release `samples/feature-pipeline` is the composable parent that spawns

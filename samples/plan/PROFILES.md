@@ -1,26 +1,32 @@
-# plan model profiles (DB-only — recreate after a profiles-table reseed)
+# plan model roles
 
-`workflow.json` references these profiles by alias. They are **admin profiles
-stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
-authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (`arb profile create`).
+`workflow.json` references these bundled default roles by alias. A fresh
+install seeds them, so there is no profile to create.
 
-| alias | kind | backend | model | effort | context | tools | used by |
-|-------|------|---------|-------|--------|---------|-------|---------|
-| coder-opus-high | agent | claude-code | claude-opus-5-5 | high | default | Read,Write,Edit,Grep,Glob,Bash | produce-plans, restore-steps, restore-steps-2, restore-steps-3 |
-| reviewer-codex-high | agent | codex | gpt-6.1-sol | high | default | Read,Write,Edit,Grep,Glob,Bash | align-plans, align-plans-2, align-plans-3 |
-| assessor-opus-high | chat | (inherit) | claude-opus-5-5 | high | default | (chat: tool-suppressed) | deps-assess, deps-assess-2, deps-assess-3 |
-| interviewer-opus-high | agent | claude-code | claude-opus-5-5 | high | default | Read,Write,Grep,Glob,Bash | resolve-deps, resolve-deps-2 |
+| alias | kind | backend | model | used by |
+|-------|------|---------|-------|---------|
+| planner | agent | claude-code | claude-opus-5-5 | produce-plans, restore-steps, restore-steps-2, restore-steps-3 |
+| judge | agent | codex | gpt-6.2-sol | align-plans, align-plans-2, align-plans-3 |
+| assessor | chat | claude-cli | claude-sonnet-5-5 | deps-assess, deps-assess-2, deps-assess-3 |
+| interviewer | agent | (inherit) | claude-opus-5-5 | resolve-deps, resolve-deps-2 |
 
-These are the same four profiles `samples/legacy-feature-pipeline/PROFILES.md` defines
-for its planning phase; nothing new is needed if that workflow is already
-provisioned.
+`arb profile list` shows the roles as stored on your server.
 
-The plans are written by Claude Opus and aligned by GPT (spec §3.4: family is
-the model vendor, not the backend), so the doer and the reviewer of the plans are
-different families. The dependency gates route on `scripts/deps-count.sh`, never
-on `deps-assess` fields, because `llm_call` `outputSchema` is not enforced.
+The roles follow a tier: `planner` follows Anthropic Opus, `judge` follows OpenAI Sol, `assessor` follows Anthropic Sonnet, `interviewer` follows Anthropic Opus. The models above are
+examples of those tiers, not pins. `(inherit)` on an agent role takes the
+deployment's `llm.defaultagentbackend`. The chat role `assessor` does not: with
+no backend or connection of its own, it runs through `claude-cli` (the Claude Code
+login) whatever the agent backend is.
+
+## Prerequisites
+
+Log in to Claude Code (`claude`) and Codex (`codex login`) on the server.
+
+The plans are written on the Anthropic family and aligned on OpenAI (spec §3.4:
+family is the model vendor, not the backend), so the doer and the reviewer of
+the plans are different families. The dependency gates route on
+`scripts/deps-count.sh`, never on `deps-assess` fields, because `llm_call`
+`outputSchema` is not enforced.
 
 ## Timeouts
 

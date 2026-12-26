@@ -4,5 +4,5 @@
 # Keep this list in step with the conditions in the workflow manifest.
 set -eu
 REVIEWER="$(jq -r '.reviewer // ""')"
-echo "commit-review: unknown reviewer '$REVIEWER'; use one of: gpt-sol, opus, sonnet, glm, deepseek" >&2
+echo "commit-review: unknown reviewer '$REVIEWER'; use one of: judge, reviewer" >&2
 exit 1

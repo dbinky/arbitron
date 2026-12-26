@@ -1,21 +1,24 @@
-# design model profiles (DB-only — recreate after a profiles-table reseed)
+# design model roles
 
-`workflow.json` references these profiles by alias. They are **admin profiles
-stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
-authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (`arb profile create`).
+`workflow.json` references these bundled default roles by alias. A fresh
+install seeds them, so there is no profile to create.
 
-| alias | kind | backend | model | effort | context | tools | used by |
-|-------|------|---------|-------|--------|---------|-------|---------|
-| interviewer-opus-high | agent | claude-code | claude-opus-5-5 | high | default | Read,Write,Grep,Glob,Bash | brainstorm-design |
-| reviewer-codex-high | agent | codex | gpt-6.1-sol | high | default | Read,Write,Edit,Grep,Glob,Bash | align-designs |
+| alias | kind | backend | model | used by |
+|-------|------|---------|-------|---------|
+| interviewer | agent | (inherit) | claude-opus-5-5 | brainstorm-design |
+| judge | agent | codex | gpt-6.2-sol | align-designs |
 
-These are the same two profiles `samples/legacy-feature-pipeline/PROFILES.md` defines;
-nothing new is needed if that workflow is already provisioned.
+`arb profile list` shows the roles as stored on your server.
 
-The design brainstorm stays on Claude Opus and the alignment reviewer on GPT
+The roles follow a tier: `interviewer` follows Anthropic Opus, `judge` follows OpenAI Sol. The models above are
+examples of those tiers, not pins. `(inherit)` takes the deployment's
+`llm.defaultagentbackend`.
+
+## Prerequisites
+
+Log in to Claude Code (`claude`) and Codex (`codex login`) on the server.
+
+The design brainstorm runs on the Anthropic family and the alignment on OpenAI
 (spec §3.4: family is the model vendor, not the backend), so the doer and the
-reviewer of the design docs are different families. The brainstorm session has no
-network egress and only commits locally; `finish` pushes. The alignment agent
-also only commits.
+reviewer of the design docs are different families. The brainstorm and the
+alignment only commit; `finish` pushes.

@@ -258,7 +258,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/disambiguate-docs.md",
-        "model_profile": "assessor-sonnet5-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "chosen_slug": {
@@ -427,7 +427,7 @@
       "type": "interactive_agent",
       "config": {
         "templateFile": "templates/brainstorm-spec.md",
-        "model_profile": "interviewer-codex",
+        "model_profile": "interviewer",
         "outputSchema": {
           "properties": {
             "slug": {
@@ -487,7 +487,7 @@
         "timeoutSeconds": 120
       },
       "label": "Checkpoint: push spec",
-      "description": "Pushes the approved product spec commit. The spec brainstorm runs on a codex interactive_agent, whose sandbox pins sandbox_workspace_write.network_access=false — with codex's approval subsystem deleted that sandbox is the sole containment against a prompt-injected turn exfiltrating the worktree, so it must stay off. A git push from inside that turn therefore cannot work by design. The turn commits locally and this node, which runs outside the sandbox with the engine's auth env passthrough, does the push — also making the expensive interview survive a later crash instead of living only in the instance worktree. Note the codex agent_call path uses --dangerously-bypass-approvals-and-sandbox and is NOT affected; this is specific to codex interactive_agent nodes.",
+      "description": "Pushes the approved product spec commit. The spec interview only commits; this script node does the push, which also makes the expensive interview survive a later crash instead of living only in the instance worktree.",
       "errorBehavior": {},
       "position": {
         "x": 420,
@@ -499,7 +499,7 @@
       "type": "interactive_agent",
       "config": {
         "templateFile": "templates/brainstorm-design.md",
-        "model_profile": "interviewer-opus-high",
+        "model_profile": "interviewer",
         "outputSchema": {
           "properties": {
             "design_paths": {
@@ -533,7 +533,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/align-designs.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 1800
       },
       "label": "Align designs",
@@ -549,11 +549,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/produce-plans.md",
-        "model_profile": "coder-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 3600
       },
       "label": "Produce plans",
-      "description": "Write detailed TDD task plans for each design phase; commit.",
+      "description": "Write detailed TDD task plans for each design phase (planner role, Anthropic); commit. The plans are aligned on OpenAI.",
       "errorBehavior": {},
       "position": {
         "x": 420,
@@ -581,7 +581,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/align-plans.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 1800
       },
       "label": "Align plans",
@@ -597,7 +597,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/deps-assess.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "blocking_count": {
@@ -726,7 +726,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/baseline-tests.md",
-        "model_profile": "coder-sonnet5-medium",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Capture test baseline",
@@ -758,11 +758,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/impl-task.md",
-        "model_profile": "coder-pi-sol-high",
+        "model_profile": "coder",
         "timeoutSeconds": 5400
       },
       "label": "Implement next task",
-      "description": "Implement the next incomplete plan task, strict TDD, commit. Runs on a different model family than the planner that produced the plans and the approver that reviews the result, so no single family both writes and certifies the implementation.",
+      "description": "Implement the next incomplete plan task, strict TDD, commit. Runs on the coder role, the same Anthropic family as the planner that produced the plans; alignment and the refinement approvers are OpenAI, so no single family both writes and certifies the implementation.",
       "errorBehavior": {},
       "position": {
         "x": 840,
@@ -774,7 +774,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/impl-assess.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "all_remaining_blocked": {
@@ -910,7 +910,7 @@
       "type": "interactive_agent",
       "config": {
         "templateFile": "templates/resolve-deps.md",
-        "model_profile": "interviewer-opus-high",
+        "model_profile": "interviewer",
         "outputSchema": {
           "properties": {
             "notes": {
@@ -932,7 +932,7 @@
         "orchestrationFile": "orchestration/resolve-deps.orch.md"
       },
       "label": "Resolve dependency (interactive)",
-      "description": "Interactive opus-planner: point the human at each unresolved dependency, brainstorm the missing contract at implementation-design altitude, patch the blocked design/plan doc, commit; then loop back to re-align and re-check.",
+      "description": "Interactive planning partner (interviewer role): point the human at each unresolved dependency, brainstorm the missing contract at implementation-design altitude, patch the blocked design/plan doc, commit; then loop back to re-align and re-check.",
       "errorBehavior": {},
       "position": {
         "x": 840,
@@ -1050,7 +1050,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/seed-ralph.md",
-        "model_profile": "planner-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 3600
       },
       "label": "Seed ralph files",
@@ -1066,7 +1066,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/critique-seed.md",
-        "model_profile": "critic-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Critique review plan",
@@ -1104,7 +1104,7 @@
         "timeoutSeconds": 5400
       },
       "label": "Select next work",
-      "description": "The router. Picks the highest-risk outstanding item and emits next_kind, which decides BOTH what gets reviewed and which model pair handles it. Phase 1 works single-system areas (review 1 = the wiring lens, review 2 = the failure lens); phase 2 begins only when every single box is ticked. Models are named only in the node profiles.",
+      "description": "The router. Picks the highest-risk outstanding item and emits next_kind, which decides BOTH what gets reviewed and which approver role handles it. Phase 1 works single-system areas (review 1 = the wiring lens, review 2 = the failure lens, two different questions); phase 2 begins only when every single box is ticked. Models are named only in the node profiles.",
       "errorBehavior": {},
       "position": {
         "x": 1260,
@@ -1150,11 +1150,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-single.md",
-        "model_profile": "coder-sonnet5-high",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine single (review 1)",
-      "description": "Review 1 of a single-system area: the WIRING lens. Refined by one model family and assessed by another, so an area never gets two opinions from the same blind spot.",
+      "description": "Review 1 of a single-system area: the WIRING lens. Refined by the coder role and approved on another model family.",
       "errorBehavior": {},
       "position": {
         "x": 1260,
@@ -1182,11 +1182,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-single.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess single (review 1)",
-      "description": "Independent approver for review 1, on a different model family from its refiner. The only agent permitted to tick this box.",
+      "description": "Independent approver for review 1 (judge role, OpenAI), on a different model family from its refiner. The only agent permitted to tick this box.",
       "errorBehavior": {},
       "position": {
         "x": 1260,
@@ -1198,11 +1198,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-single.md",
-        "model_profile": "coder-codex-high",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine single (review 2)",
-      "description": "Review 2 of a single-system area: the FAILURE lens. Uses the opposite model pair from review 1.",
+      "description": "Review 2 of a single-system area: the FAILURE lens (how does it fail?), a different question from review 1. Refined by the coder role and approved on another model family.",
       "errorBehavior": {},
       "position": {
         "x": 1260,
@@ -1230,11 +1230,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-single.md",
-        "model_profile": "approver-opus-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess single (review 2)",
-      "description": "Independent approver for review 2, cross-family against its refiner.",
+      "description": "Independent approver for review 2 (second-judge role, the same OpenAI family as review 1's), cross-family against its refiner.",
       "errorBehavior": {},
       "position": {
         "x": 1680,
@@ -1246,7 +1246,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-paired.md",
-        "model_profile": "coder-opus-medium",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine paired seam",
@@ -1278,7 +1278,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-paired.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess paired seam",
@@ -1326,7 +1326,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/refine-assess.md",
-        "model_profile": "assessor-sonnet5-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "consecutive_no_progress": {
@@ -1435,7 +1435,7 @@
         "defaultOutput": "loop"
       },
       "label": "Refine loop or exit",
-      "description": "Conditions are first-match, so a listed-but-later condition is not a guard. This gate DID read count-review-plan.plan_complete, but at index 4, behind an unconditional `consecutive_no_progress \u003e= 3 -\u003e exit` at index 2 — the counter was shadowed and could never veto a stagnation exit. That is the same defect that ended ralph-loop run a1aab074 with 98 approval boxes outstanding, and the reason count-review-plan was written in the first place. The stagnation exit is now the declared hard-wedge threshold (max_no_progress_streak, 12) rather than a bare 3. Widening the runway that far would have fired the Opus rescue on every pass from 2 to 11, so the rescue band is bounded to streaks 2-4 (three attempts, was one) and 5-11 loop normally until the wedge threshold. Below that, an incomplete plan or a new-vs-baseline failure keeps the loop running, and only then may the assessor's `done` end it.",
+      "description": "Conditions are first-match, so a listed-but-later condition is not a guard. This gate DID read count-review-plan.plan_complete, but at index 4, behind an unconditional `consecutive_no_progress \u003e= 3 -\u003e exit` at index 2 — the counter was shadowed and could never veto a stagnation exit. That is the same defect that ended ralph-loop run a1aab074 with 98 approval boxes outstanding, and the reason count-review-plan was written in the first place. The stagnation exit is now the declared hard-wedge threshold (max_no_progress_streak, 12) rather than a bare 3. Widening the runway that far would have fired the rescue on every pass from 2 to 11, so the rescue band is bounded to streaks 2-4 (three attempts, was one) and 5-11 loop normally until the wedge threshold. Below that, an incomplete plan or a new-vs-baseline failure keeps the loop running, and only then may the assessor's `done` end it.",
       "errorBehavior": {},
       "position": {
         "x": 1680,
@@ -1570,11 +1570,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-rescue.md",
-        "model_profile": "refine-deep",
+        "model_profile": "rescue",
         "timeoutSeconds": 3600
       },
-      "label": "Refine (Opus rescue pass)",
-      "description": "One stronger pass per stagnation event. Stagnation used to exit the loop and ship the PR with the review plan unfinished; with a cheaper worker that triggers more often. If the rescue also makes no progress the streak reaches 3 and the loop exits for real, so this cannot spin.",
+      "label": "Refine (rescue pass)",
+      "description": "One stronger pass (rescue role) per stagnation event, followed by a deterministic baseline test check and no lane approver. Stagnation used to exit the loop and ship the PR with the review plan unfinished; with a cheaper worker that triggers more often. If the rescue also makes no progress the streak reaches 3 and the loop exits for real, so this cannot spin.",
       "errorBehavior": {},
       "position": {
         "x": 2100,
@@ -1590,7 +1590,7 @@
         "timeoutSeconds": 5400
       },
       "label": "Verify tests (rescue pass)",
-      "description": "Baseline-relative test gate for the Opus rescue pass. The rescue pass breaks a stagnation rather than working a numbered review row, so it records its commit directly instead of routing through a lane approver — the next iteration re-routes through select-work and is assessed normally.",
+      "description": "Baseline-relative test gate for the rescue pass. The rescue pass breaks a stagnation rather than working a numbered review row, so it records its commit directly instead of routing through a lane approver — the next iteration re-routes through select-work and is assessed normally.",
       "errorBehavior": {},
       "position": {
         "x": 2100,
@@ -1873,7 +1873,7 @@
       "source": "refine-gate",
       "target": "refine-rescue",
       "output": "rescue",
-      "label": "stagnation: one Opus rescue"
+      "label": "stagnation: one rescue pass"
     },
     {
       "source": "verify-ralph-seed",

@@ -148,7 +148,7 @@ applicable. Both judge aliases supply the same judge family.
 
 ## Task 1 — Convert and validate the complete bundle
 
-- [ ] Add `adapter/config:TestBundledStageSamples_Root` in
+- [x] Add `adapter/config:TestBundledStageSamples_Root` in
   `adapter/config/sample_validation_test.go`. Discover the non-ARB manifests
   and assert discovery includes the ten model-using samples and the two
   model-free samples listed above. Read the real workflows via the
@@ -163,7 +163,7 @@ applicable. Both judge aliases supply the same judge family.
   table rows for the two model-free samples and no missing aliases, kind
   mismatches, or old table rows for the ten. Run the root by name before
   any sample edit and confirm it fails on the old aliases.
-- [ ] In `cmd/arbitron/checkrefs_samples_fixture_test.go` add
+- [x] In `cmd/arbitron/checkrefs_samples_fixture_test.go` add
   `TestBundledStageSamplesValidateAfterBoot` and see it fail on the real
   manifests' unknown profiles before editing samples. Start a fresh
   in-process stack with `initDomainWithModelDependencies` and `Start`, boot
@@ -178,14 +178,14 @@ applicable. Both judge aliases supply the same judge family.
   models used by the judge/doer pairs enumerated below and verify that both
   resolve and their families differ. Keep this boot separate from the
   check-refs fixture's doc-derived profile overrides.
-- [ ] Remap design, harden, ideate, implement and plan according to the
+- [x] Remap design, harden, ideate, implement and plan according to the
   alias table. Document the used roles in each PROFILES.md. Update profile
   and family language in descriptions and labels, especially implement's
   former Pi/GPT doer and Claude judge, harden's named models, and plan's
   alignment loop. Update `samples/feature-pipeline/PROFILES.md` to point at
   the children's bundled role tables and login prerequisites while keeping
   its child links and fully mapped spawn explanation.
-- [ ] Keep the existing config tests for profile kind resolution, table
+- [x] Keep the existing config tests for profile kind resolution, table
   parsing and undocumented-profile failure. Update the documented-profile
   test's explanation of the recovery table so it still accurately describes
   documented-profile validation for the entire shipped tree, including
@@ -193,7 +193,7 @@ applicable. Both judge aliases supply the same judge family.
   non-ARB samples. Run the root's converted stage subtests and their
   existing sample tests and make them pass.
 
-- [ ] Update `TestPRReviewProfileRemap` first and see it fail. Expect every
+- [x] Update `TestPRReviewProfileRemap` first and see it fail. Expect every
   PR model node's exact role from the alias table and require the reworded
   `verify-fix` description to name both roles. Keep the git-variable
   assertion and the separate `TestPRReviewProfilesTableMatches` coverage.
@@ -202,14 +202,14 @@ applicable. Both judge aliases supply the same judge family.
   `architect-r2` with `10x-r1`, `10x-r2` with `architect-r2`) and the
   complementary `security-2` and `security` pair. Keep the existing fix
   verification pairing.
-- [ ] Convert the PR manifest and its profile table. Preserve the two
+- [x] Convert the PR manifest and its profile table. Preserve the two
   different security lenses, all routing, and the existing verdict and
   push behavior. Update the profile documentation's vendor-specific tool
   descriptions to reflect the bundled roles' tool intent and actual
   backends. Run the PR profile and family assertions and the PR subtest of
   the root.
 
-- [ ] In `samples/interview_turns_test.go`, add
+- [x] In `samples/interview_turns_test.go`, add
   `TestBundledSpecInterviewUsesDefaultRole` and see it fail. For both
   manifests require `brainstorm-spec` to be an `interactive_agent` on
   `interviewer`, using its real template and orchestration files. Assert
@@ -217,20 +217,20 @@ applicable. Both judge aliases supply the same judge family.
   and the downstream `checkpoint-push-spec` script (via
   `repromote-slug` in legacy). Check the existing result fields
   (`spec_path` in spec, `slug` and `spec_path` in legacy).
-- [ ] Change both spec interview profiles. Update the interview prompts
+- [x] Change both spec interview profiles. Update the interview prompts
   and the legacy push-node description to reflect the contract above.
   Convert spec's PROFILES.md and update the legacy spec-interview entry
   as part of the legacy table rewrite below. Run the new interview
   test, the existing turn-taking test and the spec subtest of the root.
 
-- [ ] In `samples/sample_harness_test.go`, update
+- [x] In `samples/sample_harness_test.go`, update
   `TestProfileTableReadsRealSamples` before editing any Ralph profile
   rows. Require the real `ralph-loop` table to contain `judge` with kind
   `agent`, backend `codex` and representative model `gpt-6.2-sol`
   from METHOD-S5's Sol following fixture. Keep the `harness-update`
   empty-table assertion. Run the test alone and see the new row
   expectation fail.
-- [ ] Add `TestBundledRefinementFailureLensSummary` in
+- [x] Add `TestBundledRefinementFailureLensSummary` in
   `samples/tamper_wiring_test.go` and see it fail on both shipped scripts.
   For each manifest, execute the script referenced by `select-work`
   with a temporary workspace and a high-risk focus-area row whose first
@@ -239,7 +239,7 @@ applicable. Both judge aliases supply the same judge family.
   lens as a distinct question and put the family split between refiner
   and approver for this pass. Reject the old claim that the second look
   uses a different model family from the first.
-- [ ] Extend the Ralph routing and family tests in `samples/tamper_wiring_test.go`
+- [x] Extend the Ralph routing and family tests in `samples/tamper_wiring_test.go`
   and `samples/family_test.go` before editing the remaining manifests.
   Run them and see the new expectations fail. For each lane in both
   workflows, check `select-work.next_kind` through the real conditional
@@ -251,7 +251,7 @@ applicable. Both judge aliases supply the same judge family.
   the resumed opt-in path visits `critique-replan`, followed by verify,
   checkpoint push and restore. Keep force-void precedence and the existing
   gate, tracking-file and approval assertions.
-- [ ] Add family rows for the three refiner/approver pairs in each loop,
+- [x] Add family rows for the three refiner/approver pairs in each loop,
   `critique-seed` versus `seed-ralph` in each, and Ralph
   `critique-replan` versus `seed-ralph`. Include `align-designs` versus
   `brainstorm-design` in design and legacy. Pair the alignments with
@@ -262,7 +262,7 @@ applicable. Both judge aliases supply the same judge family.
   implement and Ralph tamper rows. Check the family table's pairs against
   resolved model families in the boot fixture. Require the explicit roles
   on lane, critic and bookkeeping nodes in addition to the family checks.
-- [ ] Convert both loops and the remaining legacy aliases. Rewrite both
+- [x] Convert both loops and the remaining legacy aliases. Rewrite both
   profile tables, workflow and node descriptions, and the role protocols
   generated by each `templates/seed-ralph.md`. Update `refine-single.md`,
   `refine-paired.md`, the approval prompts and progress assessor wording
@@ -276,13 +276,13 @@ applicable. Both judge aliases supply the same judge family.
   Update the legacy planner and implementer descriptions and its
   `refine-rescue.md` to match the existing deterministic rescue path and
   its `rescue` role.
-- [ ] Run the Ralph and legacy subtests of the root, family and routing
+- [x] Run the Ralph and legacy subtests of the root, family and routing
   tests, the legacy rescue and loop gates, and interview coverage. Run
   `TestProfileTableReadsRealSamples` and
   `TestBundledRefinementFailureLensSummary` again and make the updated
   expectations pass.
 
-- [ ] Add `TestCommitReviewBundledChoices` in
+- [x] Add `TestCommitReviewBundledChoices` in
   `samples/commit_review_test.go` and see it fail. Read the manifest
   default and drive the real conditional with that default, with each
   current choice, and with each of `gpt-sol`, `opus`, `sonnet`, `glm`
@@ -293,11 +293,11 @@ applicable. Both judge aliases supply the same judge family.
   Drive the actual collect script with one synthetic successful review
   result from each surviving branch and assert that `review`, `reviewer`,
   `node` and `verdict` retain their meanings.
-- [ ] Set the manifest default and conditions to `judge` and `reviewer`
+- [x] Set the manifest default and conditions to `judge` and `reviewer`
   as specified above. Remove the three redundant or retired review
   branches and their edges and update the refusal script, manifest help
   and profile table. Run the menu test and the commit-review root subtest.
-- [ ] Run `TestSampleDispositionProofRejectsChangedOrUnknownContent` and
+- [x] Run `TestSampleDispositionProofRejectsChangedOrUnknownContent` and
   observe the stale source hashes. Review the finalized sample diff and
   refresh every changed path already pinned in `reviewedSampleDigests`
   from the raw shipped bytes. The affected pin entries are the nine
@@ -306,14 +306,14 @@ applicable. Both judge aliases supply the same judge family.
   intact. Run both `TestCheckRefsFixture_RepairedSamplesAreClean` and
   `TestSampleDispositionProofRejectsChangedOrUnknownContent` to check live
   seed and source coverage in the in-process fixture.
-- [ ] Add the 0068 migration note under the existing seed-once heading in
+- [x] Add the 0068 migration note under the existing seed-once heading in
   `docs/install/upgrading.md`. Freshly seeded bundles use the bundled
   roles after the relevant harness logins. Existing installations keep
   their workflow copies and stored profiles. An administrator who chooses
   to adopt the updated bundles can use the existing compare and republish
   procedure and should check callers of commit-review for the retired
   input values.
-- [ ] Run `go test ./adapter/config/ -run '^TestBundledStageSamples_Root$' -count=1`
+- [x] Run `go test ./adapter/config/ -run '^TestBundledStageSamples_Root$' -count=1`
   and `go test ./adapter/config/ ./samples/ ./cmd/arbitron/ -count=1`.
   Require the fresh-boot validation test and the unchanged source-proof
   checks to pass. Review the final scope against the front matter and

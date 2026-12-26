@@ -150,7 +150,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/produce-plans.md",
-        "model_profile": "coder-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 14400
       },
       "label": "Produce plans",
@@ -183,7 +183,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/align-plans.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 7200
       },
       "label": "Align plans",
@@ -199,7 +199,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/deps-assess.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "blocking_count": {
@@ -290,7 +290,7 @@
       "config": {
         "templateFile": "templates/resolve-deps.md",
         "orchestrationFile": "orchestration/resolve-deps.orch.md",
-        "model_profile": "interviewer-opus-high",
+        "model_profile": "interviewer",
         "outputSchema": {
           "properties": {
             "notes": {
@@ -342,7 +342,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/align-plans.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 7200
       },
       "label": "Re-align plans",
@@ -358,7 +358,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/deps-assess-2.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "blocking_count": {
@@ -567,7 +567,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/align-plans.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 7200
       },
       "label": "Re-align plans (round 3)",
@@ -583,7 +583,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/deps-assess-3.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "blocking_count": {
@@ -674,7 +674,7 @@
       "config": {
         "templateFile": "templates/resolve-deps-2.md",
         "orchestrationFile": "orchestration/resolve-deps.orch.md",
-        "model_profile": "interviewer-opus-high",
+        "model_profile": "interviewer",
         "outputSchema": {
           "properties": {
             "notes": {
@@ -765,7 +765,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/restore-steps.md",
-        "model_profile": "coder-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 7200
       },
       "label": "Restore checkbox steps",
@@ -889,7 +889,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/restore-steps.md",
-        "model_profile": "coder-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 7200
       },
       "label": "Restore checkbox steps (round 2)",
@@ -1013,7 +1013,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/restore-steps.md",
-        "model_profile": "coder-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 7200
       },
       "label": "Restore checkbox steps (round 3)",

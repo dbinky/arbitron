@@ -1,7 +1,7 @@
 {
   "id": "71fce817-b51f-4c46-b77f-353d34295c7a",
   "name": "ralph-loop",
-  "description": "Ralph refinement loop with role-routed, cross-family model pairs. A seeder writes a behaviour-sliced review plan (an area is one promise traced from entry point to sink; a seam is one row reviewed in both directions) and a critic on another model family applies the merge test and the seam test before the loop starts. Phase 1 works single-system areas interleaved by risk: review 1 is the wiring lens (does the path exist and is it fed?), review 2 the failure lens (how does it fail?), each refined by one family and assessed by another. Phase 2 works the paired seam table. Seeded plans must fit their pass budget, test runs are scoped to the diff, every in-loop commit carries [skip ci] with exactly one CI run on the finished branch, and a run interrupted by a quota wall resumes on the same branch with every earned approval intact. Every pass then crosses a deterministic tamper gate; judgeable findings go to a judge on the family opposite the pass's doer, and a voided pass is reverted and scored as no progress.",
+  "description": "Ralph refinement loop with role-routed, cross-family approval. A seeder writes a behaviour-sliced review plan (an area is one promise traced from entry point to sink; a seam is one row reviewed in both directions) and a critic on another model family applies the merge test and the seam test before the loop starts. Phase 1 works single-system areas interleaved by risk: review 1 is the wiring lens (does the path exist and is it fed?), review 2 the failure lens (how does it fail?), each approved on a different model family from its refiner, with both approvers on the same OpenAI family. Phase 2 works the paired seam table. Seeded plans must fit their pass budget, test runs are scoped to the diff, every in-loop commit carries [skip ci] with exactly one CI run on the finished branch, and a run interrupted by a quota wall resumes on the same branch with every earned approval intact. Every pass then crosses a deterministic tamper gate; judgeable findings go to an OpenAI judge, opposite the Anthropic doer, and a voided pass is reverted and scored as no progress.",
   "author": "arbitron",
   "defaultErrorBehavior": {
     "type": "retry",
@@ -284,7 +284,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/baseline-tests.md",
-        "model_profile": "coder-sonnet5-medium",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Capture test baseline",
@@ -300,7 +300,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/seed-ralph.md",
-        "model_profile": "planner-opus-high",
+        "model_profile": "planner",
         "timeoutSeconds": 3600
       },
       "label": "Seed review plan",
@@ -316,7 +316,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/critique-seed.md",
-        "model_profile": "critic-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Critique review plan",
@@ -389,7 +389,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/critique-replan.md",
-        "model_profile": "critic-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Critique plan in flight",
@@ -493,7 +493,7 @@
         "timeoutSeconds": 300
       },
       "label": "Select next work",
-      "description": "The router. Picks the highest-risk outstanding item and emits next_kind, which decides BOTH what gets reviewed and which model pair handles it. Phase 1 works single-system areas (review 1 = the wiring lens, review 2 = the failure lens, each refined by one family and assessed by another); phase 2 begins only when every single box is ticked. Models are named only in the node profiles.",
+      "description": "The router. Picks the highest-risk outstanding item and emits next_kind, which decides BOTH what gets reviewed and which approver role handles it. Phase 1 works single-system areas (review 1 = the wiring lens, review 2 = the failure lens, two different questions); phase 2 begins only when every single box is ticked. Models are named only in the node profiles.",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -544,7 +544,7 @@
         "defaultOutput": "done"
       },
       "label": "Route by work kind",
-      "description": "Every pair is cross-family on purpose: two passes by the same family share blind spots, which is the same opinion twice rather than redundancy. next_kind=none means nothing is outstanding and the loop exits.",
+      "description": "Each lane's approver is on a different model family from its refiner: the agent that writes never certifies. next_kind=none means nothing is outstanding and the loop exits.",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -556,7 +556,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-single.md",
-        "model_profile": "coder-sonnet5-high",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine Single 1",
@@ -592,11 +592,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-single.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess Single 1",
-      "description": "Review 1 approver, opposite family to the refiner. Ticks the Review 1 box when every wiring-lens check in the area block is demonstrated.",
+      "description": "Review 1 approver (judge role, OpenAI), opposite family to the refiner. Ticks the Review 1 box when every wiring-lens check in the area block is demonstrated.",
       "errorBehavior": {
         "type": "retry",
         "retries": 1,
@@ -612,11 +612,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-single.md",
-        "model_profile": "coder-codex-high",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine Single 2",
-      "description": "Review 2 refiner: the FAILURE lens (how does it fail?), on a different family from review 1 and asking a different question.",
+      "description": "Review 2 of a single-system area: the FAILURE lens (how does it fail?), a different question from review 1. Refined by the coder role and approved on another model family.",
       "errorBehavior": {
         "type": "retry",
         "retries": 1,
@@ -648,11 +648,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-single.md",
-        "model_profile": "approver-opus-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess Single 2",
-      "description": "Review 2 approver, opposite family to the refiner. Ticks the Review 2 box when every failure-lens check in the area block is demonstrated.",
+      "description": "Review 2 approver (second-judge role, the same OpenAI family as review 1's), opposite family to the refiner. Ticks the Review 2 box when every failure-lens check in the area block is demonstrated.",
       "errorBehavior": {
         "type": "retry",
         "retries": 1,
@@ -668,7 +668,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/refine-paired.md",
-        "model_profile": "coder-opus-medium",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Refine Paired",
@@ -704,7 +704,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/assess-paired.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Assess Paired",
@@ -828,7 +828,7 @@
         "defaultOutput": "codex"
       },
       "label": "Pick cross-family judge",
-      "description": "The judge is the opposite family to the pass's doer (Q7). Doers: refine-single-1 is Sonnet (Claude), refine-single-2 is coder-codex-high (GPT), refine-paired is Opus (Claude). So only single_2 gets the Opus judge; everything else gets codex.",
+      "description": "Routes by lens (Q7). Every doer is a coder on the Anthropic family and both judge roles are on OpenAI: single_2 (the failure lens) goes to second-judge, single_1 and paired to judge.",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -840,11 +840,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "@lib/tamper-judge.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 1800
       },
-      "label": "Tamper judge (codex)",
-      "description": "GPT-family judge for passes done by a Claude doer (single_1, paired). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
+      "label": "Tamper judge (judge)",
+      "description": "OpenAI judge role for wiring-lens and paired passes (single_1, paired), done by an Anthropic doer. Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
       "errorBehavior": {},
       "position": {
         "x": -420,
@@ -856,11 +856,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "@lib/tamper-judge.md",
-        "model_profile": "approver-opus-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 1800
       },
-      "label": "Tamper judge (opus)",
-      "description": "Claude-family judge for passes done by the GPT doer (single_2). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
+      "label": "Tamper judge (second-judge)",
+      "description": "OpenAI second-judge role for failure-lens passes (single_2), done by an Anthropic doer. Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
       "errorBehavior": {},
       "position": {
         "x": 420,
@@ -946,7 +946,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/refine-assess.md",
-        "model_profile": "assessor-sonnet5-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "consecutive_no_progress": {
@@ -1320,13 +1320,13 @@
       "source": "judge-pick",
       "target": "tamper-judge-opus",
       "output": "opus",
-      "label": "GPT doer"
+      "label": "failure lens"
     },
     {
       "source": "judge-pick",
       "target": "tamper-judge-codex",
       "output": "codex",
-      "label": "Claude doer"
+      "label": "wiring lens or paired"
     },
     {
       "source": "tamper-judge-codex",

@@ -123,7 +123,7 @@
       "config": {
         "templateFile": "templates/brainstorm-spec.md",
         "orchestrationFile": "orchestration/brainstorm-spec.orch.md",
-        "model_profile": "interviewer-codex",
+        "model_profile": "interviewer",
         "outputSchema": {
           "type": "object",
           "properties": {
