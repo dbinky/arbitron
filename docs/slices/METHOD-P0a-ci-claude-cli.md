@@ -77,7 +77,7 @@ skill`, and one line of body).
 
 ## Task 1: The check, red then green
 
-- [ ] Add `tests/arb/claude-cli-check.bats` (`load helpers`, `setup` calls
+- [x] Add `tests/arb/claude-cli-check.bats` (`load helpers`, `setup` calls
   `arb_setup`). A helper sets `REPO` to the repository root
   (`$BATS_TEST_DIRNAME/../..`), reads the pin `<v>` from
   `deploy/dev/Dockerfile` with `sed`, calls `isolate_path`, sets `HOME` to a
@@ -139,7 +139,7 @@ skill`, and one line of body).
      line `claude-cli-check: ok <v>`.
 
   Every test title is plain ASCII with no quote, backslash, `$` or backtick.
-- [ ] Add `cmd/arbitron:TestCIClaudeCLI_Wiring` in
+- [x] Add `cmd/arbitron:TestCIClaudeCLI_Wiring` in
   `cmd/arbitron/ci_claude_cli_test.go`. It reads `.github/workflows/layout.yml`
   as YAML (as `layout_build_test.go` does) and the pin from
   `deploy/dev/Dockerfile`, and asserts that the `test` job has, in this order:
@@ -157,13 +157,13 @@ skill`, and one line of body).
   as the existing Chrome sandbox step with its own `if`, are left as they
   are). No step of that job sets an `env` or `with` key containing
   `ANTHROPIC`, `CLAUDE` or `TOKEN`.
-- [ ] Run `bats tests/arb/claude-cli-check.bats` and
+- [x] Run `bats tests/arb/claude-cli-check.bats` and
   `go test ./cmd/arbitron/ -run TestCIClaudeCLI_Wiring -count=1`; confirm every
   bats test and the Go test fail (the script, the fixture and the CI steps do
   not exist yet).
-- [ ] Write `scripts/ci/claude-cli-check.sh` and the fixture as described in
+- [x] Write `scripts/ci/claude-cli-check.sh` and the fixture as described in
   "The check".
-- [ ] In `.github/workflows/layout.yml`, add to the `test` job, right after
+- [x] In `.github/workflows/layout.yml`, add to the `test` job, right after
   `Set up Node`: `- name: Install the Claude Code CLI (pinned as in
   deploy/dev/Dockerfile)` with a `run: |` block of the two lines
   `npm install -g --prefix "$RUNNER_TEMP/claude-cli"
@@ -172,9 +172,9 @@ skill`, and one line of body).
   `- name: Check the Claude Code CLI` with `env: EXPECT_CLI_PREFIX: ${{
   runner.temp }}/claude-cli` and `run: sh scripts/ci/claude-cli-check.sh`.
   Both come before the step that runs `make test-gate`.
-- [ ] Run the root test alone, `tests/arb/claude-cli-check.bats:a pinned claude that validates the fixture passes with credentials stripped`
+- [x] Run the root test alone, `tests/arb/claude-cli-check.bats:a pinned claude that validates the fixture passes with credentials stripped`
   (`bats --filter` on its title), and see it pass.
-- [ ] Run `bats tests/arb/claude-cli-check.bats`,
+- [x] Run `bats tests/arb/claude-cli-check.bats`,
   `go test ./cmd/arbitron/ -run 'TestCIClaudeCLI_Wiring|TestLayoutBuild_' -count=1`,
   `shellcheck scripts/ci/claude-cli-check.sh` and, where the pinned CLI is
   installed, `sh scripts/ci/claude-cli-check.sh`; all pass.
