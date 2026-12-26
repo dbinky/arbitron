@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -375,4 +376,41 @@ func TestTerminalCallbackOutsideLock(t *testing.T) {
 	gotUnrelated, err := repo.Get(ctx, unrelated)
 	require.NoError(t, err)
 	assert.Equal(t, instance.StatePaused, gotUnrelated.State)
+}
+
+type phFailingHoldReadStore struct {
+	*adaptsqlite.InstanceRepo
+	err error
+}
+
+func (s phFailingHoldReadStore) PauseHoldOf(context.Context, uuid.UUID) (*string, error) {
+	return nil, s.err
+}
+
+func TestPauseIfParentPaused_StoreReadFailureLeavesChildQueued(t *testing.T) {
+	eng, repo, db, owner, ctx := newInternalPauseFixture(t)
+	future := time.Now().Add(time.Hour)
+	parentID := uuid.New()
+	seedPauseRun(t, repo, parentID, owner, instance.StateWaiting, nil, nil, &future)
+	require.NoError(t, eng.PauseHold(ctx, parentID, "hold-key"))
+
+	queuedAt := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
+	childID := uuid.New()
+	seedPauseRun(t, repo, childID, owner, instance.StateQueued, &parentID, &queuedAt, nil)
+	eng.SetPauseHoldStore(phFailingHoldReadStore{
+		InstanceRepo: repo,
+		err:          errors.New("hold read failed"),
+	})
+
+	eng.pauseIfParentPaused(ctx, parentID, childID)
+
+	row := readPHRow(t, db, childID)
+	assert.Equal(t, string(instance.StateQueued), row.state)
+	assert.False(t, row.hold.Valid, "a failing hold read writes no key")
+	assert.False(t, row.by.Valid, "a failing hold read writes no cascade marker")
+	assert.False(t, row.from.Valid)
+	require.True(t, row.queuedAt.Valid)
+	gotQueuedAt, err := time.Parse(time.RFC3339, row.queuedAt.String)
+	require.NoError(t, err)
+	assert.True(t, queuedAt.Equal(gotQueuedAt))
 }

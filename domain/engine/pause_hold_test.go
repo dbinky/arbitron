@@ -18,23 +18,31 @@ import (
 // fakePauseHoldStore implements engine.PauseHoldStore over the cascade
 // fixture's in-memory instance repo and spawn-link marker map.
 type fakePauseHoldStore struct {
-	mu       sync.Mutex
-	repo     *mockInstanceRepo
-	links    *fakeSpawnLinks
-	holds    map[uuid.UUID]string
-	refuse   map[uuid.UUID]error
-	onRefuse map[uuid.UUID]func()
-	onPause  func(id uuid.UUID)
+	mu          sync.Mutex
+	repo        *mockInstanceRepo
+	links       *fakeSpawnLinks
+	holds       map[uuid.UUID]string
+	refuse      map[uuid.UUID]error
+	onRefuse    map[uuid.UUID]func()
+	onPause     func(id uuid.UUID)
+	clearErr    map[uuid.UUID]error
+	holdReadErr map[uuid.UUID]error
+	markErr     map[uuid.UUID]error
+	fromHeldErr map[uuid.UUID]error
 }
 
 var _ engine.PauseHoldStore = (*fakePauseHoldStore)(nil)
 
 func newFakePauseHoldStore(repo *mockInstanceRepo, links *fakeSpawnLinks) *fakePauseHoldStore {
 	return &fakePauseHoldStore{
-		repo:   repo,
-		links:  links,
-		holds:  map[uuid.UUID]string{},
-		refuse: map[uuid.UUID]error{},
+		repo:        repo,
+		links:       links,
+		holds:       map[uuid.UUID]string{},
+		refuse:      map[uuid.UUID]error{},
+		clearErr:    map[uuid.UUID]error{},
+		holdReadErr: map[uuid.UUID]error{},
+		markErr:     map[uuid.UUID]error{},
+		fromHeldErr: map[uuid.UUID]error{},
 	}
 }
 
@@ -116,6 +124,9 @@ func pauseRefusalTarget(s *fakePauseHoldStore) uuid.UUID {
 func (s *fakePauseHoldStore) MarkCascadePausedHeld(_ context.Context, id, by uuid.UUID, key string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.markErr[id]; err != nil {
+		return false, err
+	}
 	st := s.state(id)
 	if st != instance.StateRunning && st != instance.StateWaiting && st != instance.StateQueued {
 		return false, nil
@@ -129,6 +140,9 @@ func (s *fakePauseHoldStore) MarkCascadePausedHeld(_ context.Context, id, by uui
 func (s *fakePauseHoldStore) PauseHoldOf(_ context.Context, id uuid.UUID) (*string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.holdReadErr[id]; err != nil {
+		return nil, err
+	}
 	key, ok := s.holds[id]
 	if !ok {
 		return nil, nil
@@ -139,6 +153,9 @@ func (s *fakePauseHoldStore) PauseHoldOf(_ context.Context, id uuid.UUID) (*stri
 func (s *fakePauseHoldStore) CascadePauseFromHeld(_ context.Context, id, by uuid.UUID, key string) (instance.State, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fromHeldErr[id]; err != nil {
+		return "", false, err
+	}
 	if s.state(id) != instance.StatePaused {
 		return "", false, nil
 	}
@@ -208,6 +225,9 @@ func (s *fakePauseHoldStore) RestorePausedHeld(_ context.Context, id uuid.UUID, 
 func (s *fakePauseHoldStore) ClearPauseHold(_ context.Context, id uuid.UUID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.clearErr[id]; err != nil {
+		return false, err
+	}
 	if s.state(id) != instance.StatePaused {
 		return false, nil
 	}
@@ -626,4 +646,337 @@ func TestRepause_NoKeyLeavesTimestamp(t *testing.T) {
 	assert.False(t, held)
 	assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(leaf).UpdatedAt), "a no-effect repause writes nothing")
 	assert.Zero(t, c.interventions.count())
+}
+
+// pauseByErrorLinks overrides CascadePausedBy to model a failing marker read
+// while every other spawn-link operation delegates to the fixture.
+type pauseByErrorLinks struct {
+	*fakeSpawnLinks
+	err error
+}
+
+func (l pauseByErrorLinks) CascadePausedBy(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, l.err
+}
+
+func TestPauseHold_RejectsBadInput(t *testing.T) {
+	t.Run("empty key writes nothing", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		child := c.run(t, instance.StateQueued)
+		c.links.link(run, child)
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+		setInstanceUpdatedAt(c.f.instanceRepo, child, fixtureAt)
+
+		err := c.f.engine.PauseHold(c.ctx, run, "")
+		require.Error(t, err)
+
+		assert.Equal(t, instance.StateWaiting, c.stateOf(t, run))
+		assert.Equal(t, instance.StateQueued, c.stateOf(t, child))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(child).UpdatedAt))
+		_, held := store.holdOf(run)
+		assert.False(t, held)
+		assert.Zero(t, c.interventions.count())
+		assert.Empty(t, c.f.eventBus.eventsOfType(run, "instance.paused"))
+		assert.Empty(t, c.f.engine.Walkers())
+	})
+
+	t.Run("queued run refused", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		queued := c.run(t, instance.StateQueued)
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, queued, fixtureAt)
+
+		err := c.f.engine.PauseHold(c.ctx, queued, "hold")
+		require.ErrorIs(t, err, instance.ErrNotRunning)
+		assert.Equal(t, instance.StateQueued, c.stateOf(t, queued))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(queued).UpdatedAt))
+		_, held := store.holdOf(queued)
+		assert.False(t, held)
+		assert.Zero(t, c.interventions.count())
+	})
+
+	t.Run("nil store rejected", func(t *testing.T) {
+		c := newCascadeFixture(t)
+		assert.Panics(t, func() { c.f.engine.SetPauseHoldStore(nil) })
+	})
+}
+
+func TestResumeHold_RejectsMismatchedInputs(t *testing.T) {
+	t.Run("non-paused run", func(t *testing.T) {
+		c, _ := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+
+		err := c.f.engine.ResumeHold(c.ctx, run, "hold")
+		require.ErrorIs(t, err, instance.ErrNotPaused)
+		assert.NotErrorIs(t, err, engine.ErrPauseHoldReplaced)
+		assert.Equal(t, instance.StateWaiting, c.stateOf(t, run))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Zero(t, c.interventions.count())
+	})
+
+	t.Run("paused without a key", func(t *testing.T) {
+		c, _ := newPauseHoldFixture(t)
+		run := c.run(t, instance.StatePaused)
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+
+		err := c.f.engine.ResumeHold(c.ctx, run, "hold")
+		require.ErrorIs(t, err, engine.ErrPauseHoldReplaced)
+		assert.ErrorIs(t, err, instance.ErrNotPaused)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, run))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Zero(t, c.interventions.count())
+	})
+
+	t.Run("empty key on a held run", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "held-key"))
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+		beforeInterventions := c.interventions.count()
+		beforeResumed := len(c.f.eventBus.eventsOfType(run, "instance.resumed"))
+
+		err := c.f.engine.ResumeHold(c.ctx, run, "")
+		require.ErrorIs(t, err, engine.ErrPauseHoldReplaced)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, run))
+		key, ok := store.holdOf(run)
+		assert.True(t, ok)
+		assert.Equal(t, "held-key", key)
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Equal(t, beforeInterventions, c.interventions.count())
+		assert.Len(t, c.f.eventBus.eventsOfType(run, "instance.resumed"), beforeResumed)
+	})
+
+	t.Run("hold read error propagates", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "held-key"))
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+		readErr := errors.New("hold read failed")
+		store.mu.Lock()
+		store.holdReadErr[run] = readErr
+		store.mu.Unlock()
+		beforeInterventions := c.interventions.count()
+
+		err := c.f.engine.ResumeHold(c.ctx, run, "held-key")
+		require.ErrorIs(t, err, readErr)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, run))
+		key, ok := store.holdOf(run)
+		assert.True(t, ok)
+		assert.Equal(t, "held-key", key)
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Equal(t, beforeInterventions, c.interventions.count())
+	})
+
+	t.Run("cascade marker read error propagates", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "held-key"))
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+		markerErr := errors.New("marker read failed")
+		c.f.engine.SetSpawnLinks(pauseByErrorLinks{fakeSpawnLinks: c.links, err: markerErr})
+		beforeInterventions := c.interventions.count()
+
+		err := c.f.engine.ResumeHold(c.ctx, run, "held-key")
+		require.ErrorIs(t, err, markerErr)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, run))
+		key, ok := store.holdOf(run)
+		assert.True(t, ok)
+		assert.Equal(t, "held-key", key)
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Equal(t, beforeInterventions, c.interventions.count())
+	})
+}
+
+func TestPauseHold_CascadeStorageErrors(t *testing.T) {
+	t.Run("mark failure stops branch and continues siblings", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		parent := c.timerRun(t)
+		bad := c.run(t, instance.StateQueued)
+		grand := c.run(t, instance.StateQueued)
+		good := c.run(t, instance.StateQueued)
+		c.links.link(parent, bad)
+		c.links.link(bad, grand)
+		c.links.link(parent, good)
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, bad, fixtureAt)
+		setInstanceUpdatedAt(c.f.instanceRepo, grand, fixtureAt)
+		markErr := errors.New("mark failed")
+		store.mu.Lock()
+		store.markErr[bad] = markErr
+		store.mu.Unlock()
+
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, parent, "key"))
+
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, parent))
+		assert.Equal(t, instance.StateQueued, c.stateOf(t, bad))
+		assert.Equal(t, instance.StateQueued, c.stateOf(t, grand), "the failed branch is not descended")
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(bad).UpdatedAt))
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(grand).UpdatedAt))
+		_, badHeld := store.holdOf(bad)
+		assert.False(t, badHeld)
+		_, badMarked := store.markOf(bad)
+		assert.False(t, badMarked)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, good),
+			"a failing branch does not stop its sibling")
+		key, goodHeld := store.holdOf(good)
+		assert.True(t, goodHeld)
+		assert.Equal(t, "key", key)
+		assert.Equal(t, 2, c.interventions.count(), "parent and good child record interventions only")
+	})
+
+	t.Run("cascade read failure stops branch and continues siblings", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		parent := c.timerRun(t)
+		badChild := c.timerRun(t)
+		badGrand := c.timerRun(t)
+		goodChild := c.timerRun(t)
+		c.links.link(parent, badChild)
+		c.links.link(badChild, badGrand)
+		c.links.link(parent, goodChild)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, parent, "key"))
+
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, badChild, fixtureAt)
+		setInstanceUpdatedAt(c.f.instanceRepo, badGrand, fixtureAt)
+		beforeBadChild := c.f.instanceRepo.get(badChild)
+		beforeBadGrand := c.f.instanceRepo.get(badGrand)
+		readErr := errors.New("cascade read failed")
+		store.mu.Lock()
+		store.fromHeldErr[badChild] = readErr
+		store.mu.Unlock()
+
+		require.NoError(t, c.f.engine.ResumeHold(c.ctx, parent, "key"))
+
+		assert.Equal(t, instance.StateWaiting, c.stateOf(t, parent))
+		assert.Equal(t, beforeBadChild, c.f.instanceRepo.get(badChild),
+			"the failed read branch stays paused with its key and marker")
+		assert.Equal(t, beforeBadGrand, c.f.instanceRepo.get(badGrand),
+			"the failed branch is not descended even for a matching grandchild")
+		assert.Equal(t, instance.StateWaiting, c.stateOf(t, goodChild),
+			"a failing branch does not stop its sibling")
+		_, goodHeld := store.holdOf(goodChild)
+		assert.False(t, goodHeld)
+		_, goodMarked := store.markOf(goodChild)
+		assert.False(t, goodMarked)
+	})
+
+	t.Run("missing match continues through the branch", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		parent := c.timerRun(t)
+		queuedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		mid := c.runWith(t, instance.StateQueued, func(i *instance.Instance) { i.QueuedAt = &queuedAt })
+		leaf := c.runWith(t, instance.StateQueued, func(i *instance.Instance) { i.QueuedAt = &queuedAt })
+		c.links.link(parent, mid)
+		c.links.link(mid, leaf)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, parent, "key"))
+		store.setHold(mid, "different-key")
+
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, mid, fixtureAt)
+		beforeMid := c.f.instanceRepo.get(mid)
+		beforeHold, _ := store.holdOf(mid)
+
+		require.NoError(t, c.f.engine.ResumeHold(c.ctx, parent, "key"))
+
+		assert.Equal(t, instance.StateWaiting, c.stateOf(t, parent))
+		assertRowUnchanged(t, c, store, mid, beforeMid, beforeHold, fixtureAt, true, instance.StateQueued)
+		assert.Equal(t, instance.StateQueued, c.stateOf(t, leaf),
+			"the walk continues past a non-matching paused child")
+		_, leafHeld := store.holdOf(leaf)
+		assert.False(t, leafHeld)
+		_, leafMarked := store.markOf(leaf)
+		assert.False(t, leafMarked)
+	})
+
+	t.Run("clear hold failure during repause propagates", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		run := c.timerRun(t)
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "key"))
+		fixtureAt := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+		setInstanceUpdatedAt(c.f.instanceRepo, run, fixtureAt)
+		clearErr := errors.New("clear failed")
+		store.mu.Lock()
+		store.clearErr[run] = clearErr
+		store.mu.Unlock()
+		beforeInterventions := c.interventions.count()
+		beforePaused := len(c.f.eventBus.eventsOfType(run, "instance.paused"))
+
+		err := c.f.engine.Pause(c.ctx, run)
+		require.ErrorIs(t, err, clearErr)
+		assert.Equal(t, instance.StatePaused, c.stateOf(t, run))
+		key, ok := store.holdOf(run)
+		assert.True(t, ok)
+		assert.Equal(t, "key", key)
+		assert.True(t, fixtureAt.Equal(c.f.instanceRepo.get(run).UpdatedAt))
+		assert.Equal(t, beforeInterventions, c.interventions.count())
+		assert.Len(t, c.f.eventBus.eventsOfType(run, "instance.paused"), beforePaused)
+	})
+}
+
+func TestResumeHold_RestoresExpiredWaitEdges(t *testing.T) {
+	t.Run("expired timer returns to queue", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		past := time.Now().Add(-time.Minute)
+		run := c.runWith(t, instance.StateWaiting, func(i *instance.Instance) { i.WaitingUntil = &past })
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "timer-hold"))
+		require.NoError(t, c.f.engine.ResumeHold(c.ctx, run, "timer-hold"))
+
+		got := c.f.instanceRepo.get(run)
+		assert.Equal(t, instance.StateQueued, got.State)
+		assert.NotNil(t, got.QueuedAt)
+		assert.NotNil(t, got.WaitingUntil, "waiting_until survives the re-queue")
+		_, held := store.holdOf(run)
+		assert.False(t, held)
+	})
+
+	t.Run("webhook received while paused returns to queue", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		token := "webhook-token-received"
+		receivedAt := time.Now().Add(-time.Second)
+		run := c.runWith(t, instance.StateWaiting, func(i *instance.Instance) {
+			i.WebhookToken = &token
+			i.WebhookReceivedAt = &receivedAt
+		})
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "webhook-hold"))
+		require.NoError(t, c.f.engine.ResumeHold(c.ctx, run, "webhook-hold"))
+
+		got := c.f.instanceRepo.get(run)
+		assert.Equal(t, instance.StateQueued, got.State)
+		assert.NotNil(t, got.QueuedAt)
+		_, held := store.holdOf(run)
+		assert.False(t, held)
+	})
+
+	t.Run("expired webhook fails the run", func(t *testing.T) {
+		c, store := newPauseHoldFixture(t)
+		token := "webhook-token-expired"
+		past := time.Now().Add(-time.Minute)
+		nodeID := "webhook-node"
+		run := c.runWith(t, instance.StateWaiting, func(i *instance.Instance) {
+			i.WebhookToken = &token
+			i.WaitingUntil = &past
+			i.CurrentNodeID = &nodeID
+		})
+		require.NoError(t, c.f.engine.PauseHold(c.ctx, run, "webhook-hold"))
+		beforeInterventions := c.interventions.count()
+		require.NoError(t, c.f.engine.ResumeHold(c.ctx, run, "webhook-hold"))
+
+		got := c.f.instanceRepo.get(run)
+		assert.Equal(t, instance.StateFailed, got.State)
+		require.NotNil(t, got.FailedNodeID)
+		assert.Equal(t, nodeID, *got.FailedNodeID)
+		_, held := store.holdOf(run)
+		assert.False(t, held)
+		assert.Equal(t, beforeInterventions+1, c.interventions.count(),
+			"a successful restoring write that fails the run records the resume")
+	})
 }

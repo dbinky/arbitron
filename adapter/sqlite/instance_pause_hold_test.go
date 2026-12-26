@@ -342,3 +342,339 @@ func TestRestorePausedHeld_UpdateChecksKey(t *testing.T) {
 			"state, key, marker, saved state, queue time and updated_at are unchanged")
 	})
 }
+
+func newPauseFixtureInState(t *testing.T, db *sql.DB, st instance.State) uuid.UUID {
+	t.Helper()
+	repo := NewInstanceRepo(db)
+	run := &instance.Instance{
+		ID:               uuid.New(),
+		OwnerID:          uuid.MustParse("00000000-0000-0000-0000-000000000001"),
+		WorkflowName:     "pause-hold-state",
+		State:            st,
+		Priority:         instance.PriorityNormal,
+		ModelPins:        map[string]string{},
+		ModelPinsVersion: instance.ModelPinsVersionSnapshot,
+	}
+	require.NoError(t, repo.Create(context.Background(), run))
+	return run.ID
+}
+
+func writePauseFixtureMeta(t *testing.T, db *sql.DB, id uuid.UUID, hold, by, from any, updatedAt string) {
+	t.Helper()
+	_, err := db.Exec(
+		`UPDATE instances
+		    SET pause_hold = ?, paused_by_instance_id = ?, paused_from_state = ?, updated_at = ?
+		  WHERE id = ?`,
+		hold, by, from, updatedAt, id.String(),
+	)
+	require.NoError(t, err)
+}
+
+func TestPauseHeld_ConditionalAndClearsStaleMarkers(t *testing.T) {
+	ctx := context.Background()
+	for _, st := range []instance.State{instance.StateRunning, instance.StateWaiting} {
+		t.Run("eligible "+string(st), func(t *testing.T) {
+			db, _ := newRecordingSQLite(t)
+			repo := NewInstanceRepo(db)
+			id := newPauseFixtureInState(t, db, st)
+			ancestor := uuid.New()
+			writePauseFixtureMeta(t, db, id, "stale-key", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+
+			require.NoError(t, repo.PauseHeld(ctx, id, "fresh-key"))
+
+			after := heldRow(t, db, id)
+			assert.Equal(t, string(instance.StatePaused), after.State)
+			assert.Equal(t, sql.NullString{String: "fresh-key", Valid: true}, after.PauseHold)
+			assert.False(t, after.PausedBy.Valid, "a named pause clears any stale cascade marker")
+			assert.False(t, after.PausedFrom.Valid, "a named pause clears any stale saved prior state")
+			assert.NotEqual(t, fixtureUpdatedAt, after.UpdatedAt)
+		})
+	}
+
+	for _, st := range []instance.State{
+		instance.StateQueued, instance.StatePaused, instance.StateFailed,
+		instance.StateCancelled, instance.StateCompleted,
+	} {
+		t.Run("ineligible "+string(st), func(t *testing.T) {
+			db, _ := newRecordingSQLite(t)
+			repo := NewInstanceRepo(db)
+			id := newPauseFixtureInState(t, db, st)
+			ancestor := uuid.New()
+			writePauseFixtureMeta(t, db, id, "existing-key", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+			before := heldRow(t, db, id)
+
+			err := repo.PauseHeld(ctx, id, "refused-key")
+			require.ErrorIs(t, err, instance.ErrNotRunning)
+			assert.Equal(t, before, heldRow(t, db, id))
+		})
+	}
+
+	t.Run("missing row", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		err := repo.PauseHeld(ctx, uuid.New(), "refused-key")
+		require.ErrorIs(t, err, instance.ErrNotRunning)
+	})
+}
+
+func TestMarkCascadePausedHeld_Conditional(t *testing.T) {
+	ctx := context.Background()
+	for _, st := range []instance.State{instance.StateRunning, instance.StateWaiting, instance.StateQueued} {
+		t.Run("eligible "+string(st), func(t *testing.T) {
+			db, _ := newRecordingSQLite(t)
+			repo := NewInstanceRepo(db)
+			id := newPauseFixtureInState(t, db, st)
+			ancestor := uuid.New()
+			writePauseFixtureMeta(t, db, id, nil, nil, nil, fixtureUpdatedAt)
+
+			ok, err := repo.MarkCascadePausedHeld(ctx, id, ancestor, "cascade-key")
+			require.NoError(t, err)
+			assert.True(t, ok)
+
+			after := heldRow(t, db, id)
+			assert.Equal(t, string(instance.StatePaused), after.State)
+			assert.Equal(t, sql.NullString{String: "cascade-key", Valid: true}, after.PauseHold)
+			assert.Equal(t, sql.NullString{String: ancestor.String(), Valid: true}, after.PausedBy)
+			assert.Equal(t, sql.NullString{String: string(st), Valid: true}, after.PausedFrom)
+			assert.NotEqual(t, fixtureUpdatedAt, after.UpdatedAt)
+		})
+	}
+
+	t.Run("already paused keeps its own metadata", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		id := newHeldFixture(t, db)
+		ownAncestor := uuid.New()
+		otherAncestor := uuid.New()
+		setHeldFixture(t, db, id, "own-key", &ownAncestor, string(instance.StateWaiting))
+		before := heldRow(t, db, id)
+
+		ok, err := repo.MarkCascadePausedHeld(ctx, id, otherAncestor, "new-key")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, before, heldRow(t, db, id),
+			"an already-paused run keeps its own key, marker, saved state and timestamp")
+	})
+
+	for _, st := range []instance.State{
+		instance.StateCompleted, instance.StateFailed, instance.StateCancelled,
+	} {
+		t.Run("terminal "+string(st), func(t *testing.T) {
+			db, _ := newRecordingSQLite(t)
+			repo := NewInstanceRepo(db)
+			id := newPauseFixtureInState(t, db, st)
+			ancestor := uuid.New()
+			writePauseFixtureMeta(t, db, id, "existing", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+			before := heldRow(t, db, id)
+
+			ok, err := repo.MarkCascadePausedHeld(ctx, id, uuid.New(), "new-key")
+			require.NoError(t, err)
+			assert.False(t, ok)
+			assert.Equal(t, before, heldRow(t, db, id))
+		})
+	}
+
+	t.Run("missing row", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ok, err := repo.MarkCascadePausedHeld(ctx, uuid.New(), uuid.New(), "key")
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+}
+
+func TestPauseHoldReadsAndClearHold(t *testing.T) {
+	ctx := context.Background()
+	t.Run("PauseHoldOf", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		unkeyed := newHeldFixture(t, db)
+		got, err := repo.PauseHoldOf(ctx, unkeyed)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+
+		keyed := newHeldFixture(t, db)
+		setHeldFixture(t, db, keyed, "held-key", nil, "")
+		got, err = repo.PauseHoldOf(ctx, keyed)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "held-key", *got)
+
+		_, err = repo.PauseHoldOf(ctx, uuid.New())
+		require.ErrorIs(t, err, instance.ErrNotFound)
+	})
+
+	t.Run("CascadePauseFromHeld", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ancestor := uuid.New()
+		id := newHeldFixture(t, db)
+		setHeldFixture(t, db, id, "held-key", &ancestor, string(instance.StateQueued))
+		before := heldRow(t, db, id)
+
+		from, matched, err := repo.CascadePauseFromHeld(ctx, id, ancestor, "held-key")
+		require.NoError(t, err)
+		assert.True(t, matched)
+		assert.Equal(t, instance.StateQueued, from)
+		assert.Equal(t, before, heldRow(t, db, id), "the read leaves the row intact")
+
+		_, matched, err = repo.CascadePauseFromHeld(ctx, id, ancestor, "wrong-key")
+		require.NoError(t, err)
+		assert.False(t, matched)
+
+		_, matched, err = repo.CascadePauseFromHeld(ctx, id, uuid.New(), "held-key")
+		require.NoError(t, err)
+		assert.False(t, matched)
+
+		running := newPauseFixtureInState(t, db, instance.StateRunning)
+		writePauseFixtureMeta(t, db, running, "held-key", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+		runningBefore := heldRow(t, db, running)
+		_, matched, err = repo.CascadePauseFromHeld(ctx, running, ancestor, "held-key")
+		require.NoError(t, err)
+		assert.False(t, matched, "a non-paused run is not a held cascade pause")
+		assert.Equal(t, runningBefore, heldRow(t, db, running))
+
+		_, matched, err = repo.CascadePauseFromHeld(ctx, uuid.New(), ancestor, "held-key")
+		require.NoError(t, err)
+		assert.False(t, matched)
+	})
+
+	t.Run("ClearPauseHold", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ancestor := uuid.New()
+		id := newHeldFixture(t, db)
+		setHeldFixture(t, db, id, "clear-key", &ancestor, string(instance.StateQueued))
+		before := heldRow(t, db, id)
+
+		cleared, err := repo.ClearPauseHold(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, cleared)
+		after := heldRow(t, db, id)
+		assert.Equal(t, string(instance.StatePaused), after.State)
+		assert.False(t, after.PauseHold.Valid)
+		assert.False(t, after.PausedBy.Valid)
+		assert.False(t, after.PausedFrom.Valid)
+		assert.Equal(t, before.QueuedAt, after.QueuedAt)
+		assert.Equal(t, before.FailedNodeID, after.FailedNodeID)
+		assert.Equal(t, before.UpdatedAt, after.UpdatedAt, "clearing a hold leaves updated_at alone")
+
+		unkeyed := newHeldFixture(t, db)
+		writePauseFixtureMeta(t, db, unkeyed, nil, ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+		unkeyedBefore := heldRow(t, db, unkeyed)
+		cleared, err = repo.ClearPauseHold(ctx, unkeyed)
+		require.NoError(t, err)
+		assert.False(t, cleared)
+		assert.Equal(t, unkeyedBefore, heldRow(t, db, unkeyed))
+
+		running := newPauseFixtureInState(t, db, instance.StateRunning)
+		writePauseFixtureMeta(t, db, running, "clear-key", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+		runningBefore := heldRow(t, db, running)
+		cleared, err = repo.ClearPauseHold(ctx, running)
+		require.NoError(t, err)
+		assert.False(t, cleared, "a non-paused row is untouched")
+		assert.Equal(t, runningBefore, heldRow(t, db, running))
+
+		cleared, err = repo.ClearPauseHold(ctx, uuid.New())
+		require.NoError(t, err)
+		assert.False(t, cleared)
+	})
+}
+
+func TestRestorePausedHeld_Refusals(t *testing.T) {
+	ctx := context.Background()
+	t.Run("non-paused row", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ancestor := uuid.New()
+		id := newPauseFixtureInState(t, db, instance.StateRunning)
+		writePauseFixtureMeta(t, db, id, "held-key", ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+		before := heldRow(t, db, id)
+
+		err := repo.RestorePausedHeld(ctx, id, "held-key", &ancestor, testRestoreFor(instance.StateRunning))
+		require.ErrorIs(t, err, instance.ErrNotPaused)
+		assert.Equal(t, before, heldRow(t, db, id))
+	})
+
+	t.Run("named restore refuses a cascade marker", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ancestor := uuid.New()
+		id := newHeldFixture(t, db)
+		setHeldFixture(t, db, id, "held-key", &ancestor, string(instance.StateQueued))
+		before := heldRow(t, db, id)
+
+		err := repo.RestorePausedHeld(ctx, id, "held-key", nil, testRestoreFor(instance.StateWaiting))
+		require.ErrorIs(t, err, instance.ErrNotPaused)
+		assert.Equal(t, before, heldRow(t, db, id))
+	})
+
+	t.Run("paused row without a key", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		ancestor := uuid.New()
+		id := newHeldFixture(t, db)
+		writePauseFixtureMeta(t, db, id, nil, ancestor.String(), string(instance.StateQueued), fixtureUpdatedAt)
+		before := heldRow(t, db, id)
+
+		err := repo.RestorePausedHeld(ctx, id, "held-key", nil, testRestoreFor(instance.StateWaiting))
+		require.ErrorIs(t, err, instance.ErrNotPaused)
+		assert.Equal(t, before, heldRow(t, db, id))
+	})
+
+	t.Run("missing row", func(t *testing.T) {
+		db, _ := newRecordingSQLite(t)
+		repo := NewInstanceRepo(db)
+		err := repo.RestorePausedHeld(ctx, uuid.New(), "held-key", nil, testRestoreFor(instance.StateRunning))
+		require.ErrorIs(t, err, instance.ErrNotPaused)
+	})
+
+	for _, target := range []instance.State{instance.StatePaused, instance.StateCancelled, instance.StateCompleted, ""} {
+		t.Run("unsupported target "+string(target), func(t *testing.T) {
+			db, rec := newRecordingSQLite(t)
+			repo := NewInstanceRepo(db)
+			id := newHeldFixture(t, db)
+			setHeldFixture(t, db, id, "held-key", nil, "")
+			before := heldRow(t, db, id)
+
+			rec.reset()
+			err := repo.RestorePausedHeld(ctx, id, "held-key", nil, instance.PauseRestore{State: target})
+			require.Error(t, err)
+			assert.Equal(t, before, heldRow(t, db, id))
+			assert.Empty(t, rec.updates(), "an unsupported target executes no UPDATE")
+		})
+	}
+}
+
+func TestPauseHoldRepository_ClosedDBErrors(t *testing.T) {
+	ctx := context.Background()
+	db, _ := newRecordingSQLite(t)
+	require.NoError(t, db.Close())
+	repo := NewInstanceRepo(db)
+	id := uuid.New()
+	ancestor := uuid.New()
+
+	err := repo.PauseHeld(ctx, id, "key")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, instance.ErrNotRunning)
+
+	cleared, err := repo.ClearPauseHold(ctx, id)
+	assert.False(t, cleared)
+	require.Error(t, err)
+
+	err = repo.RestorePausedHeld(ctx, id, "key", nil, instance.PauseRestore{State: instance.StateRunning})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, instance.ErrNotPaused)
+
+	_, err = repo.PauseHoldOf(ctx, id)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, instance.ErrNotFound)
+
+	ok, err := repo.MarkCascadePausedHeld(ctx, id, ancestor, "key")
+	assert.False(t, ok)
+	require.Error(t, err)
+
+	_, matched, err := repo.CascadePauseFromHeld(ctx, id, ancestor, "key")
+	assert.False(t, matched)
+	require.Error(t, err)
+}
