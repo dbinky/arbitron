@@ -183,7 +183,8 @@ rejects_pin() {
   prepare
   clean_env_stub
   local v
-  for v in "" latest 2.1 "$PIN " "$PIN"$'\r' "\"$PIN\""; do
+  for v in "" latest 2.1 "$PIN " "$PIN"$'\r' "\"$PIN\"" \
+    01.2.3 1.02.3 1.2.03 1.2.3-01 1.2.3-rc.01 1.2.3-a..b 1.2.3- 1.2.3+ 1.2.3+foo..bar; do
     rejects_pin "ARG CLAUDE_CODE_VERSION=$v"
   done
 }

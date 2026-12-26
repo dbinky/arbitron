@@ -17,7 +17,15 @@ pin="$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$dockerfile")"
 # Count the lines in the file: $(...) drops a trailing empty value from pin.
 [ "$(grep -c '^ARG CLAUDE_CODE_VERSION=' "$dockerfile")" -eq 1 ] &&
   printf '%s\n' "$pin" | awk '
-  /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/ { ok++ }
+  BEGIN {
+    # SemVer 2.0.0: no leading zero in a number, no empty identifier.
+    num = "(0|[1-9][0-9]*)"
+    pre = "(" num "|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    build = "[0-9A-Za-z-]+"
+    semver = "^" num "[.]" num "[.]" num \
+      "(-" pre "([.]" pre ")*)?([+]" build "([.]" build ")*)?$"
+  }
+  $0 ~ semver { ok++ }
   END { exit !(NR == 1 && ok == 1) }
 ' || fail "$dockerfile must hold exactly one 'ARG CLAUDE_CODE_VERSION=<semver>' line"
 
