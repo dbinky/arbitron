@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -31,7 +32,9 @@ type InstanceService interface {
 	GetVariableHistory(ctx context.Context, id uuid.UUID) ([]instance.VariableSnapshot, error)
 	GetInterventions(ctx context.Context, id uuid.UUID) ([]instance.Intervention, error)
 	Pause(ctx context.Context, id uuid.UUID) error
+	PauseHold(ctx context.Context, id uuid.UUID, key string) error
 	Resume(ctx context.Context, id uuid.UUID) error
+	ResumeHold(ctx context.Context, id uuid.UUID, key string) error
 	Cancel(ctx context.Context, id uuid.UUID) error
 	Retry(ctx context.Context, id uuid.UUID, variableEdits map[string]any) error
 	Rerun(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
@@ -312,15 +315,44 @@ func (h *InstanceHandler) GraphState(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, gs)
 }
 
+// parseOptionalHold parses the raw query strictly, then reads the optional
+// hold parameter. A malformed query is a 400 rather than silently dropped,
+// and a present-but-empty hold is refused before any engine call.
+func parseOptionalHold(w http.ResponseWriter, r *http.Request) (hold string, present, ok bool) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid query string")
+		return "", false, false
+	}
+	if !values.Has("hold") {
+		return "", false, true
+	}
+	hold = values.Get("hold")
+	if hold == "" {
+		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "hold must not be empty")
+		return "", true, false
+	}
+	return hold, true, true
+}
+
 // Pause handles POST /instances/{id}/pause.
 func (h *InstanceHandler) Pause(w http.ResponseWriter, r *http.Request) {
+	hold, present, ok := parseOptionalHold(w, r)
+	if !ok {
+		return
+	}
 	id, err := parseInstanceID(r)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid instance ID")
 		return
 	}
 
-	if err := h.service.Pause(r.Context(), id); err != nil {
+	if present {
+		err = h.service.PauseHold(r.Context(), id, hold)
+	} else {
+		err = h.service.Pause(r.Context(), id)
+	}
+	if err != nil {
 		status := mapEngineError(err)
 		WriteError(w, status, mapEngineErrorCode(err), err.Error())
 		return
@@ -331,13 +363,22 @@ func (h *InstanceHandler) Pause(w http.ResponseWriter, r *http.Request) {
 
 // Resume handles POST /instances/{id}/resume.
 func (h *InstanceHandler) Resume(w http.ResponseWriter, r *http.Request) {
+	hold, present, ok := parseOptionalHold(w, r)
+	if !ok {
+		return
+	}
 	id, err := parseInstanceID(r)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid instance ID")
 		return
 	}
 
-	if err := h.service.Resume(r.Context(), id); err != nil {
+	if present {
+		err = h.service.ResumeHold(r.Context(), id, hold)
+	} else {
+		err = h.service.Resume(r.Context(), id)
+	}
+	if err != nil {
 		status := mapEngineError(err)
 		WriteError(w, status, mapEngineErrorCode(err), err.Error())
 		return

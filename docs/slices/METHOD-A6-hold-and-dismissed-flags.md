@@ -115,12 +115,12 @@ approved in DR-059.
   `TestInstanceList_IncludeDismissedArg` on `stubEngine`. Run
   `go test ./adapter/http/ ./adapter/mcp/ -run 'Hold|IncludeDismissed' -count=1`
   and confirm they fail.
-- [ ] Make the changes in "The contract" (the tool arguments and
+- [x] Make the changes in "The contract" (the tool arguments and
   descriptions, the handlers, the REST query reads, the arb `Arg` entries,
   the interface methods and every fake).
-- [ ] Run the root test alone and see it pass, then
+- [x] Run the root test alone and see it pass, then
   `go test ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./cmd/arbitron/ -count=1`;
   all pass, including the arb/MCP argument-parity test.
-- [ ] Run `gofmt -l adapter cmd` and
+- [x] Run `gofmt -l adapter cmd` and
   `go vet ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./cmd/arbitron/`;
   both are clean.

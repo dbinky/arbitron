@@ -15,6 +15,7 @@ func instanceCommands() []Command {
 				{Name: "parent", Type: "string", Description: `Spawn-hierarchy filter: omit for all runs, "roots" for top-level runs, or an instance UUID for its children`, Source: SourceFlag, Flag: "parent", Dest: DestQuery, DestName: "parent"},
 				{Name: "limit", Type: "number", Description: "Maximum rows to return (one page; no automatic paging)", Source: SourceWindow, Flag: "limit", Dest: DestQuery, DestName: "limit"},
 				{Name: "offset", Type: "number", Description: "Rows to skip before the page starts", Source: SourceWindow, Flag: "offset", Dest: DestQuery, DestName: "offset"},
+				{Name: "includeDismissed", Type: TypeBoolean, Description: "Include runs you dismissed", Source: SourceFlag, Flag: "include-dismissed", Dest: DestQuery, DestName: "includeDismissed"},
 			},
 		},
 		{
@@ -43,6 +44,7 @@ func instanceCommands() []Command {
 			Short: "Pause a running workflow instance",
 			Args: []Arg{
 				{Name: "id", Type: "string", Required: true, Description: "Instance UUID", Source: SourcePositional, Dest: DestPath, DestName: "id"},
+				{Name: "hold", Type: "string", Description: "Optional hold key carried by this pause; resume with the same key", Source: SourceFlag, Flag: "hold", Dest: DestQuery, DestName: "hold"},
 			},
 		},
 		{
@@ -51,6 +53,7 @@ func instanceCommands() []Command {
 			Short: "Resume a paused workflow instance",
 			Args: []Arg{
 				{Name: "id", Type: "string", Required: true, Description: "Instance UUID", Source: SourcePositional, Dest: DestPath, DestName: "id"},
+				{Name: "hold", Type: "string", Description: "Optional hold key required to resume a keyed pause", Source: SourceFlag, Flag: "hold", Dest: DestQuery, DestName: "hold"},
 			},
 		},
 		{
