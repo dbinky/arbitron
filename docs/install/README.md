@@ -376,11 +376,12 @@ that already has the alias is never overwritten, an alias you define in
 `config.yaml` wins over the bundled one, and a default you delete stays deleted
 (decisions 0068, 0070 and 0071).
 
-Every bundled profile follows an Anthropic tier rather than naming a fixed
-model, so it resolves to the newest eligible model of that tier when the server
-prepares it. On the stock configuration
-(`llm.defaultagentbackend: claude-code`) all of them run on the Claude Code
-login. On a deployment that sets another default agent backend, `default-agent`,
+Every bundled profile follows a tier rather than naming a fixed model, so it
+resolves to the newest eligible model of that tier when the server prepares it.
+The two judges, `judge` and `second-judge`, follow `openai`/`sol` on the Codex
+backend; every other profile follows an Anthropic tier. On the stock
+configuration (`llm.defaultagentbackend: claude-code`) the Anthropic-following
+profiles run on the Claude Code login. On a deployment that sets another default agent backend, `default-agent`,
 `interviewer` and `reviewer` follow that setting, while `coder`, `planner`,
 `rescue` and `toil` stay on Claude Code, because they follow Anthropic models.
 
@@ -395,8 +396,19 @@ login. On a deployment that sets another default agent backend, `default-agent`,
 | `coder` | agent | `anthropic`/`sonnet` | implementing a task (the doer) | Read, Write, Edit, Grep, Glob, Bash |
 | `rescue` | agent | `anthropic`/`opus` | a stronger doer for a task that struck out twice | Read, Write, Edit, Grep, Glob, Bash |
 | `toil` | agent | `anthropic`/`haiku` | small mechanical jobs | Read, Edit, Grep, Glob, Bash |
+| `judge` | agent | `openai`/`sol` | judging work from a doer-family model | Read, Write, Grep, Glob, Bash |
+| `second-judge` | agent | `openai`/`sol` | a second review by a judge | Read, Write, Grep, Glob, Bash |
 
 The tools column lists the tools each profile is meant to use.
+
+**The judge profiles** run on your ChatGPT subscription through the Codex
+backend, so they need the Codex CLI installed and signed in (`codex login`); see
+[Codex backend](#codex-backend-optional-user-provided). Both follow
+`openai`/`sol`
+([decision 0072](../decisions/0072-the-codex-route-is-discovered-so-openai-defaults-follow-a-tier.md)),
+with the default context window. `judge` uses high effort and `second-judge`
+medium. Until an eligible model can be prepared, for example before Codex is
+signed in, a judge stays pending and the server retries it.
 
 Chat and agent workflow nodes have no implicit default profile: they require an
 explicit `model_profile`, so an author names the alias they want, for example
@@ -412,17 +424,17 @@ roles map to the aliases as follows:
 | rescue | `rescue` | doer family |
 | interviewer | `interviewer` | doer family |
 | toil | `toil` | doer family (0069: doers and toil on one) |
-| judge | `judge`, in a later release | judge family (OpenAI) |
-| second-judge | in a later release | judge family |
+| judge | `judge` | judge family (OpenAI) |
+| second-judge | `second-judge` | judge family |
 
 `reviewer`, `assessor`, `default-chat` and `default-agent` are the generic
 aliases kept for existing installs and for workflows that name them (decision
 0073). `reviewer` is a doer-family reviewer, never a judge.
 
-This release ships only the doer family
-([decision 0069](../decisions/0069-default-profiles-name-two-families.md)). The
-second model family's defaults, `judge` among them, come in a later release
-([decision 0072](../decisions/0072-the-codex-route-is-discovered-so-openai-defaults-follow-a-tier.md)).
+The defaults name two model families
+([decision 0069](../decisions/0069-default-profiles-name-two-families.md)).
+`judge` and `second-judge` share the judge family, so together they supply only
+one eligible judge family for the panel rule that needs distinct families.
 
 **Upgrading.** At the first boot of this release an upgraded install is offered
 every legacy default alias it lacks, including one deleted before this release

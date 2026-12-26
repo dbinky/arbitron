@@ -156,3 +156,24 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     limit can still excuse a head failure after the limit changes; stored
     race baselines are cleared once when this change is installed, and
     recording each baseline's limit and environment ships separately.
+21. **A teardown failure and a test failure in one race run look like one
+    failure.** go test exits 1 for both, so when a test also failed, a
+    TestMain teardown that fails without a panic, a fatal error or a signal
+    is indistinguishable from that test's failure. A baseline that fails
+    the same test can then excuse both. A re-run (isolate) runs TestMain
+    again and earns nothing unless its package passes, so a consistent
+    teardown failure still fails the gate; an intermittent one may not.
+22. **An unsharded package's tests are taken as go test reports them.** A
+    TestMain that never calls `m.Run` passes the package with no tests, as
+    in the ordinary go-tests gate. Sharded packages are checked against the
+    names their source declares; unsharded ones (and the go-tests gate) are
+    not, which would need the same source scan for every package.
+23. **The race shard scanner reads ASCII declarations only.** A sharded
+    package's declared names come from a textual scan of the files `go list
+    -race` names. A declaration it does not read falls back to an unsharded
+    run when it starts a line or follows `func` on a line, but a non-ASCII
+    test name after a block comment on the same line (`/* note */ func
+    TestÜber(t *testing.T)`, which gofmt keeps) is neither declared nor
+    noticed. That test then runs only in the catch-all, where a TestMain
+    that stops early (`-failfast`) could skip it unseen. Closing this needs
+    Go's own parser for the declarations.

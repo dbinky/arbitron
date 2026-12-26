@@ -922,3 +922,103 @@ consumes: []'
   [ "$(rules)" = 1 ]
   [[ "$(detail)" == *"a path entry_point needs bats root tests only"* ]]
 }
+
+# --- race (decision 0172)
+
+# recorded <filter>: the filter read from the record stdout's plan_sha256 names.
+recorded() { jq -r "$1" "$(PLANREC)/$(j .plan_sha256).json"; }
+
+@test "race literals are recorded as booleans" {
+  defect_base
+  for c in 'race: true|true' 'race: false|false' "$(printf 'race:\ttrue|true')"; do
+    write_plan "$DEFECT_FM
+${c%|*}"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = pass ]
+    [ "$(j '.race | type')" = boolean ]
+    [ "$(j .race)" = "${c##*|}" ]
+    [ "$(recorded '.race | type')" = boolean ]
+    [ "$(recorded .race)" = "${c##*|}" ]
+    [ "$(j .test_file)" = adapter/runner/r_test.go ]
+    [ "$(recorded .test_file)" = adapter/runner/r_test.go ]
+  done
+}
+
+@test "race defaults to false when absent from front matter" {
+  defect_base
+  for fm in "$GOOD_FM" "$DEFECT_FM"; do
+    write_plan "$fm"
+    [ "$fm" != "$DEFECT_FM" ] || printf '\nrace: true\n' >> "$T/plan.md"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = pass ]
+    [ "$(j '.race | type')" = boolean ]
+    [ "$(j .race)" = false ]
+    [ "$(recorded '.race | type')" = boolean ]
+    [ "$(recorded .race)" = false ]
+  done
+}
+
+@test "race rejects values other than one bare boolean" {
+  defect_base
+  for v in 'race: yes' 'race: TRUE' 'race: 0' 'race: null' 'race: "true"' "race: 'false'" 'race: [true]' 'race:' 'race:
+  - true' 'race: truet' 'race: false false' 'race: true
+race: true' 'race: false
+race: false' 'race: true
+race: false'; do
+    write_plan "$DEFECT_FM
+$v"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = reject ]
+    [ "$(rules)" = 1 ]
+    [[ "$(detail)" == *"race must be a bare boolean"* ]]
+    [ "$(recorded .verdict)" = reject ]
+  done
+}
+
+@test "race requires a valid test defect declaration" {
+  defect_base
+  for fm in "$GOOD_FM" "$GOOD_FM
+test_defect: \"true\""; do
+    for v in true false; do
+      write_plan "$fm
+race: $v"
+      check
+      [ "$status" -eq 0 ]
+      [ "$(j .verdict)" = reject ]
+      [ "$(rules)" = 1 ]
+      [[ "$(detail)" == *"race requires a valid test_defect: true"* ]]
+    done
+  done
+}
+
+@test "race rejects near-miss spellings of the declaration" {
+  defect_base
+  for v in 'race : true' 'race:true' 'race: true # why' "$(printf 'race: true\r')"; do
+    write_plan "$DEFECT_FM
+$v"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = reject ]
+    [ "$(rules)" = 1 ]
+    [[ "$(detail)" == *"race must be a bare boolean"* ]]
+    [ "$(j .race)" = false ]
+    [ "$(recorded .race)" = false ]
+  done
+}
+
+@test "race is read only from a top-level key of that exact name" {
+  defect_base
+  for v in '  race: true' 'Race: true' 'racer: true' '# race: true'; do
+    write_plan "$DEFECT_FM
+$v"
+    check
+    [ "$status" -eq 0 ]
+    [ "$(j .verdict)" = pass ]
+    [ "$(j '.race | type')" = boolean ]
+    [ "$(j .race)" = false ]
+    [ "$(recorded .race)" = false ]
+  done
+}
