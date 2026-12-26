@@ -125,8 +125,8 @@ fix to ARB-slice (0141).
       `ARB-design-opus` → `planner`; every `ARB-judge-*` → `judge`;
     - `role_families`: role → family token and a representative model for
       PROFILES.md: `coder`, `rescue`, `reviewer`, `planner` → `claude`, with
-      representative models `claude-sonnet-5-5` for `coder` and `reviewer`
-      and `claude-opus-5-5` for `rescue` and `planner` (decision 0124);
+      representative models `claude-sonnet-5-6` for `coder` and `reviewer`
+      and `claude-opus-5-6` for `rescue` and `planner` (decision 0124);
       `judge` → `gpt` (`gpt-6.2-sol`);
     - `literals`: per workflow, one entry per family-token string in the live
       workflow.json (a JSON string value exactly `gpt`, `claude`, `deepseek` or
