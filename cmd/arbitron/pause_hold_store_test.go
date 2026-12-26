@@ -97,7 +97,6 @@ func TestPauseHoldStore_RefusedOperationsKeepTheKey(t *testing.T) {
 	})
 	require.Error(t, ds.eng.Resume(stranger, run.ID))
 	require.Error(t, ds.eng.Cancel(stranger, run.ID))
-	require.ErrorIs(t, ds.eng.Pause(ctx, run.ID), instance.ErrNotRunning)
 
 	got, err := ds.instanceRepo.Get(ctx, run.ID)
 	require.NoError(t, err)
@@ -105,6 +104,29 @@ func TestPauseHoldStore_RefusedOperationsKeepTheKey(t *testing.T) {
 	var hold sql.NullString
 	require.NoError(t, ds.db.QueryRow(`SELECT pause_hold FROM instances WHERE id = ?`, run.ID.String()).Scan(&hold))
 	assert.Equal(t, sql.NullString{String: "hold-refused", Valid: true}, hold)
+
+	// METHOD-A5 gives plain Pause of a held paused run the key-replacement
+	// path, so the refused pause is asserted on a run that cannot be paused.
+	terminal := &instance.Instance{
+		ID:               uuid.New(),
+		OwnerID:          localDefaultUser,
+		WorkflowName:     "pause-hold-refused",
+		State:            instance.StateCancelled,
+		Priority:         instance.PriorityNormal,
+		ModelPins:        map[string]string{},
+		ModelPinsVersion: instance.ModelPinsVersionSnapshot,
+	}
+	require.NoError(t, ds.instanceRepo.Create(ctx, terminal))
+	_, err = ds.db.Exec(`UPDATE instances SET pause_hold = ? WHERE id = ?`, "hold-refused-terminal", terminal.ID.String())
+	require.NoError(t, err)
+
+	require.ErrorIs(t, ds.eng.Pause(ctx, terminal.ID), instance.ErrNotRunning)
+
+	got, err = ds.instanceRepo.Get(ctx, terminal.ID)
+	require.NoError(t, err)
+	assert.Equal(t, instance.StateCancelled, got.State)
+	require.NoError(t, ds.db.QueryRow(`SELECT pause_hold FROM instances WHERE id = ?`, terminal.ID.String()).Scan(&hold))
+	assert.Equal(t, sql.NullString{String: "hold-refused-terminal", Valid: true}, hold)
 }
 
 // A 043 that fails part-way stops the boot and leaves neither the column nor a

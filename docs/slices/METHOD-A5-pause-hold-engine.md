@@ -136,7 +136,7 @@ without any mutation and continues to serve plain pause and resume.
 
 ## Task 1. Wire durable keyed pause and resume through production
 
-- [ ] Add `adapter/sqlite:TestRestorePausedHeld_UpdateChecksKey` in
+- [x] Add `adapter/sqlite:TestRestorePausedHeld_UpdateChecksKey` in
   `adapter/sqlite/instance_pause_hold_test.go`. Wrap the existing SQLite
   driver in a test-only connector that records the executed statement and
   bound arguments while forwarding them to real SQLite. Run the real
@@ -154,7 +154,7 @@ without any mutation and continues to serve plain pause and resume.
   after. Use a fixture `updated_at` distinct from the write clock. Run
   `go test ./adapter/sqlite/ -run '^TestRestorePausedHeld_UpdateChecksKey$' -count=1`
   and confirm the missing method fails the test build.
-- [ ] Add the root test `cmd/arbitron:TestPauseHoldEngine_Root` in
+- [x] Add the root test `cmd/arbitron:TestPauseHoldEngine_Root` in
   `cmd/arbitron/pause_hold_engine_test.go`. Use `initStartedDomain` for
   the production stack, as `bootGraphStateStack` does, and
   `maintenanceHoldConfig` for a reusable config with a temporary database
@@ -205,7 +205,7 @@ without any mutation and continues to serve plain pause and resume.
     descendant otherwise eligible to restore.
   Run `go test ./cmd/arbitron/ -run '^TestPauseHoldEngine_Root$' -count=1`
   and confirm the missing keyed methods fail the test build.
-- [ ] Add focused engine regressions in `domain/engine/pause_hold_test.go`.
+- [x] Add focused engine regressions in `domain/engine/pause_hold_test.go`.
   `TestResumeHold_ConditionalWrite` has a fake store refuse a restoring
   write while the row remains paused. For the named run, assert
   `ErrPauseHoldReplaced`, no walker, no resume event, no intervention and
@@ -230,7 +230,7 @@ without any mutation and continues to serve plain pause and resume.
   `TestRepause_NoKeyLeavesTimestamp` checks the no-effect error and
   unchanged timestamp for an unkeyed paused leaf. Use fixture timestamps
   distinct from the write clock so unintended writes are visible.
-- [ ] In `domain/engine/pause_hold_spawn_internal_test.go` add
+- [x] In `domain/engine/pause_hold_spawn_internal_test.go` add
   `TestPauseIfParentPaused_Serialized`. Block the late child's read of its
   paused parent and start the parent's keyed resume concurrently. Verify
   it cannot reach the store until startup releases the lock. Check that
@@ -243,19 +243,19 @@ without any mutation and continues to serve plain pause and resume.
   to succeed, with a bounded completion check for a lock regression. Run
   `go test ./domain/engine/ -run 'ResumeHold|PauseHold|Interventions_Serialized|CascadeResume_LeavesHeld|Repause_|PauseIfParentPaused_Serialized|TerminalCallbackOutsideLock|LosingPause' -count=1`
   and confirm the regressions fail before implementation.
-- [ ] Implement the repository methods, the engine port, the named paths
+- [x] Implement the repository methods, the engine port, the named paths
   and both keyed cascades above. Keep the per-row restore guard in the
   common SQL execution path for all four targets. Wire the real store in
   the composition root and include the startup serialization and terminal
   callback deferral in the same change.
-- [ ] Run the repository test, the root test and the focused engine tests
+- [x] Run the repository test, the root test and the focused engine tests
   and see them pass. As a local negative control, remove only the key
   equality predicate and its bound argument from the restoring
   `UPDATE`, keeping any prior read and both state and marker predicates.
   Rerun `TestRestorePausedHeld_UpdateChecksKey` and observe its
   executed-statement assertion fail for all four restore targets. Restore
   the predicate and binding before completing the task and rerun the test.
-- [ ] Run `go test ./adapter/sqlite/ ./domain/engine/ ./cmd/arbitron/ -count=1`,
+- [x] Run `go test ./adapter/sqlite/ ./domain/engine/ ./cmd/arbitron/ -count=1`,
   including the existing cascade, cancellation race and walker handoff
   tests. Run `gofmt -l` on the changed Go files and
   `go vet ./adapter/sqlite/ ./domain/engine/ ./cmd/arbitron/`. Require
