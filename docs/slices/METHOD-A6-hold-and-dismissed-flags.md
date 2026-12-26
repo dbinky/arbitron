@@ -75,7 +75,7 @@ approved in DR-059.
 
 ## Task 1: The flags reach the engine (root test)
 
-- [ ] Add the root test `cmd/arbitron:TestHoldAndDismissedFlags_Root` in
+- [x] Add the root test `cmd/arbitron:TestHoldAndDismissedFlags_Root` in
   `cmd/arbitron/hold_dismissed_flags_test.go`. It boots the domain stack
   with `bootGraphStateStack(t)`, builds the MCP server with
   `adaptmcp.NewServerWithDeps("root", "test", ds.mcpDeps())` and calls the
@@ -101,7 +101,7 @@ approved in DR-059.
     `includeDismissed: true` returns it.
   The same cases run once more through `arb` in process
   (`--hold`, `--include-dismissed`), as `arb_cli_e2e_test.go` drives `arb`.
-- [ ] Run `go test ./cmd/arbitron/ -run TestHoldAndDismissedFlags_Root -count=1`
+- [x] Run `go test ./cmd/arbitron/ -run TestHoldAndDismissedFlags_Root -count=1`
   and confirm it fails.
 - [ ] In `adapter/http/instance_handler_test.go` add
   `TestPauseResume_HoldQuery`: a fake service records which of
