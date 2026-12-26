@@ -39,7 +39,7 @@ Call `_disposable_free_port` directly from the test body. Define the root
 once as a plain `@test` block with its exact title and its closing `}` at
 column zero. The new suite needs only the port helper and test sockets.
 
-- [ ] Write the failing root test `tests/arb/ops-free-port.bats:the free port is below the ephemeral range and not held by any socket`.
+- [x] Write the failing root test `tests/arb/ops-free-port.bats:the free port is below the ephemeral range and not held by any socket`.
   Read the low end L of `/proc/sys/net/ipv4/ip_local_port_range`; skip with a
   clear message if L <= 21000. Call `_disposable_free_port` 200 times. Assert
   success, a single decimal port on stdout, and that each port is >= 20000,
@@ -48,7 +48,7 @@ column zero. The new suite needs only the port helper and test sockets.
   Seed `RANDOM` in the shell that calls the helper so the draws are
   reproducible. Capture the helper's stdout by redirection to a test temp
   file so the function runs in that same shell.
-- [ ] In the same test commit, add `tests/arb/ops-free-port.bats:a port held by a connected socket that is not listening is not returned`.
+- [x] In the same test commit, add `tests/arb/ops-free-port.bats:a port held by a connected socket that is not listening is not returned`.
   Use a real connected loopback TCP socket fixture, for example an inline
   Python standard-library socket process in the test's temp directory.
   Choose P in [20000, min(32768, L)) so it is reachable by both the old and
@@ -65,7 +65,7 @@ column zero. The new suite needs only the port helper and test sockets.
   case with IPv4 and also with IPv6 when the kernel supports it, checking the
   respective table. Clean up and reap the fixture in teardown even when an
   assertion fails. Use only the real helper and kernel socket tables.
-- [ ] Run `bats tests/arb/ops-free-port.bats` on the unchanged helper. Confirm
+- [x] Run `bats tests/arb/ops-free-port.bats` on the unchanged helper. Confirm
   both tests fail at their behavioural assertions (the root on an
   out-of-range port, the connected-socket test on returning P). Commit the
   two tests together in one test commit, before changing the helper.
