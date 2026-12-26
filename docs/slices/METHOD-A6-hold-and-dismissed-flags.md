@@ -103,7 +103,7 @@ approved in DR-059.
   (`--hold`, `--include-dismissed`), as `arb_cli_e2e_test.go` drives `arb`.
 - [x] Run `go test ./cmd/arbitron/ -run TestHoldAndDismissedFlags_Root -count=1`
   and confirm it fails.
-- [ ] In `adapter/http/instance_handler_test.go` add
+- [x] In `adapter/http/instance_handler_test.go` add
   `TestPauseResume_HoldQuery`: a fake service records which of
   `Pause`/`PauseHold`/`Resume`/`ResumeHold` was called and with what key,
   for requests with `?hold=k` and with no `hold`; `?hold=` (present,

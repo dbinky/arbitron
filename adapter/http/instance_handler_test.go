@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
+	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
@@ -333,7 +334,9 @@ type mockInstanceService struct {
 	variableHistFn  func(ctx context.Context, id uuid.UUID) ([]instance.VariableSnapshot, error)
 	interventionsFn func(ctx context.Context, id uuid.UUID) ([]instance.Intervention, error)
 	pauseFn         func(id uuid.UUID) error
+	pauseHoldFn     func(id uuid.UUID, key string) error
 	resumeFn        func(id uuid.UUID) error
+	resumeHoldFn    func(id uuid.UUID, key string) error
 	cancelFn        func(id uuid.UUID) error
 	retryFn         func(id uuid.UUID, variableEdits map[string]any) error
 	rerunFn         func(id uuid.UUID) (uuid.UUID, error)
@@ -411,9 +414,23 @@ func (m *mockInstanceService) Pause(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func (m *mockInstanceService) PauseHold(_ context.Context, id uuid.UUID, key string) error {
+	if m.pauseHoldFn != nil {
+		return m.pauseHoldFn(id, key)
+	}
+	return nil
+}
+
 func (m *mockInstanceService) Resume(_ context.Context, id uuid.UUID) error {
 	if m.resumeFn != nil {
 		return m.resumeFn(id)
+	}
+	return nil
+}
+
+func (m *mockInstanceService) ResumeHold(_ context.Context, id uuid.UUID, key string) error {
+	if m.resumeHoldFn != nil {
+		return m.resumeHoldFn(id, key)
 	}
 	return nil
 }
@@ -1032,6 +1049,105 @@ func TestInstanceHandler_Resume(t *testing.T) {
 		h.Resume(w, req)
 
 		assert.Equal(t, http.StatusNotFound, w.Code)
+	})
+}
+
+func TestPauseResume_HoldQuery(t *testing.T) {
+	calls := func(svc *mockInstanceService, got *[]string) {
+		svc.pauseFn = func(uuid.UUID) error { *got = append(*got, "Pause"); return nil }
+		svc.pauseHoldFn = func(_ uuid.UUID, key string) error { *got = append(*got, "PauseHold:"+key); return nil }
+		svc.resumeFn = func(uuid.UUID) error { *got = append(*got, "Resume"); return nil }
+		svc.resumeHoldFn = func(_ uuid.UUID, key string) error { *got = append(*got, "ResumeHold:"+key); return nil }
+	}
+	cases := []struct {
+		name     string
+		path     string
+		wantCall string
+	}{
+		{"pause with hold", "/instances/%s/pause?hold=k", "PauseHold:k"},
+		{"pause without hold", "/instances/%s/pause", "Pause"},
+		{"pause with other well-formed query", "/instances/%s/pause?other=1", "Pause"},
+		{"resume with hold", "/instances/%s/resume?hold=k", "ResumeHold:k"},
+		{"resume without hold", "/instances/%s/resume", "Resume"},
+		{"resume with other well-formed query", "/instances/%s/resume?other=1", "Resume"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _, _, svc := newInstanceHandler()
+			var got []string
+			calls(svc, &got)
+			id := uuid.New()
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(tc.path, id.String()), nil)
+			req = withChiURLParam(req, "id", id.String())
+			w := httptest.NewRecorder()
+			if strings.Contains(tc.path, "/pause") {
+				h.Pause(w, req)
+			} else {
+				h.Resume(w, req)
+			}
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, []string{tc.wantCall}, got)
+		})
+	}
+	for _, path := range []string{"/instances/%s/pause?hold=", "/instances/%s/resume?hold="} {
+		t.Run("empty hold "+path, func(t *testing.T) {
+			h, _, _, _, svc := newInstanceHandler()
+			var got []string
+			calls(svc, &got)
+			id := uuid.New()
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(path, id.String()), nil)
+			req = withChiURLParam(req, "id", id.String())
+			w := httptest.NewRecorder()
+			if strings.Contains(path, "/pause") {
+				h.Pause(w, req)
+			} else {
+				h.Resume(w, req)
+			}
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			var resp adapthttp.ErrorResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			assert.Equal(t, "BAD_REQUEST", resp.Code)
+			assert.Empty(t, got)
+		})
+	}
+	for _, path := range []string{"/instances/%s/pause?hold=%zz", "/instances/%s/resume?hold=%zz"} {
+		t.Run("malformed query "+path, func(t *testing.T) {
+			h, _, _, _, svc := newInstanceHandler()
+			var got []string
+			calls(svc, &got)
+			id := uuid.New()
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(path, id.String()), nil)
+			req = withChiURLParam(req, "id", id.String())
+			w := httptest.NewRecorder()
+			if strings.Contains(path, "/pause") {
+				h.Pause(w, req)
+			} else {
+				h.Resume(w, req)
+			}
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			var resp adapthttp.ErrorResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			assert.Equal(t, "BAD_REQUEST", resp.Code)
+			assert.Empty(t, got)
+		})
+	}
+	t.Run("resume hold replaced maps to not-paused conflict", func(t *testing.T) {
+		h, _, _, _, svc := newInstanceHandler()
+		id := uuid.New()
+		svc.resumeHoldFn = func(gotID uuid.UUID, key string) error {
+			assert.Equal(t, id, gotID)
+			assert.Equal(t, "old", key)
+			return fmt.Errorf("instance %s: %w", gotID, engine.ErrPauseHoldReplaced)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/instances/"+id.String()+"/resume?hold=old", nil)
+		req = withChiURLParam(req, "id", id.String())
+		w := httptest.NewRecorder()
+		h.Resume(w, req)
+		assert.Equal(t, http.StatusConflict, w.Code)
+		var resp adapthttp.ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, "CONFLICT", resp.Code)
+		assert.Contains(t, resp.Error, "hold was replaced")
 	})
 }
 
