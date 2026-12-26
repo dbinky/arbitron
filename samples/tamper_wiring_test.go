@@ -419,6 +419,16 @@ func TestRalphCritiqueRouting(t *testing.T) {
 			t.Errorf("critique-replan is also reached from %s/%s", e.Source, e.Output)
 		}
 	}
+	// Only a resumed run reaches replan?; a fresh one goes on to seed.
+	for resumed, want := range map[bool]string{true: "replan?", false: "derive-scope"} {
+		out := map[string]any{"init-workspace": map[string]any{"resumed": resumed}}
+		if got := routeTo(t, wf, "resumed?", out); got != want {
+			t.Errorf("resumed=%v routed to %s, want %s", resumed, got, want)
+		}
+	}
+	if !reachableAvoiding(wf, "derive-scope", "critique-seed", "replan?") {
+		t.Error("the fresh path does not reach critique-seed")
+	}
 	for replan, want := range map[bool]string{true: "critique-replan", false: "restore-state"} {
 		port := route(t, wf, "replan?", nil, map[string]any{"replan": replan})
 		if got := edgeTarget(wf, "replan?", port); got != want {

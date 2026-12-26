@@ -7,14 +7,16 @@ install seeds them, so there is no profile to create.
 |-------|------|---------|-------|---------|
 | planner | agent | claude-code | claude-opus-5-5 | produce-plans, restore-steps, restore-steps-2, restore-steps-3 |
 | judge | agent | codex | gpt-6.2-sol | align-plans, align-plans-2, align-plans-3 |
-| assessor | chat | (inherit) | claude-sonnet-5-5 | deps-assess, deps-assess-2, deps-assess-3 |
+| assessor | chat | claude-cli | claude-sonnet-5-5 | deps-assess, deps-assess-2, deps-assess-3 |
 | interviewer | agent | (inherit) | claude-opus-5-5 | resolve-deps, resolve-deps-2 |
 
 `arb profile list` shows the roles as stored on your server.
 
 The roles follow a tier: `planner` follows Anthropic Opus, `judge` follows OpenAI Sol, `assessor` follows Anthropic Sonnet, `interviewer` follows Anthropic Opus. The models above are
-examples of those tiers, not pins. `(inherit)` takes the deployment's
-`llm.defaultagentbackend`.
+examples of those tiers, not pins. `(inherit)` on an agent role takes the
+deployment's `llm.defaultagentbackend`. The chat role `assessor` does not: with
+no backend or connection of its own, it runs through `claude-cli` (the Claude Code
+login) whatever the agent backend is.
 
 ## Prerequisites
 
