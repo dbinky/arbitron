@@ -93,6 +93,11 @@ func TestProfileReadiness_Root(t *testing.T) {
 		t.Cleanup(func() { ds.Close(ctx) })
 		require.NoError(t, ds.Start(ctx))
 		for _, bundled := range provider.BundledDefaults() {
+			// The shipped catalog resolves the Anthropic defaults; the judge
+			// defaults follow an openai tier this fixture does not serve.
+			if bundled.FollowTarget == nil || bundled.FollowTarget.Provider != "anthropic" {
+				continue
+			}
 			waitProfileStored(t, ds, bundled.Alias)
 		}
 		admin := adminCtxForLocalUser(t, ds)
@@ -212,6 +217,11 @@ func TestProfileReadiness_Root(t *testing.T) {
 		t.Cleanup(func() { ds.Close(ctx) })
 		require.NoError(t, ds.Start(ctx))
 		for _, bundled := range provider.BundledDefaults() {
+			// The shipped catalog resolves the Anthropic defaults; the judge
+			// defaults follow an openai tier this fixture does not serve.
+			if bundled.FollowTarget == nil || bundled.FollowTarget.Provider != "anthropic" {
+				continue
+			}
 			waitProfileStored(t, ds, bundled.Alias)
 		}
 		admin := adminCtxForLocalUser(t, ds)
