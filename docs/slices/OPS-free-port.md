@@ -69,7 +69,7 @@ column zero. The new suite needs only the port helper and test sockets.
   both tests fail at their behavioural assertions (the root on an
   out-of-range port, the connected-socket test on returning P). Commit the
   two tests together in one test commit, before changing the helper.
-- [ ] Change `_disposable_free_port` in `tests/ops/promote-disposable.bash`.
+- [x] Change `_disposable_free_port` in `tests/ops/promote-disposable.bash`.
   Read L from `/proc/sys/net/ipv4/ip_local_port_range` and draw with
   `20000 + RANDOM % (min(32768, L) - 20000)`, using the upper bound
   exclusively. Return failure if the range cannot be read or is empty.
@@ -82,7 +82,7 @@ column zero. The new suite needs only the port helper and test sockets.
   a message on stderr, without printing a port. Do not use `ss`. Keep the
   50-try limit, success output (the decimal port) and failure return after
   exhausting the attempts. `disposable_up` continues to use this helper.
-- [ ] Run `bats tests/arb/ops-free-port.bats` and
+- [x] Run `bats tests/arb/ops-free-port.bats` and
   `bats tests/ops/promote-run.bats`; both must pass. Also run the named root
   alone with `bats --filter '^the free port is below the ephemeral range and not held by any socket$' tests/arb/ops-free-port.bats`
   and confirm it passes without a skip for the wiring gate. Tick this plan's
