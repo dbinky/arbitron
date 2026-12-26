@@ -1277,6 +1277,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// down its spawned children recursively, and so the list enricher can resolve
 	// a page's child counts in one batched call.
 	eng.SetSpawnLinks(instanceRepo)
+	eng.SetPauseHoldStore(instanceRepo)
 	// Stranded-parent adoption suspends through the spawn-wait port; the
 	// reconciler's WithStrandedAdoption(eng) below is inert without it.
 	eng.SetSpawnWaits(instanceRepo)

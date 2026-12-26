@@ -66,6 +66,15 @@ type Engine struct {
 	// step. Opting out is possible but must be spelled NoopSpawnLinks{}, whose
 	// doc comment states that it disables descendant cancellation.
 	spawnLinks instance.SpawnLinkRepository
+	// pauseHold is the keyed pause-hold storage port. Optional: nil keeps plain
+	// pause/resume working while keyed calls fail closed without mutating.
+	pauseHold PauseHoldStore
+	// interventionMu serializes Pause, Resume, PauseHold and ResumeHold from
+	// authorization through their cascades, and startup-time child pausing.
+	// It is deliberately separate from walkersMu so a slow pause/resume does not
+	// stall walker registration; cancel, failure, walker and webhook writes stay
+	// concurrent and the storage predicates remain the correctness guard.
+	interventionMu sync.Mutex
 	// groupHandler receives terminal group-task children instead of the legacy
 	// wake. Guarded by mu; read through groupTerminalHandler.
 	groupHandler GroupTerminalHandler
@@ -1373,8 +1382,9 @@ func (e *Engine) failInstance(ctx context.Context, instanceID uuid.UUID, nodeID 
 	}
 	e.warnWorkspaceRetained(instanceID, "instance_failed")
 	// A failed run may be somebody's awaited child. Use a background context: the
-	// run context is often already cancelled at this point.
-	e.OnChildTerminal(context.Background(), instanceID)
+	// run context is often already cancelled at this point. Inside a locked
+	// intervention restore, defer the callback until the lock is released.
+	e.notifyChildTerminal(ctx, instanceID)
 	return true
 }
 
@@ -1845,6 +1855,15 @@ func (e *Engine) findNextNode(currentNodeID string, outputPort string, adj map[s
 // (the marker is cleared so resuming the parent leaves it paused); otherwise
 // its still-active descendants are swept. With neither, ErrNotRunning stands.
 func (e *Engine) Pause(ctx context.Context, instanceID uuid.UUID) error {
+	e.interventionMu.Lock()
+	ctx, callbacks := withTerminalDeferrals(ctx)
+	err := e.pauseLocked(ctx, instanceID)
+	e.interventionMu.Unlock()
+	callbacks.drain(e)
+	return err
+}
+
+func (e *Engine) pauseLocked(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
 		return err
@@ -1855,12 +1874,22 @@ func (e *Engine) Pause(ctx context.Context, instanceID uuid.UUID) error {
 	if err := e.pauseOwn(ctx, inst); err != nil {
 		return err
 	}
-	e.cascadePause(context.WithoutCancel(ctx), instanceID, instanceID, map[uuid.UUID]bool{instanceID: true})
+	e.cascadePause(context.WithoutCancel(ctx), instanceID, instanceID, "", map[uuid.UUID]bool{instanceID: true})
 	return nil
 }
 
 // repause handles Pause on an already-paused run.
 func (e *Engine) repause(ctx context.Context, inst *instance.Instance) error {
+	if e.pauseHold != nil {
+		cleared, err := e.pauseHold.ClearPauseHold(ctx, inst.ID)
+		if err != nil {
+			return fmt.Errorf("clearing pause hold of %s: %w", inst.ID, err)
+		}
+		if cleared {
+			e.recordIntervention(ctx, inst, instance.ActionPause, nil)
+			return nil
+		}
+	}
 	by, err := e.spawnLinks.CascadePausedBy(ctx, inst.ID)
 	if err != nil {
 		return fmt.Errorf("reading cascade pause of %s: %w", inst.ID, err)
@@ -1872,7 +1901,7 @@ func (e *Engine) repause(ctx context.Context, inst *instance.Instance) error {
 		e.recordIntervention(ctx, inst, instance.ActionPause, nil)
 		return nil
 	}
-	if e.cascadePause(context.WithoutCancel(ctx), inst.ID, inst.ID, map[uuid.UUID]bool{inst.ID: true}) == 0 {
+	if e.cascadePause(context.WithoutCancel(ctx), inst.ID, inst.ID, "", map[uuid.UUID]bool{inst.ID: true}) == 0 {
 		return fmt.Errorf("instance %s is not running (state: %s): %w", inst.ID, inst.State, instance.ErrNotRunning)
 	}
 	return nil
@@ -1924,6 +1953,15 @@ func (e *Engine) pauseOwn(ctx context.Context, inst *instance.Instance) error {
 // authorized read below wins, and Resume returns ErrNotPaused with no walker,
 // no resumed event and no intervention record (G-17).
 func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
+	e.interventionMu.Lock()
+	ctx, callbacks := withTerminalDeferrals(ctx)
+	err := e.resumeLocked(ctx, instanceID)
+	e.interventionMu.Unlock()
+	callbacks.drain(e)
+	return err
+}
+
+func (e *Engine) resumeLocked(ctx context.Context, instanceID uuid.UUID) error {
 	inst, err := e.authorizeIntervention(ctx, instanceID)
 	if err != nil {
 		return err
@@ -1956,23 +1994,34 @@ func (e *Engine) Resume(ctx context.Context, instanceID uuid.UUID) error {
 		return err
 	}
 	e.recordIntervention(ctx, inst, instance.ActionResume, nil)
-	e.cascadeResume(context.WithoutCancel(ctx), instanceID, cascadeBy, map[uuid.UUID]bool{instanceID: true})
+	e.cascadeResume(context.WithoutCancel(ctx), instanceID, cascadeBy, "", map[uuid.UUID]bool{instanceID: true})
 	return nil
 }
+
+// restoreWrite is the selected conditional write a restore path executes.
+type restoreWrite func(ctx context.Context, restore instance.PauseRestore) error
 
 // restoreFromPause returns a paused run to where its pause took it from. A run
 // a cascade paused out of the queue goes back to the queue at its original
 // position rather than starting out of turn; everything else resumes by its
 // wait (resumePaused). from is "" when the paused-from state is unknown.
 func (e *Engine) restoreFromPause(ctx context.Context, inst *instance.Instance, from instance.State) error {
+	return e.restoreFromPauseWith(ctx, inst, from, func(ctx context.Context, restore instance.PauseRestore) error {
+		return e.instances.RestorePaused(ctx, inst.ID, restore)
+	})
+}
+
+// restoreFromPauseWith is the shared restore path for plain and keyed callers.
+// Every side effect happens only after the selected restoring write succeeds.
+func (e *Engine) restoreFromPauseWith(ctx context.Context, inst *instance.Instance, from instance.State, write restoreWrite) error {
 	if from != instance.StateQueued {
-		return e.resumePaused(ctx, inst)
+		return e.resumePaused(ctx, inst, write)
 	}
 	queuedAt := time.Now()
 	if inst.QueuedAt != nil {
 		queuedAt = *inst.QueuedAt
 	}
-	if err := e.instances.RestorePaused(ctx, inst.ID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: queuedAt}); err != nil {
+	if err := write(ctx, instance.PauseRestore{State: instance.StateQueued, QueuedAt: queuedAt}); err != nil {
 		return fmt.Errorf("re-queueing %s: %w", inst.ID, err)
 	}
 	e.publishResumedEvent(inst.ID)
@@ -1982,22 +2031,22 @@ func (e *Engine) restoreFromPause(ctx context.Context, inst *instance.Instance, 
 
 // resumePaused moves a paused run back to the state its wait implies. It does
 // no authorization and records no intervention; callers do both.
-func (e *Engine) resumePaused(ctx context.Context, inst *instance.Instance) error {
+func (e *Engine) resumePaused(ctx context.Context, inst *instance.Instance, write restoreWrite) error {
 	switch {
 	case inst.WebhookToken != nil:
-		return e.resumeFromWebhookWait(ctx, inst.ID, inst)
+		return e.resumeFromWebhookWait(ctx, inst.ID, inst, write)
 	case inst.WaitingUntil != nil:
-		return e.resumeFromTimerWait(ctx, inst.ID, inst)
+		return e.resumeFromTimerWait(ctx, inst.ID, inst, write)
 	default:
-		return e.resumeFromRunning(ctx, inst.ID)
+		return e.resumeFromRunning(ctx, inst.ID, write)
 	}
 }
 
 // resumeFromWebhookWait handles resume for instances paused during a webhook wait.
-func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
+func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance, write restoreWrite) error {
 	// Webhook received while paused -> go to queued.
 	if inst.WebhookReceivedAt != nil {
-		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
+		if err := write(ctx, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -2011,7 +2060,7 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 		if inst.CurrentNodeID != nil {
 			failedNodeID = *inst.CurrentNodeID
 		}
-		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateFailed, FailedNodeID: failedNodeID}); err != nil {
+		if err := write(ctx, instance.PauseRestore{State: instance.StateFailed, FailedNodeID: failedNodeID}); err != nil {
 			return fmt.Errorf("failed to fail expired webhook instance on resume: %w", err)
 		}
 		if e.webhookRegistry != nil {
@@ -2023,12 +2072,12 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 			Data:      map[string]any{"reason": "webhook timeout expired while paused"},
 		})
 		// A failed run may be somebody's awaited child.
-		e.OnChildTerminal(context.Background(), instanceID)
+		e.notifyChildTerminal(ctx, instanceID)
 		return nil
 	}
 
 	// No webhook received and timeout not expired -> go back to waiting.
-	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
+	if err := write(ctx, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2036,12 +2085,12 @@ func (e *Engine) resumeFromWebhookWait(ctx context.Context, instanceID uuid.UUID
 }
 
 // resumeFromTimerWait handles resume for instances paused during a timer delay.
-func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance) error {
+func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, inst *instance.Instance, write restoreWrite) error {
 	// Timer expired while paused -> go to queued.
 	if time.Now().After(*inst.WaitingUntil) {
 		// Keep waiting_until: the run reads it to complete the timer node
 		// (consumeFinishedWait) instead of arming a new timer.
-		if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
+		if err := write(ctx, instance.PauseRestore{State: instance.StateQueued, QueuedAt: time.Now()}); err != nil {
 			return fmt.Errorf("failed to set queued: %w", err)
 		}
 		e.publishResumedEvent(instanceID)
@@ -2050,7 +2099,7 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 	}
 
 	// Timer has not expired -> go back to waiting.
-	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
+	if err := write(ctx, instance.PauseRestore{State: instance.StateWaiting}); err != nil {
 		return fmt.Errorf("failed to update state: %w", err)
 	}
 	e.publishResumedEvent(instanceID)
@@ -2067,9 +2116,9 @@ func (e *Engine) resumeFromTimerWait(ctx context.Context, instanceID uuid.UUID, 
 // under e.walkersMu, the same lock parkWalker takes to re-check the state and
 // deregister. Exactly one of two outcomes follows: the live walker sees
 // `running` and carries on, or it has already parked and a fresh walker starts.
-func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID) error {
+func (e *Engine) resumeFromRunning(ctx context.Context, instanceID uuid.UUID, write restoreWrite) error {
 	e.walkersMu.Lock()
-	if err := e.instances.RestorePaused(ctx, instanceID, instance.PauseRestore{State: instance.StateRunning}); err != nil {
+	if err := write(ctx, instance.PauseRestore{State: instance.StateRunning}); err != nil {
 		e.walkersMu.Unlock()
 		return fmt.Errorf("failed to update state: %w", err)
 	}
