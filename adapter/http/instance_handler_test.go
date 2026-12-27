@@ -1065,9 +1065,11 @@ func TestPauseResume_HoldQuery(t *testing.T) {
 		wantCall string
 	}{
 		{"pause with hold", "/instances/%s/pause?hold=k", "PauseHold:k"},
+		{"pause with encoded hold", "/instances/%s/pause?hold=a%20b%2Fc", "PauseHold:a b/c"},
 		{"pause without hold", "/instances/%s/pause", "Pause"},
 		{"pause with other well-formed query", "/instances/%s/pause?other=1", "Pause"},
 		{"resume with hold", "/instances/%s/resume?hold=k", "ResumeHold:k"},
+		{"resume with encoded hold", "/instances/%s/resume?hold=a%20b%2Fc", "ResumeHold:a b/c"},
 		{"resume without hold", "/instances/%s/resume", "Resume"},
 		{"resume with other well-formed query", "/instances/%s/resume?other=1", "Resume"},
 	}
@@ -1077,7 +1079,7 @@ func TestPauseResume_HoldQuery(t *testing.T) {
 			var got []string
 			calls(svc, &got)
 			id := uuid.New()
-			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(tc.path, id.String()), nil)
+			req := httptest.NewRequest(http.MethodPost, strings.Replace(tc.path, "%s", id.String(), 1), nil)
 			req = withChiURLParam(req, "id", id.String())
 			w := httptest.NewRecorder()
 			if strings.Contains(tc.path, "/pause") {
@@ -1089,13 +1091,16 @@ func TestPauseResume_HoldQuery(t *testing.T) {
 			assert.Equal(t, []string{tc.wantCall}, got)
 		})
 	}
-	for _, path := range []string{"/instances/%s/pause?hold=", "/instances/%s/resume?hold="} {
+	for _, path := range []string{
+		"/instances/%s/pause?hold=", "/instances/%s/resume?hold=",
+		"/instances/%s/pause?hold", "/instances/%s/resume?hold",
+	} {
 		t.Run("empty hold "+path, func(t *testing.T) {
 			h, _, _, _, svc := newInstanceHandler()
 			var got []string
 			calls(svc, &got)
 			id := uuid.New()
-			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(path, id.String()), nil)
+			req := httptest.NewRequest(http.MethodPost, strings.Replace(path, "%s", id.String(), 1), nil)
 			req = withChiURLParam(req, "id", id.String())
 			w := httptest.NewRecorder()
 			if strings.Contains(path, "/pause") {
@@ -1116,10 +1121,51 @@ func TestPauseResume_HoldQuery(t *testing.T) {
 			var got []string
 			calls(svc, &got)
 			id := uuid.New()
-			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf(path, id.String()), nil)
+			req := httptest.NewRequest(http.MethodPost, strings.Replace(path, "%s", id.String(), 1), nil)
 			req = withChiURLParam(req, "id", id.String())
 			w := httptest.NewRecorder()
 			if strings.Contains(path, "/pause") {
+				h.Pause(w, req)
+			} else {
+				h.Resume(w, req)
+			}
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			var resp adapthttp.ErrorResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			assert.Equal(t, "BAD_REQUEST", resp.Code)
+			assert.Empty(t, got)
+		})
+	}
+	for _, path := range []string{"/instances/%s/pause?other=%zz", "/instances/%s/resume?other=%zz"} {
+		t.Run("malformed query without hold "+path, func(t *testing.T) {
+			h, _, _, _, svc := newInstanceHandler()
+			var got []string
+			calls(svc, &got)
+			id := uuid.New()
+			req := httptest.NewRequest(http.MethodPost, strings.Replace(path, "%s", id.String(), 1), nil)
+			req = withChiURLParam(req, "id", id.String())
+			w := httptest.NewRecorder()
+			if strings.Contains(path, "/pause") {
+				h.Pause(w, req)
+			} else {
+				h.Resume(w, req)
+			}
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			var resp adapthttp.ErrorResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			assert.Equal(t, "BAD_REQUEST", resp.Code)
+			assert.Empty(t, got)
+		})
+	}
+	for _, op := range []string{"pause", "resume"} {
+		t.Run("bad UUID with hold "+op, func(t *testing.T) {
+			h, _, _, _, svc := newInstanceHandler()
+			var got []string
+			calls(svc, &got)
+			req := httptest.NewRequest(http.MethodPost, "/instances/bad-uuid/"+op+"?hold=k", nil)
+			req = withChiURLParam(req, "id", "bad-uuid")
+			w := httptest.NewRecorder()
+			if op == "pause" {
 				h.Pause(w, req)
 			} else {
 				h.Resume(w, req)
@@ -1148,6 +1194,61 @@ func TestPauseResume_HoldQuery(t *testing.T) {
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal(t, "CONFLICT", resp.Code)
 		assert.Contains(t, resp.Error, "hold was replaced")
+	})
+	t.Run("hold failures map like the plain operations", func(t *testing.T) {
+		failureCases := []struct {
+			name       string
+			op         string
+			err        error
+			wantStatus int
+			wantCode   string
+			wantMsg    string
+		}{
+			{"pause hold not running", "pause", fmt.Errorf("instance %s is not running: %w", uuid.Nil, instance.ErrNotRunning), http.StatusConflict, "CONFLICT", "not running"},
+			{"pause hold not found", "pause", fmt.Errorf("instance %s: %w", uuid.Nil, instance.ErrNotFound), http.StatusNotFound, "NOT_FOUND", "not found"},
+			{"pause hold forbidden", "pause", fmt.Errorf("instance %s: %w", uuid.Nil, instance.ErrForbidden), http.StatusForbidden, "FORBIDDEN", "forbidden"},
+			{"pause hold internal error", "pause", fmt.Errorf("synthetic db failure"), http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error"},
+			{"resume hold not paused", "resume", fmt.Errorf("instance %s is not paused: %w", uuid.Nil, instance.ErrNotPaused), http.StatusConflict, "CONFLICT", "not paused"},
+			{"resume hold not found", "resume", fmt.Errorf("instance %s: %w", uuid.Nil, instance.ErrNotFound), http.StatusNotFound, "NOT_FOUND", "not found"},
+			{"resume hold internal error", "resume", fmt.Errorf("synthetic db failure"), http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error"},
+		}
+		for _, tc := range failureCases {
+			t.Run(tc.name, func(t *testing.T) {
+				h, _, _, _, svc := newInstanceHandler()
+				id := uuid.New()
+				if tc.op == "pause" {
+					svc.pauseHoldFn = func(gotID uuid.UUID, key string) error {
+						assert.Equal(t, id, gotID)
+						assert.Equal(t, "k", key)
+						return tc.err
+					}
+				} else {
+					svc.resumeHoldFn = func(gotID uuid.UUID, key string) error {
+						assert.Equal(t, id, gotID)
+						assert.Equal(t, "k", key)
+						return tc.err
+					}
+				}
+				req := httptest.NewRequest(http.MethodPost, "/instances/"+id.String()+"/"+tc.op+"?hold=k", nil)
+				req = withChiURLParam(req, "id", id.String())
+				w := httptest.NewRecorder()
+				if tc.op == "pause" {
+					h.Pause(w, req)
+				} else {
+					h.Resume(w, req)
+				}
+				assert.Equal(t, tc.wantStatus, w.Code)
+				var resp adapthttp.ErrorResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, tc.wantCode, resp.Code)
+				if tc.wantStatus >= 500 {
+					assert.Equal(t, "internal server error", resp.Error)
+					assert.NotContains(t, resp.Error, "synthetic")
+				} else {
+					assert.Contains(t, resp.Error, tc.wantMsg)
+				}
+			})
+		}
 	})
 }
 
