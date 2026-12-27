@@ -101,6 +101,7 @@ func TestUsabilityPiRestrictionsRoot(t *testing.T) {
 			_, _, err := ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: provider.ProfileKindAgent, Backend: "pi", ConnectionRef: "pi-api", Model: "openai/" + model})
 			require.NoError(t, err)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/pi?token=private-setting")
+			settleRunnerInventoryForTest(t, ds)
 			require.NoError(t, ds.Start(ctx))
 			rootTicker(t, intervals)
 			mu.Lock()

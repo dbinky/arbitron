@@ -252,24 +252,6 @@ func (ds *domainStack) startReadyWorkers(ctx context.Context) {
 	if ds.runners != nil {
 		ds.runners.startInventory(ctx, &ds.background)
 		ds.runners.monitor.Start(ctx)
-		// The monitor's immediate pass can race the inventory worker's first
-		// Sync. Once first registration commits the sources, run one pass so
-		// health observation does not wait a full probe interval.
-		if reg := ds.runners.registration; reg != nil {
-			ds.background.Add(1)
-			go func() {
-				defer ds.background.Done()
-				select {
-				case <-reg.FirstSuccess():
-					if ctx.Err() == nil {
-						if err := ds.runners.monitor.Tick(ctx); err != nil && ctx.Err() == nil && ds.logger != nil {
-							ds.logger.Warn("runner health tick after registration failed", "error", err)
-						}
-					}
-				case <-ctx.Done():
-				}
-			}()
-		}
 	}
 }
 

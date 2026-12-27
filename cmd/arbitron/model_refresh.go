@@ -191,9 +191,19 @@ func newModelRefresh(d modelRefreshDeps) (*modelRefresh, error) {
 		}
 	}
 	admin := &modelcatalog.AdminService{Store: d.Store, Refresh: adminRefresh}
+	var discoveryAdmission func() error
+	if d.DiscoveryAdmission != nil {
+		admit := d.DiscoveryAdmission
+		discoveryAdmission = func() error {
+			if !admit() {
+				return runner.ErrRunnerInventoryNotReady
+			}
+			return nil
+		}
+	}
 	candidates, err := modelcatalog.NewCandidateService(modelcatalog.CandidateDeps{
 		Store: d.Store, Inventory: d.Inventory, Pipeline: pipeline, Coordinator: coordinator, Gate: d.Gate, Mapper: mapper, Clock: clock,
-		DiscoveryAdmission: d.DiscoveryAdmission,
+		DiscoveryAdmission: discoveryAdmission,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("model refresh candidate source: %w", err)

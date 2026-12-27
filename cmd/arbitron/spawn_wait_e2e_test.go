@@ -45,6 +45,7 @@ func bootWaitStackWith(t *testing.T, childOutcome string, perUserCap int, holdSe
 	ds, err := initDomain(context.Background(), writeWaitStackConfig(t, childOutcome, perUserCap, holdSeconds))
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	settleRunnerInventoryForTest(t, ds)
 	return ds
 }
 

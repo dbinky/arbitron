@@ -528,13 +528,27 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		pipe.initialize(3 * time.Second)
 		checkClosed("after-initialize")
 		pipe.initialized()
-		select {
-		case call := <-runnerFake.entered:
-			assert.Equal(t, []string{"--version"}, call.Args)
-		case <-time.After(5 * time.Second):
-			t.Fatal("initialized notification did not launch automatic inventory")
+		versionSeen := false
+		versionDeadline := time.After(5 * time.Second)
+		for !versionSeen {
+			select {
+			case call := <-runnerFake.entered:
+				if len(call.Args) == 1 && call.Args[0] == "--version" && strings.Contains(strings.ToLower(call.Bin), "claude") {
+					versionSeen = true
+				}
+			case <-versionDeadline:
+				t.Fatal("initialized notification did not launch automatic inventory")
+			}
 		}
-		assert.Equal(t, 1, runnerFake.total(), "automatic version launch is held")
+		// The admitted monitor's immediate first Tick observes the persisted
+		// healthy subscription sources; wait for it before measuring request I/O.
+		require.Eventually(t, func() bool {
+			vers, auth := runnerFake.counts()
+			codexVers, codexLogin := runnerFake.codexCounts()
+			return vers == 2 && auth == 2 && codexVers == 1 && codexLogin == 1
+		}, 5*time.Second, 20*time.Millisecond, "the monitor immediate first Tick completes")
+		assert.Equal(t, 4, runnerFake.total(), "automatic version launch is held; the rest is the immediate monitor Tick")
+		_, authBefore := runnerFake.counts()
 
 		// Replay the explicit operations at the transport boundary while first
 		// registration is still incomplete.
@@ -562,6 +576,8 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		models := pipe.call("models", "connection_models", map[string]any{"name": "absent"}, 5*time.Second)
 		require.True(t, models.IsError)
 		assert.Equal(t, "NOT_FOUND", models.Code, models.Text)
+		_, authAfter := runnerFake.counts()
+		assert.Equal(t, authBefore+1, authAfter, "only the explicit source probe adds one read-only auth launch")
 
 		runnerFake.Release()
 		awaitStartupRegistration(t, ds, 10*time.Second)
