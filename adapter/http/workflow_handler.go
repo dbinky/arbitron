@@ -19,6 +19,7 @@ import (
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/layout"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -94,6 +95,13 @@ type WorkflowHandler struct {
 	stats          workflowStatsReader
 	profileChecker workflow.ProfileChecker
 	connChecker    workflow.ConnectionChecker
+	readiness      workflow.ProfileReadinessReader
+}
+
+// SetProfileReadiness makes explicit validation report each profile's effective
+// definition and readiness. Unset (nil) keeps the checker-based passes.
+func (h *WorkflowHandler) SetProfileReadiness(r workflow.ProfileReadinessReader) {
+	h.readiness = r
 }
 
 // SetConnectionChecker injects the workflow.ConnectionChecker used to validate
@@ -318,7 +326,13 @@ func (h *WorkflowHandler) Validate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Use the same caller-scoped group and spawn checks as MCP validation.
 	opts := h.wfSvc.GroupValidateOptions(r.Context())
-	errs := workflow.Validate(wf, checker, h.profileChecker, h.connChecker, opts...)
+	var errs []workflow.ValidationError
+	if h.readiness == nil {
+		errs = workflow.Validate(wf, checker, h.profileChecker, h.connChecker, opts...)
+	} else if errs, err = workflow.ValidateWithProfileReadiness(r.Context(), wf, checker, h.readiness, opts...); err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate workflow")
+		return
+	}
 	WriteJSON(w, http.StatusOK, apimap.ValidationResult(!hasHardValidationError(errs), errs))
 }
 
@@ -380,6 +394,11 @@ func (h *WorkflowHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, instance.ErrInvalidPriority) {
 			classification := apimap.Classify(err)
 			WriteError(w, classification.Status, classification.Code, err.Error())
+			return
+		}
+		if errors.Is(err, provider.ErrSecondModelFamilyRequired) {
+			classification := apimap.Classify(err)
+			WriteError(w, classification.Status, classification.Code, provider.ErrSecondModelFamilyRequired.Error())
 			return
 		}
 		if errors.Is(err, engine.ErrInvalidDepartmentOverride) {

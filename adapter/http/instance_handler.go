@@ -15,6 +15,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/provider"
 )
 
 // InstanceService defines the engine methods needed by instance handlers.
@@ -129,6 +130,8 @@ var engineErrorSentinels = []error{
 	instance.ErrCannotCancel,
 	instance.ErrCannotRetry,
 	instance.ErrCannotRerun,
+	// A rerun is a new run, so it meets the same start refusal as a trigger.
+	provider.ErrSecondModelFamilyRequired,
 }
 
 // mapEngineError maps an engine error to its HTTP status via the shared classifier.

@@ -440,7 +440,12 @@ func workflowValidateHandler(srv *Server) server.ToolHandlerFunc {
 		}
 		// The same caller-scoped group and spawn checks as REST validation.
 		opts := workflowSvc(srv).GroupValidateOptions(ctx)
-		findings := workflow.Validate(wf, checker, srv.deps.ProfileChecker, srv.deps.ConnChecker, opts...)
+		var findings []workflow.ValidationError
+		if srv.deps.ProfileReadiness == nil {
+			findings = workflow.Validate(wf, checker, srv.deps.ProfileChecker, srv.deps.ConnChecker, opts...)
+		} else if findings, err = workflow.ValidateWithProfileReadiness(ctx, wf, checker, srv.deps.ProfileReadiness, opts...); err != nil {
+			return ToolError(err), nil
+		}
 		return MarshalResult(apimap.ValidationResult(!hasHardValidationError(findings), findings))
 	}
 }
