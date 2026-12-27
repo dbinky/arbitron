@@ -45,7 +45,7 @@ func TestSeedDiscoveryEventDeliveredAfterInterruptedFirstBootRoot(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			receiver := newAnnouncementReceiver(t)
 			leaf := &lifecycleHTTP{source: []string{rootOld, rootNew}}
-			ds, _, _ := buildLifecycleRootWithDependencies(t, seed, leaf, ModelDependencies{AnnouncementTransport: receiver.transport})
+			ds, _, _ := buildLifecycleRootWithDependencies(t, lifecycleClaudeStub(t)+seed, leaf, ModelDependencies{AnnouncementTransport: receiver.transport})
 			ctx := lifecycleConnection(t, ds)
 			if tc.atDiscovery != "" {
 				setAnnouncementDestination(t, ctx, ds, tc.atDiscovery)
@@ -164,7 +164,7 @@ func TestPendingSeedRetryDiscoveryEventDeliveredOnceRoot(t *testing.T) {
 				}
 				return leaf.fetch(r)
 			})
-			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, lifecycleFollowing, leaf, ModelDependencies{FetchTransport: fetch, AnnouncementTransport: receiver.transport})
+			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, lifecycleClaudeStub(t)+lifecycleFollowing, leaf, ModelDependencies{FetchTransport: fetch, AnnouncementTransport: receiver.transport})
 			ctx := lifecycleConnection(t, ds)
 			if tc.atDiscovery != "" {
 				setAnnouncementDestination(t, ctx, ds, tc.atDiscovery)
