@@ -44,14 +44,9 @@ func (r *StepCommitRepo) LoadRetryState(ctx context.Context, invocationID uuid.U
 	if p.RetryNotBefore, err = nullStringToTimePtr(row.RetryDeadline); err != nil {
 		return none, nil, 0, err
 	}
-	var budget *int
-	switch v := row.RetryBudget.(type) {
-	case nil:
-	case int64:
-		n := int(v)
-		budget = &n
-	default:
-		return none, nil, 0, fmt.Errorf("reading retry budget: unexpected type %T", v)
+	budget, err := parseRetryBudget(row.RetryBudget)
+	if err != nil {
+		return none, nil, 0, err
 	}
 	if row.RetryLastExecutionID.Valid {
 		runID, err := parseUUID(row.RetryRunID)
@@ -67,6 +62,18 @@ func (r *StepCommitRepo) LoadRetryState(ctx context.Context, invocationID uuid.U
 		}
 	}
 	return p, budget, int(row.RetryReopened.Int64), nil
+}
+
+func parseRetryBudget(v any) (*int, error) {
+	switch v := v.(type) {
+	case nil:
+		return nil, nil
+	case int64:
+		n := int(v)
+		return &n, nil
+	default:
+		return nil, fmt.Errorf("reading retry budget: unexpected type %T", v)
+	}
 }
 
 func readRetryState(ctx context.Context, q *generated.Queries, invocationID uuid.UUID) (generated.ReadRetryStateRow, error) {
@@ -121,10 +128,14 @@ func (r *StepCommitRepo) ReopenRetryBudget(ctx context.Context, invocationID uui
 			engine.ErrRetryProgressConflict, invocationID, additionalAttempts,
 			row.RetryCommittedAt.Valid, row.RetryExhausted.Int64 != 0)
 	}
+	budget, err := parseRetryBudget(row.RetryBudget)
+	if err != nil {
+		return fmt.Errorf("retry reopen: %w", err)
+	}
 	// SQLite would turn an overflowing sum into a REAL that no read accepts.
 	base := row.RetryAttempt.Int64
-	if v, ok := row.RetryBudget.(int64); ok {
-		base = v
+	if budget != nil {
+		base = int64(*budget)
 	}
 	if int64(additionalAttempts) > math.MaxInt64-base {
 		return fmt.Errorf("%w: reopening invocation %s by %d attempts overflows its budget of %d",
