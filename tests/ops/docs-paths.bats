@@ -59,6 +59,22 @@ c() { git -C "$R" -c user.email=t@t -c user.name=t commit -qm "$1"; }
   [ "$status" -eq 0 ]; [ "$output" = "mixed" ]
 }
 
+@test "markdown inside the orchestrator workflow export is code" {
+  mkdir -p docs/state/orchestrator/arbitron-export/ARB-fix
+  echo note > docs/state/orchestrator/arbitron-export/ARB-fix/README.md
+  git add -A; c export-md
+  run "$SCRIPT" main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "none" ]
+}
+
+@test "a sibling directory with the export prefix stays docs" {
+  mkdir -p docs/state/orchestrator/arbitron-export-old
+  echo note > docs/state/orchestrator/arbitron-export-old/README.md
+  git add -A; c export-prefix
+  run "$SCRIPT" main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "only" ]
+}
+
 @test "an image outside docs/ is not docs (code can import it)" {
   printf '\x89PNG' > dashboard/public/logo.png; git add -A; c img
   run "$SCRIPT" main HEAD

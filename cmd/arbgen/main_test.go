@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -181,5 +182,156 @@ func TestMakeArbSamples(t *testing.T) {
 	}
 	if !bytes.Equal(other, changed) {
 		t.Error("another sample's changed file was modified by make arb-samples")
+	}
+}
+
+func writeTextFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunFailureLeavesSamplesUntouched(t *testing.T) {
+	root := repoRoot(t)
+	cases := []struct {
+		name string
+		opts func(t *testing.T, samples string) options
+	}{
+		{
+			"missing table",
+			func(t *testing.T, samples string) options {
+				return options{
+					samplesDir: samples,
+					exportDir:  filepath.Join(root, "docs", "state", "orchestrator", "arbitron-export"),
+					libDir:     filepath.Join(root, "scripts", "arb", "lib"),
+					tablePath:  filepath.Join(t.TempDir(), "missing.json"),
+				}
+			},
+		},
+		{
+			"missing export",
+			func(t *testing.T, samples string) options {
+				return options{
+					samplesDir: samples,
+					exportDir:  filepath.Join(t.TempDir(), "missing-export"),
+					libDir:     filepath.Join(root, "scripts", "arb", "lib"),
+					tablePath:  filepath.Join(root, "internal", "arbgen", "table.json"),
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			samples := filepath.Join(t.TempDir(), "samples")
+			sentinels := map[string]string{
+				filepath.Join(samples, "ARB-fix", "workflow.json"): "{}\n",
+				filepath.Join(samples, "_lib", "arb", "keep.txt"):  "keep\n",
+				filepath.Join(samples, "other", "keep.txt"):        "other\n",
+			}
+			for path, body := range sentinels {
+				writeTextFile(t, path, body)
+			}
+			if err := run(tc.opts(t, samples)); err == nil {
+				t.Fatal("run succeeded, want an error")
+			}
+			for path, want := range sentinels {
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Errorf("%s was removed or changed on failed run: %v", path, err)
+					continue
+				}
+				if string(got) != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunMinimalFixtureCleansNestedStaleFilesAndCreatesMissingDir(t *testing.T) {
+	temp := t.TempDir()
+	exportDir := filepath.Join(temp, "export")
+	libDir := filepath.Join(temp, "lib")
+	tablePath := filepath.Join(temp, "table.json")
+	writeTextFile(t, filepath.Join(exportDir, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "init", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh"}}
+  ],
+  "edges": []
+}`)
+	writeTextFile(t, filepath.Join(libDir, "a.sh"), "a\n")
+	tbl := arbgen.Table{
+		Workflows:    []string{"WF"},
+		Roles:        map[string]string{},
+		RoleFamilies: map[string]arbgen.RoleFamily{},
+		Literals:     map[string][]arbgen.LiteralEntry{"WF": nil},
+		Routes:       map[string][]arbgen.RouteEntry{"WF": nil},
+		Descriptions: map[string]arbgen.DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+		Labels:       map[string][]arbgen.LabelEntry{"WF": nil},
+	}
+	raw, err := json.MarshalIndent(tbl, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTextFile(t, tablePath, string(raw)+"\n")
+
+	expected, err := arbgen.Generate(exportDir, libDir, tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	samples := filepath.Join(temp, "samples")
+	staleWorkflow := filepath.Join(samples, "WF", "nested", "stale.txt")
+	staleLib := filepath.Join(samples, "_lib", "arb", "nested", "stale.txt")
+	other := filepath.Join(samples, "other", "keep.txt")
+	writeTextFile(t, staleWorkflow, "stale\n")
+	writeTextFile(t, staleLib, "stale\n")
+	writeTextFile(t, other, "other\n")
+
+	if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for rel, want := range expected {
+		got, err := os.ReadFile(filepath.Join(samples, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Errorf("generated file %s missing: %v", rel, err)
+			continue
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("generated file %s differs from Generate output", rel)
+		}
+	}
+	for _, stale := range []string{staleWorkflow, staleLib} {
+		if _, err := os.Stat(stale); !os.IsNotExist(err) {
+			t.Errorf("nested stale file %s was not removed (err=%v)", stale, err)
+		}
+	}
+	gotOther, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOther) != "other\n" {
+		t.Errorf("other sample file = %q, want untouched", gotOther)
+	}
+
+	fresh := filepath.Join(temp, "fresh", "samples")
+	if err := run(options{samplesDir: fresh, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err != nil {
+		t.Fatalf("run into missing samples directory: %v", err)
+	}
+	for rel, want := range expected {
+		got, err := os.ReadFile(filepath.Join(fresh, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Errorf("fresh generated file %s missing: %v", rel, err)
+			continue
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("fresh generated file %s differs from Generate output", rel)
+		}
 	}
 }

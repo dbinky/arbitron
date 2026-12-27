@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -122,8 +123,9 @@ func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
 			return nil, fmt.Errorf("reading referenced lib file %s: %w", ref, err)
 		}
 		files["_lib/arb/"+ref] = data
+		dir := path.Dir(ref)
 		for _, m := range hereRefRE.FindAllSubmatch(data, -1) {
-			sibling := string(m[1])
+			sibling := path.Join(dir, string(m[1]))
 			if !seen[sibling] {
 				names = append(names, sibling)
 			}
