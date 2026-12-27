@@ -70,8 +70,8 @@ plugin_manifest_contract() {
     "(0|[1-9][0-9]*)" as $num |
     "(\($num)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" as $pre |
     "[0-9A-Za-z-]+" as $build |
-    ("^\($num)[.]\($num)[.]\($num)" +
-      "(-\($pre)([.]\($pre))*)?([+]\($build)([.]\($build))*)?$") as $semver |
+    ("\\A\($num)[.]\($num)[.]\($num)" +
+      "(-\($pre)([.]\($pre))*)?([+]\($build)([.]\($build))*)?\\z") as $semver |
     .name == "arbitron" and
     (.version | type == "string" and test($semver)) and
     (.author | type == "object" and (.name | type == "string" and length > 0))
@@ -204,7 +204,7 @@ copy_repo_fixture() {
   backup="$BATS_TEST_TMPDIR/plugin.json"
   cp "$manifest" "$backup"
 
-  for version in "" latest 1.2 v1.2.3 01.2.3 1.02.3 1.2.03 1.2.3- 1.2.3+ 1.2.3-a..b 1.2.3-01 1.2.3-a.00; do
+  for version in "" latest 1.2 v1.2.3 01.2.3 1.02.3 1.2.03 1.2.3- 1.2.3+ 1.2.3-a..b 1.2.3-01 1.2.3-a.00 $'1.2.3\n'; do
     jq --arg v "$version" '.version = $v' "$backup" > "$manifest"
     run plugin_manifest_contract "$manifest"
     [ "$status" -ne 0 ] || { echo "accepted bad version '$version'"; return 1; }
