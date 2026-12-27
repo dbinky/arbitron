@@ -1,7 +1,7 @@
 # 0048: A server setting expires failed and cancelled runs' workspaces
 
 - **Source:** DR-013, question 1 (answered 1B, 2026-12-09, delegated by the owner)
-- **Status:** Superseded by [0202](0202-workspace-expiry-is-on-by-default.md)
+- **Status:** Superseded by [0210](0210-workspace-expiry-is-on-by-default.md)
 - **Applies to:** the engine's workspace retention
 
 ## Decision
