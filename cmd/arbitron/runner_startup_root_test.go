@@ -205,7 +205,9 @@ func newStartupFixture(t *testing.T, probeInterval int) *startupFixture {
 		"  - alias: fixed\n    kind: chat\n    model: claude-sonnet-4-5\n" +
 		"  - alias: worker\n    kind: chat\n    selection_mode: following\n    follow_target:\n      provider: anthropic\n      tier: sonnet\n"
 	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
-	return &startupFixture{root: root, configPath: configPath, workspace: ws, dbPath: filepath.Join(root, "arbitron.db"), claudeBin: claudeBin, isolatedBin: isolated, sentinelLog: sentinelLog}
+	dbPath := filepath.Join(root, "arbitron.db")
+	premigrateDatabase(t, dbPath)
+	return &startupFixture{root: root, configPath: configPath, workspace: ws, dbPath: dbPath, claudeBin: claudeBin, isolatedBin: isolated, sentinelLog: sentinelLog}
 }
 
 func (f *startupFixture) deps(r *startupCountedRunner, fetches, providerCalls *atomic.Int32) ModelDependencies {
@@ -401,6 +403,20 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		var ds *domainStack
 		var err error
 		go func() { defer close(done); ds, err = startMCPStack(ctx, f.configPath, deps) }()
+		// Join startup and close whatever it returned even when an assertion or
+		// the watchdog below fails the test first.
+		t.Cleanup(func() {
+			cancel()
+			runnerFake.Release()
+			select {
+			case <-done:
+				if ds != nil {
+					ds.Close(context.Background())
+				}
+			case <-time.After(30 * time.Second):
+				t.Error("startup cleanup did not join")
+			}
+		})
 		select {
 		case <-done:
 			require.NoError(t, err)
@@ -409,7 +425,6 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("startup did not return within watchdog")
 		}
-		t.Cleanup(func() { ds.Close(context.Background()) })
 		assert.Zero(t, runnerFake.total(), "startup launches no harness")
 		assert.Zero(t, fetches.Load())
 		assert.Zero(t, providerCalls.Load())

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,4 +88,17 @@ func settleRunnerInventoryForTest(t *testing.T, ds *domainStack) {
 	require.NotNil(t, ds.runners)
 	ds.readiness.Signal()
 	require.NoError(t, ds.runners.registration.syncOnce(context.Background()))
+}
+
+// premigrateDatabase builds the current schema in a file-backed database before
+// a test starts the clock on a production entry point. Building the schema from
+// empty is the bulk of a first boot under the race detector and is not what
+// startup and shutdown watchdogs measure; the entry point still opens the
+// database and runs its own (no-op) migration pass.
+func premigrateDatabase(t *testing.T, path string) {
+	t.Helper()
+	db, err := adaptsqlite.Open(path)
+	require.NoError(t, err)
+	err = adaptsqlite.RunMigrations(db)
+	require.NoError(t, errors.Join(err, db.Close()))
 }
