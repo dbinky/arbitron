@@ -30,7 +30,8 @@ skill_front_matter() {
     .name == "arbitron" and
     (.version | type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")) and
     (.author | type == "object" and (.name | type == "string" and length > 0))
-  ' plugin/.claude-plugin/plugin.json
+  ' \
+    plugin/.claude-plugin/plugin.json
 
   run claude_isolated plugin validate --json plugin
   [ "$status" -eq 0 ]
