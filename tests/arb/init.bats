@@ -832,3 +832,120 @@ refused_case() {
   [ "$(cat "$WS/work/new-promisor.txt")" = promisor ]
   [ ! -e "$T/RAN_transport" ]
 }
+
+# --- Unhappy paths of the reused merge
+
+# stale_reuse [<file> <content>]: an initialised worktree (OLD) whose target
+# then gains a commit (TIP).
+stale_reuse() {
+  init_lib
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  commit_file "$T/seed" "${1:-later.txt}" "${2:-advanced}"
+  push_from_seed main
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+}
+
+# refused <text>: exit 1, no JSON, <text> on stderr, the branch where it was.
+refused() {
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"$1"* ]]
+  [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$OLD" ]
+}
+
+@test "info/attributes that sets merge is refused even when its pattern holds a #" {
+  stale_reuse
+  for line in '[!#]* merge=union' 'a#b merge=union' '"#x" -merge' '  * !merge' '[attr]m#x merge=ours'; do
+    echo "case: $line"
+    printf '%s\n' "$line" > "$WS/src/.git/info/attributes"
+    init_lib
+    refused info/attributes
+    untouched "$WS/work" "$OLD"
+  done
+}
+
+@test "info/attributes with comments and other attributes does not stop the merge" {
+  stale_reuse
+  printf '# merge=union\n  # * merge=union\n*.txt text\n*.md mergetool=x\n' > "$WS/src/.git/info/attributes"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+}
+
+@test "info/attributes that cannot be read as a file is refused" {
+  stale_reuse
+  rm -f "$WS/src/.git/info/attributes"
+  mkdir -p "$WS/src/.git/info/attributes"
+  init_lib
+  refused info/attributes
+}
+
+@test "a hook command in the work tree's config is refused whatever its case" {
+  stale_reuse
+  git config -f "$WS/src/.git/config" Hook.Evil.Command 'echo secret-value'
+  init_lib
+  refused hook.
+  [[ "$stderr" != *secret-value* ]]
+}
+
+@test "a merge already in progress is refused and left as it was" {
+  stale_reuse
+  git -C "$WS/work" rev-parse HEAD > "$(git -C "$WS/work" rev-parse --git-path MERGE_HEAD)"
+  init_lib
+  refused 'already in progress'
+  [ "$(git -C "$WS/work" rev-parse MERGE_HEAD)" = "$OLD" ]
+}
+
+@test "local edits the merge would overwrite fail init and are kept" {
+  stale_reuse a.txt target-a
+  echo mine > "$WS/work/a.txt"
+  init_lib
+  refused "merging target 'main' failed"
+  [ "$(cat "$WS/work/a.txt")" = mine ]
+}
+
+@test "an untracked file the target adds fails init and is kept" {
+  stale_reuse
+  echo mine > "$WS/work/later.txt"
+  init_lib
+  refused "merging target 'main' failed"
+  [ "$(cat "$WS/work/later.txt")" = mine ]
+}
+
+@test "unrelated local edits survive a successful merge" {
+  stale_reuse
+  echo mine > "$WS/work/a.txt"
+  echo new > "$WS/work/untracked.txt"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(cat "$WS/work/a.txt")" = mine ]
+  [ "$(cat "$WS/work/untracked.txt")" = new ]
+}
+
+@test "a failing pack, import or ref update exits 1 without moving the branch" {
+  stale_reuse
+  real="$(command -v git)"
+  tracking="$(git -C "$WS/work" rev-parse refs/remotes/origin/main)"
+  mkdir -p "$T/tmp"
+  for c in 'pack-objects|cannot pack' 'index-pack|cannot import' 'update-ref|cannot update origin/main'; do
+    echo "case: $c"
+    stub git "case \" \$* \" in *' ${c%%|*} '*) exit 1 ;; esac; exec \"$real\" \"\$@\""
+    TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+    refused "${c#*|}"
+    untouched "$WS/work" "$OLD"
+    [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$tracking" ]
+    [ -z "$(ls -A "$T/tmp")" ]
+  done
+}
+
+@test "a symbolic tracking ref is replaced, never written through" {
+  stale_reuse
+  git -C "$WS/work" branch victim
+  git -C "$WS/work" symbolic-ref refs/remotes/origin/main refs/heads/victim
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$WS/work" rev-parse victim)" = "$OLD" ]
+  [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$TIP" ]
+}

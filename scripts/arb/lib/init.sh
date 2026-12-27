@@ -220,7 +220,7 @@ refuse_unsafe() {
   [ -e "$_at" ] || return 0
   [ -f "$_at" ] && [ -r "$_at" ] || fail "cannot inspect info/attributes; not merging"
   _rc=0
-  LC_ALL=C grep -qE '^[^#]*[[:space:]][-!]?merge([=[:space:]]|$)' "$_at" || _rc=$?
+  LC_ALL=C grep -qE '^[[:space:]]*[^#[:space:]].*[[:space:]][-!]?merge([=[:space:]]|$)' "$_at" || _rc=$?
   [ "$_rc" -eq 1 ] || fail "info/attributes in the git directory sets merge; not merging"
 }
 
