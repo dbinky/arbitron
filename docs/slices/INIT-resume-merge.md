@@ -56,7 +56,7 @@ stdout and the previous head intact.
 
 ## Task 1. Merge the fetched target on resume before reporting init success
 
-- [ ] Add the failing root test `tests/arb/init.bats:resume merges the new target commits into the work branch` in one plain `@test` block with that exact title and a closing brace at column zero.
+- [x] Add the failing root test `tests/arb/init.bats:resume merges the new target commits into the work branch` in one plain `@test` block with that exact title and a closing brace at column zero.
   Use the existing local seed, bare origin and workspace fixtures. Fork
   and push a branch with a work-only commit, then add and push a
   non-conflicting commit to its target. Save the original branch head
@@ -77,14 +77,14 @@ stdout and the previous head intact.
   Require `base_sha` to equal the new target tip and `head_sha` to
   equal the actual HEAD. Inspect the merge commit's author and
   committer name and email against the fixture identity.
-- [ ] Add `resume with nothing new on the target makes no merge commit`
+- [x] Add `resume with nothing new on the target makes no merge commit`
   in the same suite. Seed a remote work branch with a commit on top
   of the current target and run init, then run it again in the same
   workspace. Require success, the identical original work head,
   unchanged merge-base, and a boolean false `merged_target` on both
   invocations. Assert the resume and reuse flags for each invocation
   and that a work-only file survives.
-- [ ] Add `a resume whose merge conflicts exits 1 and leaves the branch at its old head`.
+- [x] Add `a resume whose merge conflicts exits 1 and leaves the branch at its old head`.
   Push a work branch with conflicting changes to tracked files and
   initialise one workspace while the target still points at the fork.
   Advance the target with different changes to the same paths. Exercise
@@ -98,7 +98,7 @@ stdout and the previous head intact.
   would otherwise resolve the conflict in favour of the work branch.
   Require the same conflict failure with this setting present.
   The remote branch also retains its previous head.
-- [ ] Add `a reused worktree merges the target from the trusted fetch`.
+- [x] Add `a reused worktree merges the target from the trusted fetch`.
   Start a fresh worktree against the fixture's non-main target, then
   advance that target on origin, leaving the worktree's target tracking
   ref stale and the new commit absent from its object store. Resume in
@@ -117,7 +117,7 @@ stdout and the previous head intact.
   the expected trusted author and committer identity. Require
   `base_sha` to be the fetched target tip. Resume once more and verify
   no second merge and `merged_target == false`.
-- [ ] Extend `a reused worktree merges the target from the trusted fetch`
+- [x] Extend `a reused worktree merges the target from the trusted fetch`
   with independent hostile-config fixtures in the same Bats block.
   Each starts from a new ordinary linked worktree, with the target
   advanced after that worktree was created and the new tip absent

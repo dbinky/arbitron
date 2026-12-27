@@ -37,6 +37,8 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .resumed)" = false ]
   [ "$(j .base_sha)" = "$MAIN1" ]
   [ "$(j .head_sha)" = "$MAIN1" ]
+  [ "$(j '.merged_target | type')" = boolean ]
+  [ "$(j .merged_target)" = false ]
   [ "$(j .work_dir)" = "$WS/work" ]
   [ "$(j .target)" = main ]
   [ "$(git -C "$WS/work" symbolic-ref --short HEAD)" = arb/feat-x ]
@@ -61,13 +63,18 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   git -C "$T/seed" checkout -q main
   commit_file "$T/seed" later.txt advanced
   push_from_seed main
+  old="$(git -C "$T/origin.git" rev-parse arb/feat-x)"
+  tip="$(git -C "$T/origin.git" rev-parse main)"
   init
   [ "$status" -eq 0 ]
   [ "$(j .resumed)" = true ]
-  [ "$(j .base_sha)" = "$MAIN1" ]
-  [ "$(j .head_sha)" = "$(git -C "$T/origin.git" rev-parse arb/feat-x)" ]
+  [ "$(j .base_sha)" = "$tip" ]
+  head="$(git -C "$WS/work" rev-parse HEAD)"
+  [ "$(j .head_sha)" = "$head" ]
+  git -C "$WS/work" merge-base --is-ancestor "$old" "$head"
+  git -C "$WS/work" merge-base --is-ancestor "$tip" "$head"
   [ -f "$WS/work/work.txt" ]
-  [ ! -f "$WS/work/later.txt" ]
+  [ -f "$WS/work/later.txt" ]
 }
 
 @test "resume after merging the target in: base_sha is the merged target commit" {
@@ -81,6 +88,8 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   push_from_seed main arb/feat-x
   init
   [ "$(j .base_sha)" = "$M2" ]
+  [ "$(j .merged_target)" = false ]
+  [ "$(j .head_sha)" = "$(git -C "$T/origin.git" rev-parse arb/feat-x)" ]
 }
 
 @test "an existing worktree on the branch is reused with its local commits" {
@@ -93,6 +102,8 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .resumed)" = true ]
   [ "$(j .head_sha)" = "$head" ]
   [ "$(j .base_sha)" = "$MAIN1" ]
+  [ "$(j .merged_target)" = false ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
 }
 
 @test "a leftover directory that is not the branch's worktree is replaced" {
@@ -506,4 +517,308 @@ no_identity() {
   run --separate-stderr timeout 60 bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$LIB/init.sh"
   [ "$status" -eq 0 ]
   [ "$(j .reused_worktree)" = true ]
+}
+
+# --- A resumed branch merges its target (record 0201)
+
+# init_lib: init.sh run by path, stderr kept apart.
+init_lib() { run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "${1:-$(snap)}" "$LIB/init.sh"; }
+
+# drop_identity_env: no identity from the environment; fixture commits in the
+# seed still have one, from its own local config.
+drop_identity_env() {
+  git -C "$T/seed" config user.name seed
+  git -C "$T/seed" config user.email seed@example.com
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  unset EMAIL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+}
+
+IDENTITY='arb test|1+arb-test@users.noreply.github.com|arb test|1+arb-test@users.noreply.github.com'
+
+# guarded_git: a delegating git stub. It logs every call, and for the new local
+# commands also GIT_NO_LAZY_FETCH and GIT_ALLOW_PROTOCOL ("1|" when both deny).
+guarded_git() {
+  local real
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' index-pack '*|*' update-ref '*|*' merge '*)
+  printf '%s|%s|%s\n' \"\${GIT_NO_LAZY_FETCH-unset}\" \"\${GIT_ALLOW_PROTOCOL-unset}\" \"\$*\" >> \"$T/env.log\" ;;
+esac
+exec \"$real\" \"\$@\""
+}
+
+# all_guarded <subcommand>...: each was run, and every logged one was denied
+# lazy fetch and every transport.
+all_guarded() {
+  local c
+  for c in "$@"; do grep -q -- " $c " "$T/env.log"; done
+  [ "$(grep -vc '^1||' "$T/env.log")" = 0 ]
+}
+
+# untouched <work> <old head>: the branch, index and tree are as before.
+untouched() {
+  [ "$(git -C "$1" rev-parse HEAD)" = "$2" ]
+  [ "$(git -C "$1" rev-parse refs/heads/arb/feat-x)" = "$2" ]
+  run git -C "$1" rev-parse -q --verify MERGE_HEAD
+  [ "$status" -ne 0 ]
+  [ -z "$(git -C "$1" ls-files -u)" ]
+  [ -z "$(git -C "$1" status --porcelain)" ]
+}
+
+@test "resume merges the new target commits into the work branch" {
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  commit_file "$T/seed" work.txt w1
+  push_from_seed arb/feat-x
+  git -C "$T/seed" checkout -q main
+  commit_file "$T/seed" later.txt advanced
+  push_from_seed main
+  old="$(git -C "$T/seed" rev-parse arb/feat-x)"
+  tip="$(git -C "$T/seed" rev-parse main)"
+  write_identity "$ARB_TRUSTED_ROOT"
+  drop_identity_env
+
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -s 'length == 1 and (.[0] | type == "object")')" = true ]
+  [ "$(j .branch)" = arb/feat-x ]
+  [ "$(j .resumed)" = true ]
+  [ "$(j .reused_worktree)" = false ]
+  [ "$(j '.merged_target | type')" = boolean ]
+  [ "$(j .merged_target)" = true ]
+  head="$(git -C "$WS/work" rev-parse HEAD)"
+  git -C "$WS/work" merge-base --is-ancestor "$old" "$head"
+  git -C "$WS/work" merge-base --is-ancestor "$tip" "$head"
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$old $tip" ]
+  [ "$(git -C "$WS/work" rev-list --merges --count "$old..$head")" = 1 ]
+  [ "$(cat "$WS/work/work.txt")" = w1 ]
+  [ "$(cat "$WS/work/later.txt")" = advanced ]
+  [ "$(j .base_sha)" = "$tip" ]
+  [ "$(j .head_sha)" = "$head" ]
+  [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
+}
+
+@test "resume with nothing new on the target makes no merge commit" {
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  commit_file "$T/seed" work.txt w1
+  push_from_seed arb/feat-x
+  old="$(git -C "$T/seed" rev-parse arb/feat-x)"
+  for reused in false true; do
+    init
+    [ "$status" -eq 0 ]
+    [ "$(j .resumed)" = true ]
+    [ "$(j .reused_worktree)" = "$reused" ]
+    [ "$(j '.merged_target | type')" = boolean ]
+    [ "$(j .merged_target)" = false ]
+    [ "$(j .head_sha)" = "$old" ]
+    [ "$(j .base_sha)" = "$MAIN1" ]
+    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$old" ]
+    [ "$(cat "$WS/work/work.txt")" = w1 ]
+  done
+}
+
+@test "a resume whose merge conflicts exits 1 and leaves the branch at its old head" {
+  commit_file "$T/seed" c.txt base
+  push_from_seed main
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  commit_file "$T/seed" a.txt work-a
+  commit_file "$T/seed" c.txt work-c
+  push_from_seed arb/feat-x
+  old="$(git -C "$T/seed" rev-parse arb/feat-x)"
+  first="$WS"
+  init
+  [ "$status" -eq 0 ]
+  git -C "$T/seed" checkout -q main
+  commit_file "$T/seed" a.txt target-a
+  commit_file "$T/seed" c.txt target-c
+  push_from_seed main
+  guarded_git
+
+  for reused in false true; do
+    if [ "$reused" = false ]; then
+      WS="$T/ws-fresh"; mkdir -p "$WS"
+    else
+      WS="$first"
+      git -C "$WS/work" config branch.arb/feat-x.mergeOptions '-X ours'
+    fi
+    : > "$T/env.log"
+    PATH="$T/stubs:$PATH" init_lib
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *main* ]]
+    [[ "$stderr" == *a.txt* ]]
+    [[ "$stderr" == *c.txt* ]]
+    all_guarded merge 'merge --abort'
+    untouched "$WS/work" "$old"
+    [ "$(cat "$WS/work/a.txt")" = work-a ]
+    [ "$(cat "$WS/work/c.txt")" = work-c ]
+    [ "$(git -C "$T/origin.git" rev-parse arb/feat-x)" = "$old" ]
+  done
+}
+
+# advance_epic <file> <content>: a new commit on origin's epic/runners.
+advance_epic() {
+  git -C "$T/seed" checkout -q epic/runners
+  commit_file "$T/seed" "$1" "$2"
+  push_from_seed epic/runners
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+}
+
+# new_worktree <name>: a fresh linked worktree in its own workspace, then the
+# target advances; the new tip is not in the worktree's object store.
+new_worktree() {
+  echo "case: $1"
+  WS="$T/h-$1"; mkdir -p "$WS"
+  init_lib "$(snap feat-x epic/runners)"
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  advance_epic "new-$1.txt" "$1"
+  run git -C "$WS/work" cat-file -e "$TIP^{commit}"
+  [ "$status" -ne 0 ]
+}
+
+# marker <name>: an executable script that records that it ran.
+marker() {
+  printf '#!/bin/sh\ntouch "%s/RAN_%s"\n' "$T" "$1" > "$T/$1.sh"
+  chmod +x "$T/$1.sh"
+}
+
+# resume_logged: resumes through the guarded stub with a clean log.
+resume_logged() {
+  : > "$T/stub.log"
+  : > "$T/env.log"
+  PATH="$T/stubs:$PATH" init_lib "$(snap feat-x epic/runners)"
+}
+
+# fetched_only_in_trusted: every fetch ran in this run's trusted repo.
+fetched_only_in_trusted() {
+  local trusted
+  trusted="$ARB_TRUSTED_ROOT/repos/$(printf '%s' "$WS" | git hash-object --stdin)"
+  grep -F -- "git -C $trusted " "$T/stub.log" | grep -q ' fetch .*refs/heads/epic/runners:refs/arb/target'
+  [ "$(grep ' fetch ' "$T/stub.log" | grep -vcF -- "git -C $trusted ")" = 0 ]
+}
+
+# merged_ok: a real two-parent merge of the new target, reported truthfully.
+merged_ok() {
+  [ "$status" -eq 0 ]
+  [ "$(j .resumed)" = true ]
+  [ "$(j .reused_worktree)" = true ]
+  [ "$(j '.merged_target | type')" = boolean ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(j .head_sha)" = "$(git -C "$WS/work" rev-parse HEAD)" ]
+  [ "$(j .base_sha)" = "$TIP" ]
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
+  [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
+}
+
+# refused_case <kind> <where>: an unsafe command definition stops the merge.
+refused_case() {
+  local kind="$1" where="$2" name="$1-$2" key value
+  new_worktree "${name//./-}"
+  case "$kind" in
+    merge.driver) key=merge.evil.driver
+      commit_file "$WS/work" merged.txt "$(printf 'work\n2\n3\n4\n5')"
+      OLD="$(git -C "$WS/work" rev-parse HEAD)"
+      advance_epic merged.txt "$(printf '1\n2\n3\n4\n%s' "$name")" ;;
+    core.alternateRefsCommand) key=core.alternateRefsCommand ;;
+    *) key="filter.evil.${kind#filter.}"
+      advance_epic filtered.txt "$name" ;;
+  esac
+  marker evil
+  value="$T/evil.sh"
+  cp "$WS/src/.git/config" "$T/config.bak"
+  case "$where" in
+    local) git -C "$WS/work" config "$key" "$value" ;;
+    include|includeif)
+      git config -f "$WS/src/.git/evil.inc" "$key" "$value"
+      if [ "$where" = include ]; then
+        git -C "$WS/work" config include.path "$WS/src/.git/evil.inc"
+      else
+        git -C "$WS/work" config includeIf.onbranch:arb/feat-x.path "$WS/src/.git/evil.inc"
+      fi ;;
+    worktree)
+      git -C "$WS/work" config extensions.worktreeConfig true
+      git -C "$WS/work" config --worktree "$key" "$value" ;;
+  esac
+  resume_logged
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "${stderr,,}" == *"${key,,}"* ]]
+  [[ "$stderr" != *evil.sh* ]]
+  [ ! -e "$T/RAN_evil" ]
+  cp "$T/config.bak" "$WS/src/.git/config"
+  rm -f "$WS/src/.git/worktrees/work/config.worktree"
+  untouched "$WS/work" "$OLD"
+}
+
+@test "a reused worktree merges the target from the trusted fetch" {
+  git -C "$T/seed" checkout -q epic/runners
+  printf 'filtered.txt filter=evil\nmerged.txt merge=evil\n' > "$T/seed/.gitattributes"
+  commit_file "$T/seed" filtered.txt base
+  commit_file "$T/seed" merged.txt "$(printf '1\n2\n3\n4\n5')"
+  push_from_seed epic/runners
+  write_identity "$ARB_TRUSTED_ROOT"
+  init_lib "$(snap feat-x epic/runners)"
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  drop_identity_env
+  advance_epic later.txt advanced
+  run git -C "$WS/work" cat-file -e "$TIP^{commit}"
+  [ "$status" -ne 0 ]
+  [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/epic/runners)" = "$OLD" ]
+  git -C "$WS/src" config --local --unset-all user.name
+  git -C "$WS/src" config --local --unset-all user.email
+  guarded_git
+
+  resume_logged
+  merged_ok
+  fetched_only_in_trusted
+  [ "$(cat "$WS/work/later.txt")" = advanced ]
+  head="$(git -C "$WS/work" rev-parse HEAD)"
+  resume_logged
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = false ]
+  [ "$(j .head_sha)" = "$head" ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
+
+  # Settings that must not change the merge or run anything.
+  for c in sign verify; do
+    new_worktree "$c"
+    marker "gpg-$c"
+    git -C "$WS/work" config gpg.program "$T/gpg-$c.sh"
+    if [ "$c" = sign ]; then
+      git -C "$WS/work" config commit.gpgSign true
+      git -C "$WS/work" config branch.arb/feat-x.mergeOptions '-s ours'
+    else
+      git -C "$WS/work" config merge.verifySignatures true
+    fi
+    resume_logged
+    merged_ok
+    fetched_only_in_trusted
+    [ "$(git -C "$WS/work" show "HEAD:new-$c.txt")" = "$c" ]
+    [ "$(cat "$WS/work/new-$c.txt")" = "$c" ]
+    [ ! -e "$T/RAN_gpg-$c" ]
+  done
+
+  # Command definitions git would run are refused before the merge.
+  for where in local include includeif worktree; do
+    for kind in filter.smudge filter.clean filter.process merge.driver core.alternateRefsCommand; do
+      refused_case "$kind" "$where"
+      fetched_only_in_trusted
+    done
+  done
+
+  # A promisor remote must never be contacted by the local commands.
+  new_worktree promisor
+  marker transport
+  git -C "$WS/work" config core.repositoryformatversion 1
+  git -C "$WS/work" config extensions.partialClone evil
+  git -C "$WS/work" config remote.evil.url "$URL"
+  git -C "$WS/work" config remote.evil.promisor true
+  git -C "$WS/work" config remote.evil.uploadpack "$T/transport.sh"
+  git -C "$WS/work" config protocol.file.allow always
+  resume_logged
+  merged_ok
+  fetched_only_in_trusted
+  all_guarded index-pack update-ref merge
+  [ "$(cat "$WS/work/new-promisor.txt")" = promisor ]
+  [ ! -e "$T/RAN_transport" ]
 }
