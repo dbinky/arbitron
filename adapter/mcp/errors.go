@@ -56,7 +56,17 @@ func toolErrorFor(c apimap.Classification, err error) *gomcp.CallToolResult {
 // literal or an input-validation message composed by the tool, never the
 // Error() text of a service, repository or provider error (use ToolError).
 func ToolErrorCode(code, message string) *gomcp.CallToolResult {
-	data, err := json.Marshal(ToolErrorBody{Error: ToolErrorDetail{Code: code, Message: message}})
+	return toolErrorCodeWithExtra(code, message, nil)
+}
+
+// toolErrorCodeWithExtra builds the coded error envelope plus additive
+// top-level fields (for example a runner registration object on not-found).
+func toolErrorCodeWithExtra(code, message string, extra map[string]any) *gomcp.CallToolResult {
+	body := map[string]any{"error": ToolErrorDetail{Code: code, Message: message}}
+	for k, v := range extra {
+		body[k] = v
+	}
+	data, err := json.Marshal(body)
 	if err != nil {
 		// Two strings always marshal; keep a well-formed fallback regardless.
 		data = []byte(`{"error":{"code":"INTERNAL_ERROR","message":"internal server error"}}`)

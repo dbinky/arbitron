@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -55,23 +56,96 @@ func (r *readinessState) Signal() {
 	r.once.Do(func() { close(r.ready) })
 }
 
+// registrationSyncError carries a safe stage-specific message while preserving
+// the underlying chain for callers that need the saved-write/resync error. The
+// coordinator never forwards that chain into lastError or logs.
+type registrationSyncError struct {
+	safe string
+	err  error
+}
+
+func (e *registrationSyncError) Error() string { return e.err.Error() }
+func (e *registrationSyncError) Unwrap() error { return e.err }
+
+func newRegistrationSyncError(safe string, err error) error {
+	return &registrationSyncError{safe: safe, err: err}
+}
+
+func registrationFailureMessage(err error) string {
+	var safe *registrationSyncError
+	if errors.As(err, &safe) && safe.safe != "" {
+		return safe.safe
+	}
+	return "runner registration failed"
+}
+
 // runnerRegistration is the single boot-local coordinator for the built-in
 // runner's Sync attempts. Every initial, periodic and connection-triggered
 // attempt is serialized here; the boot-local first-success signal closes only
-// after a complete Sync succeeds.
+// after a complete Sync succeeds. Status is a short-held snapshot never held
+// across detection, SQL or retry intervals.
 type runnerRegistration struct {
 	syncFn       func(context.Context) error
 	admission    *readinessState
 	firstSuccess chan struct{}
 	firstOnce    sync.Once
 	mu           sync.Mutex
+
+	statusMu sync.RWMutex
+	status   runner.RegistrationStatus
+	notifier *runner.PoolNotifier
 }
 
 func newRunnerRegistration(syncFn func(context.Context) error, admission *readinessState) *runnerRegistration {
 	if syncFn == nil {
 		panic("arbitron: the runner registration coordinator requires a sync function")
 	}
-	return &runnerRegistration{syncFn: syncFn, admission: admission, firstSuccess: make(chan struct{})}
+	return &runnerRegistration{
+		syncFn: syncFn, admission: admission, firstSuccess: make(chan struct{}),
+		status: runner.RegistrationStatus{State: runner.RegistrationPending, Since: time.Now().UTC()},
+	}
+}
+
+func (r *runnerRegistration) setNotifier(n *runner.PoolNotifier) {
+	r.statusMu.Lock()
+	r.notifier = n
+	r.statusMu.Unlock()
+}
+
+func (r *runnerRegistration) notify() {
+	r.statusMu.RLock()
+	n := r.notifier
+	r.statusMu.RUnlock()
+	if n != nil {
+		n.Notify()
+	}
+}
+
+// Status returns the current registration snapshot under a short-held lock.
+func (r *runnerRegistration) Status() runner.RegistrationStatus {
+	r.statusMu.RLock()
+	defer r.statusMu.RUnlock()
+	return r.status
+}
+
+func (r *runnerRegistration) publishReady() {
+	now := time.Now().UTC()
+	r.statusMu.Lock()
+	if r.status.State != runner.RegistrationReady || r.status.LastError != "" {
+		r.status = runner.RegistrationStatus{State: runner.RegistrationReady, Since: now}
+	}
+	r.statusMu.Unlock()
+}
+
+func (r *runnerRegistration) publishFailing(message string) {
+	now := time.Now().UTC()
+	r.statusMu.Lock()
+	if r.status.State == runner.RegistrationFailing {
+		r.status.LastError = message
+	} else {
+		r.status = runner.RegistrationStatus{State: runner.RegistrationFailing, LastError: message, Since: now}
+	}
+	r.statusMu.Unlock()
 }
 
 // resync is the connection-store callback. Before transport admission it is a
@@ -83,15 +157,20 @@ func (r *runnerRegistration) resync(ctx context.Context) error {
 	return r.syncOnce(ctx)
 }
 
-// syncOnce performs one serialized Sync attempt and closes the one-way
-// first-success signal when it completes successfully.
+// syncOnce performs one serialized Sync attempt. A failure publishes a
+// sanitized status and leaves the first-success signal untouched; a success
+// publishes ready before closing the one-way first-success signal, and wakes
+// placement waiters including after a retry.
 func (r *runnerRegistration) syncOnce(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.syncFn(ctx); err != nil {
+		r.publishFailing(registrationFailureMessage(err))
 		return err
 	}
+	r.publishReady()
 	r.firstOnce.Do(func() { close(r.firstSuccess) })
+	r.notify()
 	return nil
 }
 
@@ -154,10 +233,10 @@ func (s *builtinSourceSync) Sync(ctx context.Context) error {
 	defer s.mu.Unlock()
 	in, err := s.d.Detect(ctx, s.d.Inventory)
 	if err != nil {
-		s.d.Logger.Error("runner inventory detection failed; registering built-in sources from connections only", "error", err)
+		s.d.Logger.Error("runner inventory detection failed; registering built-in sources from connections only")
 		conns, lerr := s.d.Inventory.Connections.List(ctx)
 		if lerr != nil {
-			return fmt.Errorf("listing connections for the built-in runner: %w", lerr)
+			return newRegistrationSyncError("could not list saved connections", fmt.Errorf("listing connections for the built-in runner: %w", lerr))
 		}
 		in.Connections = conns // retain successfully detected harness facts from the partial inventory
 	}
@@ -176,10 +255,10 @@ func (s *builtinSourceSync) Sync(ctx context.Context) error {
 		OS: runtime.GOOS, RunnerVersion: s.d.RunnerVersion, HarnessVersions: harness,
 		WorkspaceRoot: s.d.WorkspaceRoot,
 	}); err != nil {
-		return fmt.Errorf("registering the built-in runner: %w", err)
+		return newRegistrationSyncError("could not register the built-in runner", fmt.Errorf("registering the built-in runner: %w", err))
 	}
 	if err := s.d.Registry.ReplaceSources(ctx, runner.BuiltInRunnerID, runner.BuiltInSources(in)); err != nil {
-		return fmt.Errorf("registering the built-in runner's sources: %w", err)
+		return newRegistrationSyncError("could not register the built-in runner's sources", fmt.Errorf("registering the built-in runner's sources: %w", err))
 	}
 	return nil
 }
@@ -234,7 +313,7 @@ func (s *runnerStack) startInventory(ctx context.Context, wg *sync.WaitGroup) {
 		run := func() {
 			if err := s.refreshInventory(ctx); err != nil {
 				if ctx.Err() == nil {
-					slog.Warn("runner inventory refresh failed", "error", err)
+					slog.Warn("runner inventory refresh failed", "reason", registrationFailureMessage(err))
 				}
 			} else if s.notifier != nil {
 				s.notifier.Notify()
@@ -291,6 +370,7 @@ type runnerStackDeps struct {
 	Leases              runner.ResourceLeaseStore
 	TransportReady      func() bool
 	InventoryTicker     func(time.Duration) (<-chan time.Time, func())
+	Registration        *runnerRegistration
 }
 
 // runnerStack is the assembled Phase 1 pool: one built-in runner behind the
@@ -345,6 +425,9 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 	poolEvents := adaptsqlite.NewPoolEventRepo(d.DB)
 	recorder := runner.NewEventRecorder(poolEvents, d.Bus, d.Config.EventRetention, clock)
 	notifier := runner.NewPoolNotifier()
+	if d.Registration != nil {
+		d.Registration.setNotifier(notifier)
+	}
 	projector := runner.NewExecutionStatusProjector(ledger)
 	monitor := runner.NewHealthMonitor(runner.MonitorDeps{
 		Registry: d.Registry, Probers: d.Probers, Confirm: d.Confirmer, Alerts: d.Alerts,
@@ -384,6 +467,10 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 	if d.Homes != nil {
 		homes = d.Homes
 	}
+	var registrationReader runner.RegistrationReader
+	if d.Registration != nil {
+		registrationReader = d.Registration
+	}
 	service := runner.NewService(runner.ServiceDeps{
 		Registry: d.Registry, Ledger: ledger, Events: poolEvents, Recorder: recorder, Audit: d.Audit,
 		Visibility: runner.NewInstanceVisibility(d.Instances), Monitor: monitor,
@@ -391,10 +478,12 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		Homes:    homes,
 		Notifier: notifier, Clock: clock,
 		TransportReady: d.TransportReady,
+		Registration:   registrationReader,
 	})
 	return &runnerStack{
 		refreshInventory: d.RefreshInventory, inventoryInterval: seconds(d.Config.ProbeIntervalSeconds), newTicker: d.InventoryTicker, stopWake: stopWake,
-		registry: d.Registry, ledger: ledger, recorder: recorder, notifier: notifier, projector: projector,
+		registration: d.Registration,
+		registry:     d.Registry, ledger: ledger, recorder: recorder, notifier: notifier, projector: projector,
 		monitor: monitor, dispatcher: dispatcher, service: service, alerts: d.Alerts, remote: remoteStack,
 		chats:        runner.NewRoutingChatSelector(d.Factory, dispatcher, runner.HermeticChatAffinity),
 		agents:       runner.NewRoutingAgentSelector(d.Factory, dispatcher),

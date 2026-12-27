@@ -1365,6 +1365,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: registration.syncOnce,
 		InventoryTicker: modelDeps.RunnerTicker,
 		TransportReady:  readiness.Ready,
+		Registration:    registration,
 		Factory:         providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
 		BuiltinFactory: builtinFactory, BuiltinStreams: builtinStreamSel, Supervisor: builtinSup,
 		Process: localProcess, Homes: homeRepo, Leases: leases,

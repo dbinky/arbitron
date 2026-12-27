@@ -197,6 +197,7 @@ func (r *faultingRegistry) replaceCount() int {
 func TestRegistrationConnectionResyncFailure(t *testing.T) {
 	ctx := context.Background()
 	store := newMetadataConnStore()
+	require.NoError(t, store.Create(ctx, provider.Connection{Name: "alpha", Provider: "openrouter", BaseURL: "https://provider.example.com/api/v1"}, ""))
 	baseReg := rsRegistry(t)
 	reg := &faultingRegistry{Registry: baseReg}
 	readiness := newReadinessState()
