@@ -159,7 +159,7 @@ stdout and the previous head intact.
     objects available after import, a failed merge fails this test.
     Git itself can launch a lazy fetch without going through a PATH
     stub for `git fetch`.
-- [ ] In the same red step update the existing test
+- [x] In the same red step update the existing test
   `resume: an existing remote branch is checked out and base_sha is the merge-base`
   to require the new target tip as merge-base, the actual merged HEAD
   as `head_sha`, both histories and both files. Keep its title and
@@ -172,7 +172,7 @@ stdout and the previous head intact.
   assertions. Run the updated tests too. Commit all the red test
   changes together in one test commit, with the completed plan boxes,
   before editing `init.sh`.
-- [ ] In `scripts/arb/lib/init.sh`, retain the current branch creation,
+- [x] In `scripts/arb/lib/init.sh`, retain the current branch creation,
   resume detection and validation. On fresh-clone resume pin the tip
   from `refs/remotes/origin/$TARGET`; on reuse pin the tip from
   `refs/arb/target` after the existing `arb_sync` and
@@ -183,7 +183,7 @@ stdout and the previous head intact.
   identity validation, containment checks and clone-local writes from
   0194. Initialise the new boolean to false. When resumed and the
   pinned target differs from the merge-base, prepare the merge.
-- [ ] Before the first new local write on the reused path, establish
+- [x] Before the first new local write on the reused path, establish
   a merge-specific safe local Git invocation in `init.sh`. Retain
   the `gx` hook and fsmonitor overrides. Set `GIT_NO_LAZY_FETCH=1`
   and `GIT_ALLOW_PROTOCOL` to the empty string for these commands,
@@ -232,7 +232,7 @@ stdout and the previous head intact.
   echoing its value, and leaves the branch at its old head. Do not
   rewrite or temporarily remove doer config to pass this check.
   No-op and fresh-branch init keep their existing paths.
-- [ ] On the reused path bring the objects for the pinned target
+- [x] On the reused path bring the objects for the pinned target
   into the worktree from the trusted repository via local pack
   transfer (trusted `tg pack-objects --revs --stdout`, local
   safe Git `index-pack --stdin`). Stage the pack temporarily and check
@@ -247,7 +247,7 @@ stdout and the previous head intact.
   the target. Use the safe local invocation from the preceding step
   for pack import and ref update. Report Git or transfer errors
   through init's operational failure path with no JSON.
-- [ ] For both resume paths merge the pinned origin target in
+- [x] For both resume paths merge the pinned origin target in
   `$WORK` with `--no-ff` and `--no-edit`, using the full
   remote-tracking ref to avoid an ambiguous name. Redirect Git
   chatter to stderr. Use the safe invocation for merge, conflict
@@ -267,7 +267,7 @@ stdout and the previous head intact.
   for the reported base. In the no-op and fresh branch cases keep
   the existing head and merge-base. Emit the existing JSON plus
   `merged_target` using a JSON boolean.
-- [ ] Update the `init.sh` header and the init entry in
+- [x] Update the `init.sh` header and the init entry in
   `scripts/arb/README.md` to document both resume paths, trusted
   fetch, the no-op rule, conflict abort and exit 1, post-merge head
   and merge-base, the new boolean, and the reused merge's protection

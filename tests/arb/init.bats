@@ -550,7 +550,7 @@ exec \"$real\" \"\$@\""
 # lazy fetch and every transport.
 all_guarded() {
   local c
-  for c in "$@"; do grep -q -- " $c " "$T/env.log"; done
+  for c in "$@"; do grep -qE -- " $c( |\$)" "$T/env.log"; done
   [ "$(grep -vc '^1||' "$T/env.log")" = 0 ]
 }
 
@@ -787,6 +787,7 @@ refused_case() {
     if [ "$c" = sign ]; then
       git -C "$WS/work" config commit.gpgSign true
       git -C "$WS/work" config branch.arb/feat-x.mergeOptions '-s ours'
+      git -C "$WS/work" config pull.twohead ours
     else
       git -C "$WS/work" config merge.verifySignatures true
     fi
@@ -805,6 +806,15 @@ refused_case() {
       fetched_only_in_trusted
     done
   done
+
+  # An untracked attributes file must not pick how a file merges.
+  new_worktree attributes
+  printf '* merge=union\n' > "$WS/src/.git/info/attributes"
+  resume_logged
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *info/attributes* ]]
+  untouched "$WS/work" "$OLD"
 
   # A promisor remote must never be contacted by the local commands.
   new_worktree promisor

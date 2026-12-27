@@ -6,7 +6,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 
 | Script | Role |
 |---|---|
-| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity; sets the clone's local git identity from `<trusted root>/git-identity.json` when that file is valid |
+| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity; sets the clone's local git identity from `<trusted root>/git-identity.json` when that file is valid; a resumed branch (fresh clone or reused work tree) merges its target first (see "Resuming a work branch" below) |
 | `risk.sh` | classifies paths into tiers R1–R3 |
 | `slice-check.sh` | checks a slice plan and records the approved copy |
 | `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |
@@ -23,6 +23,25 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `epic-publish.sh` | ARB-epic's Stage 4: `--plans` publishes the approved plans commit from the epic's trusted repo to `arb/<epic>-plans-g<n>` and opens or adopts the PR into the epic branch |
 | `arb-admission.sh` | the shared admission record for every `ARB-*` run: `--reserve` (capacity `min(ceiling, limit)`, where the ceiling is `arb_total` from the trusted root's `shares.json` when that is a regular file (not a symlink) holding one JSON object with an integer `arb_total` from 1 to 20 and a UTC `computed_at` within the preceding 12 hours (never in the future), and otherwise 8, including on any read error (decisions 0137, 0188, 0191); a lower ceiling only stops new admissions; a slice start also reserves its review), `--sweep` (the one automatic release rule, and the hourly watch's report), `--restore` and `--release` for the orchestrator |
 | `trust.sh` | the trust boundary, sourced by the others |
+
+## Resuming a work branch
+
+On both resume paths `init.sh` merges the fetched target into `arb/<slug>`
+before it reports success (decision 0201). A fresh clone uses its own
+`origin/<target>`. A reused work tree never fetches: the trusted repo fetches the
+target and hands the objects over as a local pack. If the branch already holds
+the target tip, nothing changes; otherwise there is one merge commit
+(`git merge --no-ff --no-edit`). `base_sha` is the merge-base with that target
+(its tip after a merge), `head_sha` the head after init, and `merged_target` is
+true only when this run made the merge commit. A conflict aborts the merge,
+names the target and paths on stderr and exits 1 with no output, leaving the
+branch at its previous head; nothing resolves it automatically.
+
+A reused work tree's config is under a doer's control. The merge runs no hook,
+signer, fetch or transport and ignores configured strategies and options. Init
+exits 1 before merging when the config (includes and worktree config followed)
+defines a filter command, merge driver, hook command or
+`core.alternateRefsCommand`, or when `info/attributes` sets `merge`.
 
 ## Trust model
 
