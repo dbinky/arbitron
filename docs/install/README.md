@@ -346,9 +346,9 @@ To use it:
    engine sets **no `OPENAI_API_KEY`** — the on-disk session is codex's only
    credential surface.
 3. **Point a profile at it:** set a profile's `backend: "codex"` and a codex
-   `model:` (e.g. the feature-pipeline sample ships `interviewer` on
-   `backend: codex` / `model: gpt-5.5`). The backend axis is independent of the
-   provider/connection.
+   `model:`. The backend axis is independent of the provider/connection.
+   The bundled `judge` and `second-judge` defaults use `backend: codex` and
+   follow the `openai`/`sol` tier.
 
 Arbitron surfaces a **readiness check** on `system_config` (HTTP
 `GET /system/config` and the MCP `system_config` tool) reporting
