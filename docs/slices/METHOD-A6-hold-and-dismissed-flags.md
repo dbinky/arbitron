@@ -75,7 +75,7 @@ approved in DR-059.
 
 ## Task 1: The flags reach the engine (root test)
 
-- [ ] Add the root test `cmd/arbitron:TestHoldAndDismissedFlags_Root` in
+- [x] Add the root test `cmd/arbitron:TestHoldAndDismissedFlags_Root` in
   `cmd/arbitron/hold_dismissed_flags_test.go`. It boots the domain stack
   with `bootGraphStateStack(t)`, builds the MCP server with
   `adaptmcp.NewServerWithDeps("root", "test", ds.mcpDeps())` and calls the
@@ -101,9 +101,9 @@ approved in DR-059.
     `includeDismissed: true` returns it.
   The same cases run once more through `arb` in process
   (`--hold`, `--include-dismissed`), as `arb_cli_e2e_test.go` drives `arb`.
-- [ ] Run `go test ./cmd/arbitron/ -run TestHoldAndDismissedFlags_Root -count=1`
+- [x] Run `go test ./cmd/arbitron/ -run TestHoldAndDismissedFlags_Root -count=1`
   and confirm it fails.
-- [ ] In `adapter/http/instance_handler_test.go` add
+- [x] In `adapter/http/instance_handler_test.go` add
   `TestPauseResume_HoldQuery`: a fake service records which of
   `Pause`/`PauseHold`/`Resume`/`ResumeHold` was called and with what key,
   for requests with `?hold=k` and with no `hold`; `?hold=` (present,
@@ -115,12 +115,12 @@ approved in DR-059.
   `TestInstanceList_IncludeDismissedArg` on `stubEngine`. Run
   `go test ./adapter/http/ ./adapter/mcp/ -run 'Hold|IncludeDismissed' -count=1`
   and confirm they fail.
-- [ ] Make the changes in "The contract" (the tool arguments and
+- [x] Make the changes in "The contract" (the tool arguments and
   descriptions, the handlers, the REST query reads, the arb `Arg` entries,
   the interface methods and every fake).
-- [ ] Run the root test alone and see it pass, then
+- [x] Run the root test alone and see it pass, then
   `go test ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./cmd/arbitron/ -count=1`;
   all pass, including the arb/MCP argument-parity test.
-- [ ] Run `gofmt -l adapter cmd` and
+- [x] Run `gofmt -l adapter cmd` and
   `go vet ./adapter/http/ ./adapter/mcp/ ./adapter/arbcli/ ./cmd/arbitron/`;
   both are clean.
