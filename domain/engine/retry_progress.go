@@ -24,6 +24,9 @@ type RetryProgress struct {
 // An initial load for an open invocation returns attempt 1.
 type RetryProgressStore interface {
 	LoadRetryProgress(context.Context, uuid.UUID) (RetryProgress, error)
+	LoadRetryState(ctx context.Context, invocationID uuid.UUID) (progress RetryProgress, budget *int, reopened int, err error)
+	NextRetryAttempt(ctx context.Context, invocationID uuid.UUID) (int, error)
+	ReopenRetryBudget(ctx context.Context, invocationID uuid.UUID, additionalAttempts int) error
 	CommitRetryFailure(ctx context.Context, invocationID uuid.UUID, attempt int,
 		execution *instance.NodeExecution, retryAt *time.Time) (RetryProgress, error)
 }
