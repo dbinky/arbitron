@@ -43,6 +43,17 @@ with the fetched target (its tip after a successful merge), and
 A fresh branch is still cut from the target tip and has
 `merged_target: false`.
 
+The trust boundary in `lib/trust.sh`, `scripts/arb/README.md` and
+`scripts/arb/RESIDUAL-RISKS.md` item 6 applies to the new local write
+operations. A doer controls the reused repository's config, including
+includes and per-worktree config. The new operations must execute no
+commands chosen by the doer on the host, silently drop target changes,
+or let doer config resolve a conflict. Only the trusted fetch may
+access the target remote. Apply these protections to pack import,
+merge and abort. Unsafe command definitions that cannot be ignored
+are an operational failure before the merge, with exit 1, empty
+stdout and the previous head intact.
+
 ## Task 1. Merge the fetched target on resume before reporting init success
 
 - [ ] Add the failing root test `tests/arb/init.bats:resume merges the new target commits into the work branch` in one plain `@test` block with that exact title and a closing brace at column zero.
@@ -82,7 +93,11 @@ A fresh branch is still cut from the target tip and has
   assert exit 1, empty stdout, stderr naming the target and all the
   conflicting paths, the same saved branch ref and HEAD, no MERGE_HEAD
   or unmerged index entries, and the original clean tree and file
-  contents. The remote branch also retains its previous head.
+  contents. On the reused invocation set
+  `branch.arb/feat-x.mergeOptions` to `-X ours` before init so it
+  would otherwise resolve the conflict in favour of the work branch.
+  Require the same conflict failure with this setting present.
+  The remote branch also retains its previous head.
 - [ ] Add `a reused worktree merges the target from the trusted fetch`.
   Start a fresh worktree against the fixture's non-main target, then
   advance that target on origin, leaving the worktree's target tracking
@@ -102,6 +117,48 @@ A fresh branch is still cut from the target tip and has
   the expected trusted author and committer identity. Require
   `base_sha` to be the fetched target tip. Resume once more and verify
   no second merge and `merged_target == false`.
+- [ ] Extend `a reused worktree merges the target from the trusted fetch`
+  with independent hostile-config fixtures in the same Bats block.
+  Each starts from a new ordinary linked worktree, with the target
+  advanced after that worktree was created and the new tip absent
+  from its local object store. Plant hostile settings
+  after fixture creation and immediately before init. Supply
+  executable fixture scripts under `T` that create distinct marker
+  files if invoked. Keep the real Git delegation and fetch log for
+  every invocation. Cover the following cases independently, so an
+  early refusal cannot hide another unsafe command or merge option.
+  - Set `commit.gpgSign=true`, a marker `gpg.program` and
+    `branch.arb/feat-x.mergeOptions=-s ours`. Require a successful
+    real merge with both expected parents, target-only content in
+    HEAD and the worktree, the trusted identity, `base_sha`,
+    `head_sha`, `merged_target` and no signing marker. Also exercise
+    `merge.verifySignatures=true` with a marker GPG program in a
+    separate fixture. Require an ordinary unsigned merge and no
+    marker. The conflict test above separately covers `-X ours`.
+  - Define each of `filter.<name>.smudge`, `filter.<name>.clean`
+    and `filter.<name>.process` in separate cases. Commit
+    `.gitattributes` and a file changed by the target that selects
+    that filter, so the command would be relevant to checkout or
+    index updates. Cover direct local config, a repo-local include
+    (including a matching conditional include) and worktree config
+    (enable `extensions.worktreeConfig`).
+  - Define a `merge.<name>.driver` that writes a marker and reports
+    success, with its attribute selecting it on a file both branches
+    edit. Cover direct local config, an included file and worktree
+    config. For each filter and merge-driver case require exit 1,
+    empty stdout, a diagnostic on stderr, the old branch ref and
+    HEAD, no merge in progress and no marker. Remove the fixture's
+    hostile settings only after init returns, before inspecting the
+    index and file state; verify the original tree is intact.
+  - In an otherwise valid reused merge configure a promisor remote
+    with a marker transport. Have the delegating Git stub check the
+    new local commands (pack import, ref update and merge, and abort
+    in the reused-conflict test) run with lazy fetch and every
+    transport disabled. Require no local fetch, no transport marker
+    and a correct merge including the target content. With all required
+    objects available after import, a failed merge fails this test.
+    Git itself can launch a lazy fetch without going through a PATH
+    stub for `git fetch`.
 - [ ] In the same red step update the existing test
   `resume: an existing remote branch is checked out and base_sha is the merge-base`
   to require the new target tip as merge-base, the actual merged HEAD
@@ -126,24 +183,76 @@ A fresh branch is still cut from the target tip and has
   identity validation, containment checks and clone-local writes from
   0194. Initialise the new boolean to false. When resumed and the
   pinned target differs from the merge-base, prepare the merge.
+- [ ] Before the first new local write on the reused path, establish
+  a merge-specific safe local Git invocation in `init.sh`. Retain
+  the `gx` hook and fsmonitor overrides. Set `GIT_NO_LAZY_FETCH=1`
+  and `GIT_ALLOW_PROTOCOL` to the empty string for these commands,
+  including pack import, ref update, merge, conflict inspection and
+  abort. The latter denies every transport even if the repo config
+  sets `protocol.<name>.allow`. Keep the restrictions local to these
+  operations; the existing trusted target fetch still uses `tgn`.
+  Disable automatic maintenance/GC (`maintenance.auto=false`,
+  `gc.auto=0`), submodule recursion (`submodule.recurse=false`,
+  `fetch.recurseSubmodules=false`), replacement objects
+  (`GIT_NO_REPLACE_OBJECTS=1`), rerere (`rerere.enabled=false`,
+  `rerere.autoupdate=false`) and autostash (`merge.autostash=false`).
+  Override `commit.gpgSign=false`,
+  `merge.verifySignatures=false` and `branch.$BRANCH.mergeOptions=`
+  with command-line config, and prevent config selecting an alternate
+  default merge driver or renormalisation (`merge.default=text`,
+  `merge.renormalize=false`). Use the normal Git merge strategy and
+  explicit `--no-ff --no-edit --no-gpg-sign --no-stat` options.
+  Use the same protections
+  for merge abort; no external diff, textconv, filter or merge command
+  may execute in reporting or restoring the conflicted state. Ignore
+  system/global config and attributes for these new local operations
+  (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_ATTR_NOSYSTEM=1` and `-c core.attributesFile=/dev/null`),
+  as `tg` already does. Preserve 0194's
+  optional identity setup and normal Git identity fallback when the
+  record is unavailable (read only identity values before isolating
+  config if needed). When init sets the trusted identity, ensure it
+  takes precedence over included and worktree identity settings for
+  the merge commit.
+
+  Inspect the effective repo-local and worktree config from `$WORK`
+  using Git's config reader with includes (including conditional
+  includes) followed. Refuse before pack import or merge if any
+  `filter.<name>.smudge`, `filter.<name>.clean`,
+  `filter.<name>.process` or `merge.<name>.driver` command is defined,
+  or the config cannot be inspected reliably. Read NUL-delimited keys
+  with case-insensitive matching of section and variable names,
+  without evaluating or printing command values; either scope and
+  any included file can supply a definition. Refuse or neutralise
+  other repo-configured commands these new operations could invoke;
+  in particular refuse `core.alternateRefsCommand`. Use `--no-pager`
+  and omit merge diffstats and external diff/textconv in diagnostics.
+  A refusal uses `fail`,
+  names the unsafe setting or inspection failure on stderr without
+  echoing its value, and leaves the branch at its old head. Do not
+  rewrite or temporarily remove doer config to pass this check.
+  No-op and fresh-branch init keep their existing paths.
 - [ ] On the reused path bring the objects for the pinned target
   into the worktree from the trusted repository via local pack
   transfer (trusted `tg pack-objects --revs --stdout`, local
-  `gx index-pack --stdin`). Stage the pack temporarily and check
+  safe Git `index-pack --stdin`). Stage the pack temporarily and check
   both commands separately before updating the local tracking ref.
   Use the pinned target revision and the known old work head to
   select the needed objects. Set `refs/remotes/origin/$TARGET` in the
-  worktree to that verified commit for the merge. Clean up the scratch
-  pack on success and failure. All target network access stays in
+  worktree to that verified commit for the merge, updating that exact
+  ref without dereferencing a doer-controlled symbolic ref. Clean up
+  the scratch pack on success and failure. All target network access stays in
   the existing trusted fetch; no fetch runs in the reused worktree
   or its clone, and the old tracking ref is never the authority for
-  the target. Keep using `gx` for local Git operations with hooks and
-  fsmonitor disabled. Report Git or transfer errors through init's
-  operational failure path with no JSON.
+  the target. Use the safe local invocation from the preceding step
+  for pack import and ref update. Report Git or transfer errors
+  through init's operational failure path with no JSON.
 - [ ] For both resume paths merge the pinned origin target in
-  `$WORK` with `gx`, `--no-ff` and `--no-edit`, using the full
+  `$WORK` with `--no-ff` and `--no-edit`, using the full
   remote-tracking ref to avoid an ambiguous name. Redirect Git
-  chatter to stderr. On failure, collect and report unmerged paths
+  chatter to stderr. Use the safe invocation for merge, conflict
+  inspection and abort on both resume paths, with all protections
+  above. On failure, collect and report unmerged paths
   and name the target before aborting a merge put in progress by
   this invocation. Check the abort and restoration of HEAD and
   fail with exit 1, with no JSON and no automatic conflict
@@ -161,7 +270,9 @@ A fresh branch is still cut from the target tip and has
 - [ ] Update the `init.sh` header and the init entry in
   `scripts/arb/README.md` to document both resume paths, trusted
   fetch, the no-op rule, conflict abort and exit 1, post-merge head
-  and merge-base, and the new boolean. Run
+  and merge-base, the new boolean, and the reused merge's protection
+  against doer-controlled config and refusal of unsafe command
+  definitions. Run
   `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`
   and require exactly its one passing result. Run
   `bats tests/arb/init.bats` and
@@ -169,3 +280,7 @@ A fresh branch is still cut from the target tip and has
   to the gate nodes (0196); the changed suite must be green under
   decision 0143. Record baseline failures with a NOTE line,
   without changing baselines or waiving gates.
+
+NOTE: After this slice, item 6 of `scripts/arb/RESIDUAL-RISKS.md` needs
+to describe the protected local merge operations. That document is
+outside the fixed scope of this slice.
