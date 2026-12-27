@@ -1,6 +1,9 @@
 package runner
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // RegistrationState is the boot-local built-in runner registration state.
 type RegistrationState string
@@ -50,4 +53,53 @@ type staticRegistrationReader struct{ status RegistrationStatus }
 func (r staticRegistrationReader) Status() RegistrationStatus { return r.status }
 func (r staticRegistrationReader) FirstSuccess() <-chan struct{} {
 	return nil
+}
+
+// operationCallerContext carries the original caller context alongside a
+// delegation-owned timeout (the bounded confirmation path), so the dispatcher
+// can start a fresh post-registration operation timeout without losing the
+// caller's own cancellation/deadline.
+type operationCallerContext struct {
+	parent context.Context
+}
+
+type operationCallerKey struct{}
+
+// WithOperationCaller attaches parent as the caller context for an operation
+// whose dispatcher-owned timeout starts after the registration phase.
+func WithOperationCaller(ctx, parent context.Context) context.Context {
+	if ctx == nil || parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, operationCallerKey{}, operationCallerContext{parent: parent})
+}
+
+func operationCaller(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	if v, ok := ctx.Value(operationCallerKey{}).(operationCallerContext); ok {
+		return v.parent
+	}
+	return nil
+}
+
+// callerValuesContext keeps the dispatch context's values (step identity,
+// placement and completion sinks) while taking cancellation and deadlines only
+// from the original caller, never from a delegation-owned outer timeout.
+type callerValuesContext struct {
+	values context.Context
+	parent context.Context
+}
+
+func (c callerValuesContext) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c callerValuesContext) Done() <-chan struct{}       { return c.parent.Done() }
+func (c callerValuesContext) Err() error                  { return c.parent.Err() }
+func (c callerValuesContext) Value(key any) any           { return c.values.Value(key) }
+
+func callerValues(ctx, caller context.Context) context.Context {
+	if ctx == nil || caller == nil {
+		return ctx
+	}
+	return callerValuesContext{values: context.WithoutCancel(ctx), parent: caller}
 }

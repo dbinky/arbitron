@@ -1375,6 +1375,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 			runner.CredLunaRoute:             runnerprobe.NewLunaRouteProber(connStore, probeFactory),
 		},
 		Confirmer:    runnerprobe.NewDispatchConfirmer(profileRepo, filepath.Join(wsRoot, ".runner-confirm"), 2*time.Minute),
+		LLMTimeout:   time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
 		ProbeCommits: adaptsqlite.NewProbeCommitRepo(db),
 		Alerts:       adaptnotif.NewSourceAlerts(notifRepo, externalNotifier, logger, time.Now),
 		Audit:        auditSvc,

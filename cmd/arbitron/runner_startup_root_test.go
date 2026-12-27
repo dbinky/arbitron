@@ -20,6 +20,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/claudecli"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
 	"github.com/arbitron/arbitron/domain/config"
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/runner"
 	settingsdomain "github.com/arbitron/arbitron/domain/settings"
@@ -1295,5 +1296,266 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 			require.NoError(t, err)
 			assertNoFaultLeak(t, marker, markerPath, markerNote, string(logs), preText, failedDetailText, failedMCPText, readyDetailText, failedSourcesText)
 		})
+
+		t.Run("dispatch_waits_for_registration", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			writeStartupKeylessWorkflow(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ctx, cancel := context.WithCancel(context.Background())
+			ds, err := startMCPStack(ctx, f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cancel()
+				ds.Close(context.Background())
+			})
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+
+			// Pending before readiness: a real keyless workflow is queued through
+			// the routed chat port but launches no detection and executes nothing.
+			id, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			pendingJob := waitStartupWait(t, ds, id, true, 5*time.Second)
+			assert.Equal(t, runner.WaitCapacity, pendingJob.Wait.Kind)
+			assert.Zero(t, runnerFake.total(), "pending dispatch launches no detection")
+			assert.Zero(t, startupAttemptCount(t, ds, pendingJob.ID), "no slot or offer is taken")
+			require.Eventually(t, func() bool {
+				st, ok := rwExecutionOf(admin, ds, id)
+				return ok && st.State == instance.ExecWaitingCapacity
+			}, 5*time.Second, 20*time.Millisecond)
+			assert.Equal(t, 0, rwCountJobs(ds.db, "state IN ('offered','running')"))
+
+			// Fault every runner upsert and hold detection. Repeated failing
+			// retries leave the same queued logical job and workflow attempt.
+			dropRunnerFault := installBuiltinRunnerFault(t, ds.db, "arbitron-task3-marker")
+			runnerFake.SetHold(true)
+			pipe.initialize(2 * time.Second)
+			assert.Zero(t, runnerFake.total(), "initialize alone admits nothing")
+			pipe.initialized()
+			_ = runnerFake.waitHeld(t, 5*time.Second)
+			runnerFake.ReleaseOne()
+			waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			for i := 0; i < 2; i++ {
+				ticks <- time.Now()
+				_ = runnerFake.waitHeld(t, 5*time.Second)
+				runnerFake.ReleaseOne()
+				require.Eventually(t, func() bool {
+					j := startupJobsByNode(t, ds, id)["ask"]
+					return j.State == runner.JobQueued && j.ID == pendingJob.ID
+				}, 3*time.Second, 10*time.Millisecond)
+				assert.Zero(t, startupAttemptCount(t, ds, pendingJob.ID), "failing registration never offers the job")
+				assert.Equal(t, "failing", mustRegistrationState(t, ds, admin))
+			}
+			assert.Equal(t, 3, runnerFake.claudeVersions(), "the production interval retried the real Sync")
+			assert.Equal(t, pendingJob.ID, startupJobsByNode(t, ds, id)["ask"].ID, "same queued logical job")
+
+			// Remove the fault and drive the normal interval: readiness wakes the
+			// real dispatcher before its safety recheck and the workflow completes.
+			dropRunnerFault()
+			runnerFake.SetHold(false)
+			started := time.Now()
+			ticks <- time.Now()
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, id).State)
+			assert.Less(t, time.Since(started), 10*time.Second, "notify wakes dispatch before the 30s recheck")
+			byNode := requireStartupJobsCompleted(t, ds, id)
+			assert.Equal(t, pendingJob.ID, byNode["ask"].ID)
+			execs, err := ds.nodeExecRepo.ListByInstance(admin, id)
+			require.NoError(t, err)
+			byExec := map[string]instance.NodeExecution{}
+			for _, e := range execs {
+				byExec[e.NodeID] = e
+			}
+			assert.Equal(t, map[string]any{"response": "ok"}, byExec["ask"].Output)
+			assert.Equal(t, map[string]any{"answer": float64(42)}, byExec["run"].Output)
+			require.NotNil(t, byExec["ask"].RunnerID)
+			assert.Equal(t, "builtin", *byExec["ask"].RunnerID)
+
+			// The first placement sees the complete inventory: detected harness
+			// versions and unavailable reasons for missing local harnesses.
+			rn, sources, err := ds.runners.registry.GetRunner(admin, runner.BuiltInRunnerID)
+			require.NoError(t, err)
+			assert.Equal(t, "2.1.330", rn.HarnessVersions["claude-code"])
+			assert.Equal(t, "0.163.0", rn.HarnessVersions["codex"])
+			srcByID := map[runner.SourceID]runner.Source{}
+			for _, src := range sources {
+				srcByID[src.ID] = src
+			}
+			assert.True(t, srcByID[rwAnthropic].UnavailableReason == "")
+			assert.Equal(t, "harness_not_found", string(srcByID[runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredLocalHarness, "pi")].UnavailableReason))
+			assert.Equal(t, "harness_not_found", string(srcByID[runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredLocalHarness, "opencode")].UnavailableReason))
+		})
+
+		t.Run("dispatch_registration_timeout_abandons", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			setStartupLLMTimeout(t, f, 1)
+			writeStartupKeylessWorkflow(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			ds, err := startMCPStack(context.Background(), f.configPath, f.deps(runnerFake, &fetches, &providerCalls))
+			require.NoError(t, err)
+			t.Cleanup(func() { ds.Close(context.Background()) })
+			admin := adminCtxForLocalUser(t, ds)
+			id, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			job := waitStartupWait(t, ds, id, true, 5*time.Second)
+			require.Eventually(t, func() bool {
+				j := startupJobsByNode(t, ds, id)["ask"]
+				return j.ID == job.ID && j.State == runner.JobFailed && j.Wait == nil
+			}, 4*time.Second, 20*time.Millisecond, "configured registration wait timeout abandons the intent")
+			assert.Zero(t, startupAttemptCount(t, ds, job.ID), "timeout consumes no offer or transient attempt")
+			assert.Zero(t, rwCountJobs(ds.db, "state IN ('offered','running')"))
+			assert.Zero(t, runnerFake.total(), "expiry launches no detection")
+		})
+
+		t.Run("dispatch_registration_cancel_abandons", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			writeStartupKeylessWorkflow(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			ds, err := startMCPStack(context.Background(), f.configPath, f.deps(runnerFake, &fetches, &providerCalls))
+			require.NoError(t, err)
+			t.Cleanup(func() { ds.Close(context.Background()) })
+			admin := adminCtxForLocalUser(t, ds)
+			id, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			job := waitStartupWait(t, ds, id, true, 5*time.Second)
+			require.NoError(t, ds.eng.Cancel(admin, id))
+			require.Eventually(t, func() bool {
+				j := startupJobsByNode(t, ds, id)["ask"]
+				return j.ID == job.ID && j.State == runner.JobFailed && j.Wait == nil
+			}, 4*time.Second, 20*time.Millisecond)
+			assert.Zero(t, startupAttemptCount(t, ds, job.ID))
+			assert.Zero(t, rwCountJobs(ds.db, "state IN ('offered','running')"))
+			assert.Zero(t, runnerFake.total())
+		})
+
+		t.Run("post_ready_refresh_failure", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			writeStartupKeylessWorkflow(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ctx, cancel := context.WithCancel(context.Background())
+			ds, err := startMCPStack(ctx, f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cancel()
+				ds.Close(context.Background())
+			})
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+			pipe.initialize(2 * time.Second)
+			pipe.initialized()
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			_, committedSources, err := ds.runners.registry.GetRunner(admin, runner.BuiltInRunnerID)
+			require.NoError(t, err)
+
+			// Control job completes before any refresh failure.
+			controlID, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, controlID).State)
+			requireStartupJobsCompleted(t, ds, controlID)
+
+			dropSourceFault := installBuiltinSourceFault(t, ds.db, "arbitron-task3-source-marker")
+			ticks <- time.Now()
+			failedReg, _ := waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			assert.NotEmpty(t, failedReg.LastError)
+			// Hold the fault across another inventory tick.
+			ticks <- time.Now()
+			require.Eventually(t, func() bool {
+				return mustRegistrationState(t, ds, admin) == "failing"
+			}, 3*time.Second, 10*time.Millisecond)
+
+			// A new job on the last committed eligible source still offers,
+			// executes and completes while the reported refresh stays failing.
+			jobID, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, jobID).State)
+			byNode := requireStartupJobsCompleted(t, ds, jobID)
+			assert.Equal(t, rwAnthropic, byNode["ask"].SourceID)
+			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin))
+			still, err := ds.runners.registry.GetSource(admin, runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredAnthropicSubscription, ""))
+			require.NoError(t, err)
+			_ = committedSources
+			assert.True(t, still.UnavailableReason == "")
+
+			dropSourceFault()
+			ticks <- time.Now()
+			restored, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, restored.LastError)
+		})
+
+		t.Run("post_ready_refresh_failure_ordinary_wait", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			setStartupLLMTimeout(t, f, 1)
+			writeStartupKeylessWorkflow(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ctx, cancel := context.WithCancel(context.Background())
+			ds, err := startMCPStack(ctx, f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cancel()
+				ds.Close(context.Background())
+			})
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+			pipe.initialize(2 * time.Second)
+			pipe.initialized()
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+
+			require.NoError(t, ds.runners.service.Cordon(admin, runner.BuiltInRunnerID))
+			waitingID, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			waitingJob := waitStartupWait(t, ds, waitingID, false, 5*time.Second)
+			assert.NotContains(t, waitingJob.Wait.Detail, "registration")
+			assert.Zero(t, startupAttemptCount(t, ds, waitingJob.ID))
+
+			dropSourceFault := installBuiltinSourceFault(t, ds.db, "arbitron-task3-wait-marker")
+			ticks <- time.Now()
+			waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+
+			// Hold the constraint past the configured 1s operation timeout: an
+			// ordinary capacity wait never inherits the registration budget.
+			time.Sleep(1300 * time.Millisecond)
+			stillWaiting := startupJobsByNode(t, ds, waitingID)["ask"]
+			assert.Equal(t, waitingJob.ID, stillWaiting.ID, "same queued intent")
+			assert.Equal(t, runner.JobQueued, stillWaiting.State, "ordinary wait is not abandoned")
+			require.NotNil(t, stillWaiting.Wait)
+			assert.NotContains(t, stillWaiting.Wait.Detail, "registration")
+			assert.Zero(t, startupAttemptCount(t, ds, waitingJob.ID))
+			assert.Zero(t, rwCountJobs(ds.db, "run_id = '"+waitingID.String()+"' AND state IN ('offered','running')"))
+			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin))
+
+			// Release only the operator constraint while the refresh still fails.
+			require.NoError(t, ds.runners.service.Uncordon(admin, runner.BuiltInRunnerID))
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, waitingID).State)
+			requireStartupJobsCompleted(t, ds, waitingID)
+			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin), "completion does not clear the refresh failure")
+
+			dropSourceFault()
+			ticks <- time.Now()
+			restored, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, restored.LastError)
+		})
 	})
+}
+
+func mustRegistrationState(t *testing.T, ds *domainStack, base context.Context) string {
+	t.Helper()
+	code, body, raw := restRunnerRequest(t, ds, base, http.MethodGet, "/api/v1/runners")
+	require.Equal(t, http.StatusOK, code, raw)
+	return registrationFromBody(t, body).State
 }

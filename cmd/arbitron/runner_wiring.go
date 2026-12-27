@@ -371,6 +371,14 @@ type runnerStackDeps struct {
 	TransportReady      func() bool
 	InventoryTicker     func(time.Duration) (<-chan time.Time, func())
 	Registration        *runnerRegistration
+	LLMTimeout          time.Duration
+}
+
+func registrationReaderFor(r *runnerRegistration) runner.RegistrationReader {
+	if r == nil {
+		return nil
+	}
+	return r
 }
 
 // runnerStack is the assembled Phase 1 pool: one built-in runner behind the
@@ -460,6 +468,8 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		BackoffMin:             millis(d.Config.TransientBackoffMinMs),
 		BackoffMax:             millis(d.Config.TransientBackoffMaxMs),
 		Wake:                   wake,
+		Registration:           registrationReaderFor(d.Registration),
+		DefaultTimeout:         d.LLMTimeout,
 	})
 	d.Confirmer.Attach(dispatcher)
 	// Keep an absent repo a nil interface, not a typed-nil HomeStore.
@@ -485,9 +495,9 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		registration: d.Registration,
 		registry:     d.Registry, ledger: ledger, recorder: recorder, notifier: notifier, projector: projector,
 		monitor: monitor, dispatcher: dispatcher, service: service, alerts: d.Alerts, remote: remoteStack,
-		chats:        runner.NewRoutingChatSelector(d.Factory, dispatcher, runner.HermeticChatAffinity),
-		agents:       runner.NewRoutingAgentSelector(d.Factory, dispatcher),
-		streams:      runner.WithDefaultAgentBackend(runner.NewRoutingStreamSelector(d.Streams, dispatcher), d.DefaultAgentBackend),
+		chats:        runner.NewRoutingChatSelector(d.Factory, dispatcher, runner.HermeticChatAffinity, d.LLMTimeout),
+		agents:       runner.NewRoutingAgentSelector(d.Factory, dispatcher, d.LLMTimeout),
+		streams:      runner.WithDefaultAgentBackend(runner.NewRoutingStreamSelector(d.Streams, dispatcher, d.LLMTimeout), d.DefaultAgentBackend),
 		process:      runner.NewRoutedProcessRunner(dispatcher),
 		innerChats:   d.Factory,
 		innerAgents:  d.Factory,
