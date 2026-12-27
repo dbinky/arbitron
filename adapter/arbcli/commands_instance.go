@@ -53,7 +53,7 @@ func instanceCommands() []Command {
 			Short: "Resume a paused workflow instance",
 			Args: []Arg{
 				{Name: "id", Type: "string", Required: true, Description: "Instance UUID", Source: SourcePositional, Dest: DestPath, DestName: "id"},
-				{Name: "hold", Type: "string", Description: "Optional hold key required to resume a keyed pause", Source: SourceFlag, Flag: "hold", Dest: DestQuery, DestName: "hold"},
+				{Name: "hold", Type: "string", Description: "Optional hold key; when supplied, resume only if the current pause carries this key (omit to lift any pause)", Source: SourceFlag, Flag: "hold", Dest: DestQuery, DestName: "hold"},
 			},
 		},
 		{

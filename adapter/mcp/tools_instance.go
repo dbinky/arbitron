@@ -67,7 +67,7 @@ func RegisterInstanceTools(srv *Server) {
 		gomcp.NewTool("instance_resume",
 			gomcp.WithDescription("Resume a paused workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
-			gomcp.WithString("hold", gomcp.Description("Optional hold key required to resume a keyed pause")),
+			gomcp.WithString("hold", gomcp.Description("Optional hold key; when supplied, resume only if the current pause carries this key (omit to lift any pause)")),
 		),
 		instanceResumeHandler(srv),
 	)
