@@ -63,7 +63,7 @@ build:
 # UI rebuild — it embeds the committed adapter/dashboard/dist. Use `test-all`
 # for the full gate.
 test:
-	go test -timeout 60m ./...
+	go test -timeout 30m ./...
 
 # test-all's Go run: starts only after the embedded dist has been rebuilt and
 # proven fresh, so `make -j test-all` never compiles a half-copied dist.
