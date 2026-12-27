@@ -192,3 +192,7 @@ STUB
     }
   done
 }
+
+@test "installers.yml drops the old flat skill path filter" {
+  ! grep -qF "'plugin/skills/workflow-running.md'" "${REPO_ROOT}/.github/workflows/installers.yml"
+}
