@@ -154,10 +154,21 @@ func TestRegistrationConnectionWritesBeforeReadiness(t *testing.T) {
 	svc := provider.NewConnectionService(syncing, emptyProfileLister{})
 	admin := registrationAdminCtx()
 
+	assertPending := func(step string) {
+		t.Helper()
+		st := registration.Status()
+		assert.Equal(t, runner.RegistrationPending, st.State, step)
+		assert.Empty(t, st.LastError, step)
+		assert.False(t, st.Since.IsZero(), step)
+	}
 	require.NoError(t, svc.Create(admin, provider.Connection{Name: "alpha", Provider: "openrouter", BaseURL: "https://provider.example.com/api/v1"}, ""))
+	assertPending("create deferred while pending")
 	require.NoError(t, svc.Update(admin, provider.Connection{Name: "alpha", Provider: "openrouter", BaseURL: "https://provider.example.com/api/v2", Extras: map[string]string{"region": "example"}}, nil))
+	assertPending("update deferred while pending")
 	require.NoError(t, svc.Create(admin, provider.Connection{Name: "beta", Provider: "openrouter", BaseURL: "https://provider.example.com/api/v1"}, ""))
+	assertPending("second create deferred while pending")
 	require.NoError(t, svc.Delete(admin, "beta"))
+	assertPending("delete deferred while pending")
 
 	committed := store.snapshot()
 	require.Len(t, committed, 1)
@@ -185,6 +196,10 @@ func TestRegistrationConnectionWritesBeforeReadiness(t *testing.T) {
 	stack.startInventory(runCtx, &wg)
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	awaitStartupRegistration(t, &domainStack{runners: stack}, 10*time.Second)
+	ready := registration.Status()
+	assert.Equal(t, runner.RegistrationReady, ready.State, "first admitted Sync publishes ready")
+	assert.Empty(t, ready.LastError)
+	assert.False(t, ready.Since.IsZero())
 
 	assert.Equal(t, 1, detects, "immediate first Sync used the counted detection leaf")
 	assert.Equal(t, 1, lists)

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -210,7 +211,7 @@ func newStartupFixture(t *testing.T, probeInterval int) *startupFixture {
 	return &startupFixture{root: root, configPath: configPath, workspace: ws, dbPath: dbPath, claudeBin: claudeBin, isolatedBin: isolated, sentinelLog: sentinelLog}
 }
 
-func (f *startupFixture) deps(r *startupCountedRunner, fetches, providerCalls *atomic.Int32) ModelDependencies {
+func (f *startupFixture) deps(r claudecli.CommandRunner, fetches, providerCalls *atomic.Int32) ModelDependencies {
 	blocking := func(counter *atomic.Int32, body string) http.RoundTripper {
 		return catalogHTTPLeaf(func(r *http.Request) (*http.Response, error) {
 			counter.Add(1)
@@ -387,6 +388,301 @@ func requireNotReady(t *testing.T, res startupToolResult) {
 	assert.Equal(t, "runner inventory not ready", res.Message, res.Text)
 }
 
+type retryCountedRunner struct {
+	mu                 sync.Mutex
+	holdMu             sync.Mutex
+	hold               bool
+	holdBin            string
+	calls              []startupRunCall
+	versCalls          int
+	authCalls          int
+	claudeVersionCalls int
+	entered            chan startupRunCall
+	release            chan struct{}
+}
+
+func newRetryCountedRunner(holdBin string) *retryCountedRunner {
+	return &retryCountedRunner{
+		holdBin: holdBin,
+		entered: make(chan startupRunCall, 32),
+		release: make(chan struct{}, 8),
+	}
+}
+
+func (r *retryCountedRunner) SetHold(hold bool) {
+	r.holdMu.Lock()
+	r.hold = hold
+	r.holdMu.Unlock()
+}
+
+func (r *retryCountedRunner) holding() bool {
+	r.holdMu.Lock()
+	defer r.holdMu.Unlock()
+	return r.hold
+}
+
+func (r *retryCountedRunner) ReleaseOne() { r.release <- struct{}{} }
+
+func (r *retryCountedRunner) waitHeld(t *testing.T, timeout time.Duration) startupRunCall {
+	t.Helper()
+	select {
+	case call := <-r.entered:
+		return call
+	case <-time.After(timeout):
+		t.Fatal("held inventory version call did not start")
+		return startupRunCall{}
+	}
+}
+
+func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<-chan string, func() error, error) {
+	call := startupRunCall{Bin: spec.Bin, Args: append([]string(nil), spec.Args...)}
+	isVersion := len(spec.Args) == 1 && spec.Args[0] == "--version"
+	isAuth := (len(spec.Args) == 2 && spec.Args[0] == "auth" && spec.Args[1] == "status") ||
+		(len(spec.Args) == 2 && spec.Args[0] == "login" && spec.Args[1] == "status")
+	gate := isVersion && spec.Bin == r.holdBin && r.holding()
+	r.mu.Lock()
+	r.calls = append(r.calls, call)
+	if isVersion {
+		r.versCalls++
+		if spec.Bin == r.holdBin {
+			r.claudeVersionCalls++
+		}
+	}
+	if isAuth {
+		r.authCalls++
+	}
+	r.mu.Unlock()
+	if gate {
+		select {
+		case r.entered <- call:
+		default:
+		}
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	var lines []string
+	switch {
+	case isVersion:
+		if strings.Contains(strings.ToLower(spec.Bin), "codex") {
+			lines = []string{"codex-cli 0.163.0"}
+		} else {
+			lines = []string{"2.1.330 (Claude Code)"}
+		}
+	case len(spec.Args) == 2 && spec.Args[0] == "auth":
+		lines = []string{`{"loggedIn":true}`}
+	case len(spec.Args) == 2 && spec.Args[0] == "login":
+		lines = []string{"Logged in using ChatGPT"}
+	default:
+		model := ""
+		for i, a := range spec.Args {
+			if a == "--model" && i+1 < len(spec.Args) {
+				model = spec.Args[i+1]
+			}
+		}
+		if model == "" {
+			model = "claude-sonnet-4-6"
+		}
+		lines = []string{fmt.Sprintf(`{"type":"result","is_error":false,"result":"ok","session_id":"s","modelUsage":{%q:{}}}`, model)}
+	}
+	ch := make(chan string, len(lines))
+	for _, l := range lines {
+		ch <- l
+	}
+	close(ch)
+	return ch, func() error { return nil }, nil
+}
+
+func (r *retryCountedRunner) total() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
+func (r *retryCountedRunner) claudeVersions() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.claudeVersionCalls
+}
+
+func sqliteQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+func installBuiltinRunnerFault(t *testing.T, db *sql.DB, marker string) func() {
+	t.Helper()
+	markerSQL := sqliteQuote(marker)
+	for _, spec := range []struct{ name, timing string }{
+		{"registration_fault_runner_insert", "INSERT"},
+		{"registration_fault_runner_update", "UPDATE"},
+	} {
+		_, err := db.Exec(fmt.Sprintf(
+			`CREATE TRIGGER %s BEFORE %s ON runners WHEN NEW.id = 'builtin' BEGIN SELECT RAISE(ABORT, %s); END`,
+			spec.name, spec.timing, markerSQL))
+		require.NoError(t, err)
+	}
+	return func() {
+		for _, name := range []string{"registration_fault_runner_insert", "registration_fault_runner_update"} {
+			_, _ = db.Exec("DROP TRIGGER IF EXISTS " + name)
+		}
+	}
+}
+
+func installBuiltinSourceFault(t *testing.T, db *sql.DB, marker string) func() {
+	t.Helper()
+	markerSQL := sqliteQuote(marker)
+	_, err := db.Exec(fmt.Sprintf(
+		`CREATE TRIGGER registration_fault_source_insert BEFORE INSERT ON runner_sources WHEN NEW.runner_id = 'builtin' BEGIN SELECT RAISE(ABORT, %s); END`,
+		markerSQL))
+	require.NoError(t, err)
+	_, err = db.Exec(fmt.Sprintf(
+		`CREATE TRIGGER registration_fault_source_update BEFORE UPDATE ON runner_sources
+		 WHEN NEW.runner_id = 'builtin' AND NEW.auth = OLD.auth AND NEW.capacity = OLD.capacity
+		  AND NEW.reset_at IS OLD.reset_at AND NEW.last_probe_at IS OLD.last_probe_at
+		  AND NEW.revision = OLD.revision AND NEW.detail IS OLD.detail
+		 BEGIN SELECT RAISE(ABORT, %s); END`, markerSQL))
+	require.NoError(t, err)
+	return func() {
+		for _, name := range []string{"registration_fault_source_insert", "registration_fault_source_update"} {
+			_, _ = db.Exec("DROP TRIGGER IF EXISTS " + name)
+		}
+	}
+}
+
+func enableFixtureDebugLogging(t *testing.T, f *startupFixture) {
+	t.Helper()
+	b, err := os.ReadFile(f.configPath)
+	require.NoError(t, err)
+	updated := strings.Replace(string(b), "logging:\n  level: error", "logging:\n  level: debug", 1)
+	require.NotEqual(t, string(b), updated)
+	require.NoError(t, os.WriteFile(f.configPath, []byte(updated), 0o600))
+}
+
+type registrationObject struct {
+	State     string
+	LastError string
+	Since     string
+	Raw       map[string]any
+}
+
+func parseRegistration(t *testing.T, raw any) registrationObject {
+	t.Helper()
+	m, ok := raw.(map[string]any)
+	require.True(t, ok, "registration must be an object: %#v", raw)
+	state, ok := m["state"].(string)
+	require.True(t, ok, "registration.state: %#v", m)
+	require.Contains(t, []string{"pending", "ready", "failing"}, state)
+	since, ok := m["since"].(string)
+	require.True(t, ok, "registration.since: %#v", m)
+	parsed, err := time.Parse(time.RFC3339, since)
+	require.NoError(t, err, "registration.since must be an API timestamp")
+	require.False(t, parsed.IsZero())
+	lastError, _ := m["lastError"].(string)
+	if v, ok := m["lastError"]; ok {
+		require.IsType(t, "", v, "registration.lastError must be a string when present")
+		require.NotEmpty(t, lastError)
+	}
+	return registrationObject{State: state, LastError: lastError, Since: since, Raw: m}
+}
+
+func registrationFromBody(t *testing.T, body map[string]any) registrationObject {
+	t.Helper()
+	raw, ok := body["registration"]
+	require.True(t, ok, "response must carry top-level registration: %#v", body)
+	return parseRegistration(t, raw)
+}
+
+func restRunnerRequest(t *testing.T, ds *domainStack, base context.Context, method, target string) (int, map[string]any, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(base, 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(method, target, nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	adapthttp.NewRouterFromDeps(ds.httpDeps()).ServeHTTP(rec, req)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+	return rec.Code, body, rec.Body.String()
+}
+
+func mcpRunnerTool(t *testing.T, ds *domainStack, base context.Context, tool string, args map[string]any) (bool, map[string]any, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(base, 2*time.Second)
+	defer cancel()
+	res := callMCPTool(t, newMCPServer(ds), ctx, tool, args)
+	text := mcpText(t, res)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &body), text)
+	return res.IsError, body, text
+}
+
+func waitRegistrationState(t *testing.T, ds *domainStack, base context.Context, want string, timeout time.Duration) (registrationObject, map[string]any) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		code, body, raw := restRunnerRequest(t, ds, base, http.MethodGet, "/api/v1/runners")
+		require.Equal(t, http.StatusOK, code, raw)
+		reg := registrationFromBody(t, body)
+		if reg.State == want {
+			return reg, body
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("registration did not enter %q (last %q): %s", want, reg.State, raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func runnerListIDs(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	rows, ok := body["runners"].([]any)
+	require.True(t, ok, "%#v", body)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		m, ok := row.(map[string]any)
+		require.True(t, ok)
+		id, ok := m["id"].(string)
+		require.True(t, ok)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func runnerDetailSourceIDs(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	srcs, ok := body["sources"].([]any)
+	require.True(t, ok, "%#v", body)
+	ids := make([]string, 0, len(srcs))
+	for _, s := range srcs {
+		m, ok := s.(map[string]any)
+		require.True(t, ok)
+		id, ok := m["id"].(string)
+		require.True(t, ok)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func requireBuiltinSourceIDs(t *testing.T, ids []string) {
+	t.Helper()
+	set := map[string]bool{}
+	for _, id := range ids {
+		set[id] = true
+	}
+	assert.True(t, set[string(rwAnthropic)], "anthropic subscription source: %v", ids)
+	assert.True(t, set[string(runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredOpenAISubscription, ""))], "openai subscription source: %v", ids)
+	assert.True(t, set[string(runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredNone, ""))], "process-slot source: %v", ids)
+	assert.True(t, set[string(runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredLocalHarness, "pi"))], "local pi harness source: %v", ids)
+}
+
+func assertNoFaultLeak(t *testing.T, marker, markerPath, markerNote string, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		assert.NotContains(t, text, marker)
+		assert.NotContains(t, text, markerPath)
+		assert.NotContains(t, text, markerNote)
+	}
+}
+
 // TestRunnerStartupNoNetworkRoot is the slice root: the production stdio
 // startup makes no harness launch, catalog fetch or provider call before the
 // transport readiness boundary, and explicit operations refuse retryably
@@ -535,9 +831,20 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 			assert.Zero(t, providerCalls.Load())
 		}
 		checkClosed("before-init")
-		// Reads keep working without initialization.
-		require.False(t, pipe.call("list-early", "runner_list", map[string]any{}, 3*time.Second).IsError)
-		require.False(t, pipe.call("get-early", "runner_get", map[string]any{"id": "builtin"}, 3*time.Second).IsError)
+		// Reads keep working without initialization, and both carry the boot's
+		// pending registration object for the known persisted row.
+		earlyList := pipe.call("list-early", "runner_list", map[string]any{}, 3*time.Second)
+		require.False(t, earlyList.IsError, earlyList.Text)
+		var earlyListBody map[string]any
+		require.NoError(t, json.Unmarshal([]byte(earlyList.Text), &earlyListBody))
+		earlyListReg := registrationFromBody(t, earlyListBody)
+		assert.Equal(t, "pending", earlyListReg.State)
+		assert.Contains(t, runnerListIDs(t, earlyListBody), "builtin")
+		earlyGet := pipe.call("get-early", "runner_get", map[string]any{"id": "builtin"}, 3*time.Second)
+		require.False(t, earlyGet.IsError, earlyGet.Text)
+		var earlyGetBody map[string]any
+		require.NoError(t, json.Unmarshal([]byte(earlyGet.Text), &earlyGetBody))
+		assert.Equal(t, earlyListReg.Raw, registrationFromBody(t, earlyGetBody).Raw)
 		require.False(t, pipe.call("catalog-early", "model_catalog_list", map[string]any{}, 3*time.Second).IsError)
 
 		pipe.initialize(3 * time.Second)
@@ -725,5 +1032,264 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		vers, auth = runnerFake.counts()
 		assert.GreaterOrEqual(t, vers, 1)
 		assert.GreaterOrEqual(t, auth, 1)
+	})
+
+	t.Run("registration_retry", func(t *testing.T) {
+		markerDir := t.TempDir()
+		markerPath := filepath.Join(markerDir, "private-registration-note")
+		markerNote := "arbitron-noncredential-registration-marker"
+		marker := markerNote + " " + markerPath + " arbitrary detail"
+
+		t.Run("fresh_database", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			enableFixtureDebugLogging(t, f)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ctx, cancel := context.WithCancel(context.Background())
+			ds, err := startMCPStack(ctx, f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cancel()
+				ds.Close(context.Background())
+			})
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+
+			// Pre-handshake reads through both real surfaces: known empty
+			// inventory, pending registration, existing not-found envelopes.
+			code, restList, restListText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
+			require.Equal(t, http.StatusOK, code, restListText)
+			restReg := registrationFromBody(t, restList)
+			assert.Equal(t, "pending", restReg.State)
+			assert.Empty(t, restReg.LastError)
+			assert.Empty(t, runnerListIDs(t, restList))
+			mcpIsErr, mcpList, mcpListText := mcpRunnerTool(t, ds, admin, "runner_list", map[string]any{})
+			require.False(t, mcpIsErr, mcpListText)
+			mcpReg := registrationFromBody(t, mcpList)
+			assert.Equal(t, restReg.Raw, mcpReg.Raw, "REST and MCP list report the same registration")
+			assert.Empty(t, runnerListIDs(t, mcpList))
+
+			code, restMissing, restMissingText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			require.Equal(t, http.StatusNotFound, code, restMissingText)
+			assert.Equal(t, "NOT_FOUND", restMissing["code"])
+			assert.Equal(t, "runner not found", restMissing["error"])
+			assert.Equal(t, restReg.Raw, registrationFromBody(t, restMissing).Raw, "built-in not-found carries the same registration object")
+			mcpIsErr, mcpMissing, mcpMissingText := mcpRunnerTool(t, ds, admin, "runner_get", map[string]any{"id": "builtin"})
+			require.True(t, mcpIsErr, mcpMissingText)
+			errObj, ok := mcpMissing["error"].(map[string]any)
+			require.True(t, ok, mcpMissingText)
+			assert.Equal(t, "NOT_FOUND", errObj["code"])
+			assert.Equal(t, "runner not found", errObj["message"])
+			assert.Equal(t, restReg.Raw, registrationFromBody(t, mcpMissing).Raw)
+
+			_, restRemote, restRemoteText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/remote-absent")
+			assert.Equal(t, "NOT_FOUND", restRemote["code"])
+			_, hasReg := restRemote["registration"]
+			assert.False(t, hasReg, "an unrelated missing remote runner does not disclose registration: %s", restRemoteText)
+			mcpIsErr, mcpRemote, mcpRemoteText := mcpRunnerTool(t, ds, admin, "runner_get", map[string]any{"id": "remote-absent"})
+			require.True(t, mcpIsErr, mcpRemoteText)
+			_, hasReg = mcpRemote["registration"]
+			assert.False(t, hasReg, "MCP unrelated missing remote runner does not disclose registration: %s", mcpRemoteText)
+
+			pipe.initialize(2 * time.Second)
+			before := pipe.call("status-pre-init", "runner_list", map[string]any{}, 2*time.Second)
+			require.False(t, before.IsError, before.Text)
+			var preInitBody map[string]any
+			require.NoError(t, json.Unmarshal([]byte(before.Text), &preInitBody))
+			assert.Equal(t, restReg.Raw, registrationFromBody(t, preInitBody).Raw, "notification has not yet been sent")
+
+			// Fault every built-in runner insert/upsert, hold detection, then
+			// admit the production worker with the initialized notification.
+			dropRunnerFault := installBuiltinRunnerFault(t, ds.db, marker)
+			runnerFake.SetHold(true)
+			pipe.initialized()
+			held := runnerFake.waitHeld(t, 5*time.Second)
+			assert.Equal(t, "--version", strings.Join(held.Args, " "))
+			assert.Equal(t, 1, runnerFake.claudeVersions())
+
+			// Reads complete during the active Sync and never start a probe.
+			code, activeList, activeText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
+			require.Equal(t, http.StatusOK, code, activeText)
+			assert.Equal(t, "pending", registrationFromBody(t, activeList).State)
+			mcpIsErr, activeMCP, activeMCPText := mcpRunnerTool(t, ds, admin, "runner_list", map[string]any{})
+			require.False(t, mcpIsErr, activeMCPText)
+			assert.Equal(t, "pending", registrationFromBody(t, activeMCP).State)
+			pipeList := pipe.call("active-list", "runner_list", map[string]any{}, 2*time.Second)
+			require.False(t, pipeList.IsError, pipeList.Text)
+			assert.Equal(t, 1, runnerFake.claudeVersions(), "reads do not launch detection")
+
+			runnerFake.ReleaseOne()
+			failedReg, failedList := waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			assert.NotEmpty(t, failedReg.LastError, "failure is surfaced with a message")
+			assert.Empty(t, runnerListIDs(t, failedList))
+			code, failedDetail, failedDetailText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			require.Equal(t, http.StatusNotFound, code, failedDetailText)
+			assert.Equal(t, failedReg.Raw, registrationFromBody(t, failedDetail).Raw)
+			mcpIsErr, failedGet, failedGetText := mcpRunnerTool(t, ds, admin, "runner_get", map[string]any{"id": "builtin"})
+			require.True(t, mcpIsErr, failedGetText)
+			errObj, ok = failedGet["error"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "NOT_FOUND", errObj["code"])
+			assert.Equal(t, "runner not found", errObj["message"])
+			assert.Equal(t, failedReg.Raw, registrationFromBody(t, failedGet).Raw)
+			mcpIsErr, failedMCPList, failedMCPListText := mcpRunnerTool(t, ds, admin, "runner_list", map[string]any{})
+			require.False(t, mcpIsErr, failedMCPListText)
+			assert.Equal(t, failedReg.Raw, registrationFromBody(t, failedMCPList).Raw)
+			assertNoFaultLeak(t, marker, markerPath, markerNote, restListText, mcpListText, restMissingText, mcpMissingText, restRemoteText, mcpRemoteText, activeText, activeMCPText, pipeList.Text, failedDetailText, failedGetText, failedMCPListText)
+
+			// A second serialized attempt starts on the normal inventory tick;
+			// reads stay prompt and do not launch probes while it is held.
+			ticks <- time.Now()
+			_ = runnerFake.waitHeld(t, 5*time.Second)
+			assert.Equal(t, 2, runnerFake.claudeVersions())
+			code, heldList, heldText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
+			require.Equal(t, http.StatusOK, code, heldText)
+			assert.Equal(t, "failing", registrationFromBody(t, heldList).State)
+			mcpIsErr, _, heldMCPText := mcpRunnerTool(t, ds, admin, "runner_list", map[string]any{})
+			require.False(t, mcpIsErr, heldMCPText)
+			assert.Equal(t, 2, runnerFake.claudeVersions(), "reads never trigger another probe")
+			runnerFake.ReleaseOne()
+			// Buffer the next tick; it runs only after the held attempt finishes
+			// failing while the fault is still installed.
+			ticks <- time.Now()
+			_ = runnerFake.waitHeld(t, 5*time.Second)
+			assert.Equal(t, 3, runnerFake.claudeVersions(), "the normal tick retried the real Sync while failing")
+			stillFailed, _ := waitRegistrationState(t, ds, admin, "failing", 2*time.Second)
+			assert.NotEmpty(t, stillFailed.LastError)
+			dropRunnerFault()
+			runnerFake.ReleaseOne()
+			readyReg, readyList := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, readyReg.LastError, "successful retry clears lastError")
+			assert.Contains(t, runnerListIDs(t, readyList), "builtin")
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			_, readyDetail, readyDetailText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			sourceIDs := runnerDetailSourceIDs(t, readyDetail)
+			requireBuiltinSourceIDs(t, sourceIDs)
+			assert.Equal(t, readyReg.Raw, registrationFromBody(t, readyDetail).Raw)
+			mcpIsErr, readyMCPList, readyMCPListText := mcpRunnerTool(t, ds, admin, "runner_list", map[string]any{})
+			require.False(t, mcpIsErr, readyMCPListText)
+			assert.Equal(t, readyReg.Raw, registrationFromBody(t, readyMCPList).Raw)
+
+			// A runner_sources fault after Upsert leaves the runner row and last
+			// committed sources visible while state is failing.
+			runnerFake.SetHold(false)
+			dropSourceFault := installBuiltinSourceFault(t, ds.db, marker)
+			ticks <- time.Now()
+			sourceFailed, sourceFailedList := waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			assert.NotEmpty(t, sourceFailed.LastError)
+			assert.Contains(t, runnerListIDs(t, sourceFailedList), "builtin", "the runner row survives a source replacement failure")
+			_, sourceDetail, sourceDetailText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			assert.Equal(t, readyReg.Raw["since"], sourceFailed.Raw["since"], "state changed ready -> failing")
+			assert.ElementsMatch(t, sourceIDs, runnerDetailSourceIDs(t, sourceDetail), "ReplaceSources is transactional; last committed sources survive")
+			assert.Equal(t, sourceFailed.Raw, registrationFromBody(t, sourceDetail).Raw)
+			mcpIsErr, sourceMCP, sourceMCPText := mcpRunnerTool(t, ds, admin, "runner_get", map[string]any{"id": "builtin"})
+			require.False(t, mcpIsErr, sourceMCPText)
+			assert.Equal(t, sourceFailed.Raw, registrationFromBody(t, sourceMCP).Raw)
+			dropSourceFault()
+			ticks <- time.Now()
+			restoredReg, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, restoredReg.LastError)
+			select {
+			case <-ds.runners.registration.FirstSuccess():
+			default:
+				t.Fatal("first-success signal must remain closed after later refresh failures")
+			}
+
+			logs, err := os.ReadFile(filepath.Join(f.root, "arbitron.log"))
+			require.NoError(t, err)
+			assertNoFaultLeak(t, marker, markerPath, markerNote, string(logs), heldText, heldMCPText, readyDetailText, readyMCPListText, sourceDetailText, sourceMCPText)
+		})
+
+		t.Run("persisted_inventory", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			enableFixtureDebugLogging(t, f)
+			// Establish a complete real inventory on an earlier admitted boot.
+			var f1, p1 atomic.Int32
+			firstRunner := newRetryCountedRunner(f.claudeBin)
+			ds1, err := startMCPStack(context.Background(), f.configPath, f.deps(firstRunner, &f1, &p1))
+			require.NoError(t, err)
+			pipe1 := startStartupPipe(t, ds1)
+			pipe1.initialize(2 * time.Second)
+			pipe1.initialized()
+			awaitStartupRegistration(t, ds1, 5*time.Second)
+			admin1 := adminCtxForLocalUser(t, ds1)
+			_, persistedDetail, persistedDetailText := restRunnerRequest(t, ds1, admin1, http.MethodGet, "/api/v1/runners/builtin")
+			require.Equal(t, http.StatusOK, http.StatusOK, persistedDetailText)
+			persistedSources := runnerDetailSourceIDs(t, persistedDetail)
+			requireBuiltinSourceIDs(t, persistedSources)
+			pipe1.close()
+			ds1.Close(context.Background())
+
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ds, err := startMCPStack(context.Background(), f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() { ds.Close(context.Background()) })
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+
+			code, preList, preText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
+			require.Equal(t, http.StatusOK, code, preText)
+			preReg := registrationFromBody(t, preList)
+			assert.Equal(t, "pending", preReg.State, "no persisted row marks this boot ready")
+			assert.Contains(t, runnerListIDs(t, preList), "builtin")
+
+			dropRunnerFault := installBuiltinRunnerFault(t, ds.db, marker)
+			pipe.initialize(2 * time.Second)
+			pipe.initialized()
+			failedReg, failedList := waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			assert.NotEmpty(t, failedReg.LastError)
+			assert.Contains(t, runnerListIDs(t, failedList), "builtin", "previous rows remain visible while failing")
+			code, failedDetail, failedDetailText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			require.Equal(t, http.StatusOK, code, failedDetailText)
+			assert.Equal(t, failedReg.Raw, registrationFromBody(t, failedDetail).Raw)
+			assert.ElementsMatch(t, persistedSources, runnerDetailSourceIDs(t, failedDetail), "known previous sources remain visible before first success")
+			mcpIsErr, failedMCP, failedMCPText := mcpRunnerTool(t, ds, admin, "runner_get", map[string]any{"id": "builtin"})
+			require.False(t, mcpIsErr, failedMCPText)
+			assert.Equal(t, failedReg.Raw, registrationFromBody(t, failedMCP).Raw)
+			select {
+			case <-ds.runners.registration.FirstSuccess():
+				t.Fatal("first success must stay open before the first successful Sync")
+			default:
+			}
+
+			dropRunnerFault()
+			ticks <- time.Now()
+			readyReg, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, readyReg.LastError)
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			_, readyDetail, readyDetailText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			committedSources := runnerDetailSourceIDs(t, readyDetail)
+			requireBuiltinSourceIDs(t, committedSources)
+
+			// A later periodic ReplaceSources failure changes only status/error;
+			// the first-success signal remains closed and committed facts remain.
+			dropSourceFault := installBuiltinSourceFault(t, ds.db, marker)
+			ticks <- time.Now()
+			laterFailed, _ := waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+			assert.NotEmpty(t, laterFailed.LastError)
+			select {
+			case <-ds.runners.registration.FirstSuccess():
+			default:
+				t.Fatal("post-success refresh failure must leave first success closed")
+			}
+			_, failedSourcesDetail, failedSourcesText := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners/builtin")
+			assert.ElementsMatch(t, committedSources, runnerDetailSourceIDs(t, failedSourcesDetail))
+			assert.Equal(t, laterFailed.Raw, registrationFromBody(t, failedSourcesDetail).Raw)
+			dropSourceFault()
+			ticks <- time.Now()
+			restoredReg, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, restoredReg.LastError)
+
+			logs, err := os.ReadFile(filepath.Join(f.root, "arbitron.log"))
+			require.NoError(t, err)
+			assertNoFaultLeak(t, marker, markerPath, markerNote, string(logs), preText, failedDetailText, failedMCPText, readyDetailText, failedSourcesText)
+		})
 	})
 }

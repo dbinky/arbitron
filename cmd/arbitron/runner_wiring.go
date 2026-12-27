@@ -242,13 +242,20 @@ func (s *runnerStack) startInventory(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		// Immediate first admitted Sync, then the existing probe interval.
 		run()
-		t := time.NewTicker(s.inventoryInterval)
-		defer t.Stop()
+		newTicker := s.newTicker
+		if newTicker == nil {
+			newTicker = func(d time.Duration) (<-chan time.Time, func()) {
+				t := time.NewTicker(d)
+				return t.C, t.Stop
+			}
+		}
+		ticks, stop := newTicker(s.inventoryInterval)
+		defer stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case <-ticks:
 				run()
 			}
 		}
@@ -283,6 +290,7 @@ type runnerStackDeps struct {
 	Homes               *adaptsqlite.WorkspaceHomeRepo
 	Leases              runner.ResourceLeaseStore
 	TransportReady      func() bool
+	InventoryTicker     func(time.Duration) (<-chan time.Time, func())
 }
 
 // runnerStack is the assembled Phase 1 pool: one built-in runner behind the
@@ -291,6 +299,7 @@ type runnerStack struct {
 	refreshInventory  func(context.Context) error
 	registration      *runnerRegistration
 	inventoryInterval time.Duration
+	newTicker         func(time.Duration) (<-chan time.Time, func())
 	stopWake          func()
 	registry          runner.Registry
 	ledger            *adaptsqlite.RunnerLedgerRepo
@@ -384,7 +393,7 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		TransportReady: d.TransportReady,
 	})
 	return &runnerStack{
-		refreshInventory: d.RefreshInventory, inventoryInterval: seconds(d.Config.ProbeIntervalSeconds), stopWake: stopWake,
+		refreshInventory: d.RefreshInventory, inventoryInterval: seconds(d.Config.ProbeIntervalSeconds), newTicker: d.InventoryTicker, stopWake: stopWake,
 		registry: d.Registry, ledger: ledger, recorder: recorder, notifier: notifier, projector: projector,
 		monitor: monitor, dispatcher: dispatcher, service: service, alerts: d.Alerts, remote: remoteStack,
 		chats:        runner.NewRoutingChatSelector(d.Factory, dispatcher, runner.HermeticChatAffinity),

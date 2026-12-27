@@ -1363,8 +1363,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	localProcess := process.NewSupervisedLocalProcessRunner(builtinSup)
 	runnerPool, err := newRunnerStack(runnerStackDeps{
 		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: registration.syncOnce,
-		TransportReady: readiness.Ready,
-		Factory:        providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
+		InventoryTicker: modelDeps.RunnerTicker,
+		TransportReady:  readiness.Ready,
+		Factory:         providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
 		BuiltinFactory: builtinFactory, BuiltinStreams: builtinStreamSel, Supervisor: builtinSup,
 		Process: localProcess, Homes: homeRepo, Leases: leases,
 		Probers: map[runner.CredentialKind]runner.SourceProber{

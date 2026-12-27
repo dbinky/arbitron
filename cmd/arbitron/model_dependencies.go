@@ -25,6 +25,7 @@ type ModelDependencies struct {
 	Runner           claudecli.CommandRunner
 	Now              func() time.Time
 	NewTicker        func(time.Duration) (<-chan time.Time, func())
+	RunnerTicker     func(time.Duration) (<-chan time.Time, func())
 	ModelStateSecret []byte
 
 	// unownedTestPeer marks a test-only peer stack that shares a database
