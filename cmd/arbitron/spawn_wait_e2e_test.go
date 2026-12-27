@@ -353,6 +353,7 @@ func TestSpawnWaitE2E_RestartReconcilesParentAfterCrash(t *testing.T) {
 	// --- First boot: crash while the child is still mid-flight. ---
 	ds1, err := initDomain(context.Background(), configPath)
 	require.NoError(t, err)
+	settleRunnerInventoryForTest(t, ds1)
 
 	parentID, _, err := ds1.eng.Trigger(context.Background(), "wait-parent", map[string]any{}, "normal")
 	require.NoError(t, err)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/arbitron/arbitron/domain/identity"
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/layout"
 	"github.com/arbitron/arbitron/domain/workflow"
 	"github.com/google/uuid"
@@ -62,6 +63,9 @@ func TestLayoutQueryE2E_HistoricalRetryAfterRenameTransferDelete(t *testing.T) {
 	movedPath := filepath.Join(e.workspaceDir, "users", owner.String(), renamed, "workflow.json")
 	_, err = ds.layout.query.WorkflowLayout(ctx, renamed)
 	require.ErrorIs(t, err, workflow.ErrNotFound, "instance access does not require current workflow visibility")
+	// Delete refuses a workflow with an active run, so let the triggered runs end.
+	waitState(t, ds, id1, instance.StateCompleted)
+	waitState(t, ds, id2, instance.StateCompleted)
 	require.NoError(t, ds.workflowSvc.Delete(movedCtx, renamed))
 
 	// Lose only the second row and its journal input. Its immutable snapshot

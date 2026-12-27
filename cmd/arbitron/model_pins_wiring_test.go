@@ -52,6 +52,7 @@ func bootPinStack(t *testing.T) *domainStack {
 	ds, err := initDomain(context.Background(), configPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	settleRunnerInventoryForTest(t, ds)
 	return ds
 }
 
