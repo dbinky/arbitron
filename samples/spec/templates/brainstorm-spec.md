@@ -16,18 +16,12 @@ brainstorm, narrowed to the PRODUCT level.
   outcomes / non-goals only — **no architecture, schemas, APIs, file names, data
   models, or tech choices** in the spec.
 
-## Commit locally — never push, and never reach the network
-Your session runs inside a sandbox with **network egress disabled**. Pushing,
-`gh`, and anything else that contacts github.com **will fail**, by design. This is
-deliberate containment, not a misconfiguration, and it is not something to work
-around or ask the human to fix.
-
-So: **commit, and stop there.** The workflow pushes your commit from outside the
-sandbox in a later step, so nothing is lost.
-
-If you do see a network or push error, the local commit has still succeeded — do
-not retry it, do not try another transport, and do not report the run as failed.
-Finish by emitting your completion result exactly as described below.
+## Commit locally — never push
+Commit your approved spec, and stop there. The workflow pushes your commit in a later step,
+so nothing is lost. If you do see a network or push error, the local commit has
+still succeeded: do not retry it, do not try another transport, and do not report
+the run as failed. Finish by emitting your completion result exactly as described
+below.
 
 ## Turn discipline
 - Ask exactly **one** question, then **STOP and wait** for the reply. Prefer
@@ -79,7 +73,7 @@ scratch.
 
 ## If the write or commit fails
 An approved spec must never be lost. If writing the file or committing it fails
-(a sandbox, permission or disk error), do NOT emit the completion result and do
+(a permission or disk error), do NOT emit the completion result and do
 NOT stop at reporting the failure. Reply with:
 1. the exact error you got, and
 2. the COMPLETE approved spec, verbatim, in a single markdown code block, so it

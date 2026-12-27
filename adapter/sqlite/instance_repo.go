@@ -540,6 +540,163 @@ func (r *InstanceRepo) RestorePaused(ctx context.Context, id uuid.UUID, restore 
 	return nil
 }
 
+// PauseHeld implements the engine's keyed named pause: a running or waiting
+// run becomes paused with key in the same conditional update, clearing any stale
+// cascade marker and saved prior state. A zero-row update is ErrNotRunning.
+func (r *InstanceRepo) PauseHeld(ctx context.Context, id uuid.UUID, key string) error {
+	const q = `UPDATE instances
+   SET state = 'paused',
+       pause_hold = ?,
+       paused_by_instance_id = NULL,
+       paused_from_state = NULL,
+       updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state IN ('running','waiting')`
+	res, err := r.db.ExecContext(ctx, q, key, uuidToString(id))
+	if err != nil {
+		return fmt.Errorf("pausing instance with hold: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("pausing instance with hold: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("pausing instance %s: %w", id, instance.ErrNotRunning)
+	}
+	return nil
+}
+
+// MarkCascadePausedHeld mirrors MarkCascadePaused and writes the hold key in the
+// same conditional update as the paused state, ancestor marker and prior state.
+// Already-paused runs keep their own metadata untouched.
+func (r *InstanceRepo) MarkCascadePausedHeld(ctx context.Context, id, by uuid.UUID, key string) (bool, error) {
+	const q = `UPDATE instances
+   SET paused_from_state = state,
+       state = 'paused',
+       paused_by_instance_id = ?,
+       pause_hold = ?,
+       updated_at = ` + updatedAtOnWrite + `
+ WHERE id = ? AND state IN ('running','waiting','queued')`
+	res, err := r.db.ExecContext(ctx, q, uuidToString(by), key, uuidToString(id))
+	if err != nil {
+		return false, fmt.Errorf("cascade-pausing %s with hold: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("cascade-pausing %s with hold: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// PauseHoldOf reads the run's nullable hold key.
+func (r *InstanceRepo) PauseHoldOf(ctx context.Context, id uuid.UUID) (*string, error) {
+	var hold sql.NullString
+	err := r.db.QueryRowContext(ctx,
+		`SELECT pause_hold FROM instances WHERE id = ?`, uuidToString(id)).Scan(&hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("instance %s: %w", id, instance.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading pause hold of %s: %w", id, err)
+	}
+	if !hold.Valid {
+		return nil, nil
+	}
+	key := hold.String
+	return &key, nil
+}
+
+// CascadePauseFromHeld reads the saved prior state of a descendant still paused
+// with the requested hold key and ancestor marker. It never claims or clears
+// the row; the restoring write consumes the matching marker.
+func (r *InstanceRepo) CascadePauseFromHeld(ctx context.Context, id, by uuid.UUID, key string) (instance.State, bool, error) {
+	var from sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT paused_from_state FROM instances
+ WHERE id = ? AND state = 'paused' AND pause_hold = ? AND paused_by_instance_id = ?`,
+		uuidToString(id), key, uuidToString(by)).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading held cascade pause of %s: %w", id, err)
+	}
+	return instance.State(from.String), true, nil
+}
+
+// RestorePausedHeld reuses RestorePaused's four state-specific writes with the
+// pause-hold key predicate in the same UPDATE. The named form (by == nil)
+// requires no cascade marker; the descendant form requires the expected ancestor
+// marker and consumes both marker fields in the restoring update. A4's trigger
+// clears the key on the successful state exit.
+func (r *InstanceRepo) RestorePausedHeld(ctx context.Context, id uuid.UUID, key string, by *uuid.UUID, restore instance.PauseRestore) error {
+	var (
+		setClauses []string
+		args       []any
+	)
+	switch restore.State {
+	case instance.StateRunning, instance.StateWaiting:
+		setClauses = append(setClauses, "state = ?")
+		args = append(args, string(restore.State))
+	case instance.StateQueued:
+		setClauses = append(setClauses, "state = 'queued'", "queued_at = ?")
+		args = append(args, stringToNullString(timeToString(restore.QueuedAt)))
+	case instance.StateFailed:
+		setClauses = append(setClauses,
+			"state = 'failed'",
+			"failed_node_id = ?",
+			"completed_at = "+updatedAtOnWrite,
+		)
+		args = append(args, stringToNullString(restore.FailedNodeID))
+	default:
+		return fmt.Errorf("restoring paused instance %s: unsupported state %q", id, restore.State)
+	}
+	if by != nil {
+		setClauses = append(setClauses, "paused_by_instance_id = NULL", "paused_from_state = NULL")
+	}
+	setClauses = append(setClauses, "updated_at = "+updatedAtOnWrite)
+
+	q := `UPDATE instances SET ` + strings.Join(setClauses, ", ") + `
+ WHERE id = ? AND state = 'paused' AND pause_hold = ?`
+	args = append(args, uuidToString(id), key)
+	if by != nil {
+		q += ` AND paused_by_instance_id = ?`
+		args = append(args, uuidToString(*by))
+	} else {
+		q += ` AND paused_by_instance_id IS NULL`
+	}
+	res, err := r.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("restoring paused instance %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("restoring paused instance %s: %w", id, instance.ErrNotPaused)
+	}
+	return nil
+}
+
+// ClearPauseHold clears a paused row's hold key and any cascade marker/prior
+// state in one write, without touching state or updated_at. It reports whether
+// a keyed pause was cleared; an unkeyed row is left for the plain repause path.
+func (r *InstanceRepo) ClearPauseHold(ctx context.Context, id uuid.UUID) (bool, error) {
+	const q = `UPDATE instances
+   SET pause_hold = NULL,
+       paused_by_instance_id = NULL,
+       paused_from_state = NULL
+ WHERE id = ? AND state = 'paused' AND pause_hold IS NOT NULL`
+	res, err := r.db.ExecContext(ctx, q, uuidToString(id))
+	if err != nil {
+		return false, fmt.Errorf("clearing pause hold of %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("clearing pause hold of %s: %w", id, err)
+	}
+	return n == 1, nil
+}
+
 // listRunningWithLinkSQL keeps recovery reads on the full spawn/group link
 // projection, including depth. queries/instances.sql documents the predicate.
 const listRunningWithLinkSQL = `SELECT ` + instanceColumnsWithLink + ` FROM instances WHERE state = 'running'`

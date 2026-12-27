@@ -25,6 +25,8 @@ import (
 	"github.com/arbitron/arbitron/adapter/arbcli"
 	"github.com/arbitron/arbitron/adapter/filesystem"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
+	"github.com/arbitron/arbitron/domain/modelidentity"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -265,18 +267,18 @@ func TestCheckRefsFixture_FailedSeedCannotAttestCleanSamples(t *testing.T) {
 // ARB_UPDATE_DISPOSITIONS never computes or updates these digests.
 var reviewedSampleDigests = map[string]string{
 	"_lib/notify-teams.sh":                            "0944f37b43fd208de76c2731a6183876117b74ece0f415d70afc7a989cec527b",
-	"design/workflow.json":                            "f49e203e62dcb954fd313ac3afe9b95b3d31b24e7573250e3afd2e2716a7e76e",
+	"design/workflow.json":                            "e9ce335402505b83ac826d02e526dc846e1e07a5fe7868f84cf3af4f77f91479",
 	"feature-pipeline/workflow.json":                  "125286ab104f99c71fec1034f93651cb783c9f0d6e0fcdf0d008b7e0ef9c93de",
-	"harden/workflow.json":                            "69a05a5a2910491738e1dc21d8ac04eb22caabd9ad445d432a01c618a2689410", // re-reviewed 2026-12-09: main (#97) changed only two timeoutSeconds values
-	"ideate/workflow.json":                            "024ce63985924aea59d8b9505191fcc672406c134207353575139fbd7af710f9",
-	"implement/workflow.json":                         "2d719234c660592d94c3c802be27d83ab534722ec87d847bebd2f4373cb1ba82",
+	"harden/workflow.json":                            "f339efc6668e5e0a1ddc6a77202030a0547728e4908717fa6d0edd16e3f0a58a",
+	"ideate/workflow.json":                            "4f22249ea2443accc317f72e24be2be2dde95b65e2bce1fad6290de3b3808359",
+	"implement/workflow.json":                         "56685284f6419f8202ed74d59b1af9b6f91a4b0efe7056ef58e340798da46885",
 	"legacy-feature-pipeline/scripts/notify-teams.sh": "0944f37b43fd208de76c2731a6183876117b74ece0f415d70afc7a989cec527b",
-	"legacy-feature-pipeline/workflow.json":           "2ba4ee21b02bc662ce32513a50a7d55b93173af526c32e12d22e57b22fb0c9c7",
-	"plan/workflow.json":                              "50582593e1482519335aedd9b07cbca09b9505efb3d572075c8846a84091a772",
+	"legacy-feature-pipeline/workflow.json":           "691cf4febd85e304f8220740b64c7b12920e72e0abb85de89d7e79dc1f228fcf",
+	"plan/workflow.json":                              "ad0a713d99da06a5d89f7dbd67f18c66053d8d33576a3a7632ca7ac8ec878bcb",
 	"pr-review/scripts/notify-teams.sh":               "be425fdd1b999a3cf67dbe71b18a48d9fb00cb46e5a5ec2fc92c39944e7a9210",
-	"pr-review/workflow.json":                         "5422bf51ce1896c7ad9f2ac2bbdb58e52d4a607fb5f092a40d68637fb3a6b404",
-	"ralph-loop/workflow.json":                        "24e1b5ea037459a7a7912856d78d3a7d9cfd07173a1acc04f263094355006dff",
-	"spec/workflow.json":                              "1e317afad3145a3763f4b13c2996c2bbfbbdb733dc6347ddb5014a2e37f4e0f8",
+	"pr-review/workflow.json":                         "fdedaf4bbb28c1a2d263c1acdb7998b15f9cc7c69c11d0baecadee6710dc7a36",
+	"ralph-loop/workflow.json":                        "09b355be2a7445b5b302616f911a166f53e80495985a9b993278d659fa36792b",
+	"spec/workflow.json":                              "9fdf8f3d7ba0e04d6a001ae9ff2b54e0c02b36670b6f8fb1c0e48168d089f80a",
 }
 
 // proofReadJSON fails closed without turning an expected failed read into a
@@ -559,4 +561,111 @@ func TestSampleDispositionProofRejectsChangedOrUnknownContent(t *testing.T) {
 	t.Cleanup(failed.Close)
 	require.False(t, isReviewedSampleInputCandidate(t, failed.URL, candidate))
 	require.Equal(t, int32(1), reads.Load(), "proof must actually read the exact authorized content")
+}
+
+// stagePairs names, per sample, a checking node and the nodes whose work it
+// judges, approves or aligns. The two ends must resolve to different families.
+var stagePairs = map[string]map[string][]string{
+	"design":    {"align-designs": {"brainstorm-design"}},
+	"harden":    {"tamper-judge": {"strengthen"}, "judge-equivalent": {"strengthen"}},
+	"implement": {"tamper-judge": {"impl-task"}},
+	"plan": {
+		"align-plans":   {"produce-plans"},
+		"align-plans-2": {"produce-plans", "resolve-deps"},
+		"align-plans-3": {"produce-plans", "resolve-deps-2"},
+	},
+	"legacy-feature-pipeline": {
+		"align-designs":   {"brainstorm-design"},
+		"align-plans":     {"produce-plans", "resolve-deps"},
+		"critique-seed":   {"seed-ralph"},
+		"assess-single-1": {"refine-single-1"},
+		"assess-single-2": {"refine-single-2"},
+		"assess-paired":   {"refine-paired"},
+	},
+	"ralph-loop": {
+		"critique-seed":      {"seed-ralph"},
+		"critique-replan":    {"seed-ralph"},
+		"assess-single-1":    {"refine-single-1"},
+		"assess-single-2":    {"refine-single-2"},
+		"assess-paired":      {"refine-paired"},
+		"tamper-judge-codex": {"refine-single-1", "refine-paired"},
+		"tamper-judge-opus":  {"refine-single-2"},
+	},
+	"pr-review": {
+		"10x-r1":       {"architect-r1"},
+		"architect-r2": {"10x-r1"},
+		"10x-r2":       {"architect-r2"},
+		"security-2":   {"security"},
+		"verify-fix":   {"senior-engineer"},
+	},
+}
+
+// A fresh install publishes every non-ARB sample and runs it on the bundled
+// roles, with no profile configured, and each checking node on another family.
+func TestBundledStageSamplesValidateAfterBoot(t *testing.T) {
+	samplesDir, err := filepath.Abs(filepath.Join("..", "..", "samples"))
+	require.NoError(t, err)
+	configPath := keyFreeConfigRoot(t)
+	t.Setenv("ARBITRON_SAMPLES_SEED", "true")
+	t.Setenv("ARBITRON_SAMPLES_SOURCEDIR", samplesDir)
+	useFakeClaude(t)
+	useFakeCodex(t, "gpt-6.1-sol", "gpt-6.2-sol")
+
+	ctx := context.Background()
+	ds, err := initDomainWithModelDependencies(ctx, configPath, judgeCatalogDeps(t, &shippedCatalog{}))
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(ctx) })
+	require.NoError(t, ds.Start(ctx))
+	waitInitialPass(t, ds)
+	for _, p := range provider.BundledDefaults() {
+		waitSeedSettled(t, ds, p.Alias)
+	}
+
+	srv := httptest.NewServer(adapthttp.NewRouterFromDeps(ds.httpDeps()))
+	t.Cleanup(srv.Close)
+	var listed []struct {
+		Name string `json:"name"`
+	}
+	getJSON(t, srv.URL+"/api/v1/workflows", &listed)
+	have := map[string]bool{}
+	for _, w := range listed {
+		have[w.Name] = true
+	}
+
+	source := filesystem.NewSampleSource(samplesDir)
+	for _, name := range sampleWorkflowNames(t, samplesDir) {
+		if strings.HasPrefix(name, "ARB-") {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			require.True(t, have[name], "the boot seeder publishes %s", name)
+			resp, err := http.Post(srv.URL+"/api/v1/workflows/"+name+"/validate", "application/json", nil)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var result apidto.ValidationResult
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+			require.True(t, result.Valid, "findings: %+v", result.Errors)
+
+			wf, _, err := source.Read(ctx, name)
+			require.NoError(t, err)
+			aliases := map[string]string{}
+			for _, n := range wf.Nodes {
+				aliases[n.ID] = n.Config.ModelProfile
+			}
+			family := func(node string) modelidentity.Family {
+				require.NotEmpty(t, aliases[node], "node %s runs no model", node)
+				binding, err := ds.profileResolver.Resolve(ctx, aliases[node])
+				require.NoError(t, err, "node %s", node)
+				got := modelidentity.ClassifyFamily("", binding.Model)
+				require.NotEqual(t, modelidentity.FamilyUnresolved, got, "node %s model %q", node, binding.Model)
+				return got
+			}
+			for judge, doers := range stagePairs[name] {
+				for _, doer := range doers {
+					require.NotEqual(t, family(doer), family(judge), "%s checks %s", judge, doer)
+				}
+			}
+		})
+	}
 }

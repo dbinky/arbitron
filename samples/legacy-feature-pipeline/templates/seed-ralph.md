@@ -129,8 +129,9 @@ Under the table, one block per area, headed `### Area N — <name>`, carrying:
 - **Seed evidence:** the greps you ran now and what they found (`file:symbol`).
 
 The two lenses are the reason an area has two approvals. Review 1 and review 2 run
-on different model families and ask **different questions**; that is what makes
-the second approval independent instead of a repeat of the first.
+ask **different questions**; that is what makes the second approval independent
+instead of a repeat of the first. In each, the approver is on a different model
+family from the refiner, and both approvers share the same OpenAI family.
 
 **Use numbered lists in the blocks, never checkbox syntax.** `[ ]` and `[x]` are
 counted file-wide by the progress script; a checkbox in a detail block corrupts the
@@ -249,8 +250,8 @@ workflow's business and changes without the plan changing.
 
 ## Role: single-review-1
 
-*The WIRING lens: does the path exist and is it fed? Refined and assessed by two
-different model families. The first independent look at an area.*
+*The WIRING lens: does the path exist and is it fed? Refined on one model family
+and approved on another. The first approval of an area.*
 
 ### Constraints
 - **Do NOT use sub-agents.** Work by hand, one component at a time.
@@ -286,8 +287,9 @@ different model families. The first independent look at an area.*
 ## Role: single-review-2
 
 *The FAILURE lens: how does it fail? Review 1 already passed on the wiring lens.
-This pass asks a different question, on a different model family — that
-difference is the entire reason two approvals exist.*
+This pass asks a different question — that difference is the entire reason two
+approvals exist. Its approver is on a different model family from its refiner,
+and both single-review approvers share one family.*
 
 ### Constraints
 - **Do NOT use sub-agents.** Work by hand, one component at a time.

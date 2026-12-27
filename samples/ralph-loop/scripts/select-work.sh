@@ -5,17 +5,18 @@
 # The loop runs two phases. Phase 1 works single-system areas, interleaved by
 # risk: for the highest-risk area with an outstanding box, review 1 is the WIRING
 # lens (does the path exist and is it fed?) and review 2 is the FAILURE lens (how
-# does it fail?). Each review is refined by one model family and assessed by
-# another, and the two reviews use different pairs. Only when every single-system
-# box is ticked does phase 2 begin, working the paired seam table, one row per
-# seam in both directions. Which model fills which role is the manifest's
-# business (the node profiles); this script never names one.
+# does it fail?), a second and different question about the same area. Only when
+# every single-system box is ticked does phase 2 begin, working the paired seam
+# table, one row per seam in both directions. Which model fills which role is the
+# manifest's business (the node profiles); this script never names one.
 #
-# Every pair is cross-family ON PURPOSE. A single-system area needs two
-# INDEPENDENT approvals, and two passes by the same model family share blind
-# spots — that is not redundancy, it is the same opinion twice. Routing by which
-# box is outstanding also means a withheld approval naturally sends the same box
-# back to the same refiner next pass, with no extra bookkeeping.
+# The family split is between each refiner and its approver, ON PURPOSE: the
+# agent that writes never certifies, and a second model family does not share
+# its blind spots. Both single-system approvals come from the same approver
+# family; what makes the second one independent is the different question.
+# Routing by which box is outstanding also means a withheld approval naturally
+# sends the same box back to the same refiner next pass, with no extra
+# bookkeeping.
 #
 # Reads {workspace, work_dir} from stdin JSON. Emits:
 #   next_kind      string — single_1 | single_2 | paired | none
@@ -125,7 +126,7 @@ ESC=false; [ "$STREAK" -ge 3 ] && ESC=true
 
 case "$KIND" in
   single_1) SUM="PHASE 1 (single-system), review 1 of area $NUM — the WIRING lens: does the path exist and is it fed? Refiner and approver are on different model families. $SL single-system area(s) and $PL paired review(s) outstanding." ;;
-  single_2) SUM="PHASE 1 (single-system), review 2 of area $NUM — the FAILURE lens: how does it fail? Review 1 already passed on wiring; this is the independent second look, on a different model family, asking a different question. $SL single-system area(s) and $PL paired review(s) outstanding." ;;
+  single_2) SUM="PHASE 1 (single-system), review 2 of area $NUM — the FAILURE lens: how does it fail? Review 1 already passed on wiring; this is a distinct question. For this pass the refiner and approver are on different model families. $SL single-system area(s) and $PL paired review(s) outstanding." ;;
   paired)   SUM="PHASE 2 (paired integration), seam $NUM — both directions in one pass, one approval. Refiner and approver are on different model families. All single-system areas are approved. $PL paired review(s) outstanding." ;;
   *)        SUM="NOTHING OUTSTANDING: every single-system box and every paired review carries its approval. The loop may exit." ;;
 esac

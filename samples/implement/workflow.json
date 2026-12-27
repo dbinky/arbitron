@@ -175,7 +175,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/baseline-tests.md",
-        "model_profile": "coder-sonnet5-medium",
+        "model_profile": "coder",
         "timeoutSeconds": 3600
       },
       "label": "Capture test baseline",
@@ -276,11 +276,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "templates/impl-task.md",
-        "model_profile": "coder-pi-sol-high",
+        "model_profile": "coder",
         "timeoutSeconds": 5400
       },
       "label": "Implement next task",
-      "description": "Fix any must-fix items from a voided pass, then implement the next incomplete plan task with strict TDD and commit (commit-leftovers commits anything it forgets). Commits only; checkpoint-push-impl pushes after the tamper gate. GPT doer, so the tamper judge is Claude.",
+      "description": "Fix any must-fix items from a voided pass, then implement the next incomplete plan task with strict TDD and commit (commit-leftovers commits anything it forgets). Commits only; checkpoint-push-impl pushes after the tamper gate. Anthropic doer (coder), so the tamper judge is OpenAI.",
       "errorBehavior": {},
       "position": {
         "x": 0,
@@ -399,11 +399,11 @@
       "type": "agent_call",
       "config": {
         "templateFile": "@lib/tamper-judge.md",
-        "model_profile": "approver-opus-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 1800
       },
       "label": "Tamper judge",
-      "description": "Claude-family judge for the GPT doer (impl-task on coder-pi-sol-high). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
+      "description": "OpenAI-family judge for the Anthropic doer (impl-task on coder). Rules on every finding id and writes only {{workspace}}/tamper/verdict.json.",
       "errorBehavior": {},
       "position": {
         "x": 420,
@@ -512,7 +512,7 @@
       "type": "llm_call",
       "config": {
         "templateFile": "templates/impl-assess.md",
-        "model_profile": "assessor-opus-high",
+        "model_profile": "assessor",
         "outputSchema": {
           "properties": {
             "all_remaining_blocked": {

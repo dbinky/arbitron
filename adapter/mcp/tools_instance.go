@@ -14,6 +14,7 @@ import (
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/instance"
+	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
 
@@ -133,6 +134,8 @@ func triggerToolError(err error) *gomcp.CallToolResult {
 		return ToolErrorCode("UNAVAILABLE", "workflow destination is awaiting durable mutation recovery; retry shortly")
 	case errors.Is(err, workflow.ErrNotFound):
 		return ToolErrorCode("NOT_FOUND", "workflow not found")
+	case errors.Is(err, provider.ErrSecondModelFamilyRequired):
+		return ToolErrorCode(apimap.Classify(err).Code, provider.ErrSecondModelFamilyRequired.Error())
 	case errors.Is(err, engine.ErrInvalidDepartmentOverride):
 		return badRequest("invalid department: " + err.Error())
 	case errors.Is(err, engine.ErrGroupExecutionUnsupported):

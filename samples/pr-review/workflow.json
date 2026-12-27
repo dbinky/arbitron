@@ -95,7 +95,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "architect-r1.md",
-        "model_profile": "reviewer-codex-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 3600
       },
       "label": "Architect R1",
@@ -111,7 +111,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "10x-r1.md",
-        "model_profile": "reviewer-opus-high",
+        "model_profile": "reviewer",
         "timeoutSeconds": 3600
       },
       "label": "10x R1",
@@ -127,7 +127,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "architect-r2.md",
-        "model_profile": "reviewer-codex-medium",
+        "model_profile": "second-judge",
         "timeoutSeconds": 3600
       },
       "label": "Architect R2",
@@ -143,7 +143,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "10x-r2.md",
-        "model_profile": "reviewer-opus-medium",
+        "model_profile": "reviewer",
         "timeoutSeconds": 3600
       },
       "label": "10x R2",
@@ -159,7 +159,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "security.md",
-        "model_profile": "security-opus-high",
+        "model_profile": "reviewer",
         "timeoutSeconds": 5400
       },
       "label": "Security 1 (code lens)",
@@ -175,7 +175,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "security2.md",
-        "model_profile": "security-astra-high",
+        "model_profile": "judge",
         "timeoutSeconds": 5400
       },
       "label": "Security 2 (supply chain)",
@@ -207,7 +207,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "manager.md",
-        "model_profile": "reviewer-codex-high",
+        "model_profile": "judge",
         "timeoutSeconds": 3600
       },
       "label": "Manager",
@@ -245,7 +245,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "senior-engineer.md",
-        "model_profile": "coder-sonnet5-high",
+        "model_profile": "coder",
         "timeoutSeconds": 5400
       },
       "label": "Senior Engineer",
@@ -261,7 +261,7 @@
       "type": "agent_call",
       "config": {
         "templateFile": "verify-fix.md",
-        "model_profile": "approver-codex-high",
+        "model_profile": "judge",
         "outputSchema": {
           "properties": {
             "blockers": {
@@ -287,7 +287,7 @@
         "timeoutSeconds": 2400
       },
       "label": "Verify fix (wired-and-fed gate)",
-      "description": "Runs build/tests + a wired-and-fed provenance check on the senior engineer's unpushed commits and WRITES its verdict to {{workspace}}/verify-verdict.json. agent_call does not enforce outputSchema, so the verdict flows via that file (lifted by record-verdict), not via prose. CROSS-FAMILY BY DESIGN: the senior engineer writes on Sonnet 5.5 and this node verifies on gpt-6.1-sol, so the only node that mutates the repository is never certified by its own model family.",
+      "description": "Runs build/tests + a wired-and-fed provenance check on the senior engineer's unpushed commits and WRITES its verdict to {{workspace}}/verify-verdict.json. agent_call does not enforce outputSchema, so the verdict flows via that file (lifted by record-verdict), not via prose. CROSS-FAMILY BY DESIGN: the senior engineer writes on the coder role (Anthropic) and this node verifies on the judge role (OpenAI), so the only node that mutates the repository is never certified by its own model family.",
       "errorBehavior": {},
       "position": {
         "x": 420,

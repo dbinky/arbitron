@@ -1,23 +1,29 @@
-# commit-review model profiles (DB-only — recreate after a profiles-table reseed)
+# commit-review model roles
 
-`workflow.json` routes the `reviewer` input to one review node per model; every
-review node shares `commit-review.md` and differs only in its profile alias.
-These are **admin profiles stored in the arbitron DB** (most are shared with
-`pr-review`), not seedable from `config.yaml`, which has no `effort` or
-context-window fields. If the profiles table is emptied or reseeded, recreate
-them with these exact axes (`arb profile create`).
+`workflow.json` routes the `reviewer` input to one review node per family. Both
+nodes share `commit-review.md` and differ only in the bundled default role they
+run on. A fresh install seeds these roles, so there is nothing to create.
+
+The caller must pick the family opposite the commit's author: `judge` (the
+default) for an Anthropic author, `reviewer` for an OpenAI one.
+
+| alias | kind | backend | model | used by | reviewer value |
+|-------|------|---------|-------|---------|----------------|
+| judge | agent | codex | gpt-6.2-sol | review-gpt-sol | judge (default) |
+| reviewer | agent | (inherit) | claude-sonnet-5-5 | review-opus | reviewer |
+
+`arb profile list` shows the roles as stored on your server.
+
+The roles follow a tier: `judge` follows OpenAI Sol and `reviewer` follows
+Anthropic Sonnet. The models above are examples of those tiers, not pins.
+`(inherit)` takes the deployment's `llm.defaultagentbackend`.
 
 A node's `model_profile` is not templated, so a new reviewer means a new
 `review-<name>` node, a new branch on `route`, and a new value in
 `scripts/unknown-reviewer.sh`.
 
-| alias | kind | backend | connection | model | effort | context | tools | reviewer value |
-|-------|------|---------|------------|-------|--------|---------|-------|----------------|
-| reviewer-codex-high | agent | codex | | gpt-6.1-sol | high | default | Read,Write,Edit,Grep,Glob,Bash | gpt-sol (default) |
-| reviewer-opus-high | agent | claude-code | | claude-opus-5-5 | high | default | Read,Grep,Glob,Bash(gh:\*),Bash(git:\*) | opus |
-| reviewer-sonnet5-high | agent | claude-code | | claude-sonnet-5-5 | high | 1m | Read,Grep,Glob,Bash(gh:\*),Bash(git:\*) | sonnet |
-| reviewer-GLM | agent | opencode | ollama-cloud | glm-5.2 | default | default | Read,Grep,Glob,Bash | glm |
-| reviewer-ds4-pro | agent | opencode | ollama-cloud | deepseek-v4-pro | default | default | Read,Grep,Glob,Bash | deepseek |
+## Prerequisites
 
-All selections are pinned. The reviewer needs `gh` on PATH and an authenticated
-`gh` login on the server; it never needs a checkout.
+Log in to the harnesses on the server: Claude Code (`claude`) and Codex
+(`codex login`). The reviewer also needs `gh` on PATH and an authenticated `gh`
+login; it never needs a checkout.

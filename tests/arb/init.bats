@@ -263,3 +263,247 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   ARB_TRUSTED_ROOT="$WS/trusted" init
   [ "$status" -eq 2 ]
 }
+
+# --- Commit identity from the trusted root (decision 0194)
+
+@test "the work tree commits with the trusted root git identity" {
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  printf '%s' '{"name":"arb test","email":"1+arb-test@users.noreply.github.com"}' \
+    > "$ARB_TRUSTED_ROOT/git-identity.json"
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  unset EMAIL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+  want='arb test|1+arb-test@users.noreply.github.com|arb test|1+arb-test@users.noreply.github.com'
+
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .resumed)" = false ]
+  work="$(j .work_dir)"
+  src="$(j .src_dir)"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$work" -c user.useConfigOnly=true commit -q --allow-empty -m first
+  [ "$(git -C "$work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+
+  git -C "$src" config --local --unset-all user.name
+  git -C "$src" config --local --unset-all user.email
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .resumed)" = true ]
+  [ "$(j .reused_worktree)" = true ]
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$work" -c user.useConfigOnly=true commit -q --allow-empty -m second
+  [ "$(git -C "$work" log -1 --format='%an|%ae|%cn|%ce')" = "$want" ]
+}
+
+@test "without a valid trusted root identity init leaves git identity alone" {
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  id="$ARB_TRUSTED_ROOT/git-identity.json"
+  valid='{"name":"arb test","email":"1+arb-test@users.noreply.github.com"}'
+  printf '%s' "$valid" > "$T/valid-identity.json"
+  cases=(
+    absent
+    'not json'
+    '{"name":"x"}'
+    '{"email":"a@example.com"}'
+    '{"name":"","email":"a@example.com"}'
+    '{"name":"x","email":""}'
+    '{"name":7,"email":"a@example.com"}'
+    '{"name":"x","email":7}'
+    '{"name":"x","email":"a\n@example.com"}'
+    '{"name":"x","email":"a@example.com\n"}'
+    '{"name":"x\ny","email":"a@example.com"}'
+    '{"name":"x\n","email":"a@example.com"}'
+    '{"name":"x\u0000y","email":"a@example.com"}'
+    '{"name":"x","email":"a@example.com\u0000"}'
+    '{"name":"x","email":"example.com"}'
+    '{"name":"x","email":"a@b@example.com"}'
+    "$valid $valid"
+    "[$valid]"
+    directory
+    symlink
+  )
+  n=0
+  for c in "${cases[@]}"; do
+    n=$((n + 1))
+    echo "case $n: $c"
+    rm -rf "$id"
+    case "$c" in
+      absent) ;;
+      directory) mkdir "$id" ;;
+      symlink) ln -s "$T/valid-identity.json" "$id" ;;
+      *) printf '%s' "$c" > "$id" ;;
+    esac
+    WS="$T/case-$n"
+    mkdir -p "$WS"
+    init
+    [ "$status" -eq 0 ]
+    src="$(j .src_dir)"
+    for key in user.email user.name; do
+      run git -C "$src" config --local "$key"
+      [ "$status" -eq 1 ]
+      [ -z "$output" ]
+    done
+
+    git -C "$src" config --local user.name sentinel
+    git -C "$src" config --local user.email sentinel@example.com
+    init
+    [ "$status" -eq 0 ]
+    [ "$(j .reused_worktree)" = true ]
+    [ "$(git -C "$src" config --local --get-all user.name)" = sentinel ]
+    [ "$(git -C "$src" config --local --get-all user.email)" = sentinel@example.com ]
+  done
+}
+
+# write_identity <root> [<json>]: the owner's identity record under <root>.
+write_identity() {
+  local v='{"name":"arb test","email":"1+arb-test@users.noreply.github.com"}'
+  mkdir -p "$1"
+  printf '%s' "${2:-$v}" > "$1/git-identity.json"
+}
+
+# no_identity <src>: neither identity key is set in the clone.
+no_identity() {
+  run git -C "$1" config --local --get-regexp '^user\.'
+  [ "$status" -eq 1 ] && [ -z "$output" ]
+}
+
+@test "an unusable trusted root leaves a fresh init without an identity" {
+  write_identity "$WS/trusted"
+  ARB_TRUSTED_ROOT="$WS/trusted" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  write_identity "$T/outer"
+  WS="$T/outer/ws"
+  ARB_TRUSTED_ROOT="$T/outer" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  WS="$T/ws-rel"
+  ARB_TRUSTED_ROOT=relative/root init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+}
+
+@test "a FIFO as the identity file is not read and init does not block" {
+  mkdir -p "$ARB_TRUSTED_ROOT"
+  mkfifo "$ARB_TRUSTED_ROOT/git-identity.json"
+  run --separate-stderr timeout 60 bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$LIB/init.sh"
+  [ "$status" -eq 0 ]
+  no_identity "$(j .src_dir)"
+}
+
+@test "jq failing on the identity record does not fail init or set an identity" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  real="$(command -v jq)"
+  stub jq "case \"\$*\" in *git-identity.json*) exit 5 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init
+  [ "$status" -eq 0 ]
+  grep -q 'git-identity.json' "$T/stub.log"
+  no_identity "$(j .src_dir)"
+}
+
+@test "a failing config write does not fail init or add to its stdout" {
+  init
+  write_identity "$ARB_TRUSTED_ROOT"
+  : > "$WS/src/.git/config.lock"
+  init
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -s length)" = 1 ]
+  [ "$(j .reused_worktree)" = true ]
+  no_identity "$WS/src"
+}
+
+@test "identity values are stored literally, replace duplicates and are never printed" {
+  name='-n "Q" $(touch PWNED) `x` ; é \ end '
+  email='-o+tag@example.com'
+  write_identity "$ARB_TRUSTED_ROOT" "$(jq -nc --arg n "$name" --arg e "$email" '{name:$n, email:$e}')"
+  init
+  [ "$status" -eq 0 ]
+  git -C "$WS/src" config --local --add user.name stale
+  git -C "$WS/src" config --local --add user.email stale@example.com
+  init
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$WS/src" config --local --get-all user.name)" = "$name" ]
+  [ "$(git -C "$WS/src" config --local --get-all user.email)" = "$email" ]
+  [[ "$output$stderr" != *"example.com"* ]]
+  [[ "$output$stderr" != *PWNED* ]]
+  [ -z "$(find "$T" -name PWNED)" ]
+}
+
+@test "a trusted root that aliases into the workspace sets no identity" {
+  write_identity "$WS/trusted"
+  ln -s "$WS/trusted" "$T/alias"
+  ARB_TRUSTED_ROOT="$T/alias" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  mkdir -p "$T/elsewhere"
+  WS="$T/ws-dots"
+  write_identity "$WS/trusted"
+  ARB_TRUSTED_ROOT="$T/elsewhere/../ws-dots/trusted" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+
+  mkdir -p "$T/real-ws"
+  ln -s "$T/real-ws" "$T/link-ws"
+  write_identity "$T/real-ws/trusted"
+  WS="$T/link-ws"
+  ARB_TRUSTED_ROOT="$T/real-ws/trusted" init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+}
+
+@test "resume never writes an identity outside the workspace's own clone" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  mkrepo "$T/other"
+  git clone -q "$URL" "$WS/work"
+  git -C "$WS/work" checkout -q -b arb/feat-x
+
+  # src is a symlink to an unrelated repository.
+  ln -s "$T/other" "$WS/src"
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  no_identity "$T/other"
+
+  # src is a real clone that the standalone work tree does not share.
+  rm "$WS/src"
+  git clone -q "$URL" "$WS/src"
+  init
+  [ "$status" -eq 0 ]
+  no_identity "$WS/src"
+}
+
+@test "resume never follows a redirected git directory or config out of the clone" {
+  init
+  write_identity "$ARB_TRUSTED_ROOT"
+  mkrepo "$T/other"
+  mv "$WS/src/.git/config" "$T/shared-config"
+  ln -s "$T/shared-config" "$WS/src/.git/config"
+  init
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  run grep -c 'arb test' "$T/shared-config"
+  [ "$output" = 0 ]
+
+  rm "$WS/src/.git/config"
+  mv "$T/shared-config" "$WS/src/.git/config"
+  mv "$WS/src/.git" "$T/moved.git"
+  ln -s "$T/moved.git" "$WS/src/.git"
+  init
+  [ "$status" -eq 0 ]
+  run grep -c 'arb test' "$T/moved.git/config"
+  [ "$output" = 0 ]
+}
+
+@test "resume with a standalone work tree never inspects an unrelated src repository" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  git clone -q "$URL" "$WS/work"
+  git -C "$WS/work" checkout -q -b arb/feat-x
+  mkrepo "$WS/src"
+  rm "$WS/src/.git/config"
+  mkfifo "$WS/src/.git/config"
+  run --separate-stderr timeout 60 bash -c 'printf "%s" "$1" | sh "$2"' _ "$(snap)" "$LIB/init.sh"
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+}

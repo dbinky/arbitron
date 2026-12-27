@@ -1,18 +1,22 @@
-# harden model profiles (DB-only — recreate after a profiles-table reseed)
+# harden model roles
 
-`workflow.json` references these profiles by alias. They are **admin profiles
-stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
-authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (`arb profile create`).
+`workflow.json` references these bundled default roles by alias. A fresh
+install seeds them, so there is no profile to create.
 
-| alias | kind | backend | model | effort | context | tools | used by |
-|-------|------|---------|-------|--------|---------|-------|---------|
-| coder-sonnet5-high | agent | claude-code | claude-sonnet-5-5 | high | 1m | Read,Write,Edit,Grep,Glob,Bash | strengthen |
-| approver-codex-high | agent | codex | gpt-6.1-sol | high | default | Read,Write,Edit,Grep,Glob,Bash | tamper-judge, judge-equivalent |
+| alias | kind | backend | model | used by |
+|-------|------|---------|-------|---------|
+| coder | agent | claude-code | claude-sonnet-5-5 | strengthen |
+| judge | agent | codex | gpt-6.2-sol | tamper-judge, judge-equivalent |
 
-These are the profiles `samples/ralph-loop/PROFILES.md` already defines; nothing
-new is needed if ralph-loop is provisioned.
+`arb profile list` shows the roles as stored on your server.
+
+The roles follow a tier: `coder` follows Anthropic Sonnet, `judge` follows OpenAI Sol. The models above are
+examples of those tiers, not pins. `(inherit)` takes the deployment's
+`llm.defaultagentbackend`.
+
+## Prerequisites
+
+Log in to Claude Code (`claude`) and Codex (`codex login`) on the server.
 
 ## The doer and the judges are different families
 
@@ -21,8 +25,8 @@ The family of a profile is the vendor of its `model`, not its backend (spec
 
 | doer | judge |
 |------|-------|
-| `strengthen` (`coder-sonnet5-high`) — Claude | `tamper-judge` (`approver-codex-high`) — GPT |
-| `strengthen` (`coder-sonnet5-high`) — Claude | `judge-equivalent` (`approver-codex-high`) — GPT |
+| `strengthen` (`coder`), Anthropic | `tamper-judge` (`judge`), OpenAI |
+| `strengthen` (`coder`), Anthropic | `judge-equivalent` (`judge`), OpenAI |
 
 Every round crosses the deterministic tamper gate in `--tests-only` mode, so a
 source change voids the round without a judge. Only judgeable findings reach

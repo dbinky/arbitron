@@ -6,7 +6,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 
 | Script | Role |
 |---|---|
-| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity |
+| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity; sets the clone's local git identity from `<trusted root>/git-identity.json` when that file is valid |
 | `risk.sh` | classifies paths into tiers R1–R3 |
 | `slice-check.sh` | checks a slice plan and records the approved copy |
 | `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |

@@ -1,10 +1,25 @@
-# pr-review model profiles (DB-only — recreate after a profiles-table reseed)
+# pr-review model roles
 
-`workflow.json` references these per-stage profiles by alias. They are **admin
-profiles stored in the arbitron DB**, NOT seedable from `config.yaml`: the config
-`ProfileConfig` shape has no `effort`/context-window fields, so a config seed
-would silently drop the effort levels below. If the profiles table is ever
-emptied/reseeded, recreate them with these exact axes (`arb profile create`).
+`workflow.json` references these bundled default roles by alias. A fresh
+install seeds them, so there is no profile to create.
+
+| alias | kind | backend | model | used by |
+|-------|------|---------|-------|---------|
+| second-judge | agent | codex | gpt-6.2-sol | architect-r1, architect-r2 |
+| reviewer | agent | (inherit) | claude-sonnet-5-5 | 10x-r1, 10x-r2, security |
+| judge | agent | codex | gpt-6.2-sol | security-2, manager, verify-fix |
+| coder | agent | claude-code | claude-sonnet-5-5 | senior-engineer |
+
+`arb profile list` shows the roles as stored on your server.
+
+The roles follow a tier: `second-judge` follows OpenAI Sol, `reviewer` follows Anthropic Sonnet, `judge` follows OpenAI Sol, `coder` follows Anthropic Sonnet. The models above are
+examples of those tiers, not pins. `(inherit)` takes the deployment's
+`llm.defaultagentbackend`.
+
+## Prerequisites
+
+Log in to Claude Code (`claude`) and Codex (`codex login`) on the server. The review, fix and push steps also need
+`gh` on `PATH` with an authenticated login.
 
 ## The rule the lineup encodes
 
@@ -13,13 +28,15 @@ different model family from the stage it judges:
 
 | stage | writes / decides | checked by |
 |---|---|---|
-| review panel | `architect-*` gpt-6.1-sol, `10x-*` Opus 5.5 | each other, across rounds |
-| security | `security` Opus 5.5 (code lens) | `security-2` gpt-6-astra (supply-chain lens) |
-| **the fix** | **`senior-engineer` Sonnet 5.5 — the ONLY node that mutates the repo** | **`verify-fix` gpt-6.1-sol** |
+| review panel | `architect-*` (`second-judge`, OpenAI), `10x-*` (`reviewer`, Anthropic) | each other, across rounds |
+| security | `security` (`reviewer`, Anthropic: code lens) | `security-2` (`judge`, OpenAI: dependency and configuration lens) |
+| **the fix** | **`senior-engineer` (`coder`, Anthropic): the ONLY node that mutates the repo** | **`verify-fix` (`judge`, OpenAI)** |
 
-The fix row is the one that matters most and was the last to be fixed. Until
-2026-09-23 `senior-engineer` and `verify-fix` shared `coder-opus-medium` — the
-same model, effort and harness — so the only node that writes code was certified
+The manager (`judge`) synthesizes the panel's findings to decide the PR.
+
+The fix row is the one that matters most and was the last to be fixed. Earlier
+`senior-engineer` and `verify-fix` shared one profile — the same model, effort
+and harness — so the only node that writes code was certified
 by its own family, which is exactly the shared-blind-spot case the rest of this
 lineup exists to avoid.
 
@@ -31,34 +48,17 @@ whether the PR comment reads "verified clean" or "pushed but flagged". So
 inclined to agree with itself costs the one signal a human uses to decide whether
 to look closely.
 
-| alias | kind | backend | model | effort | tools | used by |
-|-------|------|---------|-------|--------|-------|---------|
-| approver-codex-high | agent | codex | gpt-6.1-sol | high | Read,Write,Edit,Grep,Glob,Bash | verify-fix |
-| coder-sonnet5-high | agent | claude-code | claude-sonnet-5-5 | high | Read,Write,Edit,Grep,Glob,Bash | senior-engineer |
-| reviewer-codex-high | agent | codex | gpt-6.1-sol | high | Read,Write,Edit,Grep,Glob,Bash | manager |
-| reviewer-codex-medium | agent | codex | gpt-6.1-sol | medium | Read,Grep,Glob,Bash(gh:*),Bash(git:*) | architect-r1, architect-r2 |
-| reviewer-opus-high | agent | claude-code | claude-opus-5-5 | high | Read,Grep,Glob,Bash(gh:*),Bash(git:*) | 10x-r1 |
-| reviewer-opus-medium | agent | claude-code | claude-opus-5-5 | medium | Read,Grep,Glob,Bash(gh:*),Bash(git:*) | 10x-r2 |
-| security-astra-high | agent | codex | gpt-6-astra | high | Read,Grep,Glob,Bash(gh:*),Bash(git:*) | security-2 |
-| security-opus-high | agent | claude-code | claude-opus-5-5 | high | Read,Grep,Glob,Bash(gh:*),Bash(git:*) | security |
+## Tool scopes are intent, not a sandbox
 
-NOTE: the `tools` column is a statement of INTENT, not an enforced read-only
-sandbox. On the claude-code profiles the scoped-Bash syntax `Bash(gh:*)`/`Bash(git:*)`
-is passed through as an allowlist. On the **codex** profiles
-(`reviewer-codex-medium`, `reviewer-codex-high`, `security-astra-high`, `approver-codex-high`) it is NOT enforced at all: the
-codex backend drops the tool scope and always runs
-`--dangerously-bypass-approvals-and-sandbox`, so those reviewers have full,
-unconfirmed shell access and "read-only" is honored only because the prompt says
-so. The real boundary is the container — see
+A role's tool list states what the node is meant to do. On a claude-code backend
+(`reviewer`, when it inherits claude-code) the scoped `Bash(gh:*)` and
+`Bash(git:*)` entries are passed through as an allowlist. On the codex backend
+(`judge`, `second-judge`) the scope is NOT enforced at all: the backend drops it
+and always runs `--dangerously-bypass-approvals-and-sandbox`, so those nodes have
+full, unconfirmed shell access and "read-only" holds only because the prompt
+says so. The real boundary is the container; see
 [`docs/agent-security-model.md`](../../docs/agent-security-model.md).
-(`coder-sonnet5-high`, `reviewer-codex-high` and `approver-codex-high` use plain `Bash` because
-senior-engineer and verify-fix must run arbitrary build/test commands, not just
-gh/git — and note that on verify-fix's codex backend even that list is advisory.) If you ever swap a stage back to an opencode-backed
-profile, remember the opencode tool map (`adapter/opencode/toolmap.go`) does NOT
-parse scoped `Bash(...)` tokens and silently drops them — such profiles must use
-plain `Bash` or the agent gets no shell at all.
-
-NOTE: `coder-sonnet5-high` sets context window `1m` and runs Sonnet 5.5, which
-accepts the full claude-code effort range (no `xhigh → high` flooring that Sonnet
-4.6 had). The `*-sonnet5-*` aliases keep their names for compatibility (workflows reference
-them by alias); since 2026-09-28 they run Sonnet 5.5 (`claude-sonnet-5-5`).
+`coder` and `judge` carry plain `Bash` or codex's unscoped shell because
+senior-engineer and verify-fix must run build and test commands. An
+opencode-backed override does not parse scoped `Bash(...)` tokens and drops them
+silently (`adapter/opencode/toolmap.go`).

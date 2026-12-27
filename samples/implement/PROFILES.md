@@ -1,33 +1,34 @@
-# implement model profiles (DB-only — recreate after a profiles-table reseed)
+# implement model roles
 
-`workflow.json` references these profiles by alias. They are **admin profiles
-stored in the arbitron DB**, NOT seedable from `config.yaml` (the config
-`ProfileConfig` shape has no `effort`/context-window fields, and the DB is
-authoritative once non-empty). If the profiles table is ever emptied/reseeded,
-recreate them with these exact axes (`arb profile create`).
+`workflow.json` references these bundled default roles by alias. A fresh
+install seeds them, so there is no profile to create.
 
-| alias | kind | backend | model | effort | context | tools | used by |
-|-------|------|---------|-------|--------|---------|-------|---------|
-| coder-sonnet5-medium | agent | claude-code | claude-sonnet-5-5 | medium | 1m | Read,Write,Edit,Grep,Glob,Bash | baseline-tests |
-| coder-pi-sol-high | agent | pi | openai-codex/gpt-6.1-sol | high | default | — | impl-task |
-| approver-opus-medium | agent | claude-code | claude-opus-5-5 | medium | default | Read,Write,Edit,Grep,Glob,Bash | tamper-judge |
-| assessor-opus-high | chat | (inherit) | claude-opus-5-5 | high | default | (chat: tool-suppressed) | impl-assess |
+| alias | kind | backend | model | used by |
+|-------|------|---------|-------|---------|
+| coder | agent | claude-code | claude-sonnet-5-5 | baseline-tests, impl-task |
+| second-judge | agent | codex | gpt-6.2-sol | tamper-judge |
+| assessor | chat | claude-cli | claude-sonnet-5-5 | impl-assess |
 
-These are the profiles `samples/legacy-feature-pipeline/PROFILES.md` and
-`samples/ralph-loop/PROFILES.md` already define; nothing new is needed if either
-workflow is provisioned. `coder-pi-sol-high` names no connection: it needs the
-one-time `pi` `/login` (ChatGPT Plus/Pro (Codex)) described in
-`samples/legacy-feature-pipeline/PROFILES.md`.
+`arb profile list` shows the roles as stored on your server.
+
+The roles follow a tier: `coder` follows Anthropic Sonnet, `second-judge` follows OpenAI Sol, `assessor` follows Anthropic Sonnet. The models above are
+examples of those tiers, not pins. `(inherit)` on an agent role takes the
+deployment's `llm.defaultagentbackend`. The chat role `assessor` does not: with
+no backend or connection of its own, it runs through `claude-cli` (the Claude Code
+login) whatever the agent backend is.
+
+## Prerequisites
+
+Log in to Claude Code (`claude`) and Codex (`codex login`) on the server.
 
 ## The doer and the judge are different families
 
 The family of a profile is the vendor of its `model`, not its backend (spec
-§3.4). `openai-codex/gpt-6.1-sol` strips to `gpt-6.1-sol`, so the doer is GPT
-even though it runs on pi.
+§3.4).
 
 | doer | judge |
 |------|-------|
-| `impl-task` (`coder-pi-sol-high`) — GPT | `tamper-judge` (`approver-opus-medium`) — Claude |
+| `impl-task` (`coder`), Anthropic | `tamper-judge` (`second-judge`), OpenAI |
 
 Every pass crosses the deterministic tamper gate before it is pushed or
 counted. Only judgeable findings reach the judge; a history rewrite inside the

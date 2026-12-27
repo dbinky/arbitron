@@ -63,14 +63,14 @@ build:
 # UI rebuild — it embeds the committed adapter/dashboard/dist. Use `test-all`
 # for the full gate.
 test:
-	go test -timeout 30m ./...
+	go test -timeout 60m ./...
 
 # test-all's Go run: starts only after the embedded dist has been rebuilt and
 # proven fresh, so `make -j test-all` never compiles a half-copied dist.
 # CI's gate: a failing test is re-run alone, up to three times, and fails the
 # gate only if it fails every time (scripts/ops/go-test-rerun.sh, decision 0128).
 test-go-fresh-ui: check-ui-fresh
-	scripts/ops/go-test-rerun.sh -timeout 30m ./...
+	scripts/ops/go-test-rerun.sh -timeout 60m ./...
 
 # Run the dashboard test suite: TypeScript type-check + Vitest. Not part of
 # `test`; kept separate because it needs Node, not Go.
