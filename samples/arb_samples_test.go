@@ -477,6 +477,47 @@ func TestARBSamples_Root(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("ARB-fix PROFILES.md R3 note", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("ARB-fix", "PROFILES.md"))
+		if err != nil {
+			t.Fatalf("read bundled ARB-fix PROFILES.md: %v", err)
+		}
+		profiles := string(raw)
+		for _, want := range []string{
+			"two-family install",
+			"R3 pass is reviewed by GPT",
+			"within the fix budget then stops for a decision request",
+			"over it promotes the fix to ARB-slice",
+			"0141",
+		} {
+			if !strings.Contains(profiles, want) {
+				t.Errorf("ARB-fix PROFILES.md missing R3 routing note text %q:\n%s", want, profiles)
+			}
+		}
+		judgeRow := ""
+		for _, line := range strings.Split(profiles, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "| judge |") {
+				judgeRow = line
+				break
+			}
+		}
+		if judgeRow == "" {
+			t.Errorf("ARB-fix PROFILES.md has no judge row:\n%s", profiles)
+		} else {
+			if !strings.Contains(judgeRow, "| review") || !strings.Contains(judgeRow, "tamper-judge") {
+				t.Errorf("ARB-fix PROFILES.md judge row missing reachable users: %s", judgeRow)
+			}
+			if strings.Contains(judgeRow, "review2-sonnet") {
+				t.Errorf("ARB-fix PROFILES.md judge row lists unreachable review2-sonnet as a user: %s", judgeRow)
+			}
+		}
+		lastRow := strings.LastIndex(profiles, "|\n")
+		noteAt := strings.Index(profiles, "two-family install")
+		if lastRow >= 0 && noteAt >= 0 && noteAt < lastRow {
+			t.Errorf("ARB-fix PROFILES.md R3 note must appear under the table:\n%s", profiles)
+		}
+	})
 }
 
 func collectDiskFiles(t *testing.T, root string, out map[string][]byte) {

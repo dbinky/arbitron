@@ -573,3 +573,121 @@ func TestGenerateRewritesEscapedPointerAndCopiesNestedSupportingFile(t *testing.
 		t.Error("nested supporting file's lib reference was not collected")
 	}
 }
+
+func TestGenerateProfilesRendersWorkflowNoteAndSkipsUnreachableNodes(t *testing.T) {
+	export, lib := writeValidGenerateFixture(t)
+	rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `{"id": "cond"`, `{"id": "review", "type": "agent_call", "config": {"model_profile": "LIVE-judge"}, "label": "review"},
+    {"id": "review2", "type": "agent_call", "config": {"model_profile": "LIVE-judge"}, "label": "review2"},
+    {"id": "cond"`)
+	tbl := validGenerateTable()
+	tbl.Roles["LIVE-judge"] = "judge"
+	tbl.RoleFamilies["judge"] = RoleFamily{Family: "gpt", Model: "gpt-6.2-sol", Kind: "agent", Backend: "codex"}
+	tbl.ProfileNotes = map[string]string{
+		"WF": "On a two-family install an R3 pass is reviewed by GPT; a review within the fix budget then stops for a decision request, and a review over it promotes the fix to ARB-slice (decision 0141).",
+	}
+	tbl.UnreachableNodes = map[string][]string{"WF": {"review2"}}
+
+	files, err := Generate(export, lib, tbl)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	profiles := string(files["WF/PROFILES.md"])
+	if !strings.Contains(profiles, "| judge | agent | codex | gpt-6.2-sol | review |") {
+		t.Errorf("PROFILES.md judge row missing or includes unreachable node:\n%s", profiles)
+	}
+	if strings.Contains(profiles, "review2") {
+		t.Errorf("PROFILES.md lists unreachable node review2:\n%s", profiles)
+	}
+	tableLast := strings.LastIndex(profiles, "|\n")
+	noteAt := strings.Index(profiles, "On a two-family install")
+	if noteAt < 0 {
+		t.Fatalf("PROFILES.md missing workflow note:\n%s", profiles)
+	}
+	if tableLast >= 0 && noteAt < tableLast {
+		t.Errorf("workflow note must appear after the alias table:\n%s", profiles)
+	}
+}
+
+func writeLibEscapeFixture(t *testing.T, scriptRef string) (export, lib, outside string) {
+	t.Helper()
+	root := t.TempDir()
+	export = filepath.Join(root, "export")
+	lib = filepath.Join(root, "lib")
+	outside = filepath.Join(root, "outside.txt")
+	writeFile(t, filepath.Join(export, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "setup", "type": "transform", "config": {"operations": [{"variable": "doer_family", "operation": "set", "value": "deepseek"}]}, "label": "run"},
+    {"id": "agent", "type": "agent_call", "config": {"model_profile": "LIVE-doer", "templateFile": "@lib/arb/prompt.md"}, "label": "agent"},
+    {"id": "judge", "type": "script", "config": {"scriptFile": "`+scriptRef+`", "args": ["--judge-family", "gpt"]}, "label": "judge"},
+    {"id": "cond", "type": "conditional", "config": {"conditions": [{"expression": "true", "output": "yes"}], "defaultOutput": "no"}, "label": "cond"}
+  ],
+  "edges": []
+}`)
+	writeFile(t, filepath.Join(lib, "prompt.md"), "prompt\n")
+	writeFile(t, filepath.Join(lib, "preamble.md"), "preamble\n")
+	writeFile(t, outside, "outside secret\n")
+	return export, lib, outside
+}
+
+func TestGenerateRejectsEscapingLibReferences(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, lib, outside string) string
+	}{
+		{"direct traversal", func(t *testing.T, lib, outside string) string {
+			return "@lib/arb/../outside.txt"
+		}},
+		{"direct rooted", func(t *testing.T, lib, outside string) string {
+			return "@lib/arb//outside.txt"
+		}},
+		{"direct dot segment", func(t *testing.T, lib, outside string) string {
+			return "@lib/arb/./prompt.md"
+		}},
+		{"direct escaping symlink", func(t *testing.T, lib, outside string) string {
+			if err := os.Symlink(outside, filepath.Join(lib, "escape.sh")); err != nil {
+				t.Fatal(err)
+			}
+			return "@lib/arb/escape.sh"
+		}},
+		{"transitive traversal", func(t *testing.T, lib, outside string) string {
+			writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/../outside.txt\"\n")
+			return "@lib/arb/a.sh"
+		}},
+		{"transitive escaping symlink", func(t *testing.T, lib, outside string) string {
+			writeFile(t, filepath.Join(lib, "a.sh"), "sh \"$HERE/escape.sh\"\n")
+			if err := os.Symlink(outside, filepath.Join(lib, "escape.sh")); err != nil {
+				t.Fatal(err)
+			}
+			return "@lib/arb/a.sh"
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			export, lib, outside := writeLibEscapeFixture(t, "@lib/arb/a.sh")
+			scriptRef := tc.setup(t, lib, outside)
+			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"`+scriptRef+`"`)
+			files, err := Generate(export, lib, validGenerateTable())
+			if err == nil {
+				t.Fatal("Generate succeeded for an escaping lib reference, want an error")
+			}
+			if len(files) != 0 {
+				t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+			}
+		})
+	}
+}
+
+func TestGenerateLibClosureAllowsCleanSibling(t *testing.T) {
+	export, lib, _ := writeLibEscapeFixture(t, "@lib/arb/a.sh")
+	writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/b.sh\"\n")
+	writeFile(t, filepath.Join(lib, "b.sh"), "b\n")
+	files, err := Generate(export, lib, validGenerateTable())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, ok := files["_lib/arb/b.sh"]; !ok {
+		t.Fatalf("clean sibling not followed; got %v", files)
+	}
+}

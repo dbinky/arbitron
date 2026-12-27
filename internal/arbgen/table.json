@@ -144,6 +144,14 @@
       "bundled": "Run gates.sh (check mode, --only build,go-tests by default) on a fresh arb/<slug> cut from the target and report the summary: proves the gate container, the baseline lookup, the test semaphore and the evidence summary (ARB design §6, §13 step 5). The semaphore limit is 2 (sized 2026-12-02 from 1/2/4 concurrent runs; see the decision record)."
     }
   },
+  "profile_notes": {
+    "ARB-fix": "On a two-family install an R3 pass is reviewed by GPT; a review within the fix budget then stops for a decision request, and a review over it promotes the fix to ARB-slice (decision 0141)."
+  },
+  "unreachable_nodes": {
+    "ARB-fix": [
+      "review2-sonnet"
+    ]
+  },
   "labels": {
     "ARB-baseline": [],
     "ARB-docfix": [
