@@ -25,10 +25,55 @@ skill_front_matter() {
   ' "$1"
 }
 
+# Prints the YAML front matter on stdin as JSON, decoded with the repository's
+# own YAML library. The program is built once per test file run.
+front_matter_json() {
+  local bin="$BATS_FILE_TMPDIR/front-matter" src
+  if [ ! -x "$bin" ]; then
+    src="$BATS_FILE_TMPDIR/front-matter.go"
+    cat > "$src" <<'GO'
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func main() {
+	raw, err := io.ReadAll(os.Stdin)
+	var doc map[string]any
+	if err == nil {
+		err = yaml.Unmarshal(raw, &doc)
+	}
+	if err == nil {
+		err = json.NewEncoder(os.Stdout).Encode(doc)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+GO
+    (cd "$BATS_TEST_DIRNAME/../.." && go build -o "$bin" "$src") || return 1
+  fi
+  "$bin"
+}
+
 plugin_manifest_contract() {
+  # SemVer 2.0.0, as in scripts/ci/claude-cli-check.sh: no leading zero in a
+  # number, no empty identifier.
   jq -e '
+    "(0|[1-9][0-9]*)" as $num |
+    "(\($num)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" as $pre |
+    "[0-9A-Za-z-]+" as $build |
+    ("^\($num)[.]\($num)[.]\($num)" +
+      "(-\($pre)([.]\($pre))*)?([+]\($build)([.]\($build))*)?$") as $semver |
     .name == "arbitron" and
-    (.version | type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")) and
+    (.version | type == "string" and test($semver)) and
     (.author | type == "object" and (.name | type == "string" and length > 0))
   ' "$1"
 }
@@ -39,7 +84,7 @@ marketplace_contract() {
 
 plugin_layout_errors() {
   local plugin="$1" problems=0
-  local dirs dir name desc fm
+  local dirs dir fm doc
 
   dirs="$(find "$plugin/skills" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | LC_ALL=C sort)"
   if [ -z "$dirs" ]; then
@@ -64,13 +109,16 @@ plugin_layout_errors() {
       problems=1
       continue
     fi
-    name="$(printf '%s\n' "$fm" | sed -n 's/^name:[[:space:]]*//p' | head -n 1)"
-    desc="$(printf '%s\n' "$fm" | sed -n 's/^description:[[:space:]]*//p' | head -n 1)"
-    if [ "$name" != "$(basename "$dir")" ]; then
-      echo "front matter name '$name' does not match directory $(basename "$dir"): $dir/SKILL.md"
+    if ! doc="$(printf '%s\n' "$fm" | front_matter_json)"; then
+      echo "invalid front matter YAML: $dir/SKILL.md"
+      problems=1
+      continue
+    fi
+    if ! jq -e --arg dir "$(basename "$dir")" '.name == $dir' <<< "$doc" >/dev/null; then
+      echo "front matter name does not match directory $(basename "$dir"): $dir/SKILL.md"
       problems=1
     fi
-    if [ -z "$desc" ]; then
+    if ! jq -e '.description | type == "string" and length > 0' <<< "$doc" >/dev/null; then
       echo "empty description: $dir/SKILL.md"
       problems=1
     fi
@@ -156,10 +204,16 @@ copy_repo_fixture() {
   backup="$BATS_TEST_TMPDIR/plugin.json"
   cp "$manifest" "$backup"
 
-  for version in "" latest 1.2 v1.2.3 01.2.3 1.02.3 1.2.03 1.2.3- 1.2.3+ 1.2.3-a..b; do
+  for version in "" latest 1.2 v1.2.3 01.2.3 1.02.3 1.2.03 1.2.3- 1.2.3+ 1.2.3-a..b 1.2.3-01 1.2.3-a.00; do
     jq --arg v "$version" '.version = $v' "$backup" > "$manifest"
     run plugin_manifest_contract "$manifest"
     [ "$status" -ne 0 ] || { echo "accepted bad version '$version'"; return 1; }
+  done
+
+  for version in 0.0.0 1.2.3-0 1.2.3-0a 1.2.3-rc.1+001; do
+    jq --arg v "$version" '.version = $v' "$backup" > "$manifest"
+    run plugin_manifest_contract "$manifest"
+    [ "$status" -eq 0 ] || { echo "rejected good version '$version'"; return 1; }
   done
 
   jq '.author = "dbinky"' "$backup" > "$manifest"
@@ -308,6 +362,31 @@ copy_repo_fixture() {
   run plugin_layout_errors "$fixture/plugin"
   [ "$status" -ne 0 ]
   [[ "$output" == *"empty description"* ]]
+
+  local value
+  for value in '""' "''" '~' '[x]'; do
+    fresh_plugin_fixture "$repo" "$fixture"
+    sed "s/^description: .*/description: $value/" "$skill" > "$skill.tmp"
+    mv "$skill.tmp" "$skill"
+    run plugin_layout_errors "$fixture/plugin"
+    [ "$status" -ne 0 ] || { echo "accepted description $value"; return 1; }
+    [[ "$output" == *"empty description"* ]]
+  done
+
+  fresh_plugin_fixture "$repo" "$fixture"
+  sed 's/^description: .*/description: a: b/' "$skill" > "$skill.tmp"
+  mv "$skill.tmp" "$skill"
+  run plugin_layout_errors "$fixture/plugin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"invalid front matter YAML"* ]]
+
+  for value in '"workflow-running"' "'workflow-running'" 'workflow-running # comment'; do
+    fresh_plugin_fixture "$repo" "$fixture"
+    sed "s/^name: .*/name: $value/" "$skill" > "$skill.tmp"
+    mv "$skill.tmp" "$skill"
+    run plugin_layout_errors "$fixture/plugin"
+    [ "$status" -eq 0 ] || { echo "rejected name $value: $output"; return 1; }
+  done
 
   fresh_plugin_fixture "$repo" "$fixture"
   : > "$fixture/plugin/skills/legacy.md"
