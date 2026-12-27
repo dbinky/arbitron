@@ -494,13 +494,16 @@ func init() {
 // surfaces for every credential-handling path, success and failure alike.
 func TestProviderToolSecretsNeverReachEitherSurface(t *testing.T) {
 	setShapeMasterKey(t)
-	ds, _ := bootShapeStack(t)
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	previous := slog.Default()
-	slog.SetDefault(logger)
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	ds.logger = logger
+	// The recovery sweeps read ds.logger and log concurrently once the stack
+	// starts, so install the capture before Start, on a synchronized buffer.
+	var logs arbSyncBuffer
+	ds, _ := bootShapeStackWith(t, func(ds *domainStack) {
+		logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		previous := slog.Default()
+		slog.SetDefault(logger)
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		ds.logger = logger
+	})
 	seedShapeDiscovery(shapeProbes{err: shapeSecretProbeErr})(t, ds)
 	ctx := adminCtxForLocalUser(t, ds)
 	srv := newMCPServer(ds)
