@@ -161,3 +161,40 @@ func TestGenerateLibClosureIsTransitiveAndFailsOnMissing(t *testing.T) {
 		t.Fatalf("Generate returned %d files with an error, want nothing", len(got))
 	}
 }
+
+func TestGenerateModelFreeProfilesHasNoAliasTable(t *testing.T) {
+	export := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, filepath.Join(export, "FREE", "workflow.json"), `{
+  "name": "FREE",
+  "description": "live description",
+  "nodes": [
+    {"id": "init", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh"}, "label": "init"}
+  ],
+  "edges": []
+}`)
+	writeFile(t, filepath.Join(lib, "a.sh"), "a\n")
+	tbl := Table{
+		Workflows:    []string{"FREE"},
+		Roles:        map[string]string{},
+		RoleFamilies: map[string]RoleFamily{},
+		Literals:     map[string][]LiteralEntry{"FREE": nil},
+		Routes:       map[string][]RouteEntry{},
+		Descriptions: map[string]DescriptionEntry{"FREE": {Live: "live description", Bundled: "bundled description"}},
+		Labels:       map[string][]LabelEntry{},
+	}
+	files, err := Generate(export, lib, tbl)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	profiles := string(files["FREE/PROFILES.md"])
+	if !strings.Contains(profiles, "make arb-samples") || !strings.Contains(profiles, "must not be edited") {
+		t.Errorf("PROFILES.md header is missing generated notice:\n%s", profiles)
+	}
+	if strings.Contains(profiles, "| alias |") {
+		t.Errorf("model-free workflow PROFILES.md must not carry an empty alias table:\n%s", profiles)
+	}
+	if !strings.Contains(profiles, "no model profiles") {
+		t.Errorf("model-free workflow PROFILES.md should say it uses no model profiles:\n%s", profiles)
+	}
+}
