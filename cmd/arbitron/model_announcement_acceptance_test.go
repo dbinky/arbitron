@@ -168,7 +168,7 @@ func TestModelAnnouncementAllDiscoveredCandidatesRoot(t *testing.T) {
 	_, err = ds.IdentityPolicy.Update(ctx, policy.Revision, policy.Rules)
 	require.NoError(t, err)
 	setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/incoming?token=private-setting")
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	require.Len(t, receiver.cards(rootOld), 1, "first-boot discovery reaches the receiver")
 	assertAnnouncementEvent(t, ds, rootOld, "announced", 0)
@@ -371,7 +371,7 @@ func TestModelAnnouncementAllDiscoveredCandidatesRoot(t *testing.T) {
 			assert.Equal(t, "openrouter", ev.Provider, "reopen must retain the actual confirming offering")
 		}
 	}
-	require.NoError(t, reopened.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, reopened))
 	lifecycleExecute(t, reopened, ctx, rootNew)
 	assert.Equal(t, frozen, announcedPayloads(t, reopened))
 	assert.Equal(t, original, assertAnnouncementEvent(t, reopened, rootNew, "announced", 1))
@@ -489,7 +489,7 @@ func TestModelAnnouncementMultipartPauseReopenRoot(t *testing.T) {
 	ctx := lifecycleConnection(t, ds)
 	adminContext = ctx
 	setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/parts?token=private-setting")
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	lifecycleExecute(t, ds, ctx, rootOld)
 	view, err := ds.catalogStore.Snapshot(ctx)
@@ -524,7 +524,7 @@ func TestModelAnnouncementMultipartPauseReopenRoot(t *testing.T) {
 	settleRunnerInventoryForTest(t, reopened)
 	defer reopened.Close(context.Background())
 	setAnnouncementDestination(t, ctx, reopened, "https://teams.example.test/remaining-parts?token=private-setting")
-	require.NoError(t, reopened.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, reopened))
 	assert.Equal(t, original, assertAnnouncementEvent(t, reopened, rootNew, "announced", profileCount))
 	var restoredParts string
 	require.NoError(t, reopened.db.QueryRow(`SELECT parts,confirmed_parts FROM model_announcement_events WHERE canonical_id=?`, rootNew).Scan(&restoredParts, &confirmed))
@@ -621,7 +621,7 @@ func TestModelAnnouncementRetryReopenDespiteDiscoveryFailureRoot(t *testing.T) {
 			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, lifecycleClaudeStub(t)+strings.Split(lifecycleFollowing, "  - alias: other")[0], leaf, deps)
 			ctx := lifecycleConnection(t, ds)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/first?token=private-setting")
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			lifecycleExecute(t, ds, ctx, rootOld)
 			if failure == "marker write" {
@@ -676,7 +676,7 @@ func TestModelAnnouncementRetryReopenDespiteDiscoveryFailureRoot(t *testing.T) {
 			require.NoError(t, err)
 			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
-			require.NoError(t, reopened.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, reopened))
 			assert.Equal(t, original, assertAnnouncementEvent(t, reopened, rootNew, "announced", 1), "retry retains original changes and proof")
 			want := 1
 			if failure == "accepted response lost" || failure == "marker write" {

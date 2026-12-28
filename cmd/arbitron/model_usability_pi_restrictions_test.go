@@ -102,7 +102,7 @@ func TestUsabilityPiRestrictionsRoot(t *testing.T) {
 			require.NoError(t, err)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/pi?token=private-setting")
 			settleRunnerInventoryForTest(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			mu.Lock()
 			checked := validatedProbes

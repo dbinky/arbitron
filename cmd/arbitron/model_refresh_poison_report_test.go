@@ -23,7 +23,7 @@ func TestRefreshPoisonReportRetriesPublicationAcrossCyclesAndReopen(t *testing.T
 			leaf := &lifecycleHTTP{source: []string{rootOld}}
 			ds, _, intervals := buildLifecycleRoot(t, lifecycleFollowing, leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			lifecycleExecute(t, ds, ctx, rootOld)
 			leaf.mu.Lock()
@@ -66,7 +66,7 @@ func TestRefreshPoisonReportRetriesPublicationAcrossCyclesAndReopen(t *testing.T
 			require.NoError(t, err)
 			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
-			require.NoError(t, reopened.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, reopened))
 			report, err := reopened.modelRefresh.coordinator.Refresh(ctx)
 			require.NoError(t, err)
 			assert.Empty(t, report.Changes)

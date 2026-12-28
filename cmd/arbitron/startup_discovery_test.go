@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -34,26 +33,48 @@ func startWithin(t *testing.T, d time.Duration, start func() error) {
 }
 
 // Serve readiness never waits on discovery. A usability probe that blocks until
-// the stack closes must not hold Start: crash recovery completes and the HTTP
-// listener answers while the probe is still blocked, and the background loop's
-// immediate first pass really did reach the probe.
+// the stack closes must not hold build/Start: the HTTP listener answers while
+// the probe is still blocked, and the background loop's immediate first pass
+// really did reach the probe after the production HTTP readiness boundary.
 func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	probeEntered := make(chan struct{})
 	var probeOnce sync.Once
 	leaf := &lifecycleHTTP{source: []string{rootOld, rootNew}}
+	profiles := `profiles:
+  - alias: worker
+    kind: chat
+    connectionref: root
+    model: ` + rootOld + `
+`
+	// Prepare the existing connection on an earlier fixture boot, then reopen
+	// the database through the production boot path with fresh counters and no
+	// fixture-driven inventory admission.
+	first, _, _ := buildLifecycleRootWithDependencies(t, profiles, leaf, ModelDependencies{Runner: newStartupCountedRunner("")})
+	firstCtx := adminCtxForLocalUser(t, first)
+	require.NoError(t, first.connSvc.Create(firstCtx, provider.Connection{Name: "root", Provider: "openrouter", BaseURL: "https://provider.example.test"}, "lifecycle-key"))
+	configPath := filepath.Join(filepath.Dir(first.cfg.Database.Path), "config.yaml")
+	first.Close(context.Background())
+
 	blockingProbe := catalogHTTPLeaf(func(r *http.Request) (*http.Response, error) {
 		probeOnce.Do(func() { close(probeEntered) })
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})
-	ds, _, intervals := buildLifecycleRootWithDependencies(t, `profiles:
-  - alias: worker
-    kind: chat
-    connectionref: root
-    model: `+rootOld+`
-`, leaf, ModelDependencies{ProviderTransport: blockingProbe})
+	intervals := make(chan time.Duration, 4)
+	deps := ModelDependencies{
+		FetchTransport:    catalogHTTPLeaf(leaf.fetch),
+		ProviderTransport: blockingProbe,
+		Now:               func() time.Time { return time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC) },
+		NewTicker: func(d time.Duration) (<-chan time.Time, func()) {
+			intervals <- d
+			return make(chan time.Time), func() {}
+		},
+	}
+	ds, err := initDomainWithModelDependencies(context.Background(), configPath, deps)
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(context.Background()) })
 	ds.awaitInitialDiscovery = false // the production policy
-	ctx := lifecycleConnection(t, ds)
+	ctx := adminCtxForLocalUser(t, ds)
 	crashed := uuid.New()
 	require.NoError(t, ds.instanceRepo.Create(ctx, &instance.Instance{
 		ID: crashed, OwnerID: localDefaultUser, WorkflowName: "crashed", State: instance.StateRunning,
@@ -62,6 +83,47 @@ func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	}))
 
 	startWithin(t, 10*time.Second, func() error { return ds.Start(ctx) })
+	// Build and Start do no discovery, probe, or ticker construction.
+	leaf.mu.Lock()
+	assert.Zero(t, leaf.fetches, "no catalog fetch through build/Start")
+	leaf.mu.Unlock()
+	select {
+	case <-probeEntered:
+		t.Fatal("provider probe entered before HTTP readiness")
+	case <-intervals:
+		t.Fatal("scheduled refresh ticker started before HTTP readiness")
+	default:
+	}
+
+	srv := &http.Server{Addr: listenAddr(t), Handler: adapthttp.NewRouterFromDeps(ds.httpDeps())}
+	stop := make(chan struct{})
+	served := make(chan error, 1)
+	bound := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		served <- serveHTTPWithOptions(ctx, ds.logger, srv, nil, stop, serveHTTPOptions{
+			beforeServe: func(serveCtx context.Context) {
+				close(bound)
+				select {
+				case <-release:
+				case <-serveCtx.Done():
+				}
+			},
+			onReady: func() { ds.startReadyWorkers(ds.lifecycleContext()) },
+		})
+	}()
+	<-bound
+	leaf.mu.Lock()
+	assert.Zero(t, leaf.fetches, "no catalog fetch before listener readiness")
+	leaf.mu.Unlock()
+	select {
+	case <-probeEntered:
+		t.Fatal("provider probe entered before listener readiness")
+	case <-intervals:
+		t.Fatal("scheduled ticker started before listener readiness")
+	default:
+	}
+	close(release)
 
 	select {
 	case <-probeEntered:
@@ -74,6 +136,9 @@ func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("serve registered no refresh ticker")
 	}
+	leaf.mu.Lock()
+	assert.GreaterOrEqual(t, leaf.fetches, 1, "the scheduled first pass fetched the catalog after readiness")
+	leaf.mu.Unlock()
 	// The probe is still blocked here.
 	got, err := ds.instanceRepo.Get(ctx, crashed)
 	require.NoError(t, err)
@@ -81,12 +146,19 @@ func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	p, err := ds.profileSvc.Get(ctx, "worker")
 	require.NoError(t, err)
 	assert.Equal(t, rootOld, p.Model, "the persisted working model set serves meanwhile")
-	srv := httptest.NewServer(adapthttp.NewRouterFromDeps(ds.httpDeps()))
-	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/api/v1/health")
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode, "the listener answers while discovery is blocked")
+	client := &http.Client{Timeout: 2 * time.Second}
+	url := "http://" + srv.Addr + "/api/v1/health"
+	require.Eventually(t, func() bool {
+		resp, err := client.Get(url)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 5*time.Second, 10*time.Millisecond, "the listener answers while discovery is blocked")
+	close(stop)
+	require.NoError(t, <-served)
+	ds.Close(context.Background())
 }
 
 // countingRunner counts harness launches (subscription/agent probes).

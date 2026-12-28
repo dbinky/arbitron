@@ -52,7 +52,7 @@ func TestDiscoveryBeyondFollowingTargetsRoot(t *testing.T) {
 	})
 	_, err = ds.IdentityPolicy.Update(ctx, policy.Revision, policy.Rules)
 	require.NoError(t, err)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	leaf.mu.Lock()
 	leaf.source = []string{rootOld, rootNew, older, other, unknown}
@@ -139,7 +139,7 @@ func TestModelProfilesColdUnavailableSourceAndWrongProofRoot(t *testing.T) {
 			leaf := &lifecycleHTTP{source: []string{rootOld}, down: fault == "source", wrong: fault == "proof"}
 			ds, _, intervals := buildLifecycleRoot(t, lifecycleFollowing, leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			var profiles, events, pending int
 			require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profiles`).Scan(&profiles))

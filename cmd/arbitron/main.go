@@ -261,9 +261,9 @@ type domainStack struct {
 	// noAutomaticDiscovery is the stdio MCP entrypoint policy
 	// (disableAutomaticDiscovery): no refresh loop is registered.
 	noAutomaticDiscovery bool
-	// awaitInitialDiscovery makes Start also wait for the background loop's
-	// first cycle. Test seam only (defaultAwaitInitialDiscovery); never set in
-	// production.
+	// awaitInitialDiscovery is the test synchronization seam
+	// (defaultAwaitInitialDiscovery). Production Start and readiness never wait;
+	// test helpers await the immediate pass after explicit readiness admission.
 	awaitInitialDiscovery bool
 	modelStateCrypto      provider.Crypto
 	// modelFingerprint is the keyed (HMAC) fingerprint closure the execution
@@ -2033,14 +2033,28 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	return ds, nil
 }
 
+// serveRuntimeOptions carries test-only seams through the production serve
+// path. runServe leaves them nil; the counts and listener hooks are exercised
+// in-process by the startup root tests.
+type serveRuntimeOptions struct {
+	beforeServe func(context.Context)
+	onStack     func(*domainStack)
+	stdioIn     *os.File
+	stdioOut    *os.File
+}
+
 func runServe(cmd *cobra.Command, _ []string) error {
+	return runServeWith(cmd, ModelDependencies{}, serveRuntimeOptions{})
+}
+
+func runServeWith(cmd *cobra.Command, modelDeps ModelDependencies, opts serveRuntimeOptions) error {
 	ctx := cmd.Context()
 
 	configPath, err := configPathFromCmd(cmd)
 	if err != nil {
 		return err
 	}
-	ds, err := initDomain(ctx, configPath)
+	ds, err := initDomainWithModelDependencies(ctx, configPath, modelDeps)
 	if err != nil {
 		return err
 	}
@@ -2052,6 +2066,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return nil
 		}
 		return err
+	}
+	if opts.onStack != nil {
+		opts.onStack(ds)
 	}
 
 	// 15. Create the MCP server (mounted at /mcp on the HTTP router) and
@@ -2119,7 +2136,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 				ds.logger.Error("MCP stdio identity unavailable", "error", err)
 				return
 			}
-			if err := mcpSrv.ServeStdio(stdioCtx); err != nil && mcpCtx.Err() == nil {
+			if opts.stdioIn != nil && opts.stdioOut != nil {
+				err = mcpSrv.Listen(stdioCtx, opts.stdioIn, opts.stdioOut)
+			} else {
+				err = mcpSrv.ServeStdio(stdioCtx)
+			}
+			if err != nil && mcpCtx.Err() == nil {
 				ds.logger.Error("MCP stdio server error", "error", err)
 			}
 		}()
@@ -2149,7 +2171,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// passed-in context is the serve context; on Windows under the SCM it is
 	// cancelled when a Stop/Shutdown control request arrives.
 	serveFn := func(serveCtx context.Context) error {
-		return serveHTTP(serveCtx, ds.logger, srv, challengeSrv, stop)
+		return serveHTTPWithOptions(serveCtx, ds.logger, srv, challengeSrv, stop, serveHTTPOptions{
+			beforeServe: opts.beforeServe,
+			onReady: func() {
+				ds.startReadyWorkers(ds.lifecycleContext())
+			},
+		})
 	}
 
 	// On Windows, when started by the Service Control Manager, dispatch through

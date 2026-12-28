@@ -49,13 +49,57 @@ func initStartedDomainWith(ctx context.Context, configPath string, beforeStart f
 		return nil, err
 	}
 	// Settled fixture: admit the production runner readiness boundary, start
-	// the periodic inventory and monitor workers, and await first registration.
+	// the periodic inventory and monitor workers, and await first registration
+	// and the immediate discovery pass the test seam requests.
 	ds.startReadyWorkers(ds.lifecycleContext())
+	if err := awaitInitialDiscoveryPass(ctx, ds); err != nil {
+		ds.Close(context.Background())
+		return nil, err
+	}
 	if err := awaitFirstRegistration(ctx, ds, 30*time.Second); err != nil {
 		ds.Close(context.Background())
 		return nil, err
 	}
 	return ds, nil
+}
+
+// startLifecycleRoot starts a ready lifecycle fixture and admits its scheduled
+// model refresh under the HTTP readiness policy, awaiting the immediate pass
+// when the test synchronization seam requests settled discovery.
+func startLifecycleRoot(ctx context.Context, ds *domainStack) error {
+	if err := ds.Start(ctx); err != nil {
+		return err
+	}
+	ds.startScheduledModelRefresh(ds.lifecycleContext())
+	return awaitInitialDiscoveryPass(ctx, ds)
+}
+
+// awaitInitialDiscoveryPass waits for the scheduled loop's immediate first
+// cycle when the test seam (defaultAwaitInitialDiscovery) asks for settled
+// discovery. Production readiness never waits here.
+func awaitInitialDiscoveryPass(ctx context.Context, ds *domainStack) error {
+	if ds == nil || ds.modelRefresh == nil || !ds.awaitInitialDiscovery || ds.noAutomaticDiscovery {
+		return nil
+	}
+	initial := ds.modelRefresh.initialPass()
+	if initial == nil {
+		return nil
+	}
+	lifecycle := ds.lifecycleContext()
+	if lifecycle == nil {
+		lifecycle = ctx
+	}
+	select {
+	case <-initial:
+		if err := lifecycle.Err(); err != nil {
+			return err
+		}
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-lifecycle.Done():
+		return lifecycle.Err()
+	}
 }
 
 func awaitFirstRegistration(ctx context.Context, ds *domainStack, timeout time.Duration) error {

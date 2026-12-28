@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 )
@@ -12,28 +13,79 @@ import (
 // shutdownTimeout bounds the graceful shutdown of both listeners.
 const shutdownTimeout = 15 * time.Second
 
+// serveHTTPOptions carries the transport-readiness boundary and test-only
+// synchronization hooks for serveHTTP. Production callers leave the hooks nil.
+type serveHTTPOptions struct {
+	// beforeServe runs after every listener is bound and before they begin
+	// serving, and before transport readiness is signalled.
+	beforeServe func(context.Context)
+	// onReady runs once both listeners are bound and their serving goroutines
+	// are started. A bind failure never reaches it.
+	onReady func()
+}
+
 // serveHTTP runs the main HTTP(S) server and, in autocert mode, the ACME
 // challenge server, then shuts both down gracefully. It blocks until either the
 // stop channel is closed (signal-driven shutdown) or a listener fails to bind /
 // serve, whichever comes first.
 //
-// Both listeners are started in their own top-level goroutine (no
-// goroutine-in-goroutine) and both push a non-http.ErrServerClosed error onto a
-// shared error channel, so a permission-denied on :80 (a non-root autocert
-// deployment) aborts startup instead of leaving a tls=true process that can
-// never provision. Both are shut down together so neither listener leaks.
+// Both listeners are bound before either serves and both push a non-
+// http.ErrServerClosed error onto a shared error channel, so a permission-denied
+// on :80 (a non-root autocert deployment) aborts startup instead of leaving a
+// tls=true process that can never provision. Both are shut down together so
+// neither listener leaks.
 //
 // challengeSrv may be nil (cert/key or disabled mode); when present it is the
 // ACME HTTP-01 server produced by buildTLSConfig.
 func serveHTTP(ctx context.Context, logger *slog.Logger, srv, challengeSrv *http.Server, stop <-chan struct{}) error {
+	return serveHTTPWithOptions(ctx, logger, srv, challengeSrv, stop, serveHTTPOptions{})
+}
+
+func serveHTTPWithOptions(ctx context.Context, logger *slog.Logger, srv, challengeSrv *http.Server, stop <-chan struct{}, opts serveHTTPOptions) error {
 	// Buffered for both potential producers so a send never blocks after the
 	// select has already returned.
 	errCh := make(chan error, 2)
 
+	var challengeListener net.Listener
+	if challengeSrv != nil {
+		ln, err := net.Listen("tcp", challengeSrv.Addr)
+		if err != nil {
+			return fmt.Errorf("ACME challenge server error: %w", err)
+		}
+		challengeListener = ln
+	}
+	mainListener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		if challengeListener != nil {
+			_ = challengeListener.Close()
+		}
+		return fmt.Errorf("server error: %w", err)
+	}
+	if opts.beforeServe != nil {
+		opts.beforeServe(ctx)
+	}
+	// Cancellation or a stop request before serving begins must not signal
+	// readiness or admit workers.
+	select {
+	case <-ctx.Done():
+		_ = mainListener.Close()
+		if challengeListener != nil {
+			_ = challengeListener.Close()
+		}
+		return nil
+	case <-stop:
+		_ = mainListener.Close()
+		if challengeListener != nil {
+			_ = challengeListener.Close()
+		}
+		return nil
+	default:
+	}
+
 	if challengeSrv != nil {
 		go func() {
 			logger.Info("ACME challenge server starting", "addr", challengeSrv.Addr)
-			if err := challengeSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := challengeSrv.Serve(challengeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- fmt.Errorf("ACME challenge server error: %w", err)
 			}
 		}()
@@ -46,14 +98,17 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, srv, challengeSrv *http
 		if serveTLS {
 			// Cert/key (or autocert) come from srv.TLSConfig, so the file
 			// arguments are empty.
-			err = srv.ListenAndServeTLS("", "")
+			err = srv.ServeTLS(mainListener, "", "")
 		} else {
-			err = srv.ListenAndServe()
+			err = srv.Serve(mainListener)
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("server error: %w", err)
 		}
 	}()
+	if opts.onReady != nil {
+		opts.onReady()
+	}
 
 	var serveErr error
 	select {

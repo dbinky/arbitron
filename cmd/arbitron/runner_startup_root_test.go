@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/arbitron/arbitron/adapter/claudecli"
 	adapthttp "github.com/arbitron/arbitron/adapter/http"
+	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
 	"github.com/arbitron/arbitron/domain/config"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -556,6 +558,23 @@ func (r *retryCountedRunner) counts() (versions, auth, models int) {
 	return r.versCalls, r.authCalls, r.modelCalls
 }
 
+func (r *retryCountedRunner) codexCounts() (vers, login int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.calls {
+		if !strings.Contains(strings.ToLower(c.Bin), "codex") {
+			continue
+		}
+		if len(c.Args) == 1 && c.Args[0] == "--version" {
+			vers++
+		}
+		if len(c.Args) == 2 && c.Args[0] == "login" && c.Args[1] == "status" {
+			login++
+		}
+	}
+	return vers, login
+}
+
 func sqliteQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func installBuiltinRunnerFault(t *testing.T, db *sql.DB, marker string) func() {
@@ -730,6 +749,622 @@ func assertNoFaultLeak(t *testing.T, marker, markerPath, markerNote string, text
 		assert.NotContains(t, text, markerPath)
 		assert.NotContains(t, text, markerNote)
 	}
+}
+
+// configureFixturePort replaces the fixture's ephemeral port with a known one
+// so an in-process serveHTTP listener can be reached.
+func configureFixturePort(t *testing.T, f *startupFixture, port int) {
+	t.Helper()
+	b, err := os.ReadFile(f.configPath)
+	require.NoError(t, err)
+	updated := strings.Replace(string(b), "port: 0", "port: "+strconv.Itoa(port), 1)
+	require.NotEqual(t, string(b), updated)
+	require.NoError(t, os.WriteFile(f.configPath, []byte(updated), 0o600))
+}
+
+func fixtureFreePort(t *testing.T, f *startupFixture) (int, string) {
+	t.Helper()
+	addr := listenAddr(t)
+	port, err := strconv.Atoi(addr[strings.LastIndex(addr, ":")+1:])
+	require.NoError(t, err)
+	configureFixturePort(t, f, port)
+	return port, "http://" + addr
+}
+
+// newServeStdioPipe creates a real pipe pair for runServeWith --mcp-stdio,
+// returning the client helper plus the server-side reader/writer.
+func newServeStdioPipe(t *testing.T) (*startupPipe, *os.File, *os.File, func()) {
+	t.Helper()
+	inputR, inputW, err := os.Pipe()
+	require.NoError(t, err)
+	outputR, outputS, err := os.Pipe()
+	require.NoError(t, err)
+	p := &startupPipe{t: t, inputW: inputW, outputR: outputR, outputS: outputS, inputR: inputR, lines: make(chan string, 256)}
+	go func() {
+		scanner := bufio.NewScanner(outputR)
+		scanner.Buffer(make([]byte, 4096), 4<<20)
+		for scanner.Scan() {
+			p.lines <- scanner.Text()
+		}
+	}()
+	closeOnce := sync.Once{}
+	closeFn := func() {
+		closeOnce.Do(func() {
+			_ = inputW.Close()
+			_ = outputR.Close()
+			_ = inputR.Close()
+			_ = outputS.Close()
+		})
+	}
+	return p, inputR, outputS, closeFn
+}
+
+func waitHTTPStatus(t *testing.T, client *http.Client, url string, want int) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := client.Get(url)
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == want {
+				return string(b)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("GET %s: status %d want %d: %s", url, resp.StatusCode, want, b)
+			}
+		} else if time.Now().After(deadline) {
+			t.Fatalf("GET %s never became reachable: %v", url, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func blockingCatalogTransport(counter *atomic.Int32, entered chan struct{}, release func() <-chan struct{}) http.RoundTripper {
+	var once sync.Once
+	return catalogHTTPLeaf(func(r *http.Request) (*http.Response, error) {
+		counter.Add(1)
+		once.Do(func() { close(entered) })
+		select {
+		case <-release():
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(startupCatalogFixture)), Request: r}, nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})
+}
+
+func waitChannel(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s timed out", what)
+	}
+}
+
+func admitServeRun(t *testing.T, f *startupFixture, deps ModelDependencies, mcpStdio bool, inR, outS *os.File, beforeServe func(context.Context)) (*serveTestRun, *domainStack) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := newServeCmd()
+	require.NoError(t, cmd.Flags().Set("mcp-stdio", strconv.FormatBool(mcpStdio)))
+	cmd.SetContext(ctx)
+	t.Setenv("ARBITRON_CONFIG", f.configPath)
+	stackCh := make(chan *domainStack, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runServeWith(cmd, deps, serveRuntimeOptions{
+			beforeServe: beforeServe,
+			onStack:     func(ds *domainStack) { stackCh <- ds },
+			stdioIn:     inR,
+			stdioOut:    outS,
+		})
+	}()
+	run := &serveTestRun{cancel: cancel, done: done}
+	select {
+	case ds := <-stackCh:
+		return run, ds
+	case err := <-done:
+		run.doneOnce.Do(func() { run.err = err })
+		cancel()
+		t.Fatalf("serve exited before Start returned: %v", err)
+		return run, nil
+	case <-time.After(15 * time.Second):
+		cancel()
+		t.Fatal("serve Start did not return")
+		return run, nil
+	}
+}
+
+type serveTestRun struct {
+	cancel   context.CancelFunc
+	done     chan error
+	doneOnce sync.Once
+	err      error
+}
+
+func (r *serveTestRun) wait(t *testing.T) error {
+	t.Helper()
+	r.doneOnce.Do(func() {
+		select {
+		case r.err = <-r.done:
+		case <-time.After(20 * time.Second):
+			r.err = fmt.Errorf("serve did not stop")
+		}
+	})
+	return r.err
+}
+
+func (r *serveTestRun) stop(t *testing.T) error {
+	t.Helper()
+	r.cancel()
+	return r.wait(t)
+}
+
+func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
+	// Serve runs with the production policy: Start and HTTP readiness never
+	// wait on the first discovery pass.
+	commandLikeProduction(t)
+
+	t.Run("plain_serve", func(t *testing.T) {
+		f := newStartupFixture(t, 60)
+		_, base := fixtureFreePort(t, f)
+		var fetches, providerCalls, tickers atomic.Int32
+		runnerFake := newRetryCountedRunner(f.claudeBin)
+		fetchEntered := make(chan struct{})
+		fetchReleaseCh := make(chan struct{})
+		var fetchReleaseOnce sync.Once
+		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
+		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
+		healthTicks := make(chan time.Time, 8)
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return healthTicks, func() {} }
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			tickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		runnerFake.SetHold(true)
+
+		bound := make(chan struct{})
+		releaseServeCh := make(chan struct{})
+		var releaseServeOnce sync.Once
+		releaseServe := func() { releaseServeOnce.Do(func() { close(releaseServeCh) }) }
+		run, ds := admitServeRun(t, f, deps, false, nil, nil, func(ctx context.Context) {
+			close(bound)
+			select {
+			case <-releaseServeCh:
+			case <-ctx.Done():
+			}
+		})
+		t.Cleanup(func() {
+			releaseFetch()
+			releaseServe()
+			runnerFake.ReleaseOne()
+			_ = run.stop(t)
+		})
+		waitChannel(t, bound, "HTTP listener bind")
+
+		assert.Zero(t, runnerFake.total(), "no harness launch before HTTP readiness")
+		assert.Zero(t, fetches.Load(), "no catalog fetch before HTTP readiness")
+		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, tickers.Load(), "no scheduled refresh ticker before HTTP readiness")
+
+		admin := adminCtxForLocalUser(t, ds)
+		hctx, hcancel := context.WithTimeout(admin, 2*time.Second)
+		require.NoError(t, ds.remote.Hub.Tick(hctx))
+		require.NoError(t, ds.mobility.Drain.Tick(hctx))
+		hcancel()
+		assert.Zero(t, runnerFake.total(), "background Hub/Drain reads trigger no detection")
+		assert.Zero(t, fetches.Load())
+
+		releaseServe()
+		client := &http.Client{Timeout: 2 * time.Second}
+		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
+		call := runnerFake.waitHeld(t, 10*time.Second)
+		assert.Equal(t, "--version", strings.Join(call.Args, " "))
+		assert.Contains(t, call.Bin, "claude")
+		waitChannel(t, fetchEntered, "scheduled catalog fetch after readiness")
+		assert.Equal(t, int32(1), tickers.Load(), "serve owns exactly one scheduled refresh ticker")
+
+		list := waitHTTPStatus(t, client, base+"/api/v1/runners", http.StatusOK)
+		var listBody map[string]any
+		require.NoError(t, json.Unmarshal([]byte(list), &listBody), list)
+		assert.Equal(t, "pending", registrationFromBody(t, listBody).State)
+
+		runnerFake.ReleaseOne()
+		releaseFetch()
+		awaitStartupRegistration(t, ds, 10*time.Second)
+		require.Eventually(t, func() bool {
+			code, body, _ := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
+			return code == http.StatusOK && registrationFromBody(t, body).State == "ready"
+		}, 10*time.Second, 20*time.Millisecond)
+		_, sources, err := ds.runners.registry.GetRunner(admin, runner.BuiltInRunnerID)
+		require.NoError(t, err)
+		assert.NotEmpty(t, sources)
+
+		_, authBefore, _ := runnerFake.counts()
+		select {
+		case healthTicks <- time.Now():
+		case <-time.After(5 * time.Second):
+			t.Fatal("health monitor tick did not complete")
+		}
+		require.Eventually(t, func() bool {
+			_, auth, _ := runnerFake.counts()
+			return auth > authBefore
+		}, 10*time.Second, 20*time.Millisecond, "automatic health probe runs after HTTP readiness")
+		require.NoError(t, run.stop(t))
+	})
+
+	seedPersistedInventory := func(t *testing.T, f *startupFixture) {
+		t.Helper()
+		var f1, p1 atomic.Int32
+		firstRunner := newRetryCountedRunner(f.claudeBin)
+		ds1, err := startMCPStack(context.Background(), f.configPath, f.deps(firstRunner, &f1, &p1))
+		require.NoError(t, err)
+		pipe1 := startStartupPipe(t, ds1)
+		pipe1.initialize(2 * time.Second)
+		pipe1.initialized()
+		awaitStartupRegistration(t, ds1, 10*time.Second)
+		pipe1.close()
+		ds1.Close(context.Background())
+	}
+
+	t.Run("combined_early_stdio_then_http_readiness", func(t *testing.T) {
+		f := newStartupFixture(t, 60)
+		seedPersistedInventory(t, f)
+		_, base := fixtureFreePort(t, f)
+
+		var fetches, providerCalls, tickers atomic.Int32
+		runnerFake := newRetryCountedRunner(f.claudeBin)
+		fetchEntered := make(chan struct{})
+		fetchReleaseCh := make(chan struct{})
+		var fetchReleaseOnce sync.Once
+		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
+		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
+		healthTicks := make(chan time.Time, 8)
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return healthTicks, func() {} }
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			tickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		runnerFake.SetHold(true)
+
+		stdio, stdioIn, stdioOut, closeStdio := newServeStdioPipe(t)
+		t.Cleanup(closeStdio)
+		bound := make(chan struct{})
+		releaseServeCh := make(chan struct{})
+		var releaseServeOnce sync.Once
+		releaseServe := func() { releaseServeOnce.Do(func() { close(releaseServeCh) }) }
+		run, ds := admitServeRun(t, f, deps, true, stdioIn, stdioOut, func(ctx context.Context) {
+			close(bound)
+			select {
+			case <-releaseServeCh:
+			case <-ctx.Done():
+			}
+		})
+		t.Cleanup(func() {
+			releaseFetch()
+			releaseServe()
+			select {
+			case runnerFake.release <- struct{}{}:
+			default:
+			}
+			_ = run.stop(t)
+		})
+		waitChannel(t, bound, "HTTP listener bind")
+
+		assert.Zero(t, runnerFake.total())
+		assert.Zero(t, fetches.Load())
+		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, tickers.Load())
+		admin := adminCtxForLocalUser(t, ds)
+
+		// Known persisted row is visible pre-handshake, pending, with no
+		// automatic calls.
+		earlyList := stdio.call("list-early", "runner_list", map[string]any{}, 3*time.Second)
+		require.False(t, earlyList.IsError, earlyList.Text)
+		var earlyBody map[string]any
+		require.NoError(t, json.Unmarshal([]byte(earlyList.Text), &earlyBody))
+		assert.Equal(t, "pending", registrationFromBody(t, earlyBody).State)
+		assert.Contains(t, runnerListIDs(t, earlyBody), "builtin")
+
+		checkClosed := func(prefix string) {
+			t.Helper()
+			requireNotReady(t, stdio.call(prefix+"-probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 3*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-refresh", "model_catalog_refresh", map[string]any{}, 3*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-models", "connection_models", map[string]any{"name": "absent"}, 3*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-create", "profile_create", map[string]any{
+				"alias": "cold-follow", "kind": "chat", "selection_mode": "following",
+				"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
+			}, 3*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-update", "profile_update", map[string]any{
+				"alias": "fixed", "selection_mode": "following",
+				"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
+			}, 3*time.Second))
+		}
+		unchecked := func(res startupToolResult) {
+			t.Helper()
+			require.Equal(t, []config.RedactedBackend{{Name: "codex", State: "not yet checked"}}, systemConfigBackends(t, res))
+		}
+		checkNoExternal := func() {
+			t.Helper()
+			assert.Zero(t, runnerFake.total())
+			assert.Zero(t, fetches.Load())
+			assert.Zero(t, providerCalls.Load())
+			assert.Zero(t, tickers.Load())
+			_, statErr := os.Stat(f.sentinelLog)
+			assert.True(t, os.IsNotExist(statErr))
+		}
+		checkClosed("before-init")
+		unchecked(stdio.call("cfg-before", "system_config", map[string]any{}, 3*time.Second))
+		checkNoExternal()
+		// Local pinned writes remain available pre-readiness.
+		pinned := stdio.call("pinned-create", "profile_create", map[string]any{
+			"alias": "serve-pinned", "kind": "chat", "model": "claude-haiku-4-5",
+		}, 3*time.Second)
+		require.False(t, pinned.IsError, pinned.Text)
+		gotPinned, err := ds.profileSvc.Get(admin, "serve-pinned")
+		require.NoError(t, err)
+		assert.Equal(t, "claude-haiku-4-5", gotPinned.Model)
+
+		stdio.initialize(3 * time.Second)
+		unchecked(stdio.call("cfg-after-init", "system_config", map[string]any{}, 3*time.Second))
+		checkClosed("after-initialize")
+		stdio.initialized()
+		unchecked(stdio.call("cfg-after-initialized", "system_config", map[string]any{}, 3*time.Second))
+		checkClosed("after-initialized")
+		// The stdio initialized notification must not admit shared workers.
+		time.Sleep(150 * time.Millisecond)
+		checkNoExternal()
+
+		// HTTP readiness admits the shared workers.
+		releaseServe()
+		client := &http.Client{Timeout: 2 * time.Second}
+		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
+		call := runnerFake.waitHeld(t, 10*time.Second)
+		assert.Equal(t, "--version", strings.Join(call.Args, " "))
+		waitChannel(t, fetchEntered, "scheduled catalog fetch")
+		assert.Equal(t, int32(1), tickers.Load())
+
+		// After HTTP readiness the cold checker probes Codex through the
+		// injected runner even while inventory and the catalog cycle are held.
+		readyConfig := stdio.call("cfg-ready", "system_config", map[string]any{}, 5*time.Second)
+		require.Equal(t, []config.RedactedBackend{{Name: "codex", State: "ready"}}, systemConfigBackends(t, readyConfig))
+		codexVers, codexLogin := runnerFake.codexCounts()
+		assert.Equal(t, 1, codexVers)
+		assert.Equal(t, 1, codexLogin)
+		assert.Equal(t, 3, runnerFake.total(), "only the held Claude version plus the Codex pair")
+		_, statErr := os.Stat(f.sentinelLog)
+		assert.True(t, os.IsNotExist(statErr))
+		// Shared TTL through both surfaces.
+		again := stdio.call("cfg-again", "system_config", map[string]any{}, 2*time.Second)
+		assert.Equal(t, []config.RedactedBackend{{Name: "codex", State: "ready"}}, systemConfigBackends(t, again))
+		restCfg := waitHTTPStatus(t, client, base+"/api/v1/system/config", http.StatusOK)
+		var restCfgBody struct {
+			Backends []config.RedactedBackend `json:"backends"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(restCfg), &restCfgBody))
+		assert.Equal(t, []config.RedactedBackend{{Name: "codex", State: "ready"}}, restCfgBody.Backends)
+		assert.Equal(t, 3, runnerFake.total(), "shared TTL adds no probes")
+
+		// Let the held scheduled catalog cycle finish before replaying manual
+		// refresh and cold following writes.
+		releaseFetch()
+		initial := ds.modelRefresh.initialPass()
+		require.NotNil(t, initial)
+		waitChannel(t, initial, "scheduled model refresh initial pass")
+
+		probe := stdio.call("probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 10*time.Second)
+		require.False(t, probe.IsError, probe.Text)
+		refresh := stdio.call("refresh", "model_catalog_refresh", map[string]any{}, 10*time.Second)
+		require.False(t, refresh.IsError, refresh.Text)
+		models := stdio.call("models", "connection_models", map[string]any{"name": "absent"}, 5*time.Second)
+		require.True(t, models.IsError)
+		assert.Equal(t, "NOT_FOUND", models.Code, models.Text)
+		create := stdio.call("create", "profile_create", map[string]any{
+			"alias": "cold-follow", "kind": "chat", "selection_mode": "following",
+			"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
+		}, 10*time.Second)
+		require.False(t, create.IsError, create.Text)
+		created, err := ds.profileSvc.Get(admin, "cold-follow")
+		require.NoError(t, err)
+		assert.Equal(t, "claude-sonnet-4-6", created.Model)
+		update := stdio.call("update", "profile_update", map[string]any{
+			"alias": "fixed", "selection_mode": "following",
+			"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
+		}, 10*time.Second)
+		require.False(t, update.IsError, update.Text)
+
+		// Finish first registration and observe the automatic health probe.
+		runnerFake.ReleaseOne()
+		awaitStartupRegistration(t, ds, 10*time.Second)
+		_, authBefore, _ := runnerFake.counts()
+		select {
+		case healthTicks <- time.Now():
+		case <-time.After(5 * time.Second):
+			t.Fatal("health tick did not complete")
+		}
+		require.Eventually(t, func() bool {
+			_, auth, _ := runnerFake.counts()
+			return auth > authBefore
+		}, 10*time.Second, 20*time.Millisecond)
+		claudeVersions := runnerFake.claudeVersions()
+		stdio.initialized()
+		time.Sleep(150 * time.Millisecond)
+		assert.Equal(t, int32(1), tickers.Load(), "no second refresh worker")
+		assert.Equal(t, claudeVersions, runnerFake.claudeVersions(), "no second inventory worker")
+		require.NoError(t, run.stop(t))
+	})
+
+	t.Run("combined_without_stdio_handshake", func(t *testing.T) {
+		f := newStartupFixture(t, 60)
+		_, base := fixtureFreePort(t, f)
+		var fetches, providerCalls, tickers atomic.Int32
+		runnerFake := newRetryCountedRunner(f.claudeBin)
+		fetchEntered := make(chan struct{})
+		fetchReleaseCh := make(chan struct{})
+		var fetchReleaseOnce sync.Once
+		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
+		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return make(chan time.Time), func() {} }
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			tickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		runnerFake.SetHold(true)
+		stdio, stdioIn, stdioOut, closeStdio := newServeStdioPipe(t)
+		t.Cleanup(closeStdio)
+		bound := make(chan struct{})
+		releaseServeCh := make(chan struct{})
+		var releaseServeOnce sync.Once
+		releaseServe := func() { releaseServeOnce.Do(func() { close(releaseServeCh) }) }
+		run, _ := admitServeRun(t, f, deps, true, stdioIn, stdioOut, func(ctx context.Context) {
+			close(bound)
+			select {
+			case <-releaseServeCh:
+			case <-ctx.Done():
+			}
+		})
+		t.Cleanup(func() {
+			releaseFetch()
+			releaseServe()
+			select {
+			case runnerFake.release <- struct{}{}:
+			default:
+			}
+			_ = run.stop(t)
+		})
+		waitChannel(t, bound, "HTTP listener bind")
+
+		// No client handshake has occurred; nothing is admitted yet.
+		assert.Zero(t, tickers.Load())
+		assert.Zero(t, runnerFake.total())
+		releaseServe()
+		client := &http.Client{Timeout: 2 * time.Second}
+		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
+		_ = runnerFake.waitHeld(t, 10*time.Second)
+		waitChannel(t, fetchEntered, "scheduled catalog fetch")
+		assert.Equal(t, int32(1), tickers.Load(), "HTTP readiness starts the one refresh loop without a stdio handshake")
+
+		// System config probes after HTTP readiness even with no stdio init.
+		cfg := stdio.call("cfg", "system_config", map[string]any{}, 5*time.Second)
+		require.Equal(t, []config.RedactedBackend{{Name: "codex", State: "ready"}}, systemConfigBackends(t, cfg))
+		codexVers, codexLogin := runnerFake.codexCounts()
+		assert.Equal(t, 1, codexVers)
+		assert.Equal(t, 1, codexLogin)
+		restCfg := waitHTTPStatus(t, client, base+"/api/v1/system/config", http.StatusOK)
+		var restBody struct {
+			Backends []config.RedactedBackend `json:"backends"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(restCfg), &restBody))
+		assert.Equal(t, []config.RedactedBackend{{Name: "codex", State: "ready"}}, restBody.Backends)
+		assert.Equal(t, 3, runnerFake.total(), "shared TTL across stdio and REST")
+
+		// A later stdio handshake does not start another worker.
+		claudeVersions := runnerFake.claudeVersions()
+		stdio.initialize(3 * time.Second)
+		stdio.initialized()
+		time.Sleep(150 * time.Millisecond)
+		assert.Equal(t, int32(1), tickers.Load())
+		assert.Equal(t, claudeVersions, runnerFake.claudeVersions())
+		require.NoError(t, run.stop(t))
+	})
+
+	t.Run("listener_bind_failure", func(t *testing.T) {
+		f := newStartupFixture(t, 60)
+		blocker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer blocker.Listener.Close()
+		addr := blocker.Listener.Addr().String()
+		port, err := strconv.Atoi(addr[strings.LastIndex(addr, ":")+1:])
+		require.NoError(t, err)
+		configureFixturePort(t, f, port)
+
+		var fetches, providerCalls, tickers atomic.Int32
+		runnerFake := newRetryCountedRunner(f.claudeBin)
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			tickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		cmd := newServeCmd()
+		cmd.SetContext(context.Background())
+		t.Setenv("ARBITRON_CONFIG", f.configPath)
+		stackCh := make(chan *domainStack, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- runServeWith(cmd, deps, serveRuntimeOptions{
+				onStack: func(ds *domainStack) { stackCh <- ds },
+			})
+		}()
+		var ds *domainStack
+		select {
+		case ds = <-stackCh:
+		case <-time.After(15 * time.Second):
+			t.Fatal("serve Start did not return")
+		}
+		var serveErr error
+		select {
+		case serveErr = <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatal("bind failure did not return from serve")
+		}
+		require.ErrorContains(t, serveErr, "server error")
+		assert.Zero(t, runnerFake.total())
+		assert.Zero(t, fetches.Load())
+		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, tickers.Load(), "bind failure admits no workers")
+		require.Error(t, ds.db.Ping(), "failed serve closes the stack")
+		lock, err := adaptsqlite.AcquireOwner(f.dbPath)
+		require.NoError(t, err, "bind failure releases the owner lock")
+		require.NoError(t, lock.Release())
+	})
+
+	t.Run("cancel_before_readiness", func(t *testing.T) {
+		f := newStartupFixture(t, 60)
+		fixtureFreePort(t, f)
+		var fetches, providerCalls, tickers atomic.Int32
+		runnerFake := newRetryCountedRunner(f.claudeBin)
+		fetchEntered := make(chan struct{})
+		fetchReleaseCh := make(chan struct{})
+		var fetchReleaseOnce sync.Once
+		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
+		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			tickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		bound := make(chan struct{})
+		run, ds := admitServeRun(t, f, deps, false, nil, nil, func(ctx context.Context) {
+			close(bound)
+			<-ctx.Done()
+		})
+		t.Cleanup(func() {
+			releaseFetch()
+			_ = run.stop(t)
+		})
+		waitChannel(t, bound, "HTTP listener bind before cancellation")
+		assert.Zero(t, runnerFake.total())
+		assert.Zero(t, fetches.Load())
+		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, tickers.Load())
+		require.NoError(t, run.stop(t))
+		assert.Zero(t, runnerFake.total(), "cancellation admits no probe")
+		assert.Zero(t, fetches.Load(), "cancellation admits no fetch")
+		assert.Zero(t, tickers.Load(), "cancellation admits no worker")
+		require.Error(t, ds.db.Ping(), "cancelled serve closes the stack and joins workers")
+		lock, err := adaptsqlite.AcquireOwner(f.dbPath)
+		require.NoError(t, err, "cancellation releases the owner lock")
+		require.NoError(t, lock.Release())
+	})
 }
 
 // TestRunnerStartupNoNetworkRoot is the slice root: the production stdio

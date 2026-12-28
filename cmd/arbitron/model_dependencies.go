@@ -197,19 +197,6 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 			sweepExpiredDeviceCodes(ctx, ds.deviceSvc, deviceCodeSweepInterval, ds.logger)
 		}()
 	}
-	// Discovery is an entrypoint policy: serve owns the automatic refresh loop
-	// (immediate first pass in the background); stdio MCP starts none, so an
-	// MCP client's handshake never waits on, or multiplies, catalog probes.
-	if !ds.noAutomaticDiscovery {
-		ds.modelRefresh.startScheduled(ctx)
-		if ds.awaitInitialDiscovery {
-			select {
-			case <-ds.modelRefresh.initialPass():
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
 	return nil
 }
 
@@ -260,12 +247,29 @@ func (ds *domainStack) startReadyWorkers(ctx context.Context) {
 		ds.runners.startInventory(ctx, &ds.background)
 		ds.runners.monitor.Start(ctx)
 	}
+	// Discovery is an entrypoint policy: serve owns the automatic refresh loop
+	// at the same transport readiness boundary (immediate first pass in the
+	// background); stdio MCP starts none, so an MCP client's handshake never
+	// waits on, or multiplies, catalog probes.
+	ds.startScheduledModelRefresh(ctx)
+}
+
+// startScheduledModelRefresh starts the automatic catalog loop once when this
+// entrypoint owns one. Callers must have a root serving lifecycle context.
+func (ds *domainStack) startScheduledModelRefresh(ctx context.Context) {
+	if ds == nil || ds.noAutomaticDiscovery || ds.modelRefresh == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = ds.lifecycleContext()
+	}
+	ds.modelRefresh.startScheduled(ctx)
 }
 
 // defaultAwaitInitialDiscovery seeds domainStack.awaitInitialDiscovery. It is
-// false in production: readiness never waits on discovery. The test package
-// enables it so root tests observe a settled first cycle deterministically;
-// the startup-latency tests turn it off on their own stack.
+// false in production: Start and readiness never wait on discovery. The test
+// package enables it so test setup helpers can await a settled first cycle
+// after explicit readiness admission; startup-latency tests turn it off.
 var defaultAwaitInitialDiscovery = false
 
 // disableAutomaticDiscovery is the stdio MCP entrypoint policy. Call it before

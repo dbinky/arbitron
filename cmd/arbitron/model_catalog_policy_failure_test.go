@@ -18,7 +18,7 @@ func TestCatalogFetchFailureDefersStalePolicyObservationRoot(t *testing.T) {
 	ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
 	call := mcpToolCaller(t, ctx, ds)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	res, _ := call("profile_create", map[string]any{"alias": "worker", "kind": "chat", "connection_ref": "root", "selection_mode": "following", "follow_target": map[string]any{"provider": "openrouter", "tier": "flash"}})
 	require.False(t, res.IsError, "%+v", res.Content)
