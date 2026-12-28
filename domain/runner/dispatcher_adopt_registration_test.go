@@ -215,9 +215,8 @@ func TestDispatcherAdoptedStreamRerouteWaitsForRegistration(t *testing.T) {
 			origID, _ := engine.StepIdentityFromContext(f.ctx)
 			dispatchCtx := engine.ContextWithStepIdentity(base, origID)
 			var cancel context.CancelFunc
-			if tc.cancel {
-				dispatchCtx, cancel = context.WithCancel(dispatchCtx)
-			}
+			dispatchCtx, cancel = context.WithCancel(dispatchCtx)
+			t.Cleanup(cancel)
 			job := chatJob(runner.OpStream)
 			job.RegistrationTimeout = tc.timeout
 			out, err := f.d.Dispatch(dispatchCtx, chatReq(f.run, runner.OpStream, runner.AffinityNone), job)
