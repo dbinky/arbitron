@@ -328,7 +328,10 @@ func retryDelayManifest(name string, defaultPolicy bool, delaySeconds, failThrou
 // stack through a manual reopen of a two-attempt retry budget, a restart inside
 // the attempt-4 delay, and the exhausting variant.
 func TestManualRetryRestartPreservesRemainingDelay(t *testing.T) {
-	const delay = 8 * time.Second
+	// The window must outlast a full race-instrumented stack boot (migrations
+	// plus recovery) while still leaving a known portion of the deadline after
+	// the restart, so attempt 4 still waits for the original deadline.
+	const delay = 20 * time.Second
 	cases := []struct {
 		name          string
 		defaultPolicy bool
@@ -397,7 +400,7 @@ func TestManualRetryRestartPreservesRemainingDelay(t *testing.T) {
 				`SELECT id FROM runner_jobs WHERE run_id = ? AND attempt = 4`, id.String()), "attempt 4 is not assigned inside the delay")
 
 			// Let a known portion of the delay elapse, then abruptly restart.
-			time.Sleep(3 * time.Second)
+			time.Sleep(2 * time.Second)
 			require.True(t, time.Now().Before(deadline), "some of the original delay must remain before reboot")
 			rebootAt := time.Now()
 			st.crashAndRestart(t)
