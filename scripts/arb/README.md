@@ -43,7 +43,9 @@ rename handling. On both paths, a merge that would overwrite an untracked or
 ignored file fails init, leaving the file and the branch as they were. Init
 exits 1 before merging when the config (includes and worktree config followed)
 defines a filter command, merge driver, hook command or
-`core.alternateRefsCommand`, or when `info/attributes` sets `merge`.
+`core.alternateRefsCommand`, or when `info/attributes` sets `merge` or uses a
+macro of the tracked `.gitattributes`. The merge reads `.gitattributes` files
+from `HEAD`, so uncommitted ones do not apply.
 
 ## Trust model
 

@@ -865,6 +865,49 @@ refused() {
   done
 }
 
+@test "an ignored file named only with newlines fails init and is kept" {
+  local name=$'\n\n'
+  stale_reuse "$name" theirs
+  echo '*' >> "$WS/src/.git/info/exclude"
+  echo mine > "$WS/work/$name"
+  init_lib
+  refused "merging target 'main' failed"
+  [ "$(cat "$WS/work/$name")" = mine ]
+}
+
+# conflicting_reuse: an initialised worktree (OLD) with a commit that conflicts
+# with the target's next one; its tracked .gitattributes defines a merge macro.
+conflicting_reuse() {
+  commit_file "$T/seed" .gitattributes '[attr]appendonly merge=union'
+  commit_file "$T/seed" conflict.txt base
+  push_from_seed main
+  init_lib
+  [ "$status" -eq 0 ]
+  commit_file "$WS/work" conflict.txt work
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  commit_file "$T/seed" conflict.txt target
+  push_from_seed main
+}
+
+@test "info/attributes cannot select a merge driver through a tracked macro" {
+  conflicting_reuse
+  for line in 'conflict.txt appendonly' '* text appendonly' $'[attr]outer appendonly\nconflict.txt outer'; do
+    echo "case: $line"
+    printf '%s\n' "$line" > "$WS/src/.git/info/attributes"
+    init_lib
+    refused info/attributes
+    untouched "$WS/work" "$OLD"
+  done
+}
+
+@test "an uncommitted .gitattributes cannot resolve a conflict" {
+  conflicting_reuse
+  printf 'conflict.txt merge=union\n' > "$WS/work/.gitattributes"
+  init_lib
+  refused "merge conflict"
+  [ "$(cat "$WS/work/conflict.txt")" = work ]
+}
+
 @test "info/attributes with comments and other attributes does not stop the merge" {
   stale_reuse
   printf '# merge=union\n  # * merge=union\n*.txt text\n*.md mergetool=x\n' > "$WS/src/.git/info/attributes"

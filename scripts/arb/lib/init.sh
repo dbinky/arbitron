@@ -34,8 +34,9 @@
 # with the branch at its previous head; nothing resolves it. A reused work
 # tree's config is a doer's: the merge runs no hook, signer, fetch or
 # transport, and init refuses before it when config defines a filter, merge
-# driver, hook or alternate-refs command, or info/attributes sets merge. Rename
-# handling is pinned. A merge that would overwrite an untracked or ignored file
+# # driver, hook or alternate-refs command, or info/attributes sets merge or uses
+# a macro of the tracked .gitattributes. The merge reads .gitattributes from
+# HEAD, not the work tree. Rename handling is pinned. A merge that would overwrite an untracked or ignored file
 # fails init before it starts.
 # On both paths, when <trusted root>/git-identity.json ({name, email}, written
 # by the owner) is a valid regular file, user.name and user.email are set in
@@ -197,6 +198,7 @@ set_identity() {
 mg() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
+    GIT_ATTR_SOURCE=HEAD \
     git --no-pager -C "$WORK" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -c core.attributesFile=/dev/null -c core.commitGraph=false -c maintenance.auto=false -c gc.auto=0 \
     -c submodule.recurse=false -c fetch.recurseSubmodules=false -c rerere.enabled=false \
@@ -208,7 +210,8 @@ mg() {
 
 # refuse_unsafe: fails when the work tree's effective config (includes and
 # worktree config followed) defines a command the merge could run. Only key
-# names are read. info/attributes is untracked, so it must not set merge.
+# names are read. info/attributes is untracked, so it must not set merge, nor
+# use a macro of HEAD's .gitattributes (which may expand to merge).
 refuse_unsafe() {
   _keys="$(mktemp)" || fail "cannot inspect the git config (mktemp)"
   mg config --includes --list --name-only -z > "$_keys" 2>/dev/null ||
@@ -225,6 +228,31 @@ refuse_unsafe() {
   _rc=0
   LC_ALL=C grep -qE '^[[:space:]]*[^#[:space:]].*[[:space:]][-!]?merge([=[:space:]]|$)' "$_at" || _rc=$?
   [ "$_rc" -eq 1 ] || fail "info/attributes in the git directory sets merge; not merging"
+  refuse_macros "$_at"
+}
+
+# refuse_macros <info/attributes>: macros are defined in the top-level
+# .gitattributes, which mg reads from HEAD. Using one at all is refused, so
+# nested macros need no expanding.
+refuse_macros() {
+  _rules="$(mktemp)" || fail "cannot inspect info/attributes (mktemp)"
+  _entry="$(mg ls-tree HEAD -- .gitattributes)" || { rm -f "$_rules"; fail "cannot inspect .gitattributes; not merging"; }
+  if [ -n "$_entry" ]; then
+    mg cat-file blob HEAD:.gitattributes > "$_rules" ||
+      { rm -f "$_rules"; fail "cannot inspect .gitattributes; not merging"; }
+  fi
+  _rc=0
+  LC_ALL=C awk '
+    { gsub(/\r/, "") }
+    FILENAME == ARGV[1] {
+      sub(/^\357\273\277/, "")
+      if (sub(/^[ \t]*"?\[attr\][ \t]*/, "")) { name = $1; sub(/"$/, "", name); macro[name] = 1 }
+      next
+    }
+    !/^[ \t]*#/ { for (i = 2; i <= NF; i++) if ($i in macro) exit 3 }
+  ' "$_rules" "$1" || _rc=$?
+  rm -f "$_rules"
+  [ "$_rc" -eq 0 ] || fail "info/attributes in the git directory uses an attribute macro; not merging"
 }
 
 # import_target: the pinned target's objects and tracking ref, from the trusted
@@ -271,10 +299,12 @@ refuse_overwrite() {
       def parents: split("/") as $p | range(1; $p | length) as $i | $p[:$i] | join("/");
       def set(f): reduce f as $x ({}; .[$x] = true);
       ($a | paths) as $added | set($added[]) as $files | set($added[] | parents) as $dirs |
-      first($o | paths[] | select($files[.] or $dirs[.] or any(parents; $files[.])))')"; } ||
+      first($o | paths[] | select($files[.] or $dirs[.] or any(parents; $files[.]))) |
+      "file: " + .')"; } ||
     { rm -rf "$_tmp"; fail "cannot compare the merge with the work tree; not merging"; }
   rm -rf "$_tmp"
-  [ -z "$_hit" ] || fail "merging target '$TARGET' failed: it would overwrite the untracked or ignored file
+  # _hit is prefixed: a name of only newlines is stripped to nothing by $().
+  [ -z "$_hit" ] || fail "merging target '$TARGET' failed: it would overwrite the untracked or ignored
 $_hit"
 }
 
