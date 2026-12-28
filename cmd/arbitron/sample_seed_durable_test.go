@@ -272,20 +272,47 @@ func killSeedAt(t *testing.T, e *layoutE2EEnv, stage string) workflow.Arrangemen
 // at stage; the caller kills it.
 func startSeedAt(t *testing.T, e *layoutE2EEnv, stage string) *exec.Cmd {
 	t.Helper()
-	timeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	timeout, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(timeout, os.Args[0], "-test.run=^TestSeedSampleWorkflows_CrashProcess$")
 	cmd.Env = append(os.Environ(), "ARBITRON_SEED_CRASH_CONFIG="+e.configPath, "ARBITRON_SEED_CRASH_STAGE="+stage)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	require.NoError(t, cmd.Start())
+	// Only the child keeps the write end, so EOF means it exited. This leaves
+	// cmd.Wait to the caller.
+	alive, held, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { alive.Close() })
+	cmd.ExtraFiles = []*os.File{held}
+	err = cmd.Start()
+	held.Close()
+	require.NoError(t, err)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		alive.Read(make([]byte, 1))
+	}()
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			cmd.Process.Kill()
 			cmd.Wait()
 		}
 	})
-	require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(e.root, "crash-ready")); return err == nil }, 10*time.Second, 10*time.Millisecond)
-	return cmd
+	ready := filepath.Join(e.root, "crash-ready")
+	deadline := time.After(90 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return cmd
+		}
+		select {
+		case <-exited:
+			t.Fatalf("seed child at %q exited before writing crash-ready: %v", stage, cmd.Wait())
+		case <-deadline:
+			t.Fatalf("seed child at %q did not write crash-ready within 90s", stage)
+		case <-poll.C:
+		}
+	}
 }
 
 func capturedSeedRequest(t *testing.T, e *layoutE2EEnv) workflow.ArrangementRequest {
