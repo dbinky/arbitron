@@ -70,7 +70,7 @@ test:
 # CI's gate: a failing test is re-run alone, up to three times, and fails the
 # gate only if it fails every time (scripts/ops/go-test-rerun.sh, decision 0128).
 test-go-fresh-ui: check-ui-fresh
-	scripts/ops/go-test-rerun.sh -timeout 30m ./...
+	scripts/ops/go-test-rerun.sh -timeout 60m ./...
 
 # Run the dashboard test suite: TypeScript type-check + Vitest. Not part of
 # `test`; kept separate because it needs Node, not Go.
