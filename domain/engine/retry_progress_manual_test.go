@@ -431,11 +431,14 @@ func TestManualRetryReopenFailureLeavesRunFailed(t *testing.T) {
 		inv, err := invs.Begin(ctx, id, "A")
 		require.NoError(t, err)
 
+		// Hold both authorization reads until each caller has captured the
+		// failed row, then let them race into the transition's fresh re-read.
+		// Removing that fresh-state check must let the stale caller proceed.
 		bothAuth := make(chan struct{})
 		var authOnce sync.Once
 		var getMu sync.Mutex
 		authGets := 0
-		f.instanceRepo.beforeGet = func(got uuid.UUID) {
+		f.instanceRepo.afterGet = func(got uuid.UUID) {
 			if got != id {
 				return
 			}

@@ -315,11 +315,11 @@ func retryDelayManifest(name string, defaultPolicy bool, delaySeconds, failThrou
 		defaultPolicyJSON = fmt.Sprintf(`"defaultErrorBehavior":{"type":"retry","retries":1,"retryDelaySeconds":%d},`, delaySeconds)
 	}
 	return fmt.Sprintf(`{
-  "name": %q, "description": "native failures under a two-attempt retry policy", "inputs": [],
+  "name": %q, "description": "native failures under a two-attempt retry policy", "inputs": [{"name": "counter", "type": "string", "required": true}, {"name": "gate", "type": "string", "required": true}],
   %s
   "nodes": [{"id": "fail", "type": "tool_call", "entrypoint": true,
     %s
-    "config": {"command": "sh", "args": ["-c", "echo run >> \"$1\"; n=$(grep -c '^run$' \"$1\"); if [ \"$n\" -le %d ]; then exit 17; fi; echo '{}'", "sh", "{{counter}}"]}}],
+    "config": {"command": "sh", "args": ["-c", "echo run >> \"$1\"; n=$(grep -c '^run$' \"$1\"); if [ \"$n\" -eq 3 ]; then touch \"$2.started\"; i=0; while [ ! -f \"$2.release\" ]; do i=$((i+1)); [ \"$i\" -lt 2400 ] || exit 91; sleep .05; done; fi; if [ \"$n\" -le %d ]; then exit 17; fi; echo '{}'", "sh", "{{counter}}", "{{gate}}"]}}],
   "edges": []
 }`, name, defaultPolicyJSON, policy, failThrough)
 }
@@ -348,7 +348,9 @@ func TestManualRetryRestartPreservesRemainingDelay(t *testing.T) {
 			manifest := retryDelayManifest("p3-manual-delay", tc.defaultPolicy, int(delay/time.Second), tc.failThrough)
 			st := bootP3Stack(t, map[string]p3Workflow{"p3-manual-delay": {manifest: manifest}}, "")
 			counter := filepath.Join(t.TempDir(), "counter")
-			id, _, err := st.ds.eng.Trigger(adminCtxForLocalUser(t, st.ds), "p3-manual-delay", map[string]any{"counter": counter}, "normal")
+			gate := filepath.Join(st.gateDir, "attempt3")
+			t.Cleanup(func() { st.release(t, "attempt3") })
+			id, _, err := st.ds.eng.Trigger(adminCtxForLocalUser(t, st.ds), "p3-manual-delay", map[string]any{"counter": counter, "gate": gate}, "normal")
 			require.NoError(t, err)
 			cancelOn := func(ds *domainStack) {
 				t.Cleanup(func() { _ = ds.eng.Cancel(adminCtxForLocalUser(t, ds), id) })
@@ -380,6 +382,12 @@ func TestManualRetryRestartPreservesRemainingDelay(t *testing.T) {
 			assert.Equal(t, 3, progress.Attempt)
 			assert.False(t, progress.Exhausted)
 			assert.Nil(t, progress.RetryNotBefore, "the reopened attempt is immediately eligible")
+
+			// Hold attempt 3 so the reopened state is observed before its
+			// failure can advance the journal to attempt 4.
+			st.awaitFile(t, "attempt3.started", 15*time.Second)
+			require.Equal(t, 3, p3CountLines(t, counter), "attempt 3 is held before journaling attempt 4")
+			st.release(t, "attempt3")
 
 			// Attempt 3 fails and journals attempt 4 with its absolute deadline.
 			var thirdProgressRetryAt *time.Time
