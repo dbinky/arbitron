@@ -846,7 +846,10 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 
 		var fetches, providerCalls atomic.Int32
 		runnerFake := newStartupCountedRunner("claude")
-		ds, err := startMCPStack(context.Background(), f.configPath, f.deps(runnerFake, &fetches, &providerCalls))
+		healthTicks := make(chan time.Time)
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return healthTicks, func() {} }
+		ds, err := startMCPStack(context.Background(), f.configPath, deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { ds.Close(context.Background()) })
 		admin := adminCtxForLocalUser(t, ds)
@@ -911,14 +914,24 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 				t.Fatal("initialized notification did not launch automatic inventory")
 			}
 		}
-		// The admitted monitor's immediate first Tick observes the persisted
-		// healthy subscription sources; wait for it before measuring request I/O.
-		require.Eventually(t, func() bool {
-			vers, auth := runnerFake.counts()
-			codexVers, codexLogin := runnerFake.codexCounts()
-			return vers == 2 && auth == 2 && codexVers == 1 && codexLogin == 1
-		}, 5*time.Second, 20*time.Millisecond, "the monitor immediate first Tick completes")
-		assert.Equal(t, 4, runnerFake.total(), "automatic version launch is held; the rest is the immediate monitor Tick")
+		// The admitted monitor's automatic built-in checks wait for first
+		// registration. An unbuffered tick send blocks until the loop has
+		// completed a Tick and returned to select, so two sends prove the
+		// immediate and a real interval pass both ran while still pending.
+		for i := 0; i < 2; i++ {
+			select {
+			case healthTicks <- time.Now():
+			case <-time.After(5 * time.Second):
+				t.Fatalf("monitor tick %d did not complete", i+1)
+			}
+		}
+		vers, auth := runnerFake.counts()
+		codexVers, codexLogin := runnerFake.codexCounts()
+		assert.Equal(t, 1, vers, "only the held inventory version launch")
+		assert.Zero(t, auth, "automatic monitor deferred built-in auth probes before first registration")
+		assert.Zero(t, codexVers, "automatic monitor deferred Codex version probing before first registration")
+		assert.Zero(t, codexLogin)
+		assert.Equal(t, 1, runnerFake.total(), "automatic version launch is held; the monitor deferred its probes")
 		_, authBefore := runnerFake.counts()
 
 		// Replay the explicit operations at the transport boundary while first
