@@ -37,7 +37,7 @@ scope names `samples/` for that file alone.
 
 ## Task 1: The shared check and the goal skill's root test, red
 
-- [ ] Add `tests/arb/plugin_skill.bash`, loaded by `load plugin_skill`,
+- [x] Add `tests/arb/plugin_skill.bash`, loaded by `load plugin_skill`,
   with functions that fail with a message naming the file:
   `skill_front_matter <file> <key>` (prints the value of `<key>` from the
   YAML front matter between the first two `---` lines, failing if the
@@ -50,7 +50,7 @@ scope names `samples/` for that file alone.
   `(instance|workflow|interactive|profile|connection|schedule|trace|variables|notification|system|token|user|model_catalog|model_identity|provider)_[a-z_]+`
   as a whole word). No function name may reuse a name defined in
   `tests/arb/helpers.bash` (some suites load both files).
-- [ ] Add the root test `tests/arb/plugin-skill-goal.bats:the goal skill file loads and names the five sections and the handoff line`
+- [x] Add the root test `tests/arb/plugin-skill-goal.bats:the goal skill file loads and names the five sections and the handoff line`
   in a new file `tests/arb/plugin-skill-goal.bats`,
   `@test "the goal skill file loads and names the five sections and the handoff line" {`:
   it runs `[ -f plugin/skills/goal/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets
@@ -64,7 +64,7 @@ scope names `samples/` for that file alone.
   which writes a temporary skill naming `mcp__arbitron__instance_get` and
   another naming `instance_get`, and requires `assert_no_mcp_tool` to fail
   on both and pass on a file that names only `arb instance get`.
-- [ ] Run `bats tests/arb/plugin-skill-goal.bats` and confirm the root test
+- [x] Run `bats tests/arb/plugin-skill-goal.bats` and confirm the root test
   fails and the helper test passes.
 
 ## Task 2: Every plugin skill is held to the real arb commands
