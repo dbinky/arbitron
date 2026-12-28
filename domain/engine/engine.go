@@ -1853,8 +1853,8 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 				}
 				stop = true
 			} else {
-				if prog.Exhausted || prog.Attempt != attempt+1 || next != prog.Attempt || next > maxAttempts {
-					return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry journal advanced inconsistently to position %d (next %d, exhausted=%t) for attempt %d limit %d", ErrStepPersistence, node.ID, prog.Attempt, next, prog.Exhausted, attempt, maxAttempts)}
+				if prog.Exhausted || prog.Attempt != attempt+1 || next != prog.Attempt || next > maxAttempts || prog.RetryNotBefore == nil {
+					return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry journal advanced inconsistently to position %d (next %d, exhausted=%t, deadline=%v) for attempt %d limit %d", ErrStepPersistence, node.ID, prog.Attempt, next, prog.Exhausted, prog.RetryNotBefore, attempt, maxAttempts)}
 				}
 				notBefore = prog.RetryNotBefore
 				nextAttempt = next
