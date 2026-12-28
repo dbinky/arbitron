@@ -69,10 +69,10 @@ scope names `samples/` for that file alone.
 
 ## Task 2: Every plugin skill is held to the real arb commands
 
-- [ ] Replace the skill paths in `repairedAgentDocs`
+- [x] Replace the skill paths in `repairedAgentDocs`
   (`samples/arb_repairs_doc_test.go`) with `pluginSkillDocs()`, which globs
   `../plugin/skills/*/SKILL.md`; keep AGENTS.md and README.md in the list.
-- [ ] Run `go test ./samples/ -count=1`; every test passes.
+- [x] Run `go test ./samples/ -count=1`; every test passes.
 
 ## Task 3: Write the goal skill
 

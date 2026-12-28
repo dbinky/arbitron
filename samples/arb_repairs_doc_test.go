@@ -12,15 +12,22 @@ import (
 	"github.com/arbitron/arbitron/adapter/arbcli"
 )
 
+// pluginSkillDocs returns every plugin skill document (paths relative to
+// samples/, the test's working dir).
+func pluginSkillDocs() []string {
+	docs, err := filepath.Glob("../plugin/skills/*/SKILL.md")
+	if err != nil {
+		panic(err)
+	}
+	return docs
+}
+
 // repairedAgentDocs are the agent operating instructions and top-level docs
 // repaired in phase 5 (paths relative to samples/, the test's working dir).
-var repairedAgentDocs = []string{
-	"../plugin/skills/workflow-running/SKILL.md",
-	"../plugin/skills/workflow-authoring/SKILL.md",
-	"../plugin/skills/workflow-scheduling/SKILL.md",
+var repairedAgentDocs = append(pluginSkillDocs(),
 	"../AGENTS.md",
 	"../README.md",
-}
+)
 
 // repairedProfileDocs had "MCP profile_create" recreate instructions.
 var repairedProfileDocs = []string{
@@ -145,6 +152,30 @@ func TestNoRemovedToolReferencesInAgentDocs(t *testing.T) {
 	for _, f := range files {
 		if hits := removedToolHits(readDoc(t, f), removed); len(hits) > 0 {
 			t.Errorf("%s references removed MCP tool(s) %v; point agents at `arb instance watch` / `arb system watch`", f, hits)
+		}
+	}
+}
+
+func TestRepairedAgentDocsIncludeEveryPluginSkill(t *testing.T) {
+	globbed, err := filepath.Glob("../plugin/skills/*/SKILL.md")
+	if err != nil {
+		t.Fatalf("glob plugin skills: %v", err)
+	}
+	if len(globbed) == 0 {
+		t.Fatal("no plugin skills found")
+	}
+	have := make(map[string]bool, len(repairedAgentDocs))
+	for _, doc := range repairedAgentDocs {
+		have[doc] = true
+	}
+	for _, want := range globbed {
+		if !have[want] {
+			t.Errorf("repairedAgentDocs is missing plugin skill %s; pluginSkillDocs() must list every plugin skill", want)
+		}
+	}
+	for _, top := range []string{"../AGENTS.md", "../README.md"} {
+		if !have[top] {
+			t.Errorf("repairedAgentDocs is missing top-level doc %s", top)
 		}
 	}
 }
