@@ -431,7 +431,8 @@ merge_target() {
   bind_metadata
   [ ! -e "$GD/MERGE_HEAD" ] || fail "a merge is already in progress in $WORK; not merging $TARGET"
   SCR="$(mktemp -d)" || fail "cannot create the scratch repository (mktemp)"
-  trap 'rm -rf "$SCR"' EXIT
+  trap 'trap "" HUP INT TERM; rm -rf "$SCR"' EXIT
+  trap 'exit 1' HUP INT TERM
   scratch_repo
   merge_commit
   copy_pack sg vg "$MERGE
