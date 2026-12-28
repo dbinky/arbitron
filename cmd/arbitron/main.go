@@ -707,6 +707,10 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// Stack-owned transport admission, created before any dependency that
 	// consults it. It stays closed until the explicit transport boundary.
 	readiness := newReadinessState()
+	runnerClock := modelDeps.RunnerNow
+	if runnerClock == nil {
+		runnerClock = time.Now
+	}
 
 	// 2a. Take the database owner lock (DBLOCK-S1): a second arbitron process
 	// on the same database is refused HERE, before anything is opened, created
@@ -1165,8 +1169,9 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		RunnerVersion: buildinfo.Version,
 		WorkspaceRoot: wsRoot,
 		Logger:        logger,
+		Clock:         runnerClock,
 	})
-	registration := newRunnerRegistration(sourceSync.Sync, readiness)
+	registration := newRunnerRegistrationWithClock(sourceSync.Sync, readiness, runnerClock)
 	connSvc := provider.NewConnectionService(newSyncingConnStore(connStore, registration.resync), profileRepo)
 
 	// 8e. Build the connection-existence checker for workflow validation over the
@@ -1364,6 +1369,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	runnerPool, err := newRunnerStack(runnerStackDeps{
 		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: registration.syncOnce,
 		InventoryTicker: modelDeps.RunnerTicker,
+		MonitorTicker:   modelDeps.RunnerHealthTicker,
 		TransportReady:  readiness.Ready,
 		Registration:    registration,
 		Factory:         providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
@@ -1382,7 +1388,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		Instances:    instanceRepo,
 		ServerRoot:   wsMgr.BasePath(), Logger: logger,
 		RequiredModels: profileClaudeModels{profiles: profileRepo, resolver: profileResolver},
-		Clock:          time.Now,
+		Clock:          runnerClock,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("building runner pool: %w", err)

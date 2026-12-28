@@ -87,6 +87,7 @@ func registrationFailureMessage(err error) string {
 type runnerRegistration struct {
 	syncFn       func(context.Context) error
 	admission    *readinessState
+	clock        func() time.Time
 	firstSuccess chan struct{}
 	firstOnce    sync.Once
 	mu           sync.Mutex
@@ -97,12 +98,19 @@ type runnerRegistration struct {
 }
 
 func newRunnerRegistration(syncFn func(context.Context) error, admission *readinessState) *runnerRegistration {
+	return newRunnerRegistrationWithClock(syncFn, admission, time.Now)
+}
+
+func newRunnerRegistrationWithClock(syncFn func(context.Context) error, admission *readinessState, clock func() time.Time) *runnerRegistration {
 	if syncFn == nil {
 		panic("arbitron: the runner registration coordinator requires a sync function")
 	}
+	if clock == nil {
+		clock = time.Now
+	}
 	return &runnerRegistration{
-		syncFn: syncFn, admission: admission, firstSuccess: make(chan struct{}),
-		status: runner.RegistrationStatus{State: runner.RegistrationPending, Since: time.Now().UTC()},
+		syncFn: syncFn, admission: admission, clock: clock, firstSuccess: make(chan struct{}),
+		status: runner.RegistrationStatus{State: runner.RegistrationPending, Since: clock().UTC()},
 	}
 }
 
@@ -129,7 +137,7 @@ func (r *runnerRegistration) Status() runner.RegistrationStatus {
 }
 
 func (r *runnerRegistration) publishReady() {
-	now := time.Now().UTC()
+	now := r.clock().UTC()
 	r.statusMu.Lock()
 	if r.status.State != runner.RegistrationReady || r.status.LastError != "" {
 		r.status = runner.RegistrationStatus{State: runner.RegistrationReady, Since: now}
@@ -138,7 +146,7 @@ func (r *runnerRegistration) publishReady() {
 }
 
 func (r *runnerRegistration) publishFailing(message string) {
-	now := time.Now().UTC()
+	now := r.clock().UTC()
 	r.statusMu.Lock()
 	if r.status.State == runner.RegistrationFailing {
 		r.status.LastError = message
@@ -371,6 +379,7 @@ type runnerStackDeps struct {
 	TransportReady      func() bool
 	InventoryTicker     func(time.Duration) (<-chan time.Time, func())
 	Registration        *runnerRegistration
+	MonitorTicker       func(time.Duration) (<-chan time.Time, func())
 	LLMTimeout          time.Duration
 }
 
@@ -441,6 +450,8 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		Registry: d.Registry, Probers: d.Probers, Confirm: d.Confirmer, Alerts: d.Alerts,
 		Events: recorder, Notifier: notifier, Clock: clock,
 		Interval: seconds(d.Config.ProbeIntervalSeconds), Jitter: seconds(d.Config.ProbeJitterSeconds),
+		Registration: registrationReaderFor(d.Registration),
+		Ticker:       d.MonitorTicker,
 	})
 	builtin := builtinrunner.New(builtinrunner.Deps{Chats: d.BuiltinFactory, Agents: d.BuiltinFactory, Streams: d.BuiltinStreams, Process: d.Process,
 		Confirmations: runnerprobe.NewConfirmationExecutor(d.Factory)})

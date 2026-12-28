@@ -397,6 +397,10 @@ type retryCountedRunner struct {
 	calls              []startupRunCall
 	versCalls          int
 	authCalls          int
+	modelCalls         int
+	activeModels       int
+	maxActiveModels    int
+	modelGate          <-chan struct{}
 	claudeVersionCalls int
 	entered            chan startupRunCall
 	release            chan struct{}
@@ -440,6 +444,7 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 	isVersion := len(spec.Args) == 1 && spec.Args[0] == "--version"
 	isAuth := (len(spec.Args) == 2 && spec.Args[0] == "auth" && spec.Args[1] == "status") ||
 		(len(spec.Args) == 2 && spec.Args[0] == "login" && spec.Args[1] == "status")
+	isModel := !isVersion && !isAuth
 	gate := isVersion && spec.Bin == r.holdBin && r.holding()
 	r.mu.Lock()
 	r.calls = append(r.calls, call)
@@ -452,7 +457,23 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 	if isAuth {
 		r.authCalls++
 	}
+	modelGate := r.modelGate
+	if isModel {
+		r.modelCalls++
+		r.activeModels++
+		if r.activeModels > r.maxActiveModels {
+			r.maxActiveModels = r.activeModels
+		}
+	}
 	r.mu.Unlock()
+	releaseModel := func() {
+		if !isModel {
+			return
+		}
+		r.mu.Lock()
+		r.activeModels--
+		r.mu.Unlock()
+	}
 	if gate {
 		select {
 		case r.entered <- call:
@@ -461,6 +482,14 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 		select {
 		case <-r.release:
 		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	if isModel && modelGate != nil {
+		select {
+		case <-modelGate:
+		case <-ctx.Done():
+			releaseModel()
 			return nil, nil, ctx.Err()
 		}
 	}
@@ -493,6 +522,7 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 		ch <- l
 	}
 	close(ch)
+	releaseModel()
 	return ch, func() error { return nil }, nil
 }
 
@@ -506,6 +536,24 @@ func (r *retryCountedRunner) claudeVersions() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.claudeVersionCalls
+}
+
+func (r *retryCountedRunner) SetModelGate(gate <-chan struct{}) {
+	r.mu.Lock()
+	r.modelGate = gate
+	r.mu.Unlock()
+}
+
+func (r *retryCountedRunner) modelConcurrency() (calls, active, max int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.modelCalls, r.activeModels, r.maxActiveModels
+}
+
+func (r *retryCountedRunner) counts() (versions, auth, models int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.versCalls, r.authCalls, r.modelCalls
 }
 
 func sqliteQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

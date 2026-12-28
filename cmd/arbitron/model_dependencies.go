@@ -21,12 +21,18 @@ type ModelDependencies struct {
 	ProviderTransport     http.RoundTripper
 	AnnouncementTransport http.RoundTripper
 	// TeamsTransport nil uses the production SSRF-guarded Teams client.
-	TeamsTransport   http.RoundTripper
-	Runner           claudecli.CommandRunner
-	Now              func() time.Time
-	NewTicker        func(time.Duration) (<-chan time.Time, func())
-	RunnerTicker     func(time.Duration) (<-chan time.Time, func())
-	ModelStateSecret []byte
+	TeamsTransport http.RoundTripper
+	Runner         claudecli.CommandRunner
+	Now            func() time.Time
+	NewTicker      func(time.Duration) (<-chan time.Time, func())
+	RunnerTicker   func(time.Duration) (<-chan time.Time, func())
+	// RunnerNow overrides the runner pool's shared clock (inventory sync,
+	// registration status, health monitor and dispatcher). Nil retains time.Now.
+	RunnerNow func() time.Time
+	// RunnerHealthTicker overrides only the health monitor's tick channel,
+	// preserving the production cadence. Nil retains time.NewTicker.
+	RunnerHealthTicker func(time.Duration) (<-chan time.Time, func())
+	ModelStateSecret   []byte
 
 	// unownedTestPeer marks a test-only peer stack that shares a database
 	// another process already owns (the real binary or the primary test
