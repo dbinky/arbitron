@@ -83,10 +83,10 @@ func LoadTable(path string) (Table, error) {
 	return t, nil
 }
 
-// libRefRE extracts @lib references from prompt files, stopping at prompt
-// quoting and include boundaries. Manifest references are extracted from the
-// decoded JSON strings instead, where quote characters are ordinary path
-// characters.
+// libRefRE extracts plain @lib references from prompt prose, stopping at
+// prompt quoting boundaries. Include directives are parsed with the engine's
+// trimming semantics in promptLibRefs; manifest references come from decoded
+// JSON strings, where quote characters are ordinary path characters.
 var libRefRE = regexp.MustCompile(`@lib/arb/([^"'\r\n}` + "`" + `]+)`)
 
 // Generate returns every generated file keyed by its path relative to samples/.
@@ -187,6 +187,36 @@ func validateLibRef(ref string) error {
 }
 
 func promptLibRefs(data []byte) []string {
+	const (
+		includeOpen  = "{{include:"
+		includeClose = "}}"
+		libPrefix    = "@lib/arb/"
+	)
+	var refs []string
+	for {
+		idx := bytes.Index(data, []byte(includeOpen))
+		if idx < 0 {
+			refs = append(refs, plainPromptLibRefs(data)...)
+			return refs
+		}
+		refs = append(refs, plainPromptLibRefs(data[:idx])...)
+		tail := data[idx+len(includeOpen):]
+		end := bytes.Index(tail, []byte(includeClose))
+		if end < 0 {
+			refs = append(refs, plainPromptLibRefs(tail)...)
+			return refs
+		}
+		incPath := strings.TrimSpace(string(tail[:end]))
+		if strings.HasPrefix(incPath, libPrefix) {
+			if ref := strings.TrimPrefix(incPath, libPrefix); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+		data = tail[end+len(includeClose):]
+	}
+}
+
+func plainPromptLibRefs(data []byte) []string {
 	var refs []string
 	for _, m := range libRefRE.FindAllSubmatch(data, -1) {
 		refs = append(refs, string(m[1]))
@@ -228,23 +258,15 @@ func manifestLibRefs(data []byte) ([]string, error) {
 
 func manifestRefsInString(s string) []string {
 	const prefix = "@lib/arb/"
-	var refs []string
-	for start := 0; start < len(s); {
-		idx := strings.Index(s[start:], prefix)
-		if idx < 0 {
-			break
-		}
-		pos := start + idx + len(prefix)
-		end := pos
-		for end < len(s) && !strings.ContainsRune("\r\n}`"+string('`'), rune(s[end])) {
-			end++
-		}
-		if end > pos {
-			refs = append(refs, s[pos:end])
-		}
-		start = end
+	idx := strings.Index(s, prefix)
+	if idx < 0 {
+		return nil
 	}
-	return refs
+	ref := s[idx+len(prefix):]
+	if ref == "" {
+		return nil
+	}
+	return []string{ref}
 }
 
 func shellHereRefs(data []byte) []string {
@@ -256,6 +278,12 @@ func shellHereRefs(data []byte) []string {
 		c := data[i]
 		switch state {
 		case 0:
+			if c == '#' && isShellCommentStart(data, i) {
+				for i < len(data) && data[i] != '\n' {
+					i++
+				}
+				continue
+			}
 			switch c {
 			case '\\':
 				i += 2
@@ -328,6 +356,18 @@ func shellHereRefs(data []byte) []string {
 		}
 	}
 	return refs
+}
+
+func isShellCommentStart(data []byte, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch data[i-1] {
+	case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>':
+		return true
+	default:
+		return false
+	}
 }
 
 func isShellUnquotedPathEnd(c byte) bool {
