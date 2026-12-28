@@ -341,14 +341,21 @@ and tests from the reviewed head are the starting point for the open task.
   commits, so this covers the ordinary two-parent merge as well as a
   separate fast-forward-possible case. In each create an ignored
   untracked file at the target's new path, and set hostile merge
-  options including `--overwrite-ignore`. Prove the ordinary non-neutral
-  Git merge can overwrite the ignored file in a disposable control.
-  Test the collision for
-  a file of the same name, a file obstructing a needed directory and
-  a file under a directory replaced by a tracked file. Include a
-  control with an unrelated ignored file that survives a clean merge.
-  In the collision cases Git's worktree update must report failure,
-  naming the path, and init must retain the file bytes and old head.
+  options including `--overwrite-ignore`. Prove with Git's
+  `check-ignore` that the file is ignored before init, and that an
+  ordinary non-neutral Git merge can overwrite an ignored file in a
+  disposable control. Test each collision shape with the ignore rule
+  in a worktree `.gitignore` (including an untracked one) and, in
+  independent cases, in the common Git directory's `info/exclude`.
+  Cover a file of the same name, a file obstructing a needed directory
+  and a file under a directory replaced by a tracked file, including
+  a directory with an existing tracked child. Cover both top-level
+  and nested worktree ignore files. In particular the
+  worktree ignore rule remains present even when Git uses a neutral
+  Git directory. Include a control with an unrelated ignored file
+  that survives a clean merge. In the collision cases Git's worktree
+  update must report failure, naming the path, and init must retain
+  the file bytes, ignore files, index and old head.
 - [ ] Add `tests/arb/init.bats:attribute macros cannot resolve a resume conflict`.
   Use independent conflicting fixtures selecting Git's built-in union
   merge through `info/attributes`, a macro defined in the tracked
@@ -387,16 +394,25 @@ and tests from the reviewed head are the starting point for the open task.
   order, result tree, local edits, untracked and ignored paths,
   already-in-progress refusal, symbolic tracking ref, and pack/import/
   ref-update failures. Adapt `guarded_git` and its call assertions to
-  require the neutral `merge-tree`, index update, pack import and ref
-  publication to run with transport and lazy fetch disabled. For
+  require the neutral `merge-tree`, detached checkout, index update,
+  pack import and ref publication to run with transport and lazy fetch disabled. For
   conflicts, require no merge or abort in the real work tree and no
   merge state to clean up there. Add a failure injection for the
-  worktree publication step and branch ref update after a clean neutral
-  merge; ensure the injected failure is reached. Assert the old head,
-  index, original unstaged file bytes and unrelated untracked files
-  are intact and no scratch state remains. Also cover a staged local
-  change that prevents the ordinary merge and require the staged blob
-  and index to be preserved.
+  detached checkout and the work branch ref update after a clean neutral
+  merge. Ensure each injected failure is reached, including a checkout
+  that has already updated the index and files before reporting failure
+  and a branch ref update failure after a successful checkout. Keep
+  tracking-ref failure injection separate from the scratch HEAD setup
+  and branch ref update. Assert the old symbolic HEAD and work branch
+  ref, original index bytes, original unstaged file bytes and unrelated
+  untracked files are intact and no scratch state remains. Exercise
+  both overlapping and unrelated staged local changes that prevent
+  an ordinary `--no-ff` merge, including an index entry already equal
+  to the incoming result. Demonstrate the refusal with neutral Git in
+  the fixture control and require init to preserve the staged blob
+  and index. Keep the overlapping and unrelated unstaged edit tests.
+  Exercise overlapping edits hidden by assume-unchanged and
+  skip-worktree flags too.
   Every new conflict test runs init itself through `init_lib`, checks
   exit 1, empty stdout, the target and conflicting paths on stderr,
   old HEAD and work branch ref (and unchanged remote branch), no
@@ -456,22 +472,51 @@ and tests from the reviewed head are the starting point for the open task.
   merge options. Keep the optional clone-local identity setup in
   `set_identity` from 0194.
 - [ ] Publish exactly that checked tree and commit, with no second merge
-  in the doer's repository. Use Git's two-tree `read-tree -m -u`
-  worktree update from the pinned old tree to the result, with
-  `--dry-run` first, in the same neutral Git context pointed explicitly
-  at the actual work tree and its index. Keep ignore-based overwrite
-  permission disabled: do not pass `--exclude-per-directory`, `--reset`
-  or `-i`. Git's unpack-tree checks then protect all untracked paths,
-  including ignored ones, with byte comparisons and file/directory
-  handling. Preserve staged and unstaged local edits as the original
-  merge path requires; fail if Git cannot safely update the index or
-  worktree. Do not let index optimisations such as assume-unchanged,
-  skip-worktree, sparse checkout or fsmonitor conceal a local edit
-  that the update would overwrite. Validate the old tree against the
-  actual index and affected paths through Git, and keep the merge
-  decision independent of them. No pathname passes through jq, a
-  Unicode decoder or a newline-delimited comparison. Use Git's quoted diagnostics or
-  byte-safe NUL-delimited paths for reporting.
+  in the doer's repository. Use Git's
+  `checkout --no-overwrite-ignore --detach <merge commit>`
+  in a clean Git directory whose own detached HEAD initially points
+  at the pinned old work commit. Bind the real work tree and its
+  per-worktree index explicitly through `GIT_WORK_TREE` and
+  `GIT_INDEX_FILE`, and read the verified objects from the scratch
+  store. The checkout moves only the clean Git directory's HEAD.
+  the real symbolic HEAD and branch ref remain at the old head until
+  the separately checked ref publication. No forced checkout, pathspec,
+  or submodule recursion. Keep the same empty attribute source and
+  isolated config used for the merge decision. Git's checkout with
+  `--no-overwrite-ignore` refuses to overwrite ignored as well as
+  ordinary untracked files, even when the ignore rule is in the actual
+  worktree. Git 2.53.0 was checked with this metadata arrangement for
+  all three file and directory collision shapes, using both worktree
+  `.gitignore` and `info/exclude` rules. Checkout exited 1 and
+  preserved the file bytes, index and real HEAD in every case.
+  It succeeded with an unrelated ignored file and with distinct
+  invalid-UTF-8 byte paths. The three collision shapes, an existing
+  tracked directory with an ignored child and a nested ignore rule
+  were also checked with a linked worktree, a separate object store
+  and a two-parent merge commit. Reproduce these controls with the
+  actual publication bindings in the tests. Git's two-tree checkout
+  checks paths byte-for-byte, replacing init's path-collision checker.
+  A `read-tree -m -u` dry run is insufficient because
+  `read-tree` can overwrite files ignored by a worktree `.gitignore`.
+
+  Require the actual index to have no staged changes against the
+  pinned old commit before publication, as the ordinary `ort`
+  `--no-ff` merge requires in these resume cases. Use Git's
+  `diff-index --cached --quiet <old commit> --` for the check,
+  and Git's own staged-path diagnostics on refusal. Distinguish a
+  changed index from an inspection failure. Preserve unrelated
+  unstaged edits and fail when checkout would overwrite an unstaged
+  edit. Save the real index before any refresh or flag change.
+  Compare and refresh using neutral Git with the actual affected
+  content, so assume-unchanged, skip-worktree, sparse checkout or
+  fsmonitor cannot conceal an edit that would be overwritten.
+  Keep the merge decision independent of the index. Use Git's
+  quoted diagnostics or byte-safe NUL-delimited paths for reporting
+  and backups, without jq, Unicode decoding or newline-delimited
+  path comparison. Checkout has no dry-run mode. Prepare the
+  restoration data before running it and check its status directly.
+  An unsuccessful checkout is an init failure and never authorizes
+  publication of the merge commit.
 
   Carry the scratch isolation through publication, including object
   import, worktree/index update and tracking and branch ref updates.
@@ -493,17 +538,32 @@ and tests from the reviewed head are the starting point for the open task.
   branch. If the metadata cannot be bound safely, fail before writing
   the branch. Import the complete verified objects and update the
   pinned tracking ref without dereferencing it. Check the expected
-  work branch and old HEAD before applying, save the pre-update index
-  and affected paths for restoration, and publish the work branch
-  ref with the saved old head as its compare-and-swap value only
-  after the isolated worktree update succeeds. Check the worktree
-  result, commit tree and exact parents. On an update or publication
-  failure restore any index and worktree changes made by init and
-  leave the old head in place; never reset or discard unrelated local
-  edits. If post-publication verification fails, restore the old ref
-  using an expected value of only this invocation's merge commit,
-  and restore the saved index and paths. Check restoration failures
-  and report them explicitly. Ensure the scratch state is cleaned on success and failure.
+  work branch and old HEAD before applying. Save the pre-checkout
+  index and affected worktree paths, including original file bytes,
+  modes, symlinks, directories and absence of paths, in private
+  restoration data. Use Git's NUL-delimited old-to-result changed
+  paths for the backup, accounting for directory prefixes and any
+  contents of a directory affected by a file/directory transition.
+  Back up and restore paths without following worktree symlinks
+  outside their original locations. This backup is for restoration.
+  Git checkout alone makes the
+  overwrite-safety decision. Keep the real index and affected
+  paths unchanged until the backup is complete. Publish the work
+  branch ref with the saved old head as its compare-and-swap value
+  only after the isolated checkout succeeds and its private HEAD
+  and index tree match the verified merge commit. Confirm the
+  real HEAD is still the expected symbolic work branch before
+  publishing. Check the worktree result, commit tree and exact
+  parents. On any checkout, index validation or ref publication
+  failure restore any index and worktree changes made by init,
+  including changes left by a partially completed checkout, and
+  leave the old head in place. Never force checkout or reset to
+  recover, or discard unrelated local edits. If post-publication
+  verification fails, restore the old ref using an expected value
+  of only this invocation's merge commit, and restore the saved
+  index and paths. Check restoration failures and report them
+  explicitly. Ensure the scratch state is cleaned on success and
+  failure.
   On reuse confirm the published head and merge-base via `arb_sync`
   and the original pinned target in the trusted repo, without another
   target fetch. Report the existing JSON with the actual `head_sha`,
