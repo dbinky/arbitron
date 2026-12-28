@@ -540,7 +540,7 @@ IDENTITY='arb test|1+arb-test@users.noreply.github.com|arb test|1+arb-test@users
 guarded_git() {
   local real
   real="$(command -v git)"
-  stub git "case \" \$* \" in *' index-pack '*|*' update-ref '*|*' merge '*)
+  stub git "case \" \$* \" in *' index-pack '*|*' update-ref '*|*' merge-tree '*|*' checkout '*|*' update-index '*|*' merge '*)
   printf '%s|%s|%s\n' \"\${GIT_NO_LAZY_FETCH-unset}\" \"\${GIT_ALLOW_PROTOCOL-unset}\" \"\$*\" >> \"$T/env.log\" ;;
 esac
 exec \"$real\" \"\$@\""
@@ -552,6 +552,12 @@ all_guarded() {
   local c
   for c in "$@"; do grep -qE -- " $c( |\$)" "$T/env.log"; done
   [ "$(grep -vc '^1||' "$T/env.log")" = 0 ]
+}
+
+# no_real_merge: init ran neither a merge nor an abort in any tree.
+no_real_merge() {
+  run grep -E ' merge( |$)' "$T/stub.log"
+  [ "$status" -eq 1 ]
 }
 
 # untouched <work> <old head>: the branch, index and tree are as before.
@@ -646,7 +652,8 @@ untouched() {
     [[ "$stderr" == *main* ]]
     [[ "$stderr" == *a.txt* ]]
     [[ "$stderr" == *c.txt* ]]
-    all_guarded merge 'merge --abort'
+    all_guarded index-pack merge-tree
+    no_real_merge
     untouched "$WS/work" "$old"
     [ "$(cat "$WS/work/a.txt")" = work-a ]
     [ "$(cat "$WS/work/c.txt")" = work-c ]
@@ -709,10 +716,12 @@ merged_ok() {
   [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
 }
 
-# refused_case <kind> <where>: an unsafe command definition stops the merge.
+# refused_case <kind> <where>: a hostile command definition, which the neutral
+# merge never reads: the merge succeeds, runs nothing and leaves the config be.
 refused_case() {
-  local kind="$1" where="$2" name="$1-$2" key value
+  local kind="$1" where="$2" name="$1-$2" key value file
   new_worktree "${name//./-}"
+  file="new-${name//./-}.txt"
   case "$kind" in
     merge.driver) key=merge.evil.driver
       commit_file "$WS/work" merged.txt "$(printf 'work\n2\n3\n4\n5')"
@@ -738,15 +747,20 @@ refused_case() {
       git -C "$WS/work" config extensions.worktreeConfig true
       git -C "$WS/work" config --worktree "$key" "$value" ;;
   esac
+  cp "$WS/src/.git/config" "$T/config.hostile"
   resume_logged
-  [ "$status" -eq 1 ]
-  [ -z "$output" ]
-  [[ "${stderr,,}" == *"${key,,}"* ]]
-  [[ "$stderr" != *evil.sh* ]]
+  merged_ok
+  [[ "$output$stderr" != *evil.sh* ]]
   [ ! -e "$T/RAN_evil" ]
+  cmp "$T/config.hostile" "$WS/src/.git/config"
   cp "$T/config.bak" "$WS/src/.git/config"
   rm -f "$WS/src/.git/worktrees/work/config.worktree"
-  untouched "$WS/work" "$OLD"
+  case "$kind" in
+    merge.driver) [ "$(cat "$WS/work/merged.txt")" = "$(printf 'work\n2\n3\n4\n%s' "$name")" ] ;;
+    core.alternateRefsCommand) [ "$(cat "$WS/work/$file")" = "${name//./-}" ] ;;
+    *) [ "$(cat "$WS/work/filtered.txt")" = "$name" ] ;;
+  esac
+  [ -z "$(git -C "$WS/work" status --porcelain)" ]
 }
 
 @test "a reused worktree merges the target from the trusted fetch" {
@@ -799,7 +813,7 @@ refused_case() {
     [ ! -e "$T/RAN_gpg-$c" ]
   done
 
-  # Command definitions git would run are refused before the merge.
+  # Command definitions git would run do not reach the neutral merge.
   for where in local include includeif worktree; do
     for kind in filter.smudge filter.clean filter.process merge.driver core.alternateRefsCommand; do
       refused_case "$kind" "$where"
@@ -811,10 +825,8 @@ refused_case() {
   new_worktree attributes
   printf '* merge=union\n' > "$WS/src/.git/info/attributes"
   resume_logged
-  [ "$status" -eq 1 ]
-  [ -z "$output" ]
-  [[ "$stderr" == *info/attributes* ]]
-  untouched "$WS/work" "$OLD"
+  merged_ok
+  [ "$(cat "$WS/src/.git/info/attributes")" = '* merge=union' ]
 
   # A promisor remote must never be contacted by the local commands.
   new_worktree promisor
@@ -828,7 +840,8 @@ refused_case() {
   resume_logged
   merged_ok
   fetched_only_in_trusted
-  all_guarded index-pack update-ref merge
+  all_guarded index-pack update-ref merge-tree checkout update-index
+  no_real_merge
   [ "$(cat "$WS/work/new-promisor.txt")" = promisor ]
   [ ! -e "$T/RAN_transport" ]
 }
@@ -859,9 +872,13 @@ refused() {
   for line in '[!#]* merge=union' 'a#b merge=union' '"#x" -merge' '  * !merge' '[attr]m#x merge=ours'; do
     echo "case: $line"
     printf '%s\n' "$line" > "$WS/src/.git/info/attributes"
+    cp "$WS/src/.git/info/attributes" "$T/attributes"
     init_lib
-    refused info/attributes
-    untouched "$WS/work" "$OLD"
+    [ "$status" -eq 0 ]
+    [ "$(j .merged_target)" = true ]
+    cmp "$T/attributes" "$WS/src/.git/info/attributes"
+    [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
+    git -C "$WS/work" reset -q --hard "$OLD"
   done
 }
 
@@ -875,10 +892,11 @@ refused() {
   [ "$(cat "$WS/work/$name")" = mine ]
 }
 
-# conflicting_reuse: an initialised worktree (OLD) with a commit that conflicts
-# with the target's next one; its tracked .gitattributes defines a merge macro.
+# conflicting_reuse [<.gitattributes>]: an initialised worktree (OLD) with a
+# commit that conflicts with the target's next one (TIP); the tracked
+# .gitattributes defines a merge macro.
 conflicting_reuse() {
-  commit_file "$T/seed" .gitattributes '[attr]appendonly merge=union'
+  commit_file "$T/seed" .gitattributes "${1:-[attr]appendonly merge=union}"
   commit_file "$T/seed" conflict.txt base
   push_from_seed main
   init_lib
@@ -887,6 +905,34 @@ conflicting_reuse() {
   OLD="$(git -C "$WS/work" rev-parse HEAD)"
   commit_file "$T/seed" conflict.txt target
   push_from_seed main
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+}
+
+# state: the index and every file of the work tree, byte for byte.
+state() {
+  local index
+  index="$(git -C "$WS/work" rev-parse --path-format=absolute --git-path index)"
+  sha256sum < "$index"
+  (cd "$WS/work" && find . -path ./.git -prune -o ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum -z | tr '\000' '\n')
+}
+
+# conflicted <path>...: init stops at Git's own conflict and changes nothing.
+conflicted() {
+  local before remote p
+  before="$(state)"
+  remote="$(git -C "$T/origin.git" for-each-ref)"
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"merge conflict with target 'main'"* ]]
+  for p in "$@"; do [[ "$stderr" == *"$p"* ]]; done
+  [ "$(state)" = "$before" ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+  [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$OLD" ]
+  [ "$(git -C "$T/origin.git" for-each-ref)" = "$remote" ]
+  run git -C "$WS/work" rev-parse -q --verify MERGE_HEAD
+  [ "$status" -ne 0 ]
+  [ -z "$(git -C "$WS/work" ls-files -u)" ]
 }
 
 @test "info/attributes cannot select a merge driver through a tracked macro" {
@@ -894,9 +940,9 @@ conflicting_reuse() {
   for line in 'conflict.txt appendonly' '* text appendonly' $'[attr]outer appendonly\nconflict.txt outer'; do
     echo "case: $line"
     printf '%s\n' "$line" > "$WS/src/.git/info/attributes"
-    init_lib
-    refused info/attributes
-    untouched "$WS/work" "$OLD"
+    cp "$WS/src/.git/info/attributes" "$T/attributes"
+    conflicted conflict.txt
+    cmp "$T/attributes" "$WS/src/.git/info/attributes"
   done
 }
 
@@ -921,15 +967,20 @@ conflicting_reuse() {
   rm -f "$WS/src/.git/info/attributes"
   mkdir -p "$WS/src/.git/info/attributes"
   init_lib
-  refused info/attributes
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ -d "$WS/src/.git/info/attributes" ]
 }
 
 @test "a hook command in the work tree's config is refused whatever its case" {
   stale_reuse
   git config -f "$WS/src/.git/config" Hook.Evil.Command 'echo secret-value'
+  cp "$WS/src/.git/config" "$T/config.hostile"
   init_lib
-  refused hook.
-  [[ "$stderr" != *secret-value* ]]
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [[ "$output$stderr" != *secret-value* ]]
+  cmp "$T/config.hostile" "$WS/src/.git/config"
 }
 
 @test "a merge already in progress is refused and left as it was" {
@@ -946,6 +997,40 @@ conflicting_reuse() {
   init_lib
   refused "merging target 'main' failed"
   [ "$(cat "$WS/work/a.txt")" = mine ]
+
+  # Edits hidden by index flags, and staged changes, related or not.
+  local c file
+  for c in assume-unchanged skip-worktree staged staged-same staged-unrelated; do
+    echo "case: $c"
+    git -C "$WS/work" update-index --no-assume-unchanged --no-skip-worktree a.txt
+    git -C "$WS/work" reset -q --hard "$OLD"
+    file=a.txt
+    case "$c" in
+      staged-same) echo target-a > "$WS/work/a.txt" ;;
+      staged-unrelated) file=other.txt; echo mine > "$WS/work/other.txt" ;;
+      *) echo mine > "$WS/work/a.txt" ;;
+    esac
+    case "$c" in
+      staged*)
+        git -C "$WS/work" add "$file"
+        # Neutral git refuses the same merge in a control copy.
+        rm -rf "$T/control"
+        cp -a "$WS" "$T/control"
+        git -C "$T/control/work" config core.worktree "$T/control/work"
+        git --git-dir="$T/seed/.git" cat-file -e "$TIP"
+        run env GIT_DIR="$T/control/src/.git/worktrees/work" GIT_WORK_TREE="$T/control/work" \
+          GIT_COMMON_DIR="$T/control/src/.git" bash -c 'git fetch -q "$1" main && git merge --no-ff --no-edit FETCH_HEAD' _ "$T/origin.git"
+        [ "$status" -ne 0 ] ;;
+      *) git -C "$WS/work" update-index "--$c" a.txt ;;
+    esac
+    cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
+    cp "$WS/work/$file" "$T/file.before"
+    init_lib
+    refused "merging target 'main' failed"
+    cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
+    cmp "$T/file.before" "$WS/work/$file"
+    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+  done
 }
 
 @test "an untracked file the target adds fails init and is kept" {
@@ -972,13 +1057,45 @@ conflicting_reuse() {
   real="$(command -v git)"
   tracking="$(git -C "$WS/work" rev-parse refs/remotes/origin/main)"
   mkdir -p "$T/tmp"
-  for c in 'pack-objects|cannot pack' 'index-pack|cannot import' 'update-ref|cannot update origin/main'; do
+  for c in 'pack-objects|cannot pack' 'index-pack|cannot import' \
+    'update-ref*refs/remotes/origin/main|cannot update origin/main'; do
     echo "case: $c"
-    stub git "case \" \$* \" in *' ${c%%|*} '*) exit 1 ;; esac; exec \"$real\" \"\$@\""
+    p="${c%%|*}"
+    case "$p" in
+      *'*'*) p="' ${p%%\**} '*' ${p#*\*} '*" ;;
+      *) p="' $p '*" ;;
+    esac
+    stub git "case \" \$* \" in *$p) exit 1 ;; esac; exec \"$real\" \"\$@\""
     TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
     refused "${c#*|}"
     untouched "$WS/work" "$OLD"
     [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$tracking" ]
+    [ -z "$(ls -A "$T/tmp")" ]
+  done
+
+  # A checkout or branch update that fails after doing its work is undone.
+  echo mine > "$WS/work/a.txt"
+  echo new > "$WS/work/untracked.txt"
+  cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
+  local after
+  for c in checkout branch; do
+    echo "case: $c"
+    if [ "$c" = checkout ]; then
+      # The real checkout runs, then reports failure.
+      after="case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1 ;; esac"
+    else
+      after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$WS/work/later.txt\" ] && : > \"$T/reached-$c\"; exit 1 ;; esac"
+    fi
+    stub git "$after; exec \"$real\" \"\$@\""
+    TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+    refused "merging target 'main' failed"
+    [ -e "$T/reached-$c" ]
+    cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
+    [ "$(git -C "$WS/work" symbolic-ref HEAD)" = refs/heads/arb/feat-x ]
+    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+    [ ! -e "$WS/work/later.txt" ]
+    [ "$(cat "$WS/work/a.txt")" = mine ]
+    [ "$(cat "$WS/work/untracked.txt")" = new ]
     [ -z "$(ls -A "$T/tmp")" ]
   done
 }
@@ -1066,4 +1183,355 @@ conflicting_reuse() {
   [ "$status" -eq 0 ]
   [ "$(j .merged_target)" = true ]
   [ "$(cat "$WS/work/cache")" = mine ]
+}
+
+# --- The merge is decided in a neutral repository
+
+# control_conflicts <old> <tip>: with no attributes or settings, the two
+# commits conflict.
+control_conflicts() {
+  rm -rf "$T/ctl"
+  git clone -q --no-checkout "$T/seed" "$T/ctl"
+  git -C "$T/ctl" fetch -q "$WS/work" "$1"
+  git -C "$T/ctl" read-tree --empty
+  run git -C "$T/ctl" merge-tree --write-tree "$1" "$2"
+  [ "$status" -eq 1 ]
+}
+
+# union_selected <path>: git itself would resolve <path> by union.
+union_selected() {
+  [ "$(git -C "$WS/work" check-attr merge -- "$1")" = "$1: merge: union" ]
+}
+
+@test "carriage returns in attributes cannot resolve a conflict" {
+  conflicting_reuse
+  printf 'conflict.txt\rappendonly\n' > "$WS/src/.git/info/attributes"
+  union_selected conflict.txt
+  control_conflicts "$OLD" "$TIP"
+  cp "$WS/src/.git/info/attributes" "$T/attributes"
+  conflicted conflict.txt
+  cmp "$T/attributes" "$WS/src/.git/info/attributes"
+}
+
+@test "escaped attribute macros cannot resolve a conflict" {
+  conflicting_reuse '"[attr]append\157nly" merge=union'
+  printf 'conflict.txt appendonly\n' > "$WS/src/.git/info/attributes"
+  union_selected conflict.txt
+  control_conflicts "$OLD" "$TIP"
+  cp "$WS/src/.git/info/attributes" "$T/attributes"
+  conflicted conflict.txt
+  cmp "$T/attributes" "$WS/src/.git/info/attributes"
+}
+
+# new_seed: a fresh seed repo with its own identity.
+new_seed() {
+  GIT_AUTHOR_NAME=seed GIT_AUTHOR_EMAIL=seed@example.com \
+    GIT_COMMITTER_NAME=seed GIT_COMMITTER_EMAIL=seed@example.com mkrepo "$T/seed"
+  git -C "$T/seed" config user.name seed
+  git -C "$T/seed" config user.email seed@example.com
+}
+
+# byte_case <name> <work-tree path> <target path>: a reused worktree holds an
+# ignored file at the first path; the target then adds the second.
+byte_case() {
+  echo "case: $1"
+  WS="$T/b-$1"; mkdir -p "$WS"
+  rm -rf "$T/seed" "$T/origin.git"
+  new_seed
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  init_lib
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  printf 'name*\n' >> "$WS/src/.git/info/exclude"
+  mkdir -p "$(dirname "$WS/work/$2")"
+  printf 'mine\n' > "$WS/work/$2"
+  commit_file "$T/seed" "$3" theirs
+  push_from_seed main
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+}
+
+@test "distinct byte paths do not collide during resume" {
+  local one=$'name\200.txt' two=$'name\201.txt' c
+  write_identity "$ARB_TRUSTED_ROOT"
+  drop_identity_env
+
+  byte_case distinct "$two" "$one"
+  init_lib
+  merged_ok
+  [ "$(git -C "$WS/work" cat-file blob "HEAD:$one")" = theirs ]
+  [ "$(cat "$WS/work/$one")" = theirs ]
+  [ "$(cat "$WS/work/$two")" = mine ]
+  [ "$(git -C "$WS/work" ls-files -z --others -- "$two" | tr '\000' '.')" = "$two." ]
+
+  for c in "same|$one|$one" "under|$one/keep|$one" "over|$one|$one/new"; do
+    IFS='|' read -r -d '' name mine theirs < <(printf '%s\0' "$c") || true
+    byte_case "$name" "$mine" "$theirs"
+    init_lib
+    refused "merging target 'main' failed"
+    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+    [ "$(cat "$WS/work/$mine")" = mine ]
+  done
+}
+
+# plant <where> <key> <value>: a setting in the work tree's effective config.
+plant() {
+  case "$1" in
+    local) git -C "$WS/work" config "$2" "$3" ;;
+    include|includeif)
+      git config -f "$WS/src/.git/planted.inc" "$2" "$3"
+      if [ "$1" = include ]; then
+        git -C "$WS/work" config include.path "$WS/src/.git/planted.inc"
+      else
+        git -C "$WS/work" config includeIf.onbranch:arb/feat-x.path "$WS/src/.git/planted.inc"
+      fi ;;
+    worktree)
+      git -C "$WS/work" config extensions.worktreeConfig true
+      git -C "$WS/work" config --worktree "$2" "$3" ;;
+  esac
+}
+
+# control_merge: git merge of TIP in a disposable copy of the workspace, under
+# whatever settings the work tree holds. Sets $status.
+control_merge() {
+  rm -rf "$T/control"
+  git clone -q "$WS/src" "$T/control"
+  cp "$WS/src/.git/config" "$T/control/.git/config"
+  [ ! -f "$WS/src/.git/worktrees/work/config.worktree" ] ||
+    cp "$WS/src/.git/worktrees/work/config.worktree" "$T/control/.git/config.worktree"
+  git -C "$T/control" fetch -q "$T/seed" "$TIP"
+  git -C "$T/control" fetch -q "$WS/work" "$OLD"
+  git -C "$T/control" checkout -q -B arb/feat-x "$OLD"
+  run git -C "$T/control" merge --no-ff --no-edit "$TIP"
+}
+
+# numbered <prefix>: twenty lines, so an edited rename stays similar.
+numbered() { local i; for i in $(seq 20); do echo "$1 line $i"; done; }
+
+# rename_case <shape> <name>: a fresh origin whose work branch and target
+# conflict only when renames are followed.
+rename_case() {
+  local i
+  echo "case: $1 $2"
+  WS="$T/r-$2"; mkdir -p "$WS"
+  rm -rf "$T/seed" "$T/origin.git"
+  mkrepo "$T/seed"
+  mkdir -p "$T/seed/old"
+  for i in 1 2 3; do numbered "f$i" > "$T/seed/old/f$i"; done
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m base
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  init_lib
+  [ "$status" -eq 0 ]
+  case "$1" in
+    directory)
+      git -C "$WS/work" mv old new
+      git -C "$WS/work" commit -q -m work
+      commit_file "$T/seed" old/f4 fourth ;;
+    exact|inexact)
+      mkdir -p "$WS/work/w" "$T/seed/t"
+      for i in 1 2 3; do
+        git -C "$WS/work" mv "old/f$i" "w/f$i"
+        git -C "$T/seed" mv "old/f$i" "t/f$i"
+        if [ "$1" = inexact ]; then
+          sed -i 's/line 3$/work 3/' "$WS/work/w/f$i"
+          sed -i 's/line 17$/target 17/' "$T/seed/t/f$i"
+        fi
+      done
+      git -C "$WS/work" commit -q -am work
+      git -C "$T/seed" commit -q -am target ;;
+  esac
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  push_from_seed main
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+}
+
+@test "rename configuration cannot resolve a directory conflict" {
+  local c where shape key value path n=0
+  for c in 'directory|merge.directoryRenames|true|f4' 'exact|merge.renames|false|old/f1' \
+    'exact|diff.renames|false|old/f1' 'inexact|merge.renameLimit|1|old/f1'; do
+    IFS='|' read -r shape key value path <<< "$c"
+    for where in local include worktree; do
+      n=$((n + 1))
+      rename_case "$shape" "$n"
+      control_merge
+      [ "$status" -ne 0 ]
+      plant "$where" "$key" "$value"
+      control_merge
+      [ "$status" -eq 0 ]
+      conflicted "$path"
+    done
+  done
+}
+
+# ignored_case <shape> <rules> <history> <name>: a reused worktree holds an
+# ignored file that the target's change would destroy.
+ignored_case() {
+  local shape="$1" rules="$2" add keep
+  echo "case: $*"
+  WS="$T/i-$4"; mkdir -p "$WS"
+  rm -rf "$T/seed" "$T/origin.git"
+  new_seed
+  if [ "$shape" = tracked-dir ]; then commit_file "$T/seed" d/child tracked; fi
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  init_lib
+  [ "$status" -eq 0 ]
+  if [ "$3" = divergent ]; then commit_file "$WS/work" work-only.txt work; fi
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  case "$shape" in
+    file) add=d/new keep=d/new ;;
+    top) add=new keep=new ;;
+    obstructs) add=d/new keep=d ;;
+    directory) add=d keep=d/keep ;;
+    tracked-dir) add=d keep=d/keep; git -C "$T/seed" rm -q -r d ;;
+  esac
+  commit_file "$T/seed" "$add" theirs
+  push_from_seed main
+  TIP="$(git -C "$T/seed" rev-parse HEAD)"
+  mkdir -p "$(dirname "$WS/work/$keep")"
+  echo mine > "$WS/work/$keep"
+  case "$rules" in
+    exclude) echo "/$keep" >> "$WS/src/.git/info/exclude" ;;
+    gitignore) printf '/.gitignore\n/%s\n' "$keep" > "$WS/work/.gitignore" ;;
+    nested) printf '*\n' > "$WS/work/d/.gitignore" ;;
+  esac
+  git -C "$WS/work" check-ignore -q "$keep"
+  plant local branch.arb/feat-x.mergeOptions --overwrite-ignore
+  KEEP="$keep"
+}
+
+@test "ignored files cannot be overwritten during resume" {
+  local shape rules history n=0 before
+  write_identity "$ARB_TRUSTED_ROOT"
+
+  drop_identity_env
+
+  # An ordinary merge does overwrite an ignored file.
+  ignored_case top exclude behind control
+  cp -a "$WS" "$T/control-ws"
+  git -C "$T/control-ws/src" fetch -q origin
+  GIT_DIR="$T/control-ws/src/.git/worktrees/work" GIT_COMMON_DIR="$T/control-ws/src/.git" \
+    GIT_WORK_TREE="$T/control-ws/work" git -c user.name=c -c user.email=c@example.com merge -q --no-edit "$TIP"
+  [ "$(cat "$T/control-ws/work/$KEEP")" = theirs ]
+
+  for c in file:exclude file:gitignore file:nested top:gitignore obstructs:exclude obstructs:gitignore \
+    directory:exclude directory:gitignore directory:nested tracked-dir:exclude tracked-dir:gitignore \
+    tracked-dir:nested; do
+    shape="${c%:*}" rules="${c#*:}"
+    for history in divergent behind; do
+      n=$((n + 1))
+      ignored_case "$shape" "$rules" "$history" "$n"
+      before="$(state)"
+      init_lib
+      refused "merging target 'main' failed"
+      [[ "$stderr" == *d* || "$stderr" == *new* ]]
+      [ "$(state)" = "$before" ]
+      [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+    done
+  done
+
+  ignored_case top exclude divergent unrelated
+  echo /cache >> "$WS/src/.git/info/exclude"
+  echo cached > "$WS/work/cache"
+  rm "$WS/work/$KEEP"
+  init_lib
+  merged_ok
+  [ "$(cat "$WS/work/cache")" = cached ]
+  [ "$(cat "$WS/work/new")" = theirs ]
+}
+
+# attribute_case <name> <tracked .gitattributes>: conflicting_reuse in a fresh
+# origin and workspace; the conflict is also pushed for a fresh resume.
+attribute_case() {
+  echo "case: $1"
+  WS="$T/a-$1"; mkdir -p "$WS"
+  rm -rf "$T/seed" "$T/origin.git"
+  mkrepo "$T/seed"
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  conflicting_reuse "$2"
+}
+
+@test "attribute macros cannot resolve a resume conflict" {
+  local macro='[attr]appendonly merge=union' c
+  attribute_case none "$macro"
+  control_conflicts "$OLD" "$TIP"
+  conflicted conflict.txt
+
+  attribute_case info "$macro"
+  echo 'conflict.txt merge=union' > "$WS/src/.git/info/attributes"
+  union_selected conflict.txt
+  conflicted conflict.txt
+  [ "$(cat "$WS/src/.git/info/attributes")" = 'conflict.txt merge=union' ]
+
+  attribute_case info-macro "$macro"
+  echo 'conflict.txt appendonly' > "$WS/src/.git/info/attributes"
+  union_selected conflict.txt
+  conflicted conflict.txt
+
+  attribute_case modified "$macro"
+  echo 'conflict.txt merge=union' > "$WS/work/.gitattributes"
+  union_selected conflict.txt
+  conflicted conflict.txt
+  [ "$(cat "$WS/work/.gitattributes")" = 'conflict.txt merge=union' ]
+
+  # A nested, untracked attributes file.
+  WS="$T/a-nested"; mkdir -p "$WS"
+  rm -rf "$T/seed" "$T/origin.git"
+  mkrepo "$T/seed"
+  commit_file "$T/seed" sub/conflict.txt base
+  git clone -q --bare "$T/seed" "$T/origin.git"
+  init_lib
+  [ "$status" -eq 0 ]
+  commit_file "$WS/work" sub/conflict.txt work
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  commit_file "$T/seed" sub/conflict.txt target
+  push_from_seed main
+  echo 'conflict.txt merge=union' > "$WS/work/sub/.gitattributes"
+  union_selected sub/conflict.txt
+  conflicted sub/conflict.txt
+  [ "$(cat "$WS/work/sub/.gitattributes")" = 'conflict.txt merge=union' ]
+
+  for c in 'direct|conflict.txt merge=union' "through|$macro"$'\n''conflict.txt appendonly'; do
+    attribute_case "${c%%|*}" "${c#*|}"
+    union_selected conflict.txt
+    conflicted conflict.txt
+    # The same commits on a fresh resume.
+    git -C "$WS/work" push -q "$T/origin.git" arb/feat-x
+    WS="$WS-fresh"; mkdir -p "$WS"
+    init_lib
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"merge conflict with target 'main'"*conflict.txt* ]]
+    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+    [ -z "$(git -C "$WS/work" status --porcelain)" ]
+  done
+}
+
+@test "configured merge drivers cannot resolve a conflict" {
+  local where n=0
+  marker driver
+  for where in local include includeif worktree; do
+    n=$((n + 1))
+    attribute_case "driver-$n" 'conflict.txt merge=evil'
+    plant "$where" merge.evil.driver "$T/driver.sh"
+    [ "$(git -C "$WS/work" check-attr merge -- conflict.txt)" = 'conflict.txt: merge: evil' ]
+    control_merge
+    [ "$status" -eq 0 ]
+    [ -e "$T/RAN_driver" ]
+    rm "$T/RAN_driver"
+    conflicted conflict.txt
+    [ ! -e "$T/RAN_driver" ]
+
+    # The setting alone is not a conflict.
+    WS="$T/clean-$n"; mkdir -p "$WS"
+    init_lib
+    [ "$status" -eq 0 ]
+    commit_file "$T/seed" "clean-$n.txt" clean
+    push_from_seed main
+    plant "$where" merge.evil.driver "$T/driver.sh"
+    init_lib
+    [ "$status" -eq 0 ]
+    [ "$(j .merged_target)" = true ]
+    [ "$(cat "$WS/work/clean-$n.txt")" = clean ]
+    [ ! -e "$T/RAN_driver" ]
+  done
 }

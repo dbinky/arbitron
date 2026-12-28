@@ -293,7 +293,7 @@ and tests from the reviewed head are the starting point for the open task.
 
 ## Task 2. Decide and apply the resume merge in a neutral Git repository
 
-- [ ] Add `tests/arb/init.bats:carriage returns in attributes cannot resolve a conflict` and `tests/arb/init.bats:escaped attribute macros cannot resolve a conflict` before changing the script.
+- [x] Add `tests/arb/init.bats:carriage returns in attributes cannot resolve a conflict` and `tests/arb/init.bats:escaped attribute macros cannot resolve a conflict` before changing the script.
   Use a separate reused workspace for each fixture. Begin with the
   `conflicting_reuse` setup: the two commits change the same line of
   `conflict.txt` differently and the tracked attributes define the
@@ -311,7 +311,7 @@ and tests from the reviewed head are the starting point for the open task.
   intact. Neither malformed-fixture rejection nor a generic safety
   refusal satisfies this test. Keep the hostile attribute files as
   written and require them byte-identical after init.
-- [ ] Add `tests/arb/init.bats:distinct byte paths do not collide during resume`.
+- [x] Add `tests/arb/init.bats:distinct byte paths do not collide during resume`.
   Use Bash byte strings such as `$'name\200.txt'` and
   `$'name\201.txt'`, both distinct Git paths but invalid UTF-8.
   Commit a target addition at one name and put an ignored untracked
@@ -324,7 +324,7 @@ and tests from the reviewed head are the starting point for the open task.
   fixture use the identical byte name on both sides and require the
   overwrite failure with both HEAD and the untracked file preserved.
   Also exercise a file/directory prefix collision with these names.
-- [ ] Add `tests/arb/init.bats:rename configuration cannot resolve a directory conflict`.
+- [x] Add `tests/arb/init.bats:rename configuration cannot resolve a directory conflict`.
   Use the directory rename and rename/rename fixtures from the existing
   suite. Prove in disposable Git controls that the neutral defaults
   report conflicts and the hostile rename settings can resolve or hide
@@ -336,7 +336,7 @@ and tests from the reviewed head are the starting point for the open task.
   exact renames alone do not exercise that limit.
   Require init to report the Git conflicts and preserve the old heads
   and files, as for the neutral controls.
-- [ ] Add `tests/arb/init.bats:ignored files cannot be overwritten during resume`.
+- [x] Add `tests/arb/init.bats:ignored files cannot be overwritten during resume`.
   Use divergent tips with independent work-only and target-only
   commits, so this covers the ordinary two-parent merge as well as a
   separate fast-forward-possible case. In each create an ignored
@@ -356,7 +356,7 @@ and tests from the reviewed head are the starting point for the open task.
   that survives a clean merge. In the collision cases Git's worktree
   update must report failure, naming the path, and init must retain
   the file bytes, ignore files, index and old head.
-- [ ] Add `tests/arb/init.bats:attribute macros cannot resolve a resume conflict`.
+- [x] Add `tests/arb/init.bats:attribute macros cannot resolve a resume conflict`.
   Use independent conflicting fixtures selecting Git's built-in union
   merge through `info/attributes`, a macro defined in the tracked
   top-level `.gitattributes` and applied in `info/attributes`, and a
@@ -366,7 +366,7 @@ and tests from the reviewed head are the starting point for the open task.
   the same conflict with each hostile attribute source present as it
   does in the empty-attribute control. Check that the attributes
   themselves and any local edits survive the failure.
-- [ ] Add `tests/arb/init.bats:configured merge drivers cannot resolve a conflict`.
+- [x] Add `tests/arb/init.bats:configured merge drivers cannot resolve a conflict`.
   Use a real executable fixture driver that records its invocation and
   returns success on a file whose same line was changed on both
   branches. Select it with Git attributes; confirm the selection and
@@ -377,7 +377,7 @@ and tests from the reviewed head are the starting point for the open task.
   unchanged old head, and no driver marker from init. Use separate
   clean merge cases with the same hostile settings to prove that a
   harmless setting alone does not count as a merge conflict.
-- [ ] In the same test commit, update the existing security and failure
+- [x] In the same test commit, update the existing security and failure
   regressions for the new mechanism. Keep their exact test identities,
   including the old titles that refer to refusal or abort. Replace
   assertions specific to the old refusal lists with stronger functional
