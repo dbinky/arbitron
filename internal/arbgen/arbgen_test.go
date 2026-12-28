@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -934,6 +935,99 @@ func TestGeneratePromptIncludeFollowsEngineParsing(t *testing.T) {
 		}
 		if got := string(files["_lib/arb/preamble.md'quoted"]); got != "quoted\n" {
 			t.Errorf("_lib/arb/preamble.md'quoted = %q, want quoted", got)
+		}
+	})
+}
+
+func TestGenerateShellHereRefHandlesQuotedHereDocument(t *testing.T) {
+	const script = "cat > out <<'PY'\nit's plain text, not shell\nPY\n. \"$HERE/required.sh\"\n"
+
+	t.Run("sibling after a quoted here-document is included", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), script)
+		writeFile(t, filepath.Join(lib, "required.sh"), "required\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/required.sh"]); got != "required\n" {
+			t.Errorf("_lib/arb/required.sh = %q, want required", got)
+		}
+	})
+
+	t.Run("missing sibling after a quoted here-document fails generation", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), script)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded with a missing sibling after a quoted here-document")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("references inside a quoted here-document are not dependencies", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), "cat > out <<'PY'\n. \"$HERE/not-a-dependency.sh\"\nPY\n")
+		if _, err := Generate(export, lib, validGenerateTable()); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+	})
+}
+
+func TestGenerateRejectsEscapingExportSymlinksAndNonRegularFiles(t *testing.T) {
+	t.Run("escaping symlink supporting file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		outside := filepath.Join(t.TempDir(), "secret.txt")
+		writeFile(t, outside, "outside secret\n")
+		if err := os.Symlink(outside, filepath.Join(export, "WF", "leak.md")); err != nil {
+			t.Fatal(err)
+		}
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for an escaping supporting-file symlink")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("escaping symlink workflow manifest", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		manifest, err := os.ReadFile(filepath.Join(export, "WF", "workflow.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "workflow.json")
+		writeFile(t, outside, string(manifest))
+		if err := os.Remove(filepath.Join(export, "WF", "workflow.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(export, "WF", "workflow.json")); err != nil {
+			t.Fatal(err)
+		}
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for an escaping workflow.json symlink")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("non-regular supporting file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		fifo := filepath.Join(export, "WF", "pipe")
+		if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for a non-regular supporting file")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
 		}
 	})
 }

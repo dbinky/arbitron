@@ -269,10 +269,18 @@ func manifestRefsInString(s string) []string {
 	return []string{ref}
 }
 
+// shellHereDoc is one pending quoted or unquoted here-document body whose
+// delimiter must be skipped once the opening line ends.
+type shellHereDoc struct {
+	delim     string
+	stripTabs bool
+}
+
 func shellHereRefs(data []byte) []string {
 	const here = "$HERE/"
 	const hereBrace = "${HERE}/"
 	var refs []string
+	var pending []shellHereDoc
 	state := byte(0)
 	for i := 0; i < len(data); {
 		c := data[i]
@@ -296,6 +304,21 @@ func shellHereRefs(data []byte) []string {
 				state = '"'
 				i++
 				continue
+			case '\n':
+				i++
+				if len(pending) > 0 {
+					i = skipShellHereDocs(data, i, pending)
+					pending = nil
+				}
+				continue
+			case '<':
+				if i+1 < len(data) && data[i+1] == '<' && !(i+2 < len(data) && data[i+2] == '<') {
+					if doc, next, ok := parseShellHereDoc(data, i); ok {
+						pending = append(pending, doc)
+						i = next
+						continue
+					}
+				}
 			}
 			prefixLen := 0
 			if bytes.HasPrefix(data[i:], []byte(here)) {
@@ -356,6 +379,110 @@ func shellHereRefs(data []byte) []string {
 		}
 	}
 	return refs
+}
+
+func parseShellHereDoc(data []byte, i int) (shellHereDoc, int, bool) {
+	j := i + 2
+	doc := shellHereDoc{}
+	if j < len(data) && data[j] == '-' {
+		doc.stripTabs = true
+		j++
+	}
+	for j < len(data) && (data[j] == ' ' || data[j] == '\t') {
+		j++
+	}
+	var delim strings.Builder
+	saw := false
+parseWord:
+	for j < len(data) {
+		c := data[j]
+		switch c {
+		case ' ', '\t', '\r', '\n', ';', '&', '|', '<', '>', '(', ')', '`':
+			break parseWord
+		case '\'':
+			saw = true
+			j++
+			for j < len(data) && data[j] != '\'' {
+				delim.WriteByte(data[j])
+				j++
+			}
+			if j < len(data) {
+				j++
+			}
+		case '"':
+			saw = true
+			j++
+			for j < len(data) && data[j] != '"' {
+				if data[j] == '\\' && j+1 < len(data) {
+					switch data[j+1] {
+					case '"', '\\', '$', '`':
+						delim.WriteByte(data[j+1])
+						j += 2
+						continue
+					case '\n':
+						j += 2
+						continue
+					}
+				}
+				delim.WriteByte(data[j])
+				j++
+			}
+			if j < len(data) {
+				j++
+			}
+		case '\\':
+			saw = true
+			if j+1 < len(data) {
+				if data[j+1] == '\n' {
+					j += 2
+					continue
+				}
+				delim.WriteByte(data[j+1])
+				j += 2
+			} else {
+				j++
+			}
+		default:
+			saw = true
+			delim.WriteByte(c)
+			j++
+		}
+	}
+	if !saw || delim.Len() == 0 {
+		return shellHereDoc{}, i, false
+	}
+	doc.delim = delim.String()
+	return doc, j, true
+}
+
+func skipShellHereDocs(data []byte, i int, docs []shellHereDoc) int {
+	for _, doc := range docs {
+		for {
+			if i >= len(data) {
+				return i
+			}
+			lineStart := i
+			lineEnd := i
+			for lineEnd < len(data) && data[lineEnd] != '\n' {
+				lineEnd++
+			}
+			line := strings.TrimSuffix(string(data[lineStart:lineEnd]), "\r")
+			if doc.stripTabs {
+				line = strings.TrimLeft(line, "\t")
+			}
+			i = lineEnd
+			if i < len(data) && data[i] == '\n' {
+				i++
+			}
+			if line == doc.delim {
+				break
+			}
+			if lineEnd >= len(data) {
+				break
+			}
+		}
+	}
+	return i
 }
 
 func isShellCommentStart(data []byte, i int) bool {
@@ -424,12 +551,45 @@ func containedLibFile(libDir, libRoot, ref string) (string, error) {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("referenced lib file %s escapes the lib directory", ref)
 	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", fmt.Errorf("stat referenced lib file %s: %w", ref, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("referenced lib file %s is not a regular file", ref)
+	}
 	return real, nil
+}
+
+func readContainedRegularFile(root, full, what string) ([]byte, error) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolving source directory: %w", err)
+	}
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return nil, fmt.Errorf("resolving %s: %w", what, err)
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	if err != nil {
+		return nil, fmt.Errorf("checking %s: %w", what, err)
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("%s escapes its source directory", what)
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", what, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", what)
+	}
+	return os.ReadFile(real)
 }
 
 func generateWorkflow(exportDir, wf string, t Table) (map[string][]byte, error) {
 	wfDir := filepath.Join(exportDir, wf)
-	raw, err := os.ReadFile(filepath.Join(wfDir, "workflow.json"))
+	raw, err := readContainedRegularFile(wfDir, filepath.Join(wfDir, "workflow.json"), wf+"/workflow.json")
 	if err != nil {
 		return nil, fmt.Errorf("reading export %s/workflow.json: %w", wf, err)
 	}
@@ -597,7 +757,7 @@ func generateWorkflow(exportDir, wf string, t Table) (map[string][]byte, error) 
 		if rel == "workflow.json" {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readContainedRegularFile(wfDir, path, wf+"/"+rel)
 		if err != nil {
 			return err
 		}
