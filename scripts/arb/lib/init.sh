@@ -34,7 +34,9 @@
 # with the branch at its previous head; nothing resolves it. A reused work
 # tree's config is a doer's: the merge runs no hook, signer, fetch or
 # transport, and init refuses before it when config defines a filter, merge
-# driver, hook or alternate-refs command, or info/attributes sets merge.
+# driver, hook or alternate-refs command, or info/attributes sets merge. Rename
+# handling is pinned. A merge that would overwrite an untracked or ignored file
+# fails init before it starts.
 # On both paths, when <trusted root>/git-identity.json ({name, email}, written
 # by the owner) is a valid regular file, user.name and user.email are set in
 # the clone's local config, which the worktree shares. Otherwise they are left
@@ -200,7 +202,8 @@ mg() {
     -c submodule.recurse=false -c fetch.recurseSubmodules=false -c rerere.enabled=false \
     -c rerere.autoupdate=false -c merge.autostash=false -c commit.gpgSign=false \
     -c merge.verifySignatures=false -c "branch.$BRANCH.mergeOptions=" -c pull.twohead=ort \
-    -c merge.default=text -c merge.renormalize=false "$@"
+    -c merge.default=text -c merge.renormalize=false -c merge.renames=true -c merge.renameLimit=7000 \
+    -c merge.directoryRenames=conflict "$@"
 }
 
 # refuse_unsafe: fails when the work tree's effective config (includes and
@@ -251,12 +254,37 @@ merge_origin() {
   mg "$@" merge --no-ff --no-edit --no-gpg-sign --no-stat "refs/remotes/origin/$TARGET" 1>&2
 }
 
+# refuse_overwrite: git merge overwrites ignored files, and its
+# --no-overwrite-ignore only covers fast-forwards. So compute the merge result
+# without touching the work tree, and fail if a path it adds is, holds or sits
+# under a file git does not track.
+refuse_overwrite() {
+  _rc=0
+  _tree="$(mg merge-tree --write-tree HEAD "refs/remotes/origin/$TARGET")" || _rc=$?
+  [ "$_rc" -le 1 ] || fail "merging target '$TARGET' failed; the merge result cannot be computed"
+  _tree="$(printf '%s\n' "$_tree" | head -n 1)"
+  _tmp="$(mktemp -d)" || fail "cannot compare the merge with the work tree (mktemp)"
+  { mg diff-tree -r -z --no-renames --name-only --diff-filter=A "$PRE_HEAD" "$_tree" > "$_tmp/added" &&
+    mg ls-files -z --others > "$_tmp/others" &&
+    _hit="$(jq -rn --rawfile a "$_tmp/added" --rawfile o "$_tmp/others" '
+      def paths: split("\u0000") | map(select(length > 0) | rtrimstr("/"));
+      def parents: split("/") as $p | range(1; $p | length) as $i | $p[:$i] | join("/");
+      def set(f): reduce f as $x ({}; .[$x] = true);
+      ($a | paths) as $added | set($added[]) as $files | set($added[] | parents) as $dirs |
+      first($o | paths[] | select($files[.] or $dirs[.] or any(parents; $files[.])))')"; } ||
+    { rm -rf "$_tmp"; fail "cannot compare the merge with the work tree; not merging"; }
+  rm -rf "$_tmp"
+  [ -z "$_hit" ] || fail "merging target '$TARGET' failed: it would overwrite the untracked or ignored file
+$_hit"
+}
+
 merge_target() {
   refuse_unsafe
   if mg rev-parse -q --verify MERGE_HEAD >/dev/null; then
     fail "a merge is already in progress in $WORK; not merging $TARGET"
   fi
   [ "$REUSED" = false ] || import_target
+  refuse_overwrite
   if ! merge_origin; then
     _paths="$(mg ls-files -u | cut -f2 | sort -u)" || _paths="(cannot be listed)"
     if mg rev-parse -q --verify MERGE_HEAD >/dev/null; then

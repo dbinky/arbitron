@@ -949,3 +949,78 @@ refused() {
   [ "$(git -C "$WS/work" rev-parse victim)" = "$OLD" ]
   [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$TIP" ]
 }
+
+@test "rename settings in the work tree's config cannot resolve or hide a conflict" {
+  mkdir -p "$T/seed/old"
+  commit_file "$T/seed" old/one.txt first
+  commit_file "$T/seed" old/two.txt second
+  push_from_seed main
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  git -C "$T/seed" mv old new
+  git -C "$T/seed" mv a.txt work-name.txt
+  git -C "$T/seed" commit -q -m work-renames
+  push_from_seed arb/feat-x
+  git -C "$T/seed" checkout -q main
+  init
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  commit_file "$T/seed" old/three.txt third
+  push_from_seed main
+  git -C "$WS/work" config merge.directoryRenames true
+  init_lib
+  refused 'merge conflict'
+  untouched "$WS/work" "$OLD"
+
+  git -C "$T/seed" reset -q --hard HEAD~1
+  git -C "$T/seed" mv a.txt target-name.txt
+  git -C "$T/seed" commit -q -m target-rename
+  push_from_seed -f main
+  git -C "$WS/work" config merge.renames false
+  git -C "$WS/work" config diff.renames false
+  git -C "$WS/work" config merge.renameLimit 1
+  init_lib
+  refused 'merge conflict'
+  untouched "$WS/work" "$OLD"
+}
+
+@test "an ignored file the merge would overwrite fails init and is kept" {
+  stale_reuse later.txt advanced
+  echo later.txt >> "$WS/src/.git/info/exclude"
+  echo mine > "$WS/work/later.txt"
+  init_lib
+  refused later.txt
+  untouched "$WS/work" "$OLD"
+  [ "$(cat "$WS/work/later.txt")" = mine ]
+}
+
+@test "an ignored file where the target needs a directory fails init and is kept" {
+  mkdir -p "$T/seed/dir"
+  stale_reuse dir/new.txt advanced
+  echo dir >> "$WS/src/.git/info/exclude"
+  echo mine > "$WS/work/dir"
+  init_lib
+  refused dir
+  untouched "$WS/work" "$OLD"
+  [ "$(cat "$WS/work/dir")" = mine ]
+}
+
+@test "ignored files under a path the target makes a file fail init and are kept" {
+  stale_reuse thing advanced
+  echo thing >> "$WS/src/.git/info/exclude"
+  mkdir -p "$WS/work/thing"
+  echo mine > "$WS/work/thing/keep"
+  init_lib
+  refused thing
+  untouched "$WS/work" "$OLD"
+  [ "$(cat "$WS/work/thing/keep")" = mine ]
+}
+
+@test "an ignored file the merge does not touch survives it" {
+  stale_reuse
+  echo cache >> "$WS/src/.git/info/exclude"
+  echo mine > "$WS/work/cache"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(cat "$WS/work/cache")" = mine ]
+}

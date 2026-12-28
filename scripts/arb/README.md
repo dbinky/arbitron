@@ -38,7 +38,9 @@ names the target and paths on stderr and exits 1 with no output, leaving the
 branch at its previous head; nothing resolves it automatically.
 
 A reused work tree's config is under a doer's control. The merge runs no hook,
-signer, fetch or transport and ignores configured strategies and options. Init
+signer, fetch or transport, ignores configured strategies and options, and pins
+rename handling. On both paths, a merge that would overwrite an untracked or
+ignored file fails init, leaving the file and the branch as they were. Init
 exits 1 before merging when the config (includes and worktree config followed)
 defines a filter command, merge driver, hook command or
 `core.alternateRefsCommand`, or when `info/attributes` sets `merge`.
