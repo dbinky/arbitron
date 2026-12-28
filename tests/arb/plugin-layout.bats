@@ -28,8 +28,9 @@ skill_front_matter() {
   ' "$1"
 }
 
-front_matter_value() {
-  local key="$1"
+front_matter_check() {
+  local mode="$1" key="$2"
+  shift 2
   local bin="$BATS_TEST_TMPDIR/front-matter-value"
   if [ ! -x "$bin" ]; then
     local src="$BATS_TEST_TMPDIR/front-matter-value.go"
@@ -37,7 +38,6 @@ front_matter_value() {
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
 
@@ -45,9 +45,10 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
+	if len(os.Args) < 3 {
 		os.Exit(1)
 	}
+	mode, key := os.Args[1], os.Args[2]
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		os.Exit(1)
@@ -63,9 +64,9 @@ func main() {
 	found := false
 	value := ""
 	for i := 0; i < len(mapping.Content); i += 2 {
-		key := mapping.Content[i]
+		keyNode := mapping.Content[i]
 		val := mapping.Content[i+1]
-		if key.Kind != yaml.ScalarNode || key.Value != os.Args[1] {
+		if keyNode.Kind != yaml.ScalarNode || keyNode.Value != key {
 			continue
 		}
 		if found {
@@ -86,14 +87,29 @@ func main() {
 	if !found {
 		os.Exit(1)
 	}
-	fmt.Print(value)
+	switch mode {
+	case "valid":
+		if len(os.Args) != 3 {
+			os.Exit(1)
+		}
+	case "match":
+		if len(os.Args) != 4 || value != os.Args[3] {
+			os.Exit(1)
+		}
+	case "nonempty":
+		if len(os.Args) != 3 || value == "" {
+			os.Exit(1)
+		}
+	default:
+		os.Exit(1)
+	}
 }
 GO
     if ! (cd "$BATS_TEST_DIRNAME/../.." && go build -o "$bin" "$src") >/dev/null 2>&1; then
       return 1
     fi
   fi
-  "$bin" "$key"
+  "$bin" "$mode" "$key" "$@"
 }
 
 plugin_manifest_contract() {
@@ -135,21 +151,21 @@ plugin_layout_errors() {
       problems=1
       continue
     fi
-    if ! name="$(printf '%s\n' "$fm" | front_matter_value name)"; then
+    if ! printf '%s\n' "$fm" | front_matter_check valid name; then
       echo "invalid front matter name: $dir/SKILL.md"
       problems=1
       continue
     fi
-    if ! desc="$(printf '%s\n' "$fm" | front_matter_value description)"; then
+    if ! printf '%s\n' "$fm" | front_matter_check valid description; then
       echo "invalid front matter description: $dir/SKILL.md"
       problems=1
       continue
     fi
-    if [ "$name" != "$(basename "$dir")" ]; then
-      echo "front matter name '$name' does not match directory $(basename "$dir"): $dir/SKILL.md"
+    if ! printf '%s\n' "$fm" | front_matter_check match name "${dir##*/}"; then
+      echo "front matter name does not match directory ${dir##*/}: $dir/SKILL.md"
       problems=1
     fi
-    if [ -z "$desc" ]; then
+    if ! printf '%s\n' "$fm" | front_matter_check nonempty description; then
       echo "empty description: $dir/SKILL.md"
       problems=1
     fi
@@ -433,6 +449,13 @@ copy_repo_fixture() {
   fresh_plugin_fixture "$repo" "$fixture"
   sed 's/^name: workflow-running$/name: "wrong"/' "$skill" > "$skill.tmp"
   mv "$skill.tmp" "$skill"
+  run plugin_layout_errors "$fixture/plugin"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not match directory"* ]]
+
+  fresh_plugin_fixture "$repo" "$fixture"
+  printf '%s\n' '---' 'name: "workflow-running\n"' \
+    'description: Trigger, monitor, and participate in Arbitron workflows' '---' > "$skill"
   run plugin_layout_errors "$fixture/plugin"
   [ "$status" -ne 0 ]
   [[ "$output" == *"does not match directory"* ]]
