@@ -1,7 +1,7 @@
 # 0202: risk-3 review fixes run on DeepSeek during the promotion window; CI and race time limits
 
 - **Source:** DR-091, answered 1A, 2A, 3A and 4A by the owner on 2026-12-27
-- **Status:** Accepted
+- **Status:** Accepted; item 4 superseded by record 0203 (120 minutes)
 
 ## Decision
 
