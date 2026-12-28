@@ -84,8 +84,11 @@ func LoadTable(path string) (Table, error) {
 }
 
 var (
-	libRefRE  = regexp.MustCompile(`@lib/arb/([A-Za-z0-9._/-]+)`)
-	hereRefRE = regexp.MustCompile(`(?:\$HERE|\$\{HERE\})/([A-Za-z0-9._/-]+)`)
+	// References are captured up to a structural delimiter rather than a fixed
+	// character class, so malformed characters (such as a trailing backslash)
+	// reach validation and valid filenames with spaces are kept whole.
+	libRefRE  = regexp.MustCompile(`@lib/arb/([^"'\r\n}` + "`" + `]+)`)
+	hereRefRE = regexp.MustCompile(`(?:\$HERE|\$\{HERE\})/([^"'\r\n};|&<>()\` + "`" + `]+)`)
 )
 
 // Generate returns every generated file keyed by its path relative to samples/.

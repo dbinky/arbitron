@@ -691,3 +691,87 @@ func TestGenerateLibClosureAllowsCleanSibling(t *testing.T) {
 		t.Fatalf("clean sibling not followed; got %v", files)
 	}
 }
+
+func TestGenerateRejectsMalformedLibReferences(t *testing.T) {
+	t.Run("manifest backslash suffix", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/a.sh\\bad"`)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for a manifest lib reference with a backslash suffix")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("prompt backslash suffix", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(export, "WF", "prompt.md"), "{{include:@lib/arb/preamble.md\\bad}}\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for a prompt lib reference with a backslash suffix")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("transitive backslash suffix", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/b.sh\\bad\"\n")
+		writeFile(t, filepath.Join(lib, "b.sh"), "b\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for a sibling lib reference with a backslash suffix")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+}
+
+func TestGenerateAcceptsLibFilenamesWithSpaces(t *testing.T) {
+	export := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, filepath.Join(export, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "agent", "type": "agent_call", "config": {"templateFile": "@lib/arb/prompt file.md"}},
+    {"id": "judge", "type": "script", "config": {"scriptFile": "@lib/arb/my script.sh"}}
+  ],
+  "edges": []
+}`)
+	writeFile(t, filepath.Join(lib, "my script.sh"), ". \"$HERE/sibling file.sh\"\n")
+	writeFile(t, filepath.Join(lib, "sibling file.sh"), "sib\n")
+	writeFile(t, filepath.Join(lib, "prompt file.md"), "prompt\n")
+	tbl := Table{
+		Workflows:    []string{"WF"},
+		Roles:        map[string]string{},
+		RoleFamilies: map[string]RoleFamily{},
+		Literals:     map[string][]LiteralEntry{"WF": nil},
+		Routes:       map[string][]RouteEntry{"WF": nil},
+		Descriptions: map[string]DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+		Labels:       map[string][]LabelEntry{"WF": nil},
+	}
+	files, err := Generate(export, lib, tbl)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	want := map[string]string{
+		"_lib/arb/my script.sh":    ". \"$HERE/sibling file.sh\"\n",
+		"_lib/arb/sibling file.sh": "sib\n",
+		"_lib/arb/prompt file.md":  "prompt\n",
+	}
+	for rel, body := range want {
+		got, ok := files[rel]
+		if !ok {
+			t.Errorf("generated files missing %s (got %v)", rel, files)
+			continue
+		}
+		if string(got) != body {
+			t.Errorf("%s = %q, want %q", rel, got, body)
+		}
+	}
+}

@@ -335,3 +335,98 @@ func TestRunMinimalFixtureCleansNestedStaleFilesAndCreatesMissingDir(t *testing.
 		}
 	}
 }
+
+func TestRunRejectsEscapingDestinationSymlink(t *testing.T) {
+	writeMinimalRunFixture := func(t *testing.T, temp string) (exportDir, libDir, tablePath string) {
+		t.Helper()
+		exportDir = filepath.Join(temp, "export")
+		libDir = filepath.Join(temp, "lib")
+		tablePath = filepath.Join(temp, "table.json")
+		writeTextFile(t, filepath.Join(exportDir, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "init", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh"}}
+  ],
+  "edges": []
+}`)
+		writeTextFile(t, filepath.Join(libDir, "a.sh"), "a\n")
+		tbl := arbgen.Table{
+			Workflows:    []string{"WF"},
+			Roles:        map[string]string{},
+			RoleFamilies: map[string]arbgen.RoleFamily{},
+			Literals:     map[string][]arbgen.LiteralEntry{"WF": nil},
+			Routes:       map[string][]arbgen.RouteEntry{"WF": nil},
+			Descriptions: map[string]arbgen.DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+			Labels:       map[string][]arbgen.LabelEntry{"WF": nil},
+		}
+		raw, err := json.MarshalIndent(tbl, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTextFile(t, tablePath, string(raw)+"\n")
+		return exportDir, libDir, tablePath
+	}
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, temp, samples string) (outsideKeep string, sentinelWorkflow string)
+	}{
+		{
+			"lib parent symlink escapes",
+			func(t *testing.T, temp, samples string) (string, string) {
+				outsideLib := filepath.Join(temp, "outside-lib")
+				outsideKeep := filepath.Join(outsideLib, "arb", "keep.txt")
+				writeTextFile(t, outsideKeep, "outside\n")
+				if err := os.Symlink(outsideLib, filepath.Join(samples, "_lib")); err != nil {
+					t.Fatal(err)
+				}
+				return outsideKeep, filepath.Join(samples, "WF", "workflow.json")
+			},
+		},
+		{
+			"lib arb target symlink escapes",
+			func(t *testing.T, temp, samples string) (string, string) {
+				outsideArb := filepath.Join(temp, "outside-arb")
+				outsideKeep := filepath.Join(outsideArb, "keep.txt")
+				writeTextFile(t, outsideKeep, "outside\n")
+				if err := os.MkdirAll(filepath.Join(samples, "_lib"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outsideArb, filepath.Join(samples, "_lib", "arb")); err != nil {
+					t.Fatal(err)
+				}
+				return outsideKeep, filepath.Join(samples, "WF", "workflow.json")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			temp := t.TempDir()
+			exportDir, libDir, tablePath := writeMinimalRunFixture(t, temp)
+			samples := filepath.Join(temp, "samples")
+			sentinelWorkflow := filepath.Join(samples, "WF", "workflow.json")
+			writeTextFile(t, sentinelWorkflow, "keep workflow\n")
+			outsideKeep, _ := tc.setup(t, temp, samples)
+			if _, err := os.Stat(sentinelWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err == nil {
+				t.Fatal("run succeeded with an escaping destination symlink, want an error")
+			}
+			for path, want := range map[string]string{
+				outsideKeep:      "outside\n",
+				sentinelWorkflow: "keep workflow\n",
+			} {
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Errorf("%s was removed or changed on rejected run: %v", path, err)
+					continue
+				}
+				if string(got) != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
