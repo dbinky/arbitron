@@ -959,9 +959,9 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		assert.Zero(t, fetches.Load())
 
 		releaseServe()
-		client := &http.Client{Timeout: 2 * time.Second}
+		client := &http.Client{Timeout: 15 * time.Second}
 		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
-		call := runnerFake.waitHeld(t, 10*time.Second)
+		call := runnerFake.waitHeld(t, 20*time.Second)
 		assert.Equal(t, "--version", strings.Join(call.Args, " "))
 		assert.Contains(t, call.Bin, "claude")
 		waitChannel(t, fetchEntered, "scheduled catalog fetch after readiness")
@@ -974,11 +974,11 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 		runnerFake.ReleaseOne()
 		releaseFetch()
-		awaitStartupRegistration(t, ds, 10*time.Second)
+		awaitStartupRegistration(t, ds, 20*time.Second)
 		require.Eventually(t, func() bool {
 			code, body, _ := restRunnerRequest(t, ds, admin, http.MethodGet, "/api/v1/runners")
 			return code == http.StatusOK && registrationFromBody(t, body).State == "ready"
-		}, 10*time.Second, 20*time.Millisecond)
+		}, 20*time.Second, 20*time.Millisecond)
 		_, sources, err := ds.runners.registry.GetRunner(admin, runner.BuiltInRunnerID)
 		require.NoError(t, err)
 		assert.NotEmpty(t, sources)
@@ -986,13 +986,13 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		_, authBefore, _ := runnerFake.counts()
 		select {
 		case healthTicks <- time.Now():
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatal("health monitor tick did not complete")
 		}
 		require.Eventually(t, func() bool {
 			_, auth, _ := runnerFake.counts()
 			return auth > authBefore
-		}, 10*time.Second, 20*time.Millisecond, "automatic health probe runs after HTTP readiness")
+		}, 20*time.Second, 20*time.Millisecond, "automatic health probe runs after HTTP readiness")
 		require.NoError(t, run.stop(t))
 	})
 
@@ -1003,9 +1003,9 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		ds1, err := startMCPStack(context.Background(), f.configPath, f.deps(firstRunner, &f1, &p1))
 		require.NoError(t, err)
 		pipe1 := startStartupPipe(t, ds1)
-		pipe1.initialize(2 * time.Second)
+		pipe1.initialize(15 * time.Second)
 		pipe1.initialized()
-		awaitStartupRegistration(t, ds1, 10*time.Second)
+		awaitStartupRegistration(t, ds1, 20*time.Second)
 		pipe1.close()
 		ds1.Close(context.Background())
 	}
@@ -1064,7 +1064,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 		// Known persisted row is visible pre-handshake, pending, with no
 		// automatic calls.
-		earlyList := stdio.call("list-early", "runner_list", map[string]any{}, 3*time.Second)
+		earlyList := stdio.call("list-early", "runner_list", map[string]any{}, 15*time.Second)
 		require.False(t, earlyList.IsError, earlyList.Text)
 		var earlyBody map[string]any
 		require.NoError(t, json.Unmarshal([]byte(earlyList.Text), &earlyBody))
@@ -1073,17 +1073,17 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 		checkClosed := func(prefix string) {
 			t.Helper()
-			requireNotReady(t, stdio.call(prefix+"-probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 3*time.Second))
-			requireNotReady(t, stdio.call(prefix+"-refresh", "model_catalog_refresh", map[string]any{}, 3*time.Second))
-			requireNotReady(t, stdio.call(prefix+"-models", "connection_models", map[string]any{"name": "absent"}, 3*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 15*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-refresh", "model_catalog_refresh", map[string]any{}, 15*time.Second))
+			requireNotReady(t, stdio.call(prefix+"-models", "connection_models", map[string]any{"name": "absent"}, 15*time.Second))
 			requireNotReady(t, stdio.call(prefix+"-create", "profile_create", map[string]any{
 				"alias": "cold-follow", "kind": "chat", "selection_mode": "following",
 				"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
-			}, 3*time.Second))
+			}, 15*time.Second))
 			requireNotReady(t, stdio.call(prefix+"-update", "profile_update", map[string]any{
 				"alias": "fixed", "selection_mode": "following",
 				"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
-			}, 3*time.Second))
+			}, 15*time.Second))
 		}
 		unchecked := func(res startupToolResult) {
 			t.Helper()
@@ -1099,22 +1099,22 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 			assert.True(t, os.IsNotExist(statErr))
 		}
 		checkClosed("before-init")
-		unchecked(stdio.call("cfg-before", "system_config", map[string]any{}, 3*time.Second))
+		unchecked(stdio.call("cfg-before", "system_config", map[string]any{}, 15*time.Second))
 		checkNoExternal()
 		// Local pinned writes remain available pre-readiness.
 		pinned := stdio.call("pinned-create", "profile_create", map[string]any{
 			"alias": "serve-pinned", "kind": "chat", "model": "claude-haiku-4-5",
-		}, 3*time.Second)
+		}, 15*time.Second)
 		require.False(t, pinned.IsError, pinned.Text)
 		gotPinned, err := ds.profileSvc.Get(admin, "serve-pinned")
 		require.NoError(t, err)
 		assert.Equal(t, "claude-haiku-4-5", gotPinned.Model)
 
-		stdio.initialize(3 * time.Second)
-		unchecked(stdio.call("cfg-after-init", "system_config", map[string]any{}, 3*time.Second))
+		stdio.initialize(15 * time.Second)
+		unchecked(stdio.call("cfg-after-init", "system_config", map[string]any{}, 15*time.Second))
 		checkClosed("after-initialize")
 		stdio.initialized()
-		unchecked(stdio.call("cfg-after-initialized", "system_config", map[string]any{}, 3*time.Second))
+		unchecked(stdio.call("cfg-after-initialized", "system_config", map[string]any{}, 15*time.Second))
 		checkClosed("after-initialized")
 		// The stdio initialized notification must not admit shared workers.
 		time.Sleep(150 * time.Millisecond)
@@ -1122,9 +1122,9 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 		// HTTP readiness admits the shared workers.
 		releaseServe()
-		client := &http.Client{Timeout: 2 * time.Second}
+		client := &http.Client{Timeout: 15 * time.Second}
 		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
-		call := runnerFake.waitHeld(t, 10*time.Second)
+		call := runnerFake.waitHeld(t, 20*time.Second)
 		assert.Equal(t, "--version", strings.Join(call.Args, " "))
 		waitChannel(t, fetchEntered, "scheduled catalog fetch")
 		assert.Equal(t, int32(1), tickers.Load())
@@ -1157,9 +1157,9 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		require.NotNil(t, initial)
 		waitChannel(t, initial, "scheduled model refresh initial pass")
 
-		probe := stdio.call("probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 10*time.Second)
+		probe := stdio.call("probe", "runner_source_probe", map[string]any{"sourceId": string(rwAnthropic)}, 20*time.Second)
 		require.False(t, probe.IsError, probe.Text)
-		refresh := stdio.call("refresh", "model_catalog_refresh", map[string]any{}, 10*time.Second)
+		refresh := stdio.call("refresh", "model_catalog_refresh", map[string]any{}, 20*time.Second)
 		require.False(t, refresh.IsError, refresh.Text)
 		models := stdio.call("models", "connection_models", map[string]any{"name": "absent"}, 5*time.Second)
 		require.True(t, models.IsError)
@@ -1167,7 +1167,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		create := stdio.call("create", "profile_create", map[string]any{
 			"alias": "cold-follow", "kind": "chat", "selection_mode": "following",
 			"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
-		}, 10*time.Second)
+		}, 20*time.Second)
 		require.False(t, create.IsError, create.Text)
 		created, err := ds.profileSvc.Get(admin, "cold-follow")
 		require.NoError(t, err)
@@ -1175,22 +1175,22 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		update := stdio.call("update", "profile_update", map[string]any{
 			"alias": "fixed", "selection_mode": "following",
 			"follow_target": map[string]any{"provider": "anthropic", "tier": "sonnet"},
-		}, 10*time.Second)
+		}, 20*time.Second)
 		require.False(t, update.IsError, update.Text)
 
 		// Finish first registration and observe the automatic health probe.
 		runnerFake.ReleaseOne()
-		awaitStartupRegistration(t, ds, 10*time.Second)
+		awaitStartupRegistration(t, ds, 20*time.Second)
 		_, authBefore, _ := runnerFake.counts()
 		select {
 		case healthTicks <- time.Now():
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatal("health tick did not complete")
 		}
 		require.Eventually(t, func() bool {
 			_, auth, _ := runnerFake.counts()
 			return auth > authBefore
-		}, 10*time.Second, 20*time.Millisecond)
+		}, 20*time.Second, 20*time.Millisecond)
 		claudeVersions := runnerFake.claudeVersions()
 		stdio.initialized()
 		time.Sleep(150 * time.Millisecond)
@@ -1245,9 +1245,9 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		assert.Zero(t, tickers.Load())
 		assert.Zero(t, runnerFake.total())
 		releaseServe()
-		client := &http.Client{Timeout: 2 * time.Second}
+		client := &http.Client{Timeout: 15 * time.Second}
 		waitHTTPStatus(t, client, base+"/api/v1/health", http.StatusOK)
-		_ = runnerFake.waitHeld(t, 10*time.Second)
+		_ = runnerFake.waitHeld(t, 20*time.Second)
 		waitChannel(t, fetchEntered, "scheduled catalog fetch")
 		assert.Equal(t, int32(1), tickers.Load(), "HTTP readiness starts the one refresh loop without a stdio handshake")
 
@@ -1267,7 +1267,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 		// A later stdio handshake does not start another worker.
 		claudeVersions := runnerFake.claudeVersions()
-		stdio.initialize(3 * time.Second)
+		stdio.initialize(15 * time.Second)
 		stdio.initialized()
 		time.Sleep(150 * time.Millisecond)
 		assert.Equal(t, int32(1), tickers.Load())

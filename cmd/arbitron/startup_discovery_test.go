@@ -51,7 +51,7 @@ func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	// fixture-driven inventory admission.
 	first, _, _ := buildLifecycleRootWithDependencies(t, profiles, leaf, ModelDependencies{Runner: newStartupCountedRunner("")})
 	firstCtx := adminCtxForLocalUser(t, first)
-	require.NoError(t, first.connSvc.Create(firstCtx, provider.Connection{Name: "root", Provider: "openrouter", BaseURL: "https://provider.example.test"}, "lifecycle-key"))
+	require.NoError(t, first.connSvc.Create(firstCtx, provider.Connection{Name: "root", Provider: "openrouter", BaseURL: "https://provider.example.com"}, "lifecycle-key"))
 	configPath := filepath.Join(filepath.Dir(first.cfg.Database.Path), "config.yaml")
 	first.Close(context.Background())
 
@@ -146,16 +146,10 @@ func TestServeStartupDoesNotWaitForDiscoveryRoot(t *testing.T) {
 	p, err := ds.profileSvc.Get(ctx, "worker")
 	require.NoError(t, err)
 	assert.Equal(t, rootOld, p.Model, "the persisted working model set serves meanwhile")
-	client := &http.Client{Timeout: 2 * time.Second}
-	url := "http://" + srv.Addr + "/api/v1/health"
-	require.Eventually(t, func() bool {
-		resp, err := client.Get(url)
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
-	}, 5*time.Second, 10*time.Millisecond, "the listener answers while discovery is blocked")
+	resp, err := http.Get("http://" + srv.Addr + "/api/v1/health")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "the listener answers while discovery is blocked")
 	close(stop)
 	require.NoError(t, <-served)
 	ds.Close(context.Background())

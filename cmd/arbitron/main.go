@@ -2044,36 +2044,57 @@ type serveRuntimeOptions struct {
 }
 
 func runServe(cmd *cobra.Command, _ []string) error {
-	return runServeWith(cmd, ModelDependencies{}, serveRuntimeOptions{})
-}
-
-func runServeWith(cmd *cobra.Command, modelDeps ModelDependencies, opts serveRuntimeOptions) error {
-	ctx := cmd.Context()
-
-	configPath, err := configPathFromCmd(cmd)
-	if err != nil {
-		return err
-	}
-	ds, err := initDomainWithModelDependencies(ctx, configPath, modelDeps)
-	if err != nil {
+	ds, canceled, err := assembleServeStack(cmd, ModelDependencies{})
+	if err != nil || canceled {
 		return err
 	}
 	defer ds.Close(context.Background())
-	if err := ds.Start(ctx); err != nil {
-		// Shutdown requested while starting (signal or service stop) is a clean
-		// exit, the same as one requested while serving.
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			return nil
-		}
+	mcpSrv := newMCPServer(ds)
+	return serveStack(cmd, ds, mcpSrv, serveRuntimeOptions{})
+}
+
+func runServeWith(cmd *cobra.Command, modelDeps ModelDependencies, opts serveRuntimeOptions) error {
+	ds, canceled, err := assembleServeStack(cmd, modelDeps)
+	if err != nil || canceled {
 		return err
 	}
+	defer ds.Close(context.Background())
 	if opts.onStack != nil {
 		opts.onStack(ds)
 	}
-
-	// 15. Create the MCP server (mounted at /mcp on the HTTP router) and
-	// the full API router with embedded dashboard.
 	mcpSrv := newMCPServer(ds)
+	return serveStack(cmd, ds, mcpSrv, opts)
+}
+
+// assembleServeStack builds and starts the serving stack. A cancellation while
+// starting is a clean exit; the stack is closed on every failed or cancelled
+// start before it is returned.
+func assembleServeStack(cmd *cobra.Command, modelDeps ModelDependencies) (*domainStack, bool, error) {
+	ctx := cmd.Context()
+	configPath, err := configPathFromCmd(cmd)
+	if err != nil {
+		return nil, false, err
+	}
+	ds, err := initDomainWithModelDependencies(ctx, configPath, modelDeps)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := ds.Start(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			ds.Close(context.Background())
+			return nil, true, nil
+		}
+		ds.Close(context.Background())
+		return nil, false, err
+	}
+	return ds, false, nil
+}
+
+// serveStack runs the stopped serving lifecycle around an already started
+// stack and its MCP server: router, optional stdio transport, TLS/listener
+// readiness admission, and graceful shutdown.
+func serveStack(cmd *cobra.Command, ds *domainStack, mcpSrv *adaptmcp.Server, opts serveRuntimeOptions) error {
+	ctx := cmd.Context()
 
 	routerDeps := ds.httpDeps()
 	routerDeps.DashboardHandler = dashboard.Handler()
