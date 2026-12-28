@@ -775,3 +775,92 @@ func TestGenerateAcceptsLibFilenamesWithSpaces(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateManifestLibRefUsesCompleteDecodedPath(t *testing.T) {
+	t.Run("quote suffix is not truncated to an existing file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/gates.sh'new"`)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for @lib/arb/gates.sh'new when only gates.sh exists, want an error")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("quote suffix is copied when it names a real file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		writeFile(t, filepath.Join(lib, "gates.sh'new"), "quoted name\n")
+		rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/gates.sh'new"`)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/gates.sh'new"]); got != "quoted name\n" {
+			t.Errorf("_lib/arb/gates.sh'new = %q, want quoted name", got)
+		}
+	})
+}
+
+func TestGenerateShellHereRefRespectsQuotingBoundaries(t *testing.T) {
+	t.Run("quoted semicolon suffix is not truncated to an existing file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/gates.sh;missing\"\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded for quoted $HERE/gates.sh;missing when only gates.sh exists, want an error")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	t.Run("quoted semicolon suffix is followed when it names a real file", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		writeFile(t, filepath.Join(lib, "gates.sh;missing"), "quoted name\n")
+		writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/gates.sh;missing\"\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/gates.sh;missing"]); got != "quoted name\n" {
+			t.Errorf("_lib/arb/gates.sh;missing = %q, want quoted name", got)
+		}
+	})
+
+	t.Run("unquoted semicolon ends the reference", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		writeFile(t, filepath.Join(lib, "a.sh"), "sh $HERE/gates.sh;missing\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/gates.sh"]); got != "gates\n" {
+			t.Errorf("_lib/arb/gates.sh = %q, want gates", got)
+		}
+		if _, ok := files["_lib/arb/gates.sh;missing"]; ok {
+			t.Error("unquoted semicolon suffix was treated as part of the path")
+		}
+	})
+}
+
+func TestGeneratePromptLibRefRespectsQuotingBoundaries(t *testing.T) {
+	export, lib := writeValidGenerateFixture(t)
+	writeFile(t, filepath.Join(lib, "a.sh"), "a\n")
+	writeFile(t, filepath.Join(export, "WF", "prompt.md"), "See \"@lib/arb/a.sh\" and '@lib/arb/preamble.md' for details.\n")
+	files, err := Generate(export, lib, validGenerateTable())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, rel := range []string{"_lib/arb/a.sh", "_lib/arb/preamble.md"} {
+		if _, ok := files[rel]; !ok {
+			t.Errorf("prompt quoted reference did not include %s", rel)
+		}
+	}
+}

@@ -430,3 +430,81 @@ func TestRunRejectsEscapingDestinationSymlink(t *testing.T) {
 		})
 	}
 }
+
+func TestRunRejectsDestinationSymlinkIntoUnrelatedSample(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, samples string)
+	}{
+		{
+			"_lib points to another sample",
+			func(t *testing.T, samples string) {
+				if err := os.Symlink(filepath.Join(samples, "ralph-loop"), filepath.Join(samples, "_lib")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			"_lib/arb points to another sample",
+			func(t *testing.T, samples string) {
+				if err := os.MkdirAll(filepath.Join(samples, "_lib"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(samples, "ralph-loop", "arb"), filepath.Join(samples, "_lib", "arb")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			temp := t.TempDir()
+			exportDir := filepath.Join(temp, "export")
+			libDir := filepath.Join(temp, "lib")
+			tablePath := filepath.Join(temp, "table.json")
+			writeTextFile(t, filepath.Join(exportDir, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "init", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh"}}
+  ],
+  "edges": []
+}`)
+			writeTextFile(t, filepath.Join(libDir, "a.sh"), "a\n")
+			tbl := arbgen.Table{
+				Workflows:    []string{"WF"},
+				Roles:        map[string]string{},
+				RoleFamilies: map[string]arbgen.RoleFamily{},
+				Literals:     map[string][]arbgen.LiteralEntry{"WF": nil},
+				Routes:       map[string][]arbgen.RouteEntry{"WF": nil},
+				Descriptions: map[string]arbgen.DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+				Labels:       map[string][]arbgen.LabelEntry{"WF": nil},
+			}
+			raw, err := json.MarshalIndent(tbl, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTextFile(t, tablePath, string(raw)+"\n")
+
+			samples := filepath.Join(temp, "samples")
+			unrelated := filepath.Join(samples, "ralph-loop", "arb", "keep.txt")
+			writeTextFile(t, unrelated, "keep\n")
+			writeTextFile(t, filepath.Join(samples, "WF", "workflow.json"), "keep workflow\n")
+			tc.setup(t, samples)
+
+			if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err == nil {
+				t.Fatal("run succeeded with a destination symlink into another sample, want an error")
+			}
+			got, err := os.ReadFile(unrelated)
+			if err != nil {
+				t.Fatalf("unrelated sample file was removed or changed: %v", err)
+			}
+			if string(got) != "keep\n" {
+				t.Errorf("unrelated sample file = %q, want untouched", got)
+			}
+			if _, err := os.Stat(filepath.Join(samples, "ralph-loop", "arb", "a.sh")); !os.IsNotExist(err) {
+				t.Errorf("generator wrote into unrelated sample (stat err=%v)", err)
+			}
+		})
+	}
+}

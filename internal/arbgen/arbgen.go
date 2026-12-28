@@ -83,13 +83,11 @@ func LoadTable(path string) (Table, error) {
 	return t, nil
 }
 
-var (
-	// References are captured up to a structural delimiter rather than a fixed
-	// character class, so malformed characters (such as a trailing backslash)
-	// reach validation and valid filenames with spaces are kept whole.
-	libRefRE  = regexp.MustCompile(`@lib/arb/([^"'\r\n}` + "`" + `]+)`)
-	hereRefRE = regexp.MustCompile(`(?:\$HERE|\$\{HERE\})/([^"'\r\n};|&<>()\` + "`" + `]+)`)
-)
+// libRefRE extracts @lib references from prompt files, stopping at prompt
+// quoting and include boundaries. Manifest references are extracted from the
+// decoded JSON strings instead, where quote characters are ordinary path
+// characters.
+var libRefRE = regexp.MustCompile(`@lib/arb/([^"'\r\n}` + "`" + `]+)`)
 
 // Generate returns every generated file keyed by its path relative to samples/.
 // Any error returns a nil map.
@@ -104,8 +102,17 @@ func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
 		}
 		for rel, data := range wfFiles {
 			files[wf+"/"+rel] = data
-			for _, m := range libRefRE.FindAllSubmatch(data, -1) {
-				libRefs[string(m[1])] = true
+			var refs []string
+			if rel == "workflow.json" {
+				refs, err = manifestLibRefs(data)
+				if err != nil {
+					return nil, fmt.Errorf("%s/%s: %w", wf, rel, err)
+				}
+			} else {
+				refs = promptLibRefs(data)
+			}
+			for _, ref := range refs {
+				libRefs[ref] = true
 			}
 		}
 	}
@@ -141,8 +148,7 @@ func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
 		}
 		files["_lib/arb/"+ref] = data
 		dir := path.Dir(ref)
-		for _, m := range hereRefRE.FindAllSubmatch(data, -1) {
-			raw := string(m[1])
+		for _, raw := range shellHereRefs(data) {
 			if err := validateLibRef(raw); err != nil {
 				return nil, fmt.Errorf("lib file %s references %s: %w", ref, raw, err)
 			}
@@ -178,6 +184,191 @@ func validateLibRef(ref string) error {
 		}
 	}
 	return nil
+}
+
+func promptLibRefs(data []byte) []string {
+	var refs []string
+	for _, m := range libRefRE.FindAllSubmatch(data, -1) {
+		refs = append(refs, string(m[1]))
+	}
+	return refs
+}
+
+func manifestLibRefs(data []byte) ([]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return nil, fmt.Errorf("decoding generated workflow manifest: %w", err)
+	}
+	var refs []string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(x[k])
+			}
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		case string:
+			refs = append(refs, manifestRefsInString(x)...)
+		}
+	}
+	walk(root)
+	return refs, nil
+}
+
+func manifestRefsInString(s string) []string {
+	const prefix = "@lib/arb/"
+	var refs []string
+	for start := 0; start < len(s); {
+		idx := strings.Index(s[start:], prefix)
+		if idx < 0 {
+			break
+		}
+		pos := start + idx + len(prefix)
+		end := pos
+		for end < len(s) && !strings.ContainsRune("\r\n}`"+string('`'), rune(s[end])) {
+			end++
+		}
+		if end > pos {
+			refs = append(refs, s[pos:end])
+		}
+		start = end
+	}
+	return refs
+}
+
+func shellHereRefs(data []byte) []string {
+	const here = "$HERE/"
+	const hereBrace = "${HERE}/"
+	var refs []string
+	state := byte(0)
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch state {
+		case 0:
+			switch c {
+			case '\\':
+				i += 2
+				continue
+			case '\'':
+				state = '\''
+				i++
+				continue
+			case '"':
+				state = '"'
+				i++
+				continue
+			}
+			prefixLen := 0
+			if bytes.HasPrefix(data[i:], []byte(here)) {
+				prefixLen = len(here)
+			} else if bytes.HasPrefix(data[i:], []byte(hereBrace)) {
+				prefixLen = len(hereBrace)
+			}
+			if prefixLen > 0 {
+				start := i + prefixLen
+				end := start
+				for end < len(data) && !isShellUnquotedPathEnd(data[end]) {
+					end++
+				}
+				if end > start {
+					refs = append(refs, string(data[start:end]))
+				}
+				i = end
+				continue
+			}
+			i++
+		case '"':
+			if c == '\\' {
+				if i+1 < len(data) {
+					switch data[i+1] {
+					case '$', '`', '"', '\\', '\n':
+						i += 2
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if c == '"' {
+				state = 0
+				i++
+				continue
+			}
+			prefixLen := 0
+			if bytes.HasPrefix(data[i:], []byte(here)) {
+				prefixLen = len(here)
+			} else if bytes.HasPrefix(data[i:], []byte(hereBrace)) {
+				prefixLen = len(hereBrace)
+			}
+			if prefixLen > 0 {
+				end, ref := scanShellDoubleQuotedPath(data, i+prefixLen)
+				if ref != "" {
+					refs = append(refs, ref)
+				}
+				i = end
+				continue
+			}
+			i++
+		case '\'':
+			if c == '\'' {
+				state = 0
+			}
+			i++
+		}
+	}
+	return refs
+}
+
+func isShellUnquotedPathEnd(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', ';', '|', '&', '<', '>', '(', ')', '`', '\'', '"', '}':
+		return true
+	default:
+		return false
+	}
+}
+
+func scanShellDoubleQuotedPath(data []byte, start int) (int, string) {
+	var b strings.Builder
+	i := start
+	for i < len(data) {
+		c := data[i]
+		if c == '"' {
+			return i, b.String()
+		}
+		if c == '\n' || c == '\r' {
+			return i, b.String()
+		}
+		if c == '\\' && i+1 < len(data) {
+			switch data[i+1] {
+			case '$', '`', '"', '\\':
+				b.WriteByte(data[i+1])
+				i += 2
+				continue
+			case '\n':
+				i += 2
+				continue
+			default:
+				b.WriteByte(c)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return i, b.String()
 }
 
 func containedLibFile(libDir, libRoot, ref string) (string, error) {

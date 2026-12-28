@@ -48,15 +48,23 @@ func run(opts options) error {
 	targetPaths := make([]string, 0, len(targets))
 	for _, target := range targets {
 		targetPath := filepath.Join(opts.samplesDir, target)
-		if _, err := containedDest(rootReal, targetPath); err != nil {
+		resolved, err := containedDest(rootReal, targetPath)
+		if err != nil {
 			return fmt.Errorf("destination %s: %w", target, err)
+		}
+		if resolved != filepath.Join(rootReal, target) {
+			return fmt.Errorf("destination %s: path traverses a symlink outside its generated subtree", target)
 		}
 		targetPaths = append(targetPaths, targetPath)
 	}
 	for _, rel := range rels {
 		dest := filepath.Join(opts.samplesDir, filepath.FromSlash(rel))
-		if _, err := containedDest(rootReal, dest); err != nil {
+		resolved, err := containedDest(rootReal, dest)
+		if err != nil {
 			return fmt.Errorf("destination %s: %w", rel, err)
+		}
+		if resolved != filepath.Join(rootReal, filepath.FromSlash(rel)) {
+			return fmt.Errorf("destination %s: path traverses a symlink outside its generated subtree", rel)
 		}
 	}
 
