@@ -38,7 +38,8 @@
 #     ignored files are compared byte for byte and never overwritten. Staged
 #     changes refuse it; unrelated unstaged edits are kept.
 #   - The branch ref moves last, compare-and-swap on the old head. A failure
-#     restores the index and the affected paths and leaves the old head.
+#     or a HUP, INT or TERM, restores the index and the affected paths and
+#     leaves the old head.
 # On both paths, when <trusted root>/git-identity.json ({name, email}, written
 # by the owner) is a valid regular file, user.name and user.email are set in
 # the clone's local config, which the worktree shares. Otherwise they are left
@@ -368,7 +369,19 @@ restore() {
 # undo <reason>: restores the work tree and index, then fails.
 undo() {
   restore || fail "merging target '$TARGET' failed: $1; the work tree and index could NOT be restored"
+  PENDING=false
   fail "merging target '$TARGET' failed: $1; the branch is left at $PRE_HEAD"
+}
+
+# recover: run on exit. A signal (or set -e) that ends init between the first
+# write and the verified result takes the branch back from MERGE and restores.
+recover() {
+  [ "$PENDING" = true ] || return 0
+  if [ "$(gx -C "$WORK" rev-parse "refs/heads/$BRANCH")" = "$MERGE" ]; then
+    vg update-ref --no-deref "refs/heads/$BRANCH" "$PRE_HEAD" "$MERGE" ||
+      { echo "init: $BRANCH could NOT be restored to $PRE_HEAD" >&2; return 0; }
+  fi
+  restore || echo "init: the work tree and index could NOT be restored" >&2
 }
 
 # on_branch: the work tree's HEAD is still the work branch, a plain ref.
@@ -397,6 +410,7 @@ publish() {
   [ ! -s "$SCR/names" ] || in_work xargs -0 sh -c "$BACKUP" sh "$SCR" < "$SCR/names" ||
     fail "merging target '$TARGET' failed: cannot save the affected paths"
 
+  PENDING=true
   # Fresh entries carry no flag or stat data, so git compares the content: no
   # assume-unchanged, skip-worktree or stale stat can hide an edit.
   if [ -s "$SCR/raw" ]; then
@@ -431,7 +445,7 @@ merge_target() {
   bind_metadata
   [ ! -e "$GD/MERGE_HEAD" ] || fail "a merge is already in progress in $WORK; not merging $TARGET"
   SCR="$(mktemp -d)" || fail "cannot create the scratch repository (mktemp)"
-  trap 'trap "" HUP INT TERM; rm -rf "$SCR"' EXIT
+  trap 'trap "" HUP INT TERM; recover; rm -rf "$SCR"' EXIT
   trap 'exit 1' HUP INT TERM
   scratch_repo
   merge_commit
@@ -454,10 +468,12 @@ merge_target() {
   fi
   [ "$HEAD_SHA" = "$MERGE" ] && [ "$_parents" = "$MERGE $PRE_HEAD $TARGET_SHA" ] &&
     [ "$BASE_SHA" = "$TARGET_SHA" ] || unpublish "the result is not the expected merge commit"
+  PENDING=false
   MERGED=true
 }
 
 ID_SET=false
+PENDING=false
 set_identity
 PRE_HEAD="$HEAD_SHA"
 if [ "$RESUMED" = true ] && [ "$BASE_SHA" != "$TARGET_SHA" ]; then

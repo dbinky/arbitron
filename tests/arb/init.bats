@@ -1599,3 +1599,145 @@ listing() {
   [ "$(cat "$WS/work/dir")" = now-a-file ]
   [ -z "$(git -C "$WS/work" status --porcelain)" ]
 }
+
+# signal_stub <pattern>: the matching git call does its real work, then
+# signals init (its parent).
+signal_stub() {
+  local real
+  real="$(command -v git)"
+  stub git "case \" \$* \" in $1) \"$real\" \"\$@\"; : > \"$T/reached\"; kill -TERM \$PPID; exit 0 ;; esac; exec \"$real\" \"\$@\""
+}
+
+@test "a signal during publication leaves the branch, index and tree as before" {
+  stale_reuse
+  echo mine > "$WS/work/a.txt"
+  cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
+  local c
+  for c in "*' checkout '*" "*' update-ref '*' refs/heads/arb/feat-x '*"; do
+    echo "case: $c"
+    rm -f "$T/reached"
+    signal_stub "$c"
+    PATH="$T/stubs:$PATH" init_lib
+    [ -e "$T/reached" ]
+    refused ""
+    cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
+    [ ! -e "$WS/work/later.txt" ]
+    [ "$(cat "$WS/work/a.txt")" = mine ]
+  done
+
+  # The next run merges as if nothing had happened.
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+}
+
+# --- Refusals and failing dependencies of the neutral merge
+
+@test "a resumed branch with no history in common with the target exits 1" {
+  git -C "$T/seed" checkout -q --orphan arb/feat-x
+  commit_file "$T/seed" orphan.txt alone
+  push_from_seed arb/feat-x
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"no merge-base between arb/feat-x and origin/main"* ]]
+}
+
+@test "metadata that would send writes elsewhere refuses the merge" {
+  stale_reuse
+  local c p
+  mkdir -p "$T/elsewhere"
+  git -C "$WS/work" pack-refs --all
+  for c in packed-refs objects/pack refs/link; do
+    echo "case: $c"
+    p="$WS/src/.git/$c"
+    if [ "$c" = refs/link ]; then
+      ln -s "$T/elsewhere" "$p"
+    else
+      mv "$p" "$T/elsewhere/saved"
+      ln -s "$T/elsewhere/saved" "$p"
+    fi
+    init_lib
+    refused "symbolic link"
+    [ ! -e "$WS/work/later.txt" ]
+    rm "$p"
+    [ "$c" = refs/link ] || mv "$T/elsewhere/saved" "$p"
+  done
+
+  # A git directory moved out of the workspace.
+  mv "$WS/src/.git" "$T/elsewhere/git"
+  printf 'gitdir: %s\n' "$T/elsewhere/git/worktrees/work" > "$WS/work/.git"
+  git -C "$WS/work" rev-parse HEAD
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"the git directory is outside the workspace"* ]]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
+  [ ! -e "$WS/work/later.txt" ]
+}
+
+@test "a failing git or scratch directory exits 1 and changes nothing" {
+  stale_reuse
+  local real c
+  real="$(command -v git)"
+  mkdir -p "$T/tmp"
+  # merge-tree may print a tree and still fail: only exit 0 is a merge.
+  for c in "merge-tree|\"$real\" \"\$@\"; exit 2|merging target 'main' failed" \
+    "commit-tree|exit 128|no merge commit could be made" \
+    "init|exit 128|cannot create the scratch repository" \
+    "mktree|exit 128|cannot create the empty tree" \
+    "diff-index|exit 128|cannot inspect the index" \
+    "diff-tree|exit 128|cannot list the changed paths"; do
+    IFS='|' read -r cmd body text <<< "$c"
+    echo "case: $cmd"
+    stub git "case \" \$* \" in *' $cmd '*' --cached '*|*' $cmd '*) case \"\$*\" in *$T/trusted*) ;; *) : > \"$T/reached-$cmd\"; $body ;; esac ;; esac; exec \"$real\" \"\$@\""
+    TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+    [ -e "$T/reached-$cmd" ]
+    refused "$text"
+    untouched "$WS/work" "$OLD"
+    [ -z "$(ls -A "$T/tmp")" ]
+  done
+
+  # bats' own run uses mktemp too: fail only init's scratch directory.
+  stub mktemp "[ \"\$*\" != -d ] || exit 1; exec \"$(command -v mktemp)\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "cannot create the scratch repository (mktemp)"
+  untouched "$WS/work" "$OLD"
+}
+
+@test "a merge that cannot be verified after publication is taken back" {
+  stale_reuse
+  local real
+  real="$(command -v git)"
+  # The trusted repo cannot read back the published head.
+  stub git "case \" \$* \" in *' fetch '*refs/arb/head*) [ -e \"$WS/work/later.txt\" ] && { : > \"$T/reached\"; exit 1; } ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  [ -e "$T/reached" ]
+  refused "merging target 'main' failed: cannot fetch the work tree's HEAD"
+  untouched "$WS/work" "$OLD"
+  [ ! -e "$WS/work/later.txt" ]
+
+  # Its parents are not the two pinned commits.
+  stub git "case \" \$* \" in *' rev-list --parents '*) echo wrong; exit 0 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "the result is not the expected merge commit"
+  untouched "$WS/work" "$OLD"
+  [ ! -e "$WS/work/later.txt" ]
+}
+
+@test "a resume with no identity to commit with exits 1 and changes nothing" {
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  commit_file "$T/seed" work.txt w1
+  push_from_seed arb/feat-x
+  git -C "$T/seed" checkout -q main
+  commit_file "$T/seed" later.txt advanced
+  push_from_seed main
+  old="$(git -C "$T/origin.git" rev-parse arb/feat-x)"
+  drop_identity_env
+  printf '[user]\n\tuseConfigOnly = true\n' > "$T/gitconfig"
+  GIT_CONFIG_GLOBAL="$T/gitconfig" init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"no merge commit could be made"* ]]
+  untouched "$WS/work" "$old"
+}

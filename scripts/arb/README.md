@@ -48,8 +48,9 @@ none of them decides the merge:
   index. Git compares paths byte for byte, so an untracked or ignored file is
   never overwritten. Staged changes, or an unstaged edit to a file the target
   changes, fail init; other local edits are kept.
-- **Branch.** The branch ref moves last, only from the old head. Any failure
-  restores the index and the affected paths and leaves the branch where it was.
+- **Branch.** The branch ref moves last, only from the old head. Any failure,
+  or a HUP, INT or TERM, restores the index and the affected paths and leaves the
+  branch where it was.
 
 No hook, signer, fetch or transport runs. Init also exits 1 without merging when
 a merge is already in progress, or when the git directory or its refs, objects or
