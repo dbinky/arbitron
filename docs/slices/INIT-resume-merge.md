@@ -425,7 +425,7 @@ and tests from the reviewed head are the starting point for the open task.
   which of the other regressions already pass. Run the new tests
   individually so one early failure cannot mask another. Commit the
   test changes and completed red step boxes before editing `init.sh`.
-- [ ] Replace the merge decision in `scripts/arb/lib/init.sh` on both
+- [x] Replace the merge decision in `scripts/arb/lib/init.sh` on both
   resume paths with `git merge-tree --write-tree` in a newly created
   private scratch repository. Create it at an init-owned temporary
   location outside the doer's work tree, with an empty template, clean
@@ -455,7 +455,7 @@ and tests from the reviewed head are the starting point for the open task.
   of settings, including includes, macros, Git's CR and C-quoted
   attribute syntax and future config keys; no parser or denylist in
   init has to recognise them.
-- [ ] Run that neutral merge on the two pinned commit ids, with Git's
+- [x] Run that neutral merge on the two pinned commit ids, with Git's
   own status as the sole content-conflict verdict. Capture the result
   and diagnostics separately, with no pipeline that loses Git's exit
   status. An exit other than zero is a failure, including a result
@@ -471,7 +471,7 @@ and tests from the reviewed head are the starting point for the open task.
   and never copy the original config or let identity values affect
   merge options. Keep the optional clone-local identity setup in
   `set_identity` from 0194.
-- [ ] Publish exactly that checked tree and commit, with no second merge
+- [x] Publish exactly that checked tree and commit, with no second merge
   in the doer's repository. Use Git's
   `checkout --no-overwrite-ignore --detach <merge commit>`
   in a clean Git directory whose own detached HEAD initially points
@@ -569,7 +569,7 @@ and tests from the reviewed head are the starting point for the open task.
   target fetch. Report the existing JSON with the actual `head_sha`,
   `base_sha` and boolean `merged_target` only after success; keep both
   fresh-branch and already-up-to-date paths as in Task 1.
-- [ ] Remove `refuse_unsafe`, `refuse_macros`, `refuse_overwrite`, the
+- [x] Remove `refuse_unsafe`, `refuse_macros`, `refuse_overwrite`, the
   jq path-comparison code and the old `mg`/`merge_origin` in-place
   merge and abort handling that the neutral repository replaces.
   Retain any still-needed safe non-merge operations and validation,

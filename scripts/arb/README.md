@@ -30,22 +30,30 @@ On both resume paths `init.sh` merges the fetched target into `arb/<slug>`
 before it reports success (decision 0201). A fresh clone uses its own
 `origin/<target>`. A reused work tree never fetches: the trusted repo fetches the
 target and hands the objects over as a local pack. If the branch already holds
-the target tip, nothing changes; otherwise there is one merge commit
-(`git merge --no-ff --no-edit`). `base_sha` is the merge-base with that target
-(its tip after a merge), `head_sha` the head after init, and `merged_target` is
-true only when this run made the merge commit. A conflict aborts the merge,
-names the target and paths on stderr and exits 1 with no output, leaving the
-branch at its previous head; nothing resolves it automatically.
+the target tip, nothing changes; otherwise there is one merge commit, with the
+old head and the target tip as its parents. `base_sha` is the merge-base with
+that target (its tip after a merge), `head_sha` the head after init, and
+`merged_target` is true only when this run made the merge commit.
 
-A reused work tree's config is under a doer's control. The merge runs no hook,
-signer, fetch or transport, ignores configured strategies and options, and pins
-rename handling. On both paths, a merge that would overwrite an untracked or
-ignored file fails init, leaving the file and the branch as they were. Init
-exits 1 before merging when the config (includes and worktree config followed)
-defines a filter command, merge driver, hook command or
-`core.alternateRefsCommand`, or when `info/attributes` sets `merge` or uses a
-macro of the tracked `.gitattributes`. The merge reads `.gitattributes` files
-from `HEAD`, so uncommitted ones do not apply.
+A reused work tree's config, attributes and index are under a doer's control, so
+none of them decides the merge:
+
+- **Decision.** `git merge-tree` runs in a private scratch repository that holds
+  only the two histories, with its own config and an empty attribute source.
+  Filters, merge drivers, attributes (tracked ones included) and rename settings
+  therefore do not apply. A conflict names the target and paths on stderr and
+  exits 1 with no output and nothing touched; nothing resolves it automatically.
+- **Work tree.** `git checkout --no-overwrite-ignore` publishes exactly the
+  checked commit, from a clean git directory bound to the work tree and its
+  index. Git compares paths byte for byte, so an untracked or ignored file is
+  never overwritten. Staged changes, or an unstaged edit to a file the target
+  changes, fail init; other local edits are kept.
+- **Branch.** The branch ref moves last, only from the old head. Any failure
+  restores the index and the affected paths and leaves the branch where it was.
+
+No hook, signer, fetch or transport runs. Init also exits 1 without merging when
+a merge is already in progress, or when the git directory or its refs, objects or
+index would lead a write outside the workspace (symbolic links included).
 
 ## Trust model
 

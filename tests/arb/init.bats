@@ -724,9 +724,9 @@ refused_case() {
   file="new-${name//./-}.txt"
   case "$kind" in
     merge.driver) key=merge.evil.driver
-      commit_file "$WS/work" merged.txt "$(printf 'work\n2\n3\n4\n5')"
+      commit_file "$WS/work" merged.txt "$(sed "1s/.*/work $name/" "$WS/work/merged.txt")"
       OLD="$(git -C "$WS/work" rev-parse HEAD)"
-      advance_epic merged.txt "$(printf '1\n2\n3\n4\n%s' "$name")" ;;
+      advance_epic merged.txt "$(sed "5s/.*/$name/" "$T/seed/merged.txt")" ;;
     core.alternateRefsCommand) key=core.alternateRefsCommand ;;
     *) key="filter.evil.${kind#filter.}"
       advance_epic filtered.txt "$name" ;;
@@ -756,7 +756,7 @@ refused_case() {
   cp "$T/config.bak" "$WS/src/.git/config"
   rm -f "$WS/src/.git/worktrees/work/config.worktree"
   case "$kind" in
-    merge.driver) [ "$(cat "$WS/work/merged.txt")" = "$(printf 'work\n2\n3\n4\n%s' "$name")" ] ;;
+    merge.driver) [ "$(cat "$WS/work/merged.txt")" = "$(printf 'work %s\n2\n3\n4\n%s' "$name" "$name")" ] ;;
     core.alternateRefsCommand) [ "$(cat "$WS/work/$file")" = "${name//./-}" ] ;;
     *) [ "$(cat "$WS/work/filtered.txt")" = "$name" ] ;;
   esac
@@ -1002,7 +1002,8 @@ conflicted() {
   local c file
   for c in assume-unchanged skip-worktree staged staged-same staged-unrelated; do
     echo "case: $c"
-    git -C "$WS/work" update-index --no-assume-unchanged --no-skip-worktree a.txt
+    git -C "$WS/work" update-index --no-assume-unchanged a.txt
+    git -C "$WS/work" update-index --no-skip-worktree a.txt
     git -C "$WS/work" reset -q --hard "$OLD"
     file=a.txt
     case "$c" in
@@ -1330,11 +1331,11 @@ rename_case() {
     exact|inexact)
       mkdir -p "$WS/work/w" "$T/seed/t"
       for i in 1 2 3; do
-        git -C "$WS/work" mv "old/f$i" "w/f$i"
-        git -C "$T/seed" mv "old/f$i" "t/f$i"
+        git -C "$WS/work" mv "old/f$i" "w/w$i"
+        git -C "$T/seed" mv "old/f$i" "t/t$i"
         if [ "$1" = inexact ]; then
-          sed -i 's/line 3$/work 3/' "$WS/work/w/f$i"
-          sed -i 's/line 17$/target 17/' "$T/seed/t/f$i"
+          sed -i 's/line 3$/work 3/' "$WS/work/w/w$i"
+          sed -i 's/line 17$/target 17/' "$T/seed/t/t$i"
         fi
       done
       git -C "$WS/work" commit -q -am work
@@ -1534,4 +1535,67 @@ attribute_case() {
     [ "$(cat "$WS/work/clean-$n.txt")" = clean ]
     [ ! -e "$T/RAN_driver" ]
   done
+}
+
+@test "a standalone work tree merges the target" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  git clone -q "$URL" "$WS/work"
+  git -C "$WS/work" checkout -q -b arb/feat-x
+  git -C "$WS/work" config user.name own
+  git -C "$WS/work" config user.email own@example.com
+  drop_identity_env
+  commit_file "$T/seed" later.txt advanced
+  push_from_seed main
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(cat "$WS/work/later.txt")" = advanced ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$(j .head_sha)" ]
+  [ -z "$(git -C "$WS/work" status --porcelain)" ]
+}
+
+# listing: every path of the work tree with its type, mode, link and content.
+listing() {
+  (cd "$WS/work" && find . -path ./.git -prune -o -printf '%y %m %l %p\n' | LC_ALL=C sort &&
+    find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+}
+
+@test "a failed publication restores directories, files, links and modes" {
+  mkdir -p "$T/seed/dir/sub" "$T/seed/gone"
+  echo one > "$T/seed/dir/sub/one"
+  echo two > "$T/seed/gone/two"
+  echo file > "$T/seed/flip"
+  ln -s a.txt "$T/seed/link"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m base
+  push_from_seed main
+  init_lib
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  chmod 750 "$WS/work/dir" "$WS/work/gone"
+  git -C "$T/seed" rm -q -r dir gone flip link
+  echo now-a-file > "$T/seed/dir"
+  mkdir -p "$T/seed/flip" "$T/seed/new/deep"
+  echo inside > "$T/seed/flip/inside"
+  echo deep > "$T/seed/new/deep/file"
+  echo plain > "$T/seed/link"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m reshape
+  push_from_seed main
+  before="$(listing)"
+  index="$(sha256sum < "$WS/src/.git/worktrees/work/index")"
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; [ -f \"$WS/work/dir\" ] && : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "merging target 'main' failed"
+  [ -e "$T/reached" ]
+  [ "$(listing)" = "$before" ]
+  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
+
+  # The same change applies cleanly without the failure.
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(cat "$WS/work/dir")" = now-a-file ]
+  [ -z "$(git -C "$WS/work" status --porcelain)" ]
 }
