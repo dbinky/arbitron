@@ -11,6 +11,51 @@ skill_front_matter() {
   fi
   awk -v file="$file" -v key="$key" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function parse_double(s,   i, n, c, out, closed) {
+      out = ""
+      n = length(s)
+      for (i = 2; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") {
+          i++
+          if (i > n) break
+          c = substr(s, i, 1)
+          if (c == "\"") out = out "\""
+          else if (c == "\\") out = out "\\"
+          else if (c == "n") out = out "\n"
+          else if (c == "t") out = out "\t"
+          else if (c == "r") out = out "\r"
+          else out = out "\\" c
+        } else if (c == "\"") {
+          closed = 1
+          break
+        } else {
+          out = out c
+        }
+      }
+      if (!closed) parse_failed = 1
+      return out
+    }
+    function parse_single(s,   i, n, c, out, closed) {
+      out = ""
+      n = length(s)
+      for (i = 2; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\047") {
+          if (i < n && substr(s, i + 1, 1) == "\047") {
+            out = out "\047"
+            i++
+          } else {
+            closed = 1
+            break
+          }
+        } else {
+          out = out c
+        }
+      }
+      if (!closed) parse_failed = 1
+      return out
+    }
     NR == 1 {
       if ($0 != "---") { bad = 1; exit }
       fm = 1
@@ -51,18 +96,18 @@ skill_front_matter() {
           print out
           exit 0
         }
-        if (length(value) >= 2 && substr(value, 1, 1) == "\"" && substr(value, length(value), 1) == "\"") {
-          value = substr(value, 2, length(value) - 2)
-          gsub(/\\"/, "\"", value)
-          gsub(/\\\\/, "\\", value)
-          gsub(/\\n/, "\n", value)
-          print value
+        if (substr(value, 1, 1) == "\"") {
+          parse_failed = 0
+          out = parse_double(value)
+          if (parse_failed) { print file ": malformed front matter value for " key > "/dev/stderr"; exit 1 }
+          print out
           exit 0
         }
-        if (length(value) >= 2 && substr(value, 1, 1) == "\047" && substr(value, length(value), 1) == "\047") {
-          value = substr(value, 2, length(value) - 2)
-          gsub(/\047\047/, "\047", value)
-          print value
+        if (substr(value, 1, 1) == "\047") {
+          parse_failed = 0
+          out = parse_single(value)
+          if (parse_failed) { print file ": malformed front matter value for " key > "/dev/stderr"; exit 1 }
+          print out
           exit 0
         }
         sub(/[ \t]+#.*$/, "", value)
@@ -137,6 +182,7 @@ assert_links() {
           target = substr(rest, 1, j - 1)
           sub(/[ \t].*/, "", target)
           if (target ~ /^<.*>$/) target = substr(target, 2, length(target) - 2)
+          sub(/#.*$/, "", target)
           if (target == p || ends_with(target, p)) return 1
           s = substr(rest, j + 1)
         }
@@ -165,7 +211,8 @@ assert_no_mcp_tool() {
   fi
   local pattern='(^|[^A-Za-z0-9_])(instance|workflow|interactive|profile|connection|schedule|trace|variables|notification|system|token|user|model_catalog|model_identity|provider)_[a-z_]+([^A-Za-z0-9_]|$)'
   local match
-  if match="$(grep -oE -- "$pattern" "$file" | head -n 1)" && [ -n "$match" ]; then
+  if grep -qE -- "$pattern" "$file"; then
+    match="$(grep -m 1 -oE -- "$pattern" "$file")"
     printf '%s: names an MCP tool: %s\n' "$file" "$match" >&2
     return 1
   fi

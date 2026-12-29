@@ -3,6 +3,7 @@ package samples_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -177,6 +178,77 @@ func TestRepairedAgentDocsIncludeEveryPluginSkill(t *testing.T) {
 		if !have[top] {
 			t.Errorf("repairedAgentDocs is missing top-level doc %s", top)
 		}
+	}
+}
+
+func TestPluginSkillDocsListsReadableSkills(t *testing.T) {
+	docs := pluginSkillDocs()
+	if len(docs) == 0 {
+		t.Fatal("pluginSkillDocs returned no skills")
+	}
+	seen := make(map[string]bool, len(docs))
+	for _, doc := range docs {
+		if seen[doc] {
+			t.Errorf("pluginSkillDocs returned duplicate %s", doc)
+		}
+		seen[doc] = true
+		if filepath.Base(doc) != "SKILL.md" {
+			t.Errorf("pluginSkillDocs returned %s, want a SKILL.md file", doc)
+		}
+		if _, err := os.Stat(doc); err != nil {
+			t.Errorf("pluginSkillDocs returned %s: %v", doc, err)
+		}
+	}
+	if !seen["../plugin/skills/goal/SKILL.md"] {
+		t.Errorf("pluginSkillDocs is missing the goal skill: %v", docs)
+	}
+}
+
+func TestArbCommandMentionsEdges(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    [][]string
+	}{
+		{"flag stops words", "`arb instance list --json`", [][]string{{"instance", "list"}}},
+		{"placeholder stops words", "`arb instance get <instance-id>`", [][]string{{"instance", "get"}}},
+		{"bare arb is ignored", "`arb` and `arb --help`", nil},
+		{"uppercase word stops", "`arb Instance get`", nil},
+		{"multiple spans", "`arb instance list` then `arb instance get 123`", [][]string{{"instance", "list"}, {"instance", "get"}}},
+	}
+	for _, tc := range cases {
+		if got := arbCommandMentions(tc.content); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: arbCommandMentions(%q) = %v, want %v", tc.name, tc.content, got, tc.want)
+		}
+	}
+}
+
+func TestResolvesToCommandEdges(t *testing.T) {
+	paths := [][]string{
+		{"instance", "list"},
+		{"instance", "get"},
+		{"workflow", "files", "write"},
+	}
+	cases := []struct {
+		name  string
+		words []string
+		want  bool
+	}{
+		{"exact", []string{"instance", "list"}, true},
+		{"trailing argument", []string{"instance", "list", "extra"}, true},
+		{"shorter than path", []string{"instance"}, false},
+		{"wrong leaf", []string{"instance", "delete"}, false},
+		{"missing subcommand", []string{"workflow", "files"}, false},
+		{"wrong prefix", []string{"workflows", "files", "write"}, false},
+		{"empty words", nil, false},
+	}
+	for _, tc := range cases {
+		if got := resolvesToCommand(tc.words, paths); got != tc.want {
+			t.Errorf("%s: resolvesToCommand(%v) = %v, want %v", tc.name, tc.words, got, tc.want)
+		}
+	}
+	if resolvesToCommand(nil, [][]string{nil, {}}) {
+		t.Error("resolvesToCommand matched an empty words list against empty paths")
 	}
 }
 
