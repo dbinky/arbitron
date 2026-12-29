@@ -30,18 +30,12 @@ The scope is R2 tooling, with no R3 area.
 On either resume path, if the fetched target is already an ancestor of
 the work branch, keep its head and make no merge commit. Otherwise make
 one merge commit with the old work head and the pinned target as its
-ordered parents, even when a fast-forward would be possible. If a merge
-conflicts, report the target and conflicting paths on stderr and exit 1
-with empty stdout and the branch at its previous head. This is the init
-failure that halts the run for the decision in record 0201. No model
-resolves the conflict.
-
-The success JSON gains the boolean `merged_target`, true only when init
-made a merge commit in that invocation. `base_sha` remains the merge-base
-with the fetched target (its tip after a successful merge), and
-`head_sha` is the actual head after init. Preserve all other fields.
-A fresh branch is still cut from the target tip and has
-`merged_target: false`.
+ordered parents, even when a fast-forward would be possible. The success
+JSON gains the boolean `merged_target`, true only when init made a merge
+commit in that invocation. `base_sha` remains the merge-base with the
+fetched target (its tip after a successful merge), and `head_sha` is the
+actual head after init. Preserve all other fields. A fresh branch is
+still cut from the target tip and has `merged_target: false`.
 
 The trust boundary in `lib/trust.sh`, `scripts/arb/README.md` and
 `scripts/arb/RESIDUAL-RISKS.md` item 6 applies to these local write
@@ -50,19 +44,36 @@ Only the trusted fetch may access the target remote on reuse. Git itself
 must decide whether the pinned commits merge cleanly, in an isolated
 repository with no doer-controlled configuration or attributes. Use the
 ordinary Git merge strategy, with default rename and directory rename
-conflict handling and no automatic resolution of conflicts. Treat ignored
-files as untracked files for overwrite protection. Refuse any merge that
-Git cannot complete cleanly under this setup, including an unsafe worktree
-update, with the old branch head intact and the existing init failure for
-the decision request in 0201.
+conflict handling and no automatic resolution of conflicts.
 
-Task 1 records the completed build in PR #403 at `e3ca37e4`. This revision
-continues that implementation on `arb/init-resume-merge-1`, targeting main.
-Task 2 supersedes Task 1's config overrides, refusal lists, attribute
-inspection, overwrite preflight and in-place merge and abort mechanism.
-Retain Task 1's observable resume, identity, fetch, preservation and JSON
-requirements under the neutral merge contract above. The implementation
-and tests from the reviewed head are the starting point for the open task.
+Tasks 1 and 2 record the completed builds in PR #403, respectively at
+`e3ca37e4` and `fa871c33`. Both passed the gates. This revision continues
+from `fa871c33` on `arb/init-resume-merge-1`, targeting main. Task 3 is the
+only open task. Records
+[0204](../decisions/0204-resume-merge-uses-git-alone-with-no-rollback.md)
+(DR-093 1A) and
+[0205](../decisions/0205-init-checks-out-detached-before-moving-the-branch.md)
+(DR-094 1B) supersede the earlier tasks' dirty-tree, identity fallback,
+publication and rollback requirements. Retain their neutral merge,
+trusted fetch, identity setup, parent order and JSON requirements as
+specified in Task 3. The completed steps below are retained as history.
+
+On every invocation inspect an existing Git work tree before reuse or
+replacement. Detached HEAD or nonempty output from
+`git status --porcelain --untracked-files=all` halts init for a decision. For a resumed branch
+requiring a merge, decide it entirely within Git in the neutral scratch
+repository before changing the real branch, index or work tree. A
+conflict or any merge-tree failure halts with the target and Git's
+conflict diagnostics. Only after a clean result, create the merge commit
+with the configured work-tree identity (0194), check it out detached,
+move the branch ref with the expected old head, and reattach HEAD to the
+branch without another checkout. Use Git's existing state to detect an
+interrupted publication on the next run. Keep the earlier ignored-file
+overwrite protection (`--no-overwrite-ignore`), including paths ignored
+by the work tree's own rules. All these failures use the existing init
+failure path (exit 1, diagnostic on stderr, empty stdout) that halts for
+a decision request under 0201. Init keeps no backup, rollback or pending
+publication record.
 
 ## Task 1. Merge the fetched target on resume before reporting init success
 
@@ -293,7 +304,7 @@ and tests from the reviewed head are the starting point for the open task.
 
 ## Task 2. Decide and apply the resume merge in a neutral Git repository
 
-- [ ] Add `tests/arb/init.bats:carriage returns in attributes cannot resolve a conflict` and `tests/arb/init.bats:escaped attribute macros cannot resolve a conflict` before changing the script.
+- [x] Add `tests/arb/init.bats:carriage returns in attributes cannot resolve a conflict` and `tests/arb/init.bats:escaped attribute macros cannot resolve a conflict` before changing the script.
   Use a separate reused workspace for each fixture. Begin with the
   `conflicting_reuse` setup: the two commits change the same line of
   `conflict.txt` differently and the tracked attributes define the
@@ -311,7 +322,7 @@ and tests from the reviewed head are the starting point for the open task.
   intact. Neither malformed-fixture rejection nor a generic safety
   refusal satisfies this test. Keep the hostile attribute files as
   written and require them byte-identical after init.
-- [ ] Add `tests/arb/init.bats:distinct byte paths do not collide during resume`.
+- [x] Add `tests/arb/init.bats:distinct byte paths do not collide during resume`.
   Use Bash byte strings such as `$'name\200.txt'` and
   `$'name\201.txt'`, both distinct Git paths but invalid UTF-8.
   Commit a target addition at one name and put an ignored untracked
@@ -324,7 +335,7 @@ and tests from the reviewed head are the starting point for the open task.
   fixture use the identical byte name on both sides and require the
   overwrite failure with both HEAD and the untracked file preserved.
   Also exercise a file/directory prefix collision with these names.
-- [ ] Add `tests/arb/init.bats:rename configuration cannot resolve a directory conflict`.
+- [x] Add `tests/arb/init.bats:rename configuration cannot resolve a directory conflict`.
   Use the directory rename and rename/rename fixtures from the existing
   suite. Prove in disposable Git controls that the neutral defaults
   report conflicts and the hostile rename settings can resolve or hide
@@ -336,7 +347,7 @@ and tests from the reviewed head are the starting point for the open task.
   exact renames alone do not exercise that limit.
   Require init to report the Git conflicts and preserve the old heads
   and files, as for the neutral controls.
-- [ ] Add `tests/arb/init.bats:ignored files cannot be overwritten during resume`.
+- [x] Add `tests/arb/init.bats:ignored files cannot be overwritten during resume`.
   Use divergent tips with independent work-only and target-only
   commits, so this covers the ordinary two-parent merge as well as a
   separate fast-forward-possible case. In each create an ignored
@@ -356,7 +367,7 @@ and tests from the reviewed head are the starting point for the open task.
   that survives a clean merge. In the collision cases Git's worktree
   update must report failure, naming the path, and init must retain
   the file bytes, ignore files, index and old head.
-- [ ] Add `tests/arb/init.bats:attribute macros cannot resolve a resume conflict`.
+- [x] Add `tests/arb/init.bats:attribute macros cannot resolve a resume conflict`.
   Use independent conflicting fixtures selecting Git's built-in union
   merge through `info/attributes`, a macro defined in the tracked
   top-level `.gitattributes` and applied in `info/attributes`, and a
@@ -366,7 +377,7 @@ and tests from the reviewed head are the starting point for the open task.
   the same conflict with each hostile attribute source present as it
   does in the empty-attribute control. Check that the attributes
   themselves and any local edits survive the failure.
-- [ ] Add `tests/arb/init.bats:configured merge drivers cannot resolve a conflict`.
+- [x] Add `tests/arb/init.bats:configured merge drivers cannot resolve a conflict`.
   Use a real executable fixture driver that records its invocation and
   returns success on a file whose same line was changed on both
   branches. Select it with Git attributes; confirm the selection and
@@ -377,7 +388,7 @@ and tests from the reviewed head are the starting point for the open task.
   unchanged old head, and no driver marker from init. Use separate
   clean merge cases with the same hostile settings to prove that a
   harmless setting alone does not count as a merge conflict.
-- [ ] In the same test commit, update the existing security and failure
+- [x] In the same test commit, update the existing security and failure
   regressions for the new mechanism. Keep their exact test identities,
   including the old titles that refer to refusal or abort. Replace
   assertions specific to the old refusal lists with stronger functional
@@ -425,7 +436,7 @@ and tests from the reviewed head are the starting point for the open task.
   which of the other regressions already pass. Run the new tests
   individually so one early failure cannot mask another. Commit the
   test changes and completed red step boxes before editing `init.sh`.
-- [ ] Replace the merge decision in `scripts/arb/lib/init.sh` on both
+- [x] Replace the merge decision in `scripts/arb/lib/init.sh` on both
   resume paths with `git merge-tree --write-tree` in a newly created
   private scratch repository. Create it at an init-owned temporary
   location outside the doer's work tree, with an empty template, clean
@@ -455,7 +466,7 @@ and tests from the reviewed head are the starting point for the open task.
   of settings, including includes, macros, Git's CR and C-quoted
   attribute syntax and future config keys; no parser or denylist in
   init has to recognise them.
-- [ ] Run that neutral merge on the two pinned commit ids, with Git's
+- [x] Run that neutral merge on the two pinned commit ids, with Git's
   own status as the sole content-conflict verdict. Capture the result
   and diagnostics separately, with no pipeline that loses Git's exit
   status. An exit other than zero is a failure, including a result
@@ -471,7 +482,7 @@ and tests from the reviewed head are the starting point for the open task.
   and never copy the original config or let identity values affect
   merge options. Keep the optional clone-local identity setup in
   `set_identity` from 0194.
-- [ ] Publish exactly that checked tree and commit, with no second merge
+- [x] Publish exactly that checked tree and commit, with no second merge
   in the doer's repository. Use Git's
   `checkout --no-overwrite-ignore --detach <merge commit>`
   in a clean Git directory whose own detached HEAD initially points
@@ -569,7 +580,7 @@ and tests from the reviewed head are the starting point for the open task.
   target fetch. Report the existing JSON with the actual `head_sha`,
   `base_sha` and boolean `merged_target` only after success; keep both
   fresh-branch and already-up-to-date paths as in Task 1.
-- [ ] Remove `refuse_unsafe`, `refuse_macros`, `refuse_overwrite`, the
+- [x] Remove `refuse_unsafe`, `refuse_macros`, `refuse_overwrite`, the
   jq path-comparison code and the old `mg`/`merge_origin` in-place
   merge and abort handling that the neutral repository replaces.
   Retain any still-needed safe non-merge operations and validation,
@@ -583,6 +594,296 @@ and tests from the reviewed head are the starting point for the open task.
   and require exactly one passing result. Run `bats tests/arb/init.bats`
   and `shellcheck scripts/arb/lib/init.sh`; both must be green. The
   remaining gate suites run in the gate nodes under 0196 and 0143.
+
+## Task 3. Decide the merge before publishing it with Git alone
+
+- [ ] Add the failing tests below to `tests/arb/init.bats` before changing
+  the script. Use the reviewed suite's local origin, `init_lib`,
+  `stale_reuse`, `conflicting_reuse`, `state`, `guarded_git`,
+  `write_identity` and delegating stubs. Use independent fixtures for
+  each case. Every failure must exit 1 with empty stdout and stderr
+  explaining the reason for the decision request. Snapshot actual HEAD
+  (including its symbolic or detached state), branch and tracking refs,
+  index bytes, worktree paths and contents before the invocation. Use
+  read-only Git inspection or disable optional index writes in assertions.
+  Compare remote refs too. The names below are the exact Bats titles.
+  - `dirty work tree halts init without changes`: with an advanced
+    target, exercise unstaged edits, staged edits, unrelated ordinary
+    untracked files (including nested ones) and edits that do not overlap
+    the target. Include dirty cases when the target is already an
+    ancestor of HEAD and when the existing worktree is on a different
+    branch (the old replacement path would delete it). Prove nonempty
+    porcelain status before init. Require the dirty diagnostic, unchanged
+    snapshots including clone config, no target fetch, merge-tree,
+    checkout or branch update, and no replacement of the source clone
+    or worktree. Set a valid trusted identity different from the saved
+    local one to detect any premature config write.
+  - `conflict halts with branch and work tree untouched`: use the
+    existing divergent same-line conflict fixture, with a clean index
+    and worktree and an advanced target. Require a real neutral
+    merge-tree conflict, naming target and paths, no commit-tree, no
+    checkout or publication, unchanged HEAD, branch, tracking refs,
+    index and worktree, without MERGE_HEAD or unmerged entries. Change
+    the valid trusted identity record after initial setup and snapshot
+    clone config to prove even identity setup waits for a clean verdict.
+    Cover fresh-clone resume too, checking the checked-out tree is
+    exactly the original work commit and origin is unchanged.
+  - `clean merge checks out detached before moving the branch`: for
+    reused linked worktrees and a fresh-clone resume, check both parents
+    in order, actual attached HEAD and branch ref, index and checked-out
+    bytes, clean status, post-merge JSON and configured identity. Cover
+    divergent and fast-forward-possible merges and file/directory and
+    symlink transitions, checking that a symlink referent outside the
+    worktree remains intact. A delegating Git stub inspects the actual
+    worktree (clearing the delegated command's scratch Git bindings
+    for these observations) after detached checkout and before the
+    work branch `update-ref`: HEAD must be detached at the new commit,
+    index and files must match it, and the branch must still point at
+    the old head. Assert the update-ref arguments include that old head.
+    At reattachment assert the ref is already at the detached commit;
+    no second checkout or file update is made. Require the observations
+    to have been reached and use real checkout and ref operations.
+    Re-run init and require the same head with false `merged_target`.
+  - `branch update race leaves head detached and halts next init`:
+    immediately before the actual branch update-ref call, after verifying
+    that real HEAD is detached at the merge commit, use real Git to
+    advance the work branch to a different fixture commit, without
+    touching HEAD, index or files. Delegate the original update-ref
+    unchanged. Require it to fail with an expected-old-value mismatch
+    (the race changed the actual ref). Require the racing ref to remain
+    at that commit, HEAD detached at the verified merge commit and its
+    index and files checked out. Check no undo, forced ref reset,
+    reattach or further checkout runs. Remove the racing stub and
+    invoke init again with the same workspace; require a detached-HEAD
+    diagnostic, unchanged snapshots including clone config, and no
+    clone, replacement, fetch, merge or publication.
+  - `detached head halts init before reuse or replacement`: initialize a
+    linked worktree, check out its current commit detached with real
+    Git, leave its files clean, and run init with the original request.
+    Cover both an up-to-date and stale target, and the standalone
+    worktree layout. Require preservation of detached HEAD, named
+    branch, index, files, source clone and config, with no fetch, clone
+    or merge.
+  - `missing work tree identity halts the merge`: on each resume path
+    arrange a clean merge requiring a commit, no valid trusted identity
+    record and no configured clone/worktree identity. Disable global
+    and system config and clear identity overrides. In separate cases
+    supply author/committer environment overrides or global identity but
+    no work-tree identity. Neither guessed nor inherited identity can
+    make the merge pass. Require an identity diagnostic, no checkout or
+    branch publication and unchanged old HEAD, branch, index and files.
+    Exercise the existing `set_identity` write failure with no local
+    identity too. A control with an explicitly configured work-tree
+    identity and no trusted record must merge with that identity.
+- [ ] In the same red test commit retain all existing test identities
+  except the rollback-only blocks explicitly authorized below. Adapt
+  the existing mixed tests to records 0204 and 0205 as follows.
+  - Keep the original root `tests/arb/init.bats:resume merges the new target commits into the work branch`
+    in its one plain block with the entry path in its body. Keep fresh,
+    no-op, trusted-fetch, identity setup and containment, standalone,
+    merge-in-progress, no-common-history and metadata safety tests.
+    Supply a configured identity fixture in cases that actually need a
+    merge commit; retain optional identity setup on fresh branches and
+    no-op resumes. Add hostile author/committer environment overrides
+    to a trusted-identity merge and assert both commit identities.
+  - Keep the attribute, config, rename, merge-driver, filter, hook and
+    promisor cases from Task 2, including `refused_case`, actual Git
+    controls, CR attributes, escaped macros, direct and macro-selected
+    union, includes and conditional includes, worktree config, rename
+    limits and both resume paths. For clean conflicting fixtures require
+    the actual neutral Git conflict with path diagnostics. A dirty or
+    generic safety refusal cannot satisfy these cases. For modified and
+    untracked `.gitattributes` (including nested files) require dirty
+    refusal and byte preservation, and exercise the hostile selection
+    on clean committed fixtures or an ignored untracked attribute file
+    too, so the neutral merge verdict itself is tested. Keep clean
+    merge controls with hostile settings and no command marker. Retain
+    assertions that config/attribute contents are unchanged and command
+    values are not printed. Extend `guarded_git` call checks to cover
+    status, commit-tree, detached checkout, object import, tracking
+    and branch ref updates and reattachment under the neutral
+    restrictions. No in-place merge or abort is allowed.
+  - Keep `local edits the merge would overwrite fail init and are kept`,
+    `an untracked file the target adds fails init and is kept` and
+    `unrelated local edits survive a successful merge` with their exact
+    existing titles. Under 0204 the last test now requires refusal of
+    unrelated edits and untracked files, retaining their contents and
+    old HEAD and index. Preserve staged (including staged-same and
+    staged-unrelated), assume-unchanged and skip-worktree cases and
+    assert refusal before publication. Keep all byte-path and ignored-file
+    collision tests and controls, including names consisting of newlines,
+    invalid UTF-8, same-name and file/directory prefix collisions, tracked
+    directory children, nested and top-level worktree ignore rules and
+    common `info/exclude`. The required porcelain status excludes
+    already ignored paths. Retain checkout overwrite protection for
+    these paths, including successful controls with an unrelated ignored
+    file or distinct byte paths. Require collision fixtures to be clean
+    by the porcelain check and reach the Git checkout refusal, with
+    original bytes and refs intact.
+  - In `a failing pack, import or ref update exits 1 without moving the branch`
+    keep pack, import and tracking-ref failure cases. A tracking-ref
+    failure after checkout must leave HEAD detached with the work branch
+    and tracking ref unchanged, and the next init must refuse. Remove the
+    subcases that assert rollback after checkout or branch update,
+    including blind and stuck ref restore cases. Exercise real checkout
+    refusal before HEAD moves, and failed reattachment after successful
+    detached checkout and branch update. For the latter require branch
+    at the merge, detached HEAD at the same commit, matching index and
+    files and next init halting before any changes. Verify each injected
+    failure is reached. Exercise interruption after checkout or ref
+    update, with the branch left at the old head if checkout failed,
+    and require the next init to refuse dirty or detached state. In
+    `a failing git or scratch directory exits 1 and changes nothing`
+    retain failures of merge-tree (including output containing a tree
+    with a nonzero exit), commit-tree, scratch init, empty-tree creation
+    and mktemp. Adapt the index-inspection failure to the status/check
+    path and drop the diff-tree changed-path failure specific to backup.
+    Keep the successful symbolic tracking-ref replacement and standalone
+    merge tests. Keep verification failure coverage by injecting a
+    failed read-back while still detached and requiring failure and the
+    next init refusal. Continue checking scratch cleanup on normal exit
+    and failure. The new clean-merge test retains successful directory
+    and link transition coverage of the old restoration fixture.
+- [ ] Run each new and changed test independently against the reviewed
+  `fa871c33` script before modifying production code. Observe red at
+  dirty and detached refusals, actual detachment and CAS publication,
+  conflict with premature identity write, and missing configured
+  identity (including attempted identity bypass). Record assertions
+  already passing and the missing behavior for each red result. Commit
+  the tests and completed red steps before editing `init.sh`.
+- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a removal that fails during rollback does not stop the restore
+- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication never writes through a restored symbolic link
+- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication restores directories, files, links and modes
+- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a signal during publication leaves the branch, index and tree as before
+- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a merge that cannot be verified after publication is taken back
+- [ ] Delete exactly the five rollback-only tests authorized above and
+  their now-unused helpers under 0204. Tick the allowance steps on
+  deletion. Retain the security, dirty-path, ignored-path and failure
+  coverage specified above and all other test names. No skips or time
+  limit changes.
+- [ ] In `scripts/arb/lib/init.sh`, check any existing Git worktree at
+  `$WORK` immediately after input validation and before `reusable`,
+  trusted sync/fetch, identity setup, cleanup, replacement or clone.
+  Detached HEAD is a refusal even if the remote or branch would make
+  `reusable` false. Check symbolic HEAD and inspect cleanliness using
+  `git status --porcelain --untracked-files=all`; require successful
+  exit and empty output, failing closed on inspection failure. Repeat
+  the check for a freshly checked-out resumed branch and immediately
+  before publication. Preserve ordinary non-repository leftover
+  replacement. Inspect read-only with `GIT_OPTIONAL_LOCKS=0`, the
+  neutral environment and safe metadata inspection from Task 2. Bind a
+  clean metadata view to the actual HEAD, index, objects and worktree
+  so no repo/worktree config or attributes, filter, fsmonitor, hook or
+  transport can influence the check. Retain worktree `.gitignore` and
+  common `info/exclude` as ignore-rule data. Use Git's own content
+  comparison through a private index for additional checks against
+  flags or stat data that hide edits, and compare the actual staged
+  entries to the old HEAD. Assume-unchanged, skip-worktree, sparse
+  checkout and stale stat data cannot conceal an edited file. The real
+  index must remain unchanged on refusal. Keep merge-in-progress
+  refusal. Preserve the earlier read-only no-op resume and identity
+  containment cases, including external metadata that is only read;
+  validate actual write destinations before publication. No worktree
+  files, branch or tracking refs, or clone config change on dirty or
+  detached refusal, even when no merge was required.
+- [ ] Keep Task 2's neutral scratch merge: pinned old work head and
+  fetched target, complete verified histories, checked pack/import,
+  private scratch repository outside the worktree, empty template,
+  empty attribute tree, default `ort` rename behavior and scoped clean
+  Git environment. Preserve trusted fetch and no-op rules. Capture
+  `git merge-tree --write-tree` status and output separately; only
+  exit zero with a verified result tree is clean. Report the target and
+  Git's conflict paths on failure, using the existing failure path,
+  leaving actual HEAD, branch, index, tracking refs and worktree
+  untouched. Do not import result objects, set clone identity or change
+  local refs before the verdict. Fresh clone creation and trusted fetch
+  on reuse retain their existing roles. On an already-current target
+  or fresh branch keep optional identity setup. On a clean result apply
+  the existing validated 0194 identity setup, then require a configured
+  work-tree name and email. Read identity values only through Git's
+  config reader, preferring the identity from the trusted record when
+  set; the original standalone or clone-local configured identity
+  remains valid when no trusted identity is set. No global/system,
+  environment or guessed identity may satisfy the check or override
+  the work-tree author and committer. Supply those values as data to
+  neutral `git commit-tree` with `user.useConfigOnly=true`, unsigned,
+  using the verified tree, old head as first parent and pinned target
+  as second parent. Fail on absent identity or commit failure. Verify
+  the resulting commit tree and exact ordered parents before publication.
+  Never print identity values.
+- [ ] Replace publication and recovery with the Git-only ordering of
+  0205. Carry Task 2's isolated Git metadata view and disabled lazy
+  fetch/transports through inspection, object import, checkout, ref
+  updates and reattachment. Resolve and validate the actual common and
+  per-worktree Git directories and every write destination, now
+  including the real per-worktree HEAD, lock and reflog destinations.
+  Keep standalone and linked worktrees. Use a clean common metadata
+  view with explicit bindings to the actual per-worktree HEAD and
+  index for checkout (Git supports `GIT_COMMON_DIR`, `GIT_DIR`,
+  `GIT_INDEX_FILE`, `GIT_WORK_TREE` and `GIT_OBJECT_DIRECTORY` bindings).
+  Ensure the neutral config and attribute sources still apply and no
+  worktree-specific config is loaded. Do not bind the whole original
+  common Git directory, edit its config or detach only a scratch HEAD.
+  Keep Git's own locking at real destinations. Fail before publication
+  if safe bindings cannot be established.
+  - Import complete verified merge objects into the worktree's object
+    store. Recheck that actual HEAD is attached to the expected plain
+    branch, the branch points at the pinned old head and the worktree
+    is clean before changing HEAD, index or files.
+  - Run `git checkout --no-overwrite-ignore --detach <merge commit>`
+    into the real worktree and index, using the neutral setup with no
+    force, pathspec or submodule recursion. Check its status directly.
+    A Git refusal leaves the branch at its old head, with ordinary
+    overwrite collisions preserving the original files and index.
+    On an operational failure or interruption leave Git's state as it
+    is and halt; the next invocation checks for detached or dirty state.
+    Verify actual HEAD is detached at the merge and the index and
+    worktree agree with it before moving the branch. Git makes the
+    overwrite-safety decision byte-for-byte, including ignored paths.
+    No hand-written path walker, backup or restoration is needed.
+  - After successful checkout and verification, retain the checked,
+    non-dereferencing update of the pinned tracking ref on reuse. This
+    local bookkeeping waits for successful checkout so a checkout
+    refusal moves no ref. If the tracking update fails, halt with HEAD
+    still detached and the work branch at the old head. Then run
+    `git update-ref --no-deref refs/heads/<branch> <merge commit> <old head>`
+    against the actual branch ref with Git's expected-old-value check.
+    Check status and never retry with a fresh expected value. If the
+    update fails, halt with the reason, leave actual HEAD detached at
+    the merge commit with its tree checked out, and leave the ref as
+    Git reports it. Never move a ref back or reattach after failure.
+    Verify actual HEAD, branch and merge-base before reattaching,
+    including `arb_sync` on reuse against the already pinned target
+    (no second target fetch); a verification failure halts while
+    HEAD is detached.
+  - Use Git's `symbolic-ref` to reattach actual HEAD to the now
+    published branch, whose tree is the same. No second checkout,
+    index rewrite or file change. Check reattachment status and verify
+    actual HEAD is symbolic to the expected branch at the merge commit.
+    On failure report the error, leaving Git's state for the next
+    invocation. Emit the existing JSON only after success, with `merged_target: true`,
+    actual merged `head_sha` and `base_sha` equal to the pinned target.
+    The next invocation catches dirty or detached state before it can
+    mistake the branch for a completed merge or replace the checkout.
+- [ ] Remove `BACKUP`, `LINKED`, `REMOVE`, `RESTORE`, `CHMOD`, `PRESENT`,
+  `restore`, `take_back`, `undo`, `recover`, `PENDING`, backup-specific
+  changed-path/index restoration code and rollback traps. Keep private
+  scratch cleanup (only scratch paths, never the bound real metadata)
+  and still-needed neutral Git helpers. Do not keep
+  any pending record, rollback path, manual restoration copies or
+  forced reset. Update the `init.sh` header and `scripts/arb/README.md`
+  to document unconditional dirty/detached refusal, neutral merge
+  verdict, configured identity requirement for merge commits, detached
+  checkout, expected-old-value ref update and reattachment, exit 1
+  decision path, next-run refusal and existing success JSON. Remove
+  promises of preserving unrelated uncommitted edits through success
+  and restoring partial publication.
+- [ ] Run the new tests individually and the original root alone with
+  `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`.
+  Require its single passing result, `bats tests/arb/init.bats` and
+  `shellcheck scripts/arb/lib/init.sh` green. The remaining gates run
+  in the gate nodes (0196); the changed suite must pass under 0143.
+  Verify only scoped paths changed and tick every completed step.
 
 NOTE: After this slice, item 6 of `scripts/arb/RESIDUAL-RISKS.md` needs
 to describe the protected local merge operations. That document is
