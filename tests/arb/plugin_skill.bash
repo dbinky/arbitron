@@ -174,8 +174,24 @@ assert_links() {
       function ends_with(s, suffix) {
         return length(s) >= length(suffix) && substr(s, length(s) - length(suffix) + 1) == suffix
       }
-      function has_link(s,   i, rest, j, target) {
+      function has_link(s,   i, before, k, c, open, prev_close, rest, j, target) {
         while ((i = index(s, "](")) > 0) {
+          before = substr(s, 1, i - 1)
+          open = 0
+          prev_close = 0
+          for (k = length(before); k >= 1; k--) {
+            c = substr(before, k, 1)
+            if (c == "]") {
+              prev_close = k
+            } else if (c == "[") {
+              open = k
+              break
+            }
+          }
+          if (open == 0 || prev_close != 0) {
+            s = substr(s, i + 2)
+            continue
+          }
           rest = substr(s, i + 2)
           j = index(rest, ")")
           if (j == 0) return 0

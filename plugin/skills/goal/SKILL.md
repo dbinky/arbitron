@@ -31,7 +31,7 @@ than choosing for the owner.
 2. **Constraints.** What record answers product questions, which gates judge
    the work, and what must never be touched? Point at the project's product
    record and methodology doc; the shared method's own pieces are in
-   [extensions.md](../../../docs/method/extensions.md).
+   [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
 3. **Done when.** What conditions will the owner use to accept the work, and
    what evidence proves each one? Make them checkable rather than aspirational.
 4. **Stop conditions.** What must come back to the owner instead of being
@@ -39,19 +39,23 @@ than choosing for the owner.
 5. **Merge and prod rules.** Record the owner's rule for merging reviewed work:
    the orchestrator merges only once gates pass, cross-family judges approve
    and CI is green, and no agent approves its own work (see
-   [roles.md](../../../docs/method/roles.md)). Record the rule for production:
-   promotion runs under the maintenance hold through the project's promotion
-   protocol, and no session restarts the server outside that protocol (see
-   [shared-server.md](../../../docs/method/shared-server.md)). An owner-specific
+   [roles.md](https://github.com/dbinky/arbitron/blob/main/docs/method/roles.md)).
+   Record the rule for production: promotion runs under the maintenance hold
+   through the project's promotion protocol, and no session restarts the server
+   outside that protocol (see
+   [shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md)).
+   An owner-specific
    merge or prod rule goes in the Rules section verbatim.
 
 ## Statement template
 
 Use this template as the goal statement. Keep the five sections in this order
 and use the owner's words for any project-specific rule. The method's rules
-come from [rules.md](../../../docs/method/rules.md) and the cycle from
-[cycle.md](../../../docs/method/cycle.md); link them instead of restating them
-at length.
+come from
+[rules.md](https://github.com/dbinky/arbitron/blob/main/docs/method/rules.md) and
+the cycle from
+[cycle.md](https://github.com/dbinky/arbitron/blob/main/docs/method/cycle.md);
+link them instead of restating them at length.
 
 ```markdown
 ## Goal
@@ -60,8 +64,9 @@ at length.
 
 ## Rules
 
-- Follow the method's rules in docs/method/rules.md and the cycle in
-  docs/method/cycle.md.
+- Follow the method's
+  [rules](https://github.com/dbinky/arbitron/blob/main/docs/method/rules.md) and
+  the [cycle](https://github.com/dbinky/arbitron/blob/main/docs/method/cycle.md).
 - Answer product questions from <the product record>, and cite what the answer
   came from.
 - Keep the project's extension points from <methodology doc>.
@@ -91,11 +96,16 @@ at length.
 
 ## Extension points
 
-- Risk-tier path map and review depth: see docs/method/extensions.md.
-- Test gate and baseline: see docs/method/extensions.md.
-- Tamper rules for the project's own contracts: see docs/method/extensions.md.
-- Root-test convention and entry points: see docs/method/extensions.md.
-- Profiles and model families: see docs/method/extensions.md.
+- Risk-tier path map and review depth: see
+  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+- Test gate and baseline: see
+  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+- Tamper rules for the project's own contracts: see
+  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+- Root-test convention and entry points: see
+  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+- Profiles and model families: see
+  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
 - Product record: <the charter, spec, designs, idea docs and answered
   decisions the orchestrator answers from>.
 ```
@@ -107,15 +117,17 @@ these names in the goal statement's Rules and Stop conditions rather than
 paraphrasing them:
 
 - **Run slots and capacity** follow the rules in
-  [cycle.md](../../../docs/method/cycle.md#capacity) and
-  [shared-server.md](../../../docs/method/shared-server.md): run slots are
-  counted per project, while shared gateway load is counted across projects.
+  [cycle.md](https://github.com/dbinky/arbitron/blob/main/docs/method/cycle.md#capacity)
+  and
+  [shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md):
+  run slots are counted per project, while shared gateway load is counted
+  across projects.
 - **Decision requests** follow
-  [decision-requests.md](../../../docs/method/decision-requests.md): one page
-  per question, one writer numbers and publishes it, and the owner answers
-  with the answer line.
+  [decision-requests.md](https://github.com/dbinky/arbitron/blob/main/docs/method/decision-requests.md):
+  one page per question, one writer numbers and publishes it, and the owner
+  answers with the answer line.
 - **The pause protocol and maintenance hold** follow
-  [shared-server.md](../../../docs/method/shared-server.md#the-maintenance-hold)
+  [shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md#the-maintenance-hold)
   and the `pause` skill: a session takes the hold only when no flag exists,
   pauses with its hold key, drains, resumes only its own pauses, then removes
   the flag and tells the other sessions.

@@ -156,6 +156,14 @@ SKILL
   run assert_links "$dir/wrong.md" docs/method/rules.md
   [ "$status" -ne 0 ]
 
+  printf '%s\n' 'rules](docs/method/rules.md)' > "$dir/malformed.md"
+  run assert_links "$dir/malformed.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
+  printf '%s\n' '[rules] text ](docs/method/rules.md)' > "$dir/malformed-split.md"
+  run assert_links "$dir/malformed-split.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
   printf '%s\n' 'see [rules](docs/method/rules.md)' > "$dir/one.md"
   run assert_links "$dir/one.md" docs/method/rules.md docs/method/cycle.md
   [ "$status" -ne 0 ]
@@ -213,4 +221,22 @@ SKILL
     run assert_links "$f" "$path"
     [ "$status" -eq 0 ]
   done
+}
+
+@test "the goal skill uses authoritative method doc URLs in the skill and template" {
+  local f=plugin/skills/goal/SKILL.md
+  local base='https://github.com/dbinky/arbitron/blob/main/docs/method'
+  local path
+  for path in \
+    rules.md \
+    cycle.md \
+    extensions.md \
+    roles.md \
+    shared-server.md \
+    decision-requests.md; do
+    run assert_links "$f" "$base/$path"
+    [ "$status" -eq 0 ]
+  done
+  ! grep -qF '../../../docs/method' "$f"
+  ! grep -qE '(^|[^A-Za-z0-9_/-])docs/method/' "$f"
 }
