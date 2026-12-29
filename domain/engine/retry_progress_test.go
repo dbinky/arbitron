@@ -21,24 +21,90 @@ var errSimulatedCrash = errors.New("simulated process death")
 // memRetryStore is the in-memory RetryProgressStore: attempt CAS, failed
 // execution written with the progress, exhaustion sticky.
 type memRetryStore struct {
-	mu        sync.Mutex
-	execs     *mockNodeExecutionRepo
-	progress  map[uuid.UUID]engine.RetryProgress
-	loadedFor []uuid.UUID
+	mu           sync.Mutex
+	execs        *mockNodeExecutionRepo
+	progress     map[uuid.UUID]engine.RetryProgress
+	budgets      map[uuid.UUID]*int
+	reopened     map[uuid.UUID]int
+	loadedFor    []uuid.UUID
+	nextCalls    map[uuid.UUID]int
+	loadStateErr error
+	reopenErr    error
 }
 
 func newMemRetryStore(execs *mockNodeExecutionRepo) *memRetryStore {
-	return &memRetryStore{execs: execs, progress: map[uuid.UUID]engine.RetryProgress{}}
+	return &memRetryStore{
+		execs:     execs,
+		progress:  map[uuid.UUID]engine.RetryProgress{},
+		budgets:   map[uuid.UUID]*int{},
+		reopened:  map[uuid.UUID]int{},
+		nextCalls: map[uuid.UUID]int{},
+	}
 }
 
-func (s *memRetryStore) LoadRetryProgress(_ context.Context, inv uuid.UUID) (engine.RetryProgress, error) {
+func (s *memRetryStore) LoadRetryProgress(ctx context.Context, inv uuid.UUID) (engine.RetryProgress, error) {
+	p, _, _, err := s.LoadRetryState(ctx, inv)
+	return p, err
+}
+
+func (s *memRetryStore) LoadRetryState(_ context.Context, inv uuid.UUID) (engine.RetryProgress, *int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadedFor = append(s.loadedFor, inv)
-	if p, ok := s.progress[inv]; ok {
-		return p, nil
+	if s.loadStateErr != nil {
+		return engine.RetryProgress{}, nil, 0, s.loadStateErr
 	}
-	return engine.RetryProgress{InvocationID: inv, Attempt: 1}, nil
+	p, ok := s.progress[inv]
+	if !ok {
+		p = engine.RetryProgress{InvocationID: inv, Attempt: 1}
+	}
+	var budget *int
+	if b, exists := s.budgets[inv]; exists && b != nil {
+		cp := *b
+		budget = &cp
+	}
+	return p, budget, s.reopened[inv], nil
+}
+
+// NextRetryAttempt models slice 1's numbering: 1 with no journal, the persisted
+// position while live, and one past the exhausted position. It deliberately
+// does not append to loadedFor: a separate next-attempt read is not a full load.
+func (s *memRetryStore) NextRetryAttempt(_ context.Context, inv uuid.UUID) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextCalls[inv]++
+	p, ok := s.progress[inv]
+	if !ok {
+		return 1, nil
+	}
+	if p.Exhausted {
+		return p.Attempt + 1, nil
+	}
+	return p.Attempt, nil
+}
+
+func (s *memRetryStore) ReopenRetryBudget(_ context.Context, inv uuid.UUID, additionalAttempts int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reopenErr != nil {
+		return s.reopenErr
+	}
+	p, ok := s.progress[inv]
+	if additionalAttempts < 1 || !ok || !p.Exhausted {
+		return engine.ErrRetryProgressConflict
+	}
+	base := p.Attempt
+	if b := s.budgets[inv]; b != nil {
+		base = *b
+	}
+	budget := base + additionalAttempts
+	s.budgets[inv] = &budget
+	s.reopened[inv]++
+	p.Attempt++
+	p.Exhausted = false
+	p.RetryNotBefore = nil
+	s.progress[inv] = p
+	return nil
 }
 
 func (s *memRetryStore) CommitRetryFailure(ctx context.Context, inv uuid.UUID, attempt int, x *instance.NodeExecution, at *time.Time) (engine.RetryProgress, error) {
@@ -57,6 +123,7 @@ func (s *memRetryStore) CommitRetryFailure(ctx context.Context, inv uuid.UUID, a
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p.InvocationID = inv
 	if at != nil {
 		p.Attempt, p.RetryNotBefore = attempt+1, at
 	} else {
@@ -65,6 +132,24 @@ func (s *memRetryStore) CommitRetryFailure(ctx context.Context, inv uuid.UUID, a
 	p.LastExecution = x
 	s.progress[inv] = p
 	return p, nil
+}
+
+func (s *memRetryStore) setLoadStateErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadStateErr = err
+}
+
+func (s *memRetryStore) setReopenErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reopenErr = err
+}
+
+func (s *memRetryStore) nextAttemptCallCount(inv uuid.UUID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextCalls[inv]
 }
 
 func (s *memRetryStore) loads() []uuid.UUID {

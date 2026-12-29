@@ -119,6 +119,9 @@ type mockInstanceRepo struct {
 	// beforeGet, when set, runs at the start of Get, before the row is read.
 	// Tests use it to hold a lookup open while another goroutine acts.
 	beforeGet func(id uuid.UUID)
+	// afterGet, when set, runs after Get has copied the row and released the
+	// lock. Tests use it to synchronize on reads having completed.
+	afterGet func(id uuid.UUID)
 	// beforeSetFailed, when set, runs at the start of SetFailed, before the
 	// terminal write commits. Tests use it to hold the write open while the
 	// failing walker is still inside failInstance.
@@ -151,12 +154,13 @@ func (r *mockInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Insta
 		hook(id)
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.getErr != nil {
+		r.mu.Unlock()
 		return nil, r.getErr
 	}
 	inst, ok := r.instances[id]
 	if !ok {
+		r.mu.Unlock()
 		return nil, fmt.Errorf("instance not found: %s: %w", id, instance.ErrNotFound)
 	}
 	// Return a copy to avoid data races
@@ -186,6 +190,11 @@ func (r *mockInstanceRepo) Get(_ context.Context, id uuid.UUID) (*instance.Insta
 	if inst.FailedNodeID != nil {
 		n := *inst.FailedNodeID
 		cp.FailedNodeID = &n
+	}
+	hook := r.afterGet
+	r.mu.Unlock()
+	if hook != nil {
+		hook(id)
 	}
 	return &cp, nil
 }

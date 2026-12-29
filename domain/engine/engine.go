@@ -1692,10 +1692,7 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 	}
 
 	eb := resolveErrorBehavior(node, wf)
-	maxAttempts := 1
-	if eb.Type == "retry" && eb.Retries > 0 {
-		maxAttempts = eb.Retries + 1
-	}
+	maxAttempts := retryAttemptBudget(node, wf)
 
 	committing := e.committer() != nil
 	delay := time.Duration(eb.RetryDelaySeconds) * time.Second
@@ -1703,17 +1700,24 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 	first := 1
 	var notBefore *time.Time
 	if retries != nil {
-		p, err := retries.LoadRetryProgress(ctx, inv.ID)
+		p, budget, _, err := retries.LoadRetryState(ctx, inv.ID)
 		if err != nil {
-			return nil, nil, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: load retry progress of node %q: %w", ErrStepPersistence, node.ID, err)}
+			return nil, nil, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: load retry state of node %q: %w", ErrStepPersistence, node.ID, err)}
+		}
+		if budget != nil {
+			maxAttempts = *budget
 		}
 		if p.Exhausted {
 			return nil, p.LastExecution, inv.ID, nil, exhaustedRetryError(node.ID, p)
 		}
-		if p.Attempt < 1 || p.Attempt > maxAttempts {
-			return nil, p.LastExecution, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry position %d outside 1..%d", ErrStepPersistence, node.ID, p.Attempt, maxAttempts)}
+		next, nerr := retries.NextRetryAttempt(ctx, inv.ID)
+		if nerr != nil {
+			return nil, p.LastExecution, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: next retry attempt of node %q: %w", ErrStepPersistence, node.ID, nerr)}
 		}
-		first, notBefore = p.Attempt, p.RetryNotBefore
+		if p.Attempt < 1 || next != p.Attempt || next > maxAttempts {
+			return nil, p.LastExecution, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry position %d (next %d) outside 1..%d", ErrStepPersistence, node.ID, p.Attempt, next, maxAttempts)}
+		}
+		first, notBefore = next, p.RetryNotBefore
 	}
 	var lastErr error
 	var lastExec *instance.NodeExecution
@@ -1725,10 +1729,11 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 	// node's own timeout: the scaling is not journalled.
 	attemptNode := node
 
-	for attempt := first; attempt <= maxAttempts; attempt++ {
+	attempt := first
+	for attempt <= maxAttempts {
 		var wait time.Duration
 		switch {
-		case attempt == first && notBefore != nil:
+		case notBefore != nil:
 			wait = time.Until(*notBefore)
 		case attempt > first:
 			wait = delay
@@ -1818,6 +1823,8 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 		var pendingWait *pendingGroupWaitError
 		suspended := err != nil && (errors.As(err, &pendingGather) || errors.As(err, &pendingWait))
 		isWait := result != nil && result.IsWait
+		nextAttempt := attempt + 1
+		stop := false
 		switch {
 		case err != nil && !suspended && retries != nil:
 			var retryAt *time.Time
@@ -1826,10 +1833,31 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 				retryAt = &at
 			}
 			pctx, cancel := persistenceContext(ctx)
-			_, cerr := retries.CommitRetryFailure(pctx, inv.ID, attempt, nodeExec, retryAt)
-			cancel()
+			prog, cerr := retries.CommitRetryFailure(pctx, inv.ID, attempt, nodeExec, retryAt)
 			if cerr != nil {
+				cancel()
 				return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: journal retry of node %q attempt %d: %w", ErrStepPersistence, node.ID, attempt, cerr)}
+			}
+			var next int
+			var nerr error
+			if retryAt != nil {
+				next, nerr = retries.NextRetryAttempt(pctx, inv.ID)
+			}
+			cancel()
+			if nerr != nil {
+				return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: next retry attempt of node %q: %w", ErrStepPersistence, node.ID, nerr)}
+			}
+			if retryAt == nil {
+				if !prog.Exhausted || prog.Attempt != attempt {
+					return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry journal exhausted inconsistently at attempt %d (exhausted=%t, position=%d)", ErrStepPersistence, node.ID, attempt, prog.Exhausted, prog.Attempt)}
+				}
+				stop = true
+			} else {
+				if prog.Exhausted || prog.Attempt != attempt+1 || next != prog.Attempt || next > maxAttempts || prog.RetryNotBefore == nil {
+					return nil, nodeExec, inv.ID, nil, &stepPersistenceError{fmt.Errorf("%w: node %q retry journal advanced inconsistently to position %d (next %d, exhausted=%t, deadline=%v) for attempt %d limit %d", ErrStepPersistence, node.ID, prog.Attempt, next, prog.Exhausted, prog.RetryNotBefore, attempt, maxAttempts)}
+				}
+				notBefore = prog.RetryNotBefore
+				nextAttempt = next
 			}
 		case !isWait && !(err == nil && committing):
 			if persistErr := e.nodeExecutions.Create(ctx, nodeExec); persistErr != nil {
@@ -1845,6 +1873,14 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 			return nil, nodeExec, inv.ID, nil, err
 		}
 		lastErr = err
+		if stop {
+			break
+		}
+		if retries != nil {
+			attempt = nextAttempt
+		} else {
+			attempt++
+		}
 	}
 
 	return nil, lastExec, inv.ID, nil, lastErr
@@ -1997,6 +2033,52 @@ func resolveErrorBehavior(node workflow.Node, wf workflow.Workflow) workflow.Err
 		return wf.DefaultErrorBehavior
 	}
 	return workflow.ErrorBehavior{Type: "halt"}
+}
+
+// retryAttemptBudget is the total number of attempts a node's resolved retry
+// policy allows: 1 for halt/skip/route or no positive automatic retries, and
+// 1+Retries for a retry policy. Both the automatic loop and a manual reopen
+// size their limit from this same captured-policy calculation.
+func retryAttemptBudget(node workflow.Node, wf workflow.Workflow) int {
+	eb := resolveErrorBehavior(node, wf)
+	if eb.Type == "retry" && eb.Retries > 0 {
+		return eb.Retries + 1
+	}
+	return 1
+}
+
+// retryVisitSelection resolves the node a Retry will re-enter from the
+// instance's captured snapshot, using the same failed-node/cursor selection
+// and initial-entrypoint fallback as the walker. It reports false when the
+// graph cannot be parsed or no node resolves, leaving that case to the
+// walker's existing validation.
+func retryVisitSelection(inst *instance.Instance) (workflow.Node, workflow.Workflow, bool) {
+	wf, nodes, _, err := parseWorkflowGraph(inst.WorkflowSnapshot)
+	if err != nil || wf == nil {
+		return workflow.Node{}, workflow.Workflow{}, false
+	}
+	var nodeID string
+	if inst.FailedNodeID != nil {
+		nodeID = *inst.FailedNodeID
+	} else if inst.CurrentNodeID != nil {
+		nodeID = *inst.CurrentNodeID
+	}
+	if nodeID == "" {
+		for _, n := range wf.Nodes {
+			if n.Entrypoint {
+				nodeID = n.ID
+				break
+			}
+		}
+	}
+	if nodeID == "" {
+		return workflow.Node{}, *wf, false
+	}
+	node, ok := nodes[nodeID]
+	if !ok {
+		return workflow.Node{}, *wf, false
+	}
+	return node, *wf, true
 }
 
 // findNextNode finds the next node to execute based on the current node's
@@ -2495,6 +2577,8 @@ func (e *Engine) retryTransitionLocked(
 	instanceID uuid.UUID,
 	inst *instance.Instance,
 	variableEdits map[string]any,
+	retries RetryProgressStore,
+	invs InvocationStore,
 ) (context.Context, error) {
 	e.walkersMu.Lock()
 	defer e.walkersMu.Unlock()
@@ -2503,19 +2587,38 @@ func (e *Engine) retryTransitionLocked(
 		return nil, fmt.Errorf("instance %s: %w", instanceID, ErrMaintenanceHold)
 	}
 
-	// Apply variable edits.
+	// Re-read inside the transition boundary: two callers authorized against
+	// the same failed copy must not both grant and register a running visit.
+	fresh, err := e.instances.Get(ctx, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load instance: %w", err)
+	}
+	if fresh == nil {
+		return nil, fmt.Errorf("instance %s: %w", instanceID, instance.ErrNotFound)
+	}
+	if fresh.State != instance.StateFailed {
+		return nil, fmt.Errorf("instance %s is not failed (state: %s): %w", instanceID, fresh.State, instance.ErrNotFailed)
+	}
+	if fresh.IsGroupTask() {
+		return nil, fmt.Errorf("group task %s has an immutable terminal outcome: %w", instanceID, instance.ErrCannotRetry)
+	}
+
+	// Apply variable edits to the fresh copy.
 	if variableEdits != nil {
-		for k, v := range variableEdits {
-			inst.Variables[k] = v
+		if fresh.Variables == nil {
+			fresh.Variables = map[string]any{}
 		}
-		if err := e.instances.UpdateVariables(ctx, instanceID, inst.Variables); err != nil {
+		for k, v := range variableEdits {
+			fresh.Variables[k] = v
+		}
+		if err := e.instances.UpdateVariables(ctx, instanceID, fresh.Variables); err != nil {
 			return nil, fmt.Errorf("failed to update variables: %w", err)
 		}
 	}
 
 	// Set the instance to running, keeping the current node as the failed node.
-	if inst.FailedNodeID != nil {
-		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *inst.FailedNodeID); err != nil {
+	if fresh.FailedNodeID != nil {
+		if err := e.instances.UpdateCurrentNode(ctx, instanceID, *fresh.FailedNodeID); err != nil {
 			return nil, fmt.Errorf("failed to update current node: %w", err)
 		}
 	}
@@ -2531,6 +2634,27 @@ func (e *Engine) retryTransitionLocked(
 	if e.dismissals != nil {
 		if err := e.dismissals.ClearForInstance(ctx, instanceID); err != nil {
 			return nil, fmt.Errorf("failed to clear dismissals on retry: %w", err)
+		}
+	}
+
+	// Only a manual Retry of an exhausted, open visit grants more attempts.
+	// A live position (already reopened, including one whose state write failed)
+	// resumes without another grant; a new visit starts at attempt 1.
+	if retries != nil && invs != nil {
+		if node, wf, ok := retryVisitSelection(fresh); ok {
+			inv, ierr := invs.Begin(ctx, instanceID, node.ID)
+			if ierr != nil {
+				return nil, fmt.Errorf("failed to begin invocation on retry: %w", ierr)
+			}
+			progress, _, _, lerr := retries.LoadRetryState(ctx, inv.ID)
+			if lerr != nil {
+				return nil, fmt.Errorf("failed to load retry state on retry: %w", lerr)
+			}
+			if progress.Exhausted {
+				if rerr := retries.ReopenRetryBudget(ctx, inv.ID, retryAttemptBudget(node, wf)); rerr != nil {
+					return nil, fmt.Errorf("failed to reopen retry budget on retry: %w", rerr)
+				}
+			}
 		}
 	}
 
@@ -2558,11 +2682,16 @@ func (e *Engine) Retry(ctx context.Context, instanceID uuid.UUID, variableEdits 
 		return fmt.Errorf("group task %s has an immutable terminal outcome: %w", instanceID, instance.ErrCannotRetry)
 	}
 
+	// Capture the stores before taking walkersMu: engine.mu and walkersMu are
+	// never nested.
+	retries := e.retryStore()
+	invs := e.invocationStore()
+
 	// From the live hold read through the running transition and walker
 	// registration, one walkersMu section: a hold raised before the read refuses
 	// with nothing written, and one raised after it cannot stop a retry whose
 	// walker the report can already see.
-	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits)
+	runCtx, err := e.retryTransitionLocked(ctx, instanceID, inst, variableEdits, retries, invs)
 	if err != nil {
 		return err
 	}

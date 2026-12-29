@@ -150,6 +150,11 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	// inherited from the host, so only a test's own setting reaches here.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ARBITRON_MASTER_KEY", "XV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV0=")
+	// Without an llm section the root would probe the host's claude, whose
+	// writes to HOME change the execution revision (see lifecycleClaudeStub).
+	if !strings.Contains("\n"+profiles, "\nllm:") {
+		profiles = lifecycleClaudeStub(t) + profiles
+	}
 	root := t.TempDir()
 	ws := filepath.Join(root, "workspaces")
 	require.NoError(t, os.MkdirAll(ws, 0700))
@@ -576,4 +581,21 @@ func lifecycleClaudeStub(t *testing.T) string {
 	// would run the host's binary instead; pin it to the stub as well.
 	t.Setenv("ARBITRON_LLM_BINARYPATH", stub)
 	return "llm:\n  binarypath: " + stub + "\n"
+}
+
+// ERROR: a lifecycle root that names no llm section never falls back to the
+// host's claude. Its first use writes $HOME/.claude.json, which changes the
+// execution revision while a test is preparing a following profile.
+func TestLifecycleRootNeverUsesHostClaude(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\necho \"$@\" >> '"+marker+"'\nexit 1\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ARBITRON_LLM_BINARYPATH", "") // Restores any inherited value.
+	require.NoError(t, os.Unsetenv("ARBITRON_LLM_BINARYPATH"))
+	ds, _, _ := buildLifecycleRoot(t, "profiles: []\n", &lifecycleHTTP{source: []string{rootOld}})
+	ctx := lifecycleConnection(t, ds)
+	require.NoError(t, ds.Start(ctx))
+	rnrAwaitProbePass(t, ds)
+	require.NoFileExists(t, marker, "the host's claude must not run in a lifecycle root")
 }
