@@ -39,7 +39,9 @@
 #     changes refuse it; unrelated unstaged edits are kept.
 #   - The branch ref moves last, compare-and-swap on the old head. A failure
 #     or a HUP, INT or TERM, restores the index and the affected paths and
-#     leaves the old head.
+#     leaves the old head. A restore that fails or cannot be verified is said
+#     so on stderr; if the branch may still be at the merge, the merge's index
+#     and files stay with it.
 # On both paths, when <trusted root>/git-identity.json ({name, email}, written
 # by the owner) is a valid regular file, user.name and user.email are set in
 # the clone's local config, which the worktree shares. Otherwise they are left
@@ -327,10 +329,13 @@ for p; do
   if [ -e "./$pre" ] || [ -L "./$pre" ]; then cp -a "./$pre" "$slot/o" || exit 255; fi
   printf "%s\0%s\0" "$slot" "$pre" >> "$b/roots"
 done'
-# REMOVE and RESTORE <slot> <path>...: every saved path is removed, then put back.
+# REMOVE and RESTORE <slot> <path>...: every changed path is removed, then put
+# back. A path still identical to its saved copy is left alone, and one that
+# fails does not stop the others: the status reports it.
 # Neither goes through a symbolic link: a path below one is not removed through
 # it, and each destination is removed before its copy, so a root saved twice (a
 # link above several changed paths) is never copied into its own referent.
+# intact <copy> <path>: same type, mode, target or bytes, all the way down.
 # shellcheck disable=SC2016
 LINKED='linked() {
   a="$1"
@@ -339,24 +344,53 @@ LINKED='linked() {
     [ ! -L "./$a" ] || return 0
   done
 }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+intact() (
+  if [ -L "$1" ] || [ -L "$2" ]; then
+    [ -L "$1" ] && [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
+    exit
+  fi
+  [ -e "$1" ] && [ -e "$2" ] && [ "$(mode "$1")" = "$(mode "$2")" ] || exit 1
+  if [ -d "$1" ]; then
+    [ -d "$2" ] || exit 1
+    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+      [ ! -e "$e" ] && [ ! -L "$e" ] || intact "$e" "$2/${e##*/}" || exit 1
+    done
+    for e in "$2"/* "$2"/.[!.]* "$2"/..?*; do
+      [ ! -e "$e" ] && [ ! -L "$e" ] || [ -e "$1/${e##*/}" ] || [ -L "$1/${e##*/}" ] || exit 1
+    done
+  elif [ -f "$1" ]; then
+    [ -f "$2" ] && cmp -s "$1" "$2"
+  else
+    { [ -p "$1" ] && [ -p "$2" ]; } || { [ -S "$1" ] && [ -S "$2" ]; }
+  fi
+)
 '
 # shellcheck disable=SC2016
-REMOVE="$LINKED"'while [ $# -gt 0 ]; do linked "$2" || rm -rf "./$2" || exit 255; shift 2; done'
+REMOVE="$LINKED"'rc=0
+while [ $# -gt 0 ]; do
+  o="$1/o" p="$2"; shift 2
+  linked "$p" || intact "$o" "./$p" || rm -rf "./$p" || rc=1
+done
+exit "$rc"'
 # shellcheck disable=SC2016
-RESTORE="$LINKED"'while [ $# -gt 0 ]; do
+RESTORE="$LINKED"'rc=0
+while [ $# -gt 0 ]; do
   o="$1/o" p="$2"; shift 2
   [ -e "$o" ] || [ -L "$o" ] || continue
-  ! linked "$p" || exit 255
-  case "$p" in */*) mkdir -p "./${p%/*}" || exit 255 ;; esac
-  rm -rf "./$p" || exit 255
+  if linked "$p"; then rc=1; continue; fi
+  ! intact "$o" "./$p" || continue
+  case "$p" in */*) mkdir -p "./${p%/*}" || { rc=1; continue; } ;; esac
+  rm -rf "./$p" || rc=1
   if [ -d "$o" ] && [ ! -L "$o" ]; then
-    mkdir -p "./$p" && cp -af "$o/." "./$p/" || exit 255
+    mkdir -p "./$p" && cp -af "$o/." "./$p/" || rc=1
   else
-    cp -af "$o" "./$p" || exit 255
+    cp -af "$o" "./$p" || rc=1
   fi
-done'
+done
+exit "$rc"'
 # shellcheck disable=SC2016
-CHMOD='while [ $# -gt 0 ]; do [ ! -d "./$2" ] || chmod "$1" "./$2" || exit 255; shift 2; done'
+CHMOD='rc=0; while [ $# -gt 0 ]; do [ ! -d "./$2" ] || chmod "$1" "./$2" || rc=1; shift 2; done; exit "$rc"'
 # PRESENT <meta> <path>...: index-info lines for the old entries of the changed
 # paths that exist in the work tree.
 # shellcheck disable=SC2016
@@ -371,31 +405,48 @@ done'
 # in_work <command>...: run it in the work tree.
 in_work() ( cd "$WORK" && "$@" )
 
-# restore: puts the index and the affected paths back as they were.
+# restore: puts the index and the affected paths back as they were. Every
+# step is tried, whatever the others did.
 restore() {
-  cp -p "$SCR/index" "$GD/index" || return 1
-  [ -s "$SCR/roots" ] || return 0
-  in_work xargs -0 -n 2 sh -c "$REMOVE" sh < "$SCR/roots" &&
-    in_work xargs -0 -n 2 sh -c "$RESTORE" sh < "$SCR/roots" || return 1
-  [ ! -s "$SCR/modes" ] || in_work xargs -0 -n 2 sh -c "$CHMOD" sh < "$SCR/modes"
+  _bad=0
+  cp -p "$SCR/index" "$GD/index" || _bad=1
+  if [ -s "$SCR/roots" ]; then
+    in_work xargs -0 -n 2 sh -c "$REMOVE" sh < "$SCR/roots" || _bad=1
+    in_work xargs -0 -n 2 sh -c "$RESTORE" sh < "$SCR/roots" || _bad=1
+  fi
+  [ ! -s "$SCR/modes" ] || in_work xargs -0 -n 2 sh -c "$CHMOD" sh < "$SCR/modes" || _bad=1
+  return "$_bad"
 }
 
-# undo <reason>: restores the work tree and index, then fails.
+# take_back: moves the branch back from MERGE (compare-and-swap, tried whatever
+# an inspection might say), then restores. It succeeds only when the branch is
+# then read at PRE_HEAD; else WHY says what is left. When the swap failed and
+# the ref is unreadable or still at MERGE, the merge's files stay with it.
+take_back() {
+  _swapped=true
+  vg update-ref --no-deref "refs/heads/$BRANCH" "$PRE_HEAD" "$MERGE" 2>/dev/null || _swapped=false
+  _at="$(gx -C "$WORK" rev-parse --verify -q "refs/heads/$BRANCH")" || _at=
+  if [ "$_swapped" = false ] && { [ -z "$_at" ] || [ "$_at" = "$MERGE" ]; }; then
+    WHY="$BRANCH could NOT be restored to $PRE_HEAD; the work tree and index were left as they are"
+    return 1
+  fi
+  restore || { WHY="the work tree and index could NOT be restored"; return 1; }
+  [ "$_at" = "$PRE_HEAD" ] ||
+    { WHY="the work tree and index were restored, but $BRANCH could NOT be verified at $PRE_HEAD"; return 1; }
+}
+
+# undo <reason>: takes the merge back, then fails.
 undo() {
-  restore || fail "merging target '$TARGET' failed: $1; the work tree and index could NOT be restored"
+  take_back || fail "merging target '$TARGET' failed: $1; $WHY"
   PENDING=false
   fail "merging target '$TARGET' failed: $1; the branch is left at $PRE_HEAD"
 }
 
 # recover: run on exit. A signal (or set -e) that ends init between the first
-# write and the verified result takes the branch back from MERGE and restores.
+# write and the verified result takes the merge back.
 recover() {
   [ "$PENDING" = true ] || return 0
-  if [ "$(gx -C "$WORK" rev-parse "refs/heads/$BRANCH")" = "$MERGE" ]; then
-    vg update-ref --no-deref "refs/heads/$BRANCH" "$PRE_HEAD" "$MERGE" ||
-      { echo "init: $BRANCH could NOT be restored to $PRE_HEAD" >&2; return 0; }
-  fi
-  restore || echo "init: the work tree and index could NOT be restored" >&2
+  take_back || echo "init: $WHY" >&2
 }
 
 # on_branch: the work tree's HEAD is still the work branch, a plain ref.
@@ -445,25 +496,15 @@ publish() {
   fi
 
   on_branch || undo "HEAD is no longer $BRANCH"
-  vg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" || {
-    # It may have moved the branch and still failed: ask the ref.
-    [ "$(gx -C "$WORK" rev-parse "refs/heads/$BRANCH")" != "$MERGE" ] || unpublish "cannot update $BRANCH"
-    undo "cannot update $BRANCH"
-  }
-}
-
-# unpublish <reason>: moves the branch back from MERGE only, then restores.
-unpublish() {
-  vg update-ref --no-deref "refs/heads/$BRANCH" "$PRE_HEAD" "$MERGE" ||
-    fail "merging target '$TARGET' failed: $1; $BRANCH could NOT be restored to $PRE_HEAD"
-  undo "$1"
+  # It may move the branch and still fail: undo swaps it back whatever.
+  vg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" || undo "cannot update $BRANCH"
 }
 
 merge_target() {
   bind_metadata
   [ ! -e "$GD/MERGE_HEAD" ] || fail "a merge is already in progress in $WORK; not merging $TARGET"
   SCR="$(mktemp -d)" || fail "cannot create the scratch repository (mktemp)"
-  trap 'trap "" HUP INT TERM; recover; rm -rf "$SCR"' EXIT
+  trap 'trap "" HUP INT TERM; recover; chmod -R u+w "$SCR"; rm -rf "$SCR"' EXIT
   trap 'exit 1' HUP INT TERM
   scratch_repo
   merge_commit
@@ -475,17 +516,17 @@ merge_target() {
   fi
   publish
   if [ "$REUSED" = true ]; then
-    arb_sync || unpublish "$ARB_ERR"
+    arb_sync || undo "$ARB_ERR"
     HEAD_SHA="$ARB_HEAD"
-    _parents="$(tg rev-list --parents -n 1 "$HEAD_SHA")" || unpublish "cannot verify the merge commit"
-    BASE_SHA="$(tg merge-base "$HEAD_SHA" "$TARGET_SHA")" || unpublish "no merge-base after merging"
+    _parents="$(tg rev-list --parents -n 1 "$HEAD_SHA")" || undo "cannot verify the merge commit"
+    BASE_SHA="$(tg merge-base "$HEAD_SHA" "$TARGET_SHA")" || undo "no merge-base after merging"
   else
-    HEAD_SHA="$(vg rev-parse --verify "refs/heads/$BRANCH")" || unpublish "cannot verify the branch"
-    _parents="$(vg rev-list --parents -n 1 "$HEAD_SHA")" || unpublish "cannot verify the merge commit"
-    BASE_SHA="$(vg merge-base "$HEAD_SHA" "$TARGET_SHA")" || unpublish "no merge-base after merging"
+    HEAD_SHA="$(vg rev-parse --verify "refs/heads/$BRANCH")" || undo "cannot verify the branch"
+    _parents="$(vg rev-list --parents -n 1 "$HEAD_SHA")" || undo "cannot verify the merge commit"
+    BASE_SHA="$(vg merge-base "$HEAD_SHA" "$TARGET_SHA")" || undo "no merge-base after merging"
   fi
   [ "$HEAD_SHA" = "$MERGE" ] && [ "$_parents" = "$MERGE $PRE_HEAD $TARGET_SHA" ] &&
-    [ "$BASE_SHA" = "$TARGET_SHA" ] || unpublish "the result is not the expected merge commit"
+    [ "$BASE_SHA" = "$TARGET_SHA" ] || undo "the result is not the expected merge commit"
   PENDING=false
   MERGED=true
 }

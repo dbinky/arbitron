@@ -1102,6 +1102,72 @@ conflicted() {
     [ "$(cat "$WS/work/untracked.txt")" = new ]
     [ -z "$(ls -A "$T/tmp")" ]
   done
+
+  # The branch update moves the ref and fails, and the ref cannot be read
+  # back: compare-and-swap takes it back, but that is never claimed as seen.
+  local blind="case \" \$* \" in *' rev-parse '*refs/heads/arb/feat-x*) [ -e \"$T/reached-unseen\" ] && exit 128 ;; esac"
+  after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-unseen\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-unseen\"; exit 1; } ;; esac"
+  stub git "$blind; $after; exec \"$real\" \"\$@\""
+  TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+  [ -e "$T/reached-unseen" ]
+  refused "could NOT be verified at $OLD"
+  [[ "$stderr" != *"the branch is left at"* ]]
+  cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
+  [ ! -e "$WS/work/later.txt" ]
+  [ "$(cat "$WS/work/a.txt")" = mine ]
+  [ -z "$(ls -A "$T/tmp")" ]
+
+  # Nor can it be taken back: the published merge is reported and its index
+  # and files stay with it.
+  blind="case \" \$* \" in *' rev-parse '*refs/heads/arb/feat-x*) [ -e \"$T/reached-stuck\" ] && exit 128 ;; esac"
+  after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-stuck\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-stuck\"; }; exit 1 ;; esac"
+  stub git "$blind; $after; exec \"$real\" \"\$@\""
+  TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+  [ -e "$T/reached-stuck" ]
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"could NOT be restored to $OLD"* ]]
+  [[ "$stderr" != *"the branch is left at"* ]]
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
+  [ "$(cat "$WS/work/later.txt")" = advanced ]
+  [ "$(cat "$WS/work/a.txt")" = mine ]
+  git -C "$WS/work" diff --cached --quiet
+  [ -z "$(ls -A "$T/tmp")" ]
+}
+
+@test "a removal that fails during rollback does not stop the restore" {
+  stale_reuse
+  commit_file "$T/seed" a.txt changed
+  commit_file "$T/seed" z target
+  push_from_seed main
+  mkdir "$WS/work/z" "$T/tmp"
+  echo child > "$WS/work/z/child"
+  chmod 555 "$WS/work/z"
+  local before index real
+  before="$(listing)"
+  index="$(sha256sum < "$WS/src/.git/worktrees/work/index")"
+  TMPDIR="$T/tmp" init_lib
+  chmod u+w "$WS/work/z"
+  refused "the branch is left at $OLD"
+  chmod 555 "$WS/work/z"
+  [ "$(listing)" = "$before" ]
+  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
+  [ -z "$(ls -A "$T/tmp")" ]
+  chmod u+w "$WS/work/z"
+  rm -r "$WS/work/z"
+
+  # A path that really cannot be removed is reported; the others come back.
+  local old_a
+  old_a="$(cat "$WS/work/a.txt")"
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
+  stub rm "case \"\$*\" in '-rf ./later.txt') exit 1 ;; esac; exec \"$(command -v rm)\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  [ -e "$T/reached" ]
+  refused "the work tree and index could NOT be restored"
+  [ "$(cat "$WS/work/a.txt")" = "$old_a" ]
+  [ ! -e "$WS/work/z" ]
+  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
 }
 
 @test "a failed publication never writes through a restored symbolic link" {
