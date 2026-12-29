@@ -855,12 +855,14 @@ BATS_BODY='## Task 1: the gate
   [[ "$(detail)" == *"root_test must be"* ]]
 }
 
+# 0203 replaces the blanket rejection: a Bats test_defect root binds to the
+# suite at the base, and this base has none.
 @test "0120: a test_defect plan cannot name a bats root test" {
   BODY="$BATS_BODY" write_plan "$BATS_FM
 test_defect: true"
   check
   [ "$(j .verdict)" = reject ]
-  [[ "$(detail)" == *"test_defect plans name a Go root test, not a bats test"* ]]
+  [[ "$(detail)" == *"$NOT_BOUND"* ]]
 }
 
 @test "0120: a Go root in a directory named *.bats records no kind (a Go root)" {
@@ -1021,4 +1023,157 @@ $v"
     [ "$(j .race)" = false ]
     [ "$(recorded .race)" = false ]
   done
+}
+
+# --- decision 0203: Bats test-defect roots
+
+BATS_TITLE='the gate refuses: a missing file'
+BATS_TD_FM="$BATS_FM
+test_defect: true"
+NOT_BOUND='test_defect bats root_test must be declared exactly once in a regular file at the base'
+
+# decl <title> [<lead>] [<gap>]: one plain Bats block running the entry
+# script. Built with printf: a line starting "@test" here would be a test.
+decl() { printf '%s@test%s"%s" {\n  run sh scripts/arb/lib/gate.sh\n}\n' "${2:-}" "${3:- }" "$1"; }
+
+# commit_base: commit the work tree and make it the base.
+commit_base() {
+  git -C "$W" add -A
+  git -C "$W" commit -q --allow-empty -m bats-base
+  BASE="$(git -C "$W" rev-parse HEAD)"
+}
+
+# bats_base [<suite text>]: a base holding the entry script and the suite.
+bats_base() {
+  mkdir -p "$W/scripts/arb/lib" "$W/tests/arb"
+  printf '#!/bin/sh\nexit 0\n' > "$W/scripts/arb/lib/gate.sh"
+  rm -rf "$W/tests/arb/gate.bats"
+  if [ $# -gt 0 ]; then printf '%s\n' "$1" > "$W/tests/arb/gate.bats"
+  else decl "$BATS_TITLE" > "$W/tests/arb/gate.bats"; fi
+  commit_base
+}
+
+bats_check() { BODY="${2:-$BATS_BODY}" write_plan "${1:-$BATS_TD_FM}"; check; }
+
+assert_bound() {
+  local rec want
+  want='[{"dir":"tests/arb/gate.bats","name":"the gate refuses: a missing file","kind":"bats"}]'
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .test_defect)" = true ]
+  [ "$(j .test_file)" = tests/arb/gate.bats ]
+  [ "$(j '.root_tests | tojson')" = "$want" ]
+  [ "$(j .entry_kind)" = path ]
+  [ "$(j '.race | tojson')" = false ]
+  rec="$(PLANREC)/$(j .plan_sha256).json"
+  [ "$(jq -r .test_defect "$rec")" = true ]
+  [ "$(jq -r .test_file "$rec")" = tests/arb/gate.bats ]
+  [ "$(jq -c .root_tests "$rec")" = "$want" ]
+  [ "$(jq -r .entry_kind "$rec")" = path ]
+  [ "$(jq -c .race "$rec")" = false ]
+}
+
+# rejects <substring of a violation>: the last check rejected with it, rule 1.
+rejects() {
+  [ "$(j .verdict)" = reject ]
+  [ "$(rules)" = 1 ]
+  [[ "$(detail)" == *"$1"* ]]
+}
+
+@test "bats defect binds the base suite" {
+  bats_base
+  decl 'renamed at head' > "$W/tests/arb/gate.bats"
+  git -C "$W" commit -q -am head-change
+  printf 'dirty\n' > "$W/tests/arb/gate.bats"
+  bats_check
+  assert_bound
+  # and with no Go module at the base
+  git -C "$W" checkout -q -- tests/arb/gate.bats
+  git -C "$W" rm -q go.mod
+  bats_base
+  bats_check
+  assert_bound
+}
+
+@test "bats defect binds a declaration with complex body" {
+  bats_base "$(printf '@test "%s" {\n  python3 - <<PY\nlog = open("x", "w")\nlog.flush()\nPY\n  run sh scripts/arb/lib/gate.sh\n}\n' "$BATS_TITLE")"
+  bats_check
+  assert_bound
+  bats_base "$(decl "$BATS_TITLE"; decl "$BATS_TITLE and more")"
+  bats_check
+  assert_bound
+}
+
+@test "bats defect rejects missing and duplicate base tests" {
+  # no suite at the base
+  bats_base
+  rm "$W/tests/arb/gate.bats"; commit_base
+  bats_check; rejects "$NOT_BOUND"
+  # a directory in its place
+  mkdir -p "$W/tests/arb/gate.bats"
+  decl "$BATS_TITLE" > "$W/tests/arb/gate.bats/inner"; commit_base
+  bats_check; rejects "$NOT_BOUND"
+  # a symlink whose blob is a valid declaration
+  bats_base
+  h="$(decl "$BATS_TITLE" | git -C "$W" hash-object -w --stdin)"
+  git -C "$W" update-index --cacheinfo "120000,$h,tests/arb/gate.bats"
+  git -C "$W" commit -q -m symlink; BASE="$(git -C "$W" rev-parse HEAD)"
+  [ "$(git -C "$W" ls-tree "$BASE" tests/arb/gate.bats | cut -c1-6)" = 120000 ]
+  bats_check; rejects "$NOT_BOUND"
+  # no exact title: a comment, a longer title, a prefix of the line
+  for text in "$(decl "$BATS_TITLE" '# ')" "$(decl "$BATS_TITLE and more")" \
+    "$(decl "a $BATS_TITLE")" "$(decl other)"; do
+    bats_base "$text"
+    bats_check; rejects "$NOT_BOUND"
+  done
+  # the exact declaration only at HEAD
+  bats_base "$(decl other)"
+  decl "$BATS_TITLE" > "$W/tests/arb/gate.bats"
+  git -C "$W" commit -q -am head-only
+  bats_check; rejects "$NOT_BOUND"
+  # two declarations, however the second is spaced or quoted
+  for text in "$(decl "$BATS_TITLE"; decl "$BATS_TITLE")" \
+    "$(decl "$BATS_TITLE"; decl "$BATS_TITLE" '  ' '   ')" \
+    "$(decl "$BATS_TITLE"; decl "$BATS_TITLE" '' "$(printf '\t')")" \
+    "$(decl "$BATS_TITLE"; printf "@test '%s'  { true; }\n" "$BATS_TITLE")"; do
+    bats_base "$text"
+    bats_check; rejects "$NOT_BOUND"
+  done
+}
+
+@test "bats defect rejects race and multiple roots" {
+  bats_base
+  bats_check; assert_bound
+  for v in true false; do
+    bats_check "$BATS_TD_FM
+race: $v"
+    rejects "race is a Go-only declaration"
+  done
+  for second in "tests/arb/gate.bats:other" "adapter/runner:TestDispatch_Root"; do
+    bats_check "$(printf '%s\n' "$BATS_TD_FM" | sed "s|^root_test: .*|root_test: [tests/arb/gate.bats:$BATS_TITLE, $second]|;s|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh, tests/arb/gate.bats, adapter/runner/]|;s|^entry_point: .*|entry_point: scripts/arb/lib/gate.sh|")" \
+      "$BATS_BODY
+- [ ] also $second"
+    [ "$(j .verdict)" = reject ]
+    [[ "$(detail)" == *"test_defect plans name exactly one root_test"* ]]
+  done
+}
+
+@test "bats defect retains path and scope rules" {
+  bats_base
+  bats_check; assert_bound
+  bats_check "$(printf '%s\n' "$BATS_TD_FM" | sed 's|^entry_point: .*|entry_point: Existing|')"
+  rejects "a bats root test needs a path entry_point"
+  bats_check "$(printf '%s\n' "$BATS_TD_FM" | sed 's|^scope_paths: .*|scope_paths: [tests/arb/gate.bats]|')"
+  rejects "entry_point path is outside scope_paths"
+  bats_check "$(printf '%s\n' "$BATS_TD_FM" | sed 's|^scope_paths: .*|scope_paths: [scripts/arb/lib/gate.sh]|')"
+  rejects "root_test package is outside scope_paths"
+  bats_check "$BATS_TD_FM" '## Task 1: the gate
+- [ ] make it pass'
+  rejects "root_test is not named in any task step"
+  # a sample suite stays for ordinary Bats slices only
+  mkdir -p "$W/samples/x"
+  decl "$BATS_TITLE" > "$W/samples/x/gate_test.bats"; commit_base
+  bats_check "$(printf '%s\n' "$BATS_TD_FM" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|g')" \
+    "$(printf '%s\n' "$BATS_BODY" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|')"
+  rejects "test_defect bats root_test must be in tests/arb/"
 }

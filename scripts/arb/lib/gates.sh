@@ -2016,42 +2016,6 @@ uses_entry() {
     }'
 }
 
-# bats_root_block <suite-at-H> <test name>: print the body of the one
-# @test "<name>" { block. Fails unless no other line holding "@test" names
-# <name> (whatever its spacing or form), the definition starts at column 0
-# and ends in "{", and the body ends at a "}" at column 0 (a trailing
-# "# comment" allowed) with no "}" word, function definition or @test line
-# inside it; no hand-written test_* function and no control byte anywhere. Plain titles only (slice-check refuses quotes, backslashes and
-# "$" in a bats root name). Strings come through ENVIRON: awk -v would
-# expand escapes.
-bats_root_block() {
-  # Control bytes (NUL, CR and the like) fail: bats strips some of them
-  # before parsing, so the suite it runs is not the text checked here.
-  tg show "$H:$1" > "$TMP/root.suite" 2>/dev/null || return 1
-  [ "$(wc -c < "$TMP/root.suite")" = "$(tr -d '\000' < "$TMP/root.suite" | wc -c)" ] || return 1
-  ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$TMP/root.suite" || return 1
-  ARB_N="$2" awk '
-    BEGIN { n = ENVIRON["ARB_N"]; d = "@test \"" n "\"" }
-    # A hand-written test_* function could replace the function bats
-    # generates for the root.
-    # Any form: after any non-name character, with any body or none on the
-    # line. A ":" after the parentheses is Python (def test_a():), not shell.
-    /(^|[^A-Za-z0-9_])function[ \t]+test_/ || /(^|[^A-Za-z0-9_])test_[A-Za-z0-9_-]*[ \t]*\([ \t]*\)([ \t]*[^ \t:]|[ \t]*$)/ { bad = 1 }
-    !inb && /@test/ && index($0, n) > 0 {
-      defs++
-      if (index($0, d) != 1 || substr($0, length(d) + 1) !~ /^[ \t]*\{[ \t]*$/) bad = 1
-      if (!closed) inb = 1
-      next
-    }
-    inb && /^\}[ \t]*(#.*)?$/ { inb = 0; closed = 1; next }
-    inb {
-      if ($0 ~ /(^|[ \t;&|])\}([ \t;&|<>]|$)/ || $0 ~ /@test/ || $0 ~ /(^|[ \t;&|(])function[ \t]/ ||
-          $0 ~ /[A-Za-z_][A-Za-z0-9_:.-]*[ \t]*\([ \t]*\)/) bad = 1
-      print; next
-    }
-    END { exit (defs == 1 && closed && !bad && !inb) ? 0 : 1 }' "$TMP/root.suite"
-}
-
 # bats_names_path <body file> <path>: a line of the body, without comments
 # (a "#" at the start of a word: after the line start, a blank or one of
 # ; & | ( ) ), names <path> as a whole word. One forward scan per line
@@ -2123,7 +2087,7 @@ if want wiring; then
         if [ -z "$d" ] || [ -z "$n" ]; then werr="$werr root test without its package: $n;"; continue; fi
         if [ "$k" = bats ]; then
           if [ "$EKIND" != path ]; then werr="$werr $d:$n: a bats root test needs a path entry point, not $ENTRY;"; continue; fi
-          if ! bats_root_block "$d" "$n" > "$TMP/root.body"; then
+          if ! bats_root_block "$H" "$d" "$n" > "$TMP/root.body"; then
             werr="$werr $d:$n is not one plain @test block in $d (defined once, at the start of a line, closed by a } at the start of a line);"; continue
           fi
           if ! bats_names_path "$TMP/root.body" "$ENTRY"; then

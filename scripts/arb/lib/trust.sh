@@ -276,6 +276,49 @@ arb_snapshot() {
   rm -f "$_sidx"
 }
 
+# bats_root_block <sha> <suite> <test name>: print the body of the one
+# @test "<name>" { block. Fails unless no other line holding "@test" names
+# <name> (whatever its spacing or form), the definition starts at column 0
+# and ends in "{", and the body ends at a "}" at column 0 (a trailing
+# "# comment" allowed) with no "}" word, function definition or @test line
+# inside it; no hand-written test_* function and no control byte anywhere. Plain titles only (slice-check refuses quotes, backslashes and
+# "$" in a bats root name). Strings come through ENVIRON: awk -v would
+# expand escapes.
+bats_root_block() {
+  _bs="$(mktemp)" || return 1
+  _brc=0
+  _bats_root_block "$_bs" "$@" || _brc=$?
+  rm -f "$_bs"
+  return "$_brc"
+}
+_bats_root_block() {
+  # Control bytes (NUL, CR and the like) fail: bats strips some of them
+  # before parsing, so the suite it runs is not the text checked here.
+  tg show "$2:$3" > "$1" 2>/dev/null || return 1
+  [ "$(wc -c < "$1")" = "$(tr -d '\000' < "$1" | wc -c)" ] || return 1
+  ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$1" || return 1
+  ARB_N="$4" awk '
+    BEGIN { n = ENVIRON["ARB_N"]; d = "@test \"" n "\"" }
+    # A hand-written test_* function could replace the function bats
+    # generates for the root.
+    # Any form: after any non-name character, with any body or none on the
+    # line. A ":" after the parentheses is Python (def test_a():), not shell.
+    /(^|[^A-Za-z0-9_])function[ \t]+test_/ || /(^|[^A-Za-z0-9_])test_[A-Za-z0-9_-]*[ \t]*\([ \t]*\)([ \t]*[^ \t:]|[ \t]*$)/ { bad = 1 }
+    !inb && /@test/ && index($0, n) > 0 {
+      defs++
+      if (index($0, d) != 1 || substr($0, length(d) + 1) !~ /^[ \t]*\{[ \t]*$/) bad = 1
+      if (!closed) inb = 1
+      next
+    }
+    inb && /^\}[ \t]*(#.*)?$/ { inb = 0; closed = 1; next }
+    inb {
+      if ($0 ~ /(^|[ \t;&|])\}([ \t;&|<>]|$)/ || $0 ~ /@test/ || $0 ~ /(^|[ \t;&|(])function[ \t]/ ||
+          $0 ~ /[A-Za-z_][A-Za-z0-9_:.-]*[ \t]*\([ \t]*\)/) bad = 1
+      print; next
+    }
+    END { exit (defs == 1 && closed && !bad && !inb) ? 0 : 1 }' "$1"
+}
+
 # arb_sha256: the SHA-256 (hex) of stdin.
 arb_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
