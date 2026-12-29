@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/arbitron/arbitron/adapter/claudecli"
+	"github.com/arbitron/arbitron/adapter/codex"
 	runnerinventory "github.com/arbitron/arbitron/adapter/runner/inventory"
 	"github.com/arbitron/arbitron/domain/provider"
 	"github.com/arbitron/arbitron/domain/runner"
@@ -86,4 +90,92 @@ func TestSyncingConnStore_ResyncUsesNonCancelledContext(t *testing.T) {
 	require.NoError(t, store.Delete(ctx, "a"), "a caller cancellation after commit must not skip the resync")
 	assert.NoError(t, syncErr)
 	assert.Equal(t, []string{"delete a"}, inner.writes)
+}
+
+type rsListOnce struct {
+	mu       sync.Mutex
+	conns    []provider.Connection
+	failNext int
+	calls    int
+}
+
+func (l *rsListOnce) List(context.Context) ([]provider.Connection, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	if l.failNext > 0 {
+		l.failNext--
+		return nil, errors.New("connection-list-dependency-marker")
+	}
+	return l.conns, nil
+}
+
+type rsVersionRunner struct{}
+
+func (rsVersionRunner) Run(_ context.Context, spec claudecli.RunSpec) (<-chan string, func() error, error) {
+	lines := []string{}
+	if strings.Join(spec.Args, " ") == "--version" {
+		if strings.Contains(spec.Bin, "codex") {
+			lines = []string{"codex-cli 0.171.0"}
+		} else {
+			lines = []string{"2.1.330 (Claude Code)"}
+		}
+	}
+	ch := make(chan string, len(lines))
+	for _, line := range lines {
+		ch <- line
+	}
+	close(ch)
+	return ch, func() error { return nil }, nil
+}
+
+func TestBuiltinSourceSync_ConnectionListFailurePreservesCommittedInventoryAndRetries(t *testing.T) {
+	ctx := context.Background()
+	reg := rsRegistry(t)
+	lister := &rsListOnce{conns: []provider.Connection{{Name: "acme", Provider: "openrouter"}}}
+	versionRunner := rsVersionRunner{}
+	sourceSync := newBuiltinSourceSync(builtinSourceSyncDeps{
+		Registry: reg,
+		Inventory: runnerinventory.Config{
+			ClaudeBinary: "/opt/claude",
+			Codex:        codex.Config{BinaryPath: "/opt/codex", Runner: versionRunner},
+			Runner:       versionRunner,
+			Connections:  lister,
+			LookPath:     func(string) (string, error) { return "", errors.New("not found") },
+		},
+		StepLimit: 8, RunnerVersion: "test", WorkspaceRoot: "/srv/ws", Logger: slog.Default(),
+	})
+	registration := newRunnerRegistration(sourceSync.Sync, nil)
+	require.NoError(t, registration.syncOnce(ctx))
+	require.Equal(t, runner.RegistrationReady, registration.Status().State)
+	rn, committedSources, err := reg.GetRunner(ctx, runner.BuiltInRunnerID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"claude-code": "2.1.330", "codex": "0.171.0"}, rn.HarnessVersions)
+
+	lister.failNext = 1
+	err = registration.syncOnce(ctx)
+	require.Error(t, err, "a connection-list failure is an unsuccessful Sync")
+	status := registration.Status()
+	assert.Equal(t, runner.RegistrationFailing, status.State)
+	assert.Equal(t, "could not list saved connections", status.LastError)
+	assert.True(t, registration.registered(), "a later failure leaves first success closed")
+	got, gotSources, err := reg.GetRunner(ctx, runner.BuiltInRunnerID)
+	require.NoError(t, err)
+	assert.Equal(t, rn.HarnessVersions, got.HarnessVersions, "committed harness inventory is preserved")
+	assert.ElementsMatch(t, committedSources, gotSources, "committed sources are preserved")
+
+	require.NoError(t, registration.syncOnce(ctx), "the normal retry succeeds once listing recovers")
+	assert.Equal(t, runner.RegistrationReady, registration.Status().State)
+	assert.True(t, registration.registered())
+	_, retriedSources, err := reg.GetRunner(ctx, runner.BuiltInRunnerID)
+	require.NoError(t, err)
+	assert.Contains(t, rsSourceIDsFrom(retriedSources), runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredServerConnection, "acme"))
+}
+
+func rsSourceIDsFrom(sources []runner.Source) []runner.SourceID {
+	out := make([]runner.SourceID, 0, len(sources))
+	for _, s := range sources {
+		out = append(out, s.ID)
+	}
+	return out
 }

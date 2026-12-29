@@ -26,6 +26,10 @@ type HubDeps struct {
 	Notifier *PoolNotifier
 	Clock    func() time.Time
 	Config   HubConfig
+	// TickDone, when set, observes completion of each Tick pass (including
+	// automatic worker passes). Tests use it to await real background work;
+	// production leaves it nil.
+	TickDone func()
 }
 
 // Hub owns every remote runner session in this server process.
@@ -44,6 +48,7 @@ type Hub struct {
 	notifier          *PoolNotifier
 	now               func() time.Time
 	cfg               HubConfig
+	tickDone          func()
 
 	// admitMu serialises admission with loss/revocation so a revoked or lost
 	// runner can never be re-admitted halfway through being torn down.
@@ -93,7 +98,7 @@ func NewHub(d HubDeps) *Hub {
 		d.Clock = time.Now
 	}
 	return &Hub{
-		inbox: d.Inbox, reg: d.Registry, ledger: d.Ledger, events: d.Events, health: d.Health, notifier: d.Notifier, now: d.Clock, cfg: c,
+		inbox: d.Inbox, reg: d.Registry, ledger: d.Ledger, events: d.Events, health: d.Health, notifier: d.Notifier, now: d.Clock, cfg: c, tickDone: d.TickDone,
 		sessions: map[RunnerID]*Session{}, contact: map[RunnerID]time.Time{}, revoked: map[RunnerID]bool{},
 		telemetry: map[RunnerID][]Telemetry{}, jobs: map[uuid.UUID]*remoteJob{},
 		probes: map[uuid.UUID]*pendingProbe{}, observed: map[SourceID]observationMark{},

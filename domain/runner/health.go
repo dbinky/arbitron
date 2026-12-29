@@ -203,6 +203,7 @@ func (m *HealthMonitor) ApplyOutcome(ctx context.Context, id SourceID, o SourceO
 // Tick is one pass: due read-only probes, reset-driven probation, bounded
 // confirmations and congestion expiry.
 func (m *HealthMonitor) Tick(ctx context.Context) error {
+	localAdmitted := m.registrationComplete()
 	snap, err := m.d.Registry.Snapshot(ctx)
 	if err != nil {
 		return err
@@ -212,7 +213,7 @@ func (m *HealthMonitor) Tick(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if probesLocally(s) && !m.registrationComplete() {
+		if probesLocally(s) && !localAdmitted {
 			continue
 		}
 		if _, err := m.probe(ctx, s, now, false); err != nil && !errors.Is(err, ErrSourceNotFound) {

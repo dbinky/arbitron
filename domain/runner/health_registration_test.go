@@ -100,3 +100,36 @@ func TestHealthMonitor_StartTickerSeamStartsOnceAndStopsOnCancel(t *testing.T) {
 	assert.Equal(t, 1, tickerCalls, "Start is start-once")
 	assert.Equal(t, 1, stopCalls, "cancellation stops the injected ticker exactly once")
 }
+
+type hmSnapshotThenReadyRegistry struct {
+	*hmRegistry
+	onSnapshot func()
+}
+
+func (r *hmSnapshotThenReadyRegistry) Snapshot(ctx context.Context) (PoolSnapshot, error) {
+	snap, err := r.hmRegistry.Snapshot(ctx)
+	if r.onSnapshot != nil {
+		r.onSnapshot()
+		r.onSnapshot = nil
+	}
+	return snap, err
+}
+
+func TestHealthMonitor_RegistrationGateUsesEligibilityEstablishedBeforeSnapshot(t *testing.T) {
+	src := hmSource(hmAnth, CredAnthropicSubscription)
+	reset := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)
+	src.Health.Capacity, src.Health.ResetAt = CapacityExhausted, &reset
+	f := newHMFixture(t, src)
+	reg := &hmRegistrationStub{first: make(chan struct{})}
+	f.mon.d.Registry = &hmSnapshotThenReadyRegistry{hmRegistry: f.reg, onSnapshot: reg.markReady}
+	f.mon.d.Registration = reg
+
+	require.NoError(t, f.mon.Tick(context.Background()))
+	assert.Zero(t, f.prober.calls[hmAnth], "a snapshot taken before first success is not processed when registration completes during the snapshot")
+	assert.Equal(t, CapacityExhausted, f.reg.health(hmAnth).Capacity)
+	assert.Zero(t, f.reg.records)
+
+	f.tick(t)
+	assert.Equal(t, 1, f.prober.calls[hmAnth], "the next pass sees the established first success")
+	assert.Positive(t, f.reg.records)
+}

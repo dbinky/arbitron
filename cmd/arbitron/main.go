@@ -1370,6 +1370,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: registration.syncOnce,
 		InventoryTicker: modelDeps.RunnerTicker,
 		MonitorTicker:   modelDeps.RunnerHealthTicker,
+		HubTickDone:     modelDeps.HubTickDone,
 		TransportReady:  readiness.Ready,
 		Registration:    registration,
 		Factory:         providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
@@ -1458,7 +1459,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		Status: runnerPool.projector, Notifier: runnerPool.notifier,
 		Workspaces: wsMgr, Capabilities: capabilityRules, Clock: time.Now,
 		Supervisor: builtinSup, Sessions: sessionInventory, Audit: auditSvc,
-		BootID: bootID, Leases: leases,
+		BootID: bootID, Leases: leases, DrainTickDone: modelDeps.DrainTickDone,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wiring workspace mobility: %w", err)

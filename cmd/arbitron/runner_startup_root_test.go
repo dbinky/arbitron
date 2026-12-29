@@ -1367,6 +1367,16 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 	})
 }
 
+func setStartupRunnerHeartbeat(t *testing.T, f *startupFixture) {
+	t.Helper()
+	b, err := os.ReadFile(f.configPath)
+	require.NoError(t, err)
+	old := "runners:\n  probeintervalseconds:"
+	replacement := "runners:\n  heartbeatseconds: 1\n  suspectafterseconds: 2\n  lostafterseconds: 3\n  offerttlseconds: 2\n  probeintervalseconds:"
+	require.Contains(t, string(b), old)
+	require.NoError(t, os.WriteFile(f.configPath, []byte(strings.Replace(string(b), old, replacement, 1)), 0o600))
+}
+
 // TestRunnerStartupNoNetworkRoot is the slice root: the production stdio
 // startup makes no harness launch, catalog fetch or provider call before the
 // transport readiness boundary, and explicit operations refuse retryably
@@ -1374,9 +1384,32 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 	t.Run("startup_and_idle", func(t *testing.T) {
 		f := newStartupFixture(t, 60)
-		var fetches, providerCalls atomic.Int32
+		setStartupRunnerHeartbeat(t, f)
+		var fetches, providerCalls, invTickers, healthTickers atomic.Int32
+		hubTicks := make(chan struct{}, 16)
+		drainTicks := make(chan struct{}, 16)
 		runnerFake := newStartupCountedRunner("claude")
 		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.HubTickDone = func() {
+			select {
+			case hubTicks <- struct{}{}:
+			default:
+			}
+		}
+		deps.DrainTickDone = func() {
+			select {
+			case drainTicks <- struct{}{}:
+			default:
+			}
+		}
+		deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) {
+			invTickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) {
+			healthTickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan struct{})
@@ -1425,6 +1458,33 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		require.NoError(t, ds.mobility.Drain.Tick(hctx))
 		hcancel()
 		assert.Zero(t, runnerFake.total())
+		// Observe the automatic Hub loop and the Drain notifier wake through
+		// the real workers started by Start, not only the direct Ticks above.
+		dropTick := func(ch chan struct{}) {
+			for {
+				select {
+				case <-ch:
+				default:
+					return
+				}
+			}
+		}
+		dropTick(hubTicks)
+		dropTick(drainTicks)
+		select {
+		case <-hubTicks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("automatic Hub worker pass did not complete while idle")
+		}
+		ds.runners.notifier.Notify()
+		select {
+		case <-drainTicks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("automatic Drain worker pass did not complete while idle")
+		}
+		assert.Zero(t, runnerFake.total(), "automatic Hub/Drain passes trigger no detection")
+		assert.Zero(t, fetches.Load())
+		assert.Zero(t, providerCalls.Load())
 
 		pipe.initialize(2 * time.Second)
 		assert.Zero(t, runnerFake.total(), "initialize response launches nothing")
@@ -1442,8 +1502,33 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.Equal(t, 1, runnerFake.total())
 		assert.Zero(t, fetches.Load())
 		assert.Zero(t, providerCalls.Load())
+		// Repeated notifications on the real stdio transport must not start a
+		// second inventory or monitor worker while the first launch is held.
+		pipe.initialized()
+		pipe.initialized()
+		select {
+		case call := <-runnerFake.entered:
+			t.Fatalf("repeated initialized notification launched duplicate inventory: %+v", call)
+		case <-time.After(250 * time.Millisecond):
+		}
+		assert.Equal(t, 1, runnerFake.total(), "repeated initialized notifications do not duplicate inventory")
 		runnerFake.Release()
 		awaitStartupRegistration(t, ds, 10*time.Second)
+		require.Eventually(t, func() bool { return invTickers.Load() == 1 }, 2*time.Second, 10*time.Millisecond, "one inventory worker ticker")
+		require.Eventually(t, func() bool { return healthTickers.Load() == 1 }, 2*time.Second, 10*time.Millisecond, "one health worker ticker")
+		// Drain the remaining launches of the single initial inventory pass
+		// (Claude then Codex detection) before measuring repeated notifications.
+		drainEntered := func() {
+			for {
+				select {
+				case <-runnerFake.entered:
+				default:
+					return
+				}
+			}
+		}
+		drainEntered()
+		baselineLaunches := runnerFake.total()
 
 		_, sources, err := ds.runners.registry.GetRunner(admin, runner.BuiltInRunnerID)
 		require.NoError(t, err)
@@ -1455,9 +1540,19 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.True(t, ids[runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredOpenAISubscription, "")])
 		assert.True(t, ids[runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredNone, "")])
 		assert.True(t, ids[runner.MakeSourceID(runner.BuiltInRunnerID, runner.CredLocalHarness, "pi")])
+		pipe.initialized()
+		pipe.initialized()
 		after := pipe.call("list-after", "runner_list", map[string]any{}, 2*time.Second)
 		require.False(t, after.IsError, after.Text)
 		assert.Contains(t, after.Text, "claude-code")
+		select {
+		case call := <-runnerFake.entered:
+			t.Fatalf("post-ready repeated notification or tool activity launched duplicate inventory: %+v", call)
+		case <-time.After(250 * time.Millisecond):
+		}
+		assert.Equal(t, baselineLaunches, runnerFake.total(), "repeated initialized notifications and list activity do not duplicate inventory")
+		assert.Equal(t, int32(1), invTickers.Load(), "only one inventory worker ticker exists")
+		assert.Equal(t, int32(1), healthTickers.Load(), "only one health worker ticker exists")
 		assert.Zero(t, fetches.Load(), "standalone MCP registers no automatic catalog loop")
 	})
 
@@ -2254,4 +2349,42 @@ func mustRegistrationState(t *testing.T, ds *domainStack, base context.Context) 
 	code, body, raw := restRunnerRequest(t, ds, base, http.MethodGet, "/api/v1/runners")
 	require.Equal(t, http.StatusOK, code, raw)
 	return registrationFromBody(t, body).State
+}
+
+func TestRunnerStartupCancelledBeforeReadinessDoesNotAdmit(t *testing.T) {
+	f := newStartupFixture(t, 60)
+	var fetches, providerCalls, invTickers, healthTickers atomic.Int32
+	runnerFake := newStartupCountedRunner("claude")
+	deps := f.deps(runnerFake, &fetches, &providerCalls)
+	deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) {
+		invTickers.Add(1)
+		return make(chan time.Time), func() {}
+	}
+	deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) {
+		healthTickers.Add(1)
+		return make(chan time.Time), func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ds, err := startMCPStack(ctx, f.configPath, deps)
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(context.Background()) })
+	assert.Zero(t, runnerFake.total())
+
+	cancel()
+	select {
+	case <-ds.lifecycleContext().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("lifecycle context did not cancel")
+	}
+	ds.startReadyWorkers(ds.lifecycleContext())
+	assert.False(t, ds.transportReady(), "a cancelled lifecycle context never publishes readiness")
+	assert.Equal(t, runner.RegistrationPending, ds.runners.registration.Status().State)
+	select {
+	case call := <-runnerFake.entered:
+		t.Fatalf("cancelled readiness admitted a probe: %+v", call)
+	case <-time.After(300 * time.Millisecond):
+	}
+	assert.Zero(t, runnerFake.total(), "cancelled readiness launches no harness")
+	assert.Zero(t, invTickers.Load(), "cancelled readiness starts no inventory worker")
+	assert.Zero(t, healthTickers.Load(), "cancelled readiness starts no health worker")
 }

@@ -32,7 +32,11 @@ type ModelDependencies struct {
 	// RunnerHealthTicker overrides only the health monitor's tick channel,
 	// preserving the production cadence. Nil retains time.NewTicker.
 	RunnerHealthTicker func(time.Duration) (<-chan time.Time, func())
-	ModelStateSecret   []byte
+	// HubTickDone and DrainTickDone observe completed automatic Hub/Drain
+	// worker passes for startup regressions. Nil retains no observer.
+	HubTickDone      func()
+	DrainTickDone    func()
+	ModelStateSecret []byte
 
 	// unownedTestPeer marks a test-only peer stack that shares a database
 	// another process already owns (the real binary or the primary test
@@ -230,16 +234,19 @@ func (ds *domainStack) startReadyWorkers(ctx context.Context) {
 	if ds.closed || ds.readyStarted {
 		return
 	}
-	if ds.readiness == nil {
-		ds.readiness = newReadinessState()
-	}
-	ds.readyStarted = true
 	if ctx == nil {
 		ctx = ds.lifecycleCtx
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil || (ds.lifecycleCtx != nil && ds.lifecycleCtx.Err() != nil) {
+		return
+	}
+	if ds.readiness == nil {
+		ds.readiness = newReadinessState()
+	}
+	ds.readyStarted = true
 	// Publish admission before starting any worker, independently of
 	// registration status.
 	ds.readiness.Signal()

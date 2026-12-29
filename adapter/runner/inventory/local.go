@@ -31,6 +31,16 @@ type Config struct {
 
 var ErrNoConnectionLister = errors.New("inventory: a connection lister is required")
 
+// ConnectionListError distinguishes a connection-list failure from harness
+// detection failures. Sync must treat it as a failed registration, not fall
+// back to a connections-only commit that would drop detected harness facts.
+type ConnectionListError struct{ Err error }
+
+func (e *ConnectionListError) Error() string {
+	return fmt.Sprintf("inventory: list connections: %v", e.Err)
+}
+func (e *ConnectionListError) Unwrap() error { return e.Err }
+
 // DetectLocal reports harness presence/versions and the current connections.
 func DetectLocal(ctx context.Context, cfg Config) (runner.InventoryInput, error) {
 	if cfg.Connections == nil {
@@ -78,7 +88,7 @@ func DetectLocal(ctx context.Context, cfg Config) (runner.InventoryInput, error)
 	}
 	conns, err := cfg.Connections.List(ctx)
 	if err != nil {
-		return runner.InventoryInput{}, fmt.Errorf("inventory: list connections: %w", err)
+		return in, &ConnectionListError{Err: err}
 	}
 	in.Connections = conns
 	return in, nil

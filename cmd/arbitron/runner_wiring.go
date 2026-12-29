@@ -241,6 +241,10 @@ func (s *builtinSourceSync) Sync(ctx context.Context) error {
 	defer s.mu.Unlock()
 	in, err := s.d.Detect(ctx, s.d.Inventory)
 	if err != nil {
+		var listErr *runnerinventory.ConnectionListError
+		if errors.As(err, &listErr) {
+			return newRegistrationSyncError("could not list saved connections", fmt.Errorf("listing connections for the built-in runner: %w", listErr.Err))
+		}
 		s.d.Logger.Error("runner inventory detection failed; registering built-in sources from connections only")
 		conns, lerr := s.d.Inventory.Connections.List(ctx)
 		if lerr != nil {
@@ -380,6 +384,7 @@ type runnerStackDeps struct {
 	InventoryTicker     func(time.Duration) (<-chan time.Time, func())
 	Registration        *runnerRegistration
 	MonitorTicker       func(time.Duration) (<-chan time.Time, func())
+	HubTickDone         func()
 	LLMTimeout          time.Duration
 }
 
@@ -459,6 +464,7 @@ func newRunnerStack(d runnerStackDeps) (*runnerStack, error) {
 		DB: d.DB, Runners: d.Config, ServerRoot: d.ServerRoot, Registry: d.Registry, Ledger: ledger,
 		Events: recorder, Health: monitor, Notifier: notifier, Audit: d.Audit, Builtin: builtin,
 		Logger: d.Logger, Clock: clock, RequiredModels: d.RequiredModels, Homes: d.Homes, Leases: d.Leases,
+		HubTickDone: d.HubTickDone,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wiring remote runners: %w", err)
