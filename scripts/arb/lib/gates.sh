@@ -25,6 +25,14 @@
 # refuses (exit 3) without a test_defect record or a positive
 # ARB_TEST_SEM_LIMIT from the environment (stdin never sets it here). Exit 0
 # whatever the counts: repro-check.sh judges them.
+# A bats root (decision 0203; the approved record's kind, nothing else) runs
+# as bats --tap with the wiring gate's anchored filter, from the snapshot
+# root. A run is passed only when its stdout is the plan 1..1, the line "ok 1
+# <name>" and at most "#" diagnostic lines, with exit 0; failed only on the
+# same with "not ok 1 <name>" and exit 1; anything else (a skip, no result or
+# more than one, another name, a cut or malformed stream, a runner failure)
+# is incomplete. The object is the same, with no race field: race: true is
+# refused (-race is Go's).
 #
 # TRUST (trust.sh). Everything that decides the verdict is trusted: the
 # arguments (owner-authored, in the manifest), the init node's output
@@ -664,6 +672,23 @@ sem_acquire() {
 }
 sem_release() { if [ "$SEM_HELD" = 1 ]; then exec 9>&-; SEM_HELD=0; fi; }
 
+# --- Bats roots ---------------------------------------------------------------
+# bats_filter <title>: the anchored --filter regex matching <title> alone.
+bats_filter() { printf '^%s$' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"; }
+
+# bats_result <tap> <title> <rc>: passed, failed or incomplete (REPEAT MODE).
+bats_result() {
+  case "$3" in 0) _br="ok 1 $2" ;; 1) _br="not ok 1 $2" ;; *) echo incomplete; return 0 ;; esac
+  # A last line without its newline is a cut stream.
+  if [ -s "$1" ] && [ "$(tail -c 1 "$1" | wc -l)" -eq 1 ] && ARB_R="$_br" awk '
+       NR == 1 { if ($0 != "1..1") bad = 1; next }
+       NR == 2 { if ($0 != ENVIRON["ARB_R"]) bad = 1; next }
+       !/^#( |$)/ { bad = 1 }
+       END { exit (NR >= 2 && !bad) ? 0 : 1 }' "$1"; then
+    if [ "$3" -eq 0 ]; then echo passed; else echo failed; fi
+  else echo incomplete; fi
+}
+
 # --- Go suites ----------------------------------------------------------------
 # go_results <json-log>: {packages, tests, incomplete, unfinished} from go
 # test -json output. incomplete: tests that started and never finished;
@@ -1247,12 +1272,19 @@ if [ "$MODE" = repeat ]; then
   SEM_LIMIT="$ARB_TEST_SEM_LIMIT"
   R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
-  R_MOD="$(tg show "$B:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
-  [ -n "$R_MOD" ] || refuse "no module path in the base go.mod"
-  R_PKG="$R_MOD/$R_DIR"
-  # Only the approved record opts into -race (JSON true, nothing else).
+  # The kind comes from the approved record alone; none means Go.
+  R_KIND="$(jq -r '.root_tests[0].kind // "go"' "$TMP/plan.json")"
   R_RACE=""
-  if jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1; then R_RACE=-race; fi
+  if [ "$R_KIND" = bats ]; then
+    ! jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1 || refuse "race is for Go tests; the approved root is a bats test"
+    R_FILTER="$(bats_filter "$R_NAME")"
+  else
+    R_MOD="$(tg show "$B:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
+    [ -n "$R_MOD" ] || refuse "no module path in the base go.mod"
+    R_PKG="$R_MOD/$R_DIR"
+    # Only the approved record opts into -race (JSON true, nothing else).
+    if jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1; then R_RACE=-race; fi
+  fi
   REPEAT=20; R_PASS=0; R_FAIL=0; R_INC=0; R_WAIT=0; R_I=1
   SNAP="$TMP/snap"
   # Run logs stay temporary: only repeat.json is evidence (the secrets gate
@@ -1264,12 +1296,20 @@ if [ "$MODE" = repeat ]; then
     if sem_acquire; then
       R_WAIT=$((R_WAIT + SEM_WAIT))
       R_RC=0
-      go_test "$SNAP" "$SNAP" ${R_RACE:+"$R_RACE"} -count=1 -run "^($R_NAME)\$" "$R_PKG" \
-        > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
-      sem_release
-      case "$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
-              jq -r 'if . == null then "incomplete" elif .root == "fail" then "failed"
-                     elif .root == "pass" and .pkg == "pass" then "passed" else "incomplete" end')" in
+      if [ "$R_KIND" = bats ]; then
+        run_in "$SNAP" "$SNAP" bats --tap --filter "$R_FILTER" "$R_DIR" \
+          > "$R_LOG.tap" 2> "$R_LOG.stderr" || R_RC=$?
+        sem_release
+        R_RES="$(bats_result "$R_LOG.tap" "$R_NAME" "$R_RC")"
+      else
+        go_test "$SNAP" "$SNAP" ${R_RACE:+"$R_RACE"} -count=1 -run "^($R_NAME)\$" "$R_PKG" \
+          > "$R_LOG.json" 2> "$R_LOG.stderr" || R_RC=$?
+        sem_release
+        R_RES="$(rerun_evidence "$R_LOG.json" "$R_PKG" "$R_NAME" "$R_RC" |
+          jq -r 'if . == null then "incomplete" elif .root == "fail" then "failed"
+                 elif .root == "pass" and .pkg == "pass" then "passed" else "incomplete" end')"
+      fi
+      case "$R_RES" in
         passed) R_PASS=$((R_PASS + 1)) ;;
         failed) R_FAIL=$((R_FAIL + 1)) ;;
         *) R_INC=$((R_INC + 1)) ;;
@@ -2095,7 +2135,7 @@ if want wiring; then
           fi
           # The root runs alone, on a fresh snapshot of the head, whatever
           # else changed: its TAP must be exactly "1..1" and "ok 1 <name>".
-          re="^$(printf '%s' "$n" | sed 's/[][\.*^$+?(){}|/]/\\&/g')\$"
+          re="$(bats_filter "$n")"
           fresh "$H" "$SNAP"
           set +e
           run_in "$SNAP" "$SNAP" bats --tap --filter "$re" "$d" > "$TMP/root.tap" 2>> "$LOGS/wiring-bats.log"
