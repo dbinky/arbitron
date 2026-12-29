@@ -88,8 +88,16 @@ use it only when no step of your task can move.
   a plain title: no quotes, backslashes, `$` or backticks. The root must be
   one plain `@test "<title>" {` block, defined once, closed by a `}` at the
   start of a line, that passes when run alone and names the entry path in
-  its body, outside comments. Epic plans and `test_defect` plans still name
-  Go root tests only.
+  its body, outside comments. Epic plans still name Go root tests only.
+- A plan with `test_defect: true` (decisions 0066 and 0203) names exactly
+  one root test: a Go test or `tests/arb/<file>.bats:<exact title>` (never
+  a sample suite). The Bats form keeps the path `entry_point` rules above,
+  with the entry point and the suite inside `scope_paths`; the suite
+  declares that exact title once at the base. The fix changes only the test
+  file that defines it. The gates run that one test in two batches of 20
+  runs, at the base (at least one must fail) and at the fixed head (all
+  must pass), in the gate container under the test semaphore. `race` is for
+  Go only.
 - Never edit the test baseline (`.arbitron/baselines/`). Only `ARB-baseline`
   records baselines.
 - A failure that also fails on the baseline is not yours to fix in this task;

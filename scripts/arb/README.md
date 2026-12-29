@@ -61,14 +61,26 @@ else, exits 2 before any gate runs.
 
 ## Test-defect plans
 
-A plan with `test_defect: true` fixes a defect in its one Go root test, and
-changes only the test file that defines it. `gates.sh --repeat` proves it
-with two sets of 20 runs: at the base at least one run must fail, and at the
-fixed head all 20 must pass. For a failure that only the race detector shows,
-add `race: true` to the front matter (a bare boolean, only beside
+A plan with `test_defect: true` fixes a defect in its one root test: a Go test
+or `tests/arb/<file>.bats:<exact title>` (decisions 0066 and 0203). It changes
+only the test file that defines it. `gates.sh --repeat` proves the fix with two
+batches of 20 runs of that test alone, in the gate container under the test
+semaphore: at the base at least one run must fail, and at the fixed head all 20
+must pass.
+
+A Bats root follows the ordinary Bats rules: a plain title, a path
+`entry_point`, and both the entry point and the suite inside `scope_paths`. The
+suite must be a regular file that declares the exact title once at the base; at
+the fixed head its root must be one valid plain block. A sample suite cannot be
+a test-defect root. Epic plans still name Go root tests only, and ordinary
+reproductions keep their own root rules.
+
+`race` is for Go only. For a failure that only the race detector shows, add
+`race: true` to the front matter (a bare boolean, only beside
 `test_defect: true`). All 40 runs then use `-race` and
 `ARB_RACE_TEST_TIMEOUT` instead of `ARB_GO_TEST_TIMEOUT`, and `repeat.json`
-records `"race": true`. The mode comes only from the approved plan record.
+records `"race": true`. A Bats plan declares no `race` at all. The mode comes
+only from the approved plan record.
 
 ## Race shards
 
