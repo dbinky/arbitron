@@ -790,3 +790,97 @@ findef() { fin . --head "$HEAD_SHA" "$@"; }
   findef
   refused
 }
+
+# --- Bats test-defect plans (decision 0203)
+
+BSUITE=tests/arb/fixture.bats
+BNAME='fixture passes'
+
+# bats_defect_plan [repeat-jq]: as defect_plan, for a bats root. The target
+# holds the suite; HEAD changes only that file. The approved record's root
+# carries kind "bats"; repeat.json's root is {dir, name} only.
+bats_defect_plan() {
+  git -C "$WORK" reset -q --hard "$BASE"
+  if ! git -C "$WORK" cat-file -e "$BASE:$BSUITE" 2>/dev/null; then
+    commit_file "$WORK" "$BSUITE" "$(printf '@test "%s" {\n  false\n}' "$BNAME")"
+    git -C "$WORK" push -q origin HEAD:main
+    BASE="$(git -C "$WORK" rev-parse HEAD)"
+  fi
+  commit_file "$WORK" "$BSUITE" "$(printf '@test "%s" {\n  true\n}' "$BNAME")"
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  printf -- '---\nslice: S1\ntest_defect: true\n---\n' > "$T/plan.md"
+  DSHA="$(approve_plan "$T/plan.md" "$BASE" "$(jq -nc --arg f "$BSUITE" --arg n "$BNAME" \
+    '{test_defect: true, test_file: $f, root_tests: [{dir: $f, name: $n, kind: "bats"}], race: false,
+      entry_point: "scripts/x.sh", entry_kind: "path", scope_paths: [$f, "scripts/x.sh"]}')")"
+  evidence ".plan_sha256 = \"$DSHA\" | .gates.scripts = {status:\"pass\"}"
+  local rd="$T/trusted/evidence/run-0001/repro"
+  mkdir -p "$rd"
+  jq -n --arg b "$BASE" --arg ps "$DSHA" '{verdict:"red", red_sha:$b, base_sha:$b, run_id:"run-0001", plan_sha256:$ps, test_defect:true}' > "$rd/$BASE.json"
+  jq -n --arg b "$BASE" --arg h "$HEAD_SHA" --arg ps "$DSHA" '{verdict:"kept", red_sha:$b, head_sha:$h, base_sha:$b, run_id:"run-0001", plan_sha256:$ps, test_defect:true, reasons:[]}' > "$rd/kept-$HEAD_SHA.json"
+  jq -n --arg h "$HEAD_SHA" --arg b "$BASE" --arg ps "$DSHA" --arg f "$BSUITE" --arg n "$BNAME" '
+    {head_sha:$h, base_sha:$b, run_id:"run-0001", runner:"container", plan_sha256:$ps,
+     root:{dir:$f, name:$n}, count:20, complete:20, passed:20, failed:0, incomplete:0,
+     semaphore_wait_seconds:0}' | jq "${1:-.}" > "$(EVROOT)/repeat.json"
+}
+
+@test "bats defect with green repeats publishes" {
+  bats_defect_plan
+  findef
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+}
+
+# unpublish: forget a positive case's push and gh calls, so refused() can run.
+unpublish() {
+  git -C "$T/origin.git" update-ref -d refs/heads/arb/feat-x
+  : > "$T/stub.log"
+}
+
+# refused_for <diagnostic> [fin args...]: findef (or the given args) refuses
+# for that reason.
+refused_for() {
+  refused || { echo "status $status: $stderr"; return 1; }
+  [[ "$stderr" == *"$1"* ]] || { echo "wanted '$1', got: $stderr"; return 1; }
+}
+
+@test "bats defect finalize refuses mismatched evidence" {
+  local rd="$T/trusted/evidence/run-0001/repro" f case
+  bats_defect_plan
+  findef
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  unpublish
+
+  fin
+  refused_for "only with --head"
+
+  for f in '.root.name = "fixture passes more"' '.root.dir = "tests/arb/other.bats"' '.root.kind = "bats"' \
+           'del(.root)' '.run_id = "run-0002"' '.base_sha = "'"$HEAD_SHA"'"' '.head_sha = "'"$BASE"'"' \
+           '.plan_sha256 = "0000"' '.runner = "other"' '.count = 21' '.complete = 19' '.passed = 19' \
+           '.failed = 1' '.incomplete = 1'; do
+    bats_defect_plan "$f"
+    findef
+    refused_for "did not pass 20 of 20" || { echo "case: $f"; return 1; }
+  done
+
+  for case in red:.verdict=\"not_red\" red:.plan_sha256=\"0000\" kept:.verdict=\"not_kept\" kept:.head_sha=\"x\"; do
+    bats_defect_plan
+    case "$case" in
+      red:*) f="$rd/$BASE.json" ;;
+      *) f="$rd/kept-$HEAD_SHA.json" ;;
+    esac
+    jq "${case#*:}" "$f" > "$T/r.json" && mv "$T/r.json" "$f"
+    findef
+    refused_for "no trusted ${case%%:*} record" || { echo "case: $case"; return 1; }
+  done
+
+  # A second edited file, with otherwise-valid evidence bound to the new head.
+  bats_defect_plan
+  local old="$HEAD_SHA"
+  commit_file "$WORK" a.txt more
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  evidence ".plan_sha256 = \"$DSHA\" | .gates.scripts = {status:\"pass\"}"
+  jq --arg h "$HEAD_SHA" '.head_sha = $h' "$rd/kept-$old.json" > "$rd/kept-$HEAD_SHA.json"
+  jq --arg h "$HEAD_SHA" '.head_sha = $h' "$(EVROOT "$old")/repeat.json" > "$(EVROOT)/repeat.json"
+  findef
+  refused_for "exactly its test file"
+}
