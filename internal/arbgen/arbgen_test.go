@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -694,40 +695,49 @@ func TestGenerateLibClosureAllowsCleanSibling(t *testing.T) {
 }
 
 func TestGenerateRejectsMalformedLibReferences(t *testing.T) {
-	t.Run("manifest backslash suffix", func(t *testing.T) {
+	t.Run("manifest backslash suffix ends the reference", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
 		rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/a.sh\\bad"`)
 		files, err := Generate(export, lib, validGenerateTable())
-		if err == nil {
-			t.Fatal("Generate succeeded for a manifest lib reference with a backslash suffix")
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
 		}
-		if len(files) != 0 {
-			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		if _, ok := files["_lib/arb/a.sh"]; !ok {
+			t.Errorf("backslash suffix did not end at a.sh; got %v", files)
+		}
+		if _, ok := files["_lib/arb/a.sh\\bad"]; ok {
+			t.Error("backslash suffix was treated as part of the reference")
 		}
 	})
 
-	t.Run("prompt backslash suffix", func(t *testing.T) {
+	t.Run("prompt backslash suffix ends the reference", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
 		writeFile(t, filepath.Join(export, "WF", "prompt.md"), "{{include:@lib/arb/preamble.md\\bad}}\n")
 		files, err := Generate(export, lib, validGenerateTable())
-		if err == nil {
-			t.Fatal("Generate succeeded for a prompt lib reference with a backslash suffix")
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
 		}
-		if len(files) != 0 {
-			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		if _, ok := files["_lib/arb/preamble.md"]; !ok {
+			t.Errorf("backslash suffix did not end at preamble.md; got %v", files)
+		}
+		if _, ok := files["_lib/arb/preamble.md\\bad"]; ok {
+			t.Error("prompt backslash suffix was treated as part of the reference")
 		}
 	})
 
-	t.Run("transitive backslash suffix", func(t *testing.T) {
+	t.Run("transitive backslash suffix ends the reference", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
 		writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/b.sh\\bad\"\n")
 		writeFile(t, filepath.Join(lib, "b.sh"), "b\n")
 		files, err := Generate(export, lib, validGenerateTable())
-		if err == nil {
-			t.Fatal("Generate succeeded for a sibling lib reference with a backslash suffix")
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
 		}
-		if len(files) != 0 {
-			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		if _, ok := files["_lib/arb/b.sh"]; !ok {
+			t.Errorf("backslash suffix did not end at b.sh; got %v", files)
+		}
+		if _, ok := files["_lib/arb/b.sh\\bad"]; ok {
+			t.Error("backslash suffix was treated as part of the sibling reference")
 		}
 	})
 }
@@ -744,9 +754,12 @@ func TestGenerateAcceptsLibFilenamesWithSpaces(t *testing.T) {
   ],
   "edges": []
 }`)
-	writeFile(t, filepath.Join(lib, "my script.sh"), ". \"$HERE/sibling file.sh\"\n")
-	writeFile(t, filepath.Join(lib, "sibling file.sh"), "sib\n")
-	writeFile(t, filepath.Join(lib, "prompt file.md"), "prompt\n")
+	writeFile(t, filepath.Join(lib, "my"), ". \"$HERE/sibling file.sh\"\n")
+	writeFile(t, filepath.Join(lib, "my script.sh"), "with space\n")
+	writeFile(t, filepath.Join(lib, "sibling"), "sib\n")
+	writeFile(t, filepath.Join(lib, "sibling file.sh"), "sib with space\n")
+	writeFile(t, filepath.Join(lib, "prompt"), "prompt\n")
+	writeFile(t, filepath.Join(lib, "prompt file.md"), "prompt with space\n")
 	tbl := Table{
 		Workflows:    []string{"WF"},
 		Roles:        map[string]string{},
@@ -761,9 +774,9 @@ func TestGenerateAcceptsLibFilenamesWithSpaces(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	want := map[string]string{
-		"_lib/arb/my script.sh":    ". \"$HERE/sibling file.sh\"\n",
-		"_lib/arb/sibling file.sh": "sib\n",
-		"_lib/arb/prompt file.md":  "prompt\n",
+		"_lib/arb/my":      ". \"$HERE/sibling file.sh\"\n",
+		"_lib/arb/sibling": "sib\n",
+		"_lib/arb/prompt":  "prompt\n",
 	}
 	for rel, body := range want {
 		got, ok := files[rel]
@@ -775,63 +788,50 @@ func TestGenerateAcceptsLibFilenamesWithSpaces(t *testing.T) {
 			t.Errorf("%s = %q, want %q", rel, got, body)
 		}
 	}
+	for _, rel := range []string{"_lib/arb/my script.sh", "_lib/arb/sibling file.sh", "_lib/arb/prompt file.md"} {
+		if _, ok := files[rel]; ok {
+			t.Errorf("whitespace did not end the token; included %s", rel)
+		}
+	}
 }
 
 func TestGenerateManifestLibRefUsesCompleteDecodedPath(t *testing.T) {
 	cases := []struct {
-		name    string
-		suffix  string
-		wantKey string
+		name   string
+		suffix string
 	}{
-		{"apostrophe suffix", "'new", "_lib/arb/gates.sh'new"},
-		{"closing brace suffix", "}new", "_lib/arb/gates.sh}new"},
-		{"backtick suffix", "`new", "_lib/arb/gates.sh`new"},
+		{"apostrophe suffix", "'new"},
+		{"double quote suffix", "\"new"},
+		{"closing brace suffix", "}new"},
+		{"whitespace suffix", " new"},
+		{"backtick suffix", "`new"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name+" is not truncated to an existing file", func(t *testing.T) {
-			export, lib := writeValidGenerateFixture(t)
-			writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
-			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/gates.sh`+tc.suffix+`"`)
-			files, err := Generate(export, lib, validGenerateTable())
-			if err == nil {
-				t.Fatalf("Generate succeeded for @lib/arb/gates.sh%s when only gates.sh exists, want an error", tc.suffix)
-			}
-			if len(files) != 0 {
-				t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
-			}
-		})
-
-		t.Run(tc.name+" is copied when it names a real file", func(t *testing.T) {
+		t.Run(tc.name+" ends the reference", func(t *testing.T) {
 			export, lib := writeValidGenerateFixture(t)
 			writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
 			writeFile(t, filepath.Join(lib, "gates.sh"+tc.suffix), "complete name\n")
-			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, `"@lib/arb/gates.sh`+tc.suffix+`"`)
+			value, err := json.Marshal("@lib/arb/gates.sh" + tc.suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"@lib/arb/a.sh"`, string(value))
 			files, err := Generate(export, lib, validGenerateTable())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			if got := string(files[tc.wantKey]); got != "complete name\n" {
-				t.Errorf("%s = %q, want complete name", tc.wantKey, got)
+			if got := string(files["_lib/arb/gates.sh"]); got != "gates\n" {
+				t.Errorf("_lib/arb/gates.sh = %q, want gates", got)
+			}
+			if _, ok := files["_lib/arb/gates.sh"+tc.suffix]; ok {
+				t.Errorf("%s suffix was treated as part of the reference", tc.name)
 			}
 		})
 	}
 }
 
 func TestGenerateShellHereRefRespectsQuotingBoundaries(t *testing.T) {
-	t.Run("quoted semicolon suffix is not truncated to an existing file", func(t *testing.T) {
-		export, lib := writeValidGenerateFixture(t)
-		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
-		writeFile(t, filepath.Join(lib, "a.sh"), ". \"$HERE/gates.sh;missing\"\n")
-		files, err := Generate(export, lib, validGenerateTable())
-		if err == nil {
-			t.Fatal("Generate succeeded for quoted $HERE/gates.sh;missing when only gates.sh exists, want an error")
-		}
-		if len(files) != 0 {
-			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
-		}
-	})
-
-	t.Run("quoted semicolon suffix is followed when it names a real file", func(t *testing.T) {
+	t.Run("quoted semicolon suffix ends the reference", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
 		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
 		writeFile(t, filepath.Join(lib, "gates.sh;missing"), "quoted name\n")
@@ -840,8 +840,28 @@ func TestGenerateShellHereRefRespectsQuotingBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Generate: %v", err)
 		}
-		if got := string(files["_lib/arb/gates.sh;missing"]); got != "quoted name\n" {
-			t.Errorf("_lib/arb/gates.sh;missing = %q, want quoted name", got)
+		if got := string(files["_lib/arb/gates.sh"]); got != "gates\n" {
+			t.Errorf("_lib/arb/gates.sh = %q, want gates", got)
+		}
+		if _, ok := files["_lib/arb/gates.sh;missing"]; ok {
+			t.Error("quoted semicolon suffix was treated as part of the reference")
+		}
+	})
+
+	t.Run("quoted braced semicolon suffix ends the reference", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "gates.sh"), "gates\n")
+		writeFile(t, filepath.Join(lib, "gates.sh;missing"), "quoted name\n")
+		writeFile(t, filepath.Join(lib, "a.sh"), ". \"${HERE}/gates.sh;missing\"\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/gates.sh"]); got != "gates\n" {
+			t.Errorf("_lib/arb/gates.sh = %q, want gates", got)
+		}
+		if _, ok := files["_lib/arb/gates.sh;missing"]; ok {
+			t.Error("braced quoted semicolon suffix was treated as part of the reference")
 		}
 	})
 
@@ -925,16 +945,20 @@ func TestGeneratePromptIncludeFollowsEngineParsing(t *testing.T) {
 		}
 	})
 
-	t.Run("quotes inside include path are not delimiters", func(t *testing.T) {
+	t.Run("apostrophe ends the include path token", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "preamble.md"), "preamble\n")
 		writeFile(t, filepath.Join(lib, "preamble.md'quoted"), "quoted\n")
 		writeFile(t, filepath.Join(export, "WF", "prompt.md"), "{{include:@lib/arb/preamble.md'quoted}}\n")
 		files, err := Generate(export, lib, validGenerateTable())
 		if err != nil {
 			t.Fatalf("Generate: %v", err)
 		}
-		if got := string(files["_lib/arb/preamble.md'quoted"]); got != "quoted\n" {
-			t.Errorf("_lib/arb/preamble.md'quoted = %q, want quoted", got)
+		if got := string(files["_lib/arb/preamble.md"]); got != "preamble\n" {
+			t.Errorf("_lib/arb/preamble.md = %q, want preamble", got)
+		}
+		if _, ok := files["_lib/arb/preamble.md'quoted"]; ok {
+			t.Error("apostrophe suffix was treated as part of the include path")
 		}
 	})
 }
@@ -967,11 +991,26 @@ func TestGenerateShellHereRefHandlesQuotedHereDocument(t *testing.T) {
 		}
 	})
 
-	t.Run("references inside a quoted here-document are not dependencies", func(t *testing.T) {
+	t.Run("references inside a quoted here-document are dependencies", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
 		writeFile(t, filepath.Join(lib, "a.sh"), "cat > out <<'PY'\n. \"$HERE/not-a-dependency.sh\"\nPY\n")
-		if _, err := Generate(export, lib, validGenerateTable()); err != nil {
+		writeFile(t, filepath.Join(lib, "not-a-dependency.sh"), "dep\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
 			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/not-a-dependency.sh"]); got != "dep\n" {
+			t.Errorf("_lib/arb/not-a-dependency.sh = %q, want dep", got)
+		}
+		if err := os.Remove(filepath.Join(lib, "not-a-dependency.sh")); err != nil {
+			t.Fatal(err)
+		}
+		files, err = Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded with a missing reference inside a quoted here-document")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
 		}
 	})
 }
@@ -1136,4 +1175,144 @@ func TestGenerateRejectsEscapingExportSymlinksAndNonRegularFiles(t *testing.T) {
 			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
 		}
 	})
+}
+
+func TestGenerateLibClosureTextualTokenScan(t *testing.T) {
+	export := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, filepath.Join(export, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "setup", "type": "transform", "config": {"operations": [{"variable": "doer_family", "operation": "set", "value": "deepseek"}]}},
+    {"id": "agent", "type": "agent_call", "config": {"model_profile": "LIVE-doer", "templateFile": "@lib/arb/prompt.md"}, "label": "agent"},
+    {"id": "judge", "type": "script", "config": {"scriptFile": "@lib/arb/main.sh", "args": ["--judge-family", "gpt", "see @lib/arb/manifest-a.sh and @lib/arb/manifest-b.sh plus @lib/arb/path/with/slash.sh"]}, "label": "judge"}
+  ],
+  "edges": []
+}`)
+	writeFile(t, filepath.Join(export, "WF", "instr.md"), `@lib/arb/preamble.md
+First @lib/arb/prompt-a.md and @lib/arb/prompt-b.md plus @lib/arb/prompt/slash.md end.
+Boundaries @lib/arb/prompt-end.sh}new @lib/arb/prompt-quote.sh" @lib/arb/prompt-apostrophe.sh' @lib/arb/prompt-space.sh tail
+`)
+	writeFile(t, filepath.Join(lib, "main.sh"), `# comment names $HERE/comment.sh
+if false; then sh "$HERE/dead.sh"; fi
+cat <<EOF > out
+$HERE/heredoc.sh
+EOF
+n=$(( $(sh "$HERE/arith.sh") + 1 ))
+. "$HERE/source.sh"
+sh ${HERE}/brace.sh
+$HERE/close-brace.sh}new
+"$HERE/quote-boundary.sh"
+'$HERE/apostrophe-boundary.sh'
+$HERE/space-boundary.sh extra
+`)
+	writeFile(t, filepath.Join(lib, "source.sh"), `sh "$HERE/transitive-only.sh"
+`)
+
+	expected := []string{
+		"main.sh",
+		"source.sh",
+		"transitive-only.sh",
+		"comment.sh",
+		"dead.sh",
+		"heredoc.sh",
+		"arith.sh",
+		"brace.sh",
+		"close-brace.sh",
+		"quote-boundary.sh",
+		"apostrophe-boundary.sh",
+		"space-boundary.sh",
+		"prompt.md",
+		"preamble.md",
+		"prompt-a.md",
+		"prompt-b.md",
+		"prompt/slash.md",
+		"prompt-end.sh",
+		"prompt-quote.sh",
+		"prompt-apostrophe.sh",
+		"prompt-space.sh",
+		"manifest-a.sh",
+		"manifest-b.sh",
+		"path/with/slash.sh",
+	}
+	for _, name := range expected {
+		if name == "main.sh" || name == "source.sh" {
+			continue
+		}
+		writeFile(t, filepath.Join(lib, filepath.FromSlash(name)), name+" body\n")
+	}
+
+	files, err := Generate(export, lib, testTable())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var got []string
+	for rel := range files {
+		if strings.HasPrefix(rel, "_lib/arb/") {
+			got = append(got, strings.TrimPrefix(rel, "_lib/arb/"))
+		}
+	}
+	sort.Strings(got)
+	want := append([]string(nil), expected...)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("generated lib closure = %v, want %v", got, want)
+	}
+	if got := string(files["_lib/arb/comment.sh"]); got != "comment.sh body\n" {
+		t.Errorf("comment.sh = %q, want byte-for-byte copy", got)
+	}
+	if got := string(files["_lib/arb/transitive-only.sh"]); got != "transitive-only.sh body\n" {
+		t.Errorf("transitive-only.sh = %q, want byte-for-byte copy", got)
+	}
+	if got := string(files["_lib/arb/main.sh"]); !strings.HasPrefix(got, "# comment names $HERE/comment.sh\n") {
+		t.Errorf("main.sh was not copied byte for byte: %q", got)
+	}
+}
+
+func TestGenerateLibClosureErrors(t *testing.T) {
+	cases := []struct {
+		name      string
+		script    string
+		wantInErr []string
+	}{
+		{
+			name:      "dynamic unbraced",
+			script:    "# line 1\n# line 2\n$HERE/$x\n",
+			wantInErr: []string{"a.sh:3"},
+		},
+		{
+			name:      "dynamic braced",
+			script:    "# line 1\n# line 2\n${HERE}/$x\n",
+			wantInErr: []string{"a.sh:3"},
+		},
+		{
+			name:      "dynamic quoted empty",
+			script:    "# line 1\n# line 2\n\"$HERE/\"\n",
+			wantInErr: []string{"a.sh:3"},
+		},
+		{
+			name:      "missing reference in comment",
+			script:    "# line 1\n# uses $HERE/missing-from-comment.sh\n",
+			wantInErr: []string{"missing-from-comment.sh"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			export, lib := writeValidGenerateFixture(t)
+			writeFile(t, filepath.Join(lib, "a.sh"), tc.script)
+			files, err := Generate(export, lib, validGenerateTable())
+			if err == nil {
+				t.Fatal("Generate succeeded, want an error")
+			}
+			for _, want := range tc.wantInErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err.Error(), want)
+				}
+			}
+			if len(files) != 0 {
+				t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+			}
+		})
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,11 +82,40 @@ func LoadTable(path string) (Table, error) {
 	return t, nil
 }
 
-// libRefRE extracts plain @lib references from prompt prose, stopping at
-// prompt quoting boundaries. Include directives are parsed with the engine's
-// trimming semantics in promptLibRefs; manifest references come from decoded
-// JSON strings, where quote characters are ordinary path characters.
-var libRefRE = regexp.MustCompile(`@lib/arb/([^"'\r\n}` + "`" + `]+)`)
+// isLibPathChar reports whether c can continue an @lib/arb token path.
+func isLibPathChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '.' || c == '_' || c == '-' || c == '/'
+}
+
+// isHereNameChar reports whether c can continue a $HERE/ file name.
+func isHereNameChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '.' || c == '_' || c == '-'
+}
+
+// textLibRefs extracts every @lib/arb/ token from text using the textual
+// token rules: the name runs until a byte outside [A-Za-z0-9._/-] or the end.
+func textLibRefs(text string) []string {
+	const prefix = "@lib/arb/"
+	var refs []string
+	for i := 0; i < len(text); {
+		idx := strings.Index(text[i:], prefix)
+		if idx < 0 {
+			break
+		}
+		start := i + idx + len(prefix)
+		end := start
+		for end < len(text) && isLibPathChar(text[end]) {
+			end++
+		}
+		if end > start {
+			refs = append(refs, text[start:end])
+		}
+		i = end
+	}
+	return refs
+}
 
 // Generate returns every generated file keyed by its path relative to samples/.
 // Any error returns a nil map.
@@ -148,7 +176,11 @@ func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
 		}
 		files["_lib/arb/"+ref] = data
 		dir := path.Dir(ref)
-		for _, raw := range shellHereRefs(data) {
+		hereRefs, err := shellHereRefs(ref, data)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range hereRefs {
 			if err := validateLibRef(raw); err != nil {
 				return nil, fmt.Errorf("lib file %s references %s: %w", ref, raw, err)
 			}
@@ -187,41 +219,7 @@ func validateLibRef(ref string) error {
 }
 
 func promptLibRefs(data []byte) []string {
-	const (
-		includeOpen  = "{{include:"
-		includeClose = "}}"
-		libPrefix    = "@lib/arb/"
-	)
-	var refs []string
-	for {
-		idx := bytes.Index(data, []byte(includeOpen))
-		if idx < 0 {
-			refs = append(refs, plainPromptLibRefs(data)...)
-			return refs
-		}
-		refs = append(refs, plainPromptLibRefs(data[:idx])...)
-		tail := data[idx+len(includeOpen):]
-		end := bytes.Index(tail, []byte(includeClose))
-		if end < 0 {
-			refs = append(refs, plainPromptLibRefs(tail)...)
-			return refs
-		}
-		incPath := strings.TrimSpace(string(tail[:end]))
-		if strings.HasPrefix(incPath, libPrefix) {
-			if ref := strings.TrimPrefix(incPath, libPrefix); ref != "" {
-				refs = append(refs, ref)
-			}
-		}
-		data = tail[end+len(includeClose):]
-	}
-}
-
-func plainPromptLibRefs(data []byte) []string {
-	var refs []string
-	for _, m := range libRefRE.FindAllSubmatch(data, -1) {
-		refs = append(refs, string(m[1]))
-	}
-	return refs
+	return textLibRefs(string(data))
 }
 
 func manifestLibRefs(data []byte) ([]string, error) {
@@ -249,456 +247,49 @@ func manifestLibRefs(data []byte) ([]string, error) {
 				walk(item)
 			}
 		case string:
-			refs = append(refs, manifestRefsInString(x)...)
+			refs = append(refs, textLibRefs(x)...)
 		}
 	}
 	walk(root)
 	return refs, nil
 }
 
-func manifestRefsInString(s string) []string {
-	const prefix = "@lib/arb/"
-	idx := strings.Index(s, prefix)
-	if idx < 0 {
-		return nil
-	}
-	ref := s[idx+len(prefix):]
-	if ref == "" {
-		return nil
-	}
-	return []string{ref}
-}
-
-// shellHereDoc is one pending quoted or unquoted here-document body whose
-// delimiter must be skipped once the opening line ends.
-type shellHereDoc struct {
-	delim     string
-	stripTabs bool
-	quoted    bool
-}
-
-func shellHereRefs(data []byte) []string {
+// shellHereRefs scans all text (no shell parsing) for $HERE/ and ${HERE}/
+// tokens. The name runs until a byte outside [A-Za-z0-9._-] or the end. A
+// prefix with no name character immediately after it is a dynamic reference
+// and fails generation with the containing file and line.
+func shellHereRefs(file string, data []byte) ([]string, error) {
 	const here = "$HERE/"
 	const hereBrace = "${HERE}/"
 	var refs []string
-	var pending []shellHereDoc
-	state := byte(0)
 	for i := 0; i < len(data); {
-		c := data[i]
-		switch state {
-		case 0:
-			if c == '$' && i+2 < len(data) && data[i+1] == '(' && data[i+2] == '(' {
-				if next, ok := skipShellArithmetic(data, i, true); ok {
-					i = next
-					continue
-				}
-			}
-			if c == '(' && i+1 < len(data) && data[i+1] == '(' {
-				if next, ok := skipShellArithmetic(data, i, false); ok {
-					i = next
-					continue
-				}
-			}
-			if c == '#' && isShellCommentStart(data, i) {
-				for i < len(data) && data[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			switch c {
-			case '\\':
-				i += 2
-				continue
-			case '\'':
-				state = '\''
-				i++
-				continue
-			case '"':
-				state = '"'
-				i++
-				continue
-			case '\n':
-				i++
-				if len(pending) > 0 {
-					i = skipShellHereDocs(data, i, pending, &refs)
-					pending = nil
-				}
-				continue
-			case '<':
-				if i+1 < len(data) && data[i+1] == '<' && !(i+2 < len(data) && data[i+2] == '<') {
-					if doc, next, ok := parseShellHereDoc(data, i); ok {
-						pending = append(pending, doc)
-						i = next
-						continue
-					}
-				}
-			}
-			prefixLen := 0
-			if bytes.HasPrefix(data[i:], []byte(here)) {
-				prefixLen = len(here)
-			} else if bytes.HasPrefix(data[i:], []byte(hereBrace)) {
-				prefixLen = len(hereBrace)
-			}
-			if prefixLen > 0 {
-				start := i + prefixLen
-				end := start
-				for end < len(data) && !isShellUnquotedPathEnd(data[end]) {
-					end++
-				}
-				if end > start {
-					refs = append(refs, string(data[start:end]))
-				}
-				i = end
-				continue
-			}
-			i++
-		case '"':
-			if c == '\\' {
-				if i+1 < len(data) {
-					switch data[i+1] {
-					case '$', '`', '"', '\\', '\n':
-						i += 2
-						continue
-					}
-				}
-				i++
-				continue
-			}
-			if c == '"' {
-				state = 0
-				i++
-				continue
-			}
-			prefixLen := 0
-			if bytes.HasPrefix(data[i:], []byte(here)) {
-				prefixLen = len(here)
-			} else if bytes.HasPrefix(data[i:], []byte(hereBrace)) {
-				prefixLen = len(hereBrace)
-			}
-			if prefixLen > 0 {
-				end, ref := scanShellDoubleQuotedPath(data, i+prefixLen)
-				if ref != "" {
-					refs = append(refs, ref)
-				}
-				i = end
-				continue
-			}
-			i++
-		case '\'':
-			if c == '\'' {
-				state = 0
-			}
-			i++
-		}
-	}
-	return refs
-}
-
-func skipShellArithmetic(data []byte, i int, dollar bool) (int, bool) {
-	var j int
-	if dollar {
-		if i+2 >= len(data) || data[i] != '$' || data[i+1] != '(' || data[i+2] != '(' {
-			return i, false
-		}
-		j = i + 3
-	} else {
-		if i+1 >= len(data) || data[i] != '(' || data[i+1] != '(' {
-			return i, false
-		}
-		j = i + 2
-	}
-	depth := 0
-	state := byte(0)
-	for j < len(data) {
-		c := data[j]
-		if state != 0 {
-			if c == '\\' && j+1 < len(data) {
-				j += 2
-				continue
-			}
-			if c == state {
-				state = 0
-			}
-			j++
-			continue
-		}
-		switch c {
-		case '\\':
-			j += 2
-			continue
-		case '\'', '"':
-			state = c
-			j++
-			continue
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-				j++
-				continue
-			}
-			if j+1 < len(data) && data[j+1] == ')' {
-				return j + 2, true
-			}
-		}
-		j++
-	}
-	return i, false
-}
-
-func parseShellHereDoc(data []byte, i int) (shellHereDoc, int, bool) {
-	j := i + 2
-	doc := shellHereDoc{}
-	if j < len(data) && data[j] == '-' {
-		doc.stripTabs = true
-		j++
-	}
-	for j < len(data) && (data[j] == ' ' || data[j] == '\t') {
-		j++
-	}
-	var delim strings.Builder
-	saw := false
-parseWord:
-	for j < len(data) {
-		c := data[j]
-		switch c {
-		case ' ', '\t', '\r', '\n', ';', '&', '|', '<', '>', '(', ')', '`':
-			break parseWord
-		case '\'':
-			saw = true
-			doc.quoted = true
-			j++
-			for j < len(data) && data[j] != '\'' {
-				delim.WriteByte(data[j])
-				j++
-			}
-			if j < len(data) {
-				j++
-			}
-		case '"':
-			saw = true
-			doc.quoted = true
-			j++
-			for j < len(data) && data[j] != '"' {
-				if data[j] == '\\' && j+1 < len(data) {
-					switch data[j+1] {
-					case '"', '\\', '$', '`':
-						delim.WriteByte(data[j+1])
-						j += 2
-						continue
-					case '\n':
-						j += 2
-						continue
-					}
-				}
-				delim.WriteByte(data[j])
-				j++
-			}
-			if j < len(data) {
-				j++
-			}
-		case '\\':
-			saw = true
-			if j+1 < len(data) {
-				if data[j+1] == '\n' {
-					j += 2
-					continue
-				}
-				doc.quoted = true
-				delim.WriteByte(data[j+1])
-				j += 2
-			} else {
-				j++
-			}
+		a := bytes.Index(data[i:], []byte(here))
+		b := bytes.Index(data[i:], []byte(hereBrace))
+		pos := -1
+		prefixLen := 0
+		switch {
+		case a >= 0 && (b < 0 || a < b):
+			pos = i + a
+			prefixLen = len(here)
+		case b >= 0:
+			pos = i + b
+			prefixLen = len(hereBrace)
 		default:
-			saw = true
-			delim.WriteByte(c)
-			j++
+			return refs, nil
 		}
+		start := pos + prefixLen
+		end := start
+		for end < len(data) && isHereNameChar(data[end]) {
+			end++
+		}
+		if end == start {
+			line := 1 + bytes.Count(data[:pos], []byte("\n"))
+			return nil, fmt.Errorf("lib file %s:%d: dynamic $HERE/ reference", file, line)
+		}
+		refs = append(refs, string(data[start:end]))
+		i = end
 	}
-	if !saw || delim.Len() == 0 {
-		return shellHereDoc{}, i, false
-	}
-	doc.delim = delim.String()
-	return doc, j, true
-}
-
-func skipShellHereDocs(data []byte, i int, docs []shellHereDoc, refs *[]string) int {
-	for _, doc := range docs {
-		bodyStart := i
-		bodyEnd := len(data)
-		for {
-			if i >= len(data) {
-				bodyEnd = len(data)
-				break
-			}
-			lineStart := i
-			lineEnd := i
-			for lineEnd < len(data) && data[lineEnd] != '\n' {
-				lineEnd++
-			}
-			line := strings.TrimSuffix(string(data[lineStart:lineEnd]), "\r")
-			if doc.stripTabs {
-				line = strings.TrimLeft(line, "\t")
-			}
-			i = lineEnd
-			if i < len(data) && data[i] == '\n' {
-				i++
-			}
-			if line == doc.delim {
-				bodyEnd = lineStart
-				break
-			}
-			if lineEnd >= len(data) {
-				bodyEnd = len(data)
-				break
-			}
-		}
-		if !doc.quoted && bodyEnd > bodyStart {
-			*refs = append(*refs, heredocSubstitutionRefs(data[bodyStart:bodyEnd])...)
-		}
-	}
-	return i
-}
-
-func heredocSubstitutionRefs(data []byte) []string {
-	var refs []string
-	for i := 0; i < len(data); {
-		c := data[i]
-		if c == '\\' && i+1 < len(data) {
-			i += 2
-			continue
-		}
-		if c == '`' {
-			start := i + 1
-			j := start
-			for j < len(data) {
-				if data[j] == '\\' && j+1 < len(data) {
-					j += 2
-					continue
-				}
-				if data[j] == '`' {
-					refs = append(refs, shellHereRefs(data[start:j])...)
-					j++
-					break
-				}
-				j++
-			}
-			i = j
-			continue
-		}
-		if c == '$' && i+1 < len(data) && data[i+1] == '(' {
-			if i+2 < len(data) && data[i+2] == '(' {
-				if next, ok := skipShellArithmetic(data, i, true); ok {
-					i = next
-					continue
-				}
-			}
-			if content, next, ok := parseShellCommandSubstitution(data, i); ok {
-				refs = append(refs, shellHereRefs(content)...)
-				i = next
-				continue
-			}
-		}
-		i++
-	}
-	return refs
-}
-
-func parseShellCommandSubstitution(data []byte, i int) ([]byte, int, bool) {
-	if i+1 >= len(data) || data[i] != '$' || data[i+1] != '(' {
-		return nil, i, false
-	}
-	start := i + 2
-	j := start
-	depth := 1
-	state := byte(0)
-	for j < len(data) {
-		c := data[j]
-		if state != 0 {
-			if c == '\\' && j+1 < len(data) {
-				j += 2
-				continue
-			}
-			if c == state {
-				state = 0
-			}
-			j++
-			continue
-		}
-		switch c {
-		case '\\':
-			j += 2
-			continue
-		case '\'', '"':
-			state = c
-			j++
-			continue
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return data[start:j], j + 1, true
-			}
-		}
-		j++
-	}
-	return nil, i, false
-}
-
-func isShellCommentStart(data []byte, i int) bool {
-	if i == 0 {
-		return true
-	}
-	switch data[i-1] {
-	case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>':
-		return true
-	default:
-		return false
-	}
-}
-
-func isShellUnquotedPathEnd(c byte) bool {
-	switch c {
-	case ' ', '\t', '\r', '\n', ';', '|', '&', '<', '>', '(', ')', '`', '\'', '"', '}':
-		return true
-	default:
-		return false
-	}
-}
-
-func scanShellDoubleQuotedPath(data []byte, start int) (int, string) {
-	var b strings.Builder
-	i := start
-	for i < len(data) {
-		c := data[i]
-		if c == '"' {
-			return i, b.String()
-		}
-		if c == '\n' || c == '\r' {
-			return i, b.String()
-		}
-		if c == '\\' && i+1 < len(data) {
-			switch data[i+1] {
-			case '$', '`', '"', '\\':
-				b.WriteByte(data[i+1])
-				i += 2
-				continue
-			case '\n':
-				i += 2
-				continue
-			default:
-				b.WriteByte(c)
-				i++
-				continue
-			}
-		}
-		b.WriteByte(c)
-		i++
-	}
-	return i, b.String()
+	return refs, nil
 }
 
 func containedLibFile(libDir, libRoot, ref string) (string, error) {
