@@ -274,6 +274,7 @@ func manifestRefsInString(s string) []string {
 type shellHereDoc struct {
 	delim     string
 	stripTabs bool
+	quoted    bool
 }
 
 func shellHereRefs(data []byte) []string {
@@ -286,6 +287,18 @@ func shellHereRefs(data []byte) []string {
 		c := data[i]
 		switch state {
 		case 0:
+			if c == '$' && i+2 < len(data) && data[i+1] == '(' && data[i+2] == '(' {
+				if next, ok := skipShellArithmetic(data, i, true); ok {
+					i = next
+					continue
+				}
+			}
+			if c == '(' && i+1 < len(data) && data[i+1] == '(' {
+				if next, ok := skipShellArithmetic(data, i, false); ok {
+					i = next
+					continue
+				}
+			}
 			if c == '#' && isShellCommentStart(data, i) {
 				for i < len(data) && data[i] != '\n' {
 					i++
@@ -307,7 +320,7 @@ func shellHereRefs(data []byte) []string {
 			case '\n':
 				i++
 				if len(pending) > 0 {
-					i = skipShellHereDocs(data, i, pending)
+					i = skipShellHereDocs(data, i, pending, &refs)
 					pending = nil
 				}
 				continue
@@ -381,6 +394,59 @@ func shellHereRefs(data []byte) []string {
 	return refs
 }
 
+func skipShellArithmetic(data []byte, i int, dollar bool) (int, bool) {
+	var j int
+	if dollar {
+		if i+2 >= len(data) || data[i] != '$' || data[i+1] != '(' || data[i+2] != '(' {
+			return i, false
+		}
+		j = i + 3
+	} else {
+		if i+1 >= len(data) || data[i] != '(' || data[i+1] != '(' {
+			return i, false
+		}
+		j = i + 2
+	}
+	depth := 0
+	state := byte(0)
+	for j < len(data) {
+		c := data[j]
+		if state != 0 {
+			if c == '\\' && j+1 < len(data) {
+				j += 2
+				continue
+			}
+			if c == state {
+				state = 0
+			}
+			j++
+			continue
+		}
+		switch c {
+		case '\\':
+			j += 2
+			continue
+		case '\'', '"':
+			state = c
+			j++
+			continue
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+				j++
+				continue
+			}
+			if j+1 < len(data) && data[j+1] == ')' {
+				return j + 2, true
+			}
+		}
+		j++
+	}
+	return i, false
+}
+
 func parseShellHereDoc(data []byte, i int) (shellHereDoc, int, bool) {
 	j := i + 2
 	doc := shellHereDoc{}
@@ -401,6 +467,7 @@ parseWord:
 			break parseWord
 		case '\'':
 			saw = true
+			doc.quoted = true
 			j++
 			for j < len(data) && data[j] != '\'' {
 				delim.WriteByte(data[j])
@@ -411,6 +478,7 @@ parseWord:
 			}
 		case '"':
 			saw = true
+			doc.quoted = true
 			j++
 			for j < len(data) && data[j] != '"' {
 				if data[j] == '\\' && j+1 < len(data) {
@@ -437,6 +505,7 @@ parseWord:
 					j += 2
 					continue
 				}
+				doc.quoted = true
 				delim.WriteByte(data[j+1])
 				j += 2
 			} else {
@@ -455,11 +524,14 @@ parseWord:
 	return doc, j, true
 }
 
-func skipShellHereDocs(data []byte, i int, docs []shellHereDoc) int {
+func skipShellHereDocs(data []byte, i int, docs []shellHereDoc, refs *[]string) int {
 	for _, doc := range docs {
+		bodyStart := i
+		bodyEnd := len(data)
 		for {
 			if i >= len(data) {
-				return i
+				bodyEnd = len(data)
+				break
 			}
 			lineStart := i
 			lineEnd := i
@@ -475,14 +547,105 @@ func skipShellHereDocs(data []byte, i int, docs []shellHereDoc) int {
 				i++
 			}
 			if line == doc.delim {
+				bodyEnd = lineStart
 				break
 			}
 			if lineEnd >= len(data) {
+				bodyEnd = len(data)
 				break
 			}
 		}
+		if !doc.quoted && bodyEnd > bodyStart {
+			*refs = append(*refs, heredocSubstitutionRefs(data[bodyStart:bodyEnd])...)
+		}
 	}
 	return i
+}
+
+func heredocSubstitutionRefs(data []byte) []string {
+	var refs []string
+	for i := 0; i < len(data); {
+		c := data[i]
+		if c == '\\' && i+1 < len(data) {
+			i += 2
+			continue
+		}
+		if c == '`' {
+			start := i + 1
+			j := start
+			for j < len(data) {
+				if data[j] == '\\' && j+1 < len(data) {
+					j += 2
+					continue
+				}
+				if data[j] == '`' {
+					refs = append(refs, shellHereRefs(data[start:j])...)
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+			continue
+		}
+		if c == '$' && i+1 < len(data) && data[i+1] == '(' {
+			if i+2 < len(data) && data[i+2] == '(' {
+				if next, ok := skipShellArithmetic(data, i, true); ok {
+					i = next
+					continue
+				}
+			}
+			if content, next, ok := parseShellCommandSubstitution(data, i); ok {
+				refs = append(refs, shellHereRefs(content)...)
+				i = next
+				continue
+			}
+		}
+		i++
+	}
+	return refs
+}
+
+func parseShellCommandSubstitution(data []byte, i int) ([]byte, int, bool) {
+	if i+1 >= len(data) || data[i] != '$' || data[i+1] != '(' {
+		return nil, i, false
+	}
+	start := i + 2
+	j := start
+	depth := 1
+	state := byte(0)
+	for j < len(data) {
+		c := data[j]
+		if state != 0 {
+			if c == '\\' && j+1 < len(data) {
+				j += 2
+				continue
+			}
+			if c == state {
+				state = 0
+			}
+			j++
+			continue
+		}
+		switch c {
+		case '\\':
+			j += 2
+			continue
+		case '\'', '"':
+			state = c
+			j++
+			continue
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return data[start:j], j + 1, true
+			}
+		}
+		j++
+	}
+	return nil, i, false
 }
 
 func isShellCommentStart(data []byte, i int) bool {
@@ -674,6 +837,22 @@ func generateWorkflow(exportDir, wf string, t Table) (map[string][]byte, error) 
 			}
 		}
 	}
+	rootKeys := make([]string, 0, len(root))
+	for k := range root {
+		rootKeys = append(rootKeys, k)
+	}
+	sort.Strings(rootKeys)
+	for _, k := range rootKeys {
+		if k == "nodes" {
+			continue
+		}
+		var pointers []string
+		collectTokenPointers(root[k], "/"+escapePointerToken(k), &pointers)
+		for _, ptr := range pointers {
+			val, _ := getPointer(root, ptr)
+			return nil, fmt.Errorf("%s: pointer %s holds unlisted family literal %q", wf, ptr, val)
+		}
+	}
 
 	for _, entry := range t.Routes[wf] {
 		node, ok := nodeByID[entry.Node]
@@ -822,6 +1001,10 @@ func isFamilyToken(s string) bool {
 	}
 }
 
+func escapePointerToken(k string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
+}
+
 func collectTokenPointers(v any, base string, out *[]string) {
 	switch x := v.(type) {
 	case map[string]any:
@@ -831,8 +1014,7 @@ func collectTokenPointers(v any, base string, out *[]string) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
-			collectTokenPointers(x[k], base+"/"+escaped, out)
+			collectTokenPointers(x[k], base+"/"+escapePointerToken(k), out)
 		}
 	case []any:
 		for i, item := range x {

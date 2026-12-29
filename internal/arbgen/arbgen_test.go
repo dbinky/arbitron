@@ -976,6 +976,112 @@ func TestGenerateShellHereRefHandlesQuotedHereDocument(t *testing.T) {
 	})
 }
 
+func TestGenerateShellHereRefHandlesArithmeticAndHereDocSubstitutions(t *testing.T) {
+	const arithmetic = "n=$((1 << 2))\n. \"$HERE/required.sh\"\n"
+
+	t.Run("sibling after arithmetic shift is included", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), arithmetic)
+		writeFile(t, filepath.Join(lib, "required.sh"), "required\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/required.sh"]); got != "required\n" {
+			t.Errorf("_lib/arb/required.sh = %q, want required", got)
+		}
+	})
+
+	t.Run("missing sibling after arithmetic shift fails generation", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), arithmetic)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded with a missing sibling after an arithmetic shift")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	const unquotedSubstitution = "cat <<EOF > out\n$(. \"$HERE/required.sh\")\nEOF\n"
+
+	t.Run("sibling reached by unquoted here-document command substitution is included", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), unquotedSubstitution)
+		writeFile(t, filepath.Join(lib, "required.sh"), "required\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/required.sh"]); got != "required\n" {
+			t.Errorf("_lib/arb/required.sh = %q, want required", got)
+		}
+	})
+
+	t.Run("missing sibling reached by unquoted here-document command substitution fails generation", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), unquotedSubstitution)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded with a missing sibling in unquoted here-document command substitution")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+
+	const unquotedBacktick = "cat <<EOF > out\n`sh \"$HERE/required.sh\"`\nEOF\n"
+
+	t.Run("sibling reached by unquoted here-document backtick substitution is included", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), unquotedBacktick)
+		writeFile(t, filepath.Join(lib, "required.sh"), "required\n")
+		files, err := Generate(export, lib, validGenerateTable())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := string(files["_lib/arb/required.sh"]); got != "required\n" {
+			t.Errorf("_lib/arb/required.sh = %q, want required", got)
+		}
+	})
+
+	t.Run("missing sibling reached by unquoted here-document backtick substitution fails generation", func(t *testing.T) {
+		export, lib := writeValidGenerateFixture(t)
+		writeFile(t, filepath.Join(lib, "a.sh"), unquotedBacktick)
+		files, err := Generate(export, lib, validGenerateTable())
+		if err == nil {
+			t.Fatal("Generate succeeded with a missing sibling in unquoted here-document backtick substitution")
+		}
+		if len(files) != 0 {
+			t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+		}
+	})
+}
+
+func TestGenerateRejectsFamilyLiteralOutsideNodes(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"input default", `"inputs": [{"name": "family", "default": "deepseek"}],`},
+		{"nested metadata", `"metadata": {"preferred": {"family": "glm"}},`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			export, lib := writeValidGenerateFixture(t)
+			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"nodes": [`, tc.value+"\n  \"nodes\": [")
+			files, err := Generate(export, lib, validGenerateTable())
+			if err == nil {
+				t.Fatal("Generate succeeded with an unlisted family literal outside the nodes")
+			}
+			if len(files) != 0 {
+				t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+			}
+		})
+	}
+}
+
 func TestGenerateRejectsEscapingExportSymlinksAndNonRegularFiles(t *testing.T) {
 	t.Run("escaping symlink supporting file", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
