@@ -195,6 +195,14 @@ func Generate(exportDir, libDir string, t Table) (map[string][]byte, error) {
 				names = append(names, sibling)
 			}
 		}
+		for _, raw := range textLibRefs(string(data)) {
+			if err := validateLibRef(raw); err != nil {
+				return nil, fmt.Errorf("lib file %s references %s: %w", ref, raw, err)
+			}
+			if !seen[raw] {
+				names = append(names, raw)
+			}
+		}
 	}
 	return files, nil
 }

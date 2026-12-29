@@ -1440,6 +1440,47 @@ $HERE/space-boundary.sh extra
 	}
 }
 
+func TestGenerateLibClosureScansNestedLibReferences(t *testing.T) {
+	export, lib := writeValidGenerateFixture(t)
+	writeFile(t, filepath.Join(lib, "prompt.md"), "{{include:@lib/arb/shared.md}}\n")
+	writeFile(t, filepath.Join(lib, "shared.md"), "{{include:@lib/arb/deep.md}}\n")
+	writeFile(t, filepath.Join(lib, "deep.md"), "deep\n")
+	writeFile(t, filepath.Join(lib, "a.sh"), "sh \"$HERE/b.sh\"\n")
+	writeFile(t, filepath.Join(lib, "b.sh"), "see @lib/arb/from-script.md\n")
+	writeFile(t, filepath.Join(lib, "from-script.md"), "from script\n")
+
+	files, err := Generate(export, lib, validGenerateTable())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, rel := range []string{
+		"_lib/arb/prompt.md",
+		"_lib/arb/shared.md",
+		"_lib/arb/deep.md",
+		"_lib/arb/a.sh",
+		"_lib/arb/b.sh",
+		"_lib/arb/from-script.md",
+	} {
+		if _, ok := files[rel]; !ok {
+			t.Errorf("transitive @lib/arb closure missing %s (got %v)", rel, files)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(lib, "deep.md")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Generate(export, lib, validGenerateTable())
+	if err == nil {
+		t.Fatal("Generate succeeded with a missing nested @lib/arb reference")
+	}
+	if !strings.Contains(err.Error(), "deep.md") {
+		t.Errorf("error %q does not name the missing nested reference deep.md", err.Error())
+	}
+	if len(got) != 0 {
+		t.Fatalf("Generate returned %d files with an error, want nothing", len(got))
+	}
+}
+
 func TestGenerateLibClosureErrors(t *testing.T) {
 	cases := []struct {
 		name      string
