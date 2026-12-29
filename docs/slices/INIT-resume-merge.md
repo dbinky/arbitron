@@ -597,7 +597,7 @@ publication record.
 
 ## Task 3. Decide the merge before publishing it with Git alone
 
-- [ ] Add the failing tests below to `tests/arb/init.bats` before changing
+- [x] Add the failing tests below to `tests/arb/init.bats` before changing
   the script. Use the reviewed suite's local origin, `init_lib`,
   `stale_reuse`, `conflicting_reuse`, `state`, `guarded_git`,
   `write_identity` and delegating stubs. Use independent fixtures for
@@ -675,7 +675,7 @@ publication record.
     Exercise the existing `set_identity` write failure with no local
     identity too. A control with an explicitly configured work-tree
     identity and no trusted record must merge with that identity.
-- [ ] In the same red test commit retain all existing test identities
+- [x] In the same red test commit retain all existing test identities
   except the rollback-only blocks explicitly authorized below. Adapt
   the existing mixed tests to records 0204 and 0205 as follows.
   - Keep the original root `tests/arb/init.bats:resume merges the new target commits into the work branch`
@@ -744,19 +744,19 @@ publication record.
     next init refusal. Continue checking scratch cleanup on normal exit
     and failure. The new clean-merge test retains successful directory
     and link transition coverage of the old restoration fixture.
-- [ ] Run each new and changed test independently against the reviewed
+- [x] Run each new and changed test independently against the reviewed
   `fa871c33` script before modifying production code. Observe red at
   dirty and detached refusals, actual detachment and CAS publication,
   conflict with premature identity write, and missing configured
   identity (including attempted identity bypass). Record assertions
   already passing and the missing behavior for each red result. Commit
   the tests and completed red steps before editing `init.sh`.
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a removal that fails during rollback does not stop the restore
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication never writes through a restored symbolic link
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication restores directories, files, links and modes
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a signal during publication leaves the branch, index and tree as before
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a merge that cannot be verified after publication is taken back
-- [ ] Delete exactly the five rollback-only tests authorized above and
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a removal that fails during rollback does not stop the restore
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication never writes through a restored symbolic link
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication restores directories, files, links and modes
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a signal during publication leaves the branch, index and tree as before
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a merge that cannot be verified after publication is taken back
+- [x] Delete exactly the five rollback-only tests authorized above and
   their now-unused helpers under 0204. Tick the allowance steps on
   deletion. Retain the security, dirty-path, ignored-path and failure
   coverage specified above and all other test names. No skips or time

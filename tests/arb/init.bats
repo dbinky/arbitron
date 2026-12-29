@@ -65,6 +65,7 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   push_from_seed main
   old="$(git -C "$T/origin.git" rev-parse arb/feat-x)"
   tip="$(git -C "$T/origin.git" rev-parse main)"
+  write_identity "$ARB_TRUSTED_ROOT"
   init
   [ "$status" -eq 0 ]
   [ "$(j .resumed)" = true ]
@@ -218,6 +219,7 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
 }
 
 @test "a reused worktree's own hooks and fsmonitor are never run" {
+  write_identity "$ARB_TRUSTED_ROOT"
   init
   mkdir -p "$T/hooks"
   printf '#!/bin/sh\ntouch "%s/HOOK_RAN"\n' "$T" > "$T/hooks/reference-transaction"
@@ -237,6 +239,7 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
 # --- PR #22 review round 2: a resumed init fetches into the trusted repo
 
 @test "a reused worktree is never fetched in: its remote config cannot run anything" {
+  write_identity "$ARB_TRUSTED_ROOT"
   init
   git -C "$WS/work" config remote.origin.uploadpack "touch $T/PWNED; git-upload-pack"
   rm -f "$T/PWNED"
@@ -540,7 +543,7 @@ IDENTITY='arb test|1+arb-test@users.noreply.github.com|arb test|1+arb-test@users
 guarded_git() {
   local real
   real="$(command -v git)"
-  stub git "case \" \$* \" in *' index-pack '*|*' update-ref '*|*' merge-tree '*|*' checkout '*|*' update-index '*|*' merge '*)
+  stub git "case \" \$* \" in *' index-pack '*|*' update-ref '*|*' merge-tree '*|*' checkout '*|*' update-index '*|*' merge '*|*' status '*|*' commit-tree '*|*' symbolic-ref HEAD refs/heads/'*)
   printf '%s|%s|%s\n' \"\${GIT_NO_LAZY_FETCH-unset}\" \"\${GIT_ALLOW_PROTOCOL-unset}\" \"\$*\" >> \"$T/env.log\" ;;
 esac
 exec \"$real\" \"\$@\""
@@ -840,7 +843,7 @@ refused_case() {
   resume_logged
   merged_ok
   fetched_only_in_trusted
-  all_guarded index-pack update-ref merge-tree checkout update-index
+  all_guarded index-pack update-ref merge-tree checkout update-index status commit-tree symbolic-ref
   no_real_merge
   [ "$(cat "$WS/work/new-promisor.txt")" = promisor ]
   [ ! -e "$T/RAN_transport" ]
@@ -851,6 +854,7 @@ refused_case() {
 # stale_reuse [<file> <content>]: an initialised worktree (OLD) whose target
 # then gains a commit (TIP).
 stale_reuse() {
+  write_identity "$ARB_TRUSTED_ROOT"
   init_lib
   [ "$status" -eq 0 ]
   OLD="$(git -C "$WS/work" rev-parse HEAD)"
@@ -950,8 +954,16 @@ conflicted() {
   conflicting_reuse
   printf 'conflict.txt merge=union\n' > "$WS/work/.gitattributes"
   init_lib
-  refused "merge conflict"
+  refused "is not clean"
   [ "$(cat "$WS/work/conflict.txt")" = work ]
+  [ "$(cat "$WS/work/.gitattributes")" = 'conflict.txt merge=union' ]
+
+  # The tracked file, hidden from the dirty check by nothing, is dirty too.
+  attribute_case ignored-attributes 'sub.txt text'
+  printf 'sub/.gitattributes\n' >> "$WS/src/.git/info/exclude"
+  mkdir -p "$WS/work/sub"
+  printf '* merge=union\n' > "$WS/work/sub/.gitattributes"
+  conflicted conflict.txt
 }
 
 @test "info/attributes with comments and other attributes does not stop the merge" {
@@ -995,7 +1007,7 @@ conflicted() {
   stale_reuse a.txt target-a
   echo mine > "$WS/work/a.txt"
   init_lib
-  refused "merging target 'main' failed"
+  refused "is not clean"
   [ "$(cat "$WS/work/a.txt")" = mine ]
 
   # Edits hidden by index flags, and staged changes, related or not.
@@ -1027,7 +1039,7 @@ conflicted() {
     cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
     cp "$WS/work/$file" "$T/file.before"
     init_lib
-    refused "merging target 'main' failed"
+    refused "is not clean"
     cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
     cmp "$T/file.before" "$WS/work/$file"
     [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
@@ -1038,7 +1050,7 @@ conflicted() {
   stale_reuse
   echo mine > "$WS/work/later.txt"
   init_lib
-  refused "merging target 'main' failed"
+  refused "is not clean"
   [ "$(cat "$WS/work/later.txt")" = mine ]
 }
 
@@ -1046,11 +1058,12 @@ conflicted() {
   stale_reuse
   echo mine > "$WS/work/a.txt"
   echo new > "$WS/work/untracked.txt"
+  local before
+  before="$(state)"
   init_lib
-  [ "$status" -eq 0 ]
-  [ "$(j .merged_target)" = true ]
-  [ "$(cat "$WS/work/a.txt")" = mine ]
-  [ "$(cat "$WS/work/untracked.txt")" = new ]
+  refused "is not clean"
+  [ "$(state)" = "$before" ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
 }
 
 @test "a failing pack, import or ref update exits 1 without moving the branch" {
@@ -1058,144 +1071,55 @@ conflicted() {
   real="$(command -v git)"
   tracking="$(git -C "$WS/work" rev-parse refs/remotes/origin/main)"
   mkdir -p "$T/tmp"
-  for c in 'pack-objects|cannot pack' 'index-pack|cannot import' \
-    'update-ref*refs/remotes/origin/main|cannot update origin/main'; do
+  for c in 'pack-objects|cannot pack' 'index-pack|cannot import' 'checkout|the work tree cannot be updated'; do
     echo "case: $c"
     p="${c%%|*}"
-    case "$p" in
-      *'*'*) p="' ${p%%\**} '*' ${p#*\*} '*" ;;
-      *) p="' $p '*" ;;
-    esac
-    stub git "case \" \$* \" in *$p) exit 1 ;; esac; exec \"$real\" \"\$@\""
+    stub git "case \" \$* \" in *' $p '*) : > \"$T/reached-$p\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
     TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
+    [ -e "$T/reached-$p" ]
     refused "${c#*|}"
     untouched "$WS/work" "$OLD"
+    [ "$(git -C "$WS/work" symbolic-ref HEAD)" = refs/heads/arb/feat-x ]
     [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$tracking" ]
     [ -z "$(ls -A "$T/tmp")" ]
   done
 
-  # A checkout or branch update that fails after doing its work is undone.
-  echo mine > "$WS/work/a.txt"
-  echo new > "$WS/work/untracked.txt"
-  cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
-  local after
-  for c in checkout branch moved; do
+  # After the checkout, a failure leaves Git's state for the next run.
+  local c ws_base="$WS"
+  for c in checkout interrupted tracking branch reattach readback; do
     echo "case: $c"
-    if [ "$c" = checkout ]; then
-      # The real checkout runs, then reports failure.
-      after="case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1 ;; esac"
-    elif [ "$c" = moved ]; then
-      # The real branch update runs once, then reports failure.
-      after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-$c\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1; } ;; esac"
-    else
-      after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$WS/work/later.txt\" ] && : > \"$T/reached-$c\"; exit 1 ;; esac"
-    fi
-    stub git "$after; exec \"$real\" \"\$@\""
+    WS="$T/p-$c"; mkdir -p "$WS"
+    stale_reuse "later-$c.txt" "$c"
+    tracking="$(git -C "$WS/work" rev-parse refs/remotes/origin/main)"
+    case "$c" in
+      checkout) body="case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1 ;; esac" ;;
+      interrupted) body="case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached-$c\"; kill -TERM \$PPID; exit 0 ;; esac" ;;
+      tracking) body="case \" \$* \" in *' update-ref '*' refs/remotes/origin/main '*) : > \"$T/reached-$c\"; exit 1 ;; esac" ;;
+      branch) body="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) : > \"$T/reached-$c\"; exit 1 ;; esac" ;;
+      reattach) body="case \" \$* \" in *' symbolic-ref HEAD refs/heads/arb/feat-x '*) : > \"$T/reached-$c\"; exit 1 ;; esac" ;;
+      readback) body="case \" \$* \" in *' fetch '*refs/arb/head*) [ -e \"$WS/work/later-$c.txt\" ] && { : > \"$T/reached-$c\"; exit 1; } ;; esac" ;;
+    esac
+    stub git "$body; exec \"$real\" \"\$@\""
     TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
-    refused "merging target 'main' failed"
     [ -e "$T/reached-$c" ]
-    cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
-    [ "$(git -C "$WS/work" symbolic-ref HEAD)" = refs/heads/arb/feat-x ]
-    [ "$(git -C "$WS/work" rev-parse HEAD)" = "$OLD" ]
-    [ ! -e "$WS/work/later.txt" ]
-    [ "$(cat "$WS/work/a.txt")" = mine ]
-    [ "$(cat "$WS/work/untracked.txt")" = new ]
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
     [ -z "$(ls -A "$T/tmp")" ]
+    run git -C "$WS/work" symbolic-ref -q HEAD
+    [ "$status" -ne 0 ]
+    [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
+    [ "$(cat "$WS/work/later-$c.txt")" = "$c" ]
+    [ -z "$(git -C "$WS/work" status --porcelain)" ]
+    case "$c" in
+      reattach|readback)
+        [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$(git -C "$WS/work" rev-parse HEAD)" ] ;;
+      *) [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$OLD" ] ;;
+    esac
+    case "$c" in
+      checkout|interrupted|tracking) [ "$(git -C "$WS/work" rev-parse refs/remotes/origin/main)" = "$tracking" ] ;;
+    esac
+    halted "HEAD is detached"
   done
-
-  # The branch update moves the ref and fails, and the ref cannot be read
-  # back: compare-and-swap takes it back, but that is never claimed as seen.
-  local blind="case \" \$* \" in *' rev-parse '*refs/heads/arb/feat-x*) [ -e \"$T/reached-unseen\" ] && exit 128 ;; esac"
-  after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-unseen\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-unseen\"; exit 1; } ;; esac"
-  stub git "$blind; $after; exec \"$real\" \"\$@\""
-  TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
-  [ -e "$T/reached-unseen" ]
-  refused "could NOT be verified at $OLD"
-  [[ "$stderr" != *"the branch is left at"* ]]
-  cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
-  [ ! -e "$WS/work/later.txt" ]
-  [ "$(cat "$WS/work/a.txt")" = mine ]
-  [ -z "$(ls -A "$T/tmp")" ]
-
-  # Nor can it be taken back: the published merge is reported and its index
-  # and files stay with it.
-  blind="case \" \$* \" in *' rev-parse '*refs/heads/arb/feat-x*) [ -e \"$T/reached-stuck\" ] && exit 128 ;; esac"
-  after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-stuck\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-stuck\"; }; exit 1 ;; esac"
-  stub git "$blind; $after; exec \"$real\" \"\$@\""
-  TMPDIR="$T/tmp" PATH="$T/stubs:$PATH" init_lib
-  [ -e "$T/reached-stuck" ]
-  [ "$status" -eq 1 ]
-  [ -z "$output" ]
-  [[ "$stderr" == *"could NOT be restored to $OLD"* ]]
-  [[ "$stderr" != *"the branch is left at"* ]]
-  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
-  [ "$(cat "$WS/work/later.txt")" = advanced ]
-  [ "$(cat "$WS/work/a.txt")" = mine ]
-  git -C "$WS/work" diff --cached --quiet
-  [ -z "$(ls -A "$T/tmp")" ]
-}
-
-@test "a removal that fails during rollback does not stop the restore" {
-  stale_reuse
-  commit_file "$T/seed" a.txt changed
-  commit_file "$T/seed" z target
-  push_from_seed main
-  mkdir "$WS/work/z" "$T/tmp"
-  echo child > "$WS/work/z/child"
-  chmod 555 "$WS/work/z"
-  local before index real
-  before="$(listing)"
-  index="$(sha256sum < "$WS/src/.git/worktrees/work/index")"
-  TMPDIR="$T/tmp" init_lib
-  chmod u+w "$WS/work/z"
-  refused "the branch is left at $OLD"
-  chmod 555 "$WS/work/z"
-  [ "$(listing)" = "$before" ]
-  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
-  [ -z "$(ls -A "$T/tmp")" ]
-  chmod u+w "$WS/work/z"
-  rm -r "$WS/work/z"
-
-  # A path that really cannot be removed is reported; the others come back.
-  local old_a
-  old_a="$(cat "$WS/work/a.txt")"
-  real="$(command -v git)"
-  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
-  stub rm "case \"\$*\" in '-rf ./later.txt') exit 1 ;; esac; exec \"$(command -v rm)\" \"\$@\""
-  PATH="$T/stubs:$PATH" init_lib
-  [ -e "$T/reached" ]
-  refused "the work tree and index could NOT be restored"
-  [ "$(cat "$WS/work/a.txt")" = "$old_a" ]
-  [ ! -e "$WS/work/z" ]
-  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
-}
-
-@test "a failed publication never writes through a restored symbolic link" {
-  mkdir "$T/outside"
-  echo keep > "$T/outside/keep"
-  ln -s "$T/outside" "$T/seed/linked"
-  git -C "$T/seed" add linked
-  git -C "$T/seed" commit -q -m link
-  push_from_seed main
-  init_lib
-  [ "$status" -eq 0 ]
-  OLD="$(git -C "$WS/work" rev-parse HEAD)"
-  rm "$T/seed/linked"
-  mkdir "$T/seed/linked"
-  echo one > "$T/seed/linked/one"
-  echo two > "$T/seed/linked/two"
-  git -C "$T/seed" add -A
-  git -C "$T/seed" commit -q -m directory
-  push_from_seed main
-  real="$(command -v git)"
-  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
-  PATH="$T/stubs:$PATH" init_lib
-  refused "merging target 'main' failed"
-  [ -e "$T/reached" ]
-  [ "$(ls -A "$T/outside")" = keep ]
-  [ "$(cat "$T/outside/keep")" = keep ]
-  [ "$(readlink "$WS/work/linked")" = "$T/outside" ]
-  untouched "$WS/work" "$OLD"
 }
 
 @test "a symbolic tracking ref is replaced, never written through" {
@@ -1568,7 +1492,8 @@ attribute_case() {
   attribute_case modified "$macro"
   echo 'conflict.txt merge=union' > "$WS/work/.gitattributes"
   union_selected conflict.txt
-  conflicted conflict.txt
+  init_lib
+  refused "is not clean"
   [ "$(cat "$WS/work/.gitattributes")" = 'conflict.txt merge=union' ]
 
   # A nested, untracked attributes file.
@@ -1585,6 +1510,9 @@ attribute_case() {
   push_from_seed main
   echo 'conflict.txt merge=union' > "$WS/work/sub/.gitattributes"
   union_selected sub/conflict.txt
+  init_lib
+  refused "is not clean"
+  echo .gitattributes >> "$WS/src/.git/info/exclude"
   conflicted sub/conflict.txt
   [ "$(cat "$WS/work/sub/.gitattributes")" = 'conflict.txt merge=union' ]
 
@@ -1606,6 +1534,7 @@ attribute_case() {
 
 @test "configured merge drivers cannot resolve a conflict" {
   local where n=0
+  write_identity "$ARB_TRUSTED_ROOT"
   marker driver
   for where in local include includeif worktree; do
     n=$((n + 1))
@@ -1650,82 +1579,6 @@ attribute_case() {
   [ "$(cat "$WS/work/later.txt")" = advanced ]
   [ "$(git -C "$WS/work" rev-parse HEAD)" = "$(j .head_sha)" ]
   [ -z "$(git -C "$WS/work" status --porcelain)" ]
-}
-
-# listing: every path of the work tree with its type, mode, link and content.
-listing() {
-  (cd "$WS/work" && find . -path ./.git -prune -o -printf '%y %m %l %p\n' | LC_ALL=C sort &&
-    find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
-}
-
-@test "a failed publication restores directories, files, links and modes" {
-  mkdir -p "$T/seed/dir/sub" "$T/seed/gone"
-  echo one > "$T/seed/dir/sub/one"
-  echo two > "$T/seed/gone/two"
-  echo file > "$T/seed/flip"
-  ln -s a.txt "$T/seed/link"
-  git -C "$T/seed" add -A
-  git -C "$T/seed" commit -q -m base
-  push_from_seed main
-  init_lib
-  [ "$status" -eq 0 ]
-  OLD="$(git -C "$WS/work" rev-parse HEAD)"
-  chmod 750 "$WS/work/dir" "$WS/work/gone"
-  git -C "$T/seed" rm -q -r dir gone flip link
-  echo now-a-file > "$T/seed/dir"
-  mkdir -p "$T/seed/flip" "$T/seed/new/deep"
-  echo inside > "$T/seed/flip/inside"
-  echo deep > "$T/seed/new/deep/file"
-  echo plain > "$T/seed/link"
-  git -C "$T/seed" add -A
-  git -C "$T/seed" commit -q -m reshape
-  push_from_seed main
-  before="$(listing)"
-  index="$(sha256sum < "$WS/src/.git/worktrees/work/index")"
-  real="$(command -v git)"
-  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; [ -f \"$WS/work/dir\" ] && : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
-  PATH="$T/stubs:$PATH" init_lib
-  refused "merging target 'main' failed"
-  [ -e "$T/reached" ]
-  [ "$(listing)" = "$before" ]
-  [ "$(sha256sum < "$WS/src/.git/worktrees/work/index")" = "$index" ]
-
-  # The same change applies cleanly without the failure.
-  init_lib
-  [ "$status" -eq 0 ]
-  [ "$(cat "$WS/work/dir")" = now-a-file ]
-  [ -z "$(git -C "$WS/work" status --porcelain)" ]
-}
-
-# signal_stub <pattern>: the matching git call does its real work, then
-# signals init (its parent).
-signal_stub() {
-  local real
-  real="$(command -v git)"
-  stub git "case \" \$* \" in $1) \"$real\" \"\$@\"; : > \"$T/reached\"; kill -TERM \$PPID; exit 0 ;; esac; exec \"$real\" \"\$@\""
-}
-
-@test "a signal during publication leaves the branch, index and tree as before" {
-  stale_reuse
-  echo mine > "$WS/work/a.txt"
-  cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
-  local c
-  for c in "*' checkout '*" "*' update-ref '*' refs/heads/arb/feat-x '*"; do
-    echo "case: $c"
-    rm -f "$T/reached"
-    signal_stub "$c"
-    PATH="$T/stubs:$PATH" init_lib
-    [ -e "$T/reached" ]
-    refused ""
-    cmp "$T/index.before" "$WS/src/.git/worktrees/work/index"
-    [ ! -e "$WS/work/later.txt" ]
-    [ "$(cat "$WS/work/a.txt")" = mine ]
-  done
-
-  # The next run merges as if nothing had happened.
-  init_lib
-  [ "$status" -eq 0 ]
-  [ "$(j .merged_target)" = true ]
 }
 
 # --- Refusals and failing dependencies of the neutral merge
@@ -1783,8 +1636,8 @@ signal_stub() {
     "commit-tree|exit 128|no merge commit could be made" \
     "init|exit 128|cannot create the scratch repository" \
     "mktree|exit 128|cannot create the empty tree" \
-    "diff-index|exit 128|cannot inspect the index" \
-    "diff-tree|exit 128|cannot list the changed paths"; do
+    "status|exit 128|cannot inspect the work tree" \
+    "diff-index|exit 128|cannot inspect the index"; do
     IFS='|' read -r cmd body text <<< "$c"
     echo "case: $cmd"
     stub git "case \" \$* \" in *' $cmd '*' --cached '*|*' $cmd '*) case \"\$*\" in *$T/trusted*) ;; *) : > \"$T/reached-$cmd\"; $body ;; esac ;; esac; exec \"$real\" \"\$@\""
@@ -1802,26 +1655,6 @@ signal_stub() {
   untouched "$WS/work" "$OLD"
 }
 
-@test "a merge that cannot be verified after publication is taken back" {
-  stale_reuse
-  local real
-  real="$(command -v git)"
-  # The trusted repo cannot read back the published head.
-  stub git "case \" \$* \" in *' fetch '*refs/arb/head*) [ -e \"$WS/work/later.txt\" ] && { : > \"$T/reached\"; exit 1; } ;; esac; exec \"$real\" \"\$@\""
-  PATH="$T/stubs:$PATH" init_lib
-  [ -e "$T/reached" ]
-  refused "merging target 'main' failed: cannot fetch the work tree's HEAD"
-  untouched "$WS/work" "$OLD"
-  [ ! -e "$WS/work/later.txt" ]
-
-  # Its parents are not the two pinned commits.
-  stub git "case \" \$* \" in *' rev-list --parents '*) echo wrong; exit 0 ;; esac; exec \"$real\" \"\$@\""
-  PATH="$T/stubs:$PATH" init_lib
-  refused "the result is not the expected merge commit"
-  untouched "$WS/work" "$OLD"
-  [ ! -e "$WS/work/later.txt" ]
-}
-
 @test "a resume with no identity to commit with exits 1 and changes nothing" {
   git -C "$T/seed" checkout -q -b arb/feat-x
   commit_file "$T/seed" work.txt w1
@@ -1837,4 +1670,323 @@ signal_stub() {
   [ -z "$output" ]
   [[ "$stderr" == *"no merge commit could be made"* ]]
   untouched "$WS/work" "$old"
+}
+
+# --- The merge is decided first, then published by git alone (records 0204, 0205)
+
+# snapshot: everything init must leave alone when it halts.
+snapshot() {
+  local w="$WS/work" common
+  export GIT_OPTIONAL_LOCKS=0
+  git -C "$w" symbolic-ref -q HEAD || echo detached
+  git -C "$w" rev-parse HEAD
+  git -C "$w" for-each-ref
+  sha256sum < "$(git -C "$w" rev-parse --path-format=absolute --git-path index)"
+  common="$(git -C "$w" rev-parse --path-format=absolute --git-common-dir)"
+  sha256sum < "$common/config"
+  stat -c %i "$common" "$w"
+  (cd "$w" && find . -name .git -prune -o -printf '%y %m %l %p\n' | LC_ALL=C sort &&
+    find . -name .git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+  git -C "$T/origin.git" for-each-ref
+  unset GIT_OPTIONAL_LOCKS
+}
+
+# halted <text>: init stops for a decision before doing anything at all.
+halted() {
+  local before
+  before="$(snapshot)"
+  guarded_git
+  : > "$T/stub.log"
+  PATH="$T/stubs:$PATH" init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"$1"* ]]
+  [ "$(snapshot)" = "$before" ]
+  run grep -E ' (clone|fetch [^"]*refs/arb/target|merge-tree|commit-tree|checkout|update-ref)( |$)' "$T/stub.log"
+  [ "$status" -eq 1 ]
+}
+
+other_identity() {
+  write_identity "$ARB_TRUSTED_ROOT" '{"name":"other","email":"other@example.com"}'
+}
+
+@test "dirty work tree halts init without changes" {
+  local c advance n=0
+  for c in unstaged staged untracked nested; do
+    for advance in yes no branch; do
+      n=$((n + 1))
+      echo "case: $c $advance"
+      WS="$T/d-$n"; mkdir -p "$WS"
+      write_identity "$ARB_TRUSTED_ROOT"
+      init_lib
+      [ "$status" -eq 0 ]
+      if [ "$advance" != no ]; then
+        commit_file "$T/seed" "adv-$n.txt" advanced
+        push_from_seed main
+      fi
+      [ "$advance" != branch ] || git -C "$WS/work" checkout -q -b elsewhere
+      case "$c" in
+        unstaged) echo mine > "$WS/work/a.txt" ;;
+        staged) echo mine > "$WS/work/a.txt"; git -C "$WS/work" add a.txt ;;
+        untracked) echo mine > "$WS/work/untracked.txt" ;;
+        nested) mkdir -p "$WS/work/deep/er"; echo mine > "$WS/work/deep/er/file" ;;
+      esac
+      [ -n "$(git -C "$WS/work" status --porcelain --untracked-files=all)" ]
+      other_identity
+      halted "is not clean"
+    done
+  done
+}
+
+@test "conflict halts with branch and work tree untouched" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  conflicting_reuse
+  other_identity
+  local before
+  before="$(snapshot)"
+  guarded_git
+  : > "$T/stub.log"
+  PATH="$T/stubs:$PATH" init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"merge conflict with target 'main'"*conflict.txt* ]]
+  [ "$(snapshot)" = "$before" ]
+  grep -q ' merge-tree ' "$T/stub.log"
+  run grep -E ' (commit-tree|checkout|update-ref)( |$)' "$T/stub.log"
+  [ "$status" -eq 1 ]
+  run git -C "$WS/work" rev-parse -q --verify MERGE_HEAD
+  [ "$status" -ne 0 ]
+  [ -z "$(git -C "$WS/work" ls-files -u)" ]
+
+  git -C "$WS/work" push -q "$T/origin.git" arb/feat-x
+  local remote
+  remote="$(git -C "$T/origin.git" for-each-ref)"
+  WS="$T/fresh"; mkdir -p "$WS"
+  : > "$T/stub.log"
+  PATH="$T/stubs:$PATH" init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"merge conflict with target 'main'"*conflict.txt* ]]
+  run grep -E ' (commit-tree|checkout|update-ref)( |$)' "$T/stub.log"
+  [ "$status" -eq 1 ]
+  untouched "$WS/work" "$OLD"
+  [ "$(cat "$WS/work/conflict.txt")" = work ]
+  [ "$(git -C "$T/origin.git" for-each-ref)" = "$remote" ]
+  no_identity "$WS/src"
+}
+
+# observer_stub: looks at the real work tree when the branch is about to move
+# and when HEAD is about to be reattached.
+observer_stub() {
+  local real
+  real="$(command -v git)"
+  stub git "w=\"$WS/work\"
+see() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_ATTR_SOURCE GIT_OPTIONAL_LOCKS=0 \"$real\" -C \"\$w\" \"\$@\"; }
+files() { find \"\$w\" -name .git -prune -o -printf '%i %T@ %p\\n' | sort; sha256sum < \"\$(see rev-parse --path-format=absolute --git-path index)\"; }
+case \" \$* \" in
+  *' update-ref '*' refs/heads/arb/feat-x '*)
+    { see symbolic-ref -q HEAD || echo detached; see rev-parse HEAD; see rev-parse refs/heads/arb/feat-x
+      see diff --cached --quiet HEAD && see diff --quiet && echo clean; } > \"$T/at-update\"
+    printf '%s\\n' \"\$*\" > \"$T/update-args\" ;;
+  *' symbolic-ref HEAD refs/heads/arb/feat-x '*)
+    { see rev-parse HEAD; see rev-parse refs/heads/arb/feat-x; } > \"$T/at-attach\"
+    files > \"$T/files-at-attach\" ;;
+esac
+exec \"$real\" \"\$@\""
+}
+
+@test "clean merge checks out detached before moving the branch" {
+  write_identity "$ARB_TRUSTED_ROOT"
+  drop_identity_env
+  mkdir "$T/outside"
+  echo keep > "$T/outside/keep"
+  echo file > "$T/seed/flip"
+  mkdir "$T/seed/dir"
+  echo one > "$T/seed/dir/one"
+  ln -s "$T/outside" "$T/seed/linked"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m base
+  push_from_seed main
+  local c n=0 old head
+  for c in behind divergent fresh reshape; do
+    n=$((n + 1))
+    echo "case: $c"
+    WS="$T/m-$c"; mkdir -p "$WS"
+    init_lib
+    [ "$status" -eq 0 ]
+    [ "$c" = behind ] || [ "$c" = reshape ] || commit_file "$WS/work" "work-$c.txt" w
+    old="$(git -C "$WS/work" rev-parse HEAD)"
+    if [ "$c" = fresh ]; then
+      git -C "$WS/work" push -q "$T/origin.git" arb/feat-x
+      WS="$T/m-fresh-resume"; mkdir -p "$WS"
+    fi
+    if [ "$c" = reshape ]; then
+      git -C "$T/seed" rm -q -r dir flip linked
+      echo now-a-file > "$T/seed/dir"
+      mkdir "$T/seed/flip" "$T/seed/linked"
+      echo inside > "$T/seed/flip/inside"
+      echo one > "$T/seed/linked/one"
+      ln -s a.txt "$T/seed/newlink"
+      git -C "$T/seed" add -A
+      git -C "$T/seed" commit -q -m reshape
+    else
+      commit_file "$T/seed" "adv-$n.txt" advanced
+    fi
+    TIP="$(git -C "$T/seed" rev-parse HEAD)"
+    push_from_seed main
+    observer_stub
+    : > "$T/stub.log"
+    rm -f "$T/at-update" "$T/at-attach" "$T/update-args"
+    PATH="$T/stubs:$PATH" init_lib
+    [ "$status" -eq 0 ]
+    [ "$(j .merged_target)" = true ]
+    head="$(git -C "$WS/work" rev-parse HEAD)"
+    [ "$(j .head_sha)" = "$head" ]
+    [ "$(j .base_sha)" = "$TIP" ]
+    [ "$(git -C "$WS/work" log -1 --format=%P)" = "$old $TIP" ]
+    [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
+    [ "$(git -C "$WS/work" symbolic-ref HEAD)" = refs/heads/arb/feat-x ]
+    [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$head" ]
+    [ -z "$(git -C "$WS/work" status --porcelain --untracked-files=all)" ]
+    [ "$(cat "$T/at-update")" = "$(printf 'detached\n%s\n%s\nclean' "$head" "$old")" ]
+    [[ "$(cat "$T/update-args")" == *"refs/heads/arb/feat-x $head $old" ]]
+    [ "$(cat "$T/at-attach")" = "$(printf '%s\n%s' "$head" "$head")" ]
+    [ "$(grep -c ' checkout ' "$T/stub.log")" = 1 ]
+    [ "$(cat "$T/files-at-attach")" = "$(find "$WS/work" -name .git -prune -o -printf '%i %T@ %p\n' | sort
+      sha256sum < "$(git -C "$WS/work" rev-parse --path-format=absolute --git-path index)")" ]
+    if [ "$c" = reshape ]; then
+      [ "$(cat "$WS/work/dir")" = now-a-file ]
+      [ "$(cat "$WS/work/flip/inside")" = inside ]
+      [ ! -L "$WS/work/linked" ]
+      [ "$(cat "$WS/work/linked/one")" = one ]
+      [ "$(readlink "$WS/work/newlink")" = a.txt ]
+    else
+      [ "$(cat "$WS/work/adv-$n.txt")" = advanced ]
+    fi
+    [ "$(ls -A "$T/outside")" = keep ]
+    [ "$(cat "$T/outside/keep")" = keep ]
+    init_lib
+    [ "$status" -eq 0 ]
+    [ "$(j .merged_target)" = false ]
+    [ "$(j .head_sha)" = "$head" ]
+  done
+}
+
+@test "branch update race leaves head detached and halts next init" {
+  stale_reuse
+  local real race
+  real="$(command -v git)"
+  race="$(git -C "$WS/work" commit-tree "HEAD^{tree}" -p HEAD -m race)"
+  stub git "case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*)
+  see() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_ATTR_SOURCE \"$real\" -C \"$WS/work\" \"\$@\"; }
+  if ! see symbolic-ref -q HEAD >/dev/null && see rev-parse HEAD > \"$T/merge\"; then
+    see update-ref refs/heads/arb/feat-x $race && : > \"$T/reached\"
+  fi
+  \"$real\" \"\$@\" 2> \"$T/cas\"; rc=\$?; cat \"$T/cas\" >&2; exit \$rc ;;
+esac
+exec \"$real\" \"\$@\""
+  : > "$T/stub.log"
+  PATH="$T/stubs:$PATH" init_lib
+  [ -e "$T/reached" ]
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot update arb/feat-x"* ]]
+  grep -q 'but expected' "$T/cas"
+  [ "$(git -C "$WS/work" rev-parse refs/heads/arb/feat-x)" = "$race" ]
+  run git -C "$WS/work" symbolic-ref -q HEAD
+  [ "$status" -ne 0 ]
+  [ "$(git -C "$WS/work" rev-parse HEAD)" = "$(cat "$T/merge")" ]
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$OLD $TIP" ]
+  [ -z "$(git -C "$WS/work" status --porcelain)" ]
+  [ "$(cat "$WS/work/later.txt")" = advanced ]
+  [ "$(grep -c ' checkout ' "$T/stub.log")" = 1 ]
+  [ "$(grep -c ' update-ref .* refs/heads/arb/feat-x ' "$T/stub.log")" = 1 ]
+  run grep ' symbolic-ref HEAD refs/heads/' "$T/stub.log"
+  [ "$status" -eq 1 ]
+  halted "HEAD is detached"
+}
+
+@test "detached head halts init before reuse or replacement" {
+  local layout advance n=0
+  for layout in linked standalone; do
+    for advance in no yes; do
+      n=$((n + 1))
+      echo "case: $layout $advance"
+      WS="$T/h-$n"; mkdir -p "$WS"
+      if [ "$layout" = linked ]; then
+        init_lib
+        [ "$status" -eq 0 ]
+      else
+        git clone -q "$URL" "$WS/work"
+        git -C "$WS/work" checkout -q -b arb/feat-x
+      fi
+      git -C "$WS/work" checkout -q --detach
+      if [ "$advance" = yes ]; then
+        commit_file "$T/seed" "adv-$n.txt" advanced
+        push_from_seed main
+      fi
+      [ -z "$(git -C "$WS/work" status --porcelain)" ]
+      halted "HEAD is detached"
+    done
+  done
+}
+
+# unnamed <text>: the merge is halted for want of a configured identity.
+unnamed() {
+  : > "$T/stub.log"
+  guarded_git
+  PATH="$T/stubs:$PATH" init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"identity"* ]]
+  run grep -E ' (checkout|update-ref)( |$)' "$T/stub.log"
+  [ "$status" -eq 1 ]
+  untouched "$WS/work" "$1"
+  [ ! -e "$WS/work/later.txt" ]
+}
+
+@test "missing work tree identity halts the merge" {
+  drop_identity_env
+  git -C "$T/seed" checkout -q -b arb/feat-x
+  commit_file "$T/seed" work.txt w1
+  push_from_seed arb/feat-x
+  local old
+  old="$(git -C "$T/seed" rev-parse HEAD)"
+  git -C "$T/seed" checkout -q main
+  local reused="$WS"
+  init_lib
+  [ "$status" -eq 0 ]
+  commit_file "$T/seed" later.txt advanced
+  push_from_seed main
+  printf '[user]\n\tname = global\n\temail = global@example.com\n' > "$T/gitconfig"
+
+  local c path
+  for path in reused fresh; do
+    for c in none environment global; do
+      echo "case: $path $c"
+      if [ "$path" = reused ]; then WS="$reused"; else WS="$T/n-$c"; mkdir -p "$WS"; fi
+      case "$c" in
+        none) unnamed "$old" ;;
+        environment)
+          GIT_AUTHOR_NAME=e GIT_AUTHOR_EMAIL=e@example.com \
+            GIT_COMMITTER_NAME=e GIT_COMMITTER_EMAIL=e@example.com unnamed "$old" ;;
+        global) GIT_CONFIG_GLOBAL="$T/gitconfig" unnamed "$old" ;;
+      esac
+    done
+  done
+
+  # A trusted record that cannot be written to the clone is no identity.
+  WS="$reused"
+  write_identity "$ARB_TRUSTED_ROOT"
+  : > "$WS/src/.git/config.lock"
+  unnamed "$old"
+  rm "$WS/src/.git/config.lock" "$ARB_TRUSTED_ROOT/git-identity.json"
+
+  # The work tree's own identity is enough.
+  git -C "$WS/work" config user.name own
+  git -C "$WS/work" config user.email own@example.com
+  GIT_AUTHOR_NAME=e GIT_AUTHOR_EMAIL=e@example.com init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = 'own|own@example.com|own|own@example.com' ]
 }
