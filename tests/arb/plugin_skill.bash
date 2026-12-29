@@ -174,32 +174,118 @@ assert_links() {
       function ends_with(s, suffix) {
         return length(s) >= length(suffix) && substr(s, length(s) - length(suffix) + 1) == suffix
       }
-      function has_link(s,   i, before, k, c, open, prev_close, rest, j, target) {
+      function is_escaped(s, pos,   k, slashes) {
+        slashes = 0
+        for (k = pos - 1; k >= 1; k--) {
+          if (substr(s, k, 1) != "\\") break
+          slashes++
+        }
+        return slashes % 2 == 1
+      }
+      function valid_title(t,   n, open, endch, i, c) {
+        n = length(t)
+        if (n < 2) return 0
+        open = substr(t, 1, 1)
+        if (open == "\"") endch = "\""
+        else if (open == "\047") endch = "\047"
+        else if (open == "(") endch = ")"
+        else return 0
+        if (substr(t, n, 1) != endch) return 0
+        for (i = 2; i < n; i++) {
+          c = substr(t, i, 1)
+          if (c == "\\") { i++; continue }
+          if (c == endch) return 0
+        }
+        return 1
+      }
+      function parse_target(inner,   n, gt, target, after, i, c, split_at) {
+        sub(/^[ \t]+/, "", inner)
+        sub(/[ \t]+$/, "", inner)
+        if (inner == "") return "\001"
+        if (substr(inner, 1, 1) == "<") {
+          gt = index(inner, ">")
+          if (gt == 0) return "\001"
+          target = substr(inner, 2, gt - 2)
+          after = substr(inner, gt + 1)
+          if (after != "") {
+            if (after !~ /^[ \t]+/) return "\001"
+            sub(/^[ \t]+/, "", after)
+            if (!valid_title(after)) return "\001"
+          }
+          return target
+        }
+        n = length(inner)
+        split_at = 0
+        for (i = 1; i <= n; i++) {
+          c = substr(inner, i, 1)
+          if (c == " " || c == "\t") {
+            split_at = i
+            break
+          }
+        }
+        if (split_at == 0) return inner
+        target = substr(inner, 1, split_at - 1)
+        after = substr(inner, split_at + 1)
+        sub(/^[ \t]+/, "", after)
+        if (!valid_title(after)) return "\001"
+        return target
+      }
+      function has_link(s,   i, before, k, c, open, depth, rest, n, j, in_quote, in_angle, inner, target) {
         while ((i = index(s, "](")) > 0) {
           before = substr(s, 1, i - 1)
           open = 0
-          prev_close = 0
+          depth = 0
           for (k = length(before); k >= 1; k--) {
             c = substr(before, k, 1)
+            if (is_escaped(before, k)) continue
             if (c == "]") {
-              prev_close = k
+              depth++
             } else if (c == "[") {
-              open = k
-              break
+              if (depth == 0) {
+                open = k
+                break
+              }
+              depth--
             }
           }
-          if (open == 0 || prev_close != 0) {
+          if (open == 0) {
             s = substr(s, i + 2)
             continue
           }
           rest = substr(s, i + 2)
-          j = index(rest, ")")
+          n = length(rest)
+          j = 0
+          depth = 0
+          in_quote = ""
+          in_angle = 0
+          k = 1
+          while (k <= n) {
+            c = substr(rest, k, 1)
+            if (c == "\\") { k += 2; continue }
+            if (in_quote != "") {
+              if (c == in_quote) in_quote = ""
+            } else if (c == "\"" || c == "\047") {
+              in_quote = c
+            } else if (c == "<") {
+              in_angle = 1
+            } else if (c == ">" && in_angle) {
+              in_angle = 0
+            } else if (!in_angle) {
+              if (c == "(") depth++
+              else if (c == ")") {
+                if (depth > 0) depth--
+                else { j = k; break }
+              }
+            }
+            k++
+          }
           if (j == 0) return 0
-          target = substr(rest, 1, j - 1)
-          sub(/[ \t].*/, "", target)
-          if (target ~ /^<.*>$/) target = substr(target, 2, length(target) - 2)
-          sub(/#.*$/, "", target)
-          if (target == p || ends_with(target, p)) return 1
+          inner = substr(rest, 1, j - 1)
+          target = parse_target(inner)
+          if (target != "\001") {
+            sub(/#.*$/, "", target)
+            if (target == p || ends_with(target, p)) return 1
+          }
           s = substr(rest, j + 1)
         }
         return 0

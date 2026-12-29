@@ -124,8 +124,9 @@ paraphrasing them:
   across projects.
 - **Decision requests** follow
   [decision-requests.md](https://github.com/dbinky/arbitron/blob/main/docs/method/decision-requests.md):
-  one page per question, one writer numbers and publishes it, and the owner
-  answers with the answer line.
+  one self-contained HTML page per request in `docs/decision-requests/` with one
+  card per question, one writer numbers and publishes it, and the owner answers
+  with the answer line.
 - **The pause protocol and maintenance hold** follow
   [shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md#the-maintenance-hold)
   and the `pause` skill: a session takes the hold only when no flag exists,

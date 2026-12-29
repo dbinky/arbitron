@@ -164,6 +164,14 @@ SKILL
   run assert_links "$dir/malformed-split.md" docs/method/rules.md
   [ "$status" -ne 0 ]
 
+  printf '%s\n' '\[rules](docs/method/rules.md) is escaped' > "$dir/escaped.md"
+  run assert_links "$dir/escaped.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
+  printf '%s\n' 'see [rules](docs/method/rules.md not a title)' > "$dir/bad-title.md"
+  run assert_links "$dir/bad-title.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
   printf '%s\n' 'see [rules](docs/method/rules.md)' > "$dir/one.md"
   run assert_links "$dir/one.md" docs/method/rules.md docs/method/cycle.md
   [ "$status" -ne 0 ]
@@ -237,6 +245,6 @@ SKILL
     run assert_links "$f" "$base/$path"
     [ "$status" -eq 0 ]
   done
-  ! grep -qF '../../../docs/method' "$f"
-  ! grep -qE '(^|[^A-Za-z0-9_/-])docs/method/' "$f"
+  ! grep -qF '../../../docs/method' "$f" || false
+  ! grep -qE '(^|[^A-Za-z0-9_/-])docs/method/' "$f" || false
 }
