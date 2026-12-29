@@ -71,6 +71,16 @@ setup() {
   run skill_front_matter "$dir/bad-single.md" name
   [ "$status" -ne 0 ]
   printf '%s' "$output" | grep -qF "$dir/bad-single.md"
+
+  printf '%s\n' '---' 'name: "goal" unexpected' '---' > "$dir/trailing-double.md"
+  run skill_front_matter "$dir/trailing-double.md" name
+  [ "$status" -ne 0 ]
+  printf '%s' "$output" | grep -qF "$dir/trailing-double.md"
+
+  printf '%s\n' '---' "name: 'goal' unexpected" '---' > "$dir/trailing-single.md"
+  run skill_front_matter "$dir/trailing-single.md" name
+  [ "$status" -ne 0 ]
+  printf '%s' "$output" | grep -qF "$dir/trailing-single.md"
 }
 
 @test "the plugin skill helper reads front matter values and edge cases" {
@@ -166,6 +176,14 @@ SKILL
 
   printf '%s\n' '\[rules](docs/method/rules.md) is escaped' > "$dir/escaped.md"
   run assert_links "$dir/escaped.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
+  printf '%s\n' '[rules\](docs/method/rules.md)' > "$dir/escaped-close.md"
+  run assert_links "$dir/escaped-close.md" docs/method/rules.md
+  [ "$status" -ne 0 ]
+
+  printf '%s\n' '![rules](docs/method/rules.md)' > "$dir/image.md"
+  run assert_links "$dir/image.md" docs/method/rules.md
   [ "$status" -ne 0 ]
 
   printf '%s\n' 'see [rules](docs/method/rules.md not a title)' > "$dir/bad-title.md"

@@ -11,7 +11,7 @@ skill_front_matter() {
   fi
   awk -v file="$file" -v key="$key" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    function parse_double(s,   i, n, c, out, closed) {
+    function parse_double(s,   i, n, c, out, closed, rest) {
       out = ""
       n = length(s)
       for (i = 2; i <= n; i++) {
@@ -34,9 +34,13 @@ skill_front_matter() {
         }
       }
       if (!closed) parse_failed = 1
+      else {
+        rest = substr(s, i + 1)
+        if (rest !~ /^[ \t]*(#.*)?$/) parse_failed = 1
+      }
       return out
     }
-    function parse_single(s,   i, n, c, out, closed) {
+    function parse_single(s,   i, n, c, out, closed, rest) {
       out = ""
       n = length(s)
       for (i = 2; i <= n; i++) {
@@ -54,6 +58,10 @@ skill_front_matter() {
         }
       }
       if (!closed) parse_failed = 1
+      else {
+        rest = substr(s, i + 1)
+        if (rest !~ /^[ \t]*(#.*)?$/) parse_failed = 1
+      }
       return out
     }
     NR == 1 {
@@ -232,6 +240,10 @@ assert_links() {
       }
       function has_link(s,   i, before, k, c, open, depth, rest, n, j, in_quote, in_angle, inner, target) {
         while ((i = index(s, "](")) > 0) {
+          if (is_escaped(s, i)) {
+            s = substr(s, i + 2)
+            continue
+          }
           before = substr(s, 1, i - 1)
           open = 0
           depth = 0
@@ -249,6 +261,10 @@ assert_links() {
             }
           }
           if (open == 0) {
+            s = substr(s, i + 2)
+            continue
+          }
+          if (open > 1 && substr(before, open - 1, 1) == "!" && !is_escaped(before, open - 1)) {
             s = substr(s, i + 2)
             continue
           }
