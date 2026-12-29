@@ -123,6 +123,8 @@ export interface Instance {
   interactiveActive: boolean
   /** The node ID of the interactive node waiting for input, or null. */
   interactiveNodeId: string | null
+  /** When the run's workspace expired. Such a run can be rerun but not retried. */
+  workspaceExpiredAt?: string
   /** Arrangement status and best/fallback geometry for the snapshot revision. */
   layout?: LayoutView
 }
@@ -295,6 +297,7 @@ export interface NotificationItem {
   instanceId: string
   workflowName: string
   type: string
+  message?: string
   read: boolean
   dismissed: boolean
   createdAt: string

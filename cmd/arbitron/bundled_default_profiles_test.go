@@ -131,7 +131,7 @@ func migrateRootDBTo041(t *testing.T, db *sql.DB) {
 	var highest int
 	_, err = fmt.Sscanf(filepath.Base(ups[len(ups)-1]), "%d_", &highest)
 	require.NoError(t, err)
-	require.Equal(t, 43, highest,
+	require.Equal(t, 45, highest,
 		"this fixture stops at migration 041; a later migration needs the fixture reviewed")
 
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (

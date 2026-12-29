@@ -39,6 +39,7 @@ type reportInputs struct {
 	clockErr  error
 	walkerSet []engine.WalkerInfo
 	turnSet   []uuid.UUID
+	cleaning  bool
 }
 
 func (in *reportInputs) record(name string) {
@@ -64,6 +65,7 @@ func (in *reportInputs) reporter(hold queue.Hold) *engine.HoldReporter {
 			in.record("clock")
 			return in.last, in.clockErr
 		}),
+		func() bool { return in.cleaning },
 		func() time.Time { in.record("now"); return in.nowAt },
 	)
 }
@@ -83,6 +85,7 @@ func forbiddenReporter(t *testing.T) *engine.HoldReporter {
 		func() []engine.WalkerInfo { fail("the walkers"); return nil },
 		func() []uuid.UUID { fail("the turns"); return nil },
 		clockRead(func(context.Context) (time.Time, error) { fail("the clock"); return time.Time{}, nil }),
+		func() bool { fail("the cleanup activity"); return false },
 		func() time.Time { fail("the clock now"); return time.Time{} },
 	)
 }
@@ -299,6 +302,7 @@ func TestHoldReporter(t *testing.T) {
 			},
 			func() []uuid.UUID { in.record("turns"); return nil },
 			clockRead(func(context.Context) (time.Time, error) { in.record("clock"); return in.last, nil }),
+			func() bool { return false },
 			func() time.Time { in.record("now"); return in.nowAt },
 		)
 
@@ -331,4 +335,22 @@ func TestHoldReporter(t *testing.T) {
 			require.NoError(t, err)
 		}
 	})
+}
+
+// A workspace deletion has no walker, turn or instance write; only the cleanup
+// sample keeps the report from calling the server quiet.
+func TestHoldReporter_CleanupInFlightIsNotQuiet(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	in := &reportInputs{held: true, nowAt: now, last: now.Add(-time.Hour), cleaning: true}
+	rep := in.reporter(in.hold())
+	ctx := identity.WithIdentity(context.Background(), identity.Identity{UserID: uuid.New(), Role: identity.RoleAdmin})
+
+	report, err := rep.Report(ctx)
+	require.NoError(t, err)
+	assert.False(t, report.Quiet)
+
+	in.cleaning = false
+	report, err = rep.Report(ctx)
+	require.NoError(t, err)
+	assert.True(t, report.Quiet)
 }
