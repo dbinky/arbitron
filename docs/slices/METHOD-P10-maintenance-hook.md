@@ -1,7 +1,7 @@
 ---
 slice: METHOD-P10-maintenance-hook
 title: The plugin's maintenance hook blocks run actions while the hold flag exists, except the hold's own keyed resume
-root_test: tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads
+root_test: tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads
 entry_point: plugin/hooks/maintenance-hold.sh
 depends_on: [METHOD-P0-plugin-layout]
 scope_paths: [plugin/hooks/, tests/arb/plugin-maintenance-hold.bats, docs/slices/METHOD-P10-maintenance-hook.md]
@@ -87,14 +87,14 @@ live.
 
 ## Task 1: The hook's contract, red
 
-- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads`
+- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
   in a new file `tests/arb/plugin-maintenance-hold.bats`. Its `setup` `cd`s to
   the repository root (`$BATS_TEST_DIRNAME/../..`) and sets `HOME` to a fresh
   `mktemp -d` directory with an `.arbitron` folder; a local function
   `hold_call <hook> <tool_name> <tool_input_json>` pipes
   `{"tool_name": ..., "tool_input": ...}` into `bash <hook>` and records its
   exit code and stderr. The root test is
-  `@test "the maintenance hold hook blocks every run action while the flag exists except the hold's own keyed resume and passes reads" {`;
+  `@test "the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads" {`;
   every call in its body passes the literal path
   `plugin/hooks/maintenance-hold.sh` as the helper's first argument, so the
   body itself runs the entry path. With no flag, `Bash` with
