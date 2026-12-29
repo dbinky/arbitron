@@ -17,7 +17,7 @@
 #
 # work_dir is <workspace>/work, a worktree of the clone at <workspace>/src.
 #   - work_dir already a worktree of branch arb/<slug> from the same repo_url:
-#     reused as is (local commits and edits kept). It has been in a doer's
+#     reused as is (local commits kept). It has been in a doer's
 #     hands, so NO git command fetches in it (its remotes, transport and
 #     credential config could run code with the operator's credentials):
 #     its HEAD and the target are fetched into the trusted repo instead
@@ -25,6 +25,12 @@
 #     come from there.
 #   - else the clone is made fresh; if origin has arb/<slug> it is checked out
 #     (resumed), otherwise arb/<slug> is cut from origin/<target>.
+# An existing work tree at work_dir is inspected before anything else (record
+# 0204): a detached HEAD, or any staged, unstaged or untracked change (ignored
+# paths apart), exits 1 for a decision before anything is fetched, replaced or
+# written. The check reads through a private git directory, so no config,
+# attribute, filter, fsmonitor or hook of the work tree takes part in it, and
+# index flags and stat data cannot hide an edit.
 # A resumed branch (both resume paths) that lacks the target's tip is merged
 # with it (decision 0201), so the doer and gates work on the merged tree. The
 # target is the fresh clone's origin/<target>, or on reuse the trusted fetch's.
@@ -33,15 +39,15 @@
 #     scratch repository holding only the two histories: no config, attributes,
 #     index or hooks of the work tree, and attributes from the empty tree. A
 #     conflict is reported (target and paths) and nothing is touched.
-#   - Git's checkout --no-overwrite-ignore publishes exactly that commit, from a
-#     clean git directory bound to the work tree and its index, so untracked and
-#     ignored files are compared byte for byte and never overwritten. Staged
-#     changes refuse it; unrelated unstaged edits are kept.
-#   - The branch ref moves last, compare-and-swap on the old head. A failure
-#     or a HUP, INT or TERM, restores the index and the affected paths and
-#     leaves the old head. A restore that fails or cannot be verified is said
-#     so on stderr; if the branch may still be at the merge, the merge's index
-#     and files stay with it.
+#   - The merge commit needs a configured work tree identity (user.name and
+#     user.email, or the trusted record below); the environment, the global and
+#     system config and git's guesses do not count.
+#   - Git alone publishes it (record 0205): checkout --no-overwrite-ignore
+#     --detach of that commit, so ignored files are never overwritten; then
+#     update-ref of the branch with the old head as the expected value; then
+#     symbolic-ref reattaches HEAD. Nothing is rolled back. A failure or an
+#     interruption leaves git's state as it is, and the next run refuses the
+#     detached or dirty work tree.
 # On both paths, when <trusted root>/git-identity.json ({name, email}, written
 # by the owner) is a valid regular file, user.name and user.email are set in
 # the clone's local config, which the worktree shares. Otherwise they are left
@@ -51,8 +57,9 @@
 # merged_target is true only when this invocation made a merge commit.
 #
 # Exit 2: bad input (nothing printed), or a trusted root inside the
-# workspace. Exit 1: git failure, target missing on origin, no merge-base,
-# a merge conflict or an unsafe setting. Git output goes to stderr.
+# workspace. Exit 1, the decision request path: a dirty or detached work tree,
+# git failure, target missing on origin, no merge-base, a merge conflict, no
+# identity to commit with or an unsafe setting. Git output goes to stderr.
 # shellcheck disable=SC2153,SC2034 # TREPO, INIT_* and ARB_* are shared with trust.sh
 set -eu
 
@@ -102,6 +109,148 @@ check_ref branch "$BRANCH"
 # reused worktree has been in a doer's hands since the last run.
 gx() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
+physical() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+SCR=
+
+# neutral <command>...: run with no inherited git environment, no system or global config or attributes, no lazy fetch, no
+# transport, no replace object and no graft.
+neutral() (
+  for _v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$_v"
+  done
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+  export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_ATTR_NOSYSTEM GIT_TERMINAL_PROMPT \
+    GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE
+  exec "$@"
+)
+
+# ng <env assignment or git argument>...: neutral git with the pinned settings.
+# Leading NAME=value arguments are added to its environment.
+ng() {
+  # shellcheck disable=SC2016
+  neutral sh -c '
+    n=0
+    for a; do case "$a" in GIT_*=*) export "${a?}"; n=$((n + 1)) ;; *) break ;; esac; done
+    shift "$n"
+    exec git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+      -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.commitGraph=false \
+      -c core.splitIndex=false -c core.untrackedCache=false -c core.logAllRefUpdates=false \
+      -c maintenance.auto=false -c gc.auto=0 -c submodule.recurse=false -c fetch.recurseSubmodules=false \
+      -c rerere.enabled=false -c rerere.autoupdate=false -c merge.autostash=false -c commit.gpgSign=false \
+      -c merge.renames=true -c merge.directoryRenames=conflict -c merge.renormalize=false \
+      -c advice.detachedHead=false -c advice.graftFileDeprecated=false "$@"' ng "$@"
+}
+
+# sg: git in the scratch repository, which decides the merge. Attributes come
+# from the empty tree. vg: the clean view that writes to the real object store
+# and refs. wg: that view bound to the real work tree, HEAD and index; the work
+# tree's own config is never loaded.
+sg() { ng GIT_DIR="$SG" GIT_ATTR_SOURCE="$EMPTY" "$@"; }
+vg() { ng GIT_DIR="$VIEW" GIT_OBJECT_DIRECTORY="$CD/objects" "$@"; }
+wg() {
+  ng GIT_DIR="$GD" GIT_COMMON_DIR="$VIEW" GIT_OBJECT_DIRECTORY="$CD/objects" GIT_INDEX_FILE="$GD/index" \
+    GIT_WORK_TREE="$WORK" GIT_ATTR_SOURCE="$EMPTY" GIT_OPTIONAL_LOCKS=0 -C "$WORK" "$@"
+}
+# cg: like wg for reading only: HEAD is a copy, and INDEX chooses the index.
+cg() {
+  ng GIT_DIR="$SEEN" GIT_OBJECT_DIRECTORY="$CD/objects" GIT_INDEX_FILE="$INDEX" \
+    GIT_WORK_TREE="$WORK" GIT_ATTR_SOURCE="$EMPTY" GIT_OPTIONAL_LOCKS=0 -C "$WORK" "$@"
+}
+
+# scratch: SCR, a private directory removed on exit.
+scratch() {
+  [ -z "$SCR" ] || return 0
+  SCR="$(mktemp -d)" || fail "cannot create the scratch repository (mktemp)"
+  trap 'trap "" HUP INT TERM; chmod -R u+w "$SCR"; rm -rf "$SCR"' EXIT
+  trap 'exit 1' HUP INT TERM
+  mkdir "$SCR/template" || fail "cannot create the scratch repository"
+}
+
+# new_repo <dir> [<init option>...]: an empty private repository.
+new_repo() {
+  _dir="$1"; shift
+  ng init -q --template="$SCR/template" --object-format="$FMT" "$@" "$_dir" 1>&2 ||
+    fail "cannot create the scratch repository"
+}
+
+# git_dirs: GD (the work tree's git directory), CD (the common one) and FMT.
+git_dirs() {
+  GD="$(gx -C "$WORK" rev-parse --path-format=absolute --git-dir)" || fail "cannot inspect the git directory"
+  CD="$(gx -C "$WORK" rev-parse --path-format=absolute --git-common-dir)" || fail "cannot inspect the git directory"
+  FMT="$(gx -C "$WORK" rev-parse --show-object-format)" || fail "cannot read the object format"
+}
+
+# in_work <command>...: run it in the work tree.
+in_work() ( cd "$WORK" && "$@" )
+
+# ABSENT <"tag path">...: the skip-worktree paths that are not in the work
+# tree (a sparse checkout), which are not edits.
+# shellcheck disable=SC2016
+ABSENT='for p; do
+  case "$p" in [Ss]" "*) p="${p#??}"; [ -e "./$p" ] || [ -L "./$p" ] || printf "%s\0" "$p" ;; esac
+done'
+
+# tracked_match <commit>: the index's entries and the tracked files' content
+# equal <commit>. The content is compared through a private index, so no
+# assume-unchanged, skip-worktree or stale stat data hides an edit. cg is SEEN.
+tracked_match() {
+  _rc=0
+  INDEX="$GD/index"
+  cg diff-index --cached --quiet --ignore-submodules=dirty "$1" -- || _rc=$?
+  [ "$_rc" -ne 1 ] || fail "the work tree is not clean: the index has staged changes"
+  [ "$_rc" -eq 0 ] || fail "cannot inspect the index"
+  cg ls-files -z -v > "$SCR/flags" || fail "cannot inspect the index"
+  in_work xargs -0 sh -c "$ABSENT" sh < "$SCR/flags" > "$SCR/absent" || fail "cannot inspect the work tree"
+  INDEX="$SCR/private-index"
+  rm -f "$INDEX"
+  cg read-tree "$1" && cg update-index -z --skip-worktree --stdin < "$SCR/absent" ||
+    fail "cannot inspect the work tree"
+  cg update-index -q --refresh >/dev/null || [ $? -eq 1 ] || fail "cannot inspect the work tree"
+  _rc=0
+  cg diff-files --quiet --ignore-submodules=dirty -- || _rc=$?
+  [ "$_rc" -ne 1 ] || fail "the work tree is not clean: it holds edits hidden from git status"
+  [ "$_rc" -eq 0 ] || fail "cannot inspect the work tree"
+}
+
+# seen_at <commit>: SEEN, a private git directory whose HEAD is <commit>, with
+# the work tree's info/exclude as ignore rules and nothing else of its own.
+seen_at() {
+  rm -rf "$SCR/seen"
+  new_repo "$SCR/seen"
+  SEEN="$SCR/seen/.git"
+  EMPTY="$(ng GIT_DIR="$SEEN" mktree </dev/null)" || fail "cannot create the empty tree"
+  if [ -f "$CD/info/exclude" ]; then
+    mkdir -p "$SEEN/info" && cp "$CD/info/exclude" "$SEEN/info/exclude" || fail "cannot read info/exclude"
+  fi
+  printf '%s\n' "$1" > "$SEEN/HEAD" || fail "cannot create the scratch repository"
+}
+
+# check_clean: the work tree at its HEAD has no change of any kind.
+check_clean() {
+  _head="$(gx -C "$WORK" rev-parse --verify -q 'HEAD^{commit}')" || fail "cannot read HEAD in $WORK"
+  seen_at "$_head"
+  INDEX="$GD/index"
+  cg status --porcelain --untracked-files=all --ignore-submodules=dirty > "$SCR/status" ||
+    fail "cannot inspect the work tree"
+  if [ -s "$SCR/status" ]; then
+    cat "$SCR/status" >&2
+    fail "the work tree at $WORK is not clean; not merging or replacing it"
+  fi
+  tracked_match "$_head"
+}
+
+# inspect_work: halts on a detached or unclean work tree, writing nothing in it.
+inspect_work() {
+  _top="$(gx -C "$WORK" rev-parse --show-toplevel)" && [ "$(physical "$_top")" = "$(physical "$WORK")" ] ||
+    fail "cannot inspect the work tree at $WORK"
+  gx -C "$WORK" symbolic-ref -q HEAD >/dev/null || fail "HEAD is detached (or unreadable) in $WORK"
+  scratch
+  git_dirs
+  check_clean
+}
+
 SRC="$WS/src"
 WORK="$WS/work"
 REUSED=false
@@ -114,6 +263,10 @@ reusable() {
   [ "$(gx -C "$WORK" symbolic-ref --short -q HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
   [ "$(gx -C "$WORK" remote get-url origin 2>/dev/null)" = "$REPO_URL" ] || return 1
 }
+
+if [ -e "$WORK/.git" ] || [ -L "$WORK/.git" ]; then
+  inspect_work
+fi
 
 # run_id names this run's trusted state (trust.sh): stable for the workspace,
 # so a re-run of init in the same instance keeps its gate evidence.
@@ -144,6 +297,7 @@ else
     RESUMED=true
     gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$BRANCH" 1>&2
     gx -C "$WORK" branch --quiet --set-upstream-to="origin/$BRANCH" 1>&2
+    inspect_work
   else
     gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
   fi
@@ -159,7 +313,6 @@ fi
 # 0194). Optional: every failure leaves init's result unchanged, and the
 # identity is never printed. jq judges the decoded strings, before shell
 # extraction could drop a trailing newline or a NUL.
-physical() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 
 # own_clone <physical workspace>: true when $SRC/.git is a real directory in the
 # workspace, its config is not a symlink, and both the work tree and $SRC use it
@@ -195,52 +348,14 @@ set_identity() {
   gx -C "$SRC" config --local --replace-all -- user.email "$_email" >/dev/null 2>&1 || return 0
   ID_SET=true ID_NAME="$_name" ID_EMAIL="$_email"
 }
-# neutral <command>...: run with no inherited git environment (bar the commit
-# identity), no system or global config or attributes, no lazy fetch, no
-# transport, no replace object and no graft.
-neutral() (
-  for _v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
-    case "$_v" in GIT_AUTHOR_*|GIT_COMMITTER_*) ;; *) unset "$_v" ;; esac
-  done
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
-  export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_ATTR_NOSYSTEM GIT_TERMINAL_PROMPT \
-    GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE
-  exec "$@"
-)
-
-# ng <env assignment or git argument>...: neutral git with the pinned settings.
-# Leading NAME=value arguments are added to its environment.
-ng() {
-  # shellcheck disable=SC2016
-  neutral sh -c '
-    n=0
-    for a; do case "$a" in GIT_*=*) export "${a?}"; n=$((n + 1)) ;; *) break ;; esac; done
-    shift "$n"
-    exec git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-      -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.commitGraph=false \
-      -c core.splitIndex=false -c core.untrackedCache=false -c core.logAllRefUpdates=false \
-      -c maintenance.auto=false -c gc.auto=0 -c submodule.recurse=false -c fetch.recurseSubmodules=false \
-      -c rerere.enabled=false -c rerere.autoupdate=false -c merge.autostash=false -c commit.gpgSign=false \
-      -c merge.renames=true -c merge.directoryRenames=conflict -c merge.renormalize=false \
-      -c advice.detachedHead=false -c advice.graftFileDeprecated=false "$@"' ng "$@"
-}
-
-# sg: git in the scratch repository, which decides the merge. Attributes come
-# from the empty tree. vg: the clean view that writes to the real object store
-# and refs. wg: the scratch repository bound to the real work tree and index.
-sg() { ng GIT_DIR="$SG" GIT_ATTR_SOURCE="$EMPTY" "$@"; }
-vg() { ng GIT_DIR="$SCR/view" GIT_OBJECT_DIRECTORY="$CD/objects" "$@"; }
-wg() { ng GIT_DIR="$SG" GIT_WORK_TREE="$WORK" GIT_INDEX_FILE="$GD/index" GIT_ATTR_SOURCE="$EMPTY" -C "$WORK" "$@"; }
 # from: git in the repository that holds the pinned commits (the trusted repo
 # on reuse, else the fresh clone).
 from() { if [ "$REUSED" = true ]; then tg "$@"; else ng -C "$SRC" "$@"; fi; }
 
-# bind_metadata: sets GD (the work tree's git directory) and CD (the common
-# one), and refuses anything that would send a write outside the workspace.
+# bind_metadata: sets GD and CD, and refuses anything that would send a write
+# outside the workspace.
 bind_metadata() {
-  GD="$(gx -C "$WORK" rev-parse --path-format=absolute --git-dir)" || fail "cannot inspect the git directory"
-  CD="$(gx -C "$WORK" rev-parse --path-format=absolute --git-common-dir)" || fail "cannot inspect the git directory"
+  git_dirs
   [ "$(gx -C "$WORK" rev-parse --show-ref-format)" = files ] || fail "unsupported ref storage; not merging"
   _pws="$(physical "$WS")" || fail "cannot resolve the workspace"
   _pcd="$(physical "$CD")" || fail "cannot resolve the git directory"
@@ -248,7 +363,8 @@ bind_metadata() {
   case "$_pcd/" in "${_pws%/}"/?*) ;; *) fail "the git directory is outside the workspace; not merging" ;; esac
   case "$_pgd/" in "$_pcd"/*) ;; *) fail "the work tree's git directory is not under the common one; not merging" ;; esac
   CD="$_pcd"; GD="$_pgd"
-  for _p in "$CD/objects" "$CD/objects/pack" "$CD/refs" "$CD/packed-refs" "$GD/index"; do
+  for _p in "$CD/objects" "$CD/objects/pack" "$CD/refs" "$CD/packed-refs" \
+    "$GD/index" "$GD/index.lock" "$GD/HEAD" "$GD/HEAD.lock" "$GD/logs" "$GD/logs/HEAD"; do
     [ ! -L "$_p" ] || fail "'$_p' is a symbolic link; not merging"
   done
   _links="$(find "$CD/refs" -type l | head -n 1)" || fail "cannot inspect the refs"
@@ -264,13 +380,10 @@ copy_pack() {
 # scratch_repo: SG, a private repository with an empty template and no
 # checkout, holding the two pinned histories; and the clean view.
 scratch_repo() {
-  _fmt="$(from rev-parse --show-object-format)" || fail "cannot read the object format"
-  mkdir "$SCR/template" || fail "cannot create the scratch repository"
-  ng init -q --template="$SCR/template" --object-format="$_fmt" "$SCR/merge" 1>&2 ||
-    fail "cannot create the scratch repository"
-  ng init -q --bare --template="$SCR/template" --object-format="$_fmt" "$SCR/view" 1>&2 ||
-    fail "cannot create the scratch repository"
+  new_repo "$SCR/merge"
+  new_repo "$SCR/view" --bare
   SG="$SCR/merge/.git"
+  VIEW="$SCR/view"
   EMPTY="$(ng GIT_DIR="$SG" mktree </dev/null)" || fail "cannot create the empty tree"
   copy_pack from sg "$PRE_HEAD
 $TARGET_SHA"
@@ -278,14 +391,15 @@ $TARGET_SHA"
     fail "the pinned commits are incomplete"
   [ "$(sg merge-base "$PRE_HEAD" "$TARGET_SHA")" = "$BASE_SHA" ] || fail "unexpected merge-base with $TARGET"
   # The view's refs are the real ones, so locks and old values are checked there.
-  rm -rf "$SCR/view/refs" && ln -s "$CD/refs" "$SCR/view/refs" &&
-    ln -s "$CD/packed-refs" "$SCR/view/packed-refs" || fail "cannot bind the refs"
+  rm -rf "$VIEW/refs" && ln -s "$CD/refs" "$VIEW/refs" &&
+    ln -s "$CD/packed-refs" "$VIEW/packed-refs" || fail "cannot bind the refs"
+  if [ -f "$CD/info/exclude" ]; then
+    mkdir -p "$VIEW/info" && cp "$CD/info/exclude" "$VIEW/info/exclude" || fail "cannot read info/exclude"
+  fi
 }
 
-# merge_commit: sets TREE and MERGE from git's own verdict in the scratch repo.
-# The identity is the trusted one when init set it, else the one git would
-# otherwise use, read as data.
-merge_commit() {
+# decide_merge: sets TREE from git's own verdict in the scratch repo.
+decide_merge() {
   _rc=0
   sg merge-tree --write-tree --name-only "$PRE_HEAD" "$TARGET_SHA" > "$SCR/merge.out" || _rc=$?
   if [ "$_rc" -eq 1 ]; then
@@ -294,249 +408,100 @@ $(tail -n +2 "$SCR/merge.out")"
   fi
   [ "$_rc" -eq 0 ] || fail "merging target '$TARGET' failed; the branch is left at $PRE_HEAD"
   TREE="$(head -n 1 "$SCR/merge.out")"
+  [ "$(sg cat-file -t "$TREE")" = tree ] || fail "merging target '$TARGET' failed: no result tree"
+}
+
+# merge_commit: sets MERGE. The identity is the trusted one when init set it,
+# else the work tree's own configured one, read as data.
+merge_commit() {
   set --
   for _k in user.name user.email author.name author.email committer.name committer.email; do
     if [ "$ID_SET" = true ]; then
       case "$_k" in *.name) _v="$ID_NAME" ;; *) _v="$ID_EMAIL" ;; esac
     else
-      _v="$(gx -C "$WORK" config --get "$_k" 2>/dev/null)" || continue
+      _v="$(ng -C "$WORK" config --get "$_k")" || _v=
+      if [ -z "$_v" ]; then
+        case "$_k" in
+          user.*) fail "no configured work tree identity ($_k); no merge commit could be made" ;;
+          *) continue ;;
+        esac
+      fi
     fi
     set -- "$@" -c "$_k=$_v"
   done
-  MERGE="$(sg "$@" commit-tree --no-gpg-sign "$TREE" -p "$PRE_HEAD" -p "$TARGET_SHA" \
+  MERGE="$(sg -c user.useConfigOnly=true "$@" commit-tree --no-gpg-sign "$TREE" -p "$PRE_HEAD" -p "$TARGET_SHA" \
     -m "Merge remote-tracking branch 'origin/$TARGET' into $BRANCH")" ||
     fail "merging target '$TARGET' failed; no merge commit could be made"
+  [ "$(sg rev-parse --verify "$MERGE^{tree}")" = "$TREE" ] &&
+    [ "$(sg rev-list --parents -n 1 "$MERGE")" = "$MERGE $PRE_HEAD $TARGET_SHA" ] ||
+    fail "merging target '$TARGET' failed: the result is not the expected merge commit"
 }
 
-# The paths below are NUL-delimited from git to xargs: none is ever decoded.
-
-# BACKUP <dir> <path>...: saves what the work tree holds at each path, or at
-# the first of its parents that is not a directory, without following links.
-# shellcheck disable=SC2016
-BACKUP='b="$1"; shift
-for p; do
-  case "/$p/" in */../*|*/./*|*//*|*/.[gG][iI][tT]/*) echo "init: unsafe path in the merge" >&2; exit 255 ;; esac
-  pre= rest="$p"
-  while :; do
-    pre="${pre:+$pre/}${rest%%/*}"
-    [ ! -L "./$pre" ] && [ -d "./$pre" ] || break
-    mode="$(stat -c %a "./$pre" 2>/dev/null || stat -f %Lp "./$pre")" || exit 255
-    printf "%s\0%s\0" "$mode" "$pre" >> "$b/modes"
-    [ "$pre" != "$p" ] || break
-    rest="${rest#*/}"
-  done
-  slot="$(mktemp -d "$b/slot.XXXXXX")" || exit 255
-  if [ -e "./$pre" ] || [ -L "./$pre" ]; then cp -a "./$pre" "$slot/o" || exit 255; fi
-  printf "%s\0%s\0" "$slot" "$pre" >> "$b/roots"
-done'
-# REMOVE and RESTORE <slot> <path>...: every changed path is removed, then put
-# back. A path still identical to its saved copy is left alone, and one that
-# fails does not stop the others: the status reports it.
-# Neither goes through a symbolic link: a path below one is not removed through
-# it, and each destination is removed before its copy, so a root saved twice (a
-# link above several changed paths) is never copied into its own referent.
-# intact <copy> <path>: same type, mode, target or bytes, all the way down.
-# shellcheck disable=SC2016
-LINKED='linked() {
-  a="$1"
-  while :; do
-    case "$a" in */*) a="${a%/*}" ;; *) return 1 ;; esac
-    [ ! -L "./$a" ] || return 0
-  done
-}
-mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-intact() (
-  if [ -L "$1" ] || [ -L "$2" ]; then
-    [ -L "$1" ] && [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
-    exit
-  fi
-  [ -e "$1" ] && [ -e "$2" ] && [ "$(mode "$1")" = "$(mode "$2")" ] || exit 1
-  if [ -d "$1" ]; then
-    [ -d "$2" ] || exit 1
-    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-      [ ! -e "$e" ] && [ ! -L "$e" ] || intact "$e" "$2/${e##*/}" || exit 1
-    done
-    for e in "$2"/* "$2"/.[!.]* "$2"/..?*; do
-      [ ! -e "$e" ] && [ ! -L "$e" ] || [ -e "$1/${e##*/}" ] || [ -L "$1/${e##*/}" ] || exit 1
-    done
-  elif [ -f "$1" ]; then
-    [ -f "$2" ] && cmp -s "$1" "$2"
-  else
-    { [ -p "$1" ] && [ -p "$2" ]; } || { [ -S "$1" ] && [ -S "$2" ]; }
-  fi
-)
-'
-# shellcheck disable=SC2016
-REMOVE="$LINKED"'rc=0
-while [ $# -gt 0 ]; do
-  o="$1/o" p="$2"; shift 2
-  linked "$p" || intact "$o" "./$p" || rm -rf "./$p" || rc=1
-done
-exit "$rc"'
-# shellcheck disable=SC2016
-RESTORE="$LINKED"'rc=0
-while [ $# -gt 0 ]; do
-  o="$1/o" p="$2"; shift 2
-  [ -e "$o" ] || [ -L "$o" ] || continue
-  if linked "$p"; then rc=1; continue; fi
-  ! intact "$o" "./$p" || continue
-  case "$p" in */*) mkdir -p "./${p%/*}" || { rc=1; continue; } ;; esac
-  rm -rf "./$p" || rc=1
-  if [ -d "$o" ] && [ ! -L "$o" ]; then
-    mkdir -p "./$p" && cp -af "$o/." "./$p/" || rc=1
-  else
-    cp -af "$o" "./$p" || rc=1
-  fi
-done
-exit "$rc"'
-# shellcheck disable=SC2016
-CHMOD='rc=0; while [ $# -gt 0 ]; do [ ! -d "./$2" ] || chmod "$1" "./$2" || rc=1; shift 2; done; exit "$rc"'
-# PRESENT <meta> <path>...: index-info lines for the old entries of the changed
-# paths that exist in the work tree.
-# shellcheck disable=SC2016
-PRESENT='while [ $# -gt 0 ]; do
-  p="$2"
-  set -f; IFS=" "; set -- $1 "$@"; unset IFS; set +f
-  mode="${1#:}" sha="$3"; shift 7
-  [ "$mode" != 000000 ] && [ "$mode" != 160000 ] || continue
-  if [ -e "./$p" ] || [ -L "./$p" ]; then printf "%s %s 0\t%s\0" "$mode" "$sha" "$p"; fi
-done'
-
-# in_work <command>...: run it in the work tree.
-in_work() ( cd "$WORK" && "$@" )
-
-# restore: puts the index and the affected paths back as they were. Every
-# step is tried, whatever the others did.
-restore() {
-  _bad=0
-  cp -p "$SCR/index" "$GD/index" || _bad=1
-  if [ -s "$SCR/roots" ]; then
-    in_work xargs -0 -n 2 sh -c "$REMOVE" sh < "$SCR/roots" || _bad=1
-    in_work xargs -0 -n 2 sh -c "$RESTORE" sh < "$SCR/roots" || _bad=1
-  fi
-  [ ! -s "$SCR/modes" ] || in_work xargs -0 -n 2 sh -c "$CHMOD" sh < "$SCR/modes" || _bad=1
-  return "$_bad"
-}
-
-# take_back: moves the branch back from MERGE (compare-and-swap, tried whatever
-# an inspection might say), then restores. It succeeds only when the branch is
-# then read at PRE_HEAD; else WHY says what is left. When the swap failed and
-# the ref is unreadable or still at MERGE, the merge's files stay with it.
-take_back() {
-  _swapped=true
-  vg update-ref --no-deref "refs/heads/$BRANCH" "$PRE_HEAD" "$MERGE" 2>/dev/null || _swapped=false
-  _at="$(gx -C "$WORK" rev-parse --verify -q "refs/heads/$BRANCH")" || _at=
-  if [ "$_swapped" = false ] && { [ -z "$_at" ] || [ "$_at" = "$MERGE" ]; }; then
-    WHY="$BRANCH could NOT be restored to $PRE_HEAD; the work tree and index were left as they are"
-    return 1
-  fi
-  restore || { WHY="the work tree and index could NOT be restored"; return 1; }
-  [ "$_at" = "$PRE_HEAD" ] ||
-    { WHY="the work tree and index were restored, but $BRANCH could NOT be verified at $PRE_HEAD"; return 1; }
-}
-
-# undo <reason>: takes the merge back, then fails.
-undo() {
-  take_back || fail "merging target '$TARGET' failed: $1; $WHY"
-  PENDING=false
-  fail "merging target '$TARGET' failed: $1; the branch is left at $PRE_HEAD"
-}
-
-# recover: run on exit. A signal (or set -e) that ends init between the first
-# write and the verified result takes the merge back.
-recover() {
-  [ "$PENDING" = true ] || return 0
-  take_back || echo "init: $WHY" >&2
-}
-
-# on_branch: the work tree's HEAD is still the work branch, a plain ref.
+# on_branch: the work tree's HEAD is the work branch, a plain ref.
 on_branch() {
-  [ "$(gx -C "$WORK" symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
-    ! gx -C "$WORK" symbolic-ref -q "refs/heads/$BRANCH" >/dev/null
+  [ "$(wg symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
+    ! wg symbolic-ref -q "refs/heads/$BRANCH" >/dev/null
 }
 
-# publish: moves the work tree, the index and then the branch ref to MERGE.
+# publish: git checks MERGE out detached, then the branch moves to it with the
+# old head expected, then HEAD is reattached (record 0205). Nothing is undone:
+# a failure leaves git's state, and the next run refuses it.
 publish() {
-  on_branch && [ "$(gx -C "$WORK" rev-parse "refs/heads/$BRANCH")" = "$PRE_HEAD" ] ||
-    fail "merging target '$TARGET' failed: $BRANCH moved during init"
-  _rc=0
-  wg diff-index --cached --quiet "$PRE_HEAD" -- || _rc=$?
-  if [ "$_rc" -eq 1 ]; then
-    wg diff-index --cached --name-status "$PRE_HEAD" -- >&2 || true
-    fail "merging target '$TARGET' failed: the index has staged changes"
+  _failed="merging target '$TARGET' failed:"
+  on_branch && [ "$(wg rev-parse "refs/heads/$BRANCH")" = "$PRE_HEAD" ] ||
+    fail "$_failed $BRANCH moved during init"
+  check_clean
+  wg checkout -q --no-overwrite-ignore --detach "$MERGE" 1>&2 || fail "$_failed the work tree cannot be updated"
+  [ "$(wg rev-parse --verify HEAD)" = "$MERGE" ] && ! wg symbolic-ref -q HEAD >/dev/null ||
+    fail "$_failed HEAD is not detached at the merge"
+  seen_at "$MERGE"
+  tracked_match "$MERGE"
+  if [ "$REUSED" = true ]; then
+    wg update-ref --no-deref "refs/remotes/origin/$TARGET" "$TARGET_SHA" ||
+      fail "$_failed cannot update origin/$TARGET; HEAD is left detached at $MERGE"
   fi
-  [ "$_rc" -eq 0 ] || fail "merging target '$TARGET' failed: cannot inspect the index"
-  sg diff-tree -r -z --no-renames --name-only "$PRE_HEAD" "$MERGE" > "$SCR/names" &&
-    sg diff-tree -r -z --no-renames "$PRE_HEAD" "$MERGE" > "$SCR/raw" ||
-    fail "merging target '$TARGET' failed: cannot list the changed paths"
-  cp -p "$GD/index" "$SCR/index" || fail "merging target '$TARGET' failed: cannot save the index"
-  : > "$SCR/roots"
-  : > "$SCR/modes"
-  [ ! -s "$SCR/names" ] || in_work xargs -0 sh -c "$BACKUP" sh "$SCR" < "$SCR/names" ||
-    fail "merging target '$TARGET' failed: cannot save the affected paths"
-
-  PENDING=true
-  # Fresh entries carry no flag or stat data, so git compares the content: no
-  # assume-unchanged, skip-worktree or stale stat can hide an edit.
-  if [ -s "$SCR/raw" ]; then
-    in_work xargs -0 -n 2 sh -c "$PRESENT" sh < "$SCR/raw" > "$SCR/entries" &&
-      wg update-index -z --index-info < "$SCR/entries" || undo "cannot refresh the index"
-  fi
-  wg update-index -q --refresh >/dev/null || [ $? -eq 1 ] || undo "cannot refresh the index"
-
-  printf '%s\n' "$PRE_HEAD" > "$SG/HEAD" || undo "cannot prepare the checkout"
-  wg checkout -q --no-overwrite-ignore --detach "$MERGE" 1>&2 || undo "the work tree cannot be updated"
-  [ "$(cat "$SG/HEAD")" = "$MERGE" ] && [ "$(wg write-tree)" = "$TREE" ] || undo "the index does not match the merge"
-  # The work tree holds the merge at every changed path (xargs passes them as
-  # literal pathspecs).
-  if [ -s "$SCR/names" ]; then
-    in_work neutral env GIT_INDEX_FILE="$GD/index" xargs -0 git --literal-pathspecs -c core.fsmonitor=false -c core.attributesFile=/dev/null \
-      --git-dir="$SG" --work-tree=. --attr-source="$EMPTY" diff-files --quiet -- < "$SCR/names" 1>&2 ||
-      undo "the work tree does not match the merge"
-  fi
-
-  on_branch || undo "HEAD is no longer $BRANCH"
-  # It may move the branch and still fail: undo swaps it back whatever.
-  vg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" || undo "cannot update $BRANCH"
+  wg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" ||
+    fail "$_failed cannot update $BRANCH; HEAD is left detached at $MERGE"
 }
 
 merge_target() {
   bind_metadata
   [ ! -e "$GD/MERGE_HEAD" ] || fail "a merge is already in progress in $WORK; not merging $TARGET"
-  SCR="$(mktemp -d)" || fail "cannot create the scratch repository (mktemp)"
-  trap 'trap "" HUP INT TERM; recover; chmod -R u+w "$SCR"; rm -rf "$SCR"' EXIT
-  trap 'exit 1' HUP INT TERM
+  scratch
   scratch_repo
+  decide_merge
+  set_identity
   merge_commit
   copy_pack sg vg "$MERGE
 ^$PRE_HEAD"
   vg cat-file -e "$MERGE^{commit}" || fail "the imported target is incomplete"
-  if [ "$REUSED" = true ]; then
-    vg update-ref --no-deref "refs/remotes/origin/$TARGET" "$TARGET_SHA" || fail "cannot update origin/$TARGET"
-  fi
   publish
+  _left="HEAD is left detached at $MERGE"
+  [ "$(wg rev-parse --verify HEAD)" = "$MERGE" ] &&
+    [ "$(wg rev-parse --verify "refs/heads/$BRANCH")" = "$MERGE" ] ||
+    fail "merging target '$TARGET' failed: the branch is not at the merge; $_left"
   if [ "$REUSED" = true ]; then
-    arb_sync || undo "$ARB_ERR"
+    arb_sync || fail "merging target '$TARGET' failed: $ARB_ERR; $_left"
     HEAD_SHA="$ARB_HEAD"
-    _parents="$(tg rev-list --parents -n 1 "$HEAD_SHA")" || undo "cannot verify the merge commit"
-    BASE_SHA="$(tg merge-base "$HEAD_SHA" "$TARGET_SHA")" || undo "no merge-base after merging"
+    BASE_SHA="$(tg merge-base "$HEAD_SHA" "$TARGET_SHA")" || fail "no merge-base after merging; $_left"
   else
-    HEAD_SHA="$(vg rev-parse --verify "refs/heads/$BRANCH")" || undo "cannot verify the branch"
-    _parents="$(vg rev-list --parents -n 1 "$HEAD_SHA")" || undo "cannot verify the merge commit"
-    BASE_SHA="$(vg merge-base "$HEAD_SHA" "$TARGET_SHA")" || undo "no merge-base after merging"
+    HEAD_SHA="$MERGE"
+    BASE_SHA="$(vg merge-base "$HEAD_SHA" "$TARGET_SHA")" || fail "no merge-base after merging; $_left"
   fi
-  [ "$HEAD_SHA" = "$MERGE" ] && [ "$_parents" = "$MERGE $PRE_HEAD $TARGET_SHA" ] &&
-    [ "$BASE_SHA" = "$TARGET_SHA" ] || undo "the result is not the expected merge commit"
-  PENDING=false
+  [ "$HEAD_SHA" = "$MERGE" ] && [ "$BASE_SHA" = "$TARGET_SHA" ] ||
+    fail "merging target '$TARGET' failed: the result is not the expected merge commit; $_left"
+  wg symbolic-ref HEAD "refs/heads/$BRANCH" || fail "merging target '$TARGET' failed: cannot reattach HEAD; $_left"
+  on_branch && [ "$(wg rev-parse --verify HEAD)" = "$MERGE" ] ||
+    fail "merging target '$TARGET' failed: HEAD was not reattached to $BRANCH"
   MERGED=true
 }
 
 ID_SET=false
-PENDING=false
-set_identity
 PRE_HEAD="$HEAD_SHA"
 if [ "$RESUMED" = true ] && [ "$BASE_SHA" != "$TARGET_SHA" ]; then
   merge_target
+else
+  set_identity
 fi
 
 jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \

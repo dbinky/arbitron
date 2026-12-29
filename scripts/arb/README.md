@@ -26,6 +26,11 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 
 ## Resuming a work branch
 
+Before it reuses or replaces an existing work tree, `init.sh` refuses a detached
+HEAD and any staged, unstaged or untracked change (ignored paths apart), whether
+or not a merge is needed (record 0204). Nothing is fetched, replaced or written.
+Index flags and stale stat data do not hide an edit.
+
 On both resume paths `init.sh` merges the fetched target into `arb/<slug>`
 before it reports success (decision 0201). A fresh clone uses its own
 `origin/<target>`. A reused work tree never fetches: the trusted repo fetches the
@@ -42,20 +47,22 @@ none of them decides the merge:
   only the two histories, with its own config and an empty attribute source.
   Filters, merge drivers, attributes (tracked ones included) and rename settings
   therefore do not apply. A conflict names the target and paths on stderr and
-  exits 1 with no output and nothing touched; nothing resolves it automatically.
-- **Work tree.** `git checkout --no-overwrite-ignore` publishes exactly the
-  checked commit, from a clean git directory bound to the work tree and its
-  index. Git compares paths byte for byte, so an untracked or ignored file is
-  never overwritten. Staged changes, or an unstaged edit to a file the target
-  changes, fail init; other local edits are kept.
-- **Branch.** The branch ref moves last, only from the old head. Any failure,
-  or a HUP, INT or TERM, restores the index and the affected paths and leaves the
-  branch where it was. A restore that fails or cannot be verified is reported;
-  if the branch may still be at the merge, its index and files stay with it.
+  nothing is touched; nothing resolves it automatically.
+- **Identity.** A merge commit needs a configured work-tree `user.name` and
+  `user.email` (the trusted root's record is written there when valid). The
+  environment, global and system config and git's guesses do not count.
+- **Publication (record 0205).** `git checkout --no-overwrite-ignore --detach`
+  checks the verified merge out, so an ignored file is never overwritten. Then
+  `git update-ref` moves the branch with the old head as its expected value, and
+  `git symbolic-ref` reattaches HEAD with no second checkout.
+- **No rollback.** A failure or interruption leaves git's state as it is,
+  possibly detached or dirty, and the next run refuses it.
 
-No hook, signer, fetch or transport runs. Init also exits 1 without merging when
-a merge is already in progress, or when the git directory or its refs, objects or
-index would lead a write outside the workspace (symbolic links included).
+Each of these failures exits 1 with no output and a reason on stderr, which halts
+the run for a decision. No hook, signer, fetch or transport runs. Init also
+exits 1 without merging when a merge is already in progress, or when the git
+directory or its HEAD, refs, objects, index or reflog would lead a write outside
+the workspace (symbolic links included).
 
 ## Trust model
 

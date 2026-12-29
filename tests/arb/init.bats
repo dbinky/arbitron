@@ -1736,6 +1736,16 @@ other_identity() {
       halted "is not clean"
     done
   done
+
+  # A sparse checkout's absent file is not an edit.
+  WS="$T/d-sparse"; mkdir -p "$WS"
+  init_lib
+  [ "$status" -eq 0 ]
+  git -C "$WS/work" update-index --skip-worktree a.txt
+  rm "$WS/work/a.txt"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ ! -e "$WS/work/a.txt" ]
 }
 
 @test "conflict halts with branch and work tree untouched" {
@@ -1837,7 +1847,9 @@ exec \"$real\" \"\$@\""
     observer_stub
     : > "$T/stub.log"
     rm -f "$T/at-update" "$T/at-attach" "$T/update-args"
-    PATH="$T/stubs:$PATH" init_lib
+    # The environment's identity never overrides the work tree's.
+    GIT_AUTHOR_NAME=e GIT_AUTHOR_EMAIL=e@example.com GIT_COMMITTER_NAME=e GIT_COMMITTER_EMAIL=e@example.com \
+      PATH="$T/stubs:$PATH" init_lib
     [ "$status" -eq 0 ]
     [ "$(j .merged_target)" = true ]
     head="$(git -C "$WS/work" rev-parse HEAD)"

@@ -761,7 +761,7 @@ publication record.
   deletion. Retain the security, dirty-path, ignored-path and failure
   coverage specified above and all other test names. No skips or time
   limit changes.
-- [ ] In `scripts/arb/lib/init.sh`, check any existing Git worktree at
+- [x] In `scripts/arb/lib/init.sh`, check any existing Git worktree at
   `$WORK` immediately after input validation and before `reusable`,
   trusted sync/fetch, identity setup, cleanup, replacement or clone.
   Detached HEAD is a refusal even if the remote or branch would make
@@ -786,7 +786,7 @@ publication record.
   validate actual write destinations before publication. No worktree
   files, branch or tracking refs, or clone config change on dirty or
   detached refusal, even when no merge was required.
-- [ ] Keep Task 2's neutral scratch merge: pinned old work head and
+- [x] Keep Task 2's neutral scratch merge: pinned old work head and
   fetched target, complete verified histories, checked pack/import,
   private scratch repository outside the worktree, empty template,
   empty attribute tree, default `ort` rename behavior and scoped clean
@@ -811,7 +811,7 @@ publication record.
   as second parent. Fail on absent identity or commit failure. Verify
   the resulting commit tree and exact ordered parents before publication.
   Never print identity values.
-- [ ] Replace publication and recovery with the Git-only ordering of
+- [x] Replace publication and recovery with the Git-only ordering of
   0205. Carry Task 2's isolated Git metadata view and disabled lazy
   fetch/transports through inspection, object import, checkout, ref
   updates and reattachment. Resolve and validate the actual common and
@@ -865,7 +865,7 @@ publication record.
     actual merged `head_sha` and `base_sha` equal to the pinned target.
     The next invocation catches dirty or detached state before it can
     mistake the branch for a completed merge or replace the checkout.
-- [ ] Remove `BACKUP`, `LINKED`, `REMOVE`, `RESTORE`, `CHMOD`, `PRESENT`,
+- [x] Remove `BACKUP`, `LINKED`, `REMOVE`, `RESTORE`, `CHMOD`, `PRESENT`,
   `restore`, `take_back`, `undo`, `recover`, `PENDING`, backup-specific
   changed-path/index restoration code and rollback traps. Keep private
   scratch cleanup (only scratch paths, never the bound real metadata)
@@ -878,7 +878,7 @@ publication record.
   decision path, next-run refusal and existing success JSON. Remove
   promises of preserving unrelated uncommitted edits through success
   and restoring partial publication.
-- [ ] Run the new tests individually and the original root alone with
+- [x] Run the new tests individually and the original root alone with
   `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`.
   Require its single passing result, `bats tests/arb/init.bats` and
   `shellcheck scripts/arb/lib/init.sh` green. The remaining gates run
