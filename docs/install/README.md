@@ -346,9 +346,9 @@ To use it:
    engine sets **no `OPENAI_API_KEY`** — the on-disk session is codex's only
    credential surface.
 3. **Point a profile at it:** set a profile's `backend: "codex"` and a codex
-   `model:` (e.g. the feature-pipeline sample ships `interviewer` on
-   `backend: codex` / `model: gpt-5.5`). The backend axis is independent of the
-   provider/connection.
+   `model:`. The backend axis is independent of the provider/connection.
+   The bundled `judge` and `second-judge` defaults use `backend: codex` and
+   follow the `openai`/`sol` tier.
 
 Arbitron surfaces a **readiness check** on `system_config` (HTTP
 `GET /system/config` and the MCP `system_config` tool) reporting
@@ -443,6 +443,46 @@ A legacy default that still has its profile is recorded as offered and is never
 overwritten. From that boot on, a deleted default stays deleted (decision
 0071). The full upgrade rules, including what happens to a default an earlier
 release left pending, are in [upgrading.md](upgrading.md).
+
+### Checking that a workflow's profiles can run
+
+```bash
+arb workflow validate <workflow>
+```
+
+Validation reads local state only. It runs no login check, provider call or
+catalog fetch, so it reports what the server already knows about each profile
+the workflow names.
+
+- **`PROFILE_NOT_RUNNABLE`** means the profile is *defined, not runnable*: the
+  server has its definition (a bundled default, or your own entry in
+  `config.yaml`) but has not yet resolved a model of the named family for it.
+  Sign in to that vendor (for the bundled defaults, `anthropic` is the Claude
+  Code login and `openai`, used by `judge` and `second-judge`, is
+  `codex login`) or add a connection for it. The finding clears, with no
+  restart, once the server has created the profile.
+- **`UNKNOWN_CONNECTION`**, "profile `<alias>` needs a connection named
+  `<connection>`", means the profile names a connection that does not exist.
+  Add a connection with exactly that name, or change the profile.
+- **`UNKNOWN_PROFILE`** means no profile has that alias, stored or waiting to
+  be created. A default you deleted is reported this way.
+
+### Workflows that need two model families
+
+A workflow whose name starts with `ARB-` needs a judge from a second model
+family. While the install's runnable profiles span exactly one family, starting
+any such workflow is refused with "needs a judge from a second family; add a
+connection for one". This includes `ARB-` workflows that name no model profile,
+and private copies that keep the prefix. Add a connection for a second model
+family and a profile that resolves to one of its models; a connection alone
+supplies no family. Among the bundled defaults, `judge` and `second-judge` follow
+OpenAI and the rest follow Anthropic, so on an install signed in only to Claude
+Code, running `codex login` (with the Codex CLI installed) is another way to
+supply the second family: the check clears once a judge profile has been
+created.
+
+An ordinary stage pipeline, whose name does not start with `ARB-`, is not
+refused: if its profiles resolve on one family it can run with that family.
 
 ## Pick your scenario
 

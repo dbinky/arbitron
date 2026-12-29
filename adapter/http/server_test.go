@@ -63,7 +63,9 @@ type routerMockService struct {
 	variablesFn       func(ctx context.Context, id uuid.UUID) (map[string]any, error)
 	variableHistFn    func(ctx context.Context, id uuid.UUID) ([]instance.VariableSnapshot, error)
 	pauseFn           func(id uuid.UUID) error
+	pauseHoldFn       func(id uuid.UUID, key string) error
 	resumeFn          func(id uuid.UUID) error
+	resumeHoldFn      func(id uuid.UUID, key string) error
 	cancelFn          func(id uuid.UUID) error
 	retryFn           func(id uuid.UUID, variableEdits map[string]any) error
 	rerunFn           func(id uuid.UUID) (uuid.UUID, error)
@@ -145,9 +147,23 @@ func (m *routerMockService) Pause(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func (m *routerMockService) PauseHold(_ context.Context, id uuid.UUID, key string) error {
+	if m.pauseHoldFn != nil {
+		return m.pauseHoldFn(id, key)
+	}
+	return nil
+}
+
 func (m *routerMockService) Resume(_ context.Context, id uuid.UUID) error {
 	if m.resumeFn != nil {
 		return m.resumeFn(id)
+	}
+	return nil
+}
+
+func (m *routerMockService) ResumeHold(_ context.Context, id uuid.UUID, key string) error {
+	if m.resumeHoldFn != nil {
+		return m.resumeHoldFn(id, key)
 	}
 	return nil
 }

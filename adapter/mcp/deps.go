@@ -37,7 +37,9 @@ type EngineService interface {
 	GetVariableHistory(ctx context.Context, id uuid.UUID) ([]instance.VariableSnapshot, error)
 	GetInterventions(ctx context.Context, id uuid.UUID) ([]instance.Intervention, error)
 	Pause(ctx context.Context, instanceID uuid.UUID) error
+	PauseHold(ctx context.Context, instanceID uuid.UUID, key string) error
 	Resume(ctx context.Context, instanceID uuid.UUID) error
+	ResumeHold(ctx context.Context, instanceID uuid.UUID, key string) error
 	Cancel(ctx context.Context, instanceID uuid.UUID) error
 	Retry(ctx context.Context, instanceID uuid.UUID, variableEdits map[string]any) error
 	Rerun(ctx context.Context, instanceID uuid.UUID) (uuid.UUID, error)
@@ -134,6 +136,9 @@ type Deps struct {
 	// existing connection during workflow validation. Optional: a nil checker
 	// skips the connection-reference validation pass.
 	ConnChecker workflow.ConnectionChecker
+	// ProfileReadiness backs workflow_validate's definition and readiness
+	// findings; nil keeps the checker-based passes.
+	ProfileReadiness workflow.ProfileReadinessReader
 	// Connections is the connection-management store powering the runtime
 	// resolver path. The MCP connection_* CRUD tools now route through
 	// ConnectionAdmin (admin-gated); this raw store is retained for any non-admin

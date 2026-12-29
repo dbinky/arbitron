@@ -186,13 +186,24 @@ fix to ARB-slice (0141).
       `| alias | kind | backend | model | ... |` in the format
       `samples/sample_harness_test.go`'s `profileTable` parses, one row per
       role the workflow uses, with the representative model;
-    - `_lib/arb/<file>`: every `@lib/arb/<file>` the bundled workflows
-      reference, in workflow.json and in their prompt files (each prompt
-      starts with `@lib/arb/preamble.md`), plus, transitively, every sibling a
-      lib script reaches: sourced (`. "$HERE/<file>"`, e.g. `trust.sh`), run
-      (`sh "$HERE/<file>"`, e.g. `risk.sh`, `tamper-gate.sh`), or named
-      through a variable (`RUNNER="$HERE/gate-container.sh"`), byte for byte
-      from `libDir`.
+    - `_lib/arb/<file>`: the bundled workflows' lib reference closure, byte
+      for byte from `libDir`. References are found by textual token scan.
+      In workflow.json string values and in their prompt files (each prompt
+      starts with `@lib/arb/preamble.md`), every occurrence of `@lib/arb/`
+      immediately followed by one or more characters from `[A-Za-z0-9._/-]`
+      references that path. In a lib script, every occurrence anywhere in
+      the file of `$HERE/` or `${HERE}/` immediately followed by one or more
+      characters from `[A-Za-z0-9._-]` references that file name.
+      In both rules the name ends at the first character outside the set or
+      the end of the text. Apply the token scan transitively to every included
+      lib file until the closure is complete. Shell constructs (quoting,
+      comments, here-documents, arithmetic and substitutions) are out of scope
+      for the scanner: it scans all text without shell parsing. Over-inclusion
+      is intended and acceptable: references in comments or dead code pull in
+      files too, and a missing file fails generation. Omission is a failure.
+      A `$HERE/` or `${HERE}/` with no name character immediately after it
+      (for example `$HERE/$name` or `"$HERE/"`) is a dynamic reference and
+      makes `Generate` return an error naming the containing file and line.
   - `Generate` returns an error (and nothing) when: a `model_profile` has no
     role; a family literal in the export has no `literals` entry; a `literals`
     entry names a node or pointer that does not hold that literal; a `routes`
@@ -206,7 +217,7 @@ fix to ARB-slice (0141).
 
 ## Task 1: the generator and the drift test
 
-- [x] Add `samples:TestARBSamples_Root` in `samples/arb_samples_test.go`.
+- [ ] Add `samples:TestARBSamples_Root` in `samples/arb_samples_test.go`.
   Subtests:
   1. drift: `Generate` over `../docs/state/orchestrator/arbitron-export` and
      `../scripts/arb/lib` with `../internal/arbgen/table.json` equals the files
@@ -261,8 +272,9 @@ fix to ARB-slice (0141).
      `init.sh`, `judge-verdict.sh`, `mark.sh`, `preamble.md`,
      `repro-check.sh`, `slice-check.sh`, `docs-check.sh`, `review-export.sh`,
      `trust.sh`, `risk.sh`, `tamper-gate.sh`, `gate-container.sh`, and any
-     further file the doer finds a bundled script reaching, added with the
-     line that reaches it) equals the files under `samples/_lib/arb/`;
+     further file the doer finds referenced under the token scan rules, added
+     with the line containing its reference) equals the files under
+     `samples/_lib/arb/`;
   4d. descriptions and labels: every bundled workflow.json's top-level
      `description` equals the table's entry for it; each `labels` entry is
      applied, including `is-r3`'s, whose rewritten label must not say a
@@ -277,8 +289,8 @@ fix to ARB-slice (0141).
      entry whose live value does not match, one `descriptions` entry whose
      live value does not match, and one `labels` entry whose live value does
      not match, each make `Generate` return an error.
-- [x] Confirm it fails.
-- [x] Before generating any sample (no `samples/ARB-*` dir and no
+- [ ] Confirm it fails.
+- [ ] Before generating any sample (no `samples/ARB-*` dir and no
   `samples/_lib/arb/` exists yet), add
   `cmd/arbitron/arb_samples_seed_test.go` and see it fail: boot the in-process
   `cmd/arbitron` composition root (as the other boot tests in that package do)
@@ -292,17 +304,32 @@ fix to ARB-slice (0141).
   that for ARB-fix and ARB-docfix the family each `judge` node's profile
   resolves to differs from the family of every doer node it judges (the
   `judgePairings` rows), read from the resolved profiles, not PROFILES.md.
-- [x] Write `internal/arbgen` (with unit tests in that package for the literal
+- [ ] Write `internal/arbgen` (with unit tests in that package for the literal
   rewrite and the lib closure) and `internal/arbgen/table.json`, built from the
-  export as merged on main.
-- [x] Add a test in `cmd/arbgen` and see it fail first: the command, pointed at
+  export as merged on main. Write the unit tests first and see them fail.
+  Exercise the lib closure through `Generate` with a small export and `libDir`
+  fixture. Assert the exact set of generated lib files, covering references
+  within workflow.json string values and prompt files (including more than
+  one token in a string value or prompt line, and paths with `/`), references
+  in a comment, in dead code, in a here-document, and inside
+  `$(( $(sh "$HERE/x.sh") + 1 ))`. Use distinct referenced files so each case
+  is necessary to the expected closure. Cover both `$HERE/` and `${HERE}/`.
+  For the lib-script and `@lib/arb/` tokens, test that names end at `}`
+  (including a `}new` suffix), `"`, `'` and whitespace. Include a file whose
+  only reference is in a transitively included lib file. In separate error
+  cases, `$HERE/$x`, `${HERE}/$x` and `"$HERE/"` on a known non-first line in
+  an included lib file make `Generate` fail with that file and the correct
+  line in its error. A referenced name absent from `libDir` (including a
+  reference in a comment) makes `Generate` fail. In each error case it
+  returns no generated files.
+- [ ] Add a test in `cmd/arbgen` and see it fail first: the command, pointed at
   a temporary copy of `samples/` that holds a stale extra file under
   `ARB-fix/` and `_lib/arb/`, a changed file in another sample, no
   `ARB-fix/workflow.json`, and a `_lib/arb/gates.sh` cut to its first line,
   writes every generated file (`ARB-fix/workflow.json` and `gates.sh`
   restored byte for byte), removes both stale files, and leaves the other
   sample untouched.
-- [x] Add `TestMakeArbSamples` in `cmd/arbgen` and see it fail, before the
+- [ ] Add `TestMakeArbSamples` in `cmd/arbgen` and see it fail, before the
   Makefile has an `arb-samples` target: it copies `Makefile`, `go.mod`,
   `go.sum`, `cmd/arbgen/`, `internal/arbgen/`,
   `docs/state/orchestrator/arbitron-export/`, `scripts/arb/lib/` and
@@ -314,14 +341,14 @@ fix to ARB-slice (0141).
   files equal `Generate`'s output for that copy (the removed and cut files
   restored), both stale files are gone and the other sample's changed file is
   untouched. The direct `Generate` drift subtest (1) stays.
-- [x] Write `cmd/arbgen` (its logic in a function the test calls), add
+- [ ] Write `cmd/arbgen` (its logic in a function the test calls), add
   `arb-samples` to the Makefile, run `make arb-samples`, commit the generated
   files, and run `cmd/arbitron/arb_samples_seed_test.go` again: it now
   passes against the generated tree.
-- [x] Add the bundled judge nodes to `judgePairings` in `samples/family_test.go`
+- [ ] Add the bundled judge nodes to `judgePairings` in `samples/family_test.go`
   (each judge node with its doer nodes, as the live graph pairs them), so
   `TestJudgeFamilyDiffersFromDoer` checks them; do not change any other test.
-- [x] In `tests/ops/docs-paths.bats`, add a case and see it fail: a change
+- [ ] In `tests/ops/docs-paths.bats`, add a case and see it fail: a change
   touching only `docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json`
   classifies as `none`, and one touching that file and `docs/README.md` as
   `mixed`. Then make `scripts/ops/docs-paths.sh` count every path under
@@ -329,6 +356,6 @@ fix to ARB-slice (0141).
   rule, and say in its header comment that the export is code because the
   samples are generated from it and the drift test reads it. Run
   `bats tests/ops/docs-paths.bats`; it passes.
-- [x] Add one paragraph to `samples/_lib/README.md`: `_lib/arb` is generated by
+- [ ] Add one paragraph to `samples/_lib/README.md`: `_lib/arb` is generated by
   `make arb-samples` from `scripts/arb/lib`, never edited here.
-- [x] `go test ./internal/arbgen/ ./cmd/arbgen/ ./samples/ ./cmd/arbitron/` passes.
+- [ ] `go test ./internal/arbgen/ ./cmd/arbgen/ ./samples/ ./cmd/arbitron/` passes.

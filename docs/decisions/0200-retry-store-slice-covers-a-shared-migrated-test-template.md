@@ -1,7 +1,7 @@
 # 0200: the retry store slice covers a shared migrated test template
 
 - **Source:** DR-088, answered 1A by default at 2026-12-26 18:00 UTC
-- **Status:** Accepted
+- **Status:** Accepted; confirmed by the owner on 2026-12-27
 
 ## Decision
 

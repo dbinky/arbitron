@@ -52,11 +52,32 @@ disposable_api() {
   printf '%s %s' "$code" "$(cat "$out")"; rm -f "$out"
 }
 
+# _disposable_free_port: a port from 20000 up to, not including, 32768 or the
+# low end of the ephemeral range (whichever is lower) that is the local port of
+# no TCP socket, in any state. Outgoing connections hold ephemeral ports
+# without listening, so a list of listeners is not enough.
 _disposable_free_port() {
-  local p
+  local p lo _rest high hex table rc used readable
+  read -r lo _rest < /proc/sys/net/ipv4/ip_local_port_range && [[ "$lo" =~ ^[0-9]+$ ]] ||
+    { echo "cannot read the ephemeral port range" >&2; return 1; }
+  high=$(( lo < 32768 ? lo : 32768 ))
+  [ "$high" -gt 20000 ] || { echo "no ports between 20000 and the ephemeral range ($lo)" >&2; return 1; }
   for _ in $(seq 50); do
-    p=$(( 20000 + RANDOM % 20000 ))
-    if [ -z "$(ss -Hltn "sport = :$p")" ]; then echo "$p"; return 0; fi
+    p=$(( 20000 + RANDOM % (high - 20000) ))
+    printf -v hex '%04X' "$p"
+    used=0 readable=0
+    for table in /proc/net/tcp /proc/net/tcp6; do
+      # awk exits 0: no row holds the port; 10: one does; else: not read.
+      rc=0
+      awk -v port="$hex" 'FNR > 1 { split($2, a, ":"); if (a[2] == port) found = 1 } END { if (found) exit 10 }' \
+        "$table" 2>/dev/null || rc=$?
+      case "$rc" in
+        0) readable=1 ;;
+        10) readable=1 used=1 ;;
+      esac
+    done
+    [ "$readable" = 1 ] || { echo "cannot read /proc/net/tcp or /proc/net/tcp6" >&2; return 1; }
+    if [ "$used" = 0 ]; then echo "$p"; return 0; fi
   done
   return 1
 }

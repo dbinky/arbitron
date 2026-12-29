@@ -326,7 +326,50 @@ func (r *ProfileRepo) PendingProfileSeed(ctx context.Context, candidates []provi
 			}
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT alias, profile_json FROM profile_seed_pending ORDER BY position`)
+	pending, err := readPendingSeeds(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+// ReadPendingProfileDefinitions returns the journaled definitions that are not
+// yet stored, in journal order, without writing anything. A row is the actual
+// pending candidate, config-owned or bundled; an alias that was only offered (a
+// per-alias record with no journal row) has no definition here. bundled holds
+// the aliases whose pending candidate the per-alias record says came from the
+// bundled list.
+func (r *ProfileRepo) ReadPendingProfileDefinitions(ctx context.Context) (pending []provider.Profile, bundled map[string]bool, err error) {
+	if pending, err = readPendingSeeds(ctx, r.db); err != nil {
+		return nil, nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT alias FROM profile_default_seed WHERE source = 'bundled'`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	bundled = map[string]bool{}
+	for rows.Next() {
+		var alias string
+		if err := rows.Scan(&alias); err != nil {
+			return nil, nil, err
+		}
+		bundled[alias] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return pending, bundled, nil
+}
+
+// readPendingSeeds decodes the pending journal in position order.
+func readPendingSeeds(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]provider.Profile, error) {
+	rows, err := q.QueryContext(ctx, `SELECT alias, profile_json FROM profile_seed_pending ORDER BY position`)
 	if err != nil {
 		return nil, err
 	}
@@ -349,13 +392,7 @@ func (r *ProfileRepo) PendingProfileSeed(ctx context.Context, candidates []provi
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return pending, nil
+	return pending, rows.Close()
 }
 
 // FrozenPendingSeeds returns the aliases whose pending original is a
