@@ -403,6 +403,7 @@ type retryCountedRunner struct {
 	activeModels       int
 	maxActiveModels    int
 	modelGate          <-chan struct{}
+	resultText         string
 	claudeVersionCalls int
 	entered            chan startupRunCall
 	release            chan struct{}
@@ -460,6 +461,7 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 		r.authCalls++
 	}
 	modelGate := r.modelGate
+	resultText := r.resultText
 	if isModel {
 		r.modelCalls++
 		r.activeModels++
@@ -517,7 +519,10 @@ func (r *retryCountedRunner) Run(ctx context.Context, spec claudecli.RunSpec) (<
 		if model == "" {
 			model = "claude-sonnet-4-6"
 		}
-		lines = []string{fmt.Sprintf(`{"type":"result","is_error":false,"result":"ok","session_id":"s","modelUsage":{%q:{}}}`, model)}
+		if resultText == "" {
+			resultText = "ok"
+		}
+		lines = []string{fmt.Sprintf(`{"type":"result","is_error":false,"result":%q,"session_id":"s","modelUsage":{%q:{}}}`, resultText, model)}
 	}
 	ch := make(chan string, len(lines))
 	for _, l := range lines {
@@ -543,6 +548,12 @@ func (r *retryCountedRunner) claudeVersions() int {
 func (r *retryCountedRunner) SetModelGate(gate <-chan struct{}) {
 	r.mu.Lock()
 	r.modelGate = gate
+	r.mu.Unlock()
+}
+
+func (r *retryCountedRunner) SetResult(text string) {
+	r.mu.Lock()
+	r.resultText = text
 	r.mu.Unlock()
 }
 
@@ -2471,6 +2482,103 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 
 			// Release only the operator constraint while the refresh still fails.
 			require.NoError(t, ds.runners.service.Uncordon(admin, runner.BuiltInRunnerID))
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, waitingID).State)
+			requireStartupJobsCompleted(t, ds, waitingID)
+			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin), "completion does not clear the refresh failure")
+
+			dropSourceFault()
+			ticks <- time.Now()
+			restored, _ := waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+			assert.Empty(t, restored.LastError)
+		})
+
+		t.Run("post_ready_refresh_failure_slot_wait", func(t *testing.T) {
+			f := newStartupFixture(t, 5)
+			setStartupLLMTimeout(t, f, 1)
+			writeStartupKeylessWorkflow(t, f)
+			writeWorkflow(t, f.workspace, "startup-slot-holder", `{
+  "name": "startup-slot-holder", "description": "hold the only runner slot", "inputs": [
+    {"name": "gateDir", "type": "string", "description": "gate directory", "required": true}
+  ],
+  "nodes": [
+    {"id": "hold", "type": "tool_call", "entrypoint": true,
+     "config": {"command": "/bin/sh", "args": ["-c", "printf '' > \"$1/hold.reached\"; while [ ! -f \"$1/hold.release\" ]; do /bin/sleep 0.05; done; printf '{}'", "sh", "{{gateDir}}"], "timeoutSeconds": 30}}
+  ],
+  "edges": []
+}`)
+			var fetches, providerCalls atomic.Int32
+			runnerFake := newRetryCountedRunner(f.claudeBin)
+			deps := f.deps(runnerFake, &fetches, &providerCalls)
+			ticks := make(chan time.Time, 16)
+			deps.RunnerTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+			ctx, cancel := context.WithCancel(context.Background())
+			ds, err := startMCPStack(ctx, f.configPath, deps)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cancel()
+				ds.Close(context.Background())
+			})
+			gateDir := f.root
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(gateDir, "hold.release"), nil, 0o600) })
+			admin := adminCtxForLocalUser(t, ds)
+			pipe := startStartupPipe(t, ds)
+			pipe.initialize(2 * time.Second)
+			pipe.initialized()
+			awaitStartupRegistration(t, ds, 5*time.Second)
+			waitRegistrationState(t, ds, admin, "ready", 5*time.Second)
+
+			limit := 1
+			_, err = ds.runners.service.Update(admin, runner.BuiltInRunnerID, runner.RunnerConfigPatch{StepLimit: &limit})
+			require.NoError(t, err)
+			holderID, _, err := ds.eng.Trigger(admin, "startup-slot-holder", map[string]any{"gateDir": gateDir}, "normal")
+			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(filepath.Join(gateDir, "hold.reached"))
+				return err == nil
+			}, 5*time.Second, 10*time.Millisecond, "the holder process reaches its gate")
+			require.Eventually(t, func() bool {
+				for _, j := range startupJobs(t, ds, holderID) {
+					if j.State == runner.JobRunning {
+						return true
+					}
+				}
+				return false
+			}, 3*time.Second, 10*time.Millisecond, "the holder job holds the only slot")
+
+			waitingID, _, err := ds.eng.Trigger(admin, startupKeylessWorkflow, map[string]any{}, "normal")
+			require.NoError(t, err)
+			waitingJob := waitStartupWait(t, ds, waitingID, false, 5*time.Second)
+			assert.Equal(t, runner.WaitSlot, waitingJob.Wait.Kind, "ordinary slot wait")
+			assert.NotContains(t, waitingJob.Wait.Detail, "registration")
+			assert.Zero(t, startupAttemptCount(t, ds, waitingJob.ID))
+			require.Eventually(t, func() bool {
+				st, ok := rwExecutionOf(admin, ds, waitingID)
+				return ok && st.State == instance.ExecQueuedSlot
+			}, 3*time.Second, 20*time.Millisecond)
+
+			dropSourceFault := installBuiltinSourceFault(t, ds.db, "arbitron-task3-slot-wait-marker")
+			ticks <- time.Now()
+			waitRegistrationState(t, ds, admin, "failing", 5*time.Second)
+
+			// Hold the slot constraint past the configured 1s operation timeout:
+			// an ordinary slot wait never inherits the registration budget.
+			time.Sleep(1300 * time.Millisecond)
+			stillWaiting := startupJobsByNode(t, ds, waitingID)["ask"]
+			assert.Equal(t, waitingJob.ID, stillWaiting.ID, "same queued intent")
+			assert.Equal(t, runner.JobQueued, stillWaiting.State, "ordinary slot wait is not abandoned")
+			require.NotNil(t, stillWaiting.Wait)
+			assert.Equal(t, runner.WaitSlot, stillWaiting.Wait.Kind)
+			assert.NotContains(t, stillWaiting.Wait.Detail, "registration")
+			assert.Zero(t, startupAttemptCount(t, ds, waitingJob.ID))
+			assert.Zero(t, rwCountJobs(ds.db, "run_id = '"+waitingID.String()+"' AND state IN ('offered','running')"))
+			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin))
+			st, ok := rwExecutionOf(admin, ds, waitingID)
+			require.True(t, ok)
+			assert.Equal(t, instance.ExecQueuedSlot, st.State)
+
+			// Release the held execution while refresh still fails.
+			require.NoError(t, os.WriteFile(filepath.Join(gateDir, "hold.release"), nil, 0o600))
+			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, holderID).State)
 			require.Equal(t, instance.StateCompleted, waitTerminal(t, ds, waitingID).State)
 			requireStartupJobsCompleted(t, ds, waitingID)
 			assert.Equal(t, "failing", mustRegistrationState(t, ds, admin), "completion does not clear the refresh failure")

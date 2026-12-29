@@ -19,8 +19,9 @@ type serveHTTPOptions struct {
 	// beforeServe runs after every listener is bound and before they begin
 	// serving, and before transport readiness is signalled.
 	beforeServe func(context.Context)
-	// onReady runs once both listeners are bound and their serving goroutines
-	// are started. A bind failure never reaches it.
+	// onReady runs once both listeners are bound and before their serving
+	// goroutines start, so transport admission is published before request
+	// handlers are exposed. A bind failure never reaches it.
 	onReady func()
 }
 
@@ -82,6 +83,13 @@ func serveHTTPWithOptions(ctx context.Context, logger *slog.Logger, srv, challen
 	default:
 	}
 
+	// Publish transport admission after successful listener setup and before
+	// either serving goroutine can expose handlers. A request that reaches the
+	// live listener then always observes an admitted stack.
+	if opts.onReady != nil {
+		opts.onReady()
+	}
+
 	if challengeSrv != nil {
 		go func() {
 			logger.Info("ACME challenge server starting", "addr", challengeSrv.Addr)
@@ -106,9 +114,6 @@ func serveHTTPWithOptions(ctx context.Context, logger *slog.Logger, srv, challen
 			errCh <- fmt.Errorf("server error: %w", err)
 		}
 	}()
-	if opts.onReady != nil {
-		opts.onReady()
-	}
 
 	var serveErr error
 	select {

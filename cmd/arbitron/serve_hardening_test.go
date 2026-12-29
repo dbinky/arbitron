@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,4 +89,44 @@ func TestServeHTTPWithOptions_StopOrCancelBeforeServingNeverAdmits(t *testing.T)
 			_ = ln.Close()
 		})
 	}
+}
+
+// Admission is published after listener setup and before the serving
+// goroutines expose handlers: while onReady is still running no HTTP request
+// can complete, even though the listener is already bound. Once onReady
+// returns, the same request is served.
+func TestServeHTTPWithOptions_ReadyPublishedBeforeHandlersServe(t *testing.T) {
+	addr := listenAddr(t)
+	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	stop := make(chan struct{})
+	readyEntered := make(chan struct{})
+	releaseReady := make(chan struct{})
+	served := make(chan error, 1)
+	go func() {
+		served <- serveHTTPWithOptions(context.Background(), slog.Default(), srv, nil, stop, serveHTTPOptions{
+			onReady: func() {
+				close(readyEntered)
+				<-releaseReady
+			},
+		})
+	}()
+	select {
+	case <-readyEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onReady was not reached after listener setup")
+	}
+	earlyClient := &http.Client{Timeout: 150 * time.Millisecond}
+	if resp, err := earlyClient.Get("http://" + addr + "/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a request was served while onReady was still publishing admission")
+	}
+	close(releaseReady)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get("http://" + addr + "/")
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	close(stop)
+	require.NoError(t, <-served)
 }
