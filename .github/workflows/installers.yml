@@ -27,7 +27,7 @@ on:
       - 'docs/install/**'
       - 'README.md'
       - 'AGENTS.md'
-      - 'plugin/skills/workflow-running.md'
+      - 'plugin/skills/workflow-running/SKILL.md'
       - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
   pull_request:
@@ -51,7 +51,7 @@ on:
       - 'docs/install/**'
       - 'README.md'
       - 'AGENTS.md'
-      - 'plugin/skills/workflow-running.md'
+      - 'plugin/skills/workflow-running/SKILL.md'
       - 'docs/ideas/arbitron-method.md'
       - '.github/workflows/installers.yml'
 

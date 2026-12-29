@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gomcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	adaptmcp "github.com/arbitron/arbitron/adapter/mcp"
+	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/identity"
 	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -88,7 +90,9 @@ type stubEngine struct {
 	varHistFn          func(ctx context.Context, id uuid.UUID) ([]instance.VariableSnapshot, error)
 	interventionsFn    func(ctx context.Context, id uuid.UUID) ([]instance.Intervention, error)
 	pauseFn            func(id uuid.UUID) error
+	pauseHoldFn        func(id uuid.UUID, key string) error
 	resumeFn           func(id uuid.UUID) error
+	resumeHoldFn       func(id uuid.UUID, key string) error
 	cancelFn           func(id uuid.UUID) error
 	retryFn            func(id uuid.UUID, vars map[string]any) error
 	rerunFn            func(id uuid.UUID) (uuid.UUID, error)
@@ -176,9 +180,23 @@ func (s *stubEngine) Pause(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func (s *stubEngine) PauseHold(_ context.Context, id uuid.UUID, key string) error {
+	if s.pauseHoldFn != nil {
+		return s.pauseHoldFn(id, key)
+	}
+	return nil
+}
+
 func (s *stubEngine) Resume(_ context.Context, id uuid.UUID) error {
 	if s.resumeFn != nil {
 		return s.resumeFn(id)
+	}
+	return nil
+}
+
+func (s *stubEngine) ResumeHold(_ context.Context, id uuid.UUID, key string) error {
+	if s.resumeHoldFn != nil {
+		return s.resumeHoldFn(id, key)
 	}
 	return nil
 }
@@ -542,6 +560,272 @@ func TestInstanceResume(t *testing.T) {
 
 		assert.True(t, result.IsError)
 		assert.Contains(t, extractText(t, result), "not found")
+	})
+}
+
+func TestInstancePauseResume_HoldArg(t *testing.T) {
+	t.Run("pause with hold calls PauseHold", func(t *testing.T) {
+		id := uuid.New()
+		var got []string
+		eng := &stubEngine{
+			pauseFn: func(uuid.UUID) error { got = append(got, "Pause"); return nil },
+			pauseHoldFn: func(gotID uuid.UUID, key string) error {
+				assert.Equal(t, id, gotID)
+				got = append(got, "PauseHold:"+key)
+				return nil
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		res := callTool(t, srv, "instance_pause", map[string]any{"id": id.String(), "hold": "h1"})
+		require.False(t, res.IsError, extractText(t, res))
+		assert.Equal(t, []string{"PauseHold:h1"}, got)
+	})
+	t.Run("resume with hold calls ResumeHold", func(t *testing.T) {
+		id := uuid.New()
+		var got []string
+		eng := &stubEngine{
+			resumeFn: func(uuid.UUID) error { got = append(got, "Resume"); return nil },
+			resumeHoldFn: func(gotID uuid.UUID, key string) error {
+				assert.Equal(t, id, gotID)
+				got = append(got, "ResumeHold:"+key)
+				return nil
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		res := callTool(t, srv, "instance_resume", map[string]any{"id": id.String(), "hold": "h1"})
+		require.False(t, res.IsError, extractText(t, res))
+		assert.Equal(t, []string{"ResumeHold:h1"}, got)
+	})
+	t.Run("omitted hold calls plain operations", func(t *testing.T) {
+		id := uuid.New()
+		var got []string
+		eng := &stubEngine{
+			pauseFn:      func(uuid.UUID) error { got = append(got, "Pause"); return nil },
+			pauseHoldFn:  func(uuid.UUID, string) error { got = append(got, "PauseHold"); return nil },
+			resumeFn:     func(uuid.UUID) error { got = append(got, "Resume"); return nil },
+			resumeHoldFn: func(uuid.UUID, string) error { got = append(got, "ResumeHold"); return nil },
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		res := callTool(t, srv, "instance_pause", map[string]any{"id": id.String()})
+		require.False(t, res.IsError, extractText(t, res))
+		res = callTool(t, srv, "instance_resume", map[string]any{"id": id.String()})
+		require.False(t, res.IsError, extractText(t, res))
+		assert.Equal(t, []string{"Pause", "Resume"}, got)
+	})
+	for _, tc := range []struct {
+		name string
+		tool string
+	}{
+		{"pause empty hold refused", "instance_pause"},
+		{"resume empty hold refused", "instance_resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			eng := &stubEngine{
+				pauseFn:      func(uuid.UUID) error { calls++; return nil },
+				pauseHoldFn:  func(uuid.UUID, string) error { calls++; return nil },
+				resumeFn:     func(uuid.UUID) error { calls++; return nil },
+				resumeHoldFn: func(uuid.UUID, string) error { calls++; return nil },
+			}
+			srv := newInstanceServer(&stubInstanceRepo{}, eng)
+			res := callTool(t, srv, tc.tool, map[string]any{"id": uuid.New().String(), "hold": ""})
+			requireToolErrorCode(t, res, "BAD_REQUEST")
+			assert.Zero(t, calls)
+		})
+	}
+	t.Run("replaced hold maps to conflict", func(t *testing.T) {
+		id := uuid.New()
+		eng := &stubEngine{
+			resumeHoldFn: func(gotID uuid.UUID, key string) error {
+				assert.Equal(t, id, gotID)
+				assert.Equal(t, "old", key)
+				return fmt.Errorf("instance %s: %w", gotID, engine.ErrPauseHoldReplaced)
+			},
+		}
+		srv := newInstanceServer(&stubInstanceRepo{}, eng)
+		res := callTool(t, srv, "instance_resume", map[string]any{"id": id.String(), "hold": "old"})
+		msg := requireToolErrorCode(t, res, "CONFLICT")
+		assert.Contains(t, msg, "hold was replaced")
+	})
+	for _, tool := range []string{"instance_pause", "instance_resume"} {
+		t.Run(tool+" non-string hold refused", func(t *testing.T) {
+			calls := 0
+			eng := &stubEngine{
+				pauseFn:      func(uuid.UUID) error { calls++; return nil },
+				pauseHoldFn:  func(uuid.UUID, string) error { calls++; return nil },
+				resumeFn:     func(uuid.UUID) error { calls++; return nil },
+				resumeHoldFn: func(uuid.UUID, string) error { calls++; return nil },
+			}
+			srv := newInstanceServer(&stubInstanceRepo{}, eng)
+			for _, hold := range []any{42, true, nil, []any{"h1"}} {
+				res := callTool(t, srv, tool, map[string]any{"id": uuid.New().String(), "hold": hold})
+				msg := requireToolErrorCode(t, res, "BAD_REQUEST")
+				assert.Contains(t, msg, "hold")
+			}
+			assert.Zero(t, calls)
+		})
+	}
+	t.Run("hold engine failures map like the plain operations", func(t *testing.T) {
+		failureCases := []struct {
+			name     string
+			tool     string
+			err      error
+			wantCode string
+			wantMsg  string
+		}{
+			{"pause hold not running", "instance_pause", fmt.Errorf("instance is not running: %w", instance.ErrNotRunning), "CONFLICT", "not running"},
+			{"pause hold not found", "instance_pause", fmt.Errorf("instance: %w", instance.ErrNotFound), "NOT_FOUND", "not found"},
+			{"pause hold forbidden", "instance_pause", fmt.Errorf("instance: %w", instance.ErrForbidden), "FORBIDDEN", "forbidden"},
+			{"pause hold internal error", "instance_pause", fmt.Errorf("synthetic db failure"), "INTERNAL_ERROR", "internal server error"},
+			{"resume hold not paused", "instance_resume", fmt.Errorf("instance is not paused: %w", instance.ErrNotPaused), "CONFLICT", "not paused"},
+			{"resume hold not found", "instance_resume", fmt.Errorf("instance: %w", instance.ErrNotFound), "NOT_FOUND", "not found"},
+			{"resume hold forbidden", "instance_resume", fmt.Errorf("instance: %w", instance.ErrForbidden), "FORBIDDEN", "forbidden"},
+			{"resume hold internal error", "instance_resume", fmt.Errorf("synthetic db failure"), "INTERNAL_ERROR", "internal server error"},
+		}
+		for _, tc := range failureCases {
+			t.Run(tc.name, func(t *testing.T) {
+				id := uuid.New()
+				eng := &stubEngine{}
+				if tc.tool == "instance_pause" {
+					eng.pauseHoldFn = func(gotID uuid.UUID, key string) error {
+						assert.Equal(t, id, gotID)
+						assert.Equal(t, "k", key)
+						return tc.err
+					}
+				} else {
+					eng.resumeHoldFn = func(gotID uuid.UUID, key string) error {
+						assert.Equal(t, id, gotID)
+						assert.Equal(t, "k", key)
+						return tc.err
+					}
+				}
+				srv := newInstanceServer(&stubInstanceRepo{}, eng)
+				res := callTool(t, srv, tc.tool, map[string]any{"id": id.String(), "hold": "k"})
+				msg := requireToolErrorCode(t, res, tc.wantCode)
+				if tc.wantCode == "INTERNAL_ERROR" {
+					assert.Equal(t, "internal server error", msg)
+					assert.NotContains(t, msg, "synthetic")
+				} else {
+					assert.Contains(t, msg, tc.wantMsg)
+				}
+			})
+		}
+	})
+}
+
+type stubListDismissals struct {
+	instance.DismissalRepository
+	dismissed map[uuid.UUID]bool
+	err       error
+}
+
+func (s *stubListDismissals) DismissedIDs(context.Context, uuid.UUID) (map[uuid.UUID]bool, error) {
+	return s.dismissed, s.err
+}
+
+func TestInstanceList_IncludeDismissedArg(t *testing.T) {
+	kept, dismissed, acting := uuid.New(), uuid.New(), uuid.New()
+	eng := &stubEngine{
+		listEnrichedFn: func(context.Context, instance.ListFilters) ([]instance.EnrichedInstanceSummary, error) {
+			return []instance.EnrichedInstanceSummary{
+				{InstanceSummary: instance.InstanceSummary{ID: kept, WorkflowName: "wf", State: instance.StateCompleted}},
+				{InstanceSummary: instance.InstanceSummary{ID: dismissed, WorkflowName: "wf", State: instance.StateCompleted}},
+			}, nil
+		},
+	}
+	q := engine.NewInstanceListQueryFor(eng, &stubListDismissals{dismissed: map[uuid.UUID]bool{dismissed: true}},
+		func(context.Context) (uuid.UUID, error) { return acting, nil })
+	srv := adaptmcp.NewServerWithDeps("test", "0.0.0", &adaptmcp.Deps{Engine: eng, InstanceList: q})
+	adaptmcp.RegisterInstanceTools(srv)
+
+	idsOf := func(t *testing.T, res *gomcp.CallToolResult) map[string]bool {
+		t.Helper()
+		var rows []struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(extractText(t, res)), &rows))
+		out := map[string]bool{}
+		for _, row := range rows {
+			out[row.ID] = true
+		}
+		return out
+	}
+
+	res := callTool(t, srv, "instance_list", map[string]any{})
+	require.False(t, res.IsError, extractText(t, res))
+	require.True(t, idsOf(t, res)[kept.String()])
+	require.False(t, idsOf(t, res)[dismissed.String()])
+
+	res = callTool(t, srv, "instance_list", map[string]any{"includeDismissed": true})
+	require.False(t, res.IsError, extractText(t, res))
+	require.True(t, idsOf(t, res)[dismissed.String()])
+
+	res = callTool(t, srv, "instance_list", map[string]any{"includeDismissed": false})
+	require.False(t, res.IsError, extractText(t, res))
+	require.True(t, idsOf(t, res)[kept.String()])
+	require.False(t, idsOf(t, res)[dismissed.String()])
+
+	t.Run("paging with includeDismissed keeps dismissed rows in the page", func(t *testing.T) {
+		rowA, rowB, rowC := uuid.New(), uuid.New(), uuid.New()
+		rows := []instance.EnrichedInstanceSummary{
+			{InstanceSummary: instance.InstanceSummary{ID: rowA, WorkflowName: "wf", State: instance.StateCompleted}},
+			{InstanceSummary: instance.InstanceSummary{ID: rowB, WorkflowName: "wf", State: instance.StateCompleted}},
+			{InstanceSummary: instance.InstanceSummary{ID: rowC, WorkflowName: "wf", State: instance.StateCompleted}},
+		}
+		pagedEng := &stubEngine{
+			listEnrichedFn: func(_ context.Context, filters instance.ListFilters) ([]instance.EnrichedInstanceSummary, error) {
+				if filters.Offset >= len(rows) {
+					return nil, nil
+				}
+				out := rows[filters.Offset:]
+				if filters.Limit > 0 && filters.Limit < len(out) {
+					out = out[:filters.Limit]
+				}
+				return out, nil
+			},
+		}
+		pagedQ := engine.NewInstanceListQueryFor(pagedEng, &stubListDismissals{dismissed: map[uuid.UUID]bool{rowB: true}},
+			func(context.Context) (uuid.UUID, error) { return acting, nil })
+		pagedSrv := adaptmcp.NewServerWithDeps("test", "0.0.0", &adaptmcp.Deps{Engine: pagedEng, InstanceList: pagedQ})
+		adaptmcp.RegisterInstanceTools(pagedSrv)
+
+		res := callTool(t, pagedSrv, "instance_list", map[string]any{
+			"includeDismissed": true, "limit": float64(1), "offset": float64(1),
+		})
+		require.False(t, res.IsError, extractText(t, res))
+		got := idsOf(t, res)
+		require.True(t, got[rowB.String()], "the dismissed middle row must stay on its exact page")
+		require.False(t, got[rowA.String()])
+		require.False(t, got[rowC.String()])
+	})
+
+	t.Run("list dependency failure is a sanitized internal error", func(t *testing.T) {
+		failingEng := &stubEngine{
+			listEnrichedFn: func(context.Context, instance.ListFilters) ([]instance.EnrichedInstanceSummary, error) {
+				return nil, fmt.Errorf("synthetic list failure")
+			},
+		}
+		failingQ := engine.NewInstanceListQueryFor(failingEng, &stubListDismissals{dismissed: map[uuid.UUID]bool{}},
+			func(context.Context) (uuid.UUID, error) { return acting, nil })
+		failingSrv := adaptmcp.NewServerWithDeps("test", "0.0.0", &adaptmcp.Deps{Engine: failingEng, InstanceList: failingQ})
+		adaptmcp.RegisterInstanceTools(failingSrv)
+
+		res := callTool(t, failingSrv, "instance_list", map[string]any{"includeDismissed": true})
+		msg := requireToolErrorCode(t, res, "INTERNAL_ERROR")
+		assert.Equal(t, "internal server error", msg)
+		assert.NotContains(t, msg, "synthetic")
+	})
+
+	t.Run("dismissal repository failure is a sanitized internal error", func(t *testing.T) {
+		failingQ := engine.NewInstanceListQueryFor(eng, &stubListDismissals{err: fmt.Errorf("synthetic dismissal failure")},
+			func(context.Context) (uuid.UUID, error) { return acting, nil })
+		failingSrv := adaptmcp.NewServerWithDeps("test", "0.0.0", &adaptmcp.Deps{Engine: eng, InstanceList: failingQ})
+		adaptmcp.RegisterInstanceTools(failingSrv)
+
+		res := callTool(t, failingSrv, "instance_list", map[string]any{"includeDismissed": true})
+		msg := requireToolErrorCode(t, res, "INTERNAL_ERROR")
+		assert.Equal(t, "internal server error", msg)
+		assert.NotContains(t, msg, "synthetic")
 	})
 }
 

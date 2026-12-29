@@ -23,7 +23,7 @@ import (
 func RegisterInstanceTools(srv *Server) {
 	srv.AddTool(
 		gomcp.NewTool("instance_list",
-			gomcp.WithDescription("List workflow instances with optional filters (same rows and fields as GET /api/v1/instances; runs you dismissed are omitted)"),
+			gomcp.WithDescription("List workflow instances with optional filters (same rows and fields as GET /api/v1/instances; runs you dismissed are omitted unless includeDismissed is true)"),
 			gomcp.WithString("state", gomcp.Description("Filter by state (queued, running, waiting, completed, failed, cancelled, paused)")),
 			gomcp.WithString("workflowName", gomcp.Description("Filter by workflow name")),
 			gomcp.WithString("parent", gomcp.Description(
@@ -31,6 +31,7 @@ func RegisterInstanceTools(srv *Server) {
 					"\"roots\" for top-level runs only, or an instance UUID for that run's children")),
 			gomcp.WithNumber("limit", gomcp.Description("Maximum rows to return (default 500, maximum 500)")),
 			gomcp.WithNumber("offset", gomcp.Description("Rows to skip, for paging past the limit")),
+			gomcp.WithBoolean("includeDismissed", gomcp.Description("Include runs you dismissed (default false)")),
 		),
 		instanceListHandler(srv),
 	)
@@ -58,6 +59,7 @@ func RegisterInstanceTools(srv *Server) {
 		gomcp.NewTool("instance_pause",
 			gomcp.WithDescription("Pause a running or waiting workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
+			gomcp.WithString("hold", gomcp.Description("Optional hold key carried by this pause; resume with the same key")),
 		),
 		instancePauseHandler(srv),
 	)
@@ -66,6 +68,7 @@ func RegisterInstanceTools(srv *Server) {
 		gomcp.NewTool("instance_resume",
 			gomcp.WithDescription("Resume a paused workflow instance"),
 			gomcp.WithString("id", gomcp.Required(), gomcp.Description("Instance UUID")),
+			gomcp.WithString("hold", gomcp.Description("Optional hold key; when supplied, resume only if the current pause carries this key (omit to lift any pause)")),
 		),
 		instanceResumeHandler(srv),
 	)
@@ -182,6 +185,9 @@ func instanceListHandler(srv *Server) server.ToolHandlerFunc {
 		if v, ok := args["offset"].(float64); ok && v > 0 {
 			req.Offset = int(v)
 		}
+		if v, ok := args["includeDismissed"].(bool); ok {
+			req.IncludeDismissed = v
+		}
 
 		page, err := srv.deps.InstanceList.List(ctx, req)
 		if err != nil {
@@ -282,7 +288,16 @@ func instancePauseHandler(srv *Server) server.ToolHandlerFunc {
 		if bad != nil {
 			return bad, nil
 		}
-		if err := srv.deps.Engine.Pause(ctx, id); err != nil {
+		args := request.GetArguments()
+		if raw, present := args["hold"]; present {
+			hold, _ := raw.(string)
+			if hold == "" {
+				return badRequest("hold must not be empty"), nil
+			}
+			if err := srv.deps.Engine.PauseHold(ctx, id, hold); err != nil {
+				return ToolError(err), nil
+			}
+		} else if err := srv.deps.Engine.Pause(ctx, id); err != nil {
 			return ToolError(err), nil
 		}
 		return MarshalResult(apidto.StatusResult{Status: "paused"})
@@ -295,7 +310,16 @@ func instanceResumeHandler(srv *Server) server.ToolHandlerFunc {
 		if bad != nil {
 			return bad, nil
 		}
-		if err := srv.deps.Engine.Resume(ctx, id); err != nil {
+		args := request.GetArguments()
+		if raw, present := args["hold"]; present {
+			hold, _ := raw.(string)
+			if hold == "" {
+				return badRequest("hold must not be empty"), nil
+			}
+			if err := srv.deps.Engine.ResumeHold(ctx, id, hold); err != nil {
+				return ToolError(err), nil
+			}
+		} else if err := srv.deps.Engine.Resume(ctx, id); err != nil {
 			return ToolError(err), nil
 		}
 		return MarshalResult(apidto.StatusResult{Status: "resumed"})

@@ -1,7 +1,7 @@
 # 0201: a resumed slice merges its target when it starts
 
 - **Source:** DR-089, answered 1A by default at 2026-12-27 12:00 UTC
-- **Status:** Accepted
+- **Status:** Accepted; confirmed by the owner on 2026-12-27
 
 ## Decision
 
