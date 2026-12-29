@@ -30,6 +30,8 @@ func TestMain(m *testing.M) {
 	// defaultAwaitInitialDiscovery); startup_discovery_test.go disables the wait
 	// on its own stacks to prove readiness does not depend on discovery.
 	defaultAwaitInitialDiscovery = true
+	isolateInheritedEnv()
+	checkSweepRoots = requireTemporaryRoots
 	browserGateRequired = os.Getenv("ARBITRON_REQUIRE_BROWSER") == "1"
 	if !browserGateRequired {
 		// Env outranks every test's config file, so no booted server can find one.

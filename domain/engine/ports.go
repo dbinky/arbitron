@@ -39,6 +39,16 @@ type WorkspaceManager interface {
 	InstanceDirStats(instanceID uuid.UUID) (bytes int64, files int, err error)
 }
 
+// WorkspaceDir is a workspace directory found on disk, named after a run.
+type WorkspaceDir = instance.WorkspaceDir
+
+// WorkspaceInventory lists the directories directly under the instances root
+// whose name is a run id. ignored holds every other entry name. A missing
+// root is empty, not an error.
+type WorkspaceInventory interface {
+	ListInstanceDirs(ctx context.Context) (dirs []WorkspaceDir, ignored []string, err error)
+}
+
 // ChatProvider performs reasoning/chat with no tool use and no file side
 // effects. Backends: tool-suppressed claude -p (P1); Azure AI Foundry,
 // OpenRouter (P3).

@@ -122,7 +122,7 @@ func TestHoldReporterWiring(t *testing.T) {
 
 	reported := make(chan engine.HoldReport, 1)
 	go func() {
-		report, err := newMaintenanceHoldReporter(hold, manager.AdmissionBarrier, starter.snapshot, turns, clock).Report(ctx)
+		report, err := newMaintenanceHoldReporter(hold, manager.AdmissionBarrier, starter.snapshot, turns, clock, &engine.CleanupActivity{}).Report(ctx)
 		if err == nil {
 			reported <- report
 		}
@@ -135,7 +135,7 @@ func TestHoldReporterWiring(t *testing.T) {
 
 	noopDone := make(chan struct{})
 	go func() {
-		_, _ = newMaintenanceHoldReporter(hold, func() {}, starter.snapshot, turns, clock).Report(ctx)
+		_, _ = newMaintenanceHoldReporter(hold, func() {}, starter.snapshot, turns, clock, &engine.CleanupActivity{}).Report(ctx)
 		close(noopDone)
 	}()
 	select {

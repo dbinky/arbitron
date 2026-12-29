@@ -56,7 +56,7 @@ The scope names `samples/` only for the skill paths in
 
 ## Task 1: Move the plugin to the loadable layout
 
-- [ ] Add the root test `tests/arb/plugin-layout.bats:claude loads the arbitron plugin from its manifest with every skill directory`
+- [x] Add the root test `tests/arb/plugin-layout.bats:claude loads the arbitron plugin from its manifest with every skill directory`
   in a new file `tests/arb/plugin-layout.bats`. It `cd`s to the repository root
   (`$BATS_TEST_DIRNAME/../..`) and runs every `claude` command as
   `env -i PATH="$PATH" HOME="$h" claude ...`, with `h` a fresh empty
@@ -81,11 +81,11 @@ The scope names `samples/` only for the skill paths in
   directly in `plugin/skills/`; `plugin/.mcp.json` parses and has
   `mcpServers.arbitron` with `command` "arbitron" and `args` ["mcp"];
   `plugin/plugin.json` and `plugin/mcp/` no longer exist).
-- [ ] Run `bats tests/arb/plugin-layout.bats` and confirm all three tests
+- [x] Run `bats tests/arb/plugin-layout.bats` and confirm all three tests
   fail.
-- [ ] `git mv plugin/plugin.json plugin/.claude-plugin/plugin.json` and set `author` to `{"name": "dbinky"}`; keep every other field.
-- [ ] `git mv` each `plugin/skills/<name>.md` to `plugin/skills/<name>/SKILL.md`, unchanged.
-- [ ] Replace `plugin/mcp/arbitron.json` with `plugin/.mcp.json`: `{"mcpServers": {"arbitron": {"command": "arbitron", "args": ["mcp"]}}}`.
-- [ ] Add `.claude-plugin/marketplace.json` at the repository root: `{"name": "arbitron", "owner": {"name": "dbinky"}, "metadata": {"description": "Arbitron workflow orchestration and the Arbitron Method."}, "plugins": [{"name": "arbitron", "source": "./plugin", "description": "Run, author and schedule Arbitron workflows from Claude Code."}]}`.
-- [ ] Update the skill paths in `samples/arb_repairs_doc_test.go`, `tests/release/docs_commands.bats` and the `paths` filters of `.github/workflows/installers.yml` (both occurrences of `plugin/skills/workflow-running.md`).
-- [ ] Run `bats tests/arb/plugin-layout.bats`, `go test ./samples/ -count=1` and `bats tests/release/docs_commands.bats`; all pass.
+- [x] `git mv plugin/plugin.json plugin/.claude-plugin/plugin.json` and set `author` to `{"name": "dbinky"}`; keep every other field.
+- [x] `git mv` each `plugin/skills/<name>.md` to `plugin/skills/<name>/SKILL.md`, unchanged.
+- [x] Replace `plugin/mcp/arbitron.json` with `plugin/.mcp.json`: `{"mcpServers": {"arbitron": {"command": "arbitron", "args": ["mcp"]}}}`.
+- [x] Add `.claude-plugin/marketplace.json` at the repository root: `{"name": "arbitron", "owner": {"name": "dbinky"}, "metadata": {"description": "Arbitron workflow orchestration and the Arbitron Method."}, "plugins": [{"name": "arbitron", "source": "./plugin", "description": "Run, author and schedule Arbitron workflows from Claude Code."}]}`.
+- [x] Update the skill paths in `samples/arb_repairs_doc_test.go`, `tests/release/docs_commands.bats` and the `paths` filters of `.github/workflows/installers.yml` (both occurrences of `plugin/skills/workflow-running.md`).
+- [x] Run `bats tests/arb/plugin-layout.bats`, `go test ./samples/ -count=1` and `bats tests/release/docs_commands.bats`; all pass.

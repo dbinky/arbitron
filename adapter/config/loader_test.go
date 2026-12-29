@@ -25,7 +25,8 @@ func expectedDefaults() domainconfig.Config {
 			Path: "./arbitron.db",
 		},
 		Workspace: domainconfig.WorkspaceConfig{
-			Path: "./workspaces",
+			Path:          "./workspaces",
+			RetentionDays: domainconfig.DefaultWorkspaceRetentionDays,
 		},
 		LLM: domainconfig.LLMConfig{
 			Provider: "anthropic",
@@ -1615,6 +1616,76 @@ func TestLoad_GroupLaunchMaxBytes(t *testing.T) {
 
 	assert.Equal(t, domainconfig.DefaultGroupLaunchMaxBytes, domainconfig.WorkspaceConfig{GroupLaunchMaxBytes: -1}.EffectiveGroupLaunchMaxBytes(),
 		"a non-positive budget cannot disable the ceiling")
+}
+
+func TestLoad_WorkspaceRetentionDays(t *testing.T) {
+	const envName = "ARBITRON_WORKSPACE_RETENTIONDAYS"
+	assert.Equal(t, 7, domainconfig.DefaultWorkspaceRetentionDays)
+	assert.Equal(t, 36500, domainconfig.MaxWorkspaceRetentionDays)
+
+	set := func(v string) *string { return &v }
+	tests := []struct {
+		name    string
+		yaml    string // workspace section of the file
+		env     *string
+		want    int
+		wantErr bool
+	}{
+		{name: "absent", yaml: "workspace:\n  path: ./ws\n", want: 7},
+		{name: "empty workspace section", yaml: "workspace:\n", want: 7},
+		{name: "zero turns expiry off", yaml: "workspace:\n  retentiondays: 0\n", want: 0},
+		{name: "explicit", yaml: "workspace:\n  retentiondays: 30\n", want: 30},
+		{name: "env beats file", yaml: "workspace:\n  retentiondays: 30\n", env: set("14"), want: 14},
+		{name: "env is base 10", env: set("010"), want: 10},
+		{name: "integral float", yaml: "workspace:\n  retentiondays: 30.0\n", want: 30},
+		{name: "maximum", yaml: "workspace:\n  retentiondays: 36500\n", want: 36500},
+		{name: "negative", yaml: "workspace:\n  retentiondays: -1\n", wantErr: true},
+		{name: "fraction", yaml: "workspace:\n  retentiondays: 7.5\n", wantErr: true},
+		{name: "word", yaml: "workspace:\n  retentiondays: \"soon\"\n", wantErr: true},
+		{name: "one over maximum", yaml: "workspace:\n  retentiondays: 36501\n", wantErr: true},
+		{name: "very large", yaml: "workspace:\n  retentiondays: 99999999\n", wantErr: true},
+		{name: "beyond int64", yaml: "workspace:\n  retentiondays: 99999999999999999999\n", wantErr: true},
+		{name: "boolean", yaml: "workspace:\n  retentiondays: true\n", wantErr: true},
+		{name: "key without value", yaml: "workspace:\n  retentiondays:\n", wantErr: true},
+		{name: "env fraction", env: set("7.5"), wantErr: true},
+		{name: "env empty", env: set(""), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_API_KEY", "")
+			// Setenv registers the restore, so Unsetenv is safe afterwards.
+			t.Setenv(envName, "")
+			if tt.env == nil {
+				require.NoError(t, os.Unsetenv(envName))
+			} else {
+				t.Setenv(envName, *tt.env)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+
+			cfg, err := adapterconfig.Load(path)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "workspace.retentiondays")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Workspace.RetentionDays)
+		})
+	}
+
+	t.Run("generated default file", func(t *testing.T) {
+		t.Setenv(envName, "")
+		require.NoError(t, os.Unsetenv(envName))
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		cfg, err := adapterconfig.Load(path)
+		require.NoError(t, err)
+		assert.Equal(t, 7, cfg.Workspace.RetentionDays)
+
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), "  # retentiondays: 7\n")
+	})
 }
 
 // LoadExisting loads an existing config exactly as Load does, and refuses

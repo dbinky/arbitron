@@ -1,10 +1,14 @@
 package filesystem
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/arbitron/arbitron/domain/instance"
 	"github.com/google/uuid"
 )
 
@@ -95,6 +99,53 @@ func (w *WorkspaceManagerAdapter) RemoveInstanceDir(instanceID uuid.UUID) error 
 		return fmt.Errorf("filesystem: remove instance dir: %w", err)
 	}
 	return nil
+}
+
+// ListInstanceDirs lists the directories under basePath/instances/ named after
+// a run, with their mod times. Only the canonical uuid.String() form counts,
+// because that is the only name instanceDir can reach again. Every other entry,
+// including files and symlinks with a run id for a name, is returned in ignored.
+// A missing instances/ directory is empty.
+func (w *WorkspaceManagerAdapter) ListInstanceDirs(ctx context.Context) ([]instance.WorkspaceDir, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("filesystem: list instance dirs: %w", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(w.basePath, "instances"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("filesystem: list instance dirs: %w", err)
+	}
+	return classifyInstanceEntries(ctx, entries)
+}
+
+// classifyInstanceEntries splits the entries of instances/ into run
+// directories and ignored names. An entry removed since it was listed (a run
+// finishing normally) is in neither.
+func classifyInstanceEntries(ctx context.Context, entries []fs.DirEntry) ([]instance.WorkspaceDir, []string, error) {
+	var dirs []instance.WorkspaceDir
+	var ignored []string
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, fmt.Errorf("filesystem: list instance dirs: %w", err)
+		}
+		name := entry.Name()
+		id, err := uuid.Parse(name)
+		if err != nil || id.String() != name || !entry.IsDir() {
+			ignored = append(ignored, name)
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("filesystem: list instance dirs: %w", err)
+		}
+		dirs = append(dirs, instance.WorkspaceDir{ID: id, ModTime: info.ModTime()})
+	}
+	return dirs, ignored, nil
 }
 
 // InstanceDirStats walks the instance directory and returns the cumulative

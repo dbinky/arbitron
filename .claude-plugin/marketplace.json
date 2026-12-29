@@ -1,0 +1,1 @@
+{"name": "arbitron", "owner": {"name": "dbinky"}, "metadata": {"description": "Arbitron workflow orchestration and the Arbitron Method."}, "plugins": [{"name": "arbitron", "source": "./plugin", "description": "Run, author and schedule Arbitron workflows from Claude Code."}]}

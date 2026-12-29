@@ -456,8 +456,9 @@ exec "'"$T"'/bin/'"$r"'" "$@"'
 @test "the reaper removes a container whose runner is a zombie" {
   reaper_stub
   ns="$(readlink /proc/self/ns/pid)"
-  # The parent execs a sleep that never reaps its exited child.
-  sh -c 'sleep 0 & echo $! > "$1/zpid"; exec sleep 30' _ "$T" & local parent=$!
+  # The parent execs a sleep that never reaps its exited child. The child ends
+  # only once the parent is that sleep: a shell would reap it.
+  sh -c 'sh -c "while read -r c < /proc/\$PPID/comm && [ \"\$c\" != sleep ]; do sleep 0.05; done" & echo $! > "$1/zpid"; exec sleep 60' _ "$T" & local parent=$!
   wait_for "$T/zpid"
   local z n=0; z="$(cat "$T/zpid")"
   until [ "$(sed 's/.*) //' "/proc/$z/stat" | cut -d' ' -f1)" = Z ] || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done

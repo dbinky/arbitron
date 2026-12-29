@@ -35,14 +35,19 @@ const (
 	// so triggers of workflows using it refuse. It has no instance; the
 	// denormalized WorkflowName carries "profile <alias>".
 	TypeProfileRefusesTriggers Type = "profile_refuses_triggers"
+	// TypeWorkspacesExpiring warns that workspaces of ended runs are about to be
+	// deleted. It has no instance; Message says how many and how large.
+	TypeWorkspacesExpiring Type = "workspaces_expiring"
 )
 
-// Notification represents a user-facing notification tied to a workflow instance.
+// Notification represents a user-facing notification, usually tied to a workflow
+// instance.
 type Notification struct {
 	ID           uuid.UUID
 	InstanceID   uuid.UUID
 	WorkflowName string
 	Type         Type
+	Message      string // optional detail text; empty for most types
 	Read         bool
 	Dismissed    bool
 	CreatedAt    time.Time

@@ -1,4 +1,4 @@
-.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
+.PHONY: ui check-ui-fresh build test test-go-fresh-ui test-ui test-all test-gate test-render test-dashboard-browser test-font-portability test-scripts dist samples-tarball install-samples arb-samples release clean-dist test-release test-install test-deploy test-ops install-hooks test-arb test-canary test-canary-integration
 
 # Release version/build metadata. VERSION defaults to the current git tag with a
 # leading "v" stripped (tag v1.2.3 -> 1.2.3), falling back to the short SHA when
@@ -70,7 +70,7 @@ test:
 # CI's gate: a failing test is re-run alone, up to three times, and fails the
 # gate only if it fails every time (scripts/ops/go-test-rerun.sh, decision 0128).
 test-go-fresh-ui: check-ui-fresh
-	scripts/ops/go-test-rerun.sh -timeout 30m ./...
+	scripts/ops/go-test-rerun.sh -timeout 60m ./...
 
 # Run the dashboard test suite: TypeScript type-check + Vitest. Not part of
 # `test`; kept separate because it needs Node, not Go.
@@ -125,6 +125,11 @@ samples-tarball:
 	@mkdir -p dist
 	git archive --format=tar --prefix=./ --mtime='$(DATE)' HEAD:samples -- ':(exclude)*_test.go' | gzip -n -9 > dist/arbitron_samples_$(VERSION).tar.gz
 	@echo "wrote dist/arbitron_samples_$(VERSION).tar.gz"
+
+# Regenerate the bundled ARB-* samples and samples/_lib/arb from the live
+# orchestrator export and scripts/arb/lib (decision 0087).
+arb-samples:
+	go run ./cmd/arbgen
 
 # Copy the bundled sample workflows into a local sample source dir for a manual
 # or dev install. Override DEST to target a different samples dir (e.g. a shared

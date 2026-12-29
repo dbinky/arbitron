@@ -19,14 +19,15 @@ import (
 // a row scanned with this list is assembled into a generated.Instance and handed
 // to the one rowToInstance converter, including the immutable pin discriminator
 // (024) and pinned-only routes (035). The 018 spawn link/depth and 019 group-task
-// link are scanned separately and decoded ALL-OR-NONE below.
+// link are scanned separately and decoded ALL-OR-NONE below. The workspace
+// expiry mark (045) is scanned separately too.
 const instanceColumnsWithLink = `id, owner_id, workflow_name, workflow_snapshot, state, priority, ` +
 	`variables, original_variables, current_node_id, failed_node_id, created_at, updated_at, ` +
 	`completed_at, queued_at, waiting_until, webhook_token, webhook_secret_hash, ` +
 	`webhook_received_at, department, visibility, trigger_source, schedule_id, workflow_id, ` +
 	`parent_instance_id, parent_node_id, spawn_mode, spawn_depth, ` +
 	`group_run_id, group_task_key, group_task_kind, ` +
-	`model_pins, model_pins_version, model_pin_routes`
+	`model_pins, model_pins_version, model_pin_routes, workspace_expired_at`
 
 // instanceSummaryColumns is the explicit column list for the LEAN list
 // projection. It is the column set the generated ListInstances query selected,
@@ -57,7 +58,7 @@ func scanInstanceRowWithLink(s rowScanner) (*instance.Instance, generated.Instan
 	var row generated.Instance
 	var parentID, parentNode, spawnMode sql.NullString
 	var spawnDepth int
-	var groupRunID, groupTaskKey, groupTaskKind sql.NullString
+	var groupRunID, groupTaskKey, groupTaskKind, expiredAt sql.NullString
 	if err := s.Scan(
 		&row.ID,
 		&row.OwnerID,
@@ -92,6 +93,7 @@ func scanInstanceRowWithLink(s rowScanner) (*instance.Instance, generated.Instan
 		&row.ModelPins,
 		&row.ModelPinsVersion,
 		&row.ModelPinRoutes,
+		&expiredAt,
 	); err != nil {
 		return nil, generated.Instance{}, err
 	}
@@ -100,6 +102,10 @@ func scanInstanceRowWithLink(s rowScanner) (*instance.Instance, generated.Instan
 	inst, err := rowToInstance(row)
 	if err != nil {
 		return nil, row, err
+	}
+
+	if inst.WorkspaceExpiredAt, err = nullStringToTimePtr(expiredAt); err != nil {
+		return nil, row, fmt.Errorf("converting instance row: parsing workspace_expired_at: %w", err)
 	}
 
 	// ALL-OR-NONE on the read side: an incomplete tuple collapses to no link

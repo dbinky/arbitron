@@ -6,6 +6,7 @@ type Notification struct {
 	InstanceID   string `json:"instanceId"`
 	WorkflowName string `json:"workflowName"`
 	Type         string `json:"type"`
+	Message      string `json:"message,omitempty"`
 	Read         bool   `json:"read"`
 	Dismissed    bool   `json:"dismissed"`
 	CreatedAt    string `json:"createdAt"`
