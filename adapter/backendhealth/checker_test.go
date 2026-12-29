@@ -215,3 +215,12 @@ func (r *startFaultRunner) Run(_ context.Context, _ claudecli.RunSpec) (<-chan s
 	}
 	return nil, nil, errors.New("login probe failed to start")
 }
+
+func TestChecker_ExplicitNilAdmissionKeepsAlwaysAdmitted(t *testing.T) {
+	r := &countingRunner{reply: readyReplies()}
+	c := NewChecker(r, 30*time.Second, func() time.Time { return time.Unix(0, 0) }, nil)
+	out := c.Backends(context.Background())
+	require.Len(t, out, 1)
+	assert.Equal(t, config.RedactedBackend{Name: "codex", State: "ready"}, out[0])
+	assert.Equal(t, 2, r.count(), "an explicit nil admission preserves the historical admitted behavior")
+}
