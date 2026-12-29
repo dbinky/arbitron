@@ -186,13 +186,24 @@ fix to ARB-slice (0141).
       `| alias | kind | backend | model | ... |` in the format
       `samples/sample_harness_test.go`'s `profileTable` parses, one row per
       role the workflow uses, with the representative model;
-    - `_lib/arb/<file>`: every `@lib/arb/<file>` the bundled workflows
-      reference, in workflow.json and in their prompt files (each prompt
-      starts with `@lib/arb/preamble.md`), plus, transitively, every sibling a
-      lib script reaches: sourced (`. "$HERE/<file>"`, e.g. `trust.sh`), run
-      (`sh "$HERE/<file>"`, e.g. `risk.sh`, `tamper-gate.sh`), or named
-      through a variable (`RUNNER="$HERE/gate-container.sh"`), byte for byte
-      from `libDir`.
+    - `_lib/arb/<file>`: the bundled workflows' lib reference closure, byte
+      for byte from `libDir`. References are found by textual token scan.
+      In workflow.json string values and in their prompt files (each prompt
+      starts with `@lib/arb/preamble.md`), every occurrence of `@lib/arb/`
+      immediately followed by one or more characters from `[A-Za-z0-9._/-]`
+      references that path. In a lib script, every occurrence anywhere in
+      the file of `$HERE/` or `${HERE}/` immediately followed by one or more
+      characters from `[A-Za-z0-9._-]` references that file name.
+      In both rules the name ends at the first character outside the set or
+      the end of the text. Apply the token scan transitively to every included
+      lib file until the closure is complete. Shell constructs (quoting,
+      comments, here-documents, arithmetic and substitutions) are out of scope
+      for the scanner: it scans all text without shell parsing. Over-inclusion
+      is intended and acceptable: references in comments or dead code pull in
+      files too, and a missing file fails generation. Omission is a failure.
+      A `$HERE/` or `${HERE}/` with no name character immediately after it
+      (for example `$HERE/$name` or `"$HERE/"`) is a dynamic reference and
+      makes `Generate` return an error naming the containing file and line.
   - `Generate` returns an error (and nothing) when: a `model_profile` has no
     role; a family literal in the export has no `literals` entry; a `literals`
     entry names a node or pointer that does not hold that literal; a `routes`
@@ -261,8 +272,9 @@ fix to ARB-slice (0141).
      `init.sh`, `judge-verdict.sh`, `mark.sh`, `preamble.md`,
      `repro-check.sh`, `slice-check.sh`, `docs-check.sh`, `review-export.sh`,
      `trust.sh`, `risk.sh`, `tamper-gate.sh`, `gate-container.sh`, and any
-     further file the doer finds a bundled script reaching, added with the
-     line that reaches it) equals the files under `samples/_lib/arb/`;
+     further file the doer finds referenced under the token scan rules, added
+     with the line containing its reference) equals the files under
+     `samples/_lib/arb/`;
   4d. descriptions and labels: every bundled workflow.json's top-level
      `description` equals the table's entry for it; each `labels` entry is
      applied, including `is-r3`'s, whose rewritten label must not say a
@@ -294,7 +306,22 @@ fix to ARB-slice (0141).
   `judgePairings` rows), read from the resolved profiles, not PROFILES.md.
 - [ ] Write `internal/arbgen` (with unit tests in that package for the literal
   rewrite and the lib closure) and `internal/arbgen/table.json`, built from the
-  export as merged on main.
+  export as merged on main. Write the unit tests first and see them fail.
+  Exercise the lib closure through `Generate` with a small export and `libDir`
+  fixture. Assert the exact set of generated lib files, covering references
+  within workflow.json string values and prompt files (including more than
+  one token in a string value or prompt line, and paths with `/`), references
+  in a comment, in dead code, in a here-document, and inside
+  `$(( $(sh "$HERE/x.sh") + 1 ))`. Use distinct referenced files so each case
+  is necessary to the expected closure. Cover both `$HERE/` and `${HERE}/`.
+  For the lib-script and `@lib/arb/` tokens, test that names end at `}`
+  (including a `}new` suffix), `"`, `'` and whitespace. Include a file whose
+  only reference is in a transitively included lib file. In separate error
+  cases, `$HERE/$x`, `${HERE}/$x` and `"$HERE/"` on a known non-first line in
+  an included lib file make `Generate` fail with that file and the correct
+  line in its error. A referenced name absent from `libDir` (including a
+  reference in a comment) makes `Generate` fail. In each error case it
+  returns no generated files.
 - [ ] Add a test in `cmd/arbgen` and see it fail first: the command, pointed at
   a temporary copy of `samples/` that holds a stale extra file under
   `ARB-fix/` and `_lib/arb/`, a changed file in another sample, no
