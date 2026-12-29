@@ -102,7 +102,9 @@ at length.
 
 ## Naming the method pieces
 
-Name the pieces the orchestrator will use instead of inventing them:
+Name the pieces the orchestrator will use instead of inventing them, and use
+these names in the goal statement's Rules and Stop conditions rather than
+paraphrasing them:
 
 - **Run slots and capacity** follow the rules in
   [cycle.md](../../../docs/method/cycle.md#capacity) and

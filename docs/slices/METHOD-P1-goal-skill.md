@@ -76,12 +76,12 @@ scope names `samples/` for that file alone.
 
 ## Task 3: Write the goal skill
 
-- [ ] Write `plugin/skills/goal/SKILL.md`: when to use it; how to gather the
+- [x] Write `plugin/skills/goal/SKILL.md`: when to use it; how to gather the
   objective, constraints and the owner's merge and prod rules; the statement
   template with the five sections as `##` headings; how to name run slots,
   decision requests and the pause protocol by linking the method docs; the
   `arb` commands an orchestrator uses to check state (`arb instance list`,
   `arb instance get`); and the closing handoff: the exact line
   `Type this as your goal statement:` followed by the statement.
-- [ ] Run `bats tests/arb/plugin-skill-goal.bats` and
+- [x] Run `bats tests/arb/plugin-skill-goal.bats` and
   `go test ./samples/ -count=1`; every test passes.
