@@ -97,8 +97,8 @@ func TestRunnerRegistrationCoordinator_StatusSanitizationAndRetryEdges(t *testin
 	assert.Equal(t, runner.RegistrationStatus{State: runner.RegistrationFailing, LastError: "runner registration failed", Since: now}, status)
 	select {
 	case <-reg.FirstSuccess():
-		t.Fatal("first-success signal must never reopen")
 	default:
+		t.Fatal("first-success signal must remain closed after a later refresh failure")
 	}
 	select {
 	case <-wake:
