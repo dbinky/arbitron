@@ -1079,11 +1079,14 @@ conflicted() {
   echo new > "$WS/work/untracked.txt"
   cp "$WS/src/.git/worktrees/work/index" "$T/index.before"
   local after
-  for c in checkout branch; do
+  for c in checkout branch moved; do
     echo "case: $c"
     if [ "$c" = checkout ]; then
       # The real checkout runs, then reports failure.
       after="case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1 ;; esac"
+    elif [ "$c" = moved ]; then
+      # The real branch update runs once, then reports failure.
+      after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$T/reached-$c\" ] || { \"$real\" \"\$@\"; : > \"$T/reached-$c\"; exit 1; } ;; esac"
     else
       after="case \" \$* \" in *' update-ref '*' refs/heads/arb/feat-x '*) [ -e \"$WS/work/later.txt\" ] && : > \"$T/reached-$c\"; exit 1 ;; esac"
     fi
@@ -1099,6 +1102,34 @@ conflicted() {
     [ "$(cat "$WS/work/untracked.txt")" = new ]
     [ -z "$(ls -A "$T/tmp")" ]
   done
+}
+
+@test "a failed publication never writes through a restored symbolic link" {
+  mkdir "$T/outside"
+  echo keep > "$T/outside/keep"
+  ln -s "$T/outside" "$T/seed/linked"
+  git -C "$T/seed" add linked
+  git -C "$T/seed" commit -q -m link
+  push_from_seed main
+  init_lib
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  rm "$T/seed/linked"
+  mkdir "$T/seed/linked"
+  echo one > "$T/seed/linked/one"
+  echo two > "$T/seed/linked/two"
+  git -C "$T/seed" add -A
+  git -C "$T/seed" commit -q -m directory
+  push_from_seed main
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' checkout '*) \"$real\" \"\$@\"; : > \"$T/reached\"; exit 1 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "merging target 'main' failed"
+  [ -e "$T/reached" ]
+  [ "$(ls -A "$T/outside")" = keep ]
+  [ "$(cat "$T/outside/keep")" = keep ]
+  [ "$(readlink "$WS/work/linked")" = "$T/outside" ]
+  untouched "$WS/work" "$OLD"
 }
 
 @test "a symbolic tracking ref is replaced, never written through" {

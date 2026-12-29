@@ -328,13 +328,27 @@ for p; do
   printf "%s\0%s\0" "$slot" "$pre" >> "$b/roots"
 done'
 # REMOVE and RESTORE <slot> <path>...: every saved path is removed, then put back.
+# Neither goes through a symbolic link: a path below one is not removed through
+# it, and each destination is removed before its copy, so a root saved twice (a
+# link above several changed paths) is never copied into its own referent.
 # shellcheck disable=SC2016
-REMOVE='while [ $# -gt 0 ]; do rm -rf "./$2" || exit 255; shift 2; done'
+LINKED='linked() {
+  a="$1"
+  while :; do
+    case "$a" in */*) a="${a%/*}" ;; *) return 1 ;; esac
+    [ ! -L "./$a" ] || return 0
+  done
+}
+'
 # shellcheck disable=SC2016
-RESTORE='while [ $# -gt 0 ]; do
+REMOVE="$LINKED"'while [ $# -gt 0 ]; do linked "$2" || rm -rf "./$2" || exit 255; shift 2; done'
+# shellcheck disable=SC2016
+RESTORE="$LINKED"'while [ $# -gt 0 ]; do
   o="$1/o" p="$2"; shift 2
   [ -e "$o" ] || [ -L "$o" ] || continue
+  ! linked "$p" || exit 255
   case "$p" in */*) mkdir -p "./${p%/*}" || exit 255 ;; esac
+  rm -rf "./$p" || exit 255
   if [ -d "$o" ] && [ ! -L "$o" ]; then
     mkdir -p "./$p" && cp -af "$o/." "./$p/" || exit 255
   else
@@ -431,7 +445,11 @@ publish() {
   fi
 
   on_branch || undo "HEAD is no longer $BRANCH"
-  vg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" || undo "cannot update $BRANCH"
+  vg update-ref --no-deref "refs/heads/$BRANCH" "$MERGE" "$PRE_HEAD" || {
+    # It may have moved the branch and still failed: ask the ref.
+    [ "$(gx -C "$WORK" rev-parse "refs/heads/$BRANCH")" != "$MERGE" ] || unpublish "cannot update $BRANCH"
+    undo "cannot update $BRANCH"
+  }
 }
 
 # unpublish <reason>: moves the branch back from MERGE only, then restores.
